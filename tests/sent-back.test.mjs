@@ -45,6 +45,7 @@ test('a label of the whole workspace is used, in any case, and not created again
     if (/issueLabelCreate/.test(query)) errors = [{ message: 'duplicate label name' }];
     else if (/issueLabels\(/.test(query)) data = { issueLabels: { nodes: /team:\{null:true\}/.test(query) && /eqIgnoreCase/.test(query) ? [{ id: 'workspace-label' }] : [] } };
     else if (/teams\(/.test(query)) data = { teams: { nodes: [{ id: 'team', key: 'T' }] } };
+    else if (/workflowStates/.test(query)) data = { workflowStates: { nodes: [{ id: 'st-todo', name: 'Todo', type: 'unstarted' }] } };
     else if (/issue\(id:/.test(query)) data = { issue: { id: 'u', identifier: 'T-1', inverseRelations: { nodes: [] }, labels: { nodes: [] } } };
     else if (/issueCreate/.test(query)) { made = variables.input; data = { issueCreate: { issue: { id: 'u', identifier: 'T-1' } } }; }
     return new Response(JSON.stringify(errors ? { errors } : { data }), { status: 200 });

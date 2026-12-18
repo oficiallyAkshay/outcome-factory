@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.15",
+    "version": "0.9.17",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -28,9 +28,11 @@
             "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number", "exclusiveMinimum": 0 }, "h": { "type": "number", "exclusiveMinimum": 0 } } } },
           "frames": { "type": "object", "additionalProperties": { "type": "object", "additionalProperties": false, "required": ["title", "x", "y", "w", "h", "members"],
             "properties": { "title": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number", "exclusiveMinimum": 0 }, "h": { "type": "number", "exclusiveMinimum": 0 },
-              "members": { "type": "array", "items": { "type": "string" }, "description": "The outcome ids of the cards in the frame." } } } },
+              "members": { "type": "array", "items": { "type": "string" }, "description": "The outcome ids of the cards in the frame." },
+              "size": { "type": "string", "enum": ["S", "M", "L", "XL"], "default": "M", "description": "The text size of the frame title. A write may leave it out; a missing size reads as M, and any other value is a 400." } } } },
           "notes": { "type": "object", "description": "Keyed by the outcome id of the card the note is on.", "additionalProperties": { "type": "object", "additionalProperties": false, "required": ["text", "w", "h"],
-            "properties": { "text": { "type": "string", "maxLength": 80 }, "w": { "type": "number", "exclusiveMinimum": 0 }, "h": { "type": "number", "exclusiveMinimum": 0 } } } }
+            "properties": { "text": { "type": "string", "maxLength": 80 }, "w": { "type": "number", "exclusiveMinimum": 0 }, "h": { "type": "number", "exclusiveMinimum": 0 },
+              "size": { "type": "string", "enum": ["S", "M", "L", "XL"], "default": "M", "description": "The text size of the note. A write may leave it out; a missing size reads as M, and any other value is a 400." } } } }
         }
       },
       "Error": {
@@ -69,9 +71,16 @@
           "method": { "type": ["string", "null"], "description": "How the review measured the value; the next look measures the same way." },
           "next": { "type": ["integer", "null"], "description": "A line at wait: when the next look is due (ms since the epoch)." },
           "wake": { "type": ["string", "null"], "description": "A line at wait: the events that start the next look early, as JSON {events, ticket}." },
-          "due": { "type": ["integer", "null"], "description": "The line's date (ms since the epoch): from its text, else 30 days after it was stored. Null once the owner stopped watching it." }
+          "due": { "type": ["integer", "null"], "description": "The line's date (ms since the epoch): from its text, else 30 days after it was stored. Null once the owner stopped watching it." },
+          "proof": {"anyOf": [{"type": "null"}, {"$ref": "#/components/schemas/ProofSpec"}, {"type": "object", "required": ["reason"], "properties": {"reason": {"type": "string"}}}], "description": "The line's Proof row read as a spec, `{ reason }` when the row cannot be read, or null when the line has none."},
+          "after": {"anyOf": [{"type": "null"}, {"type": "array", "items": {"type": "string"}}, {"type": "object", "required": ["reason"], "properties": {"reason": {"type": "string"}}}], "description": "The keys of the lines its After row names, `{ reason }` when the row is refused (it closes a cycle), or null when it has none."},
+          "mark": {"type": ["object", "null"], "description": "The proof state the engine last gave the line and acts on: { state, count, needed, reason, since, from }. Null until the engine first marks a proof line."}
         }
       },
+      "ProofSpec": {"type": "object", "description": "A Done-when line's Proof row: `Proof: <kind> <comparison> <number> [unit]; <N> <minutes|hours|days|weeks>; <source>; <trigger>`.", "required": ["kind", "comparison", "number", "unit", "window", "source", "trigger"], "properties": {"kind": {"type": "string", "enum": ["Hold", "Reach", "Match", "Happen"]}, "comparison": {"type": "string", "enum": ["=", "!=", "<", "<=", ">", ">="]}, "number": {"type": "number"}, "unit": {"type": ["string", "null"]}, "window": {"type": "object", "required": ["count", "unit", "ms"], "properties": {"count": {"type": "integer"}, "unit": {"type": "string", "enum": ["minute", "hour", "day", "week"]}, "ms": {"type": "integer"}}}, "source": {"type": "string", "description": "Where each reading comes from."}, "trigger": {"type": "object", "required": ["type"], "description": "Clock: a schedule { every, unit, at, day }; Event: the event name that starts a look.", "properties": {"type": {"type": "string", "enum": ["Clock", "Event"]}, "schedule": {"type": "object"}, "event": {"type": "string"}}}}},
+      "Sample": {"type": "object", "description": "One reading of a proof line, kept once for each time its proof was made.", "required": ["value", "made", "source"], "properties": {"value": {"type": ["number", "null"], "description": "The reading; null when the source could not be read."}, "made": {"type": "integer", "description": "When the proof was made (ms since the epoch)."}, "source": {"type": ["string", "null"]}, "unread": {"type": "boolean", "description": "True when the source could not be read: it counts toward late, never toward failed."}, "reason": {"type": ["string", "null"], "description": "Why an unread reading could not be read."}}},
+      "ProofState": {"type": "object", "description": "The line's proof state, counted now from its spec and samples as the engine counts it (src/proof.mjs lineState).", "required": ["state", "count", "needed", "reason"], "properties": {"state": {"type": "string", "enum": ["needs proof", "checking", "met", "failed", "late"], "description": "failed: a reading missed the target. late: no reading came in time, or the source could not be read. The two are never merged."}, "count": {"type": "integer", "description": "Readings in a row that meet the target."}, "needed": {"type": ["integer", "null"], "description": "Readings in a row the line needs; null for a Hold or Match line on an Event trigger, which counts its window in time."}, "reason": {"type": "string"}, "gap": {"type": "integer", "description": "A late line: when its gap began (ms since the epoch)."}}},
+      "LineProof": {"description": "A Done-when line as GET /api/tickets/{id} gives it: the Line fields and its proof in one shape. A line with no proof gives proof null, samples [], proofState null and parents from its After row.", "allOf": [{"$ref": "#/components/schemas/Line"}, {"type": "object", "required": ["proof", "samples", "proofState", "nextCheck", "parents"], "properties": {"samples": {"type": "array", "items": {"$ref": "#/components/schemas/Sample"}, "description": "The line's readings, oldest proof first; [] for a line with no proof."}, "proofState": {"anyOf": [{"type": "null"}, {"$ref": "#/components/schemas/ProofState"}], "description": "Null for a line with no proof."}, "nextCheck": {"type": ["integer", "null"], "description": "When the line is next checked (ms since the epoch): a Clock line's next scheduled time plus 30 minutes, else the next look of a line at wait. Null for a met line, an Event line (checked when its event comes) and a line with no look due."}, "parents": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the lines its After row names; [] for none or a refused row."}}}]},
       "Ticket": {
         "type": "object",
         "required": [
@@ -179,6 +188,18 @@
             "type": "array",
             "description": "The new outcomes this ticket's filings made, oldest first, with the time each was filed (ms). An outcome that was only extended is not listed.",
             "items": { "type": "object", "required": ["id", "at"], "properties": { "id": { "type": "string" }, "at": { "type": "integer" } } }
+          },
+          "stopped": {
+            "description": "The engine's latest stop of this ticket's run that no run started after, or null. reason is blocker (on lists the open blockers), outcome (the outcome above it, outcome, is blocked by the tickets in on), sign (on holds the signed outcome's id) or pause (the engine pause; on is empty). at is the time of the stop (ms). A stop is no failure: the ticket is ready again, and no retry or failure is counted.",
+            "type": ["object", "null"],
+            "required": ["run", "reason", "on", "at"],
+            "properties": {
+              "run": { "type": "string" },
+              "reason": { "type": "string", "enum": ["blocker", "outcome", "sign", "pause"] },
+              "on": { "type": "array", "items": { "type": "string" } },
+              "outcome": { "type": "string" },
+              "at": { "type": "integer" }
+            }
           },
           "now": {
             "description": "What the ticket's open run (running or waiting) is doing: its newest running or waiting step, or null when it has none. label is the step's runbook label, or null. The stream's step messages carry the same label; a ticket message is not sent for a step change.",
@@ -1167,7 +1188,7 @@
     },
     "/api/tickets/{id}": {
       "get": {
-        "summary": "One ticket with its entries and runs.",
+        "summary": "One ticket with its entries and runs, and each Done-when line with its proof: spec, samples, state, next check and parent lines.",
         "parameters": [
           {
             "name": "id",
@@ -1191,6 +1212,7 @@
                     {
                       "type": "object",
                       "properties": {
+                        "lines": { "type": "array", "description": "The Done-when lines, each with its proof in one shape.", "items": { "$ref": "#/components/schemas/LineProof" } },
                         "entries": {
                           "type": "array",
                           "items": {
@@ -1235,6 +1257,22 @@
               "impact": { "type": "array", "items": { "type": "object", "required": ["label", "value", "unit", "source", "stale"], "properties": {
                 "value": { "type": ["number", "string"] }, "read": { "type": "string" }, "stale": { "type": "boolean" }, "error": { "type": "string" } } } } } } } } },
           "404": { "description": "No report for this outcome.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/outcomes/{id}/lines": {
+      "get": {
+        "summary": "The tree of an outcome's Done-when lines: each line with the numbers of its parents (the lines its After row names) and its children. A line whose After row was refused (it closes a cycle) has no parents and gives the reason.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The outcome id." }
+        ],
+        "responses": {
+          "200": { "description": "One entry per line, in line order.",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "required": ["line", "key", "text", "parents", "children"], "properties": {
+              "line": { "type": "integer" }, "key": { "type": ["string", "null"] }, "text": { "type": "string" },
+              "parents": { "type": "array", "items": { "type": "integer" } }, "children": { "type": "array", "items": { "type": "integer" } },
+              "reason": { "type": "string", "description": "Why the line's After row was refused." } } } } } } },
+          "404": { "description": "No outcome with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
@@ -1660,7 +1698,7 @@
     },
     "/api/tickets/{id}/sign": {
       "put": {
-        "summary": "Put a stop sign on an outcome or take it off. On moves the outcome to Backlog in its tracker; off moves it to In Progress when any ticket under it has a run or is Done, else to To Do. Nothing about the old state is stored. The outcome's open question closes and its waiting run is withdrawn, as a move to Backlog by hand does.",
+        "summary": "Put a stop sign on an outcome or take it off. On moves the outcome to Backlog in its tracker; off moves it to In Progress when any ticket under it has a run or is Done, else to To Do. Nothing about the old state is stored. The outcome's open question closes and its waiting run is withdrawn, as a move to Backlog by hand does. A signed outcome holds itself, every ticket under it and every card after it along the links: nothing starts there, and a running run stops and keeps its commits.",
         "parameters": [
           {
             "name": "id",
@@ -2686,7 +2724,7 @@
         },
         "responses": {
           "200": { "description": "The work stream's whole layout after the write.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Layout" } } } },
-          "400": { "description": "An unknown kind, or an item with a field missing, of the wrong type or unknown.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "400": { "description": "An unknown kind, or an item with a field missing, of the wrong type or unknown, or a size outside S, M, L and XL.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No work stream with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "409": { "description": "The write breaks a frame rule (layout_refused): frames overlap, a card is in two frames, a frame is smaller than its cards, or a note is over 80 characters. Nothing is written; details.problems lists each break ({ rule, item, message }) and details.layout is the stored layout, which the client loads in place of its own.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
@@ -2784,6 +2822,84 @@
           },
           "404": {
             "description": "No such outcome.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notes/pictures/{tag}/{name}": {
+      "get": {
+        "security": [],
+        "summary": "A note's drawn picture, a file of the repository's release that the notes feed links, served as image/svg+xml so a page can draw it in an <img> (GitHub serves release files as octet-stream). Needs no token. Kept in memory once read.",
+        "parameters": [
+          {
+            "name": "tag",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\w.-]{1,64}$"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\w.-]{1,200}\\.svg$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The svg, at most 512 KB.",
+            "content": {
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The tag or name is not a release tag and an .svg file name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The release has no such file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This engine has no updater, so it reads no release.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The file could not be read, is larger than 512 KB or is no svg.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3244,7 +3360,7 @@
     "/api/stream": {
       "get": {
         "summary": "Server-Sent Events: ticket, run, step, entry, outcome and line changes.",
-        "description": "Each message has `event:` ticket, run, step, entry, outcome or line, `id:` the row's change number and `data:` the changed row as JSON (an `outcome` row sends its stored sort key as `sort_key`, never `order`, which is the lane position); a `board` signal follows a ticket, run, outcome or line change, or an entry of kind question, answer or finding (reload the ticket list). A `config` event (`{ change }`, then `board`) follows a settings or lane write or a config reload (pause, lane layout or mode): reload config, lanes and stats; it is not replayed. Send `Last-Event-ID` (or `?since=`) to replay every change after that number first; a number newer than the database, or one more than 5000 changed rows behind, sends a `reset` event; a non-numeric one is a 400. Without either, only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds.",
+        "description": "Each message has `event:` ticket, run, step, entry, outcome or line, `id:` the row's change number and `data:` the changed row as JSON (an `outcome` row sends its stored sort key as `sort_key`, never `order`, which is the lane position); a `board` signal follows a ticket, run, outcome or line change, or an entry of kind question, answer or finding (reload the ticket list). A `config` event (`{ change }`, then `board`) follows a settings or lane write or a config reload (pause, lane layout or mode): reload config, lanes and stats; it is not replayed. A `layout` event (`{ change, stream }`) follows each accepted layout write or delete of that work stream: reload its layout; a refused write sends none, and it is not replayed. Send `Last-Event-ID` (or `?since=`) to replay every change after that number first; a number newer than the database, or one more than 5000 changed rows behind, sends a `reset` event; a non-numeric one is a 400. Without either, only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds.",
         "parameters": [{ "name": "since", "in": "query", "required": false, "description": "A change number: replay the changes after it, then go live.", "schema": { "type": "integer", "minimum": 0 } }],
         "responses": {
           "200": {

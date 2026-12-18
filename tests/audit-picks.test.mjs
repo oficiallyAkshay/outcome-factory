@@ -296,3 +296,24 @@ test('picks answered after the run that asked them was withdrawn are filed by th
   assert.equal(sessions, 1, 'the answer is not handed to a new agent session');
   assert.deepEqual((await picked(db, 'OSS-1', 'OSS-2')).map(bare).sort(), ['No security policy', 'Stale pull request 105']);
 });
+
+test('a pick with words of his own is sent back, not filed, and the ticket stays open (OSS-2309)', async () => {
+  const { db, go, reported } = setup({ status: 'done', result: COMMENT });
+  await go();
+  const first = db.openQuestion('OSS-2').round;
+  answer(db, 'OSS-2', { round: first, choice: null, text: 'no-security-policy\nNever show me pictures of code; write the choices by outcome.' });
+  const res = await go();
+  assert.equal(res.state, 'waiting', res.error);
+  assert.equal((await picked(db, 'OSS-1', 'OSS-2')).length, 0, 'the pick alone was not filed');
+  assert.equal(reported.length, 0);
+  assert.notEqual(db.ticket('OSS-2').stage, 'done');
+  assert.notEqual(db.openQuestion('OSS-2')?.round, first, 'he is asked again');
+});
+
+test('picksOf reports the words that are not labels, none for a plain pick or "Something else"', () => {
+  const q = { choices: [{ label: 'A thing' }, { label: NONE }, { label: ELSE }], picks: [{ key: 'a-thing', label: 'A thing' }] };
+  assert.equal(picksOf(q, { text: 'A thing' }).words, '');
+  assert.equal(picksOf(q, { text: 'a-thing' }).words, '');
+  assert.match(picksOf(q, { choice: 'A thing', text: 'Write it by outcome' }).words, /by outcome/);
+  assert.equal(picksOf(q, { choice: ELSE, text: 'Check the notes too' }).words, '');
+});

@@ -44,13 +44,18 @@ export function behind(get, id, memo = new Map()) {
 
 // The first reason a ticket is not ready, as { code, text, n? }, or null. The planner and the explainer both ask this one
 // function, so the rules and their reasons cannot drift.
+// A work ticket that arrived with no repo label and none could be taken for it (src/unstick.mjs): parked by this one flag, which a
+// repository lifts. It starts no run, so it is never sent back.
+export const NO_REPO = id => `norepo:${id}:`;
+export const NO_REPO_TEXT = 'held: it has no repo: label. Add one, or answer which repository';
 export function holdReason(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return { code: 'stage', text: `stage is ${t.stage}` };
   const sign = signOf(t, id => (ctx ? ctx.byId.get(id) : db.ticket(id)), id => (ctx ? ctx.kids.get(id) ?? [] : db.children(id)), ctx?.signs);
-  if (sign) return { code: 'signed', text: sign === t.id ? 'held: a stop sign is on it' : `held: the stop sign on ${sign}` };
+  if (sign) return { code: 'signed', text: sign === t.id ? 'held: a stop sign is on it' : `held: the stop sign on ${sign}`, sign };
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
   if (!t.job) return { code: 'nojob', text: 'no job is set' };
+  if (!t.repo && (ctx?.noRepo ? ctx.noRepo.has(t.id) : db.keyed(NO_REPO(t.id)).length)) return { code: 'norepo', text: NO_REPO_TEXT };
   const get = id => (ctx ? ctx.byId.get(id) : db.ticket(id));
   const memo = ctx ? (ctx.behind ??= new Map()) : new Map();
   // The ticket and the outcomes above it: work behind a finished blocker never holds on these.
@@ -75,7 +80,7 @@ export function holdReason(db, t, ctx) {
     const inside = id => { for (let x = get(id), n = 0; x && n < 50; x = x.parent ? get(x.parent) : null, n++) if (x.parent === a.id) return true; return false; };
     const direct = (a.blockers ?? []).filter(b => !path.has(b) && get(b)?.parent !== a.id);
     const up = waits(direct, a.closedBlockers).filter(b => !path.has(b) && (direct.includes(b) || !inside(b)));
-    if (up.length) return { code: 'blocked', text: `its outcome ${a.id} is blocked by ${named(up)}`, open: up };
+    if (up.length) return { code: 'blocked', text: `its outcome ${a.id} is blocked by ${named(up)}`, open: up, outcome: a.id };
     p = a.parent;
   }
   const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
@@ -222,9 +227,13 @@ export function board(db, L, all = db.tickets()) {
   return { place, route, unplaced, signed };
 }
 
+// Inside one outcome, work that already runs (keep) goes before the tickets that wait, and only then the tracker's rank: the tracker
+// gives a ticket a new rank when its build starts (Linear moves it to In Progress), often below its waiting siblings. Ranked first,
+// the withdraw plan pulled each build the start plan had just picked and the next sibling started (live, 2026-12-17: six of one
+// outcome, each withdrawn after 7 s to 2 min).
 const byTurn = (B, keep = new Set()) => (a, b) => {
   const pa = B.place.get(outcomeKey(a)), pb = B.place.get(outcomeKey(b));
-  return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || keep.has(b.id) - keep.has(a.id) || a.id.localeCompare(b.id);
+  return pa.order - pb.order || pa.created - pb.created || keep.has(b.id) - keep.has(a.id) || b.rank - a.rank || a.id.localeCompare(b.id);
 };
 
 // The runs that only re-check a wait and hold no slot: a run with a step waiting, and a run whose pull request is open
@@ -321,12 +330,13 @@ export function holdContext(db, all = db.tickets()) {
   const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), fixes: fixOutcomes(db), signs: new Map() };
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
+  ctx.noRepo = new Set(db.keyed('norepo:').map(e => e.ticket));
   ctx.kids = new Map();
   for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
   return ctx;
 }
 
-const SIDE_JOBS = new Set(['filing', 'report']); // FILING_JOB and REPORT_JOB (src/filing.mjs, src/report.mjs import this file)
+const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch']); // FILING_JOB, REPORT_JOB and the watcher's look (src/filing.mjs, src/report.mjs import this file; src/posthog-watch.mjs JOB)
 
 // resuming: the tickets of waiting runs that ask the start plan for a free slot (fits); they compete like running work.
 function planState(db, L, { fresh = false, resuming = new Set() } = {}) {

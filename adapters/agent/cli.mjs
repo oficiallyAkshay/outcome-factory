@@ -63,6 +63,14 @@ async function relocateClaude() {
   return true;
 }
 
+// How many times a RESULT line of the wrong shape goes back to its agent session before the run fails, and what the agent reads.
+export const RESULT_RESENDS = 2;
+export const resendPrompt = why => `The engine refused your RESULT line and saved nothing: ${String(why).slice(0, 2000)}. Do not redo any work. ` +
+  'Send the whole RESULT line again, as one line, with every field it had and this fixed. "result" is always a text.';
+// What a resumed session reads when the engine refused its answer for any other reason (a question, a review, a filing plan).
+export const sendBackPrompt = told => 'The engine refused your answer and saved nothing. Do not redo any work. Fix only what it names, ' +
+  `then end with the whole RESULT line again.\n${told.map(t => `- ${t}`).join('\n')}`;
+
 // The typed api_error names of a lost login: "no_credential", "token_revoked", "authentication_error". Not "max_tokens".
 const LOST_API_ERROR = /credential|auth|login|(^|_)token(_|$)/i;
 
@@ -80,8 +88,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
   const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}) }) : null;
 
-  function argv({ maxTurns, permissionMode, model }) {
+  function argv({ maxTurns, permissionMode, model, resume }) {
     const a = [...spec.args];
+    if (resume && spec.resume) a.push(spec.resume, String(resume));
     if (model && spec.model) a.push(spec.model, String(model));
     if (maxTurns && spec.maxTurns) a.push(spec.maxTurns, String(maxTurns));
     if (permissionMode && spec.permissionMode) a.push(spec.permissionMode, permissionMode);
@@ -90,10 +99,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
 
   const limitMs = (step = {}) => (step.timeout ?? cfg.timeout ?? policy.stepTimeout / 1000) * 1000;
 
-  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', onAct } = {}) {
+  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', onAct, resume } = {}) {
     const set = k => step[k] ?? cfg[k];
     const timeout = limitMs(step), silent = (set('silent') ?? 20 * 60) * 1000;
-    const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model });
+    const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model, resume });
     let raw;
     // Claude exits 1 on a stopped run (max turns, for one) and says why in its result line on stdout, not stderr.
     // An account may run the CLI through its own launcher (cswap run <n> --), which starts `claude` itself.
@@ -120,7 +129,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     limitMs,
     // A code step's own vault read (the PostHog watcher): the same guard as an agent step's `secrets`, and the values are masked.
     secrets: list => secretEnv(list, { vaults: cfg.secretVaults ?? [], reader: secretReader }),
-    async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], lessons = [], merges = [], signal }) {
+    async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], resume, lessons = [], merges = [], signal }) {
       const dir = wt && runId ? await wt.open(runId, ticket?.id) : undefined;
       // The agent may push; the guard screens what it sends and keeps it to its ticket's branches. Only this session's git sees it.
       const guard = dir ? await pushGuard(dir, { ...pushRules, remote: remote ?? 'origin', base, branches: allowedBranches(ticket, wt.branch(runId, ticket?.id)) }) : null;
@@ -142,29 +151,42 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // The 1Password items the step names (src/secrets.mjs), as environment variables; their values are masked in all it writes.
       const secrets = await secretEnv(step.secrets, { vaults: cfg.secretVaults ?? [], reader: secretReader });
       return env(async (vars, account) => {
-        const said = await call(prompt, { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...secrets }, account, signal, onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); } catch {} } : undefined });
-        const text = mask(said.text), raw = mask(said.raw), stream = said.stream && { ...said.stream, result: mask(said.stream.result) };
-        if (db && runId) db.recordInputs(runId, step.id ?? '', { transcript: String(raw).slice(-256 * 1024) }); // the end holds the result; the proof entry holds cost and usage
-        let proof;
-        if (stream) {
-          const { result, isError, apiStatus, apiError, ...rest } = stream;
-          proof = { run: runId ?? null, step: step.id ?? null, agent: preset, isError, ...rest };
-          if (db && runId) db.noteRun(runId, { model: stream.model, account: account?.name, cost: stream.costUsd, tokens: stream.usage.tokens, commit });
-          // The kind comes from what the CLI reports, not from words: the status of a failed model call (429, 5xx), or a stop
-          // of the session itself (max turns, an error while it ran), which is fatal whatever the agent's last words say.
-          // Only a bare error with neither is read by its text, as the CLI wrote it. A lost login is read from the typed fields
-          // first (a 401, or an api_error naming a credential or token), then from the CLI's words; the run is held, never failed.
-          if (isError) {
-            const typed = apiStatus === 401 || LOST_API_ERROR.test(apiError ?? '');
-            const stopped = /^error_/.test(stream.subtype ?? '');
-            const lost = typed || (!stopped && CLAUDE_AUTH_TEXT.test(String(result)));
-            const broke = !lost && !stopped && CLAUDE_CREDIT_TEXT.test(String(result));
-            if (lost) authLost(); // the next call asks Claude again whether it is signed in
-            throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof, ...(lost ? { claudeAuth: true, kind: 'transient' } : broke ? { claudeCredit: true, kind: 'transient' } : apiStatus ? { status: apiStatus } : stopped ? { kind: 'fatal' } : {}) });
+        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...secrets }, account, signal, onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); } catch {} } : undefined };
+        // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
+        // that is gone (another account, a cleaned folder) never starts, and the step starts fresh with the whole prompt.
+        let said = resume && spec.resume ? await call(sendBackPrompt(instructions), { ...opts, resume }) : null, r, proof;
+        if (!said || (said.stream?.isError && said.stream.turns === 0)) said = await call(prompt, opts);
+        // A RESULT line of the wrong shape goes back to the same agent session with the reason, so the agent sends it again with
+        // nothing redone (OSS-2709 lost a finished 2-hour run to one, 2026-12-17). Only a repeat after RESULT_RESENDS reaches the owner.
+        for (let resends = 0; ; resends++) {
+          const text = mask(said.text), raw = mask(said.raw), stream = said.stream && { ...said.stream, result: mask(said.stream.result) };
+          if (db && runId) db.recordInputs(runId, step.id ?? '', { transcript: String(raw).slice(-256 * 1024) }); // the end holds the result; the proof entry holds cost and usage
+          proof = undefined;
+          if (stream) {
+            const { result, isError, apiStatus, apiError, ...rest } = stream;
+            proof = { run: runId ?? null, step: step.id ?? null, agent: preset, isError, ...rest };
+            if (db && runId) db.noteRun(runId, { model: stream.model, account: account?.name, cost: stream.costUsd, tokens: stream.usage.tokens, commit });
+            // The kind comes from what the CLI reports, not from words: the status of a failed model call (429, 5xx), or a stop
+            // of the session itself (max turns, an error while it ran), which is fatal whatever the agent's last words say.
+            // Only a bare error with neither is read by its text, as the CLI wrote it. A lost login is read from the typed fields
+            // first (a 401, or an api_error naming a credential or token), then from the CLI's words; the run is held, never failed.
+            if (isError) {
+              const typed = apiStatus === 401 || LOST_API_ERROR.test(apiError ?? '');
+              const stopped = /^error_/.test(stream.subtype ?? '');
+              const lost = typed || (!stopped && CLAUDE_AUTH_TEXT.test(String(result)));
+              const broke = !lost && !stopped && CLAUDE_CREDIT_TEXT.test(String(result));
+              if (lost) authLost(); // the next call asks Claude again whether it is signed in
+              throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof, ...(lost ? { claudeAuth: true, kind: 'transient' } : broke ? { claudeCredit: true, kind: 'transient' } : apiStatus ? { status: apiStatus } : stopped ? { kind: 'fatal' } : {}) });
+            }
+          }
+          try { r = parseResult(text); break; }
+          catch (e) {
+            const session = stream?.sessionId;
+            if (resends >= RESULT_RESENDS || !spec.resume || !session) throw Object.assign(e, { kind: 'fatal', shape: true, ...(proof ? { proof } : {}) });
+            said = await call(resendPrompt(e.message), { ...opts, resume: session });
           }
         }
-        const r = parseResult(text);
-        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'waiting' ? { waiting: { on: [r.waitsOn ?? []].flat(), reason: r.result ?? '' } } : {}), ...(r.status === 'moved' ? { moved: { repo: typeof r.repo === 'string' ? r.repo.trim() : '', reason: r.result ?? '' } } : {}), ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, ...(typeof r.body === 'string' && r.body.trim() ? { body: r.body } : {}), choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.multi ? { multi: true } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(typeof r.command === 'string' && r.command.trim() ? { command: r.command } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
+        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'waiting' ? { waiting: { on: [r.waitsOn ?? []].flat(), reason: r.result ?? '' } } : {}), ...(r.status === 'moved' ? { moved: { repo: typeof r.repo === 'string' ? r.repo.trim() : '', reason: r.result ?? '' } } : {}), ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, ...(typeof r.body === 'string' && r.body.trim() ? { body: r.body } : {}), choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.multi ? { multi: true } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
         // The run's worktree branch holds the commits, whatever branch the agent names. One the agent moved to another branch stops the run:
         // the engine pushes only the branch it made. With no worktree only the engine's own branch name stands.
         if (dir) {

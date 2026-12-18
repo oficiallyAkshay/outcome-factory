@@ -145,7 +145,7 @@ test('an outbound-screen stop on a pick raises its own question and does not fai
   const q = db.openQuestion('OSS-2');
   assert.ok(q?.body.screen, 'the screen question is open');
   assert.equal((await filed()).length, 0);
-  answer(db, 'OSS-2', { round: q.round, choice: 'Approve', text: '' });
+  answer(db, 'OSS-2', { round: q.round, choice: 'Send them', text: '' });
   assert.equal((await go()).state, 'done');
   assert.equal((await filed()).length, 1);
 });
@@ -170,20 +170,13 @@ function fakeLinear({ states = [{ id: 'st-backlog', name: 'Backlog', type: 'back
   return { fetchImpl, calls };
 }
 
-test('Linear create files a pick in the Backlog state with its repo label', async () => {
+test('Linear create files every ticket in To Do, never Backlog, with its repo label', async () => {
   const f = fakeLinear();
   const t = linear({ apiKey: 'k', team: 'OSS', fetchImpl: f.fetchImpl });
   await t.create({ title: 'a-finding', body: 'text', parent: 'OSS-1', key: 'pick:OSS-2:1:a-finding', backlog: true, repo: 'ensemble' });
   const input = f.calls.find(c => /issueCreate/.test(c.query)).variables.input;
-  assert.equal(input.stateId, 'st-backlog');
+  assert.equal(input.stateId, 'st-todo');
   assert.deepEqual(input.labelIds, ['label-repo:ensemble']);
-});
-
-test('Linear create refuses a Backlog filing when the team has no Backlog state', async () => {
-  const f = fakeLinear({ states: [{ id: 'st-todo', name: 'Todo', type: 'unstarted' }] });
-  const t = linear({ apiKey: 'k', team: 'OSS', fetchImpl: f.fetchImpl });
-  await assert.rejects(t.create({ title: 'x', parent: 'OSS-1', key: 'k1', backlog: true }), /no Backlog state/);
-  assert.equal(f.calls.some(c => /issueCreate/.test(c.query)), false, 'nothing was created');
 });
 
 test('Linear roles reads the role-record links of the issue', async () => {

@@ -1,7 +1,8 @@
 # Pages workflow template. Lives in the package's own repo only, as .github/workflows/pages.yml.
 # Deploys the homepage and What's new of the static folder site/ to GitHub Pages: by hand, on a merge that changes site/,
 # after each numbers run, so the footer bar shows fresh numbers, and after each release, so What's new lists its notes.
-# The numbers file is copied from its store branch into site/numbers.json; the latest release's notes feed into site/notes.json.
+# The numbers file is copied from its store branch into site/numbers.json; the latest release's notes feed into site/notes.json,
+# and each release picture it links into site/notes/<tag>/.
 # Every step after the checkout is skipped unless site/index.html exists
 # (hashFiles needs the checkout and is not available in a job-level if, so the guard sits on each step).
 # Read-only token apart from the two permissions Pages needs; no secret, no publish.
@@ -58,6 +59,18 @@ jobs:
         run: |
           gh release download --repo "$GITHUB_REPOSITORY" --pattern notes.json --dir site --clobber \
             || echo "No notes feed yet: What's new says it could not load the notes"
+          # GitHub serves a release file as application/octet-stream with no CORS headers, so no browser draws it in an <img>.
+          # Copy each release picture the feed links to site/notes/<tag>/<file>; site/whats-new.js links that copy.
+          if [ -f site/notes.json ]; then
+            node -e '
+              const re = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/([\w.-]+)\/([\w.-]+)$/;
+              const feed = JSON.parse(require("fs").readFileSync("site/notes.json", "utf8"));
+              for (const e of feed.entries ?? []) { const m = re.exec(e.picture ?? ""); if (m) console.log(m[1] + " " + m[2]); }
+            ' | sort -u | while read -r tag file; do
+              gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir "site/notes/$tag" --clobber \
+                || echo "Could not copy $tag/$file: its note shows no picture"
+            done
+          fi
       - name: Publish the homepage and what it loads
         if: hashFiles('site/index.html') != ''
         # Only the homepage and What's new are public. Design labs and earlier homepages stay in site/ but are left out.
@@ -78,6 +91,7 @@ jobs:
             ../_site/
           if [ -f numbers.json ]; then cp numbers.json ../_site/; fi
           if [ -f notes.json ]; then cp notes.json ../_site/; fi
+          if [ -d notes ]; then cp -R notes ../_site/; fi
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
         if: hashFiles('site/index.html') != ''
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

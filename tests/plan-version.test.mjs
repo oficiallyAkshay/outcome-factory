@@ -64,7 +64,7 @@ test('the same bytes asked again keep their version, and a plan not approved put
   const db = setup();
   const d = doc(db, '# Pause mark\none\n');
   asked(db, [d]);
-  answer(db, 'P', { round: 1, choice: WAYS[2].label });
+  answer(db, 'P', { round: 1, choice: WAYS[1].label, text: 'Check the numbers once more.' });
   asked(db, [d]);
   assert.equal(db.openQuestion('P').body.attachments[0].version, 1);
   answer(db, 'P', { round: 2, choice: WAYS[2].label });

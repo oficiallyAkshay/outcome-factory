@@ -5,7 +5,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { schedule, explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
-import { writeItem } from './layout.mjs';
+import { readLayout, writeItem } from './layout.mjs';
 import { createHooks, trackerHealth, readRaw } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
 import { planGoal, REVIEW_JOB } from './outcomes.mjs';
@@ -24,6 +24,7 @@ import { createMeters } from './meters.mjs';
 import { readImpact, liveReaders } from './impact.mjs';
 import { chat } from './chat.mjs';
 import { lineRow } from './db.mjs';
+import { lineTree, lineProofs } from './proof.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -36,7 +37,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.15';
+const API_VERSION = '0.9.17';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -126,18 +127,20 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
     for (const k of kind === undefined ? Object.keys(sources) : sources[kind] ? [kind] : []) dirty.add(k);
     schedule();
   };
+  function signal(text) {
+    if (!clients.size) return;
+    try {
+      if (dirty.size) read();
+      const t = text(db.bumpChange());
+      for (const c of clients) send(c, t);
+    } catch { /* a busy database: the client's next poll or the next change covers it */ }
+  }
   return {
     // State that is no row (pause, lane layout or mode, a config reload) changed: send `config` with a new number from the one
     // counter, then `board`, so a client reloads the views that depend on it. Rows already waiting go first, so the ids stay in order.
-    config() {
-      if (!clients.size) return;
-      try {
-        if (dirty.size) read();
-        const change = db.bumpChange();
-        const text = frame(change, 'config', { change }) + frame(change, 'board', { change });
-        for (const c of clients) send(c, text);
-      } catch { /* a busy database: the client's next poll or the next change covers it */ }
-    },
+    config() { signal(change => frame(change, 'config', { change }) + frame(change, 'board', { change })); },
+    // A work stream's layout was written: send `layout` naming the stream, so a client reloads that stream's layout.
+    layout(stream) { signal(change => frame(change, 'layout', { change, stream })); },
     add(res, from = null) {
       if (!clients.size) {
         mark = top(); db.on('change', onChange);
@@ -212,7 +215,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const change = db.meta('change'), paused = isPaused(), at = Date.now();
     if (placeMemo && placeMemo.change === change && placeMemo.paused === paused && at - placeMemo.at < 2000) return placeMemo.ctx;
     const all = db.tickets();
-    const ctx = { B: board(db, L, all), isHead: headTest(), why: explainer(db, L, { paused, all }), now: nowOf(db, labelOf), filed: db.filedOutcomes() };
+    const ctx = { B: board(db, L, all), isHead: headTest(), why: explainer(db, L, { paused, all }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
     placeMemo = { change, paused, at, ctx };
     return ctx;
   };
@@ -224,9 +227,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const inside = new Set(under(t.id));
     return ![...inside].some(id => (db.ticket(id)?.blockers ?? []).some(b => !inside.has(b) && db.ticket(b) && B.place.get(outcomeKey(db.ticket(b)))?.done === false));
   };
-  const placed = (tickets, { B, isHead, why, now, filed } = placeCtx()) => tickets.map(t => {
+  const placed = (tickets, { B, isHead, why, now, filed, stops } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));
-    const out = { ...t, roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [] };
+    const out = { ...t, roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
     return p && isHead(t) ? { ...out, order: p.pos, holdsWork: holdsWork(t, B) } : out;
   });
   const outcomeKeyOf = (id, ctx) => {
@@ -234,9 +237,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const t = db.ticket(id);
     return t && ctx.isHead(t) ? outcomeKey(t) : null;
   };
+  const pictures = new Map(); // note pictures read from the release, by tag/name (GET /api/notes/pictures/:tag/:name)
   const updater = () => { if (!updates) throw httpError(409, 'this engine has no updater'); return updates; };
 
   const streamOf = id => { if (!L.lanes.some(l => l.id === id)) throw httpError(404, 'no work stream'); return id; };
+  // One layout item written or taken away; only an accepted write sends `layout` on the stream (a refusal throws first).
+  const writeLayout = ({ id, kind, item }, value) => {
+    const out = { stream: streamOf(id), ...writeItem(db, id, kind, item, value) };
+    watcher.layout(id);
+    return out;
+  };
   const routes = [
     { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
     // Updates, for the app: is a newer engine out, install it now (even when auto is off), and the auto switch.
@@ -249,6 +259,24 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       let feed;
       try { feed = await updater().notes(); } catch (e) { if (e.apiError) throw e; throw httpError(502, `the notes feed could not be read: ${e.message ?? e}`); }
       json(res, 200, { entries: notesSince(feed, since) });
+    } },
+    // A note's picture (a release file the feed links), served as an svg so the What's new page draws it: GitHub serves it as
+    // octet-stream, which no browser draws in an <img>. Open like a blob, so an <img> needs no token; it reads only the
+    // repository's own release files. Kept in memory (at most 64), as a release file does not change; a sandbox CSP stops any script.
+    { method: 'GET', path: '/api/notes/pictures/:tag/:name', handler: async ({ params, res }) => {
+      const { tag, name } = params;
+      if (!/^[\w.-]{1,64}$/.test(tag) || /^\.+$/.test(tag) || !/^[\w.-]{1,200}\.svg$/.test(name)) throw httpError(400, 'a picture is a release tag and an .svg file name');
+      const key = `${tag}/${name}`;
+      let data = pictures.get(key);
+      if (!data) {
+        const read = updater().picture;
+        if (!read) throw httpError(409, 'this engine cannot read note pictures');
+        try { data = await read(tag, name); } catch (e) { throw e.apiError ? e : httpError(e.status === 404 ? 404 : 502, `the picture could not be read: ${e.message ?? e}`); }
+        if (pictures.size >= 64) pictures.delete(pictures.keys().next().value);
+        pictures.set(key, data);
+      }
+      res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox" });
+      res.end(data);
     } },
     { method: 'PUT', path: '/api/update/auto', handler: async ({ req, res }) => {
       const { auto } = await body(req);
@@ -270,7 +298,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      json(res, 200, { ...placed([t])[0], entries: db.entries(params.id), runs: db.runsOf(params.id) });
+      json(res, 200, { ...placed([t])[0], lines: lineProofs(db.lines(t.id), l => db.samples(t.id, l.line), db.now()), entries: db.entries(params.id), runs: db.runsOf(params.id) });
     } },
     // An outcome's done report, its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache).
     { method: 'GET', path: '/api/reports/:outcome', handler: async ({ params, res }) => {
@@ -504,13 +532,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     // A work stream graph's display layout (src/layout.mjs): read whole, written one card, frame or note at a time. A write that breaks a
     // frame rule is 409 layout_refused, carrying the stored layout for the client to load.
-    { method: 'GET', path: '/api/streams/:id/layout', handler: ({ params, res }) => json(res, 200, { stream: streamOf(params.id), ...db.layout(params.id) }) },
+    { method: 'GET', path: '/api/streams/:id/layout', handler: ({ params, res }) => json(res, 200, { stream: streamOf(params.id), ...readLayout(db, params.id) }) },
     { method: 'PUT', path: '/api/streams/:id/layout/:kind/:item', handler: async ({ params, req, res }) => {
       const item = await body(req);
-      json(res, 200, { stream: streamOf(params.id), ...writeItem(db, params.id, params.kind, params.item, item) });
+      json(res, 200, writeLayout(params, item));
     } },
-    { method: 'DELETE', path: '/api/streams/:id/layout/:kind/:item', handler: ({ params, res }) =>
-      json(res, 200, { stream: streamOf(params.id), ...writeItem(db, params.id, params.kind, params.item, null) }) },
+    { method: 'DELETE', path: '/api/streams/:id/layout/:kind/:item', handler: ({ params, res }) => json(res, 200, writeLayout(params, null)) },
     // The Chat tab of an outcome as an AI SDK UI message stream (protocol v1): a fresh agent session with the outcome's read context. It
     // answers, and it may file one ticket or one outcome under this outcome (src/chat.mjs); it has no other write.
     { method: 'POST', path: '/api/outcomes/:id/chat', handler: async ({ params, req, res, signal }) => {
@@ -623,6 +650,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!configFile) throw httpError(409, 'no config file');
       json(res, 200, await choose(tools, configFile, params.role, (await body(req)).tool ?? null, { signal }));
     } },
+    // The tree of an outcome's Done-when lines: each line with its parents (the lines its After row names) and its children.
+    { method: 'GET', path: '/api/outcomes/:id/lines', handler: ({ params, res }) => {
+      const lines = db.lines(params.id);
+      if (!db.ticket(params.id) && !lines.length) throw httpError(404, 'no outcome');
+      json(res, 200, lineTree(lines));
+    } },
     { method: 'GET', path: '/api/metrics', handler: ({ url, res }) => {
       const ticket = url.searchParams.get('ticket');
       if (!ticket) throw httpError(400, 'ticket is required');
@@ -716,6 +749,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       p = url.pathname;
       if (p.startsWith('/hooks/') && req.method === 'POST') return await hooks(req, res, p.slice(7));
       const blob = req.method === 'GET' && /^\/api\/blobs\/[^/]+$/.test(p); // its SHA-256 is the capability: a link in a comment or an <img> works, on the public address too
+      const picture = req.method === 'GET' && /^\/api\/notes\/pictures\/[^/]+\/[^/]+$/.test(p); // a public release file: an <img> on the What's new page needs no token
       if (!blob && !LOOPBACK_HOST.test(req.headers.host ?? '')) return fail(res, httpError(403, 'host not allowed'));
       if (p.startsWith('/api/')) {
         const origin = allowOrigin(req.headers.origin, req.headers.host);
@@ -738,10 +772,10 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         if (!hit) return fail(res, httpError(405, 'method not allowed'), { allow: matches.map(x => x.r.method).join(', ') });
         // A write from a page on another origin is refused, not only unanswered: CORS hides the reply, the request would still run.
         if (req.method !== 'GET' && req.headers.origin && !origin) return fail(res, httpError(403, 'origin not allowed'));
-        // With a token set, every /api/ route needs it, reads included; only the version probe and a blob are open.
+        // With a token set, every /api/ route needs it, reads included; only the version probe, a blob and a note's picture are open.
         const sent = Buffer.from(String(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : '')));
         const want = Buffer.from(`Bearer ${token}`);
-        if (token && !(blob || (req.method === 'GET' && p === '/api/version')) && !(sent.length === want.length && timingSafeEqual(sent, want))) return fail(res, httpError(401, 'token missing or wrong'));
+        if (token && !(blob || picture || (req.method === 'GET' && p === '/api/version')) && !(sent.length === want.length && timingSafeEqual(sent, want))) return fail(res, httpError(401, 'token missing or wrong'));
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
         const guard = guards.get(`${hit.r.method} ${hit.r.path}`);
         return await (guard ? guarded(guard, hit.r.handler, { req, res, url, params }) : hit.r.handler({ req, res, url, params }));

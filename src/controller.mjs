@@ -11,16 +11,19 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone } from './router.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings } from './watch.mjs';
+import { proofLooks, proofDue } from './proof-watch.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs';
 import { waitsOnJoin, askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
+import { proofAuditStep, DONE_KEY } from './proof-audit.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport } from './report.mjs';
+import { JOB as WATCH_JOB } from './posthog-watch.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT } from './error-kind.mjs';
 
 // The four answers to a status question, and the meaning each saves for the status (adapters/tracker/core.mjs statusMap).
@@ -78,6 +81,8 @@ export function createController(db, cfg) {
   const mono = cfg.mono ?? (() => performance.now());
   const clockJump = pol('clockJump');
   let lastWall = null, lastMono = null, graceUntil = 0;
+  // When the engine last came out of a pause: a look that fell due during the pause is not late (src/watch.mjs lookLate).
+  let wasPaused = paused, resumed = 0;
   const pausedUntil = () => db.capacityUntil() ?? 0;
   const gate = cfg.onGate ?? (() => {});
   db.on('change', k => { if (k === 'gate') gate(); });
@@ -307,8 +312,12 @@ export function createController(db, cfg) {
   // Running work matches the owner's order at once: a build a fresh plan does not pick (its outcome must now wait on a
   // blocker, or work placed higher takes its slot) is withdrawn. Its worktree keeps its commits, its ticket is ready again,
   // and its next run carries on from that branch. The tracker stopping the ticket stops it for good. Kept: a run with a pull
-  // request (it merges), an outcome's own run while only its open children hold it, and a run whose agent work is over (agentDone).
-  // A waiting run holds no slot.
+  // request (it merges), an outcome's own run while only its open children hold it, a run whose agent work is over (agentDone), and
+  // a watcher's look: its apply step judges the line at wait, the watch then holds the ticket, and a withdraw there left the look's
+  // findings unasked (live, 2026-12-13: 20 of 21). A waiting run holds no slot.
+  // A stop the owner reads on the ticket: why the engine stopped this run and when (the entry's time). It is no failure and counts
+  // nothing: the ticket is ready again, and its API data carries the stop as `stopped` until its next run starts (db.stops).
+  const recordStop = (r, reason, on, outcome) => db.addEntry({ ticket: r.ticket, kind: 'stopped', key: `stopped:${r.id}`, body: { run: r.id, reason, on, ...(outcome && { outcome }) } });
   function withdraw() {
     const keep = new Set(ideal(db, inMode('live')).map(p => p.ticket.id));
     const checking = checkingRuns(db);
@@ -316,13 +325,15 @@ export function createController(db, cfg) {
     for (const r of db.runsIn('running', 'interrupted')) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null) || keep.has(t.id)) continue;
-      const own = r.job === FILING_JOB || r.job === REPORT_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
+      const own = r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
       if (moves(r) && (db.pr(r.id) !== null || own || agentDone(db, r))) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn' })) continue;
-      const sign = !byTracker && holdReason(db, { ...t, stage: 'ready' })?.code === 'signed';
-      log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : sign ? 'a stop sign holds it; its commits are kept' : 'the order changed: it waits for its turn'}`);
+      const hold = byTracker ? null : holdReason(db, { ...t, stage: 'ready' });
+      if (hold?.code === 'signed') recordStop(r, 'sign', [hold.sign]);
+      else if (hold?.code === 'blocked') recordStop(r, hold.outcome ? 'outcome' : 'blocker', hold.open, hold.outcome);
+      log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : hold?.code === 'signed' ? 'a stop sign holds it; its commits are kept' : hold?.code === 'blocked' ? hold.text : 'the order changed: it waits for its turn'}`);
     }
   }
 
@@ -332,6 +343,7 @@ export function createController(db, cfg) {
   async function hold() {
     for (const r of db.runsIn('running', 'interrupted')) {
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', { reason: 'withdrawn' })) continue;
+      recordStop(r, 'pause', []);
       log(`${r.ticket} withdrawn: paused`);
     }
     await disarmArmed([...OPEN_RUN, 'cancelled'], 'paused');
@@ -428,7 +440,8 @@ export function createController(db, cfg) {
 
   async function tick() {
     if (!paused) disarmedHold.clear();
-    if (paused) { readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
+    if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
+    if (wasPaused) { wasPaused = false; resumed = db.now(); }
     readEvents();
     holdAdopted();
     withdraw();
@@ -447,7 +460,14 @@ export function createController(db, cfg) {
     if (stopping) return 0;
     if (db.now() < pausedUntil()) return 0;
     // A watcher whose look is missed, also while the engine was down (the first tick is at start), asks the owner once per gap.
-    try { await bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy })); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
+    try { await bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed)); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
+    // A proof line with no reading past its time plus grace is marked late and asks the owner once per gap (src/proof-watch.mjs).
+    try { await bound(proofLooks(db, adapters, rules, resumed)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
+    // The proof audit runs beside the tick, one outcome at a time, until every open outcome is audited once (src/proof-audit.mjs).
+    if (!chores.has(DONE_KEY) && adapters.agent?.complete && db.kv(DONE_KEY) === null) {
+      chores.set(DONE_KEY, proofAuditStep(db, adapters, { parentJob: adapters.tracker?.parentJob })
+        .then(o => o && db.wake(), e => log(`proof audit not run: ${e.message ?? e}`)).finally(() => chores.delete(DONE_KEY)));
+    }
     db.setCapacityUntil(null);
     const wall = db.now(), m = mono();
     if (lastWall != null && (wall - lastWall) - (m - lastMono) > clockJump) {
@@ -533,6 +553,7 @@ export function createController(db, cfg) {
     } catch (e) { log(`stuck work not checked: ${e.message ?? e}`); }
     // The owner's answers on watch findings file their fix tickets before the picks (src/watch.mjs).
     try { const filing = answerFindings(db, adapters); if (filing) await bound(filing); } catch (e) { log(`watch findings not filed: ${e.message ?? e}`); }
+    if (!room) started += startLooks();
     const picks = schedule(db, heated(layoutOf(lanes, slots, pools)), { busy: load?.busy || !!room || outage });
     for (const { ticket, lane } of picks) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
@@ -572,6 +593,26 @@ export function createController(db, cfg) {
       if (!began) continue;
       log(`${holder} filing run ${runId}: an audit's approved picks wait`);
       launch(runId); n++; working++;
+    }
+    return n;
+  }
+
+  // A watcher's look that is due (src/watch.mjs: its next look, set by the last look that judged its line) starts at once, beside the
+  // slots, like a filing or report run: a short code run, which a full queue must not push past its next look. A look withdrawn or
+  // cancelled before its apply judged the line keeps the earlier next look, so the next one starts on this tick. Only a watcher that
+  // has looked once: its first look takes a slot like any start.
+  function startLooks() {
+    if (!runbooks[WATCH_JOB]) return 0;
+    const busy = new Set(db.openRuns().map(r => r.ticket));
+    let n = 0, route;
+    for (const id of db.watched().keys()) {
+      const t = db.ticket(id);
+      if (!t || t.job !== WATCH_JOB || t.intent !== 'open' || busy.has(id) || holdReason(db, t)) continue;
+      route ??= board(db, layoutOf(lanes, slots, pools)).route;
+      const runId = `${id}#${db.now()}-${++seq}`;
+      if (!db.startRun({ id: runId, ticket: id, job: WATCH_JOB, lane: route(t) ?? t.lane ?? null, ttl, owner, runbook: runbookOf(WATCH_JOB) })) continue;
+      log(`${id} look ${runId}: its next look is due`);
+      launch(runId); n++;
     }
     return n;
   }
@@ -644,8 +685,10 @@ export function createController(db, cfg) {
     const watch = paused || idle ? null : watchDue(db);
     if (watch != null) at.push(watch);
     // A watcher's look that counts as missed raises its alarm on this timer (src/watch.mjs), with no event to wake the loop.
-    const missed = paused || idle ? null : missedDue(db, now, { ...DEFAULT_POLICY, ...policy });
+    const missed = paused || idle ? null : missedDue(db, now, { ...DEFAULT_POLICY, ...policy }, resumed);
     if (missed != null) at.push(missed);
+    const proofLate = paused || idle ? null : proofDue(db, now, resumed);
+    if (proofLate != null) at.push(proofLate);
     const moves = mover();
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
       if (holdsWork(db, r.ticket) || !moves(r)) continue;

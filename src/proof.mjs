@@ -1,0 +1,227 @@
+// A Done-when line's Proof and After rows and its proof state, a leaf like due.mjs (the kernel imports only leaves): no engine file is imported here.
+//   Proof: <Hold|Reach|Match|Happen> <=|!=|<|<=|>|>=> <number> [unit]; <N> <minutes|hours|days|weeks>; <source>; <trigger>
+//   trigger: Clock daily HH:MM | Clock weekly <Weekday> HH:MM | Clock every <N> <minutes|hours|days> | Event <event-name>
+//   After: <line key>[, <line key> ...]
+// Each reader returns data, or { reason } when its row cannot be read. A line with no Proof row has no proof.
+// How a prompt asks for a Proof row (the planner, the review, the proof audit): one text, so each writes what readProof reads.
+export const PROOF_FORM = 'A Proof row is one row under its line: `Proof: <kind> <comparison> <number> [unit]; <N> <minutes|hours|days|weeks>; <source>; <trigger>`. '
+  + 'The kind is Hold (the target holds on every reading across the window), Reach (one reading reaches the target within the window), '
+  + 'Match (a read value equals the target across the window) or Happen (one reading shows it happened: `>= 1`). The comparison is one of =, !=, <, <=, >, >=. '
+  + 'The source is where a reader looks (a page, a command, a report). The trigger is `Clock daily HH:MM`, `Clock weekly <Weekday> HH:MM`, '
+  + '`Clock every <N> <minutes|hours|days>` or `Event <event-name>`. Example: `Proof: Reach >= 15 merged PRs; 30 days; GitHub state of the README pull requests; Clock daily 09:00`.';
+// When a line needs one, in the same words for each prompt.
+export const NEEDS_PROOF = 'A line needs a Proof row when merged code alone cannot prove it: a count that grows, a value read from a live system, '
+  + 'a thing a person or time must do, or a state that must keep holding after the merge. A line a merged change shows by itself (a test, a file, a screen it adds) needs none.';
+// A Proof row's text after `Proof:` read alone.
+export const readRow = row => readProof(`Proof: ${row ?? ''}`);
+const MS = { minute: 60_000, hour: 3_600_000, day: 86_400_000, week: 604_800_000 };
+const KINDS = ['Hold', 'Reach', 'Match', 'Happen'];
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const CMP = { '=': '=', '==': '=', '!=': '!=', '≠': '!=', '<': '<', '<=': '<=', '≤': '<=', '>': '>', '>=': '>=', '≥': '>=' };
+const KEY = /^[a-z0-9][a-z0-9-]*$/;
+
+const title = w => w[0].toUpperCase() + w.slice(1).toLowerCase();
+const unitOf = w => { const u = /^(minute|hour|day|week)s?$/i.exec(w ?? ''); return u && u[1].toLowerCase(); };
+
+// The rows of one label in a line's text: each starts a line, after an optional list mark.
+function rows(text, label) {
+  const re = new RegExp(`^[ \\t]*(?:[-*][ \\t]+)?${label}:(.*)$`, 'gim');
+  return [...String(text ?? '').matchAll(re)].map(m => m[1].trim());
+}
+
+function only(text, label) {
+  const found = rows(text, label);
+  if (found.length > 1) return { reason: `${found.length} ${label} rows; a line has at most one` };
+  if (!found.length) return { none: true };
+  if (!found[0]) return { reason: `the ${label} row is empty` };
+  return { row: found[0] };
+}
+
+function schedule(words) {
+  const [head, ...rest] = words;
+  const at = t => (/^([01]\d|2[0-3]):[0-5]\d$/.test(t ?? '') ? t : null);
+  if (/^daily$/i.test(head ?? '') && rest.length === 1 && at(rest[0])) return { every: 1, unit: 'day', at: rest[0], day: null };
+  if (/^weekly$/i.test(head ?? '') && rest.length === 2 && DAYS.includes(title(rest[0])) && at(rest[1])) {
+    return { every: 7, unit: 'day', at: rest[1], day: title(rest[0]) };
+  }
+  const n = Number(rest[0]), unit = unitOf(rest[1]);
+  if (/^every$/i.test(head ?? '') && rest.length === 2 && Number.isInteger(n) && n > 0 && unit && unit !== 'week') {
+    return { every: n, unit, at: null, day: null };
+  }
+  return null;
+}
+
+function trigger(part) {
+  const [type, ...words] = part.split(/\s+/);
+  if (/^clock$/i.test(type)) {
+    const s = schedule(words);
+    return s ? { type: 'Clock', schedule: s } : { reason: `the Clock schedule "${words.join(' ')}" is not "daily HH:MM", "weekly <weekday> HH:MM" or "every <N> <minutes|hours|days>"` };
+  }
+  if (/^event$/i.test(type)) {
+    return words.length === 1 && /^[a-z0-9][a-z0-9._:-]*$/i.test(words[0]) ? { type: 'Event', event: words[0] }
+      : { reason: `the Event trigger needs one event name, not "${words.join(' ')}"` };
+  }
+  return { reason: `the trigger "${part}" is neither Clock nor Event` };
+}
+
+// The line's Proof row: { proof: null } with none, { proof } when it reads, else { reason }.
+export function readProof(text) {
+  const one = only(text, 'Proof');
+  if (one.none) return { proof: null };
+  if (one.reason) return one;
+  const parts = one.row.split(';').map(p => p.trim());
+  if (parts.length !== 4) return { reason: `the Proof row has ${parts.length} parts; it needs 4 parts: measure; window; source; trigger` };
+  const [measure, span, source, when] = parts;
+  const m = /^(\S+)\s+(\S+)\s*(\S*)\s*(.*)$/.exec(measure);
+  const kind = m && KINDS.find(k => k.toLowerCase() === m[1].toLowerCase());
+  if (!kind) return { reason: `the kind "${m?.[1] ?? measure}" is not one of ${KINDS.join(', ')}` };
+  const comparison = CMP[m[2]];
+  if (!comparison) return { reason: `the comparison "${m[2]}" is not one of =, !=, <, <=, >, >=` };
+  const number = m[3] === '' ? NaN : Number(m[3]);
+  if (!Number.isFinite(number)) return { reason: `the number "${m[3]}" is not a number` };
+  const w = /^(\d+)\s+(\S+)$/.exec(span), wUnit = unitOf(w?.[2]), count = Number(w?.[1]);
+  if (!w || !wUnit || !(count > 0)) return { reason: `the window "${span}" is not "<N> <minutes|hours|days|weeks>" with N above 0` };
+  if (!source) return { reason: 'the source is empty' };
+  const t = trigger(when);
+  if (t.reason) return t;
+  return { proof: { kind, comparison, number, unit: m[4] || null, window: { count, unit: wUnit, ms: count * MS[wUnit] }, source, trigger: t } };
+}
+
+// The line's After row: the keys of the lines it depends on, { after: [] } with none, else { reason }.
+export function readAfter(text) {
+  const one = only(text, 'After');
+  if (one.none) return { after: [] };
+  if (one.reason) return one;
+  const keys = one.row.split(/[\s,]+/).filter(Boolean).map(k => k.replace(/^\[(.*)\]$/, '$1'));
+  const badKey = keys.find(k => !KEY.test(k));
+  if (badKey) return { reason: `"${badKey}" is not a line key (lowercase letters, digits and dashes)` };
+  const twice = keys.find((k, i) => keys.indexOf(k) !== i);
+  if (twice) return { reason: `the After row names "${twice}" twice` };
+  return { after: keys };
+}
+
+// A proof line's state from its spec, its samples (db.samples: { value, made, unread? }) and the time now. Pure: it reads only
+// these, so nothing a review answers (a line result of met included) can move it. Returns { state, count, needed, reason }, where
+// state is one of STATES; null for a line with no proof. Options: since (when counting began, such as the merge: the clock for late
+// before any reading), checking (a review reads the proof now), paused (the engine is paused: nothing is late), grace (ms after a
+// check's time before it is late; 30 minutes), resumed (when the engine last came out of a pause: a Clock line's gap counts from
+// there at the earliest). A late result also gives `gap`: when its gap began (the last read sample, else since; for an Event line,
+// the unread sample), the key the owner is asked once by.
+//   Hold, Match: the target holds on consecutive readings that cover the window (Clock: window / period readings; Event: the run's
+//     first and last readings at least the window apart). A miss fails the line and restarts the count.
+//   Reach: one reading past the target. With none by the window after the first reading, the line fails.
+//   Happen: one reading that shows it occurred. It never fails.
+// An unread sample (or one with no number) is a missing reading: it counts toward late, never toward failed. A Clock line is late
+// when no read sample came within its period plus grace; an Event line is late when its newest sample is unread. Met stays met.
+export const STATES = ['needs proof', 'checking', 'met', 'failed', 'late'];
+export const GRACE_MS = 30 * 60_000;
+const TEST = { '=': (a, b) => a === b, '!=': (a, b) => a !== b, '<': (a, b) => a < b, '<=': (a, b) => a <= b, '>': (a, b) => a > b, '>=': (a, b) => a >= b };
+
+export function lineState(spec, samples, now, { since = null, checking = false, paused = false, grace = GRACE_MS, resumed = 0 } = {}) {
+  if (!spec) return null;
+  if (spec.reason) return { state: 'needs proof', count: 0, needed: null, reason: `the Proof row cannot be read: ${spec.reason}` };
+  const s = spec.trigger?.schedule, period = spec.trigger?.type === 'Clock' && s ? s.every * MS[s.unit] : null;
+  const runs = spec.kind === 'Hold' || spec.kind === 'Match';
+  const needed = runs ? (period ? Math.max(1, Math.round(spec.window.ms / period)) : null) : 1;
+  const all = (samples ?? []).filter(x => Number.isFinite(x?.made) && x.made <= now).sort((a, b) => a.made - b.made);
+  const read = all.filter(x => x.unread !== true && typeof x.value === 'number' && Number.isFinite(x.value));
+  const pass = x => TEST[spec.comparison](x.value, spec.number);
+  let count = 0, start = null, missed = null, met = null;
+  for (const x of read) {
+    if (pass(x)) {
+      if (!count) start = x.made;
+      count += 1; missed = null;
+      if (runs ? (period ? count >= needed : x.made - start >= spec.window.ms) : true) { met = x; break; }
+    } else if (runs) { count = 0; start = null; missed = x; }
+  }
+  const of = n => (needed ? `${n} of ${needed}` : `${n}`);
+  if (met) return { state: 'met', count, needed, reason: `${spec.kind}: met by the reading made ${iso(met.made)}` };
+  if (checking) return { state: 'checking', count, needed, reason: 'a review reads the proof now' };
+  if (missed) return { state: 'failed', count, needed, reason: `the reading made ${iso(missed.made)} gave ${missed.value}, not ${spec.comparison} ${spec.number}` };
+  if (spec.kind === 'Reach' && read.length && now - read[0].made > spec.window.ms) {
+    return { state: 'failed', count, needed, reason: `no reading reached ${spec.comparison} ${spec.number} within ${spec.window.count} ${spec.window.unit}s of the first` };
+  }
+  if (!paused) {
+    const last = read.at(-1)?.made ?? since;
+    if (period && last != null && now > Math.max(last, resumed) + period + grace) {
+      return { state: 'late', count, needed, gap: last, reason: `no reading since ${iso(last)}; one was due every ${s.every} ${s.unit}${s.every > 1 ? 's' : ''}` };
+    }
+    if (!period && all.length && all.at(-1).unread === true && all.at(-1) !== read.at(-1)) {
+      return { state: 'late', count, needed, gap: all.at(-1).made, reason: `the source could not be read at ${iso(all.at(-1).made)}` };
+    }
+  }
+  return { state: 'needs proof', count, needed, reason: runs ? `${of(count)} readings in a row` : 'no reading has met the target yet' };
+}
+const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+
+// The first time after `now` a Clock schedule (readProof's trigger.schedule) falls, in UTC: daily and weekly at their HH:MM, every N
+// minutes, hours or days from now.
+export function nextClock(s, now) {
+  if (!s.at) return now + s.every * MS[s.unit];
+  const [h, m] = s.at.split(':').map(Number), d = new Date(now);
+  let t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), h, m);
+  if (s.day) t += ((DAYS.indexOf(s.day) - new Date(t).getUTCDay() + 7) % 7) * MS.day;
+  while (t <= now) t += s.every * MS.day;
+  return t;
+}
+
+// The After rows of an outcome's lines ({ line, key, after }), checked as a set: a row that closes a cycle (a line after itself,
+// or after a line that is after it) is refused as { reason } on each line in the cycle. The other lines are returned as they are.
+export function checkAfter(lines) {
+  const parents = k => { const a = lines.find(l => l.key === k)?.after; return Array.isArray(a) ? a : []; };
+  // The path from a key back to itself along the After keys, or null when it has none.
+  const loop = start => {
+    const seen = new Set();
+    const walk = path => {
+      for (const p of parents(path.at(-1))) {
+        if (p === start) return [...path, p];
+        if (seen.has(p)) continue;
+        seen.add(p);
+        const found = walk([...path, p]);
+        if (found) return found;
+      }
+      return null;
+    };
+    return walk([start]);
+  };
+  const loops = lines.map(l => (l.key && Array.isArray(l.after) ? loop(l.key) : null));
+  return lines.map((l, i) => (loops[i] ? { ...l, after: { reason: `the After rows make a cycle: ${loops[i].join(' after ')}` } } : l));
+}
+
+// The tree of an outcome's lines: each line with the line numbers of its parents (its After keys that name a line) and of its
+// children. A line whose After row was refused has no parents and carries the reason.
+export function lineTree(lines) {
+  const num = new Map(lines.filter(l => l.key).map(l => [l.key, l.line]));
+  const parentsOf = l => (Array.isArray(l.after) ? l.after.map(k => num.get(k)).filter(n => n != null) : []);
+  return lines.map(l => ({
+    line: l.line, key: l.key ?? null, text: l.text, parents: parentsOf(l),
+    children: lines.filter(c => parentsOf(c).includes(l.line)).map(c => c.line),
+    ...(l.after?.reason ? { reason: l.after.reason } : {}),
+  }));
+}
+
+// When a Clock line turns late with no new reading (ms), for the engine's timer; null for an Event line or one with no clock yet.
+// Takes the same samples and options as lineState.
+export function lateAt(spec, samples, { since = null, grace = GRACE_MS, resumed = 0 } = {}) {
+  const s = spec?.trigger?.type === 'Clock' ? spec.trigger.schedule : null;
+  const last = (samples ?? []).filter(x => x?.unread !== true && typeof x?.value === 'number' && Number.isFinite(x.value)).reduce((m, x) => Math.max(m, x.made), -Infinity);
+  const from = Number.isFinite(last) ? last : since;
+  return s && from != null ? Math.max(from, resumed) + s.every * MS[s.unit] + grace + 1 : null;
+}
+
+// Each line of an outcome with its proof in one shape (GET /api/tickets/:id): `samples` (its readings, oldest first, from samplesOf),
+// `proofState` (lineState counted from its mark as the engine counts it: late and failed are two states), `nextCheck` (ms: a Clock
+// line's next scheduled time plus the grace time, else the stored next look of a line at wait; null for a met line and an Event line,
+// which is checked when its event comes) and `parents` (the numbers of the lines its After row names). A line with no proof gives
+// samples [], proofState null and parents from its After row.
+export function lineProofs(lines, samplesOf, now) {
+  const tree = lineTree(lines);
+  return lines.map((l, i) => {
+    const from = l.mark?.from ?? null;
+    const samples = l.proof ? samplesOf(l).map(({ line, ...s }) => s) : [];
+    const proofState = l.proof ? lineState(l.proof, samples.filter(x => from == null || x.made > from), now, { since: from ?? l.mark?.since ?? now }) : null;
+    const s = l.proof?.trigger?.type === 'Clock' ? l.proof.trigger.schedule : null;
+    const nextCheck = l.state === 'met' || l.proof?.trigger?.type === 'Event' ? null : s ? nextClock(s, now) + GRACE_MS : l.state === 'wait' ? l.next ?? null : null;
+    return { ...l, samples, proofState, nextCheck, parents: tree[i].parents };
+  });
+}

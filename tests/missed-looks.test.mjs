@@ -135,3 +135,34 @@ test('another question on the watcher replaces an open alarm', async () => {
   assert.equal(questions().length, 2);
   assert.equal(await missedLooks(db), 0, 'the same gap is not asked again');
 });
+
+// Looks keep a fixed slot (live, 2026-12-17: each gap was the interval plus the look's run time, so the slot drifted and the
+// "at most 4 hours between looks" line failed by seconds): the next look is due one interval after the last look started.
+test('the next look is due exactly one interval after the last look started, whatever its run time', async () => {
+  const { db, clock, state, engine, pass } = install();
+  const c = engine();
+  state.look = () => { clock.now += 65_000; return wait(240); }; // each look runs 65 seconds
+  await pass(c);
+  assert.equal(db.lines('G')[0].next, T0 + 240 * MIN, 'due 4 hours after the first look started, not after it ended');
+  clock.now = T0 + 240 * MIN;
+  await pass(c);
+  assert.equal(db.runsOf('G').length, 2, 'the second look ran in its slot');
+  assert.equal(db.lines('G')[0].next, T0 + 480 * MIN, 'and the slot did not drift');
+});
+
+// The engine was down past a slot (live, 2026-12-15 12:15 to 2026-12-16 02:59 UTC: no run of any ticket in between, and the note
+// came on the first tick after the start): the first tick posts the missed-look note and starts the look at once.
+test('a missed slot posts a missed-look note and runs the look on the first tick after the engine starts', async () => {
+  const { db, clock, engine, pass } = install();
+  await pass(engine());
+  clock.now = T0 + 14 * 60 * MIN + 44 * MIN;
+  const c = engine();
+  await c.tick();
+  const notes = db.keyed('missed:G:');
+  assert.equal(notes.length, 1, 'one missed-look note');
+  assert.equal(notes[0].at, clock.now, 'posted on the first tick');
+  assert.match(notes[0].body.text, /Watcher G missed its look: no good look since 2026-12-10 12:00 UTC/);
+  assert.equal(db.runsOf('G').length, 2, 'the same tick started the missed look');
+  await c.settle();
+  assert.equal(db.lines('G')[0].next, clock.now + 60 * MIN, 'the next slot counts from the look that ran');
+});

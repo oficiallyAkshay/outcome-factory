@@ -1,0 +1,65 @@
+// A RESULT line of the wrong shape goes back to the same agent session with the reason, and the agent sends it again with nothing
+// redone. Only a repeat reaches the owner, on the ticket's own question: a shape fault never waits on another ticket's question.
+// OSS-2709 lost a finished 2-hour run to one RESULT line whose "result" was an object, then waited 7 hours on OSS-2310 (2026-12-17).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { cliAgent, RESULT_RESENDS } from '../adapters/agent/cli.mjs';
+import { isShapeFault } from '../adapters/agent/result.mjs';
+import { open } from '../src/db.mjs';
+import { askFailure } from '../src/failure.mjs';
+
+const said = result => `${JSON.stringify({ type: 'system', subtype: 'init', session_id: 's1' })}\n${JSON.stringify({ type: 'result', subtype: 'success', result, session_id: 's1', total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 } })}\n`;
+const BAD = 'RESULT: {"status":"blocked","result":{"title":"Which drafts?"},"suggestion":"all","evidence":["x"]}';
+const GOOD = 'RESULT: {"status":"done","result":"19 drafts are ready"}';
+
+function agent(replies) {
+  const calls = [];
+  const a = cliAgent({ run: async (cmd, args, opts) => { calls.push({ args, input: opts.input }); return said(replies[Math.min(calls.length - 1, replies.length - 1)]); } });
+  return { a, calls };
+}
+
+test('a RESULT line of the wrong shape goes back to the same session, and the resent line is the result', async () => {
+  const { a, calls } = agent([BAD, GOOD]);
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(r.result, '19 drafts are ready');
+  assert.equal(calls.length, 2, 'one resend, no fresh run');
+  assert.ok(!calls[0].args.includes('--resume'));
+  assert.deepEqual(calls[1].args.slice(-2), ['--resume', 's1'], 'the same session');
+  assert.match(calls[1].input, /refused your RESULT line/);
+  assert.match(calls[1].input, /expected string, got object/);
+  assert.match(calls[1].input, /Do not redo any work/);
+});
+
+test('a shape that stays wrong fails after the resends, marked as a shape fault', async () => {
+  const { a, calls } = agent([BAD]);
+  await assert.rejects(a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape === true && e.kind === 'fatal' && isShapeFault(e.message));
+  assert.equal(calls.length, 1 + RESULT_RESENDS);
+});
+
+test('a CLI with no resume flag fails at once on a wrong shape', async () => {
+  const calls = [];
+  const a = cliAgent({ cmd: 'fake', args: [], output: 'text', run: async () => { calls.push(1); return 'RESULT: {"status":"done","result":{"x":1}}'; } });
+  await assert.rejects(a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape === true);
+  assert.equal(calls.length, 1);
+});
+
+test('a shape fault asks on its own ticket and never waits on the same fault of another ticket', async () => {
+  const db = open(':memory:');
+  for (const id of ['T-1', 'T-2']) { db.upsertTicket({ id, source: 'test', title: id, job: 'build', intent: 'open' }); db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); }
+  const error = 'invalid result: $.result: expected string, got object';
+  const one = await askFailure(db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error, kind: 'fatal' });
+  const two = await askFailure(db, { ticket: 'T-2', run: 'T-2#1', sid: 'build/make', error, kind: 'fatal' });
+  assert.equal(one.asked, 1);
+  assert.equal(two.asked, 1, 'its own question');
+  assert.equal(two.joins, undefined);
+  assert.ok(db.openQuestion('T-2'));
+});
+
+test('other faults still share one question', async () => {
+  const db = open(':memory:');
+  for (const id of ['T-1', 'T-2']) { db.upsertTicket({ id, source: 'test', title: id, job: 'build', intent: 'open' }); db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); }
+  const error = 'spawn git ENOENT';
+  await askFailure(db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error, kind: 'fatal' });
+  const two = await askFailure(db, { ticket: 'T-2', run: 'T-2#1', sid: 'build/make', error, kind: 'fatal' });
+  assert.deepEqual(two.joins, { ticket: 'T-1', round: 1 });
+});

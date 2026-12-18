@@ -1,8 +1,8 @@
 // Audit findings go to the owner as a pick. When an agent step ends with findings, the step does not finish: it opens one
 // multi-pick question (one option per finding, "None of these", "Something else") and waits. The owner's answer files the
 // picked findings as Backlog tickets under the ticket's conductor, and only then does the step end (owner, 2026-12-09).
-// Findings come from the result's `findings` list ({ key, title, problem, evidence, done, line, repo }); the older comment form
-// "Four findings for the owner to pick: (1) name: text (2) name: text" is read when there is no list.
+// Findings come from the result's `findings` list ({ key, title, problem, evidence, done, line, repo }); the comment form
+// "Four findings for the owner to pick: (1) name: text (2) name: text", which agents still write, is read when there is no list.
 import { fileTree } from './outcome-file.mjs';
 import { picksPlan, preferencesFor } from './filing.mjs';
 import { screenChildren } from './child.mjs';
@@ -24,9 +24,9 @@ export const clip = (s, n) => {
   return `${(at > 0 ? head.slice(0, at) : head).replace(/[\s,;:]+$/, '')}...`;
 };
 
-// Older results list their findings in free forms: "(1) name: text", "1. Title. Current: ...", "1 Title: ...". The loose reader
-// takes a numbered list that runs 1, 2, 3... with each number after a sentence start. Only the repair of finished tickets uses it:
-// a live step must carry a findings list, or the phrase "for the owner to pick:" with "(n) name: text" items.
+// A result that skips the `findings` list gives its findings in free forms: "(1) name: text", "1. Title. Current: ...", "1 Title: ...".
+// Agents still write them, so the loose reader stays: it takes a numbered list that runs 1, 2, 3... with each number after a sentence
+// start. The last step of a job that must ask the owner reads with it (src/runner.mjs), and so does the repair of finished tickets.
 const TAIL = /\s*(?:Lessons:|Fails:|Fails first|Recommendation:|Full list|CI time:|Tests:|No code changed|Nothing (?:is )?filed|RESULT:)[\s\S]*$/;
 function looseFindings(text) {
   const t = String(text ?? '');
@@ -147,16 +147,19 @@ export function picksOf(question, a) {
   for (const p of picks) if (p.label && !names.has(String(p.key).toLowerCase())) names.set(String(p.key).toLowerCase(), p.label); // the old slug still resolves
   const commas = [...names.keys()].filter(k => /[,;]/.test(k)).sort((x, y) => y.length - x.length);
   const found = [];
-  const tokens = [a?.choice, a?.text].flatMap(v => {
+  const pieces = [a?.choice, a?.text].flatMap(v => {
     let t = String(v ?? '');
     for (const k of commas) { const i = t.toLowerCase().indexOf(k); if (i >= 0) { found.push(names.get(k)); t = t.slice(0, i) + ';' + t.slice(i + k.length); } }
     return t.split(/[;\n,]+/);
-  }).map(v => names.get(String(v ?? '').toLowerCase().trim())).filter(Boolean).concat(found);
-  if (tokens.includes(NONE)) return { keys: [], other: '', none: true, unread: false };
+  });
+  const tokens = pieces.map(v => names.get(String(v ?? '').toLowerCase().trim())).filter(Boolean).concat(found);
+  // words: what he wrote besides the labels. A pick with words is a change he asks for, not a pick (owner, 2026-12-16).
+  const words = pieces.filter(v => !names.has(String(v ?? '').toLowerCase().trim()) && /[\p{L}\p{N}]/u.test(v)).map(v => v.trim()).join('\n');
+  if (tokens.includes(NONE)) return { keys: [], other: '', none: true, unread: false, words };
   const keyOf = l => picks.find(p => (p.label ?? p.key) === l)?.key ?? l;
   const keys = [...new Set(tokens.filter(l => l !== ELSE).map(keyOf))];
   const other = tokens.includes(ELSE) ? String(a?.text ?? '').replace(new RegExp(ELSE, 'ig'), '').trim() : '';
-  return { keys, other, none: false, unread: !keys.length && !other };
+  return { keys, other, none: false, unread: !keys.length && !other, words: other ? '' : words };
 }
 
 // An open pick question that was asked with slug labels (no label on its picks) gets a reader's view with readable labels: the entry
@@ -166,14 +169,11 @@ export function backfillPickLabels(db) {
   for (const r of db.raw.prepare(`SELECT ticket, round FROM entries WHERE kind='question' AND body LIKE '%"picks"%'`).all()) {
     const open = db.openQuestion(r.ticket);
     if (!open || open.round !== r.round || !Array.isArray(open.body.picks) || !open.body.picks.length) continue;
-    const OLD = /(things?)\.(?: Pick each one to file as a ticket, or pick none\.| Pick the ones to fix; the review groups them into tickets\. Or pick none\.)$/; // the older wordings
-    const oldText = OLD.test(open.body.text ?? '');
     // A description cut short by the earlier clip (it ends in "...") is stored again in full from the pick's own text.
     const cut = (open.body.choices ?? []).some(c => /\.\.\.$/.test(c?.description ?? '') && open.body.picks.some(p => (p.text ?? '').length > (c.description ?? '').length - 3 && String(p.text).startsWith(String(c.description).slice(0, -3))));
-    if (open.body.picks.every(p => p.label) && !oldText && !cut) continue;
+    if (open.body.picks.every(p => p.label) && !cut) continue;
     const view = pickQuestion(open.body.picks);
-    const text = oldText ? open.body.text.replace(OLD, '$1 to fix. Pick the ones to fix, or pick none.') : open.body.text;
-    db.setQuestionView(r.ticket, r.round, { ...(db.questionView(r.ticket, r.round) ?? {}), text, choices: view.choices, suggestion: view.suggestion, evidence: view.evidence, picks: view.picks });
+    db.setQuestionView(r.ticket, r.round, { ...(db.questionView(r.ticket, r.round) ?? {}), text: open.body.text, choices: view.choices, suggestion: view.suggestion, evidence: view.evidence, picks: view.picks });
     made++;
   }
   return made;

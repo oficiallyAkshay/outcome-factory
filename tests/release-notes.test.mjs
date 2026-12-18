@@ -6,7 +6,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { buildRelease, appNotes, rewritten, warning, REWRITES } from '../scripts/release-notes.mjs';
 import { titleFaults, noteFaults, DEVELOPER } from '../scripts/plain-note.mjs';
 import { validate, SCHEMAS } from '../src/schema.mjs';
-import { currentNote } from '../src/update.mjs';
 
 const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 const pulls = [
@@ -17,12 +16,10 @@ const pulls = [
   { number: 193, merged_at: '2026-12-11T04:00:00Z', body: 'Kind: feature' }, // merged before the notes rule: no note, no entry
 ];
 const appPulls = [{ number: 40, merged_at: '2026-12-11T06:30:00Z', body: 'Kind: feature\nTitle: Pick a theme\nNote: Pick a theme\nMotion: https://example.com/theme.mp4' }];
-const old = { entries: [{ version: '0.4.0', date: '2026-12-09', title: 'Use older power', line: 'Older power', audience: 'app', media: { kind: 'none' } },
-  { version: '0.3.0', date: '2026-12-01', title: 'See a still', line: 'An older still', media: { kind: 'still', url: 'https://example.com/old.png' } },
-  { version: '0.2.0', date: '2026-11-20', title: 'See a motion', line: 'An older motion', media: { kind: 'motion', url: 'https://example.com/old.gif' } }] };
 const carried = [{ version: '0.4.0', date: '2026-12-09', title: 'Use older power', sentence: 'Older power' },
   { version: '0.3.0', date: '2026-12-01', title: 'See a still', sentence: 'An older still', picture: 'https://example.com/old.png' },
   { version: '0.2.0', date: '2026-11-20', title: 'See a motion', sentence: 'An older motion' }];
+const old = { entries: carried }; // the feed of the release before, in the one shape every published feed has
 
 test('a feed entry built from a pull request holds its title, sentence, picture and walkthrough steps', () => {
   const r = buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: pulls.slice(0, 1) });
@@ -46,8 +43,8 @@ test('the release text puts the notes first under their version, and the feed ga
     ['0.5.0', 'Pick a theme', 'Pick a theme', undefined], // a motion is no picture: a picture never moves
     ['0.5.0', 'Export a board', 'Export a board as CSV', 'https://github.com/o/r/releases/download/v0.5.0/note-190-export.svg'],
     ...carried.map(e => [e.version, e.title, e.sentence, e.picture])]);
-  assert.deepEqual(r.feed.entries.slice(3), carried, 'an older entry is carried in today\'s shape: its line is its sentence, its still its picture');
-  assert.ok(r.feed.entries.every(e => !('audience' in e)), 'no entry carries an audience, not even one carried over from an older feed');
+  assert.deepEqual(r.feed.entries.slice(3), carried, 'the feed before is carried as it is');
+  assert.ok(r.feed.entries.every(e => !('audience' in e)), 'no entry carries an audience');
   assert.ok(r.feed.entries.slice(0, 3).every(e => e.date === '2026-12-11'));
   assert.deepEqual(r.assets, [{ path: '.github/notes/export.svg', name: 'note-190-export.svg' }]);
   assert.deepEqual(validate('notes', r.feed), []);
@@ -67,7 +64,7 @@ test('a patch release adds nothing to the feed and no notes to the release text'
 });
 
 test('a line the feed repeats keeps only its oldest entry, the release that shipped it', () => {
-  const e = (version, line) => ({ version, date: '2026-12-11', line, media: { kind: 'none' } });
+  const e = (version, sentence) => ({ version, date: '2026-12-11', sentence });
   const feed = { entries: [e('0.10.0', 'Stop sign'), e('0.9.0', 'Stop sign'), e('0.8.0', 'Notes route'), e('0.7.0', 'Notes route')] };
   const want = [['0.9.0', 'Stop sign'], ['0.7.0', 'Notes route']];
   assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.10.3', date: '2026-12-12', feed }).feed.entries.map(x => [x.version, x.sentence]), want);
@@ -227,7 +224,7 @@ const bench = JSON.parse(read('docs/design/illustrations/notes.json'));
 test('a rewrite can set a picture and steps, and the entry gains both, its picture uploaded as a release asset', () => {
   const steps = [{ target: '#x', text: 'Open it.', until: 'click' }];
   const rewrites = [{ version: '0.4.0', line: 'Older power', picture: 'docs/design/illustrations/jira.svg', steps }];
-  assert.deepEqual(rewritten(currentNote(old.entries[0]), rewrites),
+  assert.deepEqual(rewritten(old.entries[0], rewrites),
     { version: '0.4.0', date: '2026-12-09', title: 'Use older power', sentence: 'Older power', picture: 'docs/design/illustrations/jira.svg', steps });
   const r = buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', feed: old, rewrites });
   assert.deepEqual(r.feed.entries[0], { ...carried[0], picture: 'https://github.com/o/r/releases/download/v0.5.0/note-0.4.0-jira.svg', steps });

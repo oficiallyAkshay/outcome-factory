@@ -9,13 +9,14 @@ import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs'
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder } from './outcome-file.mjs';
-import { withKey } from './stage.mjs';
+import { withKey, withProofRow } from './stage.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
 import { posthogLook } from './posthog-watch.mjs';
+import { proofFaults, proveLines, clearFaults, lineStates } from './proof-watch.mjs';
 import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, SCREEN, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
@@ -135,7 +136,8 @@ export function builtins(adapters, rules = {}) {
       // The outcome's lines, as the last review left them (state, value, method, next look, date), and the database a review reads
       // them from, read-only: each look measures again the same way.
       const iso = ms => (ms == null ? null : new Date(ms).toISOString());
-      const lines = db.lines(ticket.id).map(l => ({ line: l.line, text: l.text, state: l.state, value: l.value, method: l.method, next: iso(l.next), date: iso(l.due) }));
+      // A line with a Proof row carries its `proof` (the spec, or { reason }): the review gives its readings, never a result of met.
+      const lines = db.lines(ticket.id).map(l => ({ line: l.line, text: l.text, state: l.state, value: l.value, method: l.method, next: iso(l.next), date: iso(l.due), ...(l.proof ? { proof: l.proof } : {}) }));
       // A line review (other work of the outcome is still open): `judge` names the finished lines, the only ones this run judges.
       const judge = finishedLines(db, ticket);
       // The merged fixes of this watch's findings: a look says for each one it sees again whether its state holds the fix (holdsFix).
@@ -274,8 +276,15 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A filing-only run (the job `filing`, started when an audit's picks wait) files the picks and never judges lines or closes the outcome.
   const only = outputs.filing?.only === true;
   // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
-  const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length);
+  const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, new Set(db.lines(ticket.id).filter(l => l.proof).map(l => l.line)));
   if (faults.length) throw reask(`the review's answer has the wrong shape: ${faults.join('; ')}`, `The engine refused the shape of your answer: ${faults.join('; ')}. Each line gives "result": met, wait or not met; a wait also gives "next" (minutes until the next look), "value" and "method"; a line not met with no ticket gives "waits". Send the whole RESULT line again.`);
+  // A Proof row or readings the engine cannot read go back once with the reason; after that each is one alarm, the line's readings
+  // are not kept and its proof mark stays as it was (src/proof-watch.mjs). A fault already raised is not sent back again.
+  const proofs = only ? [] : proofFaults(r, db.lines(ticket.id), ticket.id), raised = proofs.filter(f => !db.alarmed(f.key).count);
+  if (raised.length && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
+    throw reask(`the review's proof cannot be read: ${raised.map(f => f.text).join('; ')}`, `The engine cannot read this proof: ${raised.map(f => f.text).join('; ')}. A reading is {"value":<a number>,"made":"<the ISO time its proof was made>","source":"<where you read it>"}, or {"unread":true,"reason":"<why>"} for a source you cannot read; only a line with a Proof row has readings. A Proof row reads "Proof: <Hold|Reach|Match|Happen> <comparison> <number> [unit]; <N> <minutes|hours|days|weeks>; <source>; <Clock daily HH:MM | Clock weekly <Weekday> HH:MM | Clock every <N> <minutes|hours|days> | Event <name>>". Send the whole RESULT line again.`);
+  for (const f of raised) db.alarm({ key: f.key, ticket: ticket.id, text: f.text });
+  const unread = new Set(proofs.map(f => f.line));
   healTies(db, ticket.id, r.ties);
   // The verdict on each Done-when line, in one transaction: met is refused, and no line written, while one is not met.
   // A line at wait is not missing work: met with a line at wait is a wait.
@@ -309,7 +318,17 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // a merged fix in no release starts one, and one still in none after a day is asked again with what failed (src/watch.mjs).
     for (const [fp, text] of await releasedFixes(db, ticket.id, t => adapters.githubFor?.(t) ?? adapters.github, policy, now)) why.set(fp, text);
     db.tx(() => {
-      judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy)) : db.lines(ticket.id);
+      // Each reading a line's look returns is one sample, dated when its proof was made (src/db.mjs addSamples), stored before the
+      // lines are judged: a proof line's state is the engine's, from its readings (src/proof-watch.mjs lineStates).
+      for (const l of r.lines ?? []) if (l?.readings?.length && !unread.has(l.line)) { db.addSamples(ticket.id, l.line, l.readings); clearFaults(db, ticket.id, l, 'read'); }
+      judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy, lineStates(db, ticket.id, now), db.run(run)?.started ?? now)) : db.lines(ticket.id);
+      // A line the review found needing proof with no Proof row gets the row it wrote, under the line in the outcome's text
+      // (sent to the tracker by the next tick): the next look measures it.
+      for (const l of r.lines ?? []) {
+        const at = typeof l?.proofRow === 'string' && db.lines(ticket.id).find(x => x.line === l.line && !x.proof);
+        const body = at && withProofRow(db.ticket(ticket.id).body, at.line, at.text, l.proofRow);
+        if (body) db.rebody(ticket.id, body);
+      }
       if (r.fixOutcome) nameFixOutcome(db, ticket.id, r.fixOutcome.trim());
       if (Array.isArray(r.seen) && r.seen.length) due = recordFindings(db, ticket.id, r.seen, { reverts });
       if (part) judged = judged.filter(l => part.has(l.line));
@@ -323,6 +342,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // A fix after which the finding still shows is reverted, and the finding is asked again; a stopped fix's finding is asked again.
     for (const v of await revertFixes(db, ticket.id, reverts, adapters)) why.set(v.fingerprint, `The fix ${v.fix} did not hold: ${v.id} reverts it, with no merge question.${v.state ? ` It still shows on ${v.state}, a version that holds the fix.` : ''}`);
     await askFindings(db, ticket.id, [...due, ...why.keys()], adapters, rules, why);
+    // Each proof line's mark: a failed reading files its fix ticket and restarts the count, a late one asks once per gap.
+    await proveLines(db, ticket.id, adapters, rules, { skip: unread });
   }
   // The line states decide between met, more and wait: a line not met files work, and only for lines not at wait; ask and files stay.
   const waiting = judged.filter(l => l.state === 'wait'), atWait = new Set(waiting.map(l => l.line));
@@ -332,6 +353,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const notMet = judged.some(l => l.state === 'not met');
     r = { ...r, tickets, verdict: notMet || (r.verdict === 'more' && tickets.length) ? 'more' : 'wait' };
   }
+  // A wait whose last waiting line the engine found met (its proof readings meet the rule) is met.
+  if (r.verdict === 'wait' && judged.length && judged.every(l => l.state === 'met')) r = { ...r, verdict: 'met' };
   // files: the review's own agent session decided a shape (src/filing.mjs): `files` holds plan trees, each filed under this outcome
   // through fileTree. An item with no children is a request: the deterministic fallback files it as one outcome. A plan the schema
   // or the rules refuse goes back to the review step once (a re-ask); after that the fallback files it. The owner's picked findings
@@ -437,7 +460,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const long = titleFaults(q.text ?? r.result);
     if (long.length && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
       throw reask(`the review's question title was refused: ${long.join('; ')}`, `${ASK_TITLE(long).replace('"result"', '"question.text"').replace('"body"', '"question.body"')} Your question was: ${String(q.text ?? r.result).slice(0, 1500)}`);
-    await raise(db, ticket.id, { ...split({ text: q.text ?? r.result, body: q.body }), choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, command: q.command, commands: q.commands, change: q.change ?? null, ...(attachments.length ? { attachments } : {}) }, adapters, rules);
+    await raise(db, ticket.id, { ...split({ text: q.text ?? r.result, body: q.body }), choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, commands: q.commands, change: q.change ?? null, ...(attachments.length ? { attachments } : {}) }, adapters, rules);
     return { verdict: 'ask', keepOpen: true };
   }
   if (r.verdict === 'wait') return watchLook(db, run, ticket, judged, now, adapters, rules);
@@ -525,7 +548,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   for (const [i, t] of r.tickets.entries()) {
     if (waitsOnPick(t)) continue;
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? at.get(Number(b.slice(1)) - 1) : b)).filter(Boolean);
-    const id = await fileChild(db, adapters, ticket.id, { title: t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.repo ? { repo: t.repo } : {}), ...(t.roles?.length ? { roles: t.roles } : {}), line: t.line ?? null, start: true, key: `made:${run}:${i}` });
+    const id = await fileChild(db, adapters, ticket.id, { title: t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.repo ? { repo: t.repo } : {}), ...(t.roles?.length ? { roles: t.roles } : {}), line: t.line ?? null, key: `made:${run}:${i}` });
     if (t.covers?.length && !db.entries(id, 'covers').length) db.addEntry({ ticket: id, kind: 'covers', key: `covers:${id}`, body: { keys: t.covers.map(String), source: ticket.id } });
     at.set(i, id); ids.push(id);
   }

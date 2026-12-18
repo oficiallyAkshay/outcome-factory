@@ -8,7 +8,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { answer } from '../src/questions.mjs';
-import { FIX_IT, SKIP } from '../src/watch.mjs';
+import { FIX_IT, SKIP, nameFixOutcome, recordFindings, askFindings } from '../src/watch.mjs';
 import { POSTHOG_RUNBOOK, JOB } from '../src/posthog-watch.mjs';
 
 const HOUR = 3_600_000, T0 = Date.UTC(2026, 11, 12, 12);
@@ -45,7 +45,7 @@ function install() {
   const asks = () => db.children('F').filter(t => t.kind === 'gate');
   const asksOf = fp => asks().filter(t => t.body.includes(`Finding: ${fp}`));
   const fixes = () => db.children('F').filter(t => t.kind !== 'gate');
-  return { db, clock, world, made, pass, look, asks, asksOf, fixes };
+  return { db, clock, world, made, adapters, pass, look, asks, asksOf, fixes };
 }
 
 test('a new PostHog finding gives exactly one question with its kind, fix, installs and events, and a second look gives no second question', async () => {
@@ -101,4 +101,24 @@ test('a skipped finding stays quiet at 1.9 times its installs and events, and is
   await look(crashes(clock.now + 4 * HOUR, 20, 38)); // 2 times the installs; the events still under 2 times
   assert.equal(db.findings('W')[0].state, 'asked', 'asked again at 2 times the installs');
   assert.equal(asksOf(FP).length, 2, 'one new question');
+});
+
+test('the same finding from 2 looks, the first withdrawn after it filed its question, gets exactly 1 question ticket', async () => {
+  const { db, made, asksOf } = install();
+  let n = 100;
+  const tracker = { name: 'fake', create: async t => { made.push(t); return { id: `N-${++n}`, title: t.title, body: t.body, parent: t.parent, blockers: [], kind: t.kind }; } };
+  nameFixOutcome(db, 'W', 'F');
+  const seen = [{ fingerprint: 'app_fault:slow', title: 'Mac app slow', detail: 'Fault kind: slow.', measure: 4 }];
+  // The first look files its question ticket and is withdrawn before it records the ask.
+  const withdrawn = { tracker, chat: { post: () => { throw new Error('the look was withdrawn'); } } };
+  await assert.rejects(askFindings(db, 'W', recordFindings(db, 'W', seen), withdrawn, {}), /withdrawn/);
+  assert.equal(asksOf('app_fault:slow').length, 1, 'the withdrawn look filed its question ticket');
+  assert.equal(db.findings('W')[0].state, 'new', 'and left its finding new');
+  // The next look sees the same finding.
+  assert.deepEqual(await askFindings(db, 'W', recordFindings(db, 'W', seen), { tracker }, {}), ['app_fault:slow']);
+  const [q] = asksOf('app_fault:slow');
+  assert.equal(asksOf('app_fault:slow').length, 1, 'the open question ticket is reused, not filed again');
+  assert.equal(db.findings('W')[0].state, 'asked');
+  assert.equal(db.openQuestion(q.id).round, 1, 'its one open question stands');
+  assert.equal(db.keyed('findingq:W:').filter(e => e.body.fingerprint === 'app_fault:slow').at(-1).body.ask, q.id, 'the answer to that ticket is read');
 });

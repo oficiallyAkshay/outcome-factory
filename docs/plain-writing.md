@@ -30,7 +30,7 @@ failure names the rule it breaks.
 10. **No repeats** (checked against the latest notes feed). A title the feed already holds is refused. Two notes about
     one feature become one note.
 11. **Felt by a user** (checked: code, a route, the API, a schema, the command line). A change only a developer feels
-    gets no note: its pull request says `No note: <why>` and the change stays in `docs/changelog.md`. There is no App or
+    gets no note: its pull request says `No note: <why>` and the change gets only its changelog entry, a file in `docs/changes/`. There is no App or
     Developers split, and no tag that every note would carry.
 
 A feature's release note also follows the [release note guide](design/illustrations.md): its title, its sentence, its

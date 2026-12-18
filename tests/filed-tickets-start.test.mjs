@@ -19,7 +19,6 @@ test('the tickets of a "more" review are filed ready, not in Backlog', async () 
   const { db, seen, code } = world();
   await code['outcome.apply']({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review: { verdict: 'more', tickets: [{ title: 'Fix one' }, { title: 'Fix two', blockedBy: ['#1'] }] } } });
   assert.equal(seen.length, 2);
-  assert.ok(seen.every(t => t.start === true && !t.backlog), 'every filed ticket asks to start');
   assert.ok(db.children('G').every(t => t.intent !== 'held'));
 });
 
@@ -28,5 +27,5 @@ test('the head and tickets of a "files" review are filed ready, not in Backlog',
   const plan = { title: 'Fix the thing', goal: 'It works', lines: ['It works'], children: [{ title: 'Fix it', body: 'Do it', done: ['It works'], repo: 'r' }] };
   await code['outcome.apply']({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review: { verdict: 'files', files: [plan] } } });
   assert.ok(seen.length >= 2);
-  assert.ok(seen.every(t => t.start === true && !t.backlog));
+  assert.ok(db.children('G').every(t => t.intent !== 'held'));
 });

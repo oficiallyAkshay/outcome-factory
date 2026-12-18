@@ -1,0 +1,1 @@
+API 0.9.16 (was 0.9.15). When the engine stops a run because of a blocker, a blocked outcome above it, a stop sign or the engine pause, it writes a `stopped` entry on the ticket with the reason and the time. Every ticket carries its latest stop as `stopped` until its next run starts, so the board shows it as stopped, not failed. A stop counts no retry and no failure.

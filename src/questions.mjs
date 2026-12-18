@@ -1,7 +1,7 @@
 // Questions over many rounds. An answer is a choice, free text, or both. Words are never matched to the offered choices:
 // an answer names a choice only when it is that choice exactly (its label); any other words are a free-text answer.
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
-import { approvalKey, refusal, KEY_SHAPES, screenText } from './screen.mjs';
+import { approvalKey, refusal, KEY_SHAPES } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 import { OPEN_RUN, stageFacts, stageOf } from './stage.mjs';
 import { choiceFaults } from './choice-rules.mjs';
@@ -12,14 +12,12 @@ export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'oth
 
 // A question is read by a person, so its text is kept readable (owner, 2026-12-09): no run of spaces, at most 24 lines and 4000
 // characters. A line is never cut (the page wraps it, and a command in it must stay whole); the cap drops whole lines from the end.
-// Text that is mostly symbols (a pasted diff or markup) is refused: the writer must say what it asks in plain words. A command the
-// owner must run goes in the `command` field, stored as written.
+// Text that is mostly symbols (a pasted diff or markup) is refused: the writer must say what it asks in plain words. Each command the
+// owner must run goes in the `commands` list, stored as written.
 export const QUESTION_LINES = 24, QUESTION_CHARS = 4000;
 // The commands a question asks the owner to run: a list, one entry per command, each stored as written and never joined with &&.
-// `commands` (a list) wins; the older `command` (one string) is split at line ends and at " && " into the same list.
-export function commandsOf({ commands = null, command = null } = {}) {
-  const raw = Array.isArray(commands) ? commands : typeof command === 'string' ? command.replace(/\r/g, '').split(/\n+|\s+&&\s+/) : [];
-  return raw.map(c => String(c ?? '').replace(/\r/g, '').replace(/^\n+|\s+$/g, '')).filter(c => c.trim());
+export function commandsOf({ commands = null } = {}) {
+  return (Array.isArray(commands) ? commands : []).map(c => String(c ?? '').replace(/\r/g, '').replace(/^\n+|\s+$/g, '')).filter(c => c.trim());
 }
 // The title is a plain sentence: a command it repeats, and a code fence, are taken out of it.
 export function plainTitle(text, commands) {
@@ -75,14 +73,15 @@ export function titled(q) {
   return { ...q, text: at >= 0 ? parts[at] : ANSWER_BELOW, asked: whole, ...(body ? { body } : {}) };
 }
 
-// A bare ask, with no recommendation or no evidence, is refused. While one is open, a new ask adds nothing and returns the open round.
+// A bare ask, with no recommendation or no evidence, is refused. While one is open, a new ask adds nothing and returns the open round;
+// a repeat of the one he answered, on the same state, adds nothing and returns that answered round (the store refuses it, src/db.mjs).
 // cap: the question an outcome asks at its review round cap; its answer starts the round count again.
 // screen: the approval key of an outbound screen stop; its answer approves those lines only.
 // quoted: the engine wrote the question and its text quotes other words (an error, a title); `choiceFaults` does not read it.
 // A pick, screen, approval or round-cap question is the engine's own too. Any other must give one choice for each thing.
-export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, command = null, commands = null, watch = null, missed = null, status = null, change = null, class: cls, classes }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, commands = null, watch = null, missed = null, status = null, change = null, class: cls, classes }) {
   const detail = typeof body === 'string' ? body.replace(/\r/g, '').trim().slice(0, QUESTION_CHARS) : '';
-  const cmds = commandsOf({ commands, command });
+  const cmds = commandsOf({ commands });
   if (cmds.length) text = plainTitle(text, cmds);
   // `visible` is the picture check's word, not the question's, and an address past the schema's limit is no picture: either one
   // would fail the schema and the run, so the question is stored without it.
@@ -106,22 +105,24 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
     attachments = versioned(db, ticket, attachments, change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
-    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(detail ? { body: detail } : {}), ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` });
+    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(detail ? { body: detail } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
     db.refreshStage(ticket);
     return round;
   });
 }
 
-export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', classes } = {}) {
-  const before = db.openQuestion(ticket);
+export async function raise(db, ticket, q, adapters = {}, { base = '', classes } = {}) {
   const round = ask(db, ticket, { classes, ...q });
-  if (!before) await post(db, ticket, round, { tracker, chat }, { base });
+  await post(db, ticket, round, adapters, { base });
   return round;
 }
 
-// Post a question that was just asked to the tracker and the chat. A failed post is owed, and repost sends it again.
+// Post a question that was just asked to the tracker and the chat, once, while it is open: an ask that returned a round it did not
+// write (the open one, or the answered one it repeats) posts nothing. A failed post is owed, and repost sends it again.
 export async function post(db, ticket, round, { tracker, chat } = {}, { base = '' } = {}) {
-  const text = questionText(ticket, round, db.openQuestion(ticket).body, base);
+  const q = db.openQuestion(ticket);
+  if (q?.round !== round || !db.addEntry({ ticket, kind: 'note', round, key: `qp:${ticket}:${round}`, body: { posted: 'asked' } })) return;
+  const text = questionText(ticket, round, q.body, base);
   await Promise.allSettled([
     toTracker(db, ticket, round, { tracker, base }),
     chat?.post?.(`${ticket}: ${text}`),
@@ -176,10 +177,10 @@ async function answerToTracker(db, owed, tracker) {
   }
 }
 
-function questionText(ticket, round, { text, body = null, choices = [], suggestion = null, evidence = null, attachments = [], command = null, commands = null, class: cls }, base = '') {
+function questionText(ticket, round, { text, body = null, choices = [], suggestion = null, evidence = null, attachments = [], commands = null, class: cls }, base = '') {
   return [`Question ${round} on ${ticket}: ${text}`, body ?? '',
     choices.length ? `Choices: ${choices.map(c => (c.description ? `${c.label} (${c.description})` : c.label)).join(' / ')}` : '',
-    ...commandsOf({ commands, command }).map(c => `Command to run:\n\`\`\`\n${c}\n\`\`\``),
+    ...commandsOf({ commands }).map(c => `Command to run:\n\`\`\`\n${c}\n\`\`\``),
     cls ? `Class: ${cls}` : '',
     suggestion ? `Suggested: ${suggestion}` : '',
     ...[evidence ?? []].flat().map(e => `Evidence: ${e}`),
@@ -322,7 +323,7 @@ export function pickedYes(db, run, ticket) {
   const questions = db.entries(ticket, 'question');
   // An Approve of the outbound screen lets lines out; it decides nothing about the change.
   const last = db.entries(ticket, 'answer').map(a => ({ a, q: questions.findLast(x => x.round === a.round) }))
-    .filter(({ a, q }) => q && !(q.body.screen && choiceOf(q.body, a.body) === APPROVE)).at(-1);
+    .filter(({ a, q }) => q && !(q.body.screen && GO.includes(choiceOf(q.body, a.body)))).at(-1);
   if (started == null || !last) return null;
   const { a, q } = last, body = q.body;
   // `picks`: an audit's pick files new tickets; it is not about this change.
@@ -507,57 +508,35 @@ export function giveInstructions(db, ticket, run, step, keys) {
 
 // A stop of the outbound screen passes only with an Approve of this exact key. A private word is never quoted in the
 // question, nor a file name that may hold one.
-export const APPROVE = 'Approve', REFUSE = 'Refuse', REMOVE = 'Remove the lines';
+// The three answers say what happens to the stopped lines (owner, 2026-12-13: "Approve" next to "Remove the lines" read both ways).
+// A question stored before then holds the old labels, which keep their meaning.
+export const APPROVE = 'Send them', REMOVE = 'Take them out', REFUSE = 'Stop';
+export const OLD_LABELS = { approve: 'Approve', remove: 'Remove the lines', refuse: 'Refuse' };
+const GO = [APPROVE, OLD_LABELS.approve], TAKE_OUT = [REMOVE, OLD_LABELS.remove];
+const SAYS = { approve: 'These lines go out in the change as they are.', remove: 'The agent deletes these lines from the change and sends it again.', refuse: 'Nothing goes out. This run ends.' };
+export const SCREEN_CHOICES = [{ label: APPROVE, description: SAYS.approve }, { label: REMOVE, description: SAYS.remove }, { label: REFUSE, description: SAYS.refuse }];
 export function cleared(db, ticket, stops) {
   if (!stops.length) return;
   const key = approvalKey(stops);
   const q = db.entries(ticket, 'question').findLast(e => e.body?.screen === key);
   const reason = stops.map(s => `${s.rule} (${s.lines.length} ${s.lines.length === 1 ? 'line' : 'lines'})`).join(', ');
-  const r = ruling(db, ticket, q, [APPROVE]);
+  const r = ruling(db, ticket, q, GO);
   if (r?.go) return;
   if (r) {
-    const remove = r.choice === REMOVE;
+    const remove = TAKE_OUT.includes(r.choice);
     const error = refusal(`${reason}; ${remove ? 'the owner chose to remove the stopped lines: take them out of the change and send it again' : 'the owner refused'}${r.words ? `. The owner wrote: ${r.words}` : ''}`);
-    if ((remove || r.words) && !r.sent) throw sendBack(error, ticket, q.round, r, `The outbound screen stopped the change: ${reason}. Take the stopped lines out of it.`);
+    // Words alone are passed on as he wrote them: they are never read as taking the lines out (OSS-2598: "deletion approved" was).
+    if ((remove || r.words) && !r.sent) throw sendBack(error, ticket, q.round, r, `The outbound screen stopped the change: ${reason}.${remove ? ' Take the stopped lines out of it.' : ''}`);
     throw error;
   }
   // Plain words, short lines: what stopped and how much, then at most 5 stopped lines cut to 100 characters. A private word is
   // named (the owner wants it, 2026-12-09); a credential line is never quoted.
   const show = l => (KEY_SHAPES.some(p => p.test(l.text)) ? `${l.path} adds a line that looks like a credential` : `${l.path} ${l.sign}${String(l.text).replace(/\s+/g, ' ').slice(0, 100)}`);
   const quote = s => s.rule === 'private-words' ? s.lines.map(l => { const w = (l.found ?? []).map(x => `"${x}"`).join(', '); return l.sign === 'text' ? `the ${l.path} holds a private word${w ? `: ${w}` : ''}` : `${l.path} holds a private word${w ? `: ${w}` : ''}`; })
-    : s.rule === 'deletions' ? [`${s.lines.length} removed lines`] : s.lines.map(show);
+    : s.lines.map(show);
   const all = [...new Set(stops.flatMap(quote))];
   const body = [`The outbound screen stopped it: ${reason}.`, ...all.slice(0, 5), ...(all.length > 5 ? [`And ${all.length - 5} more.`] : [])].join('\n');
-  throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text: 'Let this change go out?', body, choices: [{ label: APPROVE, description: 'Let these lines go out.' }, { label: REMOVE, description: 'Take the stopped lines out and send the change again.' }, { label: REFUSE, description: 'Keep them in. This run stops.' }], screen: key, class: 'security', suggestion: REMOVE, evidence: `the screen's rules that stopped it: ${reason}` } });
-}
-
-// ---- Plain wording for stored questions ------------------------------------------------------------------------------
-// A question entry is a decision record and never changes. The plain wording a reader sees is its view (question_views):
-// written with the question when the engine can, and by this backfill for a question stored in the older wording.
-// An outbound-screen stop becomes: "Let this change go out? The outbound screen stopped it: <reason>." and its lines (a
-// private word is named when the screen can find it again in the ticket's title), with Approve, Remove the lines, Refuse.
-export function plainScreenView(body, { title = '', words = [] } = {}) {
-  const m = String(body?.text ?? '').match(/^(?:Let this change go out\? )?The outbound screen stopped (?:this change|it): (.+?)\.?(?:\n|$)/);
-  if (!m) return null;
-  const rest = String(body.text).split('\n').slice(1).map(l => l.trim()).filter(Boolean);
-  const named = screenText({ title }, words)[0]?.lines[0]?.found ?? [];
-  const lines = rest.map(l => (/^the title holds a private word$/.test(l) && named.length ? `the title holds a private word: ${named.map(w => `"${w}"`).join(', ')}` : l));
-  return {
-    text: [`Let this change go out? The outbound screen stopped it: ${m[1]}.`, ...lines].join('\n'),
-    choices: [{ label: APPROVE, description: 'Let these lines go out.' }, { label: REMOVE, description: 'Take the stopped lines out and send the change again.' }, { label: REFUSE, description: 'Keep them in. This run stops.' }],
-    suggestion: REMOVE,
-  };
-}
-
-// Give every question that has no view its plain wording, where it has one. Safe to run at every start: it only adds rows.
-export function backfillQuestionViews(db, { words = () => [] } = {}) {
-  let made = 0;
-  for (const q of db.questionsWithoutView()) {
-    if (!q.body?.screen) continue;
-    const v = plainScreenView(q.body, { title: q.title ?? '', words: words() });
-    if (v) { db.setQuestionView(q.ticket, q.round, v); made++; }
-  }
-  return made;
+  throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text: 'Let this change go out?', body, choices: SCREEN_CHOICES, screen: key, class: 'security', suggestion: REMOVE, evidence: `the screen's rules that stopped it: ${reason}` } });
 }
 
 // Rewrite an open, unanswered question in plain words, in place (owner, 2026-12-09: the audit choices were "human unreadable").
@@ -586,14 +565,14 @@ export function rewriteQuestion(db, ticket, { round, text, body, choices, sugges
     const at = was === null ? -1 : old.findIndex(c => label(c) === was);
     const sug = typeof suggestion === 'string' && suggestion.trim() ? suggestion.trim() : at >= 0 ? next[at].label : open.body.suggestion;
     const ev = Array.isArray(evidence) && evidence.length ? evidence.map(String) : picks.length ? picks.map(p => `${p.label}: ${p.text ?? ''}`.trim()) : open.body.evidence;
-    const cmds = Array.isArray(commands) ? commandsOf({ commands }) : commandsOf({ commands: open.body.commands, command: open.body.command });
+    const cmds = Array.isArray(commands) ? commandsOf({ commands }) : commandsOf({ commands: open.body.commands });
     const plain = cmds.length ? plainTitle(text, cmds) : text.trim();
     if (!plain) throw refuse(400, 'text must say in plain words what to do, without the command');
     // A long new wording is split like an agent's question: a whole short title, and the rest in the body. Never cut.
     const { text: title, body: detail } = titled({ text: plain, body: typeof body === 'string' && body.trim() ? body.trim().slice(0, QUESTION_CHARS) : undefined });
     const faults = choiceFaults({ text: title, choices: next, multi: typeof multi === 'boolean' ? multi : open.body.multi === true, report: documentsOf(open.body).length > 0 });
     if (faults.length) throw refuse(400, `the question is refused: ${faults.join('; ')}`);
-    db.setQuestionView(ticket, round, { ...(db.questionView(ticket, round) ?? {}), text: title, ...(detail ? { body: detail } : {}), ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), choices: next, suggestion: sug, evidence: ev, ...(typeof multi === 'boolean' ? { multi } : {}), ...(picks.length ? { picks } : {}) });
+    db.setQuestionView(ticket, round, { ...(db.questionView(ticket, round) ?? {}), text: title, ...(detail ? { body: detail } : {}), ...(cmds.length ? { commands: cmds } : {}), choices: next, suggestion: sug, evidence: ev, ...(typeof multi === 'boolean' ? { multi } : {}), ...(picks.length ? { picks } : {}) });
     db.addEntry({ ticket, kind: 'note', key: `q-rewrite:${ticket}:${round}:${db.now()}`, body: { text: `The question of round ${round} was written again in plain words. It first read: ${String(open.body.text ?? '').replace(/\s+/g, ' ').slice(0, 300)}` } });
     db.refreshStage?.(ticket);
     return { ticket, round, choices: next.length };

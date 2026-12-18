@@ -233,3 +233,57 @@ test('a one-slot lane where a running review files a child outcome across an eng
   assert.deepEqual(db.runsOf('A').map(r => [r.state, r.end_reason]), [['done', 'keep_open']], 'the review that filed its child ends done, kept open');
   assert.deepEqual(heads.flatMap(h => db.runsOf(h)).filter(r => r.end_reason === 'withdrawn').map(r => r.id), [], 'no run is withdrawn');
 });
+
+// An outcome that gets a blocker while its children run: each build is withdrawn, the lanes report frees their slots once the jobs end,
+// and no ticket under it reads as ready.
+test('an outcome with three running children gets a blocker: the lanes report frees every slot once their jobs end and none of them is ready', async () => {
+  const db = open(':memory:', { now: clock() });
+  db.upsertTicket({ id: 'O', source: 'test', job: 'review', repo: 'x' });
+  for (const k of ['k1', 'k2', 'k3']) db.upsertTicket(T(k, 'O', { parent: 'O' }));
+  db.upsertTicket(T('dep', 'D'));
+  db.placeOutcome('O', { order: 0 }); db.placeOutcome('D', { order: 1 });
+  const { ctl, held, running } = rig(db, { lane: { slots: 3 } });
+  assert.equal(await ctl.tick(), 3);
+  assert.ok(await until(() => held.size === 3));
+  assert.deepEqual(running(), ['k1', 'k2', 'k3']);
+  const { createApi } = await import('../src/api.mjs');
+  const srv = createApi(db, { lanes: [lane({ slots: 3 })], slots: 3 }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  const used = async () => (await (await fetch(`http://127.0.0.1:${srv.address().port}/api/lanes`)).json()).lanes[0].used;
+  try {
+    assert.equal(await used(), 3);
+    db.upsertTicket({ id: 'O', source: 'test', blockers: ['dep'] }); // the outcome now waits on dep
+    await ctl.tick();
+    assert.deepEqual(db.runsIn('cancelling').map(r => r.ticket).sort(), ['k1', 'k2', 'k3'], 'each running child is withdrawn');
+    for (const f of held.values()) f();
+    held.clear();
+    assert.ok(await until(() => db.runsIn('cancelling').length === 0));
+    assert.equal(await used(), 0, 'the lanes report drops the stopped work');
+    const { plan, holdReason } = await import('../src/router.mjs');
+    const { layoutOf } = await import('../src/lanes.mjs');
+    for (const k of ['k1', 'k2', 'k3']) assert.equal(holdReason(db, db.ticket(k))?.code, 'blocked', `${k} waits on the outcome's blocker`);
+    assert.deepEqual(plan(db, layoutOf([lane({ slots: 3 })], 3)).map(p => p.ticket.id), ['dep'], 'only the blocker is ready');
+  } finally { srv.close(); }
+  held.get('dep')?.();
+  await ctl.settle();
+});
+
+// The live case of 2026-12-17 07:09-07:14Z: six children of one outcome each started and were withdrawn after 7 s to 2 min, with no
+// blocker. The tracker moves a ticket to In Progress when its build starts, and that move gives it a new tracker rank, below its
+// siblings that still wait. The start plan had picked it as the top ready ticket; the withdraw plan then ranked the waiting siblings
+// above it, withdrew it, started the next one, and so on through the whole outcome.
+test('a started build whose tracker rank drops below its waiting siblings keeps its slot', async () => {
+  const db = open(':memory:', { now: clock() });
+  for (const [k, rank] of [['c1', 30], ['c2', 20], ['c3', 10]]) db.upsertTicket(T(k, 'O', { rank }));
+  const { ctl, held, free, running } = rig(db);
+  assert.equal(await ctl.tick(), 1);
+  assert.ok(await until(() => held.has('c1')));
+  const first = db.runsIn('running')[0].id;
+  for (let i = 0; i < 3; i++) {
+    db.upsertTicket({ id: running()[0] ?? 'c1', source: 'test', rank: -100 - i }); // the tracker's echo of the move to In Progress
+    await ctl.tick(); await ctl.tick();
+  }
+  assert.equal(db.run(first).state, 'running', 'the started build is not withdrawn');
+  assert.deepEqual(db.runs().filter(r => r.end_reason === 'withdrawn').map(r => r.ticket), [], 'no build is started and then withdrawn');
+  await free();
+});

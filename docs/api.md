@@ -101,6 +101,38 @@ The review gives it per line (`lines: [{ line, result, waits }]`); a ticket the 
 pick gives its line `"owner"`. A line not met with no ticket and no `waits` is a filing fault: the review is sent back once, and on
 the second miss the engine files that line's ticket. `GET /api/tickets` and the event stream send `waits` with each line.
 
+A line whose indented rows hold a `Proof:` or `After:` row (src/proof.mjs) carries `proof` (the spec: kind, comparison, number, unit,
+window, source and trigger, or `{ reason }` when the row cannot be read) and `after` (the keys of the lines it follows, or `{ reason }`);
+both are null with no row, and on a record written before the fields until the next read of the text. A look gives each reading of a
+proven line as `lines: [{ line, readings: [{ value, made, source }] }]`, or `{ unread: true, reason }` for a source it cannot read; each is
+kept as one `sample` entry on the outcome, dated by `made` (the time the proof was made), and a reading given again is kept once. A
+changed Proof row clears the line's samples.
+After each look and on each engine tick, a proven line carries `mark` (src/proof-watch.mjs): `{ state, count, needed, reason, since, from }`,
+its proof state from src/proof.mjs, when counting began, and the reading its count restarted after. A failed reading files one fix
+ticket under the line and the count starts again; a line late past its time plus 30 minutes is marked late and asks the owner once
+for each gap (Keep watching or Stop watching; a reading closes it). A Proof row or readings the engine cannot read send the review
+back once with the reason; after that one alarm shows the fault, the readings are not kept, and the mark stays as it was.
+
+The After rows of an outcome are checked as a set when its text is read: a row that closes a cycle (`a` after `b` after `a`, a line
+after itself) is stored as `after: { reason }` on each line it holds, such as
+`the After rows make a cycle: a after b after a`. `GET /api/outcomes/:id/lines` gives the tree of lines: `[{ line, key, text, parents,
+children, reason? }]`, with `parents` the numbers of the lines its After row names and `children` the lines that name it; a refused row gives no
+parents and its `reason`. 404 when the outcome is unknown.
+A proof line is measured, never judged: the look gives its `readings` and `next` and may leave out `result`, and a result of met on it
+is sent back. A look that finds a line with no Proof row that merged code alone cannot prove gives that line `proofRow` (the text after
+`Proof:`); the engine writes it under the line in the outcome's text. Once after this change, the engine audits every open outcome
+(src/proof-audit.mjs): one model call per outcome decides for each line proof, code or unsure, writes each Proof row, and posts one
+comment on the outcome that lists each line and the call made.
+
+`GET /api/tickets/:id` gives each line its proof in one shape (`LineProof` in docs/openapi.json): `proof` (the spec, `{ reason }`, or
+null), `samples` (its readings `{ value, made, source, unread?, reason? }`, oldest first; `[]` with no proof), `proofState` (`{ state,
+count, needed, reason, gap? }` counted now from the spec and the samples as the engine counts them; `state` is `needs proof`,
+`checking`, `met`, `failed` or `late`, and failed (a reading missed the target) is never merged with late (no reading came in time, or
+the source could not be read); null with no proof), `nextCheck` (ms: a Clock line's next scheduled time plus 30 minutes, else the next
+look of a line at wait; null for a met line, an Event line, which is checked when its event comes, and a line with no look due) and
+`parents` (the numbers of the lines its After row names; `[]` for none). A line with no proof gives the same fields, empty.
+`GET /api/tickets` keeps the plain line records, without `samples`, `proofState`, `nextCheck` and `parents`.
+
 Each Done-when line carries a key in brackets at its end in the tracker, such as `Linear wins [linear-wins]`; the record gives it as `key` and `text` has it taken off. The engine makes a key from the line's first words and writes it to the tracker when a line has none; a key stays when its line is reworded or moved. A child ticket ties to one line by that key in its title, read on every tracker read, so a ticket filed by hand ties and a rebuilt database gets every tie back. A child whose title names no key, a key no line has, or two keys carries `tie` (`none`, `unknown` or `several`); it still runs. The review heals a flag with `ties: [{ ticket, line }]`: the engine puts that line's key in the child's title. A tie stored before keys existed gets its key in the child's title once.
 
 Each ticket the review writes may give `line`: the outcome's Done-when line it serves (`tickets: [{ title, body, line, blockedBy }]`).
@@ -163,6 +195,13 @@ it started under, so a job that lost its run stops. A run that ends carries `end
 its outcome stays open) or `withdrawn` (the run was taken back for other work), or null. A step is written only while its run is open, and a done
 step is final (a trigger refuses any other write).
 
+When the engine takes a run back because the ticket now has an open blocker, the outcome above it is blocked, a stop sign holds it, or the
+engine is paused, it writes a `stopped` entry on the ticket: `{ run, reason, on, outcome? }` with the time in `at`. `reason` is `blocker`
+(`on` lists the open blockers), `outcome` (`outcome` names the blocked outcome above it, `on` its blockers), `sign` (`on` holds the signed
+outcome's id) or `pause` (`on` is empty). Every ticket carries the latest one as `stopped` (`{ run, reason, on, outcome?, at }`) until its next
+run starts, else null, so the board shows it as stopped, not failed. A stop is no failure: the ticket is ready again, and nothing counts a
+retry or a failure. A run taken back only because other work ranks ahead, or that the tracker stopped, writes none.
+
 An event whose handling fails is tried again after 5 s, 30 s, 2 min and 10 min. The fifth failure is final: the event is marked handled and is
 not tried again. The engine records that once, as a `finding` entry on the event's ticket (`event <type> failed: <error>`; a failed note is
 kept as a note with its text), so a dead event is visible on its ticket.
@@ -204,6 +243,11 @@ The app keeps the version it last showed and sends it as `since`, so it shows wh
 the feed from `releases/latest/download/notes.json` of the repository it updates from and keeps a good read 5 minutes. No release
 or no feed answers an empty list; a `since` that is not a version is `400`, a failed read `502`, an engine with no updater `409`.
 
+`GET /api/notes/pictures/:tag/:name` answers one note's drawn picture, a file of the repository's release `tag` that a feed
+entry's `picture` links, as `image/svg+xml`. GitHub serves release files as octet-stream, which no browser draws in an `<img>`, so the
+app shows each picture through this route. It needs no token, reads only the repository's own release files, refuses a name that is no
+`.svg`, a file over 512 KB or one that is no svg (502), and keeps each picture in memory once read.
+
 ## Engine restart
 
 `POST /api/engine/restart` answers `202 { restarting: true }`, then runs the same restart an update runs: running jobs are
@@ -238,14 +282,16 @@ every override away. 400 for an unknown key or write, 409 with no config file or
 
 Each work stream's graph keeps its layout in the engine's database, for display only: the planner, the router and the tracker
 sync never read it, and it is never written to the tracker. `GET /api/streams/:id/layout` answers `{ stream, cards, frames, notes }`,
-each a map by item id: a card (keyed by outcome id) is `{ x, y, w, h }`, a frame `{ title, x, y, w, h, members }` (`members`: the
-outcome ids of its cards), a note (keyed by the outcome id of its card) `{ text, w, h }`. `PUT /api/streams/:id/layout/:kind/:item`
+each a map by item id: a card (keyed by outcome id) is `{ x, y, w, h }`, a frame `{ title, x, y, w, h, members, size }` (`members`: the
+outcome ids of its cards), a note (keyed by the outcome id of its card) `{ text, w, h, size }`. `size` is the text size of the frame
+title or the note, one of `S`, `M`, `L` or `XL`; a write may leave it out, and a missing size reads as `M`. `PUT /api/streams/:id/layout/:kind/:item`
 writes one item (`kind` is `cards`, `frames` or `notes`) and `DELETE` on the same path takes it away; both answer the whole layout.
 The last write of an item wins, and writes to other items are kept. A write that breaks a frame rule is refused with `409`
 `layout_refused` and nothing is written: two frames overlap, a card is in two frames, a frame is narrower or lower than its cards
 take together, or a note is over 80 characters. Its `details` holds `problems` (`{ rule, item, message }`, `rule` being `overlap`,
 `two_frames`, `too_small` or `note_too_long`) and `layout`, the stored layout, which the client loads in place of its own. An
-unknown work stream is `404`; an unknown kind or a wrong field is `400`.
+unknown work stream is `404`; an unknown kind, a wrong field or a size outside `S`, `M`, `L` and `XL` is `400`.
+Each accepted write or delete sends a `layout` event on `GET /api/stream` that names the work stream; a refused write sends none.
 
 ## Questions
 
@@ -258,12 +304,14 @@ A question entry's `body` is a typed record:
 ```
 
 A question from the outbound screen also holds `screen`: the hash of the exact lines it stopped, with choices
-`Approve` and `Refuse`. Before the engine pushes a branch it screens the branch's diff (protected paths, more net
-removed lines than the cap, a host the base never named, a private word); before it writes a branch name, a pull
+`Send them` (the lines go out as they are), `Take them out` (the agent deletes them from the change and sends it again)
+and `Stop` (nothing goes out; the run ends). A question stored before 2026-12-13 keeps its labels `Approve`, `Remove the lines`
+and `Refuse`, with the same meanings. Before the engine pushes a branch it screens the branch's diff (protected paths,
+an added credential, a private word; removed lines never stop it); before it writes a branch name, a pull
 request title or body, a comment or a ticket's text it screens that text for private words. The question names
-the rule and, for a private word, only the place. `Approve` lets those exact lines through, on this run and later
-ones; a changed line asks again. `Refuse` ends the step as `refused` with the reason. Settings, in the config's
-`screen`: `protected` (path globs, none by default), `maxDeletions` (150), `hosts` (hosts that are never new) and
+the rule and, for a private word, only the place. `Send them` lets those exact lines through, on this run and later
+ones; a changed line asks again. `Stop` ends the step as `refused` with the reason. Settings, in the config's
+`screen`: `protected` (path globs, none by default), `maxDeletions` (still read, and ignored), `hosts` (hosts that are never new) and
 `wordsFile` (a private word list, one regular expression a line, kept outside every repository; a file set but
 unreadable refuses) and `status` (a commit status context, such as `public-scan`, that the screen posts as `success` on the pushed head once it passed, for a repository rule that requires it; not set posts none) and `tracker` (false: the tracker is private, so its comments are not screened for private words). `outcome-factory screen history <repo>` names each commit of a repository whose message,
 added lines or file names hold a private word, before the repository goes public.
@@ -380,6 +428,9 @@ data: {"outcome":"T-1","line":1,"state":"met",...}
 event: config
 data: {"change":43}
 
+event: layout
+data: {"change":44,"stream":"main"}
+
 event: board
 data: {"change":42}
 ```
@@ -400,6 +451,9 @@ updates it from the `step` messages of `now.run` (each carries `label`), and rea
 Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
 config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload
 `/api/config`, `/api/lanes` and `/api/stats` on `config`. It is not replayed after a gap; a client that reconnects reloads them.
+An accepted `PUT` or `DELETE` on `/api/streams/:id/layout/:kind/:item` sends `layout` (`{ change, stream }`, its `id:` a new number
+from the same counter, with no `board` signal): reload `GET /api/streams/:stream/layout`. A refused write sends none. It is not
+replayed after a gap; a client that reconnects reloads the layout it shows.
 Each committed change is pushed as it happens: the engine publishes every write to tickets, runs, steps and
 entries, and a write from another process (a job, the command line) reaches it through the wake file
 (a file the writing process touches after each commit; the server watches it and reads the rows changed since its last change number). A write that rolled back is never sent. The server sends a `: beat` comment every 15 seconds. In a browser, `new EventSource('/api/stream')` reconnects by itself.

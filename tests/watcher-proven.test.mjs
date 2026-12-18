@@ -34,6 +34,8 @@ const out = r => `RESULT: ${JSON.stringify(r)}\n`;
 
 // The value the watcher looks at, which the test changes: crashes by fingerprint, the version they are seen on, and whether that
 // version holds the fix. `down`: the watcher's source fails.
+// The clock the test moves; the watcher's retry time is on it, not on the real clock.
+const clock = { now: T0 };
 const world = { crashes: { 'crash-a': 3, 'crash-b': 2 }, version: '1.4.0', holdsFix: false, down: false };
 
 // The test watcher, run as the agent's command: it reads the test item from its environment, looks at the world, and answers.
@@ -44,7 +46,7 @@ async function watcher(cmd, args, opts) {
   if (id !== 'W') return out({ status: 'done', result: `fixed, with key ${VALUE}`, prKind: 'feature', note: `reads ${VALUE}` });
   saw.push(opts.env[ITEM.env]);
   if (opts.env[ITEM.env] !== VALUE) return out({ status: 'failed', result: 'the test item was not read' });
-  if (world.down) throw Object.assign(new Error(`the analytics source is down (key ${VALUE})`), { retryAt: Date.now() });
+  if (world.down) throw Object.assign(new Error(`the analytics source is down (key ${VALUE})`), { retryAt: clock.now });
   const total = Object.values(world.crashes).reduce((a, b) => a + b, 0);
   return out({ status: 'done', result: `watching with ${VALUE}`, verdict: 'wait', fixOutcome: 'F',
     lines: [{ line: 1, result: 'wait', next: LOOK, value: `${total} crashes a day`, method: 'crash events per day, read with the test item' }],
@@ -60,7 +62,7 @@ const tracker = { name: 'fake', create: async t => { sent.push(['ticket', t.titl
 let pr = 40;
 const github = {
   tip: async () => 'c0ffee1',
-  diff: async a => `\0Engine <e@x>\nEngine <e@x>\nFix ${a.ticket}\n\0\0\ndiff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -0,0 +1 @@\n+const a = 1;`,
+  diff: async a => `\0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nEngine <e@x>\nEngine <e@x>\nFix ${a.ticket}\n\0\0\ndiff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -0,0 +1 @@\n+const a = 1;`,
   push: async a => { sent.push(['push', a.branch]); return a.branch; },
   openPr: async a => { sent.push(['pull request', a.title, a.body]); return `https://github.com/o/r/pull/${++pr}`; },
   mergedIn: async () => ({ commit: 'c0ffee1', version: null }),
@@ -79,7 +81,8 @@ function engine(file, clock) {
 
 test('a test watcher on a moved clock files, asks once across a restart, brings back a doubled skip, reverts, alarms and asks at its date', async () => {
   forget();
-  const dir = mkdtempSync(join(tmpdir(), 'of-watcher-')), file = join(dir, 'of.db'), clock = { now: T0 };
+  const dir = mkdtempSync(join(tmpdir(), 'of-watcher-')), file = join(dir, 'of.db');
+  clock.now = T0;
   try {
     let { db, c, pass } = engine(file, clock);
     db.upsertTicket({ id: 'W', source: 's', job: 'review', intent: 'open', title: 'Watch the crashes', body: BODY('No crash is seen for 30 days') });

@@ -1,0 +1,1 @@
+A pick that comes with words of his own is a change he asks for, not a pick: the engine sends the words back to the audit's agent, nothing is filed, the ticket stays open, and he is asked again. Before, the words were dropped and the pick alone was filed and the audit closed (OSS-2309).

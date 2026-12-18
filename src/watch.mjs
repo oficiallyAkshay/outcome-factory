@@ -5,6 +5,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { ruling, raise, titleBody } from './questions.mjs';
 import { dueOf as dateOf } from './due.mjs';
 import { fileChild } from './child.mjs';
+import { nextClock, GRACE_MS, readRow } from './proof.mjs';
 
 const DAY = 86_400_000;
 export const RESULTS = ['met', 'wait', 'not met'];
@@ -21,16 +22,25 @@ const wakeOk = w => !!w && typeof w === 'object' && !Array.isArray(w) && Array.i
   && w.events.every(e => typeof e === 'string' && e) && (w.ticket === undefined || (typeof w.ticket === 'string' && !!w.ticket));
 
 // The faults of a review's answer shape, one plain sentence each; empty when it holds. A line answers with `result` (met, wait or
-// not met; an older `met` true or false still counts); a wait also gives the minutes to its next look, the value now and the method.
-// A line not met may give "waits": the other lines of the outcome it waits on (count: how many it has), or "owner".
-export function shapeFaults(r, count = Infinity) {
+// not met); a wait also gives the minutes to its next look, the value now and the method.
+// A line not met may give "waits": the other lines of the outcome it waits on (count: how many it has), or "owner". A line's
+// "readings" are checked apart (src/proof-watch.mjs proofFaults): a second miss there marks the fault and does not fail the review.
+// A proof line (`proofs`: the numbers of the lines with a Proof row) is measured, never judged: it gives its readings and its next
+// look, and no result of met; the engine decides it from the readings (src/proof.mjs lineState). A "proofRow" must read as a Proof row.
+export function shapeFaults(r, count = Infinity, proofs = new Set()) {
   const out = [];
   for (const [i, l] of (r.lines ?? []).entries()) {
     const at = `line entry ${i + 1}${Number.isInteger(l?.line) ? ` (line ${l.line})` : ''}`;
     const other = n => Number.isInteger(n) && n >= 1 && n <= count && n !== l?.line;
     if (l?.waits !== undefined && l.waits !== 'owner' && !(Array.isArray(l.waits) && l.waits.length && l.waits.every(other)))
       out.push(`${at} has "waits" ${JSON.stringify(l.waits)}: give the numbers of the other lines it waits on, or "owner"`);
-    if (l?.result === undefined) { if (typeof l?.met !== 'boolean') out.push(`${at} has no "result": give met, wait or not met`); continue; }
+    if (l?.proofRow !== undefined) { const p = typeof l.proofRow === 'string' ? readRow(l.proofRow) : { reason: 'it is not text' }; if (p.reason || !p.proof) out.push(`${at} has a "proofRow" that cannot be read: ${p.reason ?? 'it is empty'}`); }
+    if (proofs.has(l?.line)) {
+      if (l.result === 'met') out.push(`${at} has a Proof row: give its "readings" and "next", never "result": "met"; the engine decides it from the readings`);
+      else if (l.result === undefined && !(typeof l.next === 'number' && l.next > 0)) out.push(`${at} gives readings with no "next": the minutes until the next look`);
+      if (l.result === undefined) continue;
+    }
+    if (l?.result === undefined) { out.push(`${at} has no "result": give met, wait or not met`); continue; }
     if (!RESULTS.includes(l.result)) { out.push(`${at} has "result" ${JSON.stringify(l.result)}: give met, wait or not met`); continue; }
     if (l.result !== 'wait') continue;
     if (!(typeof l.next === 'number' && l.next > 0)) out.push(`${at} waits with no "next": the minutes until the next look`);
@@ -38,7 +48,7 @@ export function shapeFaults(r, count = Infinity) {
     if (typeof l.method !== 'string' || !l.method.trim()) out.push(`${at} waits with no "method": how you measured, so the next look counts the same way`);
     if (l.wakeOn !== undefined && !wakeOk(l.wakeOn)) out.push(`${at} has a "wakeOn" that is not {"events":["<event type>"],"ticket":"<id>"} (ticket optional)`);
   }
-  if (r.verdict === 'wait' && !(r.lines ?? []).some(l => l?.result === 'wait')) out.push('the verdict is wait, but no line has "result": "wait"');
+  if (r.verdict === 'wait' && !(r.lines ?? []).some(l => l?.result === 'wait' || (proofs.has(l?.line) && l.result === undefined))) out.push('the verdict is wait, but no line has "result": "wait"');
   if (r.seen !== undefined && !Array.isArray(r.seen)) out.push('"seen" is not a list of findings');
   for (const [i, f] of (Array.isArray(r.seen) ? r.seen : []).entries()) {
     if (typeof f?.fingerprint !== 'string' || !f.fingerprint.trim()) out.push(`finding ${i + 1} has no "fingerprint": the same short id on each look that sees it`);
@@ -132,27 +142,43 @@ export function fixHold(db, id) {
   return by ? { text: `Stays open while ${by} watches: it files its findings here` } : null;
 }
 
-// Ask the owner about each due finding. A finding stays new, and is asked at a later look, while no open fix outcome is known.
+// Ask the owner about each due finding, and about each finding still new: a look that ended before it asked (withdrawn or killed in
+// its apply step) left it new, and it is asked at the next look even when that look does not see it. A finding stays new, and is
+// asked at a later look, while no open fix outcome is known. Each finding is set asked as soon as its question is out, so a look that
+// ends part way leaves the rest new; one whose question is still open is set asked again with no second question.
 // why: a Map of fingerprint to the reason it is asked again (its fix failed, or its fix was reverted), said first in the question.
 export async function askFindings(db, watcher, due, adapters, rules, why = new Map()) {
   const into = fixOutcomeOf(db, watcher);
-  if (!due.length || !live(db.ticket(into))) return [];
+  const all = new Set([...due, ...db.findings(watcher).filter(f => f.state === 'new').map(f => f.fingerprint)]);
+  if (!all.size || !live(db.ticket(into))) return [];
   const asked = [];
-  for (const fp of new Set(due)) {
+  for (const fp of all) {
     const f = db.findings(watcher).find(x => x.fingerprint === fp);
+    if (!why.has(fp) && db.keyed(`${ASKED}${watcher}:`).some(e => e.body.fingerprint === fp && db.openQuestion(e.body.ask))) { askedFindings(db, watcher, [fp]); asked.push(fp); continue; }
     const name = f.title ?? fp;
     const body = [why.get(fp), `The watch of ${watcher} found this${f.seen ? ` on ${f.seen}` : ''}.`, f.detail, `Measure now: ${f.measure}.`, `Finding: ${fp}`].filter(Boolean).join('\n');
-    const id = await fileChild(db, adapters, into, { title: `Fix or skip: ${name}`.slice(0, 200), body, kind: 'gate', key: `finding:${watcher}:${fp}:${f.looks}${why.has(fp) ? ':again' : ''}` });
+    const id = (why.has(fp) ? null : openAsk(db, watcher, fp, into))
+      ?? await fileChild(db, adapters, into, { title: `Fix or skip: ${name}`.slice(0, 200), body, kind: 'gate', key: `finding:${watcher}:${fp}:${f.looks}${why.has(fp) ? ':again' : ''}` });
     await raise(db, id, { ...titleBody(`Fix "${name}", or skip it?`, 'Fix this finding of the watch, or skip it?', body), quoted: true, class: 'other', suggestion: FIX_IT,
       evidence: [`${watcher} saw ${fp} on ${f.looks} look${f.looks > 1 ? 's' : ''}, measure ${f.measure}`],
       choices: [{ label: FIX_IT, description: `One fix ticket is filed under ${into}. ${watcher} keeps watching.` },
         { label: SKIP, description: f.impact ? `No ticket. You are asked again only when the installs (${f.impact.installs}) or the events (${f.impact.events}) double.` : 'No ticket. You are asked again only when the measure doubles.' }] }, adapters, rules);
-    db.addEntry({ ticket: watcher, kind: 'watchfix', key: `${ASKED}${watcher}:${id}`, body: { text: `Asked the owner about ${fp} on ${id}.`, fingerprint: fp, ask: id, outcome: into } });
+    db.tx(() => {
+      db.addEntry({ ticket: watcher, kind: 'watchfix', key: `${ASKED}${watcher}:${id}`, body: { text: `Asked the owner about ${fp} on ${id}.`, fingerprint: fp, ask: id, outcome: into } });
+      askedFindings(db, watcher, [fp]);
+    });
     asked.push(fp);
   }
-  askedFindings(db, watcher, asked);
   return asked;
 }
+
+// An open question ticket already filed under `into` for this finding (its 'made' key names the finding) and not yet answered, or null. A look withdrawn
+// after it filed the ticket and before it recorded the ask leaves one; the next look reuses it, so a finding is never asked twice.
+const openAsk = (db, watcher, fp, into) => {
+  const at = `finding:${watcher}:${fp}:`;
+  return db.entries(into, 'made').filter(e => e.key.startsWith(at) && /^\d+(:again)?$/.test(e.key.slice(at.length)))
+    .map(e => e.body.id).find(id => live(db.ticket(id)) && !db.entrySeq(`findingdone:${id}`)) ?? null;
+};
 
 // The fix tickets a watch filed, read on each look. A fix that is done is fixed in the state that holds its merge (as fixMerged). A fix that stopped (its run failed and the owner dropped it, or it was cancelled) sets its finding back to new: the
 // Map returned holds each such fingerprint with the reason, and the look asks it again as one question that says the reason.
@@ -193,7 +219,7 @@ export async function revertFixes(db, watcher, reverts, adapters) {
     if (!t?.parent || !n) continue;
     const body = [`Revert pull request ${n}${merged && merged !== `pull request ${n}` ? ` (merge commit ${merged})` : ''}, the fix of ${fix}: the watch of ${watcher} still sees ${fp}${state ? ` on ${state}` : ''}, a state that holds the fix.`,
       'Make the revert with git revert of that merge, and nothing else. It merges without the owner\'s yes.', `Finding: ${fp}`].join('\n');
-    const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], start: true, key: `revert:${fix}` });
+    const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], key: `revert:${fix}` });
     db.addEntry({ ticket: watcher, kind: 'note', key: `reverted:${fix}`, body: { text: `${fp} is seen on a state that holds the fix ${fix}: ${id} reverts pull request ${n}, and ${fp} is asked again.` } });
     made.push({ fingerprint: fp, fix, id, state });
   }
@@ -221,7 +247,7 @@ async function fileAnswers(db, adapters, owed) {
     if (r.choice === SKIP) setFinding(db, e.ticket, fp, { state: 'skipped' });
     else {
       const body = [f.detail, `Measure when asked: ${f.measure}.`, r.words ? `The owner wrote: ${r.words}` : null, `Found by the watch of ${e.ticket}.`, `Finding: ${fp}`].filter(Boolean).join('\n');
-      const fix = await fileChild(db, adapters, outcome, { title: `Fix: ${f.title ?? fp}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', start: true, key: `fix:${ask}` });
+      const fix = await fileChild(db, adapters, outcome, { title: `Fix: ${f.title ?? fp}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', key: `fix:${ask}` });
       setFinding(db, e.ticket, fp, { state: 'fixing', fix });
     }
     db.tx(() => { db.setIntent(ask, 'closed', adapters.tracker?.name); db.addEntry({ ticket: e.ticket, kind: 'note', key: done, body: { text: `The owner answered ${r.choice ?? 'in words'} on ${fp}.` } }); });
@@ -310,16 +336,39 @@ function closeFindingQuestions(db, watcher, tracker) {
 }
 
 // The rows judgeLines writes. A wait's next look is clamped to the floor and the ceiling and never set past the line's date; a line
-// with no date (the owner stopped watching it) cannot wait: it is not met.
-export function judgedRows(r, lines, now, policy = DEFAULT_POLICY) {
+// with no date (the owner stopped watching it) cannot wait: it is not met. A proof line's trigger sets its next look instead
+// (src/proof.mjs): a Clock line looks at its next scheduled time plus the grace time, past the ceiling when the schedule needs it
+// (a weekly line); an Event line has no timer and wakes on its event (watchHold).
+// A proof line is decided by the engine, never by the review: `states` holds each read proof line's lineState (src/proof.mjs), taken
+// after the look's readings are stored. Met is met; needs proof, checking, failed and late are wait (the line's mark keeps them
+// apart, src/proof-watch.mjs). The review's result on that line is ignored; its value and method stay as the report.
+// A proof line that gives readings and no result is held at wait until its next look. A line whose Proof row the engine cannot read
+// (`proof.reason`) is a proof line too: the review's result is ignored and the line keeps its stored state, so its mark does not change.
+// A line never judged (open) waits, as an undecided proof line does: an open line would send each look back as unjudged.
+// A wait's next look counts from `from`, when the look started, so the slot stays fixed whatever the look's run time; a slot
+// already past is due at once.
+export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new Map(), from = now) {
   return r.lines.map(l => {
-    const state = l.result ?? (l.met ? 'met' : 'not met');
+    const decided = states.get(l.line), kept = lines.find(x => x.line === l.line && x.proof?.reason);
+    if (kept && kept.state !== 'wait' && kept.state !== 'open') return { line: l.line, state: kept.state, value: l.value, evidence: l.evidence, method: typeof l.method === 'string' ? l.method : null, waits: kept.waits ?? null };
+    if (kept) l = { ...l, result: 'wait', next: l.next ?? policy.watchFloor / 60_000, waits: undefined };
+    if (decided || (l.result === undefined && lines.find(x => x.line === l.line)?.proof)) {
+      const ms = m => (typeof m === 'number' ? m : Date.parse(m));
+      const last = (l.readings ?? []).filter(x => x?.unread !== true).sort((a, b) => ms(a.made) - ms(b.made)).at(-1);
+      l = { ...l, result: decided?.state === 'met' ? 'met' : 'wait', value: l.value ?? (last ? String(last.value) : 'no reading yet'), method: l.method ?? 'the readings of its Proof row', next: l.next ?? policy.watchFloor / 60_000, waits: undefined };
+    }
+    const state = l.result;
     const row = { line: l.line, state, value: l.value, evidence: l.evidence, method: typeof l.method === 'string' ? l.method : null, waits: l.waits ?? null };
     if (state !== 'wait') return row;
-    const due = lines.find(x => x.line === l.line)?.due;
+    const stored = lines.find(x => x.line === l.line), due = stored?.due, trigger = stored?.proof?.trigger;
     if (due == null) return { ...row, state: 'not met' };
+    if (trigger?.type === 'Event') {
+      const wake = { ...l.wakeOn, events: [...new Set([...(l.wakeOn?.events ?? []), trigger.event])] };
+      return { ...row, next: null, wake: JSON.stringify(wake) };
+    }
     const minutes = Math.min(Math.max(l.next * 60_000, policy.watchFloor), policy.watchCeiling);
-    return { ...row, next: Math.min(now + minutes, due), wake: l.wakeOn ? JSON.stringify(l.wakeOn) : null };
+    const next = trigger?.type === 'Clock' ? nextClock(trigger.schedule, now) + GRACE_MS : from + minutes;
+    return { ...row, next: Math.min(next, due), wake: l.wakeOn ? JSON.stringify(l.wakeOn) : null };
   });
 }
 
@@ -334,7 +383,8 @@ function looksOf(db, id, wait, now, policy) {
 
 // Why an outcome's next review waits, as { text, until } (the router's hold `watch`), or null when it is due. It waits while no line is open
 // or not met, a line is at wait and no date has come, until the earliest next look or a wake event; both also need the floor since
-// the last look and a free look under the day's cap. The look at the date needs neither.
+// the last look and a free look under the day's cap. The look at the date needs neither, and nor does a proof line's Event (owner,
+// 2026-12-18): its review starts as soon as the event reaches the engine.
 export function watchHold(db, id, lines, now = null, policy = DEFAULT_POLICY) {
   const wait = lines.filter(l => l.state === 'wait');
   if (!wait.length || lines.some(l => l.state === 'open' || l.state === 'not met')) return null;
@@ -342,7 +392,9 @@ export function watchHold(db, id, lines, now = null, policy = DEFAULT_POLICY) {
   const date = Math.min(...wait.map(l => l.due ?? Infinity));
   if (now >= date) return null;
   const { last, gate, next } = looksOf(db, id, wait, now, policy);
-  const woke = wait.some(l => { const w = l.wake ? JSON.parse(l.wake) : null; return !!w && [id, w.ticket].filter(Boolean).some(t => db.eventSeen(t, last + 1, w.events)); });
+  const seen = l => { const w = l.wake ? JSON.parse(l.wake) : null; return !!w && [id, w.ticket].filter(Boolean).some(t => db.eventSeen(t, last + 1, w.events)); };
+  if (wait.some(l => l.proof?.trigger?.type === 'Event' && seen(l))) return null;
+  const woke = wait.some(seen);
   if (now >= gate && (now >= next || woke)) return null;
   const until = Math.min(date, woke ? gate : Math.max(gate, next));
   return { text: `Watching until ${new Date(until).toISOString().slice(0, 16).replace('T', ' ')} UTC`, until };
@@ -385,24 +437,25 @@ const missedKey = (id, last) => `missed:${id}:${last}`;
 const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 
 // When the look of a watched outcome counts as missed, as { last, next, late } (ms); null when it is not watched or its date has come
-// (the look at the date asks its own question).
-export function lookLate(db, id, lines, now = db.now(), policy = DEFAULT_POLICY) {
+// (the look at the date asks its own question). A pause counts nothing late: a look that fell due before the engine resumed (at
+// `resumed`) falls due at the resume, and the look then catches up from the dated readings.
+export function lookLate(db, id, lines, now = db.now(), policy = DEFAULT_POLICY, resumed = 0) {
   const wait = lines.filter(l => l.state === 'wait');
   if (!wait.length || lines.some(l => l.state === 'open' || l.state === 'not met')) return null;
   if (now >= Math.min(...wait.map(l => l.due ?? Infinity))) return null;
   const { last, gate, next } = looksOf(db, id, wait, now, policy);
   if (!last || !Number.isFinite(next)) return null;
-  return { last, next, late: Math.max(next, gate) + Math.max(next - last, policy.watchFloor) };
+  return { last, next, late: Math.max(next, gate, last < resumed ? resumed : 0) + Math.max(next - last, policy.watchFloor) };
 }
 
 // Run on each tick of the engine, the first one at its start: close each alarm whose gap a good look ended, then raise one for each
 // watcher whose look is late and has no alarm yet for this gap. A watcher with another question open is asked nothing more.
-export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAULT_POLICY) {
+export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAULT_POLICY, resumed = 0) {
   const now = db.now();
   for (const e of db.keyed('missed:')) {
     const q = db.openQuestion(e.ticket);
     if (!q?.body?.missed || q.round !== e.round) continue;
-    if (lookLate(db, e.ticket, db.lines(e.ticket), now, policy)?.last === q.body.missed) continue;
+    if (lookLate(db, e.ticket, db.lines(e.ticket), now, policy, resumed)?.last === q.body.missed) continue;
     db.tx(() => {
       db.addEntry({ ticket: e.ticket, kind: 'note', round: q.round, key: `settled:${e.ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the watcher looked again.` } });
       db.refreshStage(e.ticket);
@@ -410,7 +463,7 @@ export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAUL
   }
   let raised = 0;
   for (const [id, lines] of db.watched()) {
-    const t = db.ticket(id), d = t?.intent === 'open' && lookLate(db, id, lines, now, policy);
+    const t = db.ticket(id), d = t?.intent === 'open' && lookLate(db, id, lines, now, policy, resumed);
     if (!d || now <= d.late || db.entrySeq(missedKey(id, d.last)) || db.openQuestion(id)) continue;
     const failing = db.runsOf(id).some(r => r.started >= d.next);
     const waiting = lines.filter(l => l.state === 'wait').map(l => l.line);
@@ -427,10 +480,10 @@ export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAUL
 }
 
 // The earliest time a watcher's look counts as missed, for the controller's timer; null when none is pending.
-export function missedDue(db, now = db.now(), policy = DEFAULT_POLICY) {
+export function missedDue(db, now = db.now(), policy = DEFAULT_POLICY, resumed = 0) {
   const due = [];
   for (const [id, lines] of db.watched()) {
-    const d = db.ticket(id)?.intent === 'open' && lookLate(db, id, lines, now, policy);
+    const d = db.ticket(id)?.intent === 'open' && lookLate(db, id, lines, now, policy, resumed);
     if (d && !db.entrySeq(missedKey(id, d.last)) && !db.openQuestion(id)) due.push(d.late + 1);
   }
   return due.length ? Math.min(...due) : null;

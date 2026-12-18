@@ -19,7 +19,13 @@ test('an added line that starts with two plus signs is read as a line, not a fil
   assert.deepEqual(await rules(diffOf('a.md', ['+++ https://evil.example.org/x']), { words: [/evil\.example/] }), ['private-words']);
   assert.deepEqual(await rules(diffOf('a.md', [`+++ ${tok}`])), ['secret']);
   const gone = Array.from({ length: 400 }, () => '--- row');
-  assert.deepEqual(await rules(diffOf('a.md', gone)), ['deletions']);
+  assert.deepEqual(await rules(diffOf('a.md', gone)), []);
+});
+
+test('a log commit without its id is refused, never read as clean', async () => {
+  const body = `t <noreply@example.invalid>\nt <noreply@example.invalid>\nplain\n\0\0\n${diffOf('a.md', ['+zebracorn'])}`;
+  await assert.rejects(screenDiff(`\0${body}`, { words: [/zebracorn/] }), /commit without its id/);
+  assert.deepEqual(await rules(`\0${'c'.repeat(40)}\n${body}`, { words: [/zebracorn/] }), ['private-words']);
 });
 
 test('a private address stops behind a login trick or a bare double slash; any other address passes', async () => {

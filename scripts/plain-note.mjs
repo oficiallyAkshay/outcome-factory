@@ -32,7 +32,7 @@ const sentences = text => text.replace(/\b(?:e\.g|i\.e|etc)\./gi, 'x').split(/(?
 // Rule 9, not about What's new: a note about the notes themselves tells a user nothing they can now do.
 const ABOUT_NOTES = /\bwhat['’]?s new\b|\brelease notes?\b|\bnotes feed\b/i;
 // Rule 11, felt by a user: words of a change only a developer feels (code, a route, the API, a schema, the command line).
-// Such a change gets no note; it stays in docs/changelog.md.
+// Such a change gets no note; it gets only its changelog entry, a file in docs/changes/.
 export const DEVELOPER = /`|\b(?:GET|POST|PUT|PATCH|DELETE)\s+\/|\/api\/|\b(?:API|APIs|endpoint|endpoints|schema|schemas|CLI|SDK|webhook|webhooks|env var|environment variable|refactor|refactors|test suite|unit tests?|stack trace)\b/i;
 export const TITLE_WORDS = [2, 6];
 const key = s => String(s ?? '').trim().replace(/[.!?:]+$/, '').replace(/\s+/g, ' ').toLowerCase();
@@ -66,6 +66,6 @@ export function noteFaults(note, words = leakWords()) {
   if (vague) faults.push(vague);
   if (ABOUT_NOTES.test(text)) faults.push("Rule 9, not about What's new: the note is about the notes themselves; name what the user can now do.");
   const dev = DEVELOPER.exec(text);
-  if (dev) faults.push(`Rule 11, felt by a user: "${dev[0]}" is a change only a developer feels; give it no note (write "No note: <why>") and keep it in docs/changelog.md.`);
+  if (dev) faults.push(`Rule 11, felt by a user: "${dev[0]}" is a change only a developer feels; give it no note (write "No note: <why>") and give it only its changelog entry, a file in docs/changes/.`);
   return faults;
 }

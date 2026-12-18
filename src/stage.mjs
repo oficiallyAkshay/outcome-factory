@@ -5,13 +5,17 @@
 // The tracker never says 'running' or 'waiting': only a run does.
 
 // A cancelling run still works until its job stops.
+// One fault, whatever ticket, run or count it names: the text with its numbers and ids taken out.
+export const faultOf = error => String(error ?? '').toLowerCase().replace(/\b[a-z][a-z0-9]*-\d+\b/g, '<id>').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 300);
 export const OPEN_RUN = ['running', 'interrupted', 'cancelling', 'waiting'];
 
 const INTENTS = ['open', 'held', 'closed', 'cancelled'];
 const STAGES = ['new', 'ready', 'running', 'waiting', 'done', 'stopped'];
 
-// An intent passes through; a stage name (an older config states a ticket by stage) maps by intentOfStage. A word that is
-// neither (a typo) is held, never the most permissive intent: a held ticket is not built.
+// An intent passes through; a stage name maps by intentOfStage. Stored tickets hold only intents, but the tracker status maps
+// still write stage names (adapters/tracker/*.mjs DEFAULT_STATES map completed to 'done', canceled to 'stopped', and a saved
+// `states.in` override may say 'ready'), and their reader is this one (adapters/tracker/core.mjs), so the stage branch stays.
+// A word that is neither (a typo) is held, never the most permissive intent: a held ticket is not built.
 export const intentOf = v => (INTENTS.includes(v) ? v : STAGES.includes(v) ? intentOfStage(v) : 'held');
 
 // Only a read of the tracker sets a tracker ticket's intent. An intent the engine wants for one (a gate its outcome closes, a
@@ -84,7 +88,9 @@ export function stageFacts(raw, ids = null) {
 // doneWhenDetail is { text, detail } with detail null when the item has none.
 // A line may end with its key in brackets, `Linear wins [linear-wins]`: the key is taken off the text and kept as `key` (null
 // without one). A child ticket ties to the line by that key in its title (tieOf).
-export const doneWhenDetail = body => items(String(body ?? '').split('\n')).map(x => ({ text: x.text, detail: x.detail, key: x.key }));
+// With `rows`, each also keeps its detail rows one to a line, so a Proof or After row (src/proof.mjs) reads from the start of its line.
+export const doneWhenDetail = (body, { rows = false } = {}) => items(String(body ?? '').split('\n'))
+  .map(x => ({ text: x.text, detail: x.detail, key: x.key, ...(rows ? { rows: x.rows.join('\n') || null } : {}) }));
 const KEY = '[a-z0-9][a-z0-9-]*[a-z0-9]';
 // A tracker that stores markdown may escape the brackets (Linear writes `\[key\]`), and an earlier engine that missed that
 // appended a key on every pass: every trailing key is read, the last one counts, and stampKeys writes the line back with one.
@@ -140,10 +146,11 @@ function items(rows) {
   for (let i = at + 1; i < rows.length; i++) {
     if (/^\s*#/.test(rows[i]) || (out.length && !rows[i].trim())) break;
     const m = rows[i].match(/^\s*[-*]\s*(\[[ xX]\]\s*)?(.+?)\s*$/);
-    if (m) { const k = lineKey(m[2]); out.push({ i, text: k ? k.text : m[2], key: k ? k.key : null, keys: k ? k.count : 0, head: rows[i].match(/^\s*[-*]\s*(\[[ xX]\]\s*)?/)[0], detail: null }); }
+    if (m) { const k = lineKey(m[2]); out.push({ i, text: k ? k.text : m[2], key: k ? k.key : null, keys: k ? k.count : 0, head: rows[i].match(/^\s*[-*]\s*(\[[ xX]\]\s*)?/)[0], detail: null, rows: [] }); }
     else if (out.length && /^\s+\S/.test(rows[i]) && !/^\s*\d+[.)]\s/.test(rows[i])) {
       const last = out[out.length - 1];
       last.detail = last.detail ? `${last.detail} ${rows[i].trim()}` : rows[i].trim();
+      last.rows.push(rows[i].trim());
     }
   }
   return out;
@@ -158,5 +165,18 @@ export function tickLine(body, line, text, on = true) {
   const ticked = on ? rows[it.i].replace(/^(\s*[-*]\s*)\[ \]/, '$1[x]') : rows[it.i].replace(/^(\s*[-*]\s*)\[[xX]\]/, '$1[ ]');
   if (ticked === rows[it.i]) return null;
   rows[it.i] = ticked;
+  return rows.join('\n');
+}
+
+// The text with `Proof: <row>` written under Done-when line `line` (from 1), after its own rows and at their indent (six spaces
+// when it has none), when that line still reads `text` and has no Proof row; else null. Nothing else in the text changes.
+export function withProofRow(body, line, text, row) {
+  const rows = String(body ?? '').split('\n');
+  const it = items(rows)[line - 1];
+  if (!it || it.text !== text || it.rows.some(r => /^Proof:/i.test(r))) return null;
+  let end = it.i + 1;
+  while (end < rows.length && /^\s+\S/.test(rows[end]) && !/^\s*[-*]\s/.test(rows[end]) && !/^\s*\d+[.)]\s/.test(rows[end])) end++;
+  const indent = end > it.i + 1 ? rows[end - 1].match(/^\s*/)[0] : '      ';
+  rows.splice(end, 0, `${indent}Proof: ${String(row).trim()}`);
   return rows.join('\n');
 }

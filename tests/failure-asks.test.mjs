@@ -172,7 +172,8 @@ test('the same fault on three tickets makes one question, and its answer applies
 test('Drop it on the shared question stops every ticket it holds', async () => {
   const db = open(':memory:');
   const runs = ['D-1', 'D-2', 'D-3'].map(id => start(db, id, crash));
-  const code = { push: () => { throw new Error('agent gave no RESULT line'); } };
+  // A crash, not a RESULT line of the wrong shape: a shape fault is the agent's own and never shares a question.
+  const code = { push: () => { throw new Error('step cut off 3 times'); } };
   for (const r of runs) await executeRun(db, r, { runbooks: { crash }, code });
   assert.ok(answer(db, 'D-1', { round: db.openQuestion('D-1').round, choice: 'Drop it' }));
   for (const r of runs) { again(db, r); assert.equal((await executeRun(db, r, { runbooks: { crash }, code })).state, 'failed'); }
@@ -256,4 +257,52 @@ test('Try again on a wait whose redo count is spent runs a new agent round with 
   assert.equal(rounds, before + 2, 'his round ran, then the count (1) started again and its one redo ran');
   const q2 = db.openQuestion('W-1');
   assert.ok(q2 && q2.round !== q1.round, 'the wait failed again after the round: he is asked again');
+});
+
+// One writer for owner questions: a question that repeats the last one he answered with one of its choices, on the same state, is not
+// written, by any path. The state is the ticket's text, which of its steps are done, and each agent round (owner, 2026-12-10: one
+// ticket was asked five times in three minutes while nothing changed).
+test('a pull request that keeps the same failure asks one question per answer, and asks again only after a change', async () => {
+  const db = open(':memory:');
+  const pr = { id: 'pr', steps: [{ id: 'make', kind: 'agent', index: 'make.md' }, { id: 'merged', kind: 'wait', until: 'merged' }] };
+  const run = start(db, 'Q-1', pr);
+  let rounds = 0, looks = 0;
+  const engine = { runbooks: { pr }, adapters: { agent: { run: async () => { rounds++; return { status: 'done', result: 'ok' }; } } },
+    waits: { merged: () => { looks++; throw Object.assign(new Error(`checks failed on pull request 7: test (run ${looks})`), { checksFailed: true, kind: 'checks-failed' }); } } };
+  const pass = () => { if (db.run(run).state === 'waiting') again(db, run); return executeRun(db, run, engine); };
+  const asked = () => db.entries('Q-1', 'question').length, answered = () => db.entries('Q-1', 'answer').length;
+  await pass();
+  assert.equal(asked(), 1, 'the failure is asked');
+  for (let i = 0; i < 5; i++) {
+    const q = db.openQuestion('Q-1');
+    if (q) assert.ok(answer(db, 'Q-1', { round: q.round, choice: 'Try again' }));
+    await pass();
+    assert.ok(asked() <= answered(), `one question per answer: ${asked()} questions, ${answered()} answers`);
+  }
+  assert.equal(asked(), 1, 'the same failure on the same state is not asked again');
+  assert.equal(rounds, 1, 'no agent round ran');
+  assert.equal(looks, 2, 'his Try again looked once more, then the step holds');
+  assert.equal(db.run(run).state, 'waiting');
+  assert.match(db.alarms().find(a => a.key === `engine:ask:${run}`)?.text ?? '', /same way after your answer to question 1/);
+  db.upsertTicket({ ...T('Q-1', 'pr'), body: 'Use the other test data.' });
+  await pass();
+  assert.equal(asked(), 2, 'a change to the ticket asks again');
+  assert.ok(db.openQuestion('Q-1'));
+});
+
+test('every path that writes a question goes through the one writer and its repeat refusal', async () => {
+  const { ask } = await import('../src/questions.mjs');
+  const db = open(':memory:');
+  const run = start(db, 'Q-2', build);
+  const q = { text: 'Use the export file?', choices: [{ label: 'Yes', description: 'The work uses it.' }, { label: 'No', description: 'Nothing changes.' }], suggestion: 'Yes', evidence: ['e'] };
+  assert.equal(ask(db, 'Q-2', q), 1);
+  assert.ok(answer(db, 'Q-2', { round: 1, choice: 'Yes' }));
+  const raw = { ticket: 'Q-2', kind: 'question', round: 2, key: 'q:Q-2:2', body: { text: q.text, choices: q.choices, suggestion: 'Yes', evidence: ['e'], class: 'other' } };
+  assert.equal(ask(db, 'Q-2', q), 1, 'the writer returns the answered round');
+  assert.equal(db.addEntry(raw), false, 'a write to the store is refused the same way');
+  assert.equal(db.forRun(run, db.run(run).epoch ?? 0).addEntry(raw), false, 'and a write through a run');
+  assert.equal(db.entries('Q-2', 'question').length, 1);
+  assert.equal(ask(db, 'Q-2', { ...q, text: 'Use the import file?' }), 2, 'another question is asked');
+  assert.ok(answer(db, 'Q-2', { round: 2, text: 'not sure, which file is newer?' }));
+  assert.equal(ask(db, 'Q-2', { ...q, text: 'Use the import file?' }), 3, 'an answer in his own words is no choice: the question may come again');
 });

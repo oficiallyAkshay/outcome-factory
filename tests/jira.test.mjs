@@ -48,12 +48,12 @@ test('the parent field names the outcome and a Blocks link names the blocker; an
   assert.equal((await t.pull()).find(e => e.ticket === epic).payload.signed, true);
 });
 
-test('a child of a task is filed as a sub-task, a child of an epic as a task, and a parked one in Backlog', async () => {
+test('a child of a task is filed as a sub-task, a child of an epic as a task, and never in Backlog', async () => {
   const api = fakeJira(), t = make(api);
   const task = api.add({ summary: 'Parent: a goal', type: 'Task' }).key, epic = api.add({ summary: 'A goal', type: 'Epic' }).key;
-  const a = await t.create({ title: 'A', parent: task, key: 'k:a' }), b = await t.create({ title: 'B', parent: epic, key: 'k:b', backlog: true });
+  const a = await t.create({ title: 'A', parent: task, key: 'k:a' }), b = await t.create({ title: 'B', parent: epic, key: 'k:b' });
   assert.deepEqual([api.find(a.id).type, api.find(b.id).type], ['Subtask', 'Task']);
-  assert.deepEqual([api.statusOf(a.id), api.statusOf(b.id), b.intent], ['To Do', 'Backlog', 'held']);
+  assert.deepEqual([api.statusOf(a.id), api.statusOf(b.id), b.intent], ['To Do', 'To Do', 'open']);
   // A project whose first status is Backlog: a ticket filed to start moves to To Do.
   const scrum = fakeJira({ first: 'Backlog' });
   assert.equal(scrum.statusOf((await make(scrum).create({ title: 'C', key: 'k:c' })).id), 'To Do');

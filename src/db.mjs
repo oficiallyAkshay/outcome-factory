@@ -6,10 +6,11 @@ import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSyn
 import { basename, dirname, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
-import { stageOf, stageFacts, openQuestionRows, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, OWED_INTENT, tracked } from './stage.mjs';
+import { faultOf, stageOf, stageFacts, openQuestionRows, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, OWED_INTENT, tracked } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { withAsked } from './roles.mjs';
 import { dueOf } from './due.mjs';
+import { readProof, readAfter, checkAfter } from './proof.mjs';
 
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
@@ -149,6 +150,9 @@ function lineKeys(db) {
   if (!has('tickets', 'tie')) db.exec('ALTER TABLE tickets ADD COLUMN tie TEXT');
   // Why a line judged not met with no ticket waits (JSON: the line numbers it waits on, or "owner"); null on a record written before it.
   if (!has('lines', 'waits')) db.exec('ALTER TABLE lines ADD COLUMN waits TEXT');
+  // A line's Proof and After rows, read from its text like its date (src/proof.mjs; JSON, null when the line has none), and its proof
+  // mark: the state the engine last gave its proof, with when counting began and the reading the count restarted after (src/proof-watch.mjs).
+  for (const c of ['proof', 'after', 'mark']) if (!has('lines', c)) db.exec(`ALTER TABLE lines ADD COLUMN ${c} TEXT`);
 }
 const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT,
@@ -181,10 +185,21 @@ const MIGRATIONS = [
   watchLines,
   lineKeys,
 ];
-const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits';
-// A line row as readers see it: its wait reason parsed. Stored as JSON text, so a row read back compares and writes as stored.
-export const lineRow = r => (r.waits == null ? r : { ...r, waits: JSON.parse(r.waits) });
+const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits, proof, after, mark';
+const JSON_COLS = ['waits', 'proof', 'after', 'mark'];
+// A line row as readers see it: its wait reason, proof and After keys parsed. Stored as JSON text, so a row read back compares and writes as stored.
+export const lineRow = r => ({ ...r, ...Object.fromEntries(JSON_COLS.filter(c => r[c] != null).map(c => [c, JSON.parse(r[c])])) });
 const waitsText = w => (w == null ? null : JSON.stringify(w));
+// A line's Proof row (the spec, or { reason } when it cannot be read) and its After row (the keys, or { reason }); null with none.
+// The rows sit under the line as its detail rows; `rows` keeps them one to a line, as written.
+function proofOf(text, rows) {
+  const all = `${text}\n${rows ?? ''}`, p = readProof(all), a = readAfter(all);
+  return { proof: p.reason ? { reason: p.reason } : p.proof, after: a.reason ? { reason: a.reason } : a.after.length ? a.after : null };
+}
+// A line's samples are entries of kind sample on its outcome, keyed by the line (its key, else its number) and the time the proof was made.
+const sampleLine = l => l.key ?? `#${l.line}`;
+const samplePrefix = (outcome, l) => `sample:${outcome}:${sampleLine(l)}:`;
+const madeAt = m => (typeof m === 'number' ? m : typeof m === 'string' ? Date.parse(m) : NaN);
 const PENDING_LINE_MS = 7 * 24 * 3600 * 1000;
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -233,7 +248,8 @@ function checkWhole(db, path, existed) {
 }
 
 // The step-by-step chain that v0.3.1 to v0.3.5 shipped ended at 33. Such a database has the tables already: it takes the
-// columns that chain lacked and this build's triggers in place of its own, and then carries this build's number.
+// columns that chain lacked and this build's triggers in place of its own, and then carries this build's number. Those releases
+// are still public with their package and app, so an install of one still writes 33 to 36 and updates to this build.
 const RELEASED = 33, RELEASED_LAST = 36; // a database an older build took on to 36 (paused, act, question_views) is released too
 const isReleased = v => v >= RELEASED && v <= RELEASED_LAST;
 function fromReleased(db) {
@@ -261,8 +277,8 @@ function migrate(db, path) {
     // number that lacks one takes it here, under one write lock.
     const cols = db.prepare('PRAGMA table_info(tickets)').all().map(x => x.name);
     const table = name => db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(name);
-    const waits = db.prepare('PRAGMA table_info(lines)').all().some(x => x.name === 'waits');
-    if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers') || !table('reports') || !table('watch_findings') || !db.prepare('PRAGMA table_info(watch_findings)').all().some(x => x.name === 'skipImpact') || !table('layout') || !waits) {
+    const lineCols = ['waits', 'proof', 'after', 'mark'].every(c => db.prepare('PRAGMA table_info(lines)').all().some(x => x.name === c));
+    if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers') || !table('reports') || !table('watch_findings') || !db.prepare('PRAGMA table_info(watch_findings)').all().some(x => x.name === 'skipImpact') || !table('layout') || !lineCols) {
       db.exec('BEGIN IMMEDIATE');
       try { addExtras(db); lineKeys(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
     }
@@ -283,6 +299,26 @@ function migrate(db, path) {
   if (copy) prune(snapDir(path));
 }
 
+// A stored review result from before Done-when verdicts had one spelling gave each line `met` true or false: it is rewritten once
+// to `result` (met or not met), so no reader and no agent that reads old results meets the boolean. A meta mark records that it ran.
+function verdictResults(db) {
+  if (db.prepare(`SELECT 1 FROM meta WHERE key='verdicts'`).get()) return;
+  db.exec('BEGIN IMMEDIATE'); // a throw here closes the database in open(), which drops the transaction
+  // Most of these steps belong to ended runs, which the steps_run_open_update trigger keeps from changing: this one rewrite of the
+  // record's spelling lifts it inside the transaction and puts it back before the commit (0.32.5 stopped at start on it).
+  db.exec('DROP TRIGGER IF EXISTS steps_run_open_update');
+  const set = db.prepare('UPDATE steps SET output=? WHERE run=? AND id=?');
+  for (const s of db.prepare(`SELECT run, id, output FROM steps WHERE output LIKE '%"met":%'`).all()) {
+    const o = JSON.parse(s.output);
+    if (!Array.isArray(o?.lines) || !o.lines.some(l => typeof l?.met === 'boolean')) continue;
+    o.lines = o.lines.map(l => { if (typeof l?.met !== 'boolean') return l; const { met, ...rest } = l; return { ...rest, result: rest.result ?? (met ? 'met' : 'not met') }; });
+    set.run(JSON.stringify(o), s.run, s.id);
+  }
+  db.exec(ABORT('steps_run_open_update', 'UPDATE', 'steps', RUN_ENDED, STEP_OPEN));
+  db.prepare(`INSERT OR IGNORE INTO meta (key,value) VALUES ('verdicts','result')`).run();
+  db.exec('COMMIT');
+}
+
 const WAKES = new Set(['event', 'run', 'ticket']);
 
 export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, log = m => console.error(m) } = {}) {
@@ -295,6 +331,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   try {
     if (path !== ':memory:') { checkWhole(db, path, existed); db.exec('PRAGMA journal_mode=WAL'); }
     migrate(db, path !== ':memory:' ? path : null);
+    verdictResults(db);
   } catch (e) { try { db.close(); } catch {} throw e; }
   const cache = new Map();
   const st = sql => {
@@ -344,6 +381,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   };
   let held = [];
   const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch(kind)));
+  // What a question asks (its words, outbound-screen key and attached files) and the state it asks on. A step row reset for a redo is left out; an agent step's row counts each time it
+  // runs (every step's row when the run keeps no runbook), any other step's only once it is done, so a step that fails again the same way is no change.
+  const questionState = (ticket, q) => createHash('sha256').update([faultOf(q.text), faultOf(q.body), q.screen, ...(q.attachments ?? []).map(a => a?.hash ?? a), ...Object.values(st('SELECT title, body FROM tickets WHERE id=?').get(ticket) ?? {}),
+    ...st('SELECT id FROM runs WHERE ticket=? ORDER BY rowid').all(ticket).flatMap(({ id }) => {
+      const rb = api.runbookOf(id), agent = sid => { const [b, s] = sid.split('>').at(-1).split('/'); return !rb || (b === rb.id ? rb : rb.children?.[b])?.steps?.find(x => x.id === s)?.kind === 'agent'; };
+      return api.runSteps(id).filter(s => s.state !== 'redo').map(s => `${id}/${s.id}:${s.state === 'done'}${agent(s.id) ? `@${s.change}` : ''}`);
+    })].join('\n')).digest('hex');
   // An entry's body, parsed; a question's has its view (question_views) laid over text, choices and suggestion.
   const viewed = r => { const b = JSON.parse(r.body); if (r.kind !== 'question') return b; const v = st('SELECT body FROM question_views WHERE ticket=? AND round=?').get(r.ticket, r.round); return v ? { ...b, ...JSON.parse(v.body) } : b; };
   // line: one whole number, or a list of them (a ticket may serve several Done-when lines), stored as the number or 'a,b,c'.
@@ -403,7 +447,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, lineStore(line), now(), JSON.stringify(m.labels), JSON.stringify(withAsked(m.roles ?? [], m)) /* a ticket whose text asks the owner is his to review, however it was filed */, m.signed ? 1 : 0, JSON.stringify(m.closedBlockers ?? []));
       if ((cur.tie ?? null) !== tie.flag) st('UPDATE tickets SET tie=? WHERE id=?').run(tie.flag, m.id);
       if (o && !['done', 'stopped'].includes(cur.stage ?? first)) api.reopenLines(o, lineList(line).filter(n => !lineList(cur.line).includes(n)));
-      if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body));
+      if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body, { rows: true }));
       api.refreshStage(t.id);
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
         .run(m.outcome ?? m.parent ?? m.id, now());
@@ -497,7 +541,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       for (const l of st(`SELECT outcome, ${LINE_COLS} FROM lines WHERE outcome IN (SELECT outcome FROM lines WHERE state='wait') ORDER BY outcome, line`).all()) {
         const { outcome, ...line } = l;
         if (!out.has(outcome)) out.set(outcome, []);
-        out.get(outcome).push(line);
+        out.get(outcome).push(lineRow(line));
       }
       return out;
     },
@@ -580,16 +624,23 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     readLines(outcome, lines) {
       api.tx(() => {
         const old = api.lines(outcome), used = new Set(), moved = new Map();
-        const next = lines.map((l, i) => {
-          const { text, detail = null, key = null } = typeof l === 'string' ? { text: l } : l;
+        // The After rows are checked as a set: a row that names no line or closes a cycle is stored as its reason.
+        const next = checkAfter(lines.map((l, i) => {
+          const { text, detail = null, key = null, rows = null } = typeof l === 'string' ? { text: l } : l;
           // A line keeps its key when reworded or moved: the key matches first, then the text. A reworded line is open again.
           const was = (key && old.find(o => o.key === key && !used.has(o.line))) || old.find(o => o.text === text && !used.has(o.line));
           if (was) { used.add(was.line); moved.set(was.line, i + 1); }
-          const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays), waits: null };
-          return { ...(was && was.text === text ? was : fresh), line: i + 1, key, text, detail };
-        });
+          const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays), waits: null, mark: null };
+          const n = { ...(was && was.text === text ? was : fresh), line: i + 1, key, text, detail, ...proofOf(text, rows ?? detail) };
+          // A changed Proof row restarts the count: the line's samples and its mark are taken off.
+          if (JSON.stringify(n.proof) !== JSON.stringify(was?.proof ?? null)) {
+            n.mark = null;
+            st('DELETE FROM entries WHERE kind=? AND key >= ? AND key < ?').run('sample', samplePrefix(outcome, n), `${samplePrefix(outcome, n)}\uffff`);
+          }
+          return n;
+        }));
         const COLS = LINE_COLS.split(', ');
-        const stored = (x, c) => (c === 'waits' ? waitsText(x[c]) : x[c]);
+        const stored = (x, c) => (JSON_COLS.includes(c) ? waitsText(x[c]) : x[c]);
         for (const n of next) {
           const cur = old.find(o => o.line === n.line);
           if (cur && COLS.every(c => stored(cur, c) === stored(n, c))) continue;
@@ -615,13 +666,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         changed('line');
       });
     },
-    // verdicts: { line, state (met, wait or not met; an older `met` boolean still counts), value, evidence, method, for a wait
+    // verdicts: { line, state (met, wait or not met), value, evidence, method, for a wait
     // its next look and wake events, and for a line not met its wait reason (the line numbers it waits on, or "owner") }.
     // A method left out keeps the line's last one, so the next look counts the same way.
     judgeLines(outcome, run, verdicts) {
       api.tx(() => {
         for (const v of verdicts) {
-          const state = v.state ?? (v.met ? 'met' : 'not met'), text = x => (x == null ? null : String(x));
+          const state = v.state, text = x => (x == null ? null : String(x));
           const r = st('UPDATE lines SET state=?, value=?, evidence=?, method=coalesce(?, method), next=?, wake=?, waits=?, run=?, at=? WHERE outcome=? AND line=?')
             .run(state, text(v.value), text(v.evidence), text(v.method), state === 'wait' ? v.next : null, state === 'wait' ? v.wake ?? null : null,
               state === 'not met' ? waitsText(v.waits) : null, run, now(), outcome, v.line);
@@ -631,6 +682,29 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       });
       return api.lines(outcome);
     },
+    // The proof mark of a line (src/proof-watch.mjs): its state, count and reason, when counting began and the reading it restarted after.
+    markLine(outcome, line, mark) {
+      st('UPDATE lines SET mark=? WHERE outcome=? AND line=?').run(waitsText(mark), outcome, line);
+      changed('line');
+    },
+    // The readings a look returns for line `line`, each { value, made (ms or ISO time the proof was made), source?, unread?, reason? }:
+    // one sample entry each, so a reading returned again (a look after a pause, or out of order) is stored once. A reading whose
+    // source could not be read is stored unread, with no value, at the look's time when it names none. Returns how many were new.
+    addSamples(outcome, line, readings) {
+      const l = api.lines(outcome).find(x => x.line === line);
+      if (!l) throw new Error(`${outcome} has no Done-when line ${line}`);
+      return api.tx(() => readings.reduce((n, r) => {
+        const unread = r.unread === true, made = madeAt(r.made ?? (unread ? now() : undefined));
+        if (!Number.isFinite(made)) throw new Error(`a reading of ${outcome} line ${line} has no time its proof was made`);
+        const body = { line: sampleLine(l), value: unread ? null : r.value ?? null, source: r.source ?? l.proof?.source ?? null, made, ...(unread ? { unread: true, reason: r.reason ?? null } : {}) };
+        return n + (api.addEntry({ ticket: outcome, kind: 'sample', key: `${samplePrefix(outcome, l)}${made}`, body }) ? 1 : 0);
+      }, 0));
+    },
+    // A line's samples, oldest proof first.
+    samples(outcome, line) {
+      const l = api.lines(outcome).find(x => x.line === line);
+      return l ? api.keyed(samplePrefix(outcome, l)).map(e => e.body).sort((a, b) => a.made - b.made) : [];
+    },
     addEntry(e) {
       assertValid('entry', e);
       const shape = SCHEMAS.entry.$defs[e.kind];
@@ -638,8 +712,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const bad = validate(shape, e.body);
       if (bad.length) throw Object.assign(new Error(`invalid ${e.kind} entry body: ${bad.map(x => `${x.path}: ${x.message}`).join('; ')}`), { errors: bad });
       const key = e.key ?? `${e.ticket}:${e.kind}:${e.round ?? 0}:${JSON.stringify(e.body)}`;
+      // The one writer of an owner question (src/questions.mjs, ask, writes through here). A question that repeats the ticket's last one,
+      // which he answered with one of its choices and no words, on the same state is not written: the state is the words, the ticket's
+      // text, which of its steps are done, and each agent round (owner, 2026-12-10: a ticket was asked five times in three minutes).
+      const sig = e.kind === 'question' && questionState(e.ticket, e.body), was = sig && st(`SELECT q.round, q.body, a.body answer FROM entries q
+        LEFT JOIN entries a ON a.ticket=q.ticket AND a.kind='answer' AND a.round=q.round WHERE q.ticket=? AND q.kind='question' ORDER BY q.round DESC LIMIT 1`).get(e.ticket);
+      const said = was?.answer && JSON.parse(was.answer);
+      if (said && !said.text?.trim() && api.kv(`question-state:${e.ticket}`) === `${was.round} ${sig}` && JSON.parse(was.body).choices?.some(c => c.label === said.choice)) return false;
       const r = st('INSERT OR IGNORE INTO entries (key,ticket,kind,round,body,at) VALUES (?,?,?,?,?,?)')
         .run(key, e.ticket, e.kind, e.round ?? null, JSON.stringify(e.body), now());
+      if (r.changes === 1 && sig) api.kv(`question-state:${e.ticket}`, `${e.round} ${sig}`);
       if (r.changes === 1) changed('entry');
       return r.changes === 1;
     },
@@ -671,13 +753,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       st('INSERT INTO question_views (ticket, round, body, at) VALUES (?,?,?,?) ON CONFLICT(ticket, round) DO UPDATE SET body=excluded.body, at=excluded.at').run(ticket, round, JSON.stringify(view), now());
       changed('entry');
     },
-    // Every question without a view, with its ticket's title: what a backfill reads.
-    questionsWithoutView: () => st(`SELECT e.ticket, e.round, e.body, t.title FROM entries e LEFT JOIN tickets t ON t.id=e.ticket
-      WHERE e.kind='question' AND NOT EXISTS (SELECT 1 FROM question_views v WHERE v.ticket=e.ticket AND v.round=e.round)`).all().map(r => ({ ...r, body: JSON.parse(r.body) })),
     entrySeq: key => (key === undefined ? st('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m : st('SELECT rowid FROM entries WHERE key=?').get(key)?.rowid ?? 0),
     entriesAfter: (seq, { ticket = null, kind = null, source = null } = {}) => st(`SELECT e.rowid seq, e.key, e.ticket, e.kind, e.body FROM entries e WHERE e.rowid > ?1 AND (?2 IS NULL OR e.ticket=?2) AND (?3 IS NULL OR e.kind=?3)
       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM tickets t WHERE t.id=e.ticket AND t.source=?4)) ORDER BY e.rowid`).all(seq, ticket, kind, source).map(r => ({ ...r, body: JSON.parse(r.body) })),
     // The outcomes a ticket's own filings made: the head of each, when it was new at that time (a reused one is not counted).
+    // Each ticket's latest engine stop (a `stopped` entry, src/controller.mjs) that no run started after: its body and time, by ticket.
+    stops() {
+      return new Map(st(`SELECT e.ticket, e.body, e.at FROM entries e WHERE e.kind='stopped'
+        AND e.rowid=(SELECT max(rowid) FROM entries WHERE kind='stopped' AND ticket=e.ticket)
+        AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.ticket=e.ticket AND r.started > e.at)`).all().map(r => [r.ticket, { ...JSON.parse(r.body), at: r.at }]));
+    },
     filedOutcomes() {
       const out = new Map();
       for (const r of st(`SELECT e.key, t.id, e.at FROM entries e JOIN tickets t ON t.id=json_extract(e.body,'$.id')
@@ -824,10 +909,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'watched', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'questionsWithoutView', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'samples', 'watched', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
-        'entrySeq', 'entriesAfter', 'filedOutcomes', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
+        'entrySeq', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {

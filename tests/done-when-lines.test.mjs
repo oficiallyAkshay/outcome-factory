@@ -25,7 +25,7 @@ test('done-when lines are read from the ticket text as open records', () => {
 test('a changed line text reopens only that line, and a dropped line is gone', () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'G', source: 's', job: 'review', body: BODY });
-  db.judgeLines('G', 'r1', [{ line: 1, met: true, value: 'loads', evidence: 'opened it' }, { line: 3, met: true }]);
+  db.judgeLines('G', 'r1', [{ line: 1, state: 'met', value: 'loads', evidence: 'opened it' }, { line: 3, state: 'met' }]);
   db.upsertTicket({ id: 'G', source: 's', body: '## Done when\n- [x] The page loads\n- [ ] Twenty people sign up' });
   assert.deepEqual(db.lines('G').map(l => [l.line, l.text, l.state]), [[1, 'The page loads', 'met'], [2, 'Twenty people sign up', 'open']]);
 });
@@ -38,7 +38,7 @@ function served(db = open(':memory:')) {
   db.upsertTicket({ id: 'C', source: 's', parent: 'G' });
   db.setLine('C', [1, 3]);
   // Judged after its tickets joined: a ticket that joins a met line opens it again.
-  db.judgeLines('G', 'r1', [{ line: 1, met: true, value: 'a', evidence: 'ea' }, { line: 3, met: false, value: 'c' }]);
+  db.judgeLines('G', 'r1', [{ line: 1, state: 'met', value: 'a', evidence: 'ea' }, { line: 3, state: 'not met', value: 'c' }]);
   return db;
 }
 const byText = db => Object.fromEntries(db.lines('G').map(l => [l.text, [l.line, l.state, l.value, l.evidence]]));
@@ -65,7 +65,7 @@ test('a removed line drops its references and a reworded line is a new open line
   assert.deepEqual(served_(db), { A: null, B: null, C: 1 });
   // Two lines that read alike each keep their own state, paired in order.
   db.upsertTicket({ id: 'G', source: 's', body: '## Done when\n- [ ] Same\n- [ ] Same' });
-  db.judgeLines('G', 'r2', [{ line: 2, met: true }]);
+  db.judgeLines('G', 'r2', [{ line: 2, state: 'met' }]);
   db.upsertTicket({ id: 'G', source: 's', body: '## Done when\n- [ ] Top\n- [ ] Same\n- [ ] Same' });
   assert.deepEqual(db.lines('G').map(l => l.state), ['open', 'open', 'met']);
 });
@@ -101,7 +101,7 @@ test('the review records a verdict for each line with its value, evidence and ru
   const db = open(':memory:');
   db.upsertTicket({ id: 'G', source: 's', job: 'review', body: BODY });
   const review = { verdict: 'more', tickets: [{ title: 'Find more people', line: 2 }],
-    lines: [{ line: 1, met: true, value: 'loads in 1s', evidence: 'opened the page' }, { line: 2, met: false, value: '3' }, { line: 3, met: true }] };
+    lines: [{ line: 1, result: 'met', value: 'loads in 1s', evidence: 'opened the page' }, { line: 2, result: 'not met', value: '3' }, { line: 3, result: 'met' }] };
   await apply({ tracker: local({ db }) })({ db, run: 'r1', ticket: db.ticket('G'), outputs: { review }, step: {} });
   assert.deepEqual(db.lines('G').map(l => [l.state, l.value, l.evidence, l.run]),
     [['met', 'loads in 1s', 'opened the page', 'r1'], ['not met', '3', null, 'r1'], ['met', null, null, 'r1']]);
@@ -110,10 +110,10 @@ test('the review records a verdict for each line with its value, evidence and ru
 test('an outcome is met only when every line is met', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'G', source: 's', job: 'review', body: BODY });
-  const half = { verdict: 'met', lines: [{ line: 1, met: true }, { line: 2, met: false }] };
+  const half = { verdict: 'met', lines: [{ line: 1, result: 'met' }, { line: 2, result: 'not met' }] };
   await assert.rejects(apply()({ db, run: 'r1', ticket: db.ticket('G'), outputs: { review: half }, step: {} }), /lines 2, 3 are not met/);
   assert.equal(db.lines('G')[0].state, 'open'); // a refused review writes no line
-  const all = { verdict: 'met', lines: [1, 2, 3].map(line => ({ line, met: true })) };
+  const all = { verdict: 'met', lines: [1, 2, 3].map(line => ({ line, result: 'met' })) };
   assert.equal((await apply()({ db, run: 'r2', ticket: db.ticket('G'), outputs: { review: all }, step: {} })).verdict, 'met');
   assert.ok(db.lines('G').every(l => l.state === 'met' && l.run === 'r2'));
 });
@@ -125,7 +125,7 @@ test('a met line is ticked on the tracker once, and no other text changes', asyn
   const tick = tracker.tick;
   tracker.tick = async (...a) => { ticks.push(a); return tick(...a); };
   db.upsertTicket({ id: 'G', source: 'local', job: 'review', body: BODY });
-  const review = { verdict: 'more', tickets: [{ title: 'More', line: 2 }], lines: [{ line: 1, met: true }, { line: 2, met: false }, { line: 3, met: true }] };
+  const review = { verdict: 'more', tickets: [{ title: 'More', line: 2 }], lines: [{ line: 1, result: 'met' }, { line: 2, result: 'not met' }, { line: 3, result: 'met' }] };
   const ctx = { db, run: 'r1', ticket: db.ticket('G'), outputs: { review }, step: {} };
   await apply({ tracker })(ctx);
   await apply({ tracker })(ctx); // a retry of the same run ticks nothing twice
@@ -151,7 +151,7 @@ test('the Linear tracker ticks a met line in the issue description', async () =>
 test('the ticket routes return the line records', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'G', source: 's', job: 'review', body: BODY });
-  db.judgeLines('G', 'r1', [{ line: 2, met: true, value: '12', evidence: 'the sign-up count' }]);
+  db.judgeLines('G', 'r1', [{ line: 2, state: 'met', value: '12', evidence: 'the sign-up count' }]);
   const srv = createApi(db).listen(0);
   await new Promise(r => srv.once('listening', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
@@ -160,7 +160,9 @@ test('the ticket routes return the line records', async () => {
     assert.deepEqual(one.lines.map(l => [l.line, l.state, l.value, l.evidence, l.run]),
       [[1, 'open', null, null, null], [2, 'met', '12', 'the sign-up count', 'r1'], [3, 'open', null, null, null]]);
     const all = await (await fetch(`${base}/api/tickets`)).json();
-    assert.deepEqual(all.find(t => t.id === 'G').lines, one.lines);
+    // The list gives the plain line records; only the one-ticket route adds each line's proof fields.
+    const plain = one.lines.map(({ samples, proofState, nextCheck, parents, ...l }) => l);
+    assert.deepEqual(all.find(t => t.id === 'G').lines, plain);
   } finally { srv.close(); }
 });
 
@@ -193,7 +195,7 @@ test('a changed description keeps the line state; a changed title reopens it', (
   const text = d => `## Done when\n* Title one\n  ${d}\n* Title two`;
   db.upsertTicket({ id: 'G', source: 's', job: 'review', body: text('first wording') });
   assert.deepEqual(db.lines('G').map(l => l.detail), ['first wording', null]);
-  db.judgeLines('G', 'r1', [{ line: 1, met: true, value: 'v', evidence: 'e' }]);
+  db.judgeLines('G', 'r1', [{ line: 1, state: 'met', value: 'v', evidence: 'e' }]);
   db.upsertTicket({ id: 'G', source: 's', body: text('second wording') });
   let l = db.lines('G')[0];
   assert.deepEqual([l.detail, l.state, l.value, l.run], ['second wording', 'met', 'v', 'r1']);
@@ -223,7 +225,7 @@ test('the API returns detail on every line, null when none', async () => {
 test('a ticket added to a ticked line makes the line read open, and the tick comes off the outcome text', () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'G', source: 's', job: 'review', body: '## Done when\n- [x] Alpha\n- [x] Beta' });
-  db.judgeLines('G', 'r1', [{ line: 1, met: true, value: 'a', evidence: 'ea' }, { line: 2, met: true }]);
+  db.judgeLines('G', 'r1', [{ line: 1, state: 'met', value: 'a', evidence: 'ea' }, { line: 2, state: 'met' }]);
   db.upsertTicket({ id: 'OLD', source: 's', parent: 'G', line: 2, intent: 'closed' });
   assert.equal(db.lines('G')[1].state, 'met', 'a closed ticket read on a met line does not reopen it');
   db.upsertTicket({ id: 'A', source: 's', parent: 'G', job: 'build', intent: 'open', line: 1 });

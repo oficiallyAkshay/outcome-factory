@@ -67,7 +67,7 @@ test('a source with a parent still holds its fixing outcome itself', async () =>
 
 test('an audit round names its fix outcome "<Repo> Fixes (<date>)"; a round of one repository has no repository layer', () => {
   assert.equal(fixTitle('Widgetry Audit (Dec 12) [rounds-keep-running]'), 'Widgetry Fixes (Dec 12)');
-  assert.equal(fixTitle('Widgetry: audit and fix, week of 2026-12-07'), 'Widgetry Fixes (Dec 7)');
+  assert.doesNotMatch(fixTitle('Widgetry: audit and fix, week of 2026-12-07'), / Fixes \(/, 'the older round title is no longer read');
   assert.equal(fixTitle('Parent: run the full weekly audit again on every repository'), 'Fix the findings of the full weekly audit again');
   const p = picksPlan({ auditTitle: 'Deep audit of Widgetry', sourceTitle: 'Widgetry Audit (Dec 12)', findings: [F('a', 'widgetry'), F('b', 'widgetry')] });
   assert.equal(p.title, 'Widgetry Fixes (Dec 12)');
