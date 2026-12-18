@@ -321,7 +321,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       // Each reading a line's look returns is one sample, dated when its proof was made (src/db.mjs addSamples), stored before the
       // lines are judged: a proof line's state is the engine's, from its readings (src/proof-watch.mjs lineStates).
       for (const l of r.lines ?? []) if (l?.readings?.length && !unread.has(l.line)) { db.addSamples(ticket.id, l.line, l.readings); clearFaults(db, ticket.id, l, 'read'); }
-      judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy, lineStates(db, ticket.id, now))) : db.lines(ticket.id);
+      judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy, lineStates(db, ticket.id, now), db.run(run)?.started ?? now)) : db.lines(ticket.id);
       // A line the review found needing proof with no Proof row gets the row it wrote, under the line in the outcome's text
       // (sent to the tracker by the next tick): the next look measures it.
       for (const l of r.lines ?? []) {

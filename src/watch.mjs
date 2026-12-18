@@ -336,7 +336,9 @@ function closeFindingQuestions(db, watcher, tracker) {
 // A proof line that gives readings and no result is held at wait until its next look. A line whose Proof row the engine cannot read
 // (`proof.reason`) is a proof line too: the review's result is ignored and the line keeps its stored state, so its mark does not change.
 // A line never judged (open) waits, as an undecided proof line does: an open line would send each look back as unjudged.
-export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new Map()) {
+// A wait's next look counts from `from`, when the look started, so the slot stays fixed whatever the look's run time; a slot
+// already past is due at once.
+export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new Map(), from = now) {
   return r.lines.map(l => {
     const decided = states.get(l.line), kept = lines.find(x => x.line === l.line && x.proof?.reason);
     if (kept && kept.state !== 'wait' && kept.state !== 'open') return { line: l.line, state: kept.state, value: l.value, evidence: l.evidence, method: typeof l.method === 'string' ? l.method : null, waits: kept.waits ?? null };
@@ -356,7 +358,7 @@ export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new 
       return { ...row, next: null, wake: JSON.stringify(wake) };
     }
     const minutes = Math.min(Math.max(l.next * 60_000, policy.watchFloor), policy.watchCeiling);
-    const next = trigger?.type === 'Clock' ? nextClock(trigger.schedule, now) + GRACE_MS : now + minutes;
+    const next = trigger?.type === 'Clock' ? nextClock(trigger.schedule, now) + GRACE_MS : from + minutes;
     return { ...row, next: Math.min(next, due), wake: l.wakeOn ? JSON.stringify(l.wakeOn) : null };
   });
 }
