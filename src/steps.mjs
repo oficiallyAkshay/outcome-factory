@@ -310,6 +310,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     for (const [fp, text] of await releasedFixes(db, ticket.id, t => adapters.githubFor?.(t) ?? adapters.github, policy, now)) why.set(fp, text);
     db.tx(() => {
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy)) : db.lines(ticket.id);
+      // Each reading a line's look returns is one sample, dated when its proof was made (src/db.mjs addSamples).
+      for (const l of r.lines ?? []) if (l?.readings?.length) db.addSamples(ticket.id, l.line, l.readings);
       if (r.fixOutcome) nameFixOutcome(db, ticket.id, r.fixOutcome.trim());
       if (Array.isArray(r.seen) && r.seen.length) due = recordFindings(db, ticket.id, r.seen, { reverts });
       if (part) judged = judged.filter(l => part.has(l.line));

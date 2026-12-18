@@ -10,6 +10,7 @@ import { faultOf, stageOf, stageFacts, openQuestionRows, doneWhenDetail, tieOf, 
 import { DEFAULT_POLICY } from './policy.mjs';
 import { withAsked } from './roles.mjs';
 import { dueOf } from './due.mjs';
+import { readProof, readAfter } from './proof.mjs';
 
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
@@ -149,6 +150,8 @@ function lineKeys(db) {
   if (!has('tickets', 'tie')) db.exec('ALTER TABLE tickets ADD COLUMN tie TEXT');
   // Why a line judged not met with no ticket waits (JSON: the line numbers it waits on, or "owner"); null on a record written before it.
   if (!has('lines', 'waits')) db.exec('ALTER TABLE lines ADD COLUMN waits TEXT');
+  // A line's Proof and After rows, read from its text like its date (src/proof.mjs; JSON, null when the line has none).
+  for (const c of ['proof', 'after']) if (!has('lines', c)) db.exec(`ALTER TABLE lines ADD COLUMN ${c} TEXT`);
 }
 const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT,
@@ -181,10 +184,21 @@ const MIGRATIONS = [
   watchLines,
   lineKeys,
 ];
-const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits';
-// A line row as readers see it: its wait reason parsed. Stored as JSON text, so a row read back compares and writes as stored.
-export const lineRow = r => (r.waits == null ? r : { ...r, waits: JSON.parse(r.waits) });
+const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits, proof, after';
+const JSON_COLS = ['waits', 'proof', 'after'];
+// A line row as readers see it: its wait reason, proof and After keys parsed. Stored as JSON text, so a row read back compares and writes as stored.
+export const lineRow = r => ({ ...r, ...Object.fromEntries(JSON_COLS.filter(c => r[c] != null).map(c => [c, JSON.parse(r[c])])) });
 const waitsText = w => (w == null ? null : JSON.stringify(w));
+// A line's Proof row (the spec, or { reason } when it cannot be read) and its After row (the keys, or { reason }); null with none.
+// The rows sit under the line as its detail rows; `rows` keeps them one to a line, as written.
+function proofOf(text, rows) {
+  const all = `${text}\n${rows ?? ''}`, p = readProof(all), a = readAfter(all);
+  return { proof: p.reason ? { reason: p.reason } : p.proof, after: a.reason ? { reason: a.reason } : a.after.length ? a.after : null };
+}
+// A line's samples are entries of kind sample on its outcome, keyed by the line (its key, else its number) and the time the proof was made.
+const sampleLine = l => l.key ?? `#${l.line}`;
+const samplePrefix = (outcome, l) => `sample:${outcome}:${sampleLine(l)}:`;
+const madeAt = m => (typeof m === 'number' ? m : typeof m === 'string' ? Date.parse(m) : NaN);
 const PENDING_LINE_MS = 7 * 24 * 3600 * 1000;
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -262,8 +276,8 @@ function migrate(db, path) {
     // number that lacks one takes it here, under one write lock.
     const cols = db.prepare('PRAGMA table_info(tickets)').all().map(x => x.name);
     const table = name => db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(name);
-    const waits = db.prepare('PRAGMA table_info(lines)').all().some(x => x.name === 'waits');
-    if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers') || !table('reports') || !table('watch_findings') || !db.prepare('PRAGMA table_info(watch_findings)').all().some(x => x.name === 'skipImpact') || !table('layout') || !waits) {
+    const lineCols = ['waits', 'proof', 'after'].every(c => db.prepare('PRAGMA table_info(lines)').all().some(x => x.name === c));
+    if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers') || !table('reports') || !table('watch_findings') || !db.prepare('PRAGMA table_info(watch_findings)').all().some(x => x.name === 'skipImpact') || !table('layout') || !lineCols) {
       db.exec('BEGIN IMMEDIATE');
       try { addExtras(db); lineKeys(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
     }
@@ -432,7 +446,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, lineStore(line), now(), JSON.stringify(m.labels), JSON.stringify(withAsked(m.roles ?? [], m)) /* a ticket whose text asks the owner is his to review, however it was filed */, m.signed ? 1 : 0, JSON.stringify(m.closedBlockers ?? []));
       if ((cur.tie ?? null) !== tie.flag) st('UPDATE tickets SET tie=? WHERE id=?').run(tie.flag, m.id);
       if (o && !['done', 'stopped'].includes(cur.stage ?? first)) api.reopenLines(o, lineList(line).filter(n => !lineList(cur.line).includes(n)));
-      if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body));
+      if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body, { rows: true }));
       api.refreshStage(t.id);
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
         .run(m.outcome ?? m.parent ?? m.id, now());
@@ -610,15 +624,18 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       api.tx(() => {
         const old = api.lines(outcome), used = new Set(), moved = new Map();
         const next = lines.map((l, i) => {
-          const { text, detail = null, key = null } = typeof l === 'string' ? { text: l } : l;
+          const { text, detail = null, key = null, rows = null } = typeof l === 'string' ? { text: l } : l;
           // A line keeps its key when reworded or moved: the key matches first, then the text. A reworded line is open again.
           const was = (key && old.find(o => o.key === key && !used.has(o.line))) || old.find(o => o.text === text && !used.has(o.line));
           if (was) { used.add(was.line); moved.set(was.line, i + 1); }
           const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays), waits: null };
-          return { ...(was && was.text === text ? was : fresh), line: i + 1, key, text, detail };
+          const n = { ...(was && was.text === text ? was : fresh), line: i + 1, key, text, detail, ...proofOf(text, rows ?? detail) };
+          // A changed Proof row restarts the count: the line's samples are taken off.
+          if (JSON.stringify(n.proof) !== JSON.stringify(was?.proof ?? null)) st('DELETE FROM entries WHERE kind=? AND key >= ? AND key < ?').run('sample', samplePrefix(outcome, n), `${samplePrefix(outcome, n)}\uffff`);
+          return n;
         });
         const COLS = LINE_COLS.split(', ');
-        const stored = (x, c) => (c === 'waits' ? waitsText(x[c]) : x[c]);
+        const stored = (x, c) => (JSON_COLS.includes(c) ? waitsText(x[c]) : x[c]);
         for (const n of next) {
           const cur = old.find(o => o.line === n.line);
           if (cur && COLS.every(c => stored(cur, c) === stored(n, c))) continue;
@@ -659,6 +676,24 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         changed('line');
       });
       return api.lines(outcome);
+    },
+    // The readings a look returns for line `line`, each { value, made (ms or ISO time the proof was made), source?, unread?, reason? }:
+    // one sample entry each, so a reading returned again (a look after a pause, or out of order) is stored once. A reading whose
+    // source could not be read is stored unread, with no value, at the look's time when it names none. Returns how many were new.
+    addSamples(outcome, line, readings) {
+      const l = api.lines(outcome).find(x => x.line === line);
+      if (!l) throw new Error(`${outcome} has no Done-when line ${line}`);
+      return api.tx(() => readings.reduce((n, r) => {
+        const unread = r.unread === true, made = madeAt(r.made ?? (unread ? now() : undefined));
+        if (!Number.isFinite(made)) throw new Error(`a reading of ${outcome} line ${line} has no time its proof was made`);
+        const body = { line: sampleLine(l), value: unread ? null : r.value ?? null, source: r.source ?? l.proof?.source ?? null, made, ...(unread ? { unread: true, reason: r.reason ?? null } : {}) };
+        return n + (api.addEntry({ ticket: outcome, kind: 'sample', key: `${samplePrefix(outcome, l)}${made}`, body }) ? 1 : 0);
+      }, 0));
+    },
+    // A line's samples, oldest proof first.
+    samples(outcome, line) {
+      const l = api.lines(outcome).find(x => x.line === line);
+      return l ? api.keyed(samplePrefix(outcome, l)).map(e => e.body).sort((a, b) => a.made - b.made) : [];
     },
     addEntry(e) {
       assertValid('entry', e);
@@ -864,7 +899,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'watched', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'samples', 'watched', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
