@@ -124,3 +124,60 @@ test('a look pick whose words are not settled, or a follow-up with words, still 
   lookPick(plain, 'P', { words: null, follow: null });
   assert.deepEqual(reviewYes(plain, 'P')?.picked, ['B']);
 });
+
+// OSS-2390 (2026-12-18): he picked pictured looks, then answered a money question about the Actions budget with "ive raised the
+// budget", and was asked "This change is for your look. Merge it?" again. Only a question about the look holds or settles that yes.
+const WORDS = 'ive raised the budget';
+const plain = (text, cls, choices, extra = {}) => ({ text, class: cls, quoted: true, suggestion: choices[0], evidence: ['e'], choices: choices.map(label => ({ label, description: `${label} is done.` })), ...extra });
+const ASIDE = {
+  approval: [plain('This change is for your look. Merge it?', 'brand', ['Merge it', 'Do not merge'], { approval: 'merge:M:7' })],
+  cap: [plain('Go on with more review rounds, or stop?', 'other', ['Go on', 'Stop'], { cap: true })],
+  watch: [plain('Watch 30 more days, or stop watching?', 'other', ['Watch 30 more days', 'Stop watching'], { watch: [1] })],
+  missed: [plain('Keep watching, or stop watching?', 'other', ['Keep watching', 'Stop watching'], { missed: 1 })],
+  status: [plain('What does the status "Parked" mean?', 'other', ['held', 'open'], { status: { source: 'linear', name: 'Parked' } })],
+  screen: [plain('Let this change go out?', 'other', ['Approve', 'Refuse'], { screen: 'k' })],
+  picks: [plain('Which of these findings should be fixed?', 'other', ['One', 'Two'], { picks: [{ key: 'one', text: 'One' }, { key: 'two', text: 'Two' }] })],
+  plain: [
+    plain('Raise the GitHub Actions budget so the checks can run?', 'money', ['Raise the budget', 'Keep the budget']),
+    plain('May the agent read the client sheet?', 'client data', ['Read it', 'Do not read it']),
+    plain('Rotate the leaked key?', 'security', ['Rotate it', 'Keep it']),
+    plain('Publish version 2 to npm?', 'release', ['Publish', 'Wait']),
+    plain('Did the command run?', 'other', ['It ran', 'It failed'], { commands: ['gh api user'] }),
+    plain('This step keeps breaking. Try again, or drop it?', 'other', ['Try again', 'Drop it']),
+    plain('Drop the blocker X-1, or keep waiting?', 'other', ['Drop the blocker', 'Keep waiting']),
+    plain('Is the billing of the code host fixed?', 'money', ['Billing fixed']),
+  ],
+};
+
+test('after a pick of pictured looks, words on any other kind of question never bring the merge question back', async () => {
+  const { kinds } = await import('./fixtures/question-kinds.mjs');
+  assert.deepEqual(kinds().filter(k => !ASIDE[k]), [], 'a kind of question with no case here');
+  for (const [kind, qs] of Object.entries(ASIDE)) for (const q of qs) {
+    const db = world();
+    lookPick(db, 'M', { words: null, follow: null });
+    ask(db, 'M', q);
+    answer(db, 'M', { round: db.openQuestion('M').round, choice: q.choices[0].label, text: WORDS });
+    const why = `${kind}: "${q.text}"`;
+    assert.deepEqual(reviewYes(db, 'M')?.picked, ['B'], why);
+    let armed = 0, asked = null;
+    const { code } = builtins({ tracker: local({ db }), github: { armMerge: async () => { armed++; return 'armed'; } } });
+    db.startRun({ id: 'r', ticket: 'M', job: 'build' });
+    db.setPr('r', 7);
+    try { await code['github.pr.arm']({ db, run: 'r', ticket: db.ticket('M'), outputs: {} }); } catch (e) { asked = e.question?.text ?? String(e.message); }
+    assert.equal(asked, null, `${why}: asked ${asked}`);
+    assert.equal(armed, 1, why);
+  }
+});
+
+test('words on a refinement of the look still hold the yes until he answers it with a choice', () => {
+  for (const cls of ['brand', 'other']) {
+    const db = world();
+    lookPick(db, 'M', { words: null, follow: null });
+    ask(db, 'M', plain('Frames in look B: fit their cards, or drawn by hand?', cls, ['Fit', 'Hand']));
+    answer(db, 'M', { round: db.openQuestion('M').round, choice: 'Fit', text: 'and make the label bigger' });
+    assert.equal(reviewYes(db, 'M'), null, cls);
+    ask(db, 'M', plain('The label in look B: 16 or 18 points?', cls, ['16', '18']));
+    answer(db, 'M', { round: db.openQuestion('M').round, choice: '18' });
+    assert.deepEqual(reviewYes(db, 'M')?.picked, ['B'], cls);
+  }
+});

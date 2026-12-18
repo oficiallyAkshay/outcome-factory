@@ -312,6 +312,22 @@ export const settleClosedAsks = db => db.openQuestionIds().filter(id => settleCl
 
 // ---- His pick is his yes (owner, 2026-12-09) -------------------------------------------------------------------------
 // A question that asks him, in a sentence that is a question, which changes to merge.
+// Only a question about the look (the pick of pictured looks or fixes, a refinement of it, a merge question) holds or settles his
+// yes to it. A money, client data, security or release question, a command, a screen stop, a check (round cap, watch, status) or a
+// fault the engine raised never touches it, whatever words his answer carries (owner, 2026-12-18: a money question about the
+// Actions budget, answered "ive raised the budget", asked him again after he approved images).
+const pictured = q => (q?.choices ?? []).some(c => c?.image || c?.picture || c?.images?.length);
+// The fixed choices of the questions the engine raises about a fault or a stuck ticket (src/failure.mjs, src/unstick.mjs,
+// src/watch.mjs, src/steps.mjs): such a question is never about the look.
+const ENGINE_CHOICES = new Set(['Try again', 'Drop it', 'Drop the blocker', 'Keep waiting', 'Do them now', 'Drop them', 'Leave them parked', 'Fix it', 'Skip', 'Review again', 'Billing fixed']);
+export function aboutLook(q) {
+  if (!q) return false;
+  if (q.approval || pictured(q)) return true;
+  if (q.screen || q.cap || q.watch || q.missed || q.status || q.picks || q.commands?.length) return false;
+  if (q.class && !['brand', 'other'].includes(q.class)) return false;
+  return !(q.choices ?? []).some(c => ENGINE_CHOICES.has(c?.label ?? c));
+}
+
 const asksMerge = text => String(text ?? '').split(/(?<=[.?!])\s+|\n+/)
   .some(s => s.trim().endsWith('?') && /\bmerg(?:e|ed|es|ing)\b/i.test(s.replace(/\b(?:no|not|never|without)\s+(?:be\s+)?merg\w*/gi, '')));
 
@@ -321,9 +337,9 @@ const asksMerge = text => String(text ?? '').split(/(?<=[.?!])\s+|\n+/)
 export function pickedYes(db, run, ticket) {
   const started = db.runsOf(ticket).find(r => r.id === run)?.started;
   const questions = db.entries(ticket, 'question');
-  // An Approve of the outbound screen lets lines out; it decides nothing about the change.
+  // Only answers about the look count: an Approve of the outbound screen or a money answer decides nothing about the change.
   const last = db.entries(ticket, 'answer').map(a => ({ a, q: questions.findLast(x => x.round === a.round) }))
-    .filter(({ a, q }) => q && !(q.body.screen && GO.includes(choiceOf(q.body, a.body)))).at(-1);
+    .filter(({ q }) => q && aboutLook(q.body)).at(-1);
   if (started == null || !last) return null;
   const { a, q } = last, body = q.body;
   // `picks`: an audit's pick files new tickets; it is not about this change.
@@ -352,7 +368,7 @@ export function reviewYes(db, id) {
   }).sort((x, y) => x.a.at - y.a.at);
   let held = null, pending = false;
   for (const { ticket, a, q } of answers) {
-    if (q.screen || q.cap) continue;
+    if (!aboutLook(q)) continue;
     if (q.approval) { if (choiceOf(q, a.body) !== 'Merge it') held = null; continue; }
     const shown = { ...q, ...(db.questionView?.(ticket, a.round) ?? {}) };
     const { found } = takeLabels(shown, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
