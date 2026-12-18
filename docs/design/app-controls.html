@@ -1,5 +1,5 @@
 <!-- The app's controls a walkthrough step may mark, as the app draws them (outcome-factory-web: web/card/view.js,
-     web/views/outcome.js, web/views/report.js, web/views/setup.js, web/views/graph-chrome.js, web/graph/render.js, web/index.html, web/ctl/whatsnew.js), each in the states a step
+     web/views/outcome.js, web/views/report.js, web/views/setup.js, web/views/graph-chrome.js, web/graph/render.js, web/index.html, web/ctl/whatsnew.js, web/views/dictate.js), each in the states a step
      can wait for. The note check (scripts/note-check.mjs) looks up each step's target in this markup: a target that marks
      nothing here fails the check. A step that marks a control not listed yet adds that control's markup here, as the app
      draws it, in the same pull request. The actions a step's until may wait for, and their controls and parts, are in
@@ -28,3 +28,5 @@
 <div class="st-card"><button type="button" class="btn sm" data-act="app:op:checkUpdates">Check now</button><button type="button" class="st-sw" role="switch" aria-checked="false" aria-label="Help improve Outcome Factory" data-act="app:set:metrics"><i></i></button>
   <div class="us-last"><button type="button" class="us-exact" data-act="app:exact" aria-expanded="false">See the exact data</button></div>
   <div class="us-last"><button type="button" class="us-exact" data-act="app:exact" aria-expanded="true">Hide the exact data</button><div class="us-raw"><pre class="us-bytes"></pre></div></div></div>
+<div class="qft"><button type="button" class="qmic" data-act="dictate:answer" aria-label="Dictate" title="Dictate" aria-pressed="false"></button></div>
+<div class="pft"><button type="button" class="qmic on" data-act="dictate:goal-text" aria-label="Stop dictation" title="Stop dictation" aria-pressed="true"></button><span class="listen" role="status">Listening</span></div>
