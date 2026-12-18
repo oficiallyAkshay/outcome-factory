@@ -108,6 +108,12 @@ proven line as `lines: [{ line, readings: [{ value, made, source }] }]`, or `{ u
 kept as one `sample` entry on the outcome, dated by `made` (the time the proof was made), and a reading given again is kept once. A
 changed Proof row clears the line's samples.
 
+The After rows of an outcome are checked as a set when its text is read: a row that closes a cycle (`a` after `b` after `a`, a line
+after itself) is stored as `after: { reason }` on each line it holds, such as
+`the After rows make a cycle: a after b after a`. `GET /api/outcomes/:id/lines` gives the tree of lines: `[{ line, key, text, parents,
+children, reason? }]`, with `parents` the numbers of the lines its After row names and `children` the lines that name it; a refused row gives no
+parents and its `reason`. 404 when the outcome is unknown.
+
 Each Done-when line carries a key in brackets at its end in the tracker, such as `Linear wins [linear-wins]`; the record gives it as `key` and `text` has it taken off. The engine makes a key from the line's first words and writes it to the tracker when a line has none; a key stays when its line is reworded or moved. A child ticket ties to one line by that key in its title, read on every tracker read, so a ticket filed by hand ties and a rebuilt database gets every tie back. A child whose title names no key, a key no line has, or two keys carries `tie` (`none`, `unknown` or `several`); it still runs. The review heals a flag with `ties: [{ ticket, line }]`: the engine puts that line's key in the child's title. A tie stored before keys existed gets its key in the child's title once.
 
 Each ticket the review writes may give `line`: the outcome's Done-when line it serves (`tickets: [{ title, body, line, blockedBy }]`).

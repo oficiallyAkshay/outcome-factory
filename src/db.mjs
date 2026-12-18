@@ -10,7 +10,7 @@ import { faultOf, stageOf, stageFacts, openQuestionRows, doneWhenDetail, tieOf, 
 import { DEFAULT_POLICY } from './policy.mjs';
 import { withAsked } from './roles.mjs';
 import { dueOf } from './due.mjs';
-import { readProof, readAfter } from './proof.mjs';
+import { readProof, readAfter, checkAfter } from './proof.mjs';
 
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
@@ -623,7 +623,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     readLines(outcome, lines) {
       api.tx(() => {
         const old = api.lines(outcome), used = new Set(), moved = new Map();
-        const next = lines.map((l, i) => {
+        // The After rows are checked as a set: a row that names no line or closes a cycle is stored as its reason.
+        const next = checkAfter(lines.map((l, i) => {
           const { text, detail = null, key = null, rows = null } = typeof l === 'string' ? { text: l } : l;
           // A line keeps its key when reworded or moved: the key matches first, then the text. A reworded line is open again.
           const was = (key && old.find(o => o.key === key && !used.has(o.line))) || old.find(o => o.text === text && !used.has(o.line));
@@ -633,7 +634,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           // A changed Proof row restarts the count: the line's samples are taken off.
           if (JSON.stringify(n.proof) !== JSON.stringify(was?.proof ?? null)) st('DELETE FROM entries WHERE kind=? AND key >= ? AND key < ?').run('sample', samplePrefix(outcome, n), `${samplePrefix(outcome, n)}\uffff`);
           return n;
-        });
+        }));
         const COLS = LINE_COLS.split(', ');
         const stored = (x, c) => (JSON_COLS.includes(c) ? waitsText(x[c]) : x[c]);
         for (const n of next) {

@@ -151,3 +151,38 @@ export function nextClock(s, now) {
   while (t <= now) t += s.every * MS.day;
   return t;
 }
+
+// The After rows of an outcome's lines ({ line, key, after }), checked as a set: a row that closes a cycle (a line after itself,
+// or after a line that is after it) is refused as { reason } on each line in the cycle. The other lines are returned as they are.
+export function checkAfter(lines) {
+  const parents = k => { const a = lines.find(l => l.key === k)?.after; return Array.isArray(a) ? a : []; };
+  // The path from a key back to itself along the After keys, or null when it has none.
+  const loop = start => {
+    const seen = new Set();
+    const walk = path => {
+      for (const p of parents(path.at(-1))) {
+        if (p === start) return [...path, p];
+        if (seen.has(p)) continue;
+        seen.add(p);
+        const found = walk([...path, p]);
+        if (found) return found;
+      }
+      return null;
+    };
+    return walk([start]);
+  };
+  const loops = lines.map(l => (l.key && Array.isArray(l.after) ? loop(l.key) : null));
+  return lines.map((l, i) => (loops[i] ? { ...l, after: { reason: `the After rows make a cycle: ${loops[i].join(' after ')}` } } : l));
+}
+
+// The tree of an outcome's lines: each line with the line numbers of its parents (its After keys that name a line) and of its
+// children. A line whose After row was refused has no parents and carries the reason.
+export function lineTree(lines) {
+  const num = new Map(lines.filter(l => l.key).map(l => [l.key, l.line]));
+  const parentsOf = l => (Array.isArray(l.after) ? l.after.map(k => num.get(k)).filter(n => n != null) : []);
+  return lines.map(l => ({
+    line: l.line, key: l.key ?? null, text: l.text, parents: parentsOf(l),
+    children: lines.filter(c => parentsOf(c).includes(l.line)).map(c => c.line),
+    ...(l.after?.reason ? { reason: l.after.reason } : {}),
+  }));
+}
