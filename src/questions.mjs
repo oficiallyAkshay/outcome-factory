@@ -539,6 +539,33 @@ export function cleared(db, ticket, stops) {
   throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text: 'Let this change go out?', body, choices: SCREEN_CHOICES, screen: key, class: 'security', suggestion: REMOVE, evidence: `the screen's rules that stopped it: ${reason}` } });
 }
 
+// An open screen question stored with the old labels (owner, 2026-12-18: "the options are still confusing"). One that only removed
+// lines stopped is closed with a note and its waiting run withdrawn, so the ticket runs again: removed lines stop nothing now. Any
+// other is shown with the current labels, in the same order, so its suggestion and each choice keep their meaning. Safe at every start.
+const OLD_ORDER = [OLD_LABELS.approve, OLD_LABELS.remove, OLD_LABELS.refuse];
+const rulesOf = b => [...String([b.evidence, b.body, b.text].flat().join('\n')).match(/stopped (?:this change|it): ([^\n]+)/)?.[1].matchAll(/([\w-]+) \(\d+ lines?\)/g) ?? []].map(m => m[1]);
+export function settleScreenAsks(db) {
+  let n = 0;
+  for (const ticket of db.openQuestionIds()) {
+    const q = db.openQuestion(ticket), b = q.body ?? {};
+    const shown = (b.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label));
+    if (!b.screen || shown.join('\n') !== OLD_ORDER.join('\n')) continue;
+    const rules = rulesOf(b);
+    db.tx(() => {
+      if (rules.length && rules.every(r => r === 'deletions')) {
+        db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: removed lines no longer stop a change, so the ticket runs again.` } });
+        for (const r of db.runsOf(ticket)) if (r.state === 'waiting') db.moveRun(r.id, ['waiting'], 'cancelled', { reason: 'withdrawn' });
+      } else {
+        const at = OLD_ORDER.indexOf(b.suggestion);
+        db.setQuestionView(ticket, q.round, { ...(db.questionView(ticket, q.round) ?? {}), choices: SCREEN_CHOICES, suggestion: SCREEN_CHOICES[at >= 0 ? at : 1].label });
+      }
+      db.refreshStage(ticket);
+    });
+    n++;
+  }
+  return n;
+}
+
 // Rewrite an open, unanswered question in plain words, in place (owner, 2026-12-09: the audit choices were "human unreadable").
 // { round, text, choices }: the choices keep their order and count, so each still maps to the same pick key; the picks' labels follow
 // the new labels, so an answer by the new label (or the old slug) resolves. The entry as it was asked stays; the reader's view
