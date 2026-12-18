@@ -68,7 +68,7 @@ export async function auditOutcome(db, agent, outcome, { signal } = {}) {
   return { id: outcome.id, title: outcome.title, stage: outcome.stage, lines: [...has, ...calls].sort((a, b) => a.line - b.line) };
 }
 
-const CALL_WORDS = { proof: 'proof', code: 'code', unsure: 'could not decide' };
+const CALL_WORDS = { proof: 'proof', 'code': 'code', unsure: 'could not decide' };
 // One outcome's part of the report, in Markdown: each line, the call, and the row written.
 export function outcomeReport(o) {
   const rows = o.lines.map(l => `| ${l.line} | ${l.text.replace(/\|/g, '\\|')} | ${CALL_WORDS[l.call]} | ${l.kept ? 'already there' : l.row ? `\`Proof: ${l.row.replace(/\|/g, '\\|')}\`` : 'none'} | ${(l.why || '').replace(/\|/g, '\\|')} |`);

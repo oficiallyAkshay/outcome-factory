@@ -336,7 +336,7 @@ export function judgedRows(r, lines, now, policy = DEFAULT_POLICY) {
     if (l.result === undefined && lines.find(x => x.line === l.line)?.proof) {
       const ms = m => (typeof m === 'number' ? m : Date.parse(m));
       const last = (l.readings ?? []).filter(x => x?.unread !== true).sort((a, b) => ms(a.made) - ms(b.made)).at(-1);
-      l = { ...l, result: 'wait', value: l.value ?? (last ? String(last.value) : 'no reading yet'), method: l.method ?? 'the readings of its Proof row' };
+      l = { ...l, result: 'wait', value: l.value ?? (last ? String(last.value) : 'no reading yet'), method: l.method ?? 'the readings of its Proof row', next: l.next ?? policy.watchFloor / 60_000 };
     }
     const state = l.result;
     const row = { line: l.line, state, value: l.value, evidence: l.evidence, method: typeof l.method === 'string' ? l.method : null, waits: l.waits ?? null };
