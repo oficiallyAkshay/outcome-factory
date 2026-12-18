@@ -71,9 +71,16 @@
           "method": { "type": ["string", "null"], "description": "How the review measured the value; the next look measures the same way." },
           "next": { "type": ["integer", "null"], "description": "A line at wait: when the next look is due (ms since the epoch)." },
           "wake": { "type": ["string", "null"], "description": "A line at wait: the events that start the next look early, as JSON {events, ticket}." },
-          "due": { "type": ["integer", "null"], "description": "The line's date (ms since the epoch): from its text, else 30 days after it was stored. Null once the owner stopped watching it." }
+          "due": { "type": ["integer", "null"], "description": "The line's date (ms since the epoch): from its text, else 30 days after it was stored. Null once the owner stopped watching it." },
+          "proof": {"anyOf": [{"type": "null"}, {"$ref": "#/components/schemas/ProofSpec"}, {"type": "object", "required": ["reason"], "properties": {"reason": {"type": "string"}}}], "description": "The line's Proof row read as a spec, `{ reason }` when the row cannot be read, or null when the line has none."},
+          "after": {"anyOf": [{"type": "null"}, {"type": "array", "items": {"type": "string"}}, {"type": "object", "required": ["reason"], "properties": {"reason": {"type": "string"}}}], "description": "The keys of the lines its After row names, `{ reason }` when the row is refused (it closes a cycle), or null when it has none."},
+          "mark": {"type": ["object", "null"], "description": "The proof state the engine last gave the line and acts on: { state, count, needed, reason, since, from }. Null until the engine first marks a proof line."}
         }
       },
+      "ProofSpec": {"type": "object", "description": "A Done-when line's Proof row: `Proof: <kind> <comparison> <number> [unit]; <N> <minutes|hours|days|weeks>; <source>; <trigger>`.", "required": ["kind", "comparison", "number", "unit", "window", "source", "trigger"], "properties": {"kind": {"type": "string", "enum": ["Hold", "Reach", "Match", "Happen"]}, "comparison": {"type": "string", "enum": ["=", "!=", "<", "<=", ">", ">="]}, "number": {"type": "number"}, "unit": {"type": ["string", "null"]}, "window": {"type": "object", "required": ["count", "unit", "ms"], "properties": {"count": {"type": "integer"}, "unit": {"type": "string", "enum": ["minute", "hour", "day", "week"]}, "ms": {"type": "integer"}}}, "source": {"type": "string", "description": "Where each reading comes from."}, "trigger": {"type": "object", "required": ["type"], "description": "Clock: a schedule { every, unit, at, day }; Event: the event name that starts a look.", "properties": {"type": {"type": "string", "enum": ["Clock", "Event"]}, "schedule": {"type": "object"}, "event": {"type": "string"}}}}},
+      "Sample": {"type": "object", "description": "One reading of a proof line, kept once for each time its proof was made.", "required": ["value", "made", "source"], "properties": {"value": {"type": ["number", "null"], "description": "The reading; null when the source could not be read."}, "made": {"type": "integer", "description": "When the proof was made (ms since the epoch)."}, "source": {"type": ["string", "null"]}, "unread": {"type": "boolean", "description": "True when the source could not be read: it counts toward late, never toward failed."}, "reason": {"type": ["string", "null"], "description": "Why an unread reading could not be read."}}},
+      "ProofState": {"type": "object", "description": "The line's proof state, counted now from its spec and samples as the engine counts it (src/proof.mjs lineState).", "required": ["state", "count", "needed", "reason"], "properties": {"state": {"type": "string", "enum": ["needs proof", "checking", "met", "failed", "late"], "description": "failed: a reading missed the target. late: no reading came in time, or the source could not be read. The two are never merged."}, "count": {"type": "integer", "description": "Readings in a row that meet the target."}, "needed": {"type": ["integer", "null"], "description": "Readings in a row the line needs; null for a Hold or Match line on an Event trigger, which counts its window in time."}, "reason": {"type": "string"}, "gap": {"type": "integer", "description": "A late line: when its gap began (ms since the epoch)."}}},
+      "LineProof": {"description": "A Done-when line as GET /api/tickets/{id} gives it: the Line fields and its proof in one shape. A line with no proof gives proof null, samples [], proofState null and parents from its After row.", "allOf": [{"$ref": "#/components/schemas/Line"}, {"type": "object", "required": ["proof", "samples", "proofState", "nextCheck", "parents"], "properties": {"samples": {"type": "array", "items": {"$ref": "#/components/schemas/Sample"}, "description": "The line's readings, oldest proof first; [] for a line with no proof."}, "proofState": {"anyOf": [{"type": "null"}, {"$ref": "#/components/schemas/ProofState"}], "description": "Null for a line with no proof."}, "nextCheck": {"type": ["integer", "null"], "description": "When the line is next checked (ms since the epoch): a Clock line's next scheduled time plus 30 minutes, else the next look of a line at wait. Null for a met line, an Event line (checked when its event comes) and a line with no look due."}, "parents": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the lines its After row names; [] for none or a refused row."}}}]},
       "Ticket": {
         "type": "object",
         "required": [
@@ -1181,7 +1188,7 @@
     },
     "/api/tickets/{id}": {
       "get": {
-        "summary": "One ticket with its entries and runs.",
+        "summary": "One ticket with its entries and runs, and each Done-when line with its proof: spec, samples, state, next check and parent lines.",
         "parameters": [
           {
             "name": "id",
@@ -1205,6 +1212,7 @@
                     {
                       "type": "object",
                       "properties": {
+                        "lines": { "type": "array", "description": "The Done-when lines, each with its proof in one shape.", "items": { "$ref": "#/components/schemas/LineProof" } },
                         "entries": {
                           "type": "array",
                           "items": {

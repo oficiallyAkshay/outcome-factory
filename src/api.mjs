@@ -24,7 +24,7 @@ import { createMeters } from './meters.mjs';
 import { readImpact, liveReaders } from './impact.mjs';
 import { chat } from './chat.mjs';
 import { lineRow } from './db.mjs';
-import { lineTree } from './proof.mjs';
+import { lineTree, lineProofs } from './proof.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -290,7 +290,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      json(res, 200, { ...placed([t])[0], entries: db.entries(params.id), runs: db.runsOf(params.id) });
+      json(res, 200, { ...placed([t])[0], lines: lineProofs(db.lines(t.id), l => db.samples(t.id, l.line), db.now()), entries: db.entries(params.id), runs: db.runsOf(params.id) });
     } },
     // An outcome's done report, its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache).
     { method: 'GET', path: '/api/reports/:outcome', handler: async ({ params, res }) => {

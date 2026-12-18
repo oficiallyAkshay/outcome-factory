@@ -208,3 +208,20 @@ export function lateAt(spec, samples, { since = null, grace = GRACE_MS, resumed 
   const from = Number.isFinite(last) ? last : since;
   return s && from != null ? Math.max(from, resumed) + s.every * MS[s.unit] + grace + 1 : null;
 }
+
+// Each line of an outcome with its proof in one shape (GET /api/tickets/:id): `samples` (its readings, oldest first, from samplesOf),
+// `proofState` (lineState counted from its mark as the engine counts it: late and failed are two states), `nextCheck` (ms: a Clock
+// line's next scheduled time plus the grace time, else the stored next look of a line at wait; null for a met line and an Event line,
+// which is checked when its event comes) and `parents` (the numbers of the lines its After row names). A line with no proof gives
+// samples [], proofState null and parents from its After row.
+export function lineProofs(lines, samplesOf, now) {
+  const tree = lineTree(lines);
+  return lines.map((l, i) => {
+    const from = l.mark?.from ?? null;
+    const samples = l.proof ? samplesOf(l).map(({ line, ...s }) => s) : [];
+    const proofState = l.proof ? lineState(l.proof, samples.filter(x => from == null || x.made > from), now, { since: from ?? l.mark?.since ?? now }) : null;
+    const s = l.proof?.trigger?.type === 'Clock' ? l.proof.trigger.schedule : null;
+    const nextCheck = l.state === 'met' || l.proof?.trigger?.type === 'Event' ? null : s ? nextClock(s, now) + GRACE_MS : l.state === 'wait' ? l.next ?? null : null;
+    return { ...l, samples, proofState, nextCheck, parents: tree[i].parents };
+  });
+}
