@@ -23,6 +23,7 @@ export const DEFAULT_LIMITS = {
   clockJumpSeconds: 5,     // a wall clock that runs this far ahead of the monotonic one holds claim reclaim for a ttl
   watchFloorMinutes: 15,   // a watched outcome is looked at again no sooner than this after its last look (src/watch.mjs)
   watchCeilingMinutes: 1440, // and no later than this, unless its date comes first
+  watchEarlySeconds: 120,  // a watch look may start this long before its next look, so a late start never makes a gap longer than the interval
   watchLooks: 12,          // at most this many watch looks per outcome in a day; the look at the date is not counted
   watchDays: 30,           // a Done-when line with no date in its text is watched this many days from when it was stored
   fixReleaseHours: 24,     // a watch's merged fix that no release holds this long after its merge comes back to the owner
