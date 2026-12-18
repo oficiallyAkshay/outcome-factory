@@ -1,5 +1,5 @@
 // Failed, late and unreadable proof is loud (src/proof-watch.mjs): a failed reading files a fix ticket under its line and restarts
-// the count; a late line asks the owner once for each gap; a Proof row or readings the engine cannot read go back once, then raise one
+// the count; a late line files one fix ticket for each gap (one for a source) and asks the owner once only after it ended; a Proof row or readings the engine cannot read go back once, then raise one
 // alarm, and the line's mark stays as it was.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -46,7 +46,44 @@ test('a failed reading files one fix ticket under its line and restarts the coun
   assert.equal(fixes(db).length, 2, 'a new failure files a new fix ticket');
 });
 
-test('a late line asks one question for each gap, and never again while nothing changes', async () => {
+const closeFix = (db, id) => db.upsertTicket({ id, source: db.ticket(id).source, intent: 'closed' });
+
+test('a late line files one fix ticket for its gap and asks nothing', async () => {
+  const { db, clock, adapters } = world();
+  db.judgeLines('G', 'r1', [{ line: 1, state: 'wait', next: T0 + DAY + 30 * MIN, value: '0', method: 'daily report' }]);
+  await proofLooks(db, adapters);
+  clock.now = T0 + DAY + 31 * MIN;
+  await proofLooks(db, adapters);
+  assert.equal(db.lines('G')[0].mark.state, 'late', 'the line is marked late');
+  const [fix, ...more] = fixes(db);
+  assert.ok(fix, 'a fix ticket is filed');
+  assert.equal(more.length, 0);
+  assert.equal(fix.line, 1);
+  assert.match(fix.body, /Find why no reading came and fix that/);
+  assert.equal(db.entries('G', 'question').length, 0, 'the owner is asked nothing');
+  for (const t of [T0 + 2 * DAY, T0 + 5 * DAY]) { clock.now = t; await proofLooks(db, adapters); }
+  assert.equal(fixes(db).length, 1, 'the same gap files one ticket');
+  assert.equal(db.entries('G', 'question').length, 0);
+});
+
+test('late lines that share a source file one fix ticket', async () => {
+  const two = `## Done when\n- Card cache matches Google [cache-matches]\n  ${PROOF}\n- Cards stay fresh [fresh]\n  Proof: Hold < 2; 3 days; Sambandh daily report; Clock daily 09:00\n- Other report [other]\n  Proof: Hold = 0; 3 days; Other report; Clock daily 09:00`;
+  const clock = { now: T0 };
+  const db = open(':memory:', { now: () => clock.now });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Cache goal', body: two });
+  const adapters = { tracker: local({ db }) };
+  db.judgeLines('G', 'r1', [1, 2, 3].map(line => ({ line, state: 'wait', next: T0 + DAY + 30 * MIN, value: '0', method: 'daily report' })));
+  await proofLooks(db, adapters);
+  clock.now = T0 + DAY + 31 * MIN;
+  await proofLooks(db, adapters);
+  const filed = fixes(db);
+  assert.equal(filed.length, 2, 'one ticket for each source');
+  const shared = filed.find(f => /Sambandh daily report/.test(f.title));
+  assert.match(shared.body, /lines 1, 2 are late/);
+  assert.equal(db.entries('G', 'question').length, 0);
+});
+
+test('a fix ticket that ended with still no reading asks the owner once', async () => {
   const { db, clock, adapters } = world();
   db.judgeLines('G', 'r1', [{ line: 1, state: 'wait', next: T0 + DAY + 30 * MIN, value: '0', method: 'daily report' }]);
   const questions = () => db.entries('G', 'question');
@@ -55,25 +92,29 @@ test('a late line asks one question for each gap, and never again while nothing 
   assert.equal(proofDue(db), T0 + DAY + 30 * MIN + 1, 'the timer wakes when the line turns late');
   clock.now = T0 + DAY + 30 * MIN;
   await proofLooks(db, adapters);
-  assert.equal(questions().length, 0, 'within the grace time nothing is late');
+  assert.equal(fixes(db).length, 0, 'within the grace time nothing is late');
   clock.now = T0 + DAY + 31 * MIN;
   await proofLooks(db, adapters);
-  assert.equal(db.lines('G')[0].mark.state, 'late', 'the line is marked late');
-  assert.equal(questions().length, 1);
+  closeFix(db, fixes(db)[0].id);
+  clock.now = T0 + DAY + 40 * MIN;
+  await proofLooks(db, adapters);
+  assert.equal(questions().length, 1, 'the owner is asked');
   assert.match(questions()[0].body.text, /Line 1 of G is late/);
   assert.deepEqual(questions()[0].body.watch, [1]);
-  for (const t of [T0 + DAY + 40 * MIN, T0 + 2 * DAY, T0 + 5 * DAY]) { clock.now = t; await proofLooks(db, adapters); }
+  for (const t of [T0 + 2 * DAY, T0 + 5 * DAY]) { clock.now = t; await proofLooks(db, adapters); }
   assert.equal(questions().length, 1, 'the same gap is asked once');
+  assert.equal(fixes(db).length, 1, 'and files no second ticket');
   assert.equal(db.ticket('G').stage, 'ready', 'the late question holds no look');
-  // A reading ends the gap: the question closes by itself, and the next gap asks again.
+  // A reading ends the gap: the question closes by itself, and the next gap files a new fix ticket.
   db.addSamples('G', 1, [{ value: 0, made: T0 + 5 * DAY }]);
   await proofLooks(db, adapters);
   assert.equal(db.openQuestion('G'), null, 'the reading closed the question');
   assert.equal(db.lines('G')[0].mark.state, 'needs proof');
   clock.now = T0 + 6 * DAY + 31 * MIN;
   await proofLooks(db, adapters);
-  assert.equal(questions().length, 2, 'a new gap asks once more');
-  assert.match(questions()[1].body.text, /no reading since 2026-12-06 09:00/);
+  assert.equal(fixes(db).length, 2, 'a new gap files a new fix ticket');
+  assert.match(fixes(db)[1].body, /no reading since 2026-12-06 09:00/);
+  assert.equal(questions().length, 1, 'and asks nothing yet');
 });
 
 test('a paused engine counts nothing late until one period after it resumed', async () => {
