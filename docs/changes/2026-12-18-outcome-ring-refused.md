@@ -1,0 +1,1 @@
+A link that would make two or more outcomes wait on each other through their tickets is now refused, and the refusal names the outcomes. The app refuses it, a ticket the planner files is filed without it, and a link pulled from the tracker is reported on the ticket and not applied. At start, a ring already on the board is one question that names the link to remove.

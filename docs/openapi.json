@@ -1528,7 +1528,7 @@
             }
           },
           "400": {
-            "description": "A list is wrong, a blocker is unknown (code no_blocker), or the block would make a loop (code cycle).",
+            "description": "A list is wrong, a blocker is unknown (code no_blocker), or the block would make a loop, of tickets or of outcomes through their tickets (code cycle).",
             "content": {
               "application/json": {
                 "schema": {

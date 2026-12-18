@@ -1,6 +1,7 @@
 // One way to file a child ticket, for a review that wants more work and for a workflow that files tickets.
 import { privateWords, screenText } from './screen.mjs';
 import { cleared } from './questions.mjs';
+import { ringOf, ringText } from './router.mjs';
 import { asksOwner } from './roles.mjs';
 import { approvedPlan, followsLine } from './documents.mjs';
 import { titleKeys, withKey } from './stage.mjs';
@@ -48,6 +49,17 @@ export async function fileChild(db, adapters, parent, spec) {
   const line = Number.isInteger(t.line) && t.line >= 1 ? t.line : null;
   const lineKey = line && !titleKeys(t.title).length ? db.lines(parent).find(l => l.line === line)?.key : null;
   if (lineKey) t.title = withKey(t.title, lineKey);
+  // A link that would make outcomes wait on each other is left out, and the new ticket says why (src/router.mjs ringOf).
+  const rings = [];
+  if (t.blockers?.length) {
+    let all = [...db.tickets(), { id: '\0new', parent: place, blockers: [], stage: 'new' }];
+    t.blockers = t.blockers.filter(b => {
+      const ring = ringOf(all, '\0new', b);
+      if (ring) rings.push(`not linked to wait on ${b}: ${ringText(ring).replaceAll('\0new', 'this ticket')}`);
+      else all = all.map(x => (x.id === '\0new' ? { ...x, blockers: [...x.blockers, b] } : x));
+      return !ring;
+    });
+  }
   // The tracker's read of the new ticket may carry its stage (Linear: To Do reads as ready): the stage is derived, never stored.
   const { refused: _r, unmapped: _u, stage: _s, ...made } = await adapters.tracker.create({ ...t, ...(repo ? { repo } : {}), ...(roles.length ? { roles } : {}), parent: place, ...(under === undefined ? {} : { teamFrom: parent }), key });
   // The line is stored also on a ticket the tracker's create (or a pull that came first) already wrote.
@@ -56,6 +68,7 @@ export async function fileChild(db, adapters, parent, spec) {
     const stored = db.ticket(made.id);
     if (!stored) db.upsertTicket({ title: t.title, body: t.body ?? null, parent: place, blockers: t.blockers ?? [], job: t.job ?? null, ...made, line, source: adapters.tracker.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' });
     else if (line !== null && stored.line == null) db.upsertTicket({ id: stored.id, source: stored.source, line });
+    for (const error of rings) db.addEntry({ ticket: made.id, kind: 'finding', key: `ring:${made.id}:${error}`, body: { error } });
     if (key && !db.entries(parent, 'made').some(e => e.key === key)) db.addEntry({ ticket: parent, kind: 'made', key, body: { id: made.id } });
   });
   return made.id;
