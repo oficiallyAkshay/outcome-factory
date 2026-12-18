@@ -157,7 +157,8 @@ export async function askFindings(db, watcher, due, adapters, rules, why = new M
     if (!why.has(fp) && db.keyed(`${ASKED}${watcher}:`).some(e => e.body.fingerprint === fp && db.openQuestion(e.body.ask))) { askedFindings(db, watcher, [fp]); asked.push(fp); continue; }
     const name = f.title ?? fp;
     const body = [why.get(fp), `The watch of ${watcher} found this${f.seen ? ` on ${f.seen}` : ''}.`, f.detail, `Measure now: ${f.measure}.`, `Finding: ${fp}`].filter(Boolean).join('\n');
-    const id = await fileChild(db, adapters, into, { title: `Fix or skip: ${name}`.slice(0, 200), body, kind: 'gate', key: `finding:${watcher}:${fp}:${f.looks}${why.has(fp) ? ':again' : ''}` });
+    const id = (why.has(fp) ? null : openAsk(db, watcher, fp, into))
+      ?? await fileChild(db, adapters, into, { title: `Fix or skip: ${name}`.slice(0, 200), body, kind: 'gate', key: `finding:${watcher}:${fp}:${f.looks}${why.has(fp) ? ':again' : ''}` });
     await raise(db, id, { ...titleBody(`Fix "${name}", or skip it?`, 'Fix this finding of the watch, or skip it?', body), quoted: true, class: 'other', suggestion: FIX_IT,
       evidence: [`${watcher} saw ${fp} on ${f.looks} look${f.looks > 1 ? 's' : ''}, measure ${f.measure}`],
       choices: [{ label: FIX_IT, description: `One fix ticket is filed under ${into}. ${watcher} keeps watching.` },
@@ -170,6 +171,14 @@ export async function askFindings(db, watcher, due, adapters, rules, why = new M
   }
   return asked;
 }
+
+// An open question ticket already filed under `into` for this finding (its 'made' key names the finding) and not yet answered, or null. A look withdrawn
+// after it filed the ticket and before it recorded the ask leaves one; the next look reuses it, so a finding is never asked twice.
+const openAsk = (db, watcher, fp, into) => {
+  const at = `finding:${watcher}:${fp}:`;
+  return db.entries(into, 'made').filter(e => e.key.startsWith(at) && /^\d+(:again)?$/.test(e.key.slice(at.length)))
+    .map(e => e.body.id).find(id => live(db.ticket(id)) && !db.entrySeq(`findingdone:${id}`)) ?? null;
+};
 
 // The fix tickets a watch filed, read on each look. A fix that is done is fixed in the state that holds its merge (as fixMerged). A fix that stopped (its run failed and the owner dropped it, or it was cancelled) sets its finding back to new: the
 // Map returned holds each such fingerprint with the reason, and the look asks it again as one question that says the reason.
