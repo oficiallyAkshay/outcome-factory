@@ -95,6 +95,10 @@
     },
     {
       "method": "POST",
+      "path": "/api/tickets/{id}/attachments"
+    },
+    {
+      "method": "POST",
       "path": "/api/tickets/{id}/notes"
     },
     {

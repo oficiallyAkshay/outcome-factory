@@ -1,0 +1,1 @@
+A file a person adds to a ticket in the app now reaches the tracker and the agent. `POST /api/tickets/:id/attachments` takes the file as its own bytes (at most 20 MB), uploads it to the ticket in Linear, and keeps it on the ticket. The next agent run on the ticket gets each picture and PDF as a file in its folder to open with its Read tool, and each text file as its text.

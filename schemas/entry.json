@@ -17,6 +17,7 @@
   "released":{"type":"object","additionalProperties":false,"required":["blocker","ticket"],"properties":{"blocker":{"type":"string"},"ticket":{"type":"string"}}},
   "ticked":{"type":"object","additionalProperties":false,"required":["line"],"properties":{"line":{"type":"integer"}}},
   "stopped":{"type":"object","additionalProperties":false,"required":["run","reason","on"],"properties":{"run":{"type":"string"},"reason":{"enum":["blocker","outcome","sign","pause"]},"on":{"type":"array","items":{"type":"string"}},"outcome":{"type":"string"}}},
+  "attachment":{"type":"object","additionalProperties":false,"required":["name","type","size","hash"],"properties":{"name":{"type":"string","minLength":1},"type":{"type":"string"},"size":{"type":"integer","minimum":0},"hash":{"type":"string"},"url":{"type":["string","null"]},"error":{"type":["string","null"]}}},
   "ci":{"type":"object","additionalProperties":false,"required":["run","pr","head"],"properties":{"run":{"type":"string"},"pr":{"type":"integer"},"head":{"type":"string"},"minutes":{"type":["number","null"]},"cost":{"type":["number","null"]}}}},
  "properties":{
  "ticket":{"$ref":"ticket#/$defs/id"},

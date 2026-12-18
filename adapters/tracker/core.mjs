@@ -84,6 +84,13 @@ export function ticketRules({ jobLabels = {}, defaultJob = 'build', skipTitles =
 // `resetScale` turns the reset header into milliseconds (GitHub sends seconds); `resetOf(value)` reads another shape (Jira: an
 // ISO time). A REST tracker passes `{ path, method }` per call: the path is added to `url`, and a call with no body sends none.
 // An error carries the answer's HTTP `status`.
+// A file's bytes put at a tracker's signed upload address (Linear's fileUpload), with the headers the tracker gave for it.
+export async function putFile(fetchImpl, url, { type, data, headers = [] }) {
+  if (!url) throw new Error('the tracker gave no upload address');
+  const r = await fetchImpl(url, { method: 'PUT', headers: { 'content-type': type, 'cache-control': 'public, max-age=31536000', ...Object.fromEntries((headers ?? []).map(h => [h.key, h.value])) }, body: data });
+  if (!r.ok) throw new Error(`the upload answered ${r.status}`);
+}
+
 export function limitedClient({ name, url, headers = {}, fetchImpl = fetch, now = Date.now, minRemaining = 5, waitMs = 60_000, timeoutMs = 30_000,
   remainingHeader, resetHeader, resetScale = 1, resetOf = v => Number(v) * resetScale, isLimited = r => r.status === 429, errorsOf = () => null }) {
   const limit = { remaining: null, reset: null, retryAt: null };

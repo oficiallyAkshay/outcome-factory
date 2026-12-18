@@ -1329,6 +1329,24 @@
         }
       }
     },
+    "/api/tickets/{id}/attachments": {
+      "post": {
+        "summary": "Add a file to a ticket from the app (the answer box, the goal box): its own bytes, its type in content-type. It is uploaded to the ticket in the tracker when the tracker takes files (Linear), kept on the ticket, and given to the agent of its next run: a picture and a PDF as files to open, a text file as its text. At most 20 MB.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "name", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "security": [ { "bearer": [] } ],
+        "requestBody": { "required": true, "content": { "*/*": { "schema": { "type": "string", "format": "binary" } } } },
+        "responses": {
+          "201": { "description": "Kept, and uploaded to the tracker when it takes files.", "content": { "application/json": { "schema": { "type": "object", "required": ["name", "type", "size", "hash"], "properties": { "name": { "type": "string" }, "type": { "type": "string" }, "size": { "type": "integer" }, "hash": { "type": "string" }, "url": { "type": ["string", "null"], "description": "The file in the tracker, or null when the tracker keeps no files." } } } } } },
+          "400": { "description": "No name, or an empty file." },
+          "404": { "description": "No such ticket." },
+          "413": { "description": "The file is over 20 MB." },
+          "502": { "description": "The tracker did not take the file; nothing is kept." }
+        }
+      }
+    },
     "/api/tickets/{id}/notes": {
       "post": {
         "summary": "Add a note from the UI; it becomes a note event on the ticket.",
