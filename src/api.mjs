@@ -4,6 +4,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { schedule, explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
+import { ringOf, ringText } from './ring.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
 import { readLayout, writeItem } from './layout.mjs';
 import { createHooks, trackerHealth, readRaw } from './intake.mjs';
@@ -363,6 +364,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       for (const x of add) {
         if (!db.ticket(x)) throw httpError(400, `no ticket ${x}`, { code: 'no_blocker' });
         if (x === t.id || reaches(x, t.id)) throw httpError(400, `${x} already waits on ${t.id}: that would make a loop`, { code: 'cycle' });
+      }
+      // A link that makes outcomes wait on each other through their tickets is refused too, each added link counted with the ones before it.
+      let all = db.tickets().map(x => (x.id === t.id ? { ...x, blockers: (x.blockers ?? []).filter(b => !remove.includes(b)) } : x));
+      for (const x of add) {
+        const ring = ringOf(all, t.id, x);
+        if (ring) throw httpError(400, `${t.id} cannot wait on ${x}: ${ringText(ring)}`, { code: 'cycle' });
+        all = all.map(y => (y.id === t.id ? { ...y, blockers: [...y.blockers, x] } : y));
       }
       try { for (const x of add) await tracker.block?.(x, t.id); for (const x of remove) await tracker.unblock?.(x, t.id); }
       catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }

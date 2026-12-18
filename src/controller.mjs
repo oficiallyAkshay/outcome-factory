@@ -10,6 +10,7 @@ import { statfsSync, existsSync, statSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone } from './router.mjs';
+import { ringOf, ringText, firstRing } from './ring.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings } from './watch.mjs';
 import { proofLooks, proofDue } from './proof-watch.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
@@ -82,7 +83,7 @@ export function createController(db, cfg) {
   const clockJump = pol('clockJump');
   let lastWall = null, lastMono = null, graceUntil = 0;
   // When the engine last came out of a pause: a look that fell due during the pause is not late (src/watch.mjs lookLate).
-  let wasPaused = paused, resumed = 0;
+  let wasPaused = paused, resumed = 0, ringsRead = false;
   const pausedUntil = () => db.capacityUntil() ?? 0;
   const gate = cfg.onGate ?? (() => {});
   db.on('change', k => { if (k === 'gate') gate(); });
@@ -99,6 +100,18 @@ export function createController(db, cfg) {
       const { stage: before } = db.ticket(p.id) ?? {};
       const said = stage !== undefined && (p.intent === undefined || stage !== before);
       const t = { ...rest, ...(said ? { intent: intentOfStage(stage) } : {}), source: ev.source };
+      // A link new from the tracker that would make outcomes wait on each other is reported on the ticket, not applied.
+      const had = db.ticket(p.id)?.blockers ?? [];
+      if (Array.isArray(t.blockers) && t.blockers.some(b => !had.includes(b))) {
+        let all = db.tickets().map(x => (x.id === p.id ? { ...x, ...t, blockers: had.filter(b => t.blockers.includes(b)) } : x));
+        if (!all.some(x => x.id === p.id)) all.push({ ...t, blockers: [] });
+        t.blockers = t.blockers.filter(b => {
+          const ring = had.includes(b) ? null : ringOf(all, p.id, b);
+          if (ring) db.addEntry({ ticket: p.id, kind: 'finding', key: `ring:${p.id}:${b}`, body: { error: `${p.id} waits on ${b} in the tracker, and the engine does not apply it: ${ringText(ring)}. Remove the link in the tracker.` } });
+          else all = all.map(x => (x.id === p.id ? { ...x, blockers: [...x.blockers, b] } : x));
+          return !ring;
+        });
+      }
       if (isOutcomeHead({ ...db.ticket(p.id), ...t }, runbooks)) createOutcome(db, t, { job: adapters.tracker?.parentJob });
       else db.upsertTicket(t);
       if (refused) db.addEntry({ ticket: p.id, kind: 'finding', body: { error: refused }, key: `refused:${p.id}:${refused}` });
@@ -135,6 +148,13 @@ export function createController(db, cfg) {
     const round = ask(db, ticket, { text: `What does the status "${name}" mean?`, choices: STATUS_CHOICES, status: { source, name }, suggestion: 'held',
       evidence: `${ticket} is in the status "${name}", which no setting maps, so the engine holds every ticket in it and builds none.` });
     if (db.entries(ticket, 'question').find(q => q.round === round)?.body?.status?.name === name) db.kv(key, ticket);
+  }
+  function askRing() {
+    const r = firstRing(db.tickets()), key = r && `ring:${r.waiter}:${r.blocker}`;
+    if (!r || db.kv(key)) return;
+    ask(db, r.outcomes[0], { text: `Remove the link: ${r.waiter} waits on ${r.blocker}?`, suggestion: `Remove the link in the tracker: ${r.waiter} is blocked by ${r.blocker}.`,
+      evidence: `${ringText(r)}: the waits run ${r.path.join(' → ')} → ${r.blocker}, so no ticket on the ring can finish. Without this one link no outcome waits on another in a ring.` });
+    db.kv(key, String(db.now()));
   }
   function mapAnswered(ticket, round) {
     const { status } = db.entries(ticket, 'question').find(q => q.round === round)?.body ?? {};
@@ -460,6 +480,8 @@ export function createController(db, cfg) {
     if (stopping) return 0;
     if (db.now() < pausedUntil()) return 0;
     // A watcher whose look is missed, also while the engine was down (the first tick is at start), asks the owner once per gap.
+    // A ring of outcomes already on the board at start (one made before links were checked) is one question that names the link to remove.
+    if (!ringsRead) { ringsRead = true; try { askRing(); } catch (e) { log(`outcome rings not checked: ${e.message ?? e}`); } }
     try { await bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed)); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
     // A proof line with no reading past its time plus grace is marked late and asks the owner once per gap (src/proof-watch.mjs).
     try { await bound(proofLooks(db, adapters, rules, resumed)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
