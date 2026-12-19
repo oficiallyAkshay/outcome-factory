@@ -154,7 +154,8 @@ export async function screenHistory(repo, words, run) {
   const log = String(await run('git', ['-C', repo, ...logArgs(), '--all'], { whole: true }));
   const hit = s => words.some(w => w.test(s));
   const out = [];
-  for (const chunk of log.split(/^\0(?!\0)/m).slice(1)) {
+  // A commit starts after a newline only: a multiline ^ also matches after a carriage return, which a binary or CRLF file holds.
+  for (const chunk of `\n${log}`.split(/\n\0(?!\0)/).slice(1)) {
     const commit = chunk.slice(0, chunk.indexOf('\n'));
     const { lines, paths } = changes(`\0${chunk}`);
     const said = f => lines.some(l => l.sign === 'm' && f(l.path) && hit(l.text));

@@ -189,6 +189,22 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       return ((await json('pr', 'list', '--state', 'open', '--json', 'number,headRefName', '--limit', '1000')) ?? [])
         .filter(p => p.headRefName.startsWith(prefix)).map(p => ({ number: p.number, head: p.headRefName }));
     },
+    // Every open pull request, whoever pushed it: its head commit and base, and the status contexts its head already carries
+    // (the screen's status sweep, src/engine.mjs, screens a head that lacks its context).
+    async prHeads() {
+      return ((await json('pr', 'list', '--state', 'open', '--json', 'number,headRefName,headRefOid,baseRefName,statusCheckRollup', '--limit', '1000')) ?? [])
+        .map(p => ({ number: p.number, branch: p.headRefName, commit: p.headRefOid, base: p.baseRefName, contexts: (p.statusCheckRollup ?? []).map(c => c.context ?? c.name) }));
+    },
+    // Fetch a pull request's head, also from a fork, so its commits can be read here.
+    async fetchPr(number, { cwd: dir = cwd, remote = cfgRemote } = {}) {
+      await run('git', ['fetch', '--quiet', remote, `+refs/pull/${number}/head:refs/remotes/${remote}/pull/${number}`], dir ? { cwd: dir } : undefined);
+    },
+    // Whether a pull request of any repository ("owner/name#7") is merged: true, false, or null when it cannot be read.
+    async merged(ref) {
+      const [slug, n] = String(ref).split('#');
+      const p = await json('api', `repos/${slug}/pulls/${n}`);
+      return typeof p?.merged === 'boolean' ? p.merged : null;
+    },
     async closePr(number, comment) { await gh('pr', 'close', String(number), '--comment', comment); },
     async openPr({ branch, title, body, base }) {
       const open = await this.findPr(branch);

@@ -27,6 +27,10 @@ const repoQuestion = ({ title, repo, known = [] }, again = false) => ({
 });
 
 // The repository paths a ticket's text names: words with a slash or a file extension, never a link.
+// The pull requests a ticket's job is to take to merge: its title says "to merge" (merge-ready too) and its text names each,
+// by its address or as owner/name#7 (a tracker may show a pull request link as that text over a link of its own).
+export const mergeTargets = ({ title, body } = {}) => (/\bto merge\b/i.test(String(title ?? ''))
+  ? [...new Set([...`${title ?? ''}\n${body ?? ''}`.matchAll(/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)|(?<![\w/.-])([\w.-]+\/[\w.-]+)#(\d+)\b/g)].map(m => `${m[1] ?? m[3]}#${m[2] ?? m[4]}`))] : []);
 const namedPaths = text => [...new Set(String(text).split(/[\s`'"()<>,;]+/)
   .map(w => w.replace(/[.:]+$/, '')).filter(w => !w.includes('://') && /^[\w.-]+(\/[\w.-]*)*$/.test(w) && (w.includes('/') || /\w\.[a-z]{1,5}$/i.test(w))))];
 
@@ -327,6 +331,18 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           out = res.outputs;
         }
         noteProof(db, ticket, `${run}:${step.id}`, out?.proof);
+        // A ticket whose job is to take a pull request to merge is not done while that pull request is open: the agent goes back
+        // once, then the step fails. A read that fails checks nothing.
+        if (step.kind === 'agent' && out?.status === 'done' && !runbook.steps.slice(runbook.steps.indexOf(step) + 1).some(x => x.kind === 'agent')) {
+          const hub = (() => { try { return adapters.githubFor?.(ticket) ?? adapters.github; } catch { return null; } })();
+          const open = [];
+          for (const pr of mergeTargets(db.ticket(ticket.id) ?? ticket)) if (await Promise.resolve(hub?.merged?.(pr)).catch(() => null) === false) open.push(pr);
+          if (open.length) {
+            const text = `pull request ${open.join(', ')} is not merged, and this ticket's job is to take it to merge`;
+            if (refuse(`not-merged:${run}:${sid}`, `You ended "done", but ${text}. The ticket is done only once it is merged. Take it to merge; if it waits on a check, a review or the owner, end "waiting" or "blocked" with why, never "done".`)) continue;
+            return failStep(db, run, sid, Object.assign(new Error(text), { kind: 'fatal' }), rules.classes);
+          }
+        }
         // The findings are read before the output is cut to its cap: the question holds their full text.
         let found = step.kind === 'agent' && out?.status === 'done' ? findingsOf(out) : [];
         // The run's pictures are kept as they are made: the worktree goes, and a later redo may name none.
