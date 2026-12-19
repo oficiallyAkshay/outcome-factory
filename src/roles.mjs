@@ -21,6 +21,10 @@ export function rolesOf(links = []) {
   try { return decodeURIComponent(list).split(',').map(s => s.trim()).filter(Boolean); } catch { return []; }
 }
 
+// The role record link written for a ticket filed with roles: its title and its url, as rolesOf reads it back.
+export const roleLink = (key, roles, at = Date.now()) => ({ title: `Role: ${roles.join(', ')}`,
+  url: `${ROLE_HOST}1/${String(key).replace(/[^A-Za-z0-9-]+/g, '-').slice(0, 80)}?roles=${encodeURIComponent(roles.join(','))}&at=${at}` });
+
 export const isPickGated = roles => (roles ?? []).some(r => PICK_ROLES.includes(r));
 
 // Does a ticket's own text say its job ends by bringing the owner a choice ("show all five and ask which to build", "bring the owner

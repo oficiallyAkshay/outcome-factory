@@ -35,8 +35,11 @@ only what is its tracker's own.
    - `statusMap(defaults, config.states)`: your status defaults with the config's overrides layered over them.
      `stageOf(status)` and `intentOf(stage)` translate a tracker status to the engine's words: open, held, closed, cancelled.
      `unmapped(status)` names a status nothing maps; send it as the ticket's `unmapped` field and the engine asks about it once.
-   - `ticketRules`: the job, gate and skip rules from labels and titles.
+   - `ticketRules`: the job, gate and skip rules from labels and titles. `ticketParts` applies them to one item: its
+     repository, job, whether it is an outcome head, and the ticket's last fields (kind, intent, stage, refused, unmapped).
+     `fileLabels` gives the labels a new ticket is filed with, and `filed` the ticket `create` returns.
    - `writeOnce(write, exists)` and `stableId(key)`: write, then read back, so a retried write is made once.
+     `writeOrUpdate(write, exists, update)` does the update instead when the write was already made (Linear's comments).
    - `statusView(map, statuses, alike)` and `fitsOf`: Settings > Statuses. `alike(status, s)` says when a write by a name the
      tracker lacks lands on `s`; a write that two or more statuses fit is an ask, and `pushStages` (given `fits`) writes nothing there.
    - `pushStages`: the push of stage changes, with the per-entry retries and the level check (it compares the
@@ -56,7 +59,7 @@ only what is its tracker's own.
    passes the same cases: exact fields, the size limit, and the same behaviour tests. The local board skips the
    tracker-only cases (pull, read position, rate limit, push).
 6. Keep the adapter at most 250 lines (`MAX_ADAPTER_LINES`; the contract test checks it). Code past that is
-   tracker-neutral: move it into `core.mjs`. Linear fits in about 240, GitHub Issues and Jira in about 180.
+   tracker-neutral: move it into `core.mjs`. Linear fits in about 230, GitHub Issues and Jira in about 175.
 7. Wire the kind in `src/engine.mjs` and the config schema (`schemas/config.json`, `tracker.kind`).
 
 ## The interface

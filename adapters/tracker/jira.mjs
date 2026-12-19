@@ -5,7 +5,7 @@
 // The interface is in README.md next to this file; what every tracker does the same way is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { withAsked } from '../../src/roles.mjs';
-import { stableId as idOf, statusMap, statusKey, ticketRules, limitedClient, pullChanged, wholeEvery, pushStages, isBacklog, fitsOf, statusView } from './core.mjs';
+import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, limitedClient, pullChanged, wholeEvery, pushStages, isBacklog, fitsOf, statusView } from './core.mjs';
 
 export const MARKER = '[outcome-factory]';
 const PROP = 'outcome-factory.comments'; // an issue property: comment key -> comment id, so a repeated comment edits its own
@@ -73,20 +73,11 @@ export function jira({
       const blocks = links(i), blockers = blocks.map(l => l.inwardIssue.key);
       const closedBlockers = blocks.filter(l => l.inwardIssue.fields?.status?.statusCategory?.key === 'done').map(l => l.inwardIssue.key);
       const parent = f.parent?.key ?? null, kids = (f.issuetype?.hierarchyLevel ?? 0) > 0 || (f.subtasks?.length ?? 0) > 0; // an epic, or a task with sub-tasks
-      const stage = map.stageOf(state);
-      const repoLabels = labels.filter(n => n.startsWith('repo:')).map(n => n.slice(5));
-      const gate = !kids && !!parent && rules.isGate(f.summary, labels);
       const body = adfText(f.description);
-      const bareHead = !kids && !gate && /^\s*parent:/i.test(f.summary ?? '') && /^\s*(#+\s*)?done when\b/im.test(body ?? '');
-      const head = kids || bareHead;
-      const refused = repoLabels.length > 1 && !head ? `two repo labels: ${repoLabels.join(', ')}` : null; // an outcome may name several
-      const tRepo = repoLabels.length > 1 ? undefined : repoLabels[0] ?? (head ? undefined : teamRepos[team]);
+      const { repo: tRepo, job, head, tail } = ticketParts({ title: f.summary, body, labels, kids, parent, teamRepo: teamRepos[team], state, rules, map, repos, parentJob });
       return { id, title: f.summary, ...(f.updated ? { seen: iso(f.updated) } : {}), team, ...(tRepo ? { repo: tRepo } : {}), ...(body != null ? { body: body.slice(0, 100_000) } : {}),
         parent, blockers, closedBlockers, labels, roles: labels.filter(l => l.startsWith('role:')).map(l => l.slice(5)), rank: -Number(id.split('-').at(-1)), priority: 0,
-        outcome: parent ?? id, job: head ? parentJob : gate || refused || rules.skipped(f.summary) || (repos && tRepo && !repos.includes(tRepo)) ? null : rules.jobOf(labels),
-        signed: isBacklog(state) && head, // an outcome in Backlog holds its tree
-        ...(rules.gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: state.type === 'canceled' ? 'cancelled' : map.intentOf(stage), ...(stage === 'ready' ? { stage } : {}),
-        ...(refused ? { refused } : {}), ...(map.unmapped(state) ? { unmapped: map.unmapped(state) } : {}) };
+        outcome: parent ?? id, job, signed: isBacklog(state) && head /* an outcome in Backlog holds its tree */, ...tail };
     },
     async pull(db) {
       const full = whole.due();
@@ -110,14 +101,13 @@ export function jira({
     // create files an issue: a sub-task under a task, or an issue of `issueType` under an epic. It is moved
     // out of a Backlog first status, so it starts as a Linear ticket filed in Todo does.
     async create({ title, body, parent, blockers = [], job = null, kind = 'work', repo: tRepo = null, roles = [] }) {
-      const labels = [...(kind !== 'gate' && job && job !== defaultJob ? [`job:${job}`] : []), ...(kind === 'gate' && gateLabels.length ? [gateLabels[0]] : []),
-        ...(tRepo && kind !== 'gate' ? [`repo:${tRepo}`] : []), ...(kind !== 'gate' ? roles.map(r => `role:${r}`) : [])];
+      const labels = fileLabels({ kind, job, repo: tRepo, roles, defaultJob, gateLabels });
       const sub = parent && ((await must(parent)).fields.issuetype?.hierarchyLevel ?? 0) === 0;
       const { key } = await post('/issue', { fields: { project: { key: team }, issuetype: { name: sub ? subtaskType : issueType }, summary: title,
         ...(body ? { description: toAdf(body) } : {}), ...(labels.length ? { labels } : {}), ...(parent ? { parent: { key: parent } } : {}) } });
       for (const b of blockers) await api.block(b, key);
       if (isBacklog(stateOf(await must(key)))) await api.moveTo(key, map.out.ready ?? DEFAULT_STATES.out.ready);
-      return { ...api.toTicket(await must(key)), ...(job ? { job } : {}), ...(kind === 'gate' ? { kind, job: null } : {}) };
+      return filed(api.toTicket(await must(key)), job, kind);
     },
     // Put a block: issue `blocked` is blocked by `blocker` (a repeat changes nothing). The link's inward issue is the one that blocks.
     async block(blocker, blocked) {

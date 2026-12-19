@@ -141,6 +141,8 @@ says `kind: "gate"`.
 | `agent.remote` | The remote to fetch from. Default `origin`. |
 | `agent.secretVaults` | The 1Password vaults a step's `secrets` may read from. Not set: none. |
 | `chat.webhook` | A webhook that gets one line per event. Or set `OF_CHAT_WEBHOOK`. |
+| `chat.token` | A Slack bot token. With `chat.channel` it posts through the Slack Web API and replies in a thread; it wins over `chat.webhook`. Or set `OF_CHAT_TOKEN`. |
+| `chat.channel` | The Slack channel id the token posts to. Or set `OF_CHAT_CHANNEL`. |
 
 ## A runbook
 
