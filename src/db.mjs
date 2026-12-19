@@ -7,7 +7,7 @@ import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSyn
 import { basename, dirname, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
-import { faultOf, stageOf, stageFacts, openQuestionRows, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, OWED_INTENT, tracked } from './stage.mjs';
+import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, OWED_INTENT, tracked } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { withAsked } from './roles.mjs';
 import { dueOf } from './due.mjs';
@@ -838,8 +838,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     openQuestion: ticket => openQuestionRows(db, [ticket]).map(r => ({ ...r, body: viewed(r) }))[0] ?? null,
     openQuestionIds: () => openQuestionRows(db).map(r => r.ticket),
-    // Open questions that hold work: a watcher's missed-look alarm (src/watch.mjs) holds none. One query for the whole board.
-    workQuestionIds: () => openQuestionRows(db).filter(r => !JSON.parse(r.body)?.missed).map(r => r.ticket),
+    // Open questions that hold work: a missed-look alarm and a producer question hold none (holdsNoWork). One query for the whole board.
+    workQuestionIds: () => openQuestionRows(db).filter(r => !holdsNoWork(JSON.parse(r.body))).map(r => r.ticket),
     // A text blob is stored gzipped when that is smaller; the hash is of the text. A row is gzipped when it starts with the gzip mark,
     // which no UTF-8 text does, so a row stored raw before reads as it is.
     putBlob(data, type = 'application/octet-stream') {
