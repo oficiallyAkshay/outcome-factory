@@ -81,6 +81,17 @@ export const ASK_AGAIN = names => `${names.length} thing${names.length === 1 ? '
   'Do no new work and change no code. For each one, take (or use again) a picture that shows the fault itself, cut to that part. Save it in your worktree, do not commit it, and give the same list again with "image":"<path of the picture in the worktree>" on each. ' +
   'Never picture code, a query or a file excerpt: a code finding needs no picture, so set "visible":false on it and frame it by its outcome, its felt effect and its architecture. Draw a diagram only where an architecture point needs one. Set "visible":false on one that cannot be seen.';
 
+// ---- Before and After ----------------------------------------------------------------------------------------------------
+// A finding that changes something visible carries two labeled pictures, Before and After, so the owner judges the fix by looking
+// at it. After is a real rendering of the fix: a drawn picture (an SVG) is no After. A diagram or a thing that cannot be seen needs none.
+const shotOf = (x, label) => (Array.isArray(x?.images) ? x.images : []).find(s => typeof s?.image === 'string' && String(s.label ?? '').trim().toLowerCase() === label);
+const drawn = (x, s) => aboutImage(s.image).type === 'image/svg+xml' || [x?.picture, ...(x?.pictures ?? [])].some(p => p?.hash === s.image && p.type === 'image/svg+xml');
+export const paired = x => { const after = shotOf(x, 'after'); return !!shotOf(x, 'before') && !!after && !drawn(x, after); };
+export const unpaired = list => list.filter(x => String(x?.shows ?? '').toLowerCase() !== 'diagram' && seen(x) && !paired(x));
+export const ASK_PAIR = names => `${names.length} finding${names.length === 1 ? '' : 's'} change${names.length === 1 ? 's' : ''} something the owner can see and ${names.length === 1 ? 'has' : 'have'} no Before and After pair: ${names.join('; ').slice(0, 1500)}. ` +
+  'Commit nothing. For each one, save two pictures in your worktree, cut to the same part: Before shows the fault as it is now; After is a real rendering of the proposed fix (apply the fix in a scratch copy, render it with a headless browser or the app, take the picture, then undo the fix), never a drawing or a mock-up. ' +
+  'Give the same list again with "images":[{"label":"Before","image":"<path>","shows":"screen"},{"label":"After","image":"<path>","shows":"screen"}] on each. A finding that cannot be seen says "visible":false and carries no picture.';
+
 // ---- No picture of code ------------------------------------------------------------------------------------------------
 // A picture of code, a query or a file excerpt never reaches the owner, whatever the agent sends (owner, 2026-12-18, on an audit
 // pick that showed test files as a picture: "why is it still showing me goddamn code pictures !"). The agent says what each picture
