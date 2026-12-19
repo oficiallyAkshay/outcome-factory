@@ -30,7 +30,7 @@ test('a finding carries its picture into the pick question', async () => {
   const { db, go, heard } = setup(done(finding({ image: 'gap.png' })));
   assert.equal((await go()).state, 'waiting');
   const q = db.openQuestion('A').body;
-  assert.equal(heard.length, 1);
+  assert.equal(heard.length, 2, 'sent back once for its Before and After, then asked as it is');
   assert.equal(q.attachments[0].name, 'gap.png');
   assert.equal(q.choices[0].image, q.attachments[0].hash);
   assert.equal(Buffer.from(db.blob(q.choices[0].image).data).toString(), 'png bytes');

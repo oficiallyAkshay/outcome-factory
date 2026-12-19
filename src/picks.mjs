@@ -8,7 +8,7 @@ import { picksPlan, preferencesFor } from './filing.mjs';
 import { screenChildren } from './child.mjs';
 import { doneWhenDetail } from './stage.mjs';
 import { ask } from './questions.mjs';
-import { isRef } from './pictures.mjs';
+import { isRef, seen, paired, ASK_PAIR } from './pictures.mjs';
 import { isPickGated } from './roles.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { documentsOf, textOf } from './documents.mjs';
@@ -51,6 +51,9 @@ function looseFindings(text) {
 }
 
 // A finding's optional `done` (a list of checkable lines, or one line) and `line` (the Done-when line of the outcome it serves).
+// A finding's labeled pictures (Before and After), in order.
+const shotsOf = f => (Array.isArray(f?.images) ? f.images : []).filter(s => typeof s?.image === 'string' && s.image.trim())
+  .map(s => ({ label: String(s.label ?? '').trim().slice(0, 80), image: s.image.trim(), ...(typeof s.shows === 'string' && s.shows.trim() ? { shows: s.shows.trim() } : {}) }));
 const doneOf = d => (Array.isArray(d) ? d : typeof d === 'string' ? [d] : []).map(x => String(x ?? '').trim()).filter(Boolean);
 
 export function findingsOf(out, { loose = false } = {}) {
@@ -58,7 +61,7 @@ export function findingsOf(out, { loose = false } = {}) {
     return out.findings.filter(f => f && typeof f === 'object').map((f, i) => ({
       key: slug(f.key ?? f.title) || `finding-${i + 1}`, title: String(f.title ?? f.key ?? '').trim(), ...(typeof f.repo === 'string' && f.repo.trim() ? { repo: f.repo.trim() } : {}),
       ...(doneOf(f.done).length ? { done: doneOf(f.done) } : {}), ...(Number.isInteger(f.line) && f.line >= 1 ? { line: f.line } : {}),
-      ...(typeof f.image === 'string' && f.image.trim() ? { image: f.image.trim() } : {}), ...(typeof f.visible === 'boolean' ? { visible: f.visible } : {}), ...(typeof f.shows === 'string' && f.shows.trim() ? { shows: f.shows.trim() } : {}),
+      ...(typeof f.image === 'string' && f.image.trim() ? { image: f.image.trim() } : {}), ...(shotsOf(f).length ? { images: shotsOf(f) } : {}), ...(typeof f.visible === 'boolean' ? { visible: f.visible } : {}), ...(typeof f.shows === 'string' && f.shows.trim() ? { shows: f.shows.trim() } : {}),
       ...(f.problem ? { plain: String(f.problem).trim() } : {}), ...((f.detail ?? f.evidence) ? { detail: String(f.detail ?? f.evidence).trim() } : {}),
       text: [f.problem, (f.detail ?? f.evidence) && `Evidence: ${f.detail ?? f.evidence}`].filter(Boolean).join(' ').trim() || String(f.title ?? '').trim() })).filter(f => f.key);
   }
@@ -176,15 +179,17 @@ export function pickQuestion(findings, { again = false, repo = null, shots = [] 
   const seen = new Set();
   const list = labelled(findings.map(f => { let k = f.key, n = 2; while (seen.has(k)) k = `${f.key}-${n++}`; seen.add(k); return { ...f, key: k }; }));
   // Each choice shows its finding's picture; the run's other pictures stay on the question.
-  const attachments = [...new Map([...list.map(f => f.picture).filter(Boolean), ...shots].map(p => [p.hash, p])).values()];
+  const attachments = [...new Map([...list.flatMap(f => [f.picture, ...(f.pictures ?? [])]).filter(Boolean), ...shots].map(p => [p.hash, p])).values()];
+  // A finding's Before and After, each a picture the page can draw, labeled and in order.
+  const shown = f => (f.images ?? []).filter(s => isRef(s?.image)).map(({ label, image }) => ({ label, image }));
   return {
     ...(attachments.length ? { attachments } : {}),
     ...(again ? { body: 'Your answer did not match a finding.' } : {}),
     text: `The audit${repo ? ` of ${String(repo).split('/').pop()}` : ''} found ${list.length} thing${list.length === 1 ? '' : 's'} to fix. Pick the ones to fix, or pick none.`,
-    choices: [...list.map(f => { const d = plainOf(f, f.label); return { label: f.label, ...(d ? { description: d } : {}), ...(isRef(f.image) ? { image: f.image } : {}) }; }), { label: NONE, description: 'Nothing is filed. The findings stay unfixed.' }, { label: ELSE, description: 'Type what to file instead' }],
+    choices: [...list.map(f => { const d = plainOf(f, f.label); return { label: f.label, ...(d ? { description: d } : {}), ...(isRef(f.image) ? { image: f.image } : {}), ...(shown(f).length ? { images: shown(f) } : {}) }; }), { label: NONE, description: 'Nothing is filed. The findings stay unfixed.' }, { label: ELSE, description: 'Type what to file instead' }],
     multi: true, class: 'other', suggestion: list[0].label,
     evidence: list.map(f => `${f.label}: ${f.text}`),
-    picks: list.map(({ key, label, title, text, plain, detail, repo, done, line, image, picture }) => ({ key, label, title, text, ...(isRef(image) ? { image } : {}), ...(picture ? { picture } : {}), ...(plain ? { plain } : {}), ...(detail ? { detail } : {}), ...(repo ? { repo } : {}), ...(done ? { done } : {}), ...(line ? { line } : {}) })),
+    picks: list.map(({ key, label, title, text, plain, detail, repo, done, line, image, picture, images, pictures }) => ({ key, label, title, text, ...(isRef(image) ? { image } : {}), ...(picture ? { picture } : {}), ...(shown({ images }).length ? { images: shown({ images }) } : {}), ...(pictures?.length ? { pictures } : {}), ...(plain ? { plain } : {}), ...(detail ? { detail } : {}), ...(repo ? { repo } : {}), ...(done ? { done } : {}), ...(line ? { line } : {}) })),
   };
 }
 
@@ -344,4 +349,36 @@ export function reopenForPicks(db, id, { result = null, findings = null, tracker
     return r;
   });
   return round == null ? { added: false, reason: 'could not reopen' } : { added: true, round, run, findings: found.length };
+}
+
+// Once at engine start: an open pick question asked before findings carried Before and After, with a finding that changes something
+// visible and has no pair, is asked again with the pictures. The question closes with a note, and the step that holds it goes back to
+// its agent session with the findings held (src/runner.mjs, held): the new list is asked, or the held one when the agent gives none.
+// A question no waiting step holds, or one that waits on a repository answer, is left as it is.
+export function reaskForPairs(db) {
+  if (db.kv('pick-pairs-swept')) return 0;
+  let n = 0;
+  for (const ticket of db.openQuestionIds()) {
+    const q = db.openQuestion(ticket), picks = q?.body?.picks, files = q?.body?.attachments ?? [];
+    if (!Array.isArray(picks) || !picks.length) continue;
+    const drawnOnly = p => files.find(f => f.hash === p.image)?.type === 'image/svg+xml';
+    const lacking = picks.filter(p => !paired({ ...p, pictures: files }) && (seen(p) || (isRef(p.image) && !drawnOnly(p))));
+    const holder = db.runsOf(ticket).find(r => r.state === 'waiting' && db.waitingStep(r.id)?.output?.picks?.round === q.round);
+    const step = holder && db.waitingStep(holder.id), held = step?.output?.picks;
+    if (!lacking.length || !held || held.finish || held.repoAsk) continue;
+    const at = step.id.split('/').at(-1);
+    const session = db.entries(ticket, 'proof').findLast(x => x.key.startsWith(`proof:${holder.id}:${at}:`))?.body?.sessionId;
+    const names = lacking.map(p => p.label ?? p.title ?? p.key);
+    db.tx(() => {
+      db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is asked again with Before and After pictures of ${names.join('; ')}`.slice(0, 1500) } });
+      db.addEntry({ ticket, kind: 'instruction', key: `pick-pairs:${holder.id}:${step.id}`, body: {
+        text: `${ASK_PAIR(names)} Your list was: ${JSON.stringify(picks.map(({ key, title, plain, text, detail, done, line, repo }) => ({ key, title, problem: plain ?? text, ...(detail ? { detail } : {}), ...(done ? { done } : {}), ...(line ? { line } : {}), ...(repo ? { repo } : {}) }))).slice(0, 8000)}`,
+        note: JSON.stringify({ found: picks, out: held.out ?? {}, shots: files }), ...(typeof session === 'string' && session ? { session } : {}) } });
+      db.setStep(holder.id, step.id, 'redo');
+    });
+    db.refreshStage(ticket);
+    n++;
+  }
+  db.kv('pick-pairs-swept', String(Date.now()));
+  return n;
 }
