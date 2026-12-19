@@ -2,6 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync, copyFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
@@ -800,12 +801,35 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     openQuestionIds: () => openQuestionRows(db).map(r => r.ticket),
     // Open questions that hold work: a watcher's missed-look alarm (src/watch.mjs) holds none. One query for the whole board.
     workQuestionIds: () => openQuestionRows(db).filter(r => !JSON.parse(r.body)?.missed).map(r => r.ticket),
+    // A text blob is stored gzipped when that is smaller; the hash is of the text. A row is gzipped when it starts with the gzip mark,
+    // which no UTF-8 text does, so a row stored raw before reads as it is.
     putBlob(data, type = 'application/octet-stream') {
       const hash = createHash('sha256').update(data).digest('hex');
-      st('INSERT OR IGNORE INTO blobs (hash,type,data,at) VALUES (?,?,?,?)').run(hash, type, data, now());
+      if (st('SELECT 1 FROM blobs WHERE hash=?').get(hash)) return hash;
+      const packed = type.startsWith('text/') ? gzipSync(data) : null;
+      st('INSERT OR IGNORE INTO blobs (hash,type,data,at) VALUES (?,?,?,?)').run(hash, type, packed && packed.length < Buffer.byteLength(data) ? packed : data, now());
       return hash;
     },
-    blob: hash => st('SELECT hash, type, data FROM blobs WHERE hash=?').get(hash),
+    blob(hash) {
+      const b = st('SELECT hash, type, data FROM blobs WHERE hash=?').get(hash);
+      if (b?.type.startsWith('text/') && b.data[0] === 0x1f && b.data[1] === 0x8b) b.data = gunzipSync(b.data);
+      return b;
+    },
+    // The inputs of runs that ended more than `days` ago are dropped with their blobs, except the pictures and documents a later run of
+    // the ticket reads. A blob another row, a run's runbook or an entry still names stays. Returns the count of blobs deleted.
+    pruneRunInputs(days = 14) {
+      return api.tx(() => {
+        const old = `run IN (SELECT id FROM runs WHERE ended IS NOT NULL AND ended < ?) AND role NOT IN ('pictures','documents')`, before = now() - days * DAY;
+        const hashes = st(`SELECT DISTINCT hash FROM run_inputs WHERE ${old}`).all(before).map(r => r.hash);
+        st(`DELETE FROM run_inputs WHERE ${old}`).run(before);
+        let n = 0;
+        for (const h of hashes) {
+          if (st('SELECT 1 FROM run_inputs WHERE hash=? UNION ALL SELECT 1 FROM runs WHERE runbook_hash=? UNION ALL SELECT 1 FROM entries WHERE instr(body, ?) > 0 LIMIT 1').get(h, h, h)) continue;
+          n += st('DELETE FROM blobs WHERE hash=?').run(h).changes;
+        }
+        return n;
+      });
+    },
     // Fingerprint a run step's inputs ({ role: text }): each text is a blob, and a role gets a new row only when its
     // hash differs from the one last recorded for the step, so a resumed run with changed inputs records the change.
     recordInputs(run, step, inputs) {
