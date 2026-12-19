@@ -3,7 +3,7 @@
 // that a pool runs, which runs in that pool. Inside a lane, free slots go by outcome order; one outcome waits on
 // another only through a blocker between their tickets. A ticket waiting on a blocker or an answer holds no slot.
 import { modeOf } from './lanes.mjs';
-import { watchHold, holdsWork, fixHold, fixOutcomes } from './watch.mjs';
+import { watchHold, holdsWork, fixHold, fixOutcomes, clockLooks } from './watch.mjs';
 import { signOf } from './sign.mjs';
 
 export { signOf };
@@ -106,16 +106,17 @@ const openKid = (k, asked) => !isGate(k) && (!settled(k) || (k.stage === 'done' 
 // The Done-when lines a line review judges while other work of the outcome is still open: every work child that serves the line is
 // done or stopped with no open question, and the line was not judged since the last of them finished. Lines that finish together
 // share one run; with no child open, the whole review runs instead and this is empty. An outcome with one line has no line
-// review: its one review is the whole review.
+// review for a finished line: its one review is the whole review. A Clock proof line whose look is due is judged too, whatever its
+// children: the standing watcher is an open child of the line it is measured by, and waiting for it left the line with no reading.
 export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.openQuestion(id) !== null) {
   const work = kids.filter(k => !isGate(k));
   if (!work.some(k => openKid(k, asked))) return [];
-  const all = db.lines(t.id);
-  if (all.length < 2) return [];
+  const all = db.lines(t.id), now = db.now(), looks = clockLooks(all);
   const doneAt = k => db.entries(k.id, 'stage').filter(e => ['done', 'stopped'].includes(e.body.stage)).at(-1)?.at ?? 0;
   return all.filter(l => {
+    if (looks.get(l.line) <= now) return true;
     const mine = work.filter(k => [k.line].flat().includes(l.line));
-    return mine.length > 0 && !mine.some(k => openKid(k, asked)) && (l.at == null || l.at < Math.max(...mine.map(doneAt)));
+    return all.length > 1 && mine.length > 0 && !mine.some(k => openKid(k, asked)) && (l.at == null || l.at < Math.max(...mine.map(doneAt)));
   }).map(l => l.line);
 }
 
