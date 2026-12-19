@@ -266,16 +266,16 @@ test('GET /api/lanes gives the key, each lane and pool, its slots and how many r
   } finally { srv.close(); }
 });
 
-test('PUT /api/lanes refuses a file with a lane by outcomes', async () => {
+test('PUT /api/lanes refuses a file with a lane by label', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-lanes-'));
   const file = join(dir, 'outcome-factory.json');
-  writeFileSync(file, JSON.stringify({ lanes: [{ id: 'ops', outcomes: ['G-1'], slots: 1 }, { id: 'rest', catchAll: true, slots: 1 }] }));
+  writeFileSync(file, JSON.stringify({ lanes: [{ id: 'ops', slots: 1, rank: 3 }, { id: 'rest', catchAll: true, slots: 1 }] }));
   const { srv, base } = await serve(open(), { ...LANES, configFile: file });
   try {
     const lost = await put(base, '/api/lanes', { key: 'repo', lanes: [{ id: 'ops', values: [], slots: 1 }, { id: 'rest', values: [], slots: 1, catchAll: true }] });
     assert.equal(lost.status, 400);
-    assert.match((await lost.json()).error, /lane ops is a lane by outcomes/);
-    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).lanes[0].outcomes, ['G-1']);
+    assert.match((await lost.json()).error, /lane ops is a lane by label/);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).lanes[0], { id: 'ops', slots: 1, rank: 3 });
   } finally { srv.close(); }
 });
 
@@ -480,10 +480,10 @@ test('the app sets a lane mode: POST /api/lanes/:id writes it to the config file
 test('the app sets a lane\'s slots: POST /api/lanes/:id writes them to the config file, and the scheduler and the stats use them at once', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-slots-'));
   const file = join(dir, 'outcome-factory.json');
-  const cfg = { slots: 6, lanes: [{ id: 'of', outcomes: ['G-9'], slots: 3 }, { id: 'rest', outcomes: ['ABC-0'], slots: 6 }] };
+  const cfg = { slots: 6, lanes: [{ id: 'of', slots: 3 }, { id: 'rest', slots: 6 }] };
   writeFileSync(file, JSON.stringify(cfg));
   const db = open();
-  db.upsertTicket({ id: 'ABC-0', source: 't', job: 'review', repo: 'web-app', title: 'An outcome' });
+  db.upsertTicket({ id: 'ABC-0', source: 't', job: 'review', repo: 'web-app', title: 'An outcome', labels: ['stream:rest'] });
   db.upsertTicket({ id: 'ABC-1', source: 't', job: 'build', repo: 'web-app', intent: 'open', parent: 'ABC-0', outcome: 'ABC-0' });
   const { srv, base } = await serve(db, { ...JSON.parse(JSON.stringify(cfg)), configFile: file });
   const post = (id, body) => fetch(`${base}/api/lanes/${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -503,7 +503,7 @@ test('the app sets a lane\'s slots: POST /api/lanes/:id writes them to the confi
     assert.equal((await post('of', { slots: 0 })).status, 200);
     assert.deepEqual([(await stats()).slots.total, (await (await fetch(`${base}/api/lanes`)).json()).cap], [0, 6], 'the field keeps the machine total as its top');
     assert.equal((await post('rest', { slots: 2, mode: 'off' })).status, 200);
-    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).lanes[1], { id: 'rest', outcomes: ['ABC-0'], slots: 2, mode: 'off' });
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).lanes[1], { id: 'rest', slots: 2, mode: 'off' });
     for (const bad of [{ slots: -1 }, { slots: 1.5 }, { slots: '3' }, {}]) assert.equal((await post('rest', bad)).status, 400, JSON.stringify(bad));
     assert.equal((await post('nowhere', { slots: 1 })).status, 404);
   } finally { srv.close(); }

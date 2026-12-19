@@ -5,6 +5,7 @@ import { ringOf, ringText } from './ring.mjs';
 import { asksOwner } from './roles.mjs';
 import { approvedPlan, followsLine } from './documents.mjs';
 import { titleKeys, withKey } from './stage.mjs';
+import { streamOf } from './lanes.mjs';
 
 // A stop raises its question on the parent.
 // A child ticket goes to the tracker, which is private: with screen.tracker false (the owner's tracker) its words are not screened.
@@ -25,6 +26,13 @@ export function repoFrom(t, parent, beside, repos = null) {
   return known(said) ?? known(parent?.repo) ?? (t.line != null ? one(work.filter(k => k.line === t.line)) : null) ?? one(work);
 }
 
+// The stream:<id> label of a ticket or the nearest ticket above it that has one, or null.
+export function streamAbove(db, id) {
+  const seen = new Set();
+  for (let x = id && db.ticket(id); x && !seen.has(x.id); x = x.parent ? db.ticket(x.parent) : null) { seen.add(x.id); const s = streamOf(x); if (s) return s; }
+  return null;
+}
+
 // A `key` already recorded on the parent returns its id and files nothing. The caller screens the text first.
 export async function fileChild(db, adapters, parent, spec) {
   // under: where the ticket sits in the tracker when that is not `parent` (a filed outcome placed beside its source has the source's
@@ -42,6 +50,9 @@ export async function fileChild(db, adapters, parent, spec) {
   const repo = t.kind === 'gate' || t.noRepo ? null
     : t.job === (adapters.tracker?.parentJob ?? 'review') ? t.repo ?? null // an outcome: its own repository only, never a guess
     : t.repo ?? repoFrom(t, db.ticket(place) ?? db.ticket(parent), place ? db.children(place) : []) ?? db.ticket(parent)?.repo ?? null;
+  // Its work stream: the stream:<id> label of the source outcome, or of the nearest outcome above it, as the repository is carried
+  // (src/router.mjs places an outcome by it). A gate has none.
+  const stream = t.kind === 'gate' ? null : t.stream ?? streamAbove(db, parent);
   const reviewed = asksOwner(t) || db.ticket(parent)?.roles?.includes('owner-review');
   const roles = t.roles?.length ? t.roles : reviewed && t.kind !== 'gate' ? ['owner-review'] : [];
   // line: the parent's Done-when line the child serves. Its key goes in the title, which is where the tie lives (a rebuilt
@@ -61,7 +72,7 @@ export async function fileChild(db, adapters, parent, spec) {
     });
   }
   // The tracker's read of the new ticket may carry its stage (Linear: To Do reads as ready): the stage is derived, never stored.
-  const { refused: _r, unmapped: _u, stage: _s, ...made } = await adapters.tracker.create({ ...t, ...(repo ? { repo } : {}), ...(roles.length ? { roles } : {}), parent: place, ...(under === undefined ? {} : { teamFrom: parent }), key });
+  const { refused: _r, unmapped: _u, stage: _s, ...made } = await adapters.tracker.create({ ...t, ...(repo ? { repo } : {}), ...(stream ? { stream } : {}), ...(roles.length ? { roles } : {}), parent: place, ...(under === undefined ? {} : { teamFrom: parent }), key });
   // The line is stored also on a ticket the tracker's create (or a pull that came first) already wrote.
   // The ticket row and the 'made' record go in together, so a retry finds the record or finds neither.
   db.tx(() => {
