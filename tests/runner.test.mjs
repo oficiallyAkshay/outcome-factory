@@ -597,3 +597,25 @@ test('a fault of the whole machine (a credential refused) holds the step with no
     assert.equal((await runJob(db, { run: 'r', runbook, ticket: db.ticket('N-1'), code })).state, 'done');
   }
 });
+
+test('a step sent back to its agent twice is still one start: the board watch reports no loop', async () => {
+  const { createFaults } = await import('../src/faults.mjs');
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'S-1', source: 'local', title: 'Fix it', job: 'build', intent: 'open' });
+  db.startRun({ id: 's', ticket: 'S-1', job: 'build' });
+  const fatal = o => Object.assign(new Error('agent'), { kind: 'fatal', ...o });
+  const ends = [() => { throw fatal({ waiting: { on: [] } }); }, () => { throw fatal({ moved: { repo: 'nowhere' } }); }, () => ({ status: 'done' })];
+  let n = 0, seen;
+  const adapters = { agent: { run: async () => { if (n === 2) seen = db.step('s', 'build/make').attempts; return ends[n++](); } } };
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'hold', kind: 'code', run: 'hold' }] };
+  let release; const held = new Promise(ok => (release = ok));
+  const job = runJob(db, { run: 's', runbook, ticket: db.ticket('S-1'), code: { hold: () => held }, adapters, rules: { repos: ['here'] } });
+  while (n < 3) await new Promise(ok => setTimeout(ok, 5));
+  assert.equal(seen, 1, 'two send-backs are no new start');
+  const sent = [];
+  const faults = createFaults({ send: (e, p) => { sent.push(p.kind); return { sent: 1 }; }, home: tmpdir() });
+  await faults.watch(db, { paused: true });
+  assert.deepEqual(sent.filter(k => k === 'loop'), []);
+  release(true);
+  assert.equal((await job).state, 'done');
+});
