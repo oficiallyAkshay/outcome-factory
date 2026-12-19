@@ -130,8 +130,11 @@ test('a save missing each field in turn is blocked with that field named, and a 
   assert.deepEqual(fields({ ...save, title: 'Draw the blocker wire [nope]' }), ['line']);
   assert.deepEqual(fields({ ...save, title: 'Draw it [waits-are-visible] [questions-are-named]' }), ['line']);
   assert.deepEqual(fields({ ...save, state: 'In Progress' }), [], 'a started state runs too');
-  // Not a new ticket under an outcome: an edit, a loose ticket, an outcome of its own; a parent not read checks no line.
-  for (const s of [{ ...save, id: 'A-9', labels: [] }, { ...save, parentId: undefined, labels: [] }, { ...save, title: 'Parent: more', labels: [] }]) assert.deepEqual(fields(s), []);
+  // A new ticket under no outcome is in no work stream: refused, whichever tracker tool saves it.
+  assert.deepEqual(fields({ ...save, parentId: undefined }), ['outcome']);
+  assert.deepEqual(fields({ ...save, parentId: undefined, parent: { id: 'A-1' }, labels: [{ name: 'repo:r' }], state: { type: 'unstarted' } }), []);
+  // Not a new ticket: an edit, an outcome of its own; a parent not read checks no line.
+  for (const s of [{ ...save, id: 'A-9', labels: [] }, { ...save, title: 'Parent: more', labels: [] }]) assert.deepEqual(fields(s), []);
   assert.deepEqual(fields({ ...save, title: 'Draw the blocker wire' }, null), []);
 });
 

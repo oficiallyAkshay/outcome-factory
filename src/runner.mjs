@@ -11,7 +11,8 @@ import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
-import { billingHold, billingKey } from './router.mjs';
+import { billingHold, billingKey, inNoStream } from './router.mjs';
+import { ringOf, ringText } from './ring.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 
@@ -414,6 +415,29 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (refuse(`wait-on:${run}:${sid}`, 'You ended with status waiting and named no ticket to wait for. Give "waitsOn": the ids of the tickets this one waits for, or end with another status. Send the whole RESULT line again.')) continue;
             return failStep(db, run, sid, Object.assign(new Error('the agent waits and names no ticket to wait for'), { kind: 'fatal', shape: true }), rules.classes);
           }
+          // A wait on a ticket in no work stream would never end (live, 2026-12-18: a run filed its prerequisite with no parent and
+          // waited a day on it). It is refused here, where the wait is written; the tracker's read is newer than the board's row.
+          const loose = [];
+          for (const b of on) {
+            const t = await adapters?.tracker?.read?.(b) ?? db.ticket(b);
+            if (t && !['done', 'stopped'].includes(t.stage) && !['closed', 'cancelled'].includes(t.intent) && inNoStream(db, rules.lanes, t)) loose.push(b);
+          }
+          if (loose.length) {
+            const under = ticket.parent ?? ticket.id;
+            if (refuse(`wait-stream:${run}:${sid}`, `${loose.join(', ')} is in no work stream, so nothing would ever run it and this wait would never end. In the tracker, set its parent to ${under}, then send the whole RESULT line again.`)) continue;
+            return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${loose.join(', ')}, which no work stream runs`), { kind: 'fatal', shape: true }), rules.classes);
+          }
+          // Nor a wait that would make outcomes wait on each other (live, 2026-12-19: a run's wait closed a ring across outcomes).
+          let held = db.tickets();
+          for (const b of on) {
+            const ring = ringOf(held, ticket.id, b);
+            if (ring) {
+              if (refuse(`wait-ring:${run}:${sid}`, `This ticket cannot wait on ${b}: ${ringText(ring)}, so neither could finish. The step that needs ${b} belongs under the later outcome: end with another status and say so, then send the whole RESULT line again.`)) { held = null; break; }
+              return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${b}, and ${ringText(ring)}`), { kind: 'fatal', shape: true }), rules.classes);
+            }
+            held = held.map(x => (x.id === ticket.id ? { ...x, blockers: [...(x.blockers ?? []), b] } : x));
+          }
+          if (!held) continue;
           for (const b of on) await adapters?.tracker?.block?.(b, ticket.id);
           const cur = db.ticket(ticket.id);
           db.upsertTicket({ id: ticket.id, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), ...on])] });
