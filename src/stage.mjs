@@ -50,6 +50,16 @@ export function stageOf(ticket, { open = null, last = null, asked = false } = {}
   return 'ready';
 }
 
+// An open question that holds no work: its outcome's looks and runs go on while it waits. A watcher's missed-look alarm
+// (src/watch.mjs), and the question that asks what produces a proof's evidence (src/proof-audit.mjs): an open one held every Clock
+// look of its outcome, so lines it never named went late with no reading (live, 2026-12-19). A producer question written before it
+// carried its mark is known by the title the engine gave it.
+// The producer pass's kv: `proof-producers` once the pass ends, `proof-producers:<outcome>` per outcome it read.
+export const PRODUCERS_KEY = 'proof-producers';
+export const PRODUCERS_TITLE = /^What produces the evidence of /;
+export const producerAsk = body => !!body && (body.producers === true || PRODUCERS_TITLE.test(String(body.text ?? '')));
+export const holdsNoWork = body => !!body && (!!body.missed || producerAsk(body));
+
 // The one definition of an open question: a ticket's question of its highest round (the latest one written if a round
 // repeats) that has no answer of the same round and that the engine did not close (`settled:`, src/questions.mjs). ids = null reads every ticket.
 export function openQuestionRows(raw, ids = null) {
@@ -77,8 +87,8 @@ export function stageFacts(raw, ids = null) {
       r.end_reason='keep_open' keepOpen, r.end_reason='withdrawn' withdrawn
     FROM runs r WHERE r.rowid IN (SELECT max(rowid) FROM runs WHERE state IN ('done','failed','cancelled') AND job IS NOT 'report' ${only} GROUP BY ticket)`).all(...args))
     of(r.ticket).last = { ...r, keepOpen: !!r.keepOpen, withdrawn: !!r.withdrawn };
-  // A watcher's missed-look alarm (src/watch.mjs) holds no work: its looks go on, and a good one closes it.
-  for (const q of openQuestionRows(raw, ids)) if (!JSON.parse(q.body)?.missed) of(q.ticket).asked = true;
+  // A question that holds no work (holdsNoWork: a missed-look alarm, a producer question) leaves the stage alone: its looks go on.
+  for (const q of openQuestionRows(raw, ids)) if (!holdsNoWork(JSON.parse(q.body))) of(q.ticket).asked = true;
   return facts;
 }
 

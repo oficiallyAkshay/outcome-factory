@@ -130,9 +130,11 @@ is sent back. A look that finds a line with no Proof row that merged code alone 
 (src/proof-audit.mjs): one model call per outcome decides for each line proof, code or unsure, writes each Proof row, and posts one
 comment on the outcome that lists each line and the call made.
 Each Proof row names what produces its evidence (src/proof.mjs `producerFault`): a ticket that must produce it, by its id, or a
-source the engine reads itself (a pull request, CI, a metric, a page, or a file or command on a named machine). A row nothing produces
-(a report on the outcome that no ticket posts) is refused in a filing plan, in a `proofRow` and in the audit. Once the audit is done,
-the engine lists the live Proof rows with no producer and asks one question per outcome that names each one.
+source the engine reads itself (a pull request, CI, a metric, a page, or a file or command, or a command's run, output, status or reply,
+on a named machine). A row nothing produces (a report on the outcome that no ticket posts) is refused in a filing plan, in a `proofRow`
+and in the audit. Once the audit is done, the engine lists the live Proof rows with no producer, leaving out met lines, and asks one
+question per outcome that names each one. That question holds no work (question `producers: true`, as a missed-look alarm): the
+outcome's stage stays as it was and its Clock looks go on, and any newer question replaces it, after which the pass asks it again.
 A proof closes as soon as its evidence exists (src/proof.mjs `cadenceFault`, owner, 2026-12-19): a Happen or Reach row has no deadline
 (`measure; source; trigger`), a Hold or Match window is at most 3 days, and a Clock check runs at least every 6 hours, unless the row
 gives its reason as a last part `; Why: <reason>`; a filing plan, a `proofRow` and the audit refuse a row without one. Once, the engine
