@@ -151,7 +151,10 @@ function cycleOf(byId, id) {
 }
 
 export const UNPLACED_TITLE = /^\s*(parent:\s*)?unplaced work\b/i;
-export const UNPLACED_WHY = 'Unplaced: place it under an outcome to run';
+// No line (work stream) will run it: the board says so before any other reason, so an outcome with open children never reads as moving.
+export const NO_LINE = 'Not running: no line';
+export const UNPLACED_WHY = `${NO_LINE}. Put its outcome in a work stream (a stream:<id> label) to run it`;
+export const NO_LANE_WHY = `${NO_LINE}. No work stream takes its job`;
 export const outcomeKey = t => t.outcome ?? t.parent ?? t.id;
 export const settled = t => ['done', 'stopped'].includes(t.stage);
 // A stopped ticket the tracker cancelled, not one that failed or gave up.
@@ -407,15 +410,14 @@ export function explainer(db, L, { paused = false, all = null } = {}) {
       return back ? `not running: ${holdReason(db, { ...t, stage: 'ready' }, holds())?.text ?? 'waits for a free slot to go on'}` : 'running now';
     }
     if (holdsWork(db, t.id)) return 'Waits for your answer';
+    if (untiedNow(state().B, t)) return state().B.unplaced(t) ? UNPLACED_WHY : NO_LANE_WHY;
     const hold = holdReason(db, t, holds());
     if (hold && hold.code !== 'blocked') return hold.text;
     const cycle = cycleOf(byId ??= new Map(db.tickets().map(x => [x.id, x])), t.id);
     if (cycle) return `blocker cycle: ${cycle.join(' → ')}`;
     if (hold) return hold.text;
     const st = state();
-    if (st.B.unplaced(t)) return UNPLACED_WHY;
     const at = st.B.route(t);
-    if (!at) return 'no lane accepts it';
     const mode = modeOf([...L.lanes, ...L.pools].find(x => x.id === at) ?? {});
     if (mode !== 'live') return `${at} is ${mode}: it starts nothing`;
     if (paused) return typeof paused === 'string' ? paused : 'starts are paused';
@@ -426,4 +428,32 @@ export function explainer(db, L, { paused = false, all = null } = {}) {
     const n = line.findIndex(x => x.id === t.id) + 1;
     return `${nth(n || line.length + 1)} in ${at}, ${plural(st.cap[at], 'slot')}${note}`;
   };
+}
+
+// An open ticket waiting to start (new or ready, intent open, no gate) that no work stream will ever run: unplaced, or no lane takes it.
+const untiedNow = (B, t) => ['new', 'ready'].includes(t.stage) && (t.intent ?? 'open') === 'open' && !isGate(t) && (B.unplaced(t) || !B.route(t));
+
+// The no-line hold's record: `noline:<ticket>` holds the time the hold started. Written by the tick when the hold starts, cleared when
+// it ends (the ticket placed, started, held or closed), so the status can tell how long a ticket has waited with no line to run it.
+export const NOLINE_KEY = 'noline:';
+export function markNoLine(db, L, all = db.tickets()) {
+  const B = board(db, L, all);
+  const now = new Set(all.filter(t => untiedNow(B, t)).map(t => t.id));
+  for (const id of now) if (db.kv(NOLINE_KEY + id) === null) db.kv(NOLINE_KEY + id, db.now());
+  for (const k of db.kvKeys(NOLINE_KEY)) if (!now.has(k.slice(NOLINE_KEY.length))) db.kvDelete(k);
+}
+
+// The owner's status lines for the no-line hold: each To Do ticket under an outcome no work stream runs, held more than `after` ms,
+// once, with the step that ties it to a line. Read only: a ticket the tick has not marked yet is not listed.
+export function noLineStatus(db, L, { after = 24 * 3600_000 } = {}) {
+  const all = db.tickets(), B = board(db, L, all), byId = new Map(all.map(t => [t.id, t]));
+  const streams = L.lanes.filter(l => !l.catchAll && modeOf(l) === 'live').map(l => `stream:${l.id}`);
+  const tie = streams.length ? `add one of the labels ${streams.join(', ')}` : 'add a work stream for it';
+  const out = [];
+  for (const k of db.kvKeys(NOLINE_KEY)) {
+    const t = byId.get(k.slice(NOLINE_KEY.length)), since = Number(db.kv(k));
+    if (!t || outcomeKey(t) === t.id || !untiedNow(B, t) || !(db.now() - since > after)) continue;
+    out.push(`no line: ${t.id} waits in To Do ${Math.floor((db.now() - since) / (24 * 3600_000))} d under ${outcomeKey(t)}, which no work stream runs. To tie it to a line, on ${outcomeKey(t)} ${tie}`);
+  }
+  return out;
 }

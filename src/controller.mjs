@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { statfsSync, existsSync, statSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone } from './router.mjs';
+import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proofDue } from './proof-watch.mjs';
@@ -579,6 +579,8 @@ export function createController(db, cfg) {
       const owed = unstick(db, layoutOf(lanes, slots, pools), adapters, rules);
       if (owed) await bound(owed);
     } catch (e) { log(`stuck work not checked: ${e.message ?? e}`); }
+    // When each ticket no work stream runs began to wait: the status lists one held more than a day (src/router.mjs noLineStatus).
+    try { markNoLine(db, layoutOf(lanes, slots, pools)); } catch (e) { log(`no-line holds not marked: ${e.message ?? e}`); }
     // The owner's answers on watch findings file their fix tickets before the picks (src/watch.mjs).
     try { const filing = answerFindings(db, adapters); if (filing) await bound(filing); } catch (e) { log(`watch findings not filed: ${e.message ?? e}`); }
     if (!room) started += startLooks();
