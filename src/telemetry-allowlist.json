@@ -120,6 +120,9 @@
       "line": { "type": "number", "summary": "The line in that file." },
       "function": { "type": "symbol", "summary": "The function of our own code where the fault was met." },
       "connector": { "type": "word", "values": ["linear", "github", "jira", "local", "slack", "claude", "other"], "summary": "The kind of connector that failed to connect." },
+      "step_kind": { "type": "word", "values": ["code", "agent", "wait", "workflow"], "summary": "For a stuck run: the kind of its open step, a job (code) or an agent." },
+      "step": { "type": "symbol", "summary": "For a stuck run on a job step: the engine function the step runs, such as github.push." },
+      "idle_minutes": { "type": "number", "summary": "For a stuck run: the minutes since its last progress." },
       "mac_version": { "type": "version", "summary": "The version of the Mac app that runs the engine." }
     } },
     "run_failed": { "kind": "error", "sender": "engine", "summary": "A run ended with an error.", "fields": {

@@ -159,3 +159,17 @@ test('a tracker pull that fails the connect limit in a row is one connect report
   await new Promise(ok => setImmediate(ok));
   assert.deepEqual(events().map(x => [x.properties.kind, x.properties.connector, x.properties.file, x.properties.line]), [['connect', 'linear', 'adapters/tracker/linear.mjs', 77]]);
 });
+
+test('a stuck report names the kind of step that was running, a job step by its code name, and the minutes since its last progress', async () => {
+  const t = 10 ** 9, stale = t - 95 * 60_000;
+  const { faults, events } = launch({ now: () => t });
+  const runbook = { id: 'build', steps: [{ id: 'agent', kind: 'agent', index: 'x.md' }, { id: 'open-pull-request', kind: 'code', run: 'github.push' }] };
+  const stuckOn = (run, step) => ({ runsIn: () => [{ id: run, state: 'running', started: stale }], runbookOf: () => runbook,
+    runSteps: () => [{ id: 'build/agent', state: step === 'agent' ? 'running' : 'done', attempts: 1, at: stale - 1 }, ...(step === 'agent' ? [] : [{ id: 'build/open-pull-request', state: 'running', attempts: 1, at: stale }])] });
+  await faults.watch(stuckOn('r1', 'agent'), { paused: true });
+  await faults.watch(stuckOn('r2', 'job'), { paused: true });
+  const got = events().map(x => x.properties);
+  assert.deepEqual(got.map(p => [p.kind, p.step_kind, p.step, p.idle_minutes]), [['stuck', 'agent', undefined, 95], ['stuck', 'code', 'github.push', 95]],
+    'an agent step is named by its kind only (its id is the user\'s own); a job step by the engine function it runs');
+  for (const p of got) assert.doesNotThrow(() => buildEvent('engine_fault', Object.fromEntries(Object.entries(p).filter(([k]) => k in ALLOWLIST.events.engine_fault.fields)), { installId: ID, version: '0.3.0', os: '22.13.0' }));
+});
