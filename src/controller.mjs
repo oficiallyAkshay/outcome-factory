@@ -47,7 +47,7 @@ const VERDICT_FRESH = 30_000;
 // After a hot cut, the total rises by 1 only once cool has held this long since the cap last moved. A rise on every cool
 // verdict refilled all slots within a minute, the Mac heated again, and the next cut withdrew the new runs: live, 2026-12-19,
 // 18 runs withdrawn in three cuts within 7 minutes.
-export const HEAT_RISE_MS = 120_000;
+export const HEAT_RISE_MS = 30_000;
 
 // Virama's live verdict for the Mac, { verdict: 'hot' | 'cool', stamp: the write's mtime }, or null when the file is unset,
 // missing, unreadable, stale or says something else.
