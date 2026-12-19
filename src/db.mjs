@@ -682,7 +682,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           const n = { ...(was && was.text === text ? was : fresh), line: i + 1, key, text, detail, ...proofOf(text, rows ?? detail) };
           // A changed measure or source restarts the count: the line's samples and its mark are taken off. A new window, check or
           // reason keeps them: its readings still count (owner, 2026-12-19: the short-check rewrite of the live rows).
-          if (JSON.stringify(measureOf(n.proof)) !== JSON.stringify(measureOf(was?.proof ?? null))) {
+          const changed = JSON.stringify(n.proof) !== JSON.stringify(was?.proof ?? null);
+          // Any changed Proof row clears its next look (set by the old trigger), so the next look is due at once and follows the new trigger.
+          if (changed) n.next = null;
+          if (changed && JSON.stringify(measureOf(n.proof)) !== JSON.stringify(measureOf(was?.proof ?? null))) {
             n.mark = null;
             st('DELETE FROM entries WHERE kind=? AND key >= ? AND key < ?').run('sample', samplePrefix(outcome, n), `${samplePrefix(outcome, n)}\uffff`);
           }
