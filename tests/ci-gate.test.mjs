@@ -1,7 +1,7 @@
 // Required-check hygiene: the branch rule requires one check, `gate`. These tests lock what keeps that one name honest.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const dir = fileURLToPath(new URL('../.github/workflows/', import.meta.url));
@@ -48,4 +48,26 @@ test('ci-gate: no other workflow names a job gate, so only gate.yml can report t
 test('ci-gate: every gate.yml job has a timeout and the token is read-only', () => {
   assert.match(gate, /^permissions:\s*\{\s*contents: read\s*\}/m);
   for (const j of jobsOf(gate)) assert.match(block(gate, j), /timeout-minutes: \d+/, `${j} has no timeout`);
+});
+
+// The test matrix as GitHub expands it for one event: the os and node lists, less each exclude whose expression picks that event.
+const legsOn = (event) => {
+  const t = block(gate, 'test');
+  const list = (key) => t.match(new RegExp(`^\\s+${key}: \\[([^\\]]*)\\]`, 'm'))[1].split(',').map((s) => s.trim());
+  const excludes = [...t.matchAll(/- os: \$\{\{ github\.event_name == '(\w+)' && '([\w-]+)' \|\| 'none' \}\}\n\s+node: (\d+)/g)];
+  const legs = [];
+  for (const os of list('os')) for (const node of list('node')) {
+    if (!excludes.some(([, ev, o, n]) => ev === event && o === os && n === node)) legs.push(`${os} ${node}`);
+  }
+  return legs;
+};
+
+test('ci-gate: a pull request starts 3 test legs, ubuntu on both Node versions and macOS on one; push to main starts all 4', () => {
+  assert.deepEqual(legsOn('pull_request'), ['ubuntu-latest 22', 'ubuntu-latest 24', 'macos-latest 24']);
+  assert.equal(legsOn('push').length, 4);
+});
+
+test('ci-gate: the gate has no browser lane; the browser scene tests were removed because they added about 2 minutes to each pull request', () => {
+  assert.doesNotMatch(gate, /playwright|PLAYWRIGHT_MODULE/i);
+  assert.equal(existsSync(new URL('./site-scenes-browser.test.mjs', import.meta.url)), false);
 });
