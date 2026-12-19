@@ -118,10 +118,10 @@ export function readProof(text) {
   if (why === '') return { reason: 'the Why part is empty: give the reason after "Why:"' };
   const m = /^(\S+)\s+(\S+)\s*(\S*)\s*(.*)$/.exec(parts[0]);
   const kind = m && KINDS.find(k => k.toLowerCase() === m[1].toLowerCase()), once = ONCE.includes(kind);
+  if (!kind && (parts.length === 3 || parts.length === 4)) return { reason: `the kind "${m?.[1] ?? parts[0]}" is not one of ${KINDS.join(', ')}` };
   if (parts.length !== 4 && !(once && parts.length === 3)) {
     return { reason: `the Proof row has ${parts.length} parts; it needs ${once ? '3 parts: measure; source; trigger' : '4 parts: measure; window; source; trigger'}` };
   }
-  if (!kind) return { reason: `the kind "${m?.[1] ?? parts[0]}" is not one of ${KINDS.join(', ')}` };
   const [span, source, when] = parts.length === 4 ? parts.slice(1) : [null, ...parts.slice(1)];
   const comparison = CMP[m[2]];
   if (!comparison) return { reason: `the comparison "${m[2]}" is not one of =, !=, <, <=, >, >=` };
