@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { open } from '../src/db.mjs';
-import { shapeFaults } from '../src/watch.mjs';
+import { shapeFaults, clockLooks } from '../src/watch.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
@@ -107,6 +107,19 @@ test('a changed Proof row clears the count; the same row synced again keeps it',
   db.upsertTicket({ id: 'G', source: 's', body: body(PROOF.replace('3 days', '5 days')) });
   assert.deepEqual(db.samples('G', 1), []);
   assert.equal(db.lines('G')[0].proof.window.count, 5);
+});
+
+test('a changed Proof row clears the stored next look, so the next look follows the new trigger at once', () => {
+  const { db } = world();
+  const slot = T0 + DAY + 30 * 60_000;
+  db.judgeLines('G', null, [{ line: 1, state: 'wait', value: 'no reading yet', next: slot }]);
+  db.upsertTicket({ id: 'G', source: 's', body: `${body()}\n- A third line` });
+  assert.equal(db.lines('G')[0].next, slot, 'an unchanged Proof row keeps its next look');
+  db.upsertTicket({ id: 'G', source: 's', body: body(PROOF.replace('Clock daily 09:00', 'Clock every 1 hours')) });
+  const [one] = db.lines('G');
+  assert.deepEqual(one.proof.trigger.schedule, { every: 1, unit: 'hour', at: null, day: null });
+  assert.equal(one.next, null, 'the old daily slot is no longer the next look');
+  assert.equal(clockLooks(db.lines('G')).get(1), -Infinity, 'the next look is due at once');
 });
 
 test('the review shape check leaves readings to the proof check, which sends them back once and then marks a fault', () => {

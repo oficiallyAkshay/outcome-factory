@@ -680,9 +680,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           if (was) { used.add(was.line); moved.set(was.line, i + 1); }
           const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays), waits: null, mark: null };
           const n = { ...(was && was.text === text ? was : fresh), line: i + 1, key, text, detail, ...proofOf(text, rows ?? detail) };
-          // A changed Proof row restarts the count: the line's samples and its mark are taken off.
+          // A changed Proof row restarts the count: the line's samples and its mark are taken off, and its next look (set by the
+          // old trigger) is cleared, so the next look is due at once and follows the new trigger.
           if (JSON.stringify(n.proof) !== JSON.stringify(was?.proof ?? null)) {
             n.mark = null;
+            n.next = null;
             st('DELETE FROM entries WHERE kind=? AND key >= ? AND key < ?').run('sample', samplePrefix(outcome, n), `${samplePrefix(outcome, n)}\uffff`);
           }
           return n;
