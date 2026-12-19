@@ -1,5 +1,5 @@
 // Picked fixes ship without the owner and the watcher confirms the fault stopped on the new version. A watch's fix ticket merges
-// after the required checks with no owner yes, unless its pull request changes a screen the user sees (the standing look ruling).
+// after the required checks with no second ask (owner, 2026-12-19), unless its own text asks him for a look.
 // A merged fix that no release holds starts a release at the next look, so it is in a release within 24 hours; one still in no
 // release 24 hours after its merge, or a fault still seen on the fixed version, comes back to the owner as one question that says
 // what failed. A fault not seen on the fixed version for the stop window is confirmed stopped.
@@ -9,7 +9,7 @@ import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { answer } from '../src/questions.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { FIX_IT, SCREEN, answerFindings } from '../src/watch.mjs';
+import { FIX_IT, answerFindings } from '../src/watch.mjs';
 import { findingsOf } from '../src/posthog-watch.mjs';
 
 const HOUR = 3_600_000;
@@ -60,27 +60,14 @@ test('a fix that changes no screen merges with no owner yes, also under an outco
   assert.equal(s.db.openQuestion(s.fix), null);
 });
 
-test('a fix that changes a screen the user sees waits for the owner\'s yes', async () => {
-  const s = await install({ files: ['src/engine.mjs', 'mac/Pane.swift'] });
-  await assert.rejects(s.arm, e => e.blocked && e.question.approval === `merge:${s.fix}:12` && e.question.text === 'This change is for your look. Merge it?');
-  // A file list that cannot be read is asked about: a screen change never merges unseen.
-  const u = await install({ files: new Error('HTTP 502') });
-  await assert.rejects(u.arm, e => e.blocked);
-  for (const f of ['site/index.html', 'web/src/App.tsx', 'mac/Sources/Pane.swift', 'app/styles.css']) assert.ok(SCREEN.test(f), f);
-  for (const f of ['src/watch.mjs', 'adapters/github.mjs', 'docs/changelog.md', 'tests/x.test.mjs']) assert.ok(!SCREEN.test(f), f);
-});
-
-test('a fix to app logic that draws nothing merges with no owner yes; a view, a page or a style in the app still asks', async () => {
-  // The app faults the watcher asks about sit mostly in logic files: a fix there changes no screen the user sees.
-  const logic = ['mac/core.swift', 'mac/updater.swift', 'mac/runtime.swift', 'web/model/tickets.js', 'web/logic.js', 'web/tests/logic.test.js', 'mac/docs/notes.md'];
-  for (const f of logic) assert.ok(!SCREEN.test(f), f);
-  const s = await install({ files: ['mac/core.swift', 'web/model/tickets.js', 'web/tests/logic.test.js'] });
+test('an approved fix merges with no second ask, screen or not; only its own words asking for a look hold it', async () => {
+  const s = await install({ files: ['src/engine.mjs', 'mac/Pane.swift', 'web/card.js'] });
   assert.equal(await s.arm(), 'armed 12');
   assert.equal(s.db.openQuestion(s.fix), null);
-  // A view, a page or a style is a screen, also under a logic folder or with a logic word in its name.
-  for (const f of ['mac/statusitem.swift', 'mac/page.swift', 'mac/onboarding.swift', 'web/card.js', 'web/app.js', 'web/model/badge.css', 'mac/onboarding/index.html', 'mac/coreview.swift']) assert.ok(SCREEN.test(f), f);
-  const v = await install({ files: ['mac/core.swift', 'mac/statusitem.swift'] });
-  await assert.rejects(v.arm, e => e.blocked);
+  const u = await install({ files: ['mac/Pane.swift'] });
+  const was = u.db.ticket(u.fix);
+  u.db.upsertTicket({ id: was.id, source: was.source, job: was.job, intent: was.intent, title: was.title, body: `${was.body}\nOwner review: yes`, parent: was.parent, roles: was.roles });
+  await assert.rejects(u.arm, e => e.blocked && e.question.approval === `merge:${u.fix}:12` && e.question.suggestion === 'Merge it');
 });
 
 test('a merged fix that no release holds starts a release at the next look, within 24 hours of its merge, once', async () => {
