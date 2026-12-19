@@ -12,6 +12,7 @@
 import { validate } from './schema.mjs';
 import { isGate, settled } from './router.mjs';
 import { doneWhenDetail } from './stage.mjs';
+import { readProof, producerFault } from './proof.mjs';
 
 export const AUDIT_PREFERENCE = {
   source: 'audit-pick', shape: 'per-repo',
@@ -113,7 +114,8 @@ export function lineFault(l) {
   return null;
 }
 
-export function planErrors(plan, { root = true } = {}) {
+// ticketOf (optional): the engine's ticket by id, so a Proof row that names a producing ticket names one the engine knows and is open.
+export function planErrors(plan, { root = true, ticketOf } = {}) {
   const errors = validate('plan', plan).map(e => `${e.path}: ${e.message}`);
   if (errors.length) return errors;
   let n = 0;
@@ -130,6 +132,11 @@ export function planErrors(plan, { root = true } = {}) {
     }
     if (node.children?.length === 0) errors.push(`${at}: children is empty`);
     if (node.children?.length) for (const [i, l] of (node.lines ?? []).entries()) { const why = lineFault(l); if (why) errors.push(`${at}.lines[${i}]: ${why}`); }
+    // A proof nothing would produce is refused at filing (owner, 2026-12-19): its line could only pass if someone happened to post.
+    for (const [i, l] of (node.lines ?? []).entries()) {
+      const { proof } = readProof(String(l ?? '')), none = proof && producerFault(proof, { ticketOf });
+      if (none) errors.push(`${at}.lines[${i}]: the Proof row has no producer: ${none}`);
+    }
   };
   if (root && !plan.children?.length) errors.push('$: the plan has no children');
   walk(plan, 1, '$');

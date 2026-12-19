@@ -7,8 +7,38 @@
 export const PROOF_FORM = 'A Proof row is one row under its line: `Proof: <kind> <comparison> <number> [unit]; <N> <minutes|hours|days|weeks>; <source>; <trigger>`. '
   + 'The kind is Hold (the target holds on every reading across the window), Reach (one reading reaches the target within the window), '
   + 'Match (a read value equals the target across the window) or Happen (one reading shows it happened: `>= 1`). The comparison is one of =, !=, <, <=, >, >=. '
-  + 'The source is where a reader looks (a page, a command, a report). The trigger is `Clock daily HH:MM`, `Clock weekly <Weekday> HH:MM`, '
-  + '`Clock every <N> <minutes|hours|days>` or `Event <event-name>`. Example: `Proof: Reach >= 15 merged PRs; 30 days; GitHub state of the README pull requests; Clock daily 09:00`.';
+  + 'The source is where a reader looks, and what produces it (see below). The trigger is `Clock daily HH:MM`, `Clock weekly <Weekday> HH:MM`, '
+  + '`Clock every <N> <minutes|hours|days>` or `Event <event-name>`. Example: `Proof: Reach >= 15 merged PRs; 30 days; GitHub state of the README pull requests; Clock daily 09:00`. '
+  + 'The source names what produces the evidence: the ticket that must produce it, by its id (that ticket\'s own Done-when line says it does), '
+  + 'or a source the engine reads itself (a pull request, CI, a metric, a page, or a file or command on a named machine, such as "free space in the run log on the dev Mac"). '
+  + 'A report or comment on the outcome that no ticket is told to post is produced by nothing, and the row is refused.';
+// What produces a proof's evidence (owner, 2026-12-19: "Why/how would the engine run a before-and-after report? This won't ever be
+// met that way."). The source names a ticket that must produce it, by its id (that ticket's own Done-when says it does), or a source
+// the engine reads itself: a pull request, CI, a metric, a page, or a file or command on a named machine. A report or comment someone
+// posts on the outcome, with no ticket named to post it, is produced by nothing.
+export const TICKET_ID = /\b(?!(?:UTF|SHA|ISO|RFC|ES|MD|CVE|TLS|HTTP)-)[A-Z][A-Z0-9]{1,9}-\d+\b/; // a standard's number is no ticket
+// Evidence someone posts on the outcome itself: only a named ticket produces it.
+const POSTED = /\b(?:on|to|in|under)\s+(?:this|the)\s+(?:outcome|ticket|issue|card|line)\b|\bcomments?\b/i;
+// Sources the engine reads by itself, and the local ones among them, which also name the machine they are read on.
+const REMOTE = /https?:\/\/|\b(?:pull requests?|PRs?|commits?|merges?|merged|branch(?:es)?|CI|checks?|workflows?|GitHub|Actions|builds?|releases?|npm|registry|metrics?|PostHog|analytics|dashboards?|telemetry|uptime|pages?|site|URL|API|endpoints?|board|tracker|queue|engine|test suite|stars|clones|downloads|views)\b/i;
+const LOCAL = /\b(?:files?|logs?|history|commands?|scripts?|database|tables?|query)\b|`[^`]+`|(?:^|\s)~?\/[\w.-]/i;
+const MACHINE = /\bon\s+(?:the\s+|a\s+)?[\w.-]+/i;
+// Why a read proof ({ source }) has no producer, or null when it names one. ticketOf (optional): the engine's ticket by id, so a named
+// ticket the engine does not know, or one that ended, is refused too.
+export function producerFault(proof, { ticketOf } = {}) {
+  const source = String(proof?.source ?? '').trim(), id = source.match(TICKET_ID)?.[0];
+  if (id) {
+    const t = ticketOf ? ticketOf(id) : undefined;
+    if (ticketOf && !t) return `the source names ${id}, a ticket the engine does not know: name the open ticket that produces this evidence`;
+    if (t && (['done', 'stopped'].includes(t.stage) || ['closed', 'cancelled'].includes(t.intent))) return `the source names ${id}, which has ended: name an open ticket that produces this evidence, or a source the engine reads itself`;
+    return null;
+  }
+  const add = 'name the ticket that must produce it (its id, with that duty in its own Done-when), or a source the engine reads itself (a pull request, CI, a metric, or a file or command on a named machine)';
+  if (POSTED.test(source)) return `the source "${source}" is posted on the outcome, and no ticket is named to post it: ${add}`;
+  if (REMOTE.test(source)) return null;
+  if (LOCAL.test(source)) return MACHINE.test(source) ? null : `the source "${source}" names a file or command but not the machine it is read on: say where, such as "on the dev Mac"`;
+  return `the source "${source}" names nothing that produces its evidence: ${add}`;
+}
 // When a line needs one, in the same words for each prompt.
 export const NEEDS_PROOF = 'A line needs a Proof row when merged code alone cannot prove it: a count that grows, a value read from a live system, '
   + 'a thing a person or time must do, or a state that must keep holding after the merge. A line a merged change shows by itself (a test, a file, a screen it adds) needs none.';

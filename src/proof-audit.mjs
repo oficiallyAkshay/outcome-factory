@@ -4,8 +4,9 @@
 // the outcome's text (sent to the tracker by the next tick), and the outcome gets one comment that lists each line and the call made.
 // After the audit, each review keeps it true: a review that finds a line needing proof with no Proof row writes one (proofRow).
 import { settled, isGate } from './router.mjs';
-import { PROOF_FORM, NEEDS_PROOF, readRow } from './proof.mjs';
+import { PROOF_FORM, NEEDS_PROOF, readRow, producerFault } from './proof.mjs';
 import { withProofRow } from './stage.mjs';
+import { raise } from './questions.mjs';
 
 export const DONE_KEY = 'proof-audit';
 const outcomeKey = id => `proof-audit:${id}`;
@@ -46,6 +47,8 @@ export function auditCalls(raw, lines) {
     if (x.call !== 'proof') return { ...base, call: x.call, row: null, why };
     const row = text(x.proof, 400).replace(/^Proof:\s*/i, ''), p = readRow(row);
     if (p.reason || !p.proof) return { ...base, call: 'unsure', row: null, why: `the Proof row it wrote cannot be read: ${p.reason ?? 'it is empty'} (${row || 'no row'})` };
+    const none = producerFault(p.proof);
+    if (none) return { ...base, call: 'unsure', row: null, why: `the Proof row it wrote has no producer: ${none} (${row})` };
     return { ...base, call: 'proof', row, why };
   });
 }
@@ -112,4 +115,39 @@ export async function proofAuditStep(db, { agent, tracker } = {}, { signal, pare
   try { if (tracker?.comment) await tracker.comment(next.id, `Proof audit of the Done-when lines (owner, 2026-12-18):\n\n${outcomeReport(result)}`, outcomeKey(next.id)); }
   catch (e) { db.alarm({ key: outcomeKey(next.id), ticket: next.id, text: `the proof audit of ${next.id} was not posted: ${String(e.message ?? e).slice(0, 200)}` }); }
   return result;
+}
+
+// The producer pass (owner, 2026-12-19): once over the open outcomes, each live Proof row whose evidence nothing produces (src/proof.mjs
+// producerFault) is listed, and each outcome with one is asked once, one question for all its lines. An outcome with another question
+// open is asked on a later tick; the pass ends (kv proof-producers: the count asked) when each open outcome is asked or has none.
+export const PRODUCERS_KEY = 'proof-producers';
+const producerKey = id => `${PRODUCERS_KEY}:${id}`;
+
+// The proof lines of one outcome with no producer: { line, text, source, why }.
+export function producerless(db, id) {
+  const ticketOf = x => db.ticket(x);
+  return db.lines(id).filter(l => l.proof && !l.proof.reason).map(l => ({ line: l.line, text: l.text, source: l.proof.source, why: producerFault(l.proof, { ticketOf }) })).filter(l => l.why);
+}
+
+export async function producerPassStep(db, adapters = {}, { parentJob } = {}) {
+  if (db.kv(PRODUCERS_KEY) !== null) return [];
+  const asked = [];
+  let owed = 0;
+  for (const o of openOutcomes(db, { parentJob })) {
+    if (db.kv(producerKey(o.id)) !== null) continue;
+    const lines = producerless(db, o.id);
+    if (!lines.length) { db.kv(producerKey(o.id), 'none'); continue; }
+    if (db.openQuestion(o.id)) { owed++; continue; }
+    await raise(db, o.id, {
+      text: `What produces the evidence of ${lines.length === 1 ? 'this proof line' : `these ${lines.length} proof lines`}?`,
+      body: ['Nothing would produce the evidence of these Proof rows, so the lines can never be met:', ...lines.map(l => `- Line ${l.line} (${l.text}): ${l.why}`)].join('\n'),
+      suggestion: 'For each line, name the ticket that must produce the evidence (its id, with that duty in its own Done-when), or change the source to one the engine reads itself: a pull request, CI, a metric, or a file or command on a named machine.',
+      evidence: lines.map(l => `Line ${l.line} reads its proof from "${l.source}".`),
+      class: 'other', quoted: true,
+    }, adapters);
+    db.kv(producerKey(o.id), JSON.stringify(lines));
+    asked.push({ id: o.id, lines });
+  }
+  if (!owed) db.kv(PRODUCERS_KEY, String(openOutcomes(db, { parentJob }).filter(o => String(db.kv(producerKey(o.id))).startsWith('[')).length));
+  return asked;
 }

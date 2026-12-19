@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { doneWhenDetail, tieOf } from '../src/stage.mjs';
 import { statusKey } from '../adapters/tracker/core.mjs';
-import { readProof } from '../src/proof.mjs';
+import { readProof, producerFault, TICKET_ID } from '../src/proof.mjs';
 
 const OPEN = ['open', 'held'];
 const labelsOf = t => (t.labels ?? []).filter(l => l.startsWith('repo:'));
@@ -27,7 +27,6 @@ function lineProblems(lines, say) {
 
 // A line only a later outcome's ticket could meet: it names another ticket by its id, or waits for another outcome. Its step belongs
 // on that later outcome, with the line: filed here, the two outcomes would wait on each other (2026-12-19).
-const TICKET_ID = /\b(?!(?:UTF|SHA|ISO|RFC|ES|MD|CVE|TLS|HTTP)-)[A-Z][A-Z0-9]{1,9}-\d+\b/; // a standard's number is no ticket
 const LATER = /\b(?:another|a later|the later|other|a second|the next) outcome\b|\b(?:once|after|until|when)\b.{0,60}\boutcomes?\b.{0,40}\b(?:ships?|lands?|merges?|is (?:built|done|live|shipped|merged)|delivers?)\b/i;
 
 // The repo: labels a draft names, and its team from a `Team: <key>` row (none: the tracker's first team).
@@ -46,8 +45,12 @@ export function draftProblems(text, live = null) {
     if (!live.repos.includes(repo)) say(`repository ${repo} has no key in adapters.repos of the engine config`);
     else if (live.key === 'repo' && !live.streams.some(s => s.values.includes(repo))) say(`repository ${repo} is in no work stream's values: add it to one`);
   }
-  doneWhenDetail(text, { rows: true }).forEach((l, i) => {
-    const { reason } = readProof(l.rows);
+  const rowed = doneWhenDetail(text, { rows: true });
+  rowed.forEach((l, i) => {
+    const { reason, proof } = readProof(l.rows);
+    // A Proof row names what produces its evidence (src/proof.mjs producerFault): nothing would meet one that names no producer.
+    const none = proof && producerFault(proof);
+    if (none) say(`line ${i + 1} Proof row has no producer: ${none}`);
     if (!reason) return;
     const parts = /^[ \t]*(?:[-*][ \t]+)?Proof:(.*)$/im.exec(l.rows)?.[1].split(';').map(p => p.trim()) ?? [];
     say(parts.length && !parts.some(p => WINDOW.test(p)) ? `line ${i + 1} Proof row has no window: give "<N> <minutes|hours|days|weeks>" as its second part` : `line ${i + 1} Proof row: ${reason}`);
@@ -56,7 +59,9 @@ export function draftProblems(text, live = null) {
   if (!lines.length) say('no "Done when" list');
   lineProblems(lines, say);
   lines.forEach((l, i) => {
-    const t = `${l.text} ${l.detail ?? ''}`, hit = (t.match(TICKET_ID) ?? t.match(LATER))?.[0];
+    // A Proof row may name the ticket that produces its evidence: that ticket id is its producer, not a later outcome's step.
+    const said = (rowed[i]?.rows ?? '').split('\n').filter(r => !/^(?:[-*][ \t]+)?(?:Proof|After):/i.test(r)).join(' ');
+    const t = `${l.text} ${said}`, hit = (t.match(TICKET_ID) ?? t.match(LATER))?.[0];
     if (hit) say(`line ${i + 1} only a later outcome's ticket could meet ("${hit}"): put that step and this line on the later outcome`);
   });
   return out;
