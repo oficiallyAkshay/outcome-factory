@@ -1017,7 +1017,7 @@ function story3() {
     if (k === 'climb') applyIdea('android');
     closeAsk();
     emitted.clear(); landed.clear(); learnNow = []; freshId = ''; using = ''; usingBy = '';
-    strip.setTitle(`Outcome Factory \u2014 ${S.wtitle}`);
+    strip.setTitle(`Outcome Factory \u00b7 ${S.wtitle}`);
     const gt = tb.title.querySelector('.gt'); gt.textContent = S.wtitle; gt.title = S.wtitle;
     goalText.replaceChildren();
     goalSpans(goalText).forEach(([sp, t]) => { sp.textContent = t; sp.classList.add('on'); });

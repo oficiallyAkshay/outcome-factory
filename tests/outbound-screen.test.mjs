@@ -117,30 +117,30 @@ test('outbound-screen-private-word-in-public-text-stops-the-write', async () => 
 });
 
 test('private-names-in-a-public-pull-request-and-release-are-written-as-a-generic-phrase', async () => {
-  const words = wordsFile('astra', 'nirman');
+  const words = wordsFile('acme', 'gadgets');
   const opened = [], released = [];
   const hub = { visibility: async () => 'public', openPr: async a => { opened.push(a); return 'u'; }, release: async a => { released.push(a); return 'u'; } };
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
   const g = screened({ github: hub }, { screen: { wordsFile: words }, db }).github;
-  await g.openPr({ ticket: 'T-1', branch: 'of/T-1', title: 'Speed up Astra CI', body: 'Same as Nirman.' });
-  await g.release({ ticket: 'T-1', tag: 'v1', title: 'v1', notes: 'Built for Astra' });
+  await g.openPr({ ticket: 'T-1', branch: 'of/T-1', title: 'Speed up Acme CI', body: 'Same as Gadgets.' });
+  await g.release({ ticket: 'T-1', tag: 'v1', title: 'v1', notes: 'Built for Acme' });
   assert.deepEqual([opened[0].title, opened[0].body, released[0].notes], ['Speed up a private repository CI', 'Same as a private repository.', 'Built for a private repository']);
   assert.equal(db.entries('T-1', 'question').length, 0);
   // A word in a branch name cannot be rewritten, so that still asks.
-  assert.equal((await stopOf(g.openPr({ ticket: 'T-1', branch: 'of/astra-fix', title: 'x', body: 'y' }))).blocked, true);
+  assert.equal((await stopOf(g.openPr({ ticket: 'T-1', branch: 'of/acme-fix', title: 'x', body: 'y' }))).blocked, true);
 });
 
 test('a-private-repository-is-not-screened-for-private-words', async () => {
-  const words = wordsFile('astra');
+  const words = wordsFile('acme');
   const opened = [], pushed = [];
-  const hub = { visibility: async () => 'private', diff: async () => diffOf('a.md', ['+Astra notes']), named: async () => true, push: async a => { pushed.push(a.branch); return a.branch; }, openPr: async a => { opened.push(a); return 'u'; } };
+  const hub = { visibility: async () => 'private', diff: async () => diffOf('a.md', ['+Acme notes']), named: async () => true, push: async a => { pushed.push(a.branch); return a.branch; }, openPr: async a => { opened.push(a); return 'u'; } };
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
   const g = screened({ github: hub }, { screen: { wordsFile: words }, db }).github;
   await g.push({ ticket: 'T-1', branch: 'of/T-1' });
-  await g.openPr({ ticket: 'T-1', branch: 'of/T-1', title: 'Astra CI', body: 'Astra' });
-  assert.deepEqual([pushed, opened[0].title], [['of/T-1'], 'Astra CI']);
+  await g.openPr({ ticket: 'T-1', branch: 'of/T-1', title: 'Acme CI', body: 'Acme' });
+  assert.deepEqual([pushed, opened[0].title], [['of/T-1'], 'Acme CI']);
   // The other rules still run there.
   const secret = screened({ github: { ...hub, diff: async () => diffOf('a.md', ['+sk-' + 'a'.repeat(30)]) } }, { screen: { wordsFile: words }, db }).github;
   assert.equal((await stopOf(secret.push({ ticket: 'T-1', branch: 'of/T-1' }))).blocked, true);
@@ -150,10 +150,10 @@ test('a-private-repository-is-not-screened-for-private-words', async () => {
 });
 
 test('child-tickets-for-the-private-tracker-are-not-screened-for-private-words', async () => {
-  const words = wordsFile('astra');
+  const words = wordsFile('acme');
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
-  const specs = [{ title: 'Audit Astra', body: 'Astra CI' }];
+  const specs = [{ title: 'Audit Acme', body: 'Acme CI' }];
   assert.throws(() => screenChildren(db, { wordsFile: words }, 'T-1', specs), e => e.blocked === true);
   screenChildren(db, { wordsFile: words, tracker: false }, 'T-1', specs);
 });

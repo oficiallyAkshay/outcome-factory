@@ -19,8 +19,8 @@ function world(parentRepo = 'unpoll') {
 
 test('a ticket a review files with no repo takes its parent outcome\'s repo', async () => {
   const { db, seen, code } = world();
-  await code['outcome.apply']({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review: { verdict: 'more', tickets: [{ title: 'Fix one' }, { title: 'Fix two', repo: 'astra' }] } } });
-  assert.deepEqual(seen.map(t => t.repo), ['unpoll', 'astra']);
+  await code['outcome.apply']({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review: { verdict: 'more', tickets: [{ title: 'Fix one' }, { title: 'Fix two', repo: 'acme' }] } } });
+  assert.deepEqual(seen.map(t => t.repo), ['unpoll', 'acme']);
 });
 
 test('a leaf of a filed plan with no repo takes the repo of the head it sits under', async () => {
@@ -58,7 +58,7 @@ test('Linear create writes the role record link for a ticket filed with roles', 
   const t = linear({ apiKey: 'k', team: 'OSS', fetchImpl });
   await t.create({ title: 'Look', body: 'x', parent: 'OSS-1', key: 'k-look', repo: 'ensemble', roles: ['owner-review'] });
   const a = calls.find(c => /attachmentCreate/.test(c.query)).variables.input;
-  assert.match(a.url, /^https:\/\/nirman-role\.invalid\/1\/.*\?roles=owner-review&at=\d+$/);
+  assert.match(a.url, /^https:\/\/board-role\.invalid\/1\/.*\?roles=owner-review&at=\d+$/);
   assert.equal(a.title, 'Role: owner-review');
 });
 
