@@ -66,9 +66,14 @@ test('outbound-screen-an-added-credential-stops-the-push-and-is-never-quoted', a
   const token = `ghp_${'a'.repeat(36)}`, pem = `${['-----BEGIN', 'PRIVATE', 'KEY-----'].join(' ')}`;
   for (const line of [`+token = "${token}"`, `+${pem}`]) {
     const hub = hubWith(diffOf('src/a.js', [line]));
-    const e = await stopOf(push(hub));
-    assert.match(e.question.body, /secret \(1 line\)/);
-    assert.doesNotMatch(e.question.body, /ghp_|PRIVATE/);
+    // The first stop goes back to the builder (a test sample cannot be told from a real key); the second asks the owner.
+    const db = open(':memory:');
+    const back = await stopOf(push(hub, {}, { db }));
+    assert.match(back.sendBack, /src\/a\.js has the shape of a credential/);
+    db.addEntry({ ticket: 'T-1', kind: 'instruction', key: back.ownerKey, body: { text: back.sendBack } });
+    const e = await stopOf(push(hub, {}, { db }));
+    assert.match(e.question.evidence, /secret \(1 line\)/);
+    for (const t of [e.question.text, e.question.body, back.sendBack, back.message]) assert.doesNotMatch(t, /ghp_|PRIVATE/);
     assert.deepEqual(hub.pushed, []);
   }
   // A credential that a diff removes, or text that only looks near one, is no stop.
@@ -143,7 +148,7 @@ test('a-private-repository-is-not-screened-for-private-words', async () => {
   assert.deepEqual([pushed, opened[0].title], [['of/T-1'], 'Acme CI']);
   // The other rules still run there.
   const secret = screened({ github: { ...hub, diff: async () => diffOf('a.md', ['+sk-' + 'a'.repeat(30)]) } }, { screen: { wordsFile: words }, db }).github;
-  assert.equal((await stopOf(secret.push({ ticket: 'T-1', branch: 'of/T-1' }))).blocked, true);
+  assert.match((await stopOf(secret.push({ ticket: 'T-1', branch: 'of/T-1' }))).sendBack, /shape of a credential/);
   // A public one still asks about a private word in its diff.
   const open2 = screened({ github: { ...hub, visibility: async () => 'public' } }, { screen: { wordsFile: words }, db }).github;
   assert.equal((await stopOf(open2.push({ ticket: 'T-1', branch: 'of/T-1' }))).blocked, true);

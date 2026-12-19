@@ -4,7 +4,7 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
-import { keep, pictured, unpictured, stitched, doubtful, dropCode, ASK_AGAIN, ASK_SHOWS, ASK_SPLIT } from './pictures.mjs';
+import { keep, pictured, unpictured, unpaired, stitched, doubtful, dropCode, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK } from './picks.mjs';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
@@ -254,7 +254,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     const dirOf = async () => adapters.agent?.dir?.({ run, ticket });
     // Findings held while the agent was asked for their pictures: a second pass that fails or reports none never loses them.
     const heldKey = `pick-pictures:${run}:${sid}`;
-    const held = () => { const e = db.entries(ticket.id, 'instruction').find(x => x.key === heldKey); return e?.body?.note ? JSON.parse(e.body.note) : null; };
+    // An open pick sent back at engine start for its Before and After pictures (src/picks.mjs, reaskForPairs) holds them the same way.
+    const held = () => { const e = db.entries(ticket.id, 'instruction').findLast(x => x.key === heldKey || x.key === `pick-pairs:${run}:${sid}`); return e?.body?.note ? JSON.parse(e.body.note) : null; };
     const askPicks = async (found, out, shots) => {
       const round = await raise(db, ticket.id, pickQuestion(found, { repo: ticket.repo, shots }), adapters, rules);
       db.setStep(run, sid, 'waiting', { picks: { round, out } });
@@ -391,11 +392,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const doubt = doubtful(found), clean = dropCode(found);
           const gone = new Set(clean.dropped.map(d => basename(String(d))));
           shots = shots.filter(s => !gone.has(s.name));
-          const dir = clean.list.some(f => f.image) ? await dirOf() : null;
+          const dir = clean.list.some(f => f.image || f.images?.length) ? await dirOf() : null;
           found = clean.list.map(f => pictured(db, dir, f));
-          const bare = unpictured(found);
-          if ((bare.length || doubt.length) && refuse(heldKey,
-            `${[doubt.length && ASK_SHOWS(doubt.map(f => f.title || f.key)), bare.length && ASK_AGAIN(bare.map(f => f.title || f.key))].filter(Boolean).join(' ')} Your list was: ${JSON.stringify(found.map(({ picture, image, text, plain, ...f }) => ({ ...f, problem: plain ?? text }))).slice(0, 8000)}`,
+          const bare = unpictured(found), single = unpaired(found).filter(f => !bare.includes(f));
+          if ((bare.length || doubt.length || single.length) && refuse(heldKey,
+            `${[doubt.length && ASK_SHOWS(doubt.map(f => f.title || f.key)), bare.length && ASK_AGAIN(bare.map(f => f.title || f.key)), (bare.length || single.length) && ASK_PAIR([...bare, ...single].map(f => f.title || f.key))].filter(Boolean).join(' ')} Your list was: ${JSON.stringify(found.map(({ picture, pictures, image, images, text, plain, ...f }) => ({ ...f, problem: plain ?? text }))).slice(0, 8000)}`,
             { note: JSON.stringify({ found, out: { status: 'done', result: String(out?.result ?? '').slice(0, 4000) }, shots }) })) continue;
           return await askPicks(found, out, shots);
         }

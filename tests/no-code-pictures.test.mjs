@@ -48,7 +48,7 @@ test('a finding about pasted test code comes with a picture; the question the ow
 test('a picture the agent says shows code is dropped with no send-back', async () => {
   const { db, go, heard } = setup(done(pasted({ shows: 'code' }), layout({ shows: 'screen' })));
   await go();
-  assert.equal(heard.length, 1);
+  assert.ok(heard.slice(1).every(h => !/Move the copied/.test(h.split('Your list was')[0])), 'the code picture is not sent back');
   const q = db.openQuestion('A').body;
   assert.ok(!choiceOf(q, 'Move the copied').image && !named(q, 'boot-copies.png'));
   assert.ok(choiceOf(q, 'The footer').image);
