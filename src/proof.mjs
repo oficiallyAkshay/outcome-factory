@@ -108,7 +108,8 @@ export function readAfter(text) {
 // there at the earliest). A late result also gives `gap`: when its gap began (the last read sample, else since; for an Event line,
 // the unread sample), the key the owner is asked once by.
 //   Hold, Match: the target holds on consecutive readings that cover the window (Clock: window / period readings; Event: the run's
-//     first and last readings at least the window apart). A miss fails the line and restarts the count.
+//     first and last readings at least the window apart). A miss after the target held once fails the line and restarts the count;
+//     a miss before it ever held (the thing is not shipped yet) is not yet held, never failed.
 //   Reach: one reading past the target. With none by the window after the first reading, the line fails.
 //   Happen: one reading that shows it occurred. It never fails.
 // An unread sample (or one with no number) is a missing reading: it counts toward late, never toward failed. A Clock line is late
@@ -126,13 +127,13 @@ export function lineState(spec, samples, now, { since = null, checking = false, 
   const all = (samples ?? []).filter(x => Number.isFinite(x?.made) && x.made <= now).sort((a, b) => a.made - b.made);
   const read = all.filter(x => x.unread !== true && typeof x.value === 'number' && Number.isFinite(x.value));
   const pass = x => TEST[spec.comparison](x.value, spec.number);
-  let count = 0, start = null, missed = null, met = null;
+  let count = 0, start = null, missed = null, met = null, held = false, short = null;
   for (const x of read) {
     if (pass(x)) {
       if (!count) start = x.made;
-      count += 1; missed = null;
+      count += 1; missed = null; held = true;
       if (runs ? (period ? count >= needed : x.made - start >= spec.window.ms) : true) { met = x; break; }
-    } else if (runs) { count = 0; start = null; missed = x; }
+    } else if (runs) { count = 0; start = null; if (held) missed = x; else short = x; }
   }
   const of = n => (needed ? `${n} of ${needed}` : `${n}`);
   if (met) return { state: 'met', count, needed, reason: `${spec.kind}: met by the reading made ${iso(met.made)}` };
@@ -150,6 +151,7 @@ export function lineState(spec, samples, now, { since = null, checking = false, 
       return { state: 'late', count, needed, gap: all.at(-1).made, reason: `the source could not be read at ${iso(all.at(-1).made)}` };
     }
   }
+  if (runs && !held && short) return { state: 'needs proof', count, needed, reason: `not held yet: the reading made ${iso(short.made)} gave ${short.value}, not ${spec.comparison} ${spec.number}` };
   return { state: 'needs proof', count, needed, reason: runs ? `${of(count)} readings in a row` : 'no reading has met the target yet' };
 }
 const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');

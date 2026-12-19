@@ -191,3 +191,27 @@ test('the shape faults of readings', () => {
   assert.match(of(2, [{ value: 0, made: T0 }])[1], /line 2 has "readings", but it has no Proof row/);
   assert.match(proofFaults({}, lines, 'G')[0].key, /^prooffault:G:c:row:/);
 });
+
+test('a line waits for its After lines: no fix ticket and no late until they are done, then readings count from there', async () => {
+  const { db, clock, adapters } = world();
+  const two = '## Done when\n- Site and app shown [site-and-app]\n  Proof: Happen >= 1 mockup set; 14 days; board ticket; Event shown\n'
+    + '- Site and app ship [site-and-app-2]\n  Proof: Hold = 1 new brand live; 3 days; live home page; Clock daily 09:00\n  After: site-and-app';
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Brand goal', body: two });
+  db.addSamples('G', 2, [{ value: 0, made: T0 }, { value: 1, made: T0 + DAY }, { value: 0, made: T0 + 2 * DAY }]);
+  clock.now = T0 + 5 * DAY;
+  await proveLines(db, 'G', adapters);
+  assert.equal(fixes(db).length, 0, 'a line that waits files no fix ticket');
+  const m = db.lines('G')[1].mark;
+  assert.equal(m.state, 'needs proof');
+  assert.deepEqual(m.waits, [1]);
+  assert.match(m.reason, /waits for line 1 to be done/);
+  assert.equal(proofDue(db), null, 'a waiting line sets no late timer');
+  db.addSamples('G', 1, [{ value: 1, made: T0 + 5 * DAY }]);
+  await proveLines(db, 'G', adapters);
+  assert.equal(db.lines('G')[0].mark.state, 'met');
+  const after = db.lines('G')[1].mark;
+  assert.equal(after.waits, undefined, 'it waits no more');
+  assert.equal(after.from, T0 + 2 * DAY, 'readings made while it waited never count');
+  assert.equal(after.since, T0 + 5 * DAY, 'its count begins when it stops waiting');
+  assert.equal(fixes(db).length, 0);
+});
