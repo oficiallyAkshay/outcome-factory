@@ -50,7 +50,21 @@ export function titleFaults(text) {
   return [s.length > TITLE_CHARS && `the title has ${s.length} characters, more than ${TITLE_CHARS}`, s.includes('\n') && 'the title has more than one line',
     !s.endsWith('?') && 'the title is not a question'].filter(Boolean);
 }
-export const ASK_TITLE = faults => `Your question was refused: ${faults.join('; ')}. Give "result" as one short, whole question of at most ${TITLE_CHARS} characters (the title), and "body" as plain words: what you ask, why, and what each answer changes. Send the whole RESULT line again.`;
+// An agent's question is read at a glance (owner, 2026-12-19: "it should be simple, direct, factual, so should the body copy be").
+export const BODY_WORDS = 90, BODY_LINES = 6, SENTENCE_WORDS = 22;
+// A commit hash or fingerprint, whole or shortened: it means nothing to the reader.
+const HASH = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}\b|\b[0-9a-f]{4,}(?:…|\.{3})[0-9a-f]{4,}\b/i;
+const words = t => t.split(/\s+/).filter(Boolean).length;
+export function readingFaults({ text = '', body = '' } = {}) {
+  const b = String(body ?? '').trim(), lines = b.split('\n').map(l => l.trim()).filter(Boolean);
+  const longest = Math.max(0, ...lines.flatMap(l => l.split(/(?<=[.?!])\s+/)).map(words));
+  return [words(b) > BODY_WORDS && `the body has ${words(b)} words, more than ${BODY_WORDS}`,
+    lines.length > BODY_LINES && `the body has ${lines.length} lines, more than ${BODY_LINES}`,
+    longest > SENTENCE_WORDS && `a body sentence has ${longest} words, more than ${SENTENCE_WORDS}`,
+    HASH.test(`${text}\n${b}`) && 'the title or body shows a hash or fingerprint: name the thing in words and keep the hash in the evidence'].filter(Boolean);
+}
+export const PLAIN_ASK = 'Write it for someone who has not read the work: simple, direct, factual. One fact to a line: what happened, then what each answer changes.';
+export const ASK_TITLE = faults => `Your question was refused: ${faults.join('; ')}. Give "result" as one short, whole question of at most ${TITLE_CHARS} characters (the title), and "body" as at most ${BODY_LINES} short lines and ${BODY_WORDS} words. ${PLAIN_ASK} Send the whole RESULT line again.`;
 // An engine question: its whole words when they fit as a title, else the short ask as the title and the whole words in the body.
 export function titleBody(whole, short, body = '') {
   const detail = String(body ?? '').trim();
