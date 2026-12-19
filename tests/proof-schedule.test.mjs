@@ -1,11 +1,11 @@
-// Each look of a proof line follows its trigger (src/watch.mjs judgedRows and watchHold): a Clock line looks at its schedule plus the
+// Each look of a proof line follows its trigger (src/watch.mjs judgedRows and watchHold): a Clock line looks at its schedule, not that time plus the
 // grace time, an Event line wakes on its event with no timer and no floor, and a paused engine starts no look and counts nothing late.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
-import { lineState, GRACE_MS } from '../src/proof.mjs';
+import { lineState } from '../src/proof.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -30,18 +30,18 @@ function install(proof, answers) {
   return { db, clock, c, reviews, pass };
 }
 
-test('a weekly Clock line gets its next look 7 days plus the grace time ahead, past the 1440-minute ceiling', async () => {
-  const { db, c, reviews, pass } = install('Hold = 0; 2 weeks; weekly report; Clock weekly Thursday 12:00', [wait()]);
+test('a weekly Clock line gets its next look 7 days ahead, past the 1440-minute ceiling', async () => {
+  const { db, c, reviews, pass } = install('Hold = 0; 2 weeks; weekly report; Clock weekly Thursday 12:00; Why: the report is made once a week', [wait()]);
   await pass();
   assert.equal(reviews(), 1);
-  assert.equal(db.lines('G')[0].next, T0 + 7 * DAY + GRACE_MS);
-  assert.equal(c.nextDue(), 7 * DAY + GRACE_MS - 2 * 60_000, 'the timer is armed for the schedule (less the two minutes a look may start early), not for the 60 minutes the review gave');
+  assert.equal(db.lines('G')[0].next, T0 + 7 * DAY);
+  assert.equal(c.nextDue(), 7 * DAY - 2 * 60_000, 'the timer is armed for the schedule (less the two minutes a look may start early), not for the 60 minutes the review gave');
 });
 
-test('a daily Clock line looks at the next 09:00 plus the grace time', async () => {
-  const { db, pass } = install('Hold = 0; 3 days; daily report; Clock daily 09:00', [wait()]);
+test('a daily Clock line looks at the next 09:00, not that time plus the grace', async () => {
+  const { db, pass } = install('Hold = 0; 3 days; daily report; Clock daily 09:00; Why: the report is made once a day', [wait()]);
   await pass();
-  assert.equal(db.lines('G')[0].next, T0 + 21 * 60 * MIN + GRACE_MS);
+  assert.equal(db.lines('G')[0].next, T0 + 21 * 60 * MIN);
 });
 
 test('an Event line wakes on its named event and not on a timer', async () => {
@@ -70,7 +70,7 @@ test('an event 1 minute after the last look starts the review on that tick, with
 });
 
 test('a paused engine starts no look and marks nothing late, then catches up from the dated readings after it resumes', async () => {
-  const proof = 'Hold = 0; 3 days; daily report; Clock daily 12:00';
+  const proof = 'Hold = 0; 3 days; daily report; Clock daily 12:00; Why: the report is made once a day';
   const readings = [1, 2, 3, 4].map(d => ({ value: 0, made: T0 + d * DAY, source: 'daily report' }));
   const { db, clock, c, reviews, pass } = install(proof, [wait(), wait({ readings })]);
   await pass();
@@ -92,12 +92,12 @@ test('a paused engine starts no look and marks nothing late, then catches up fro
 });
 
 test('the look note names the next Clock look, and an Event line alone waits for its event, never a look at 1970', async () => {
-  const two = `Goal\n\n## Done when\n- The sync stays clean [clean]\n  Proof: Hold = 0; 3 days; daily report; Clock daily 09:00\n- The switch ran [switch]\n  Proof: Happen >= 1; 1 days; switch log; Event switch.ran`;
+  const two = `Goal\n\n## Done when\n- The sync stays clean [clean]\n  Proof: Hold = 0; 3 days; daily report; Clock daily 09:00; Why: the report is made once a day\n- The switch ran [switch]\n  Proof: Happen >= 1; 1 days; switch log; Event switch.ran`;
   const notes = db => db.entries('G').filter(e => e.kind === 'note' && /^Watching/.test(e.body.text)).map(e => e.body.text);
-  const mixed = install('Hold = 0; 3 days; daily report; Clock daily 09:00', [{ ...wait(), lines: [wait().lines[0], { ...wait().lines[0], line: 2 }] }]);
+  const mixed = install('Hold = 0; 3 days; daily report; Clock daily 09:00; Why: the report is made once a day', [{ ...wait(), lines: [wait().lines[0], { ...wait().lines[0], line: 2 }] }]);
   mixed.db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: two });
   await mixed.pass();
-  assert.deepEqual(notes(mixed.db), [`Watching lines 1, 2: next look at ${new Date(T0 + 21 * 60 * MIN + GRACE_MS).toISOString()}.`]);
+  assert.deepEqual(notes(mixed.db), [`Watching lines 1, 2: next look at ${new Date(T0 + 21 * 60 * MIN).toISOString()}.`]);
   const event = install('Happen >= 1; 1 days; switch log; Event switch.ran', [wait()]);
   await event.pass();
   assert.deepEqual(notes(event.db), ['Watching line 1: next look when its event comes.']);
@@ -121,9 +121,9 @@ test('a Clock line served by a child that never finishes still gets a look on it
   await pass();
   assert.deepEqual(judged, [[1]], 'one look, of the Clock line only');
   assert.equal(db.samples('G', 1).length, 1, 'its reading is kept');
-  assert.equal(db.lines('G')[0].next, T0 + 4 * 60 * MIN + GRACE_MS);
-  assert.equal(c.nextDue(), 4 * 60 * MIN + GRACE_MS - 2 * MIN, 'the timer is armed for the next look');
-  clock.now = T0 + 4 * 60 * MIN + GRACE_MS - 2 * MIN;
+  assert.equal(db.lines('G')[0].next, T0 + 4 * 60 * MIN);
+  assert.equal(c.nextDue(), 4 * 60 * MIN - 2 * MIN, 'the timer is armed for the next look');
+  clock.now = T0 + 4 * 60 * MIN - 2 * MIN;
   await pass();
   assert.deepEqual(judged, [[1], [1]], 'the next look comes on the schedule, with the child still open');
   assert.equal(db.samples('G', 1).length, 2);

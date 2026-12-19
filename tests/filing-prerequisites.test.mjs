@@ -14,7 +14,7 @@ import { draftProblems, draftRepos, draftTeam } from '../scripts/check-filing.mj
 
 const script = fileURLToPath(new URL('../scripts/check-filing.mjs', import.meta.url));
 
-const draft = ({ repo = 'web', window = '30 days; ' } = {}) => `Readers find the page.
+const draft = ({ repo = 'web', window = '3 days; ' } = {}) => `Readers find the page.
 
 Team: WEB
 Repositories: repo:${repo}
@@ -25,7 +25,7 @@ Repositories: repo:${repo}
       The page answers on its address.
 - Readers keep coming
       Daily readers stay above ten.
-      Proof: Hold >= 10 readers; ${window}the site's analytics; Clock daily 09:00
+      Proof: Hold >= 10 readers; ${window}the site's analytics; Clock every 6 hours
 `;
 const live = { team: 'WEB', labels: ['repo:web', 'bug'], repos: ['web', 'api'], key: 'repo', streams: [{ id: 'site', values: ['web'] }] };
 

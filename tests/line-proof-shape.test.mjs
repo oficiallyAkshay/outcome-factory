@@ -4,7 +4,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
-import { GRACE_MS } from '../src/proof.mjs';
 import { validate } from '../src/schema.mjs';
 import { readFileSync } from 'node:fs';
 
@@ -43,12 +42,12 @@ test('GET /api/tickets/:id gives each line its proof spec, samples, state, next 
     assert.equal(up.proofState.state, 'failed');
     assert.equal(up.proofState.needed, 2);
     assert.match(up.proofState.reason, /gave 98, not >= 99/);
-    assert.equal(up.nextCheck, at9(19) + GRACE_MS);
+    assert.equal(up.nextCheck, at9(19), 'the next scheduled look, not that time plus the grace');
     assert.deepEqual(up.parents, [1]);
 
     assert.equal(feed.proofState.state, 'late', 'late is its own state, apart from failed');
     assert.match(feed.proofState.reason, /no reading since/);
-    assert.equal(feed.nextCheck, at9(19) + GRACE_MS);
+    assert.equal(feed.nextCheck, at9(19));
 
     assert.equal(signup.proof.trigger.type, 'Event');
     assert.equal(signup.proofState.state, 'needs proof');

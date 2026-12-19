@@ -13,6 +13,9 @@ const read = f => (existsSync(f) ? readFileSync(f, 'utf8') : null);
 // Retired line forms: in `file`, a copy line holding `old` is replaced by the shipped line holding `now`.
 export const RETIRED = [
   { file: 'review.md', old: '"met":true|false', now: 'RESULT: {"status":"done"' }, // the Done-when verdict is read only as "result" (pull request 295)
+  // Proofs have no deadline and are checked as often as their evidence can change (owner, 2026-12-19).
+  { file: 'review.md', old: 'at its next scheduled time plus 30 minutes', now: 'A line with a `Proof:` row sets its own looks' },
+  { file: 'review.md', old: 'Reach >= 15 merged PRs; 30 days', now: '- `proofRow`: a line with no `proof`' },
 ];
 const real = t => t.split('\n').filter(l => l.trim());
 

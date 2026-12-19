@@ -104,9 +104,11 @@ test('a changed Proof row clears the count; the same row synced again keeps it',
   db.addSamples('G', 1, [{ value: 0, made: T0 }, { value: 0, made: T0 + DAY }]);
   db.upsertTicket({ id: 'G', source: 's', body: `${body()}\n- A third line` });
   assert.equal(db.samples('G', 1).length, 2, 'an unchanged Proof row keeps its samples');
-  db.upsertTicket({ id: 'G', source: 's', body: body(PROOF.replace('3 days', '5 days')) });
-  assert.deepEqual(db.samples('G', 1), []);
-  assert.equal(db.lines('G')[0].proof.window.count, 5);
+  db.upsertTicket({ id: 'G', source: 's', body: body(PROOF.replace('3 days', '2 days')) });
+  assert.equal(db.samples('G', 1).length, 2, 'a new window keeps the readings: they count against the same measure');
+  assert.equal(db.lines('G')[0].proof.window.count, 2);
+  db.upsertTicket({ id: 'G', source: 's', body: body(PROOF.replace('3 days', '2 days').replace('Sambandh daily report', 'Sambandh hourly report')) });
+  assert.deepEqual(db.samples('G', 1), [], 'a new source restarts the count');
 });
 
 test('a changed Proof row clears the stored next look, so the next look follows the new trigger at once', () => {

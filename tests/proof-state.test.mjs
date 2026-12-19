@@ -1,7 +1,7 @@
 // A proof line's state is decided by one pure function of its spec, its samples and the time (src/proof.mjs lineState).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readProof, lineState, STATES } from '../src/proof.mjs';
+import { readProof, lineState, graceOf, STATES } from '../src/proof.mjs';
 
 const DAY = 86_400_000, HOUR = 3_600_000, T0 = Date.UTC(2026, 11, 18, 9);
 const spec = row => readProof(`Line [l]\n  Proof: ${row}`).proof;
@@ -47,12 +47,24 @@ test('Match: needs proof, checking, met, failed and late', () => {
   assert.equal(state(match, [at(0, 0)], 1.5), 'late');
 });
 
-test('Reach: needs proof, checking, met, failed and late', () => {
+test('Reach: needs proof, checking, met and late; it has no deadline and never fails for time', () => {
   assert.equal(state(reach, [at(0, 80)], 0.1), 'needs proof', 'a reading short of the target is progress, not a failure');
   assert.equal(state(reach, [at(0, 80)], 0.1, { checking: true }), 'checking');
   assert.equal(state(reach, [at(0, 80), at(1, 85), at(2, 91)], 2.1), 'met');
-  assert.equal(state(reach, [0, 1, 2, 3, 4, 5, 6, 7].map(d => at(d, 80)), 7.1), 'failed', 'the window ran out');
+  assert.equal(state(reach, [0, 1, 2, 3, 4, 5, 6, 7].map(d => at(d, 80)), 7.1), 'needs proof', 'an older row\'s window is read and dropped');
+  assert.equal(state(reach, Array.from({ length: 31 }, (_, d) => at(d, 80)), 30.1), 'needs proof', 'a month of short readings is progress, not a failure');
+  assert.equal(state(reach, [...Array.from({ length: 31 }, (_, d) => at(d, 80)), at(31, 90)], 31.1), 'met', 'met the first time a reading shows it');
   assert.equal(state(reach, [at(0, 80)], 1.5), 'late');
+});
+
+test('the grace before a Clock line is late is a fifth of its period, at most 30 minutes', () => {
+  const MIN = 60_000, five = spec('Happen >= 1 report; report on the outcome; Clock every 5 minutes');
+  const r = { made: T0, value: 0, source: 'report', got: T0 };
+  assert.equal(graceOf(five), MIN, 'every 5 minutes: 1 minute');
+  assert.equal(graceOf(hold), 30 * MIN, 'daily: capped at 30 minutes');
+  assert.equal(graceOf(spec('Hold = 0; 3 days; disk; Clock every 1 hours')), 12 * MIN);
+  assert.equal(lineState(five, [r], T0 + 5.9 * MIN).state, 'needs proof', 'inside 6 minutes');
+  assert.equal(lineState(five, [r], T0 + 6.1 * MIN).state, 'late', 'late after 6 minutes, not 35');
 });
 
 test('a Clock line is late from the last look that returned a reading, not from when its proof was made', () => {

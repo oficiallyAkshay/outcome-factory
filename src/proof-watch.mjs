@@ -86,7 +86,7 @@ export async function proveLines(db, outcome, adapters = {}, rules = {}, { skip 
       const last = Math.max(...counted().filter(x => x.unread !== true && typeof x.value === 'number').map(x => x.made));
       const p = l.proof;
       const body = [`The proof of line ${l.line} ("${l.text}") failed: ${s.reason}.`,
-        `Proof: ${p.kind} ${p.comparison} ${p.number}${p.unit ? ` ${p.unit}` : ''}; ${p.window.count} ${p.window.unit}s; ${p.source}.`,
+        `Proof: ${p.kind} ${p.comparison} ${p.number}${p.unit ? ` ${p.unit}` : ''}; ${p.window ? `${p.window.count} ${p.window.unit}s; ` : ''}${p.source}.`,
         'Find why the reading missed its target and fix that. The count of the line starts again from the next reading.'].join('\n');
       const id = await fileChild(db, adapters, outcome, { title: `Fix: ${l.text}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', line: l.line, key: `prooffix:${outcome}:${lineId(l)}:${last}` });
       db.addEntry({ ticket: outcome, kind: 'note', key: `prooffixed:${outcome}:${lineId(l)}:${last}`, body: { text: `Line ${l.line} failed (${s.reason}): ${id} fixes it, and the count starts again.` } });
