@@ -83,15 +83,18 @@ const RUN_STATES = ['todo', 'inprogress'];
 // The rules a new ticket under an outcome meets when it is saved, as the checks above apply them once it is filed: one repo: label,
 // a start state the engine runs, and a title that ties it to one Done-when line. save: the tracker tool's input ({ id, parentId,
 // title, state, labels }); lines: the outcome's Done-when lines ({ line, key }), null when they could not be read (no line rule then).
-// An edit (an id), a ticket under no outcome and an outcome of its own are not checked. Each problem is { field, text }.
+// An edit (an id) and an outcome of its own are not checked. A new ticket under no outcome is refused: no work stream holds it,
+// so it never runs (live, 2026-12-18). Each problem is { field, text }.
 export function saveProblems(save, lines = null) {
-  if (!save?.parentId || save.id || /^\s*parent:/i.test(save.title ?? '')) return [];
+  if (!save || save.id || /^\s*parent:/i.test(save.title ?? '')) return [];
+  const parent = save.parentId ?? save.parent?.id;
+  if (!parent) return [{ field: 'outcome', text: 'no parent: a ticket under no outcome is in no work stream and never runs: give the outcome as its parent' }];
   const out = [];
-  const repos = labelsOf({ labels: (save.labels ?? []).map(String) });
+  const repos = labelsOf({ labels: (save.labels ?? []).map(l => String(l?.name ?? l)) });
   if (repos.length !== 1) out.push({ field: 'repository', text: `needs one repo: label, has ${repos.length}` });
-  if (!RUN_STATES.includes(statusKey(save.state))) out.push({ field: 'state', text: `${save.state ? `"${save.state}" is` : 'no state given is'} a state the engine never runs: give state "Todo"` });
+  if (!RUN_STATES.includes(statusKey(save.state?.type === 'unstarted' || save.state?.type === 'started' ? 'Todo' : save.state))) out.push({ field: 'state', text: `${save.state ? `"${save.state}" is` : 'no state given is'} a state the engine never runs: give state "Todo"` });
   const tie = tieOf(save.title, lines ?? []);
-  if (tie.flag) out.push({ field: 'line', text: `the title ${{ none: 'names no', unknown: 'names an unknown', several: 'names more than one' }[tie.flag]} Done-when line key of ${save.parentId}: end it with one of ${lines.filter(l => l.key).map(l => `[${l.key}]`).join(', ')}` });
+  if (tie.flag) out.push({ field: 'line', text: `the title ${{ none: 'names no', unknown: 'names an unknown', several: 'names more than one' }[tie.flag]} Done-when line key of ${parent}: end it with one of ${lines.filter(l => l.key).map(l => `[${l.key}]`).join(', ')}` });
   return out;
 }
 
@@ -101,16 +104,17 @@ const engine = () => JSON.parse(readFileSync(join(homedir(), '.outcome-factory/e
 // The outcome's lines come from the engine; with no engine to read, the other rules still apply.
 async function checkSave() {
   const { tool_name: tool, tool_input: save } = JSON.parse(readFileSync(0, 'utf8') || '{}');
-  if (!/(save|create)_issue$/.test(tool ?? '')) return;
+  if (!/(save_issue|create_issue|CreateIssue)$/.test(tool ?? '')) return;
   let lines = null;
-  if (save?.parentId) try {
+  const parent = save?.parentId ?? save?.parent?.id;
+  if (parent) try {
     const { url, token } = engine();
-    const r = await fetch(new URL(`/api/tickets/${encodeURIComponent(save.parentId)}`, url), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
+    const r = await fetch(new URL(`/api/tickets/${encodeURIComponent(parent)}`, url), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
     if (r.ok) lines = doneWhenDetail((await r.json()).body).map((l, i) => ({ ...l, line: i + 1 }));
   } catch { /* no engine: no line rule */ }
   const found = saveProblems(save, lines);
   if (!found.length) return;
-  console.error(`Not saved: this ticket under ${save.parentId} misses what the engine needs to run it (docs/filing.md).\n${found.map(p => `${p.field}: ${p.text}`).join('\n')}`);
+  console.error(`Not saved: this ticket misses what the engine needs to run it (docs/filing.md).\n${found.map(p => `${p.field}: ${p.text}`).join('\n')}`);
   process.exitCode = 2;
 }
 

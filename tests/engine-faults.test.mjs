@@ -76,6 +76,22 @@ test('an alarm that recovers 3 times in 24 hours files one fix ticket, raises no
   assert.equal(fixes().length, 2);
 });
 
+test('on a board with work streams a recurring alarm files under the named outcome, and files nothing without one', async () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  const tracker = local({ db });
+  const lanes = [{ id: 'code', key: 'repo', values: ['engine'], slots: 1, mode: 'live' }];
+  tickFinished(db);
+  for (let i = 0; i < RECUR.count; i++) { t += 11 * 60_000; watchTick(db, 10 * 60_000); tickFinished(db); }
+  assert.deepEqual(await escalateAlarms(db, tracker, { lanes }), []);
+  assert.equal(db.tickets().length, 0);
+  assert.ok(db.alarms().some(a => /No fix ticket was filed/.test(a.text)));
+  db.upsertTicket({ id: 'P', source: 'local', title: 'Engine faults', job: 'review', intent: 'open' });
+  const [id] = await escalateAlarms(db, tracker, { lanes, into: { under: 'P', repo: 'engine' } });
+  assert.equal(db.ticket(id).parent, 'P');
+  assert.equal(db.alarms().some(a => /No fix ticket was filed/.test(a.text)), false);
+});
+
 test('recoveries spread wider than the window file nothing', async () => {
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });

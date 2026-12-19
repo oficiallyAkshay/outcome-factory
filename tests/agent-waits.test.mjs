@@ -59,3 +59,31 @@ test('a real question with no choices is still asked', async () => {
   assert.equal(res.state, 'waiting');
   assert.match(db.openQuestion('T-1').body.text, /Which domain/);
 });
+
+test('a wait on a ticket in no work stream is refused, and taken once the ticket has a parent', async () => {
+  const lanes = [{ id: 'code', key: 'repo', values: ['app'], slots: 1, mode: 'live' }, { id: 'rest', catchAll: true, slots: 1, mode: 'live' }];
+  const { db, told } = world(() => waits(['T-9']));
+  db.upsertTicket({ id: 'P', source: 'local', title: 'Outcome', job: 'review', intent: 'open', repo: 'app' });
+  db.upsertTicket({ id: 'T-9', source: 'local', title: 'Prerequisite', job: 'build', intent: 'open', repo: 'app' });
+  let calls = 0;
+  const agent = { run: async ({ instructions }) => {
+    told.push(instructions.join('\n'));
+    if (++calls === 2) db.upsertTicket({ id: 'T-9', source: 'local', parent: 'P' });
+    return waits(['T-9']);
+  } };
+  const res = await runJob(db, { run: 'r', runbook: { id: 'build', steps: [MAKE] }, ticket: db.ticket('T-1'), code: {}, waits: {}, adapters: { tracker: local({ db }), agent }, rules: { lanes } });
+  assert.match(told.at(-1), /T-9 is in no work stream/);
+  assert.equal(res.state, 'withdrawn');
+  assert.deepEqual(db.ticket('T-1').blockers, ['T-9']);
+});
+
+test('a wait that would make two outcomes wait on each other is refused, and no link is written', async () => {
+  const { db, told } = world(() => waits(['B-1']));
+  for (const [id, parent, blockers] of [['A', null, []], ['B', null, ['A']], ['B-1', 'B', []]]) db.upsertTicket({ id, parent, blockers, source: 'local', title: id, job: parent ? 'build' : 'review', intent: 'open' });
+  db.upsertTicket({ id: 'T-1', source: 'local', parent: 'A' });
+  let calls = 0;
+  const agent = { run: async ({ instructions }) => { told.push(instructions.join('\n')); if (++calls > 1) return { status: 'done', result: 'left to the later outcome' }; return waits(['B-1']); } };
+  await runJob(db, { run: 'r', runbook: { id: 'build', steps: [MAKE] }, ticket: db.ticket('T-1'), code: {}, waits: {}, adapters: { tracker: local({ db }), agent } });
+  assert.match(told.at(-1), /would wait on each other/);
+  assert.deepEqual(db.ticket('T-1').blockers ?? [], []);
+});

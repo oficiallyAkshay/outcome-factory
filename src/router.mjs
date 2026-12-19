@@ -2,6 +2,7 @@
 // An outcome lives in the lane of its home (its repository or team); every ticket of it runs there, except a job
 // that a pool runs, which runs in that pool. Inside a lane, free slots go by outcome order; one outcome waits on
 // another only through a blocker between their tickets. A ticket waiting on a blocker or an answer holds no slot.
+import { layoutOf } from './lanes.mjs';
 import { modeOf } from './lanes.mjs';
 import { watchHold, holdsWork, fixHold, fixOutcomes, clockLooks } from './watch.mjs';
 import { signOf } from './sign.mjs';
@@ -226,6 +227,16 @@ export function board(db, L, all = db.tickets()) {
   for (const t of all) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
   const signed = t => !!signOf(t, id => byId.get(id), id => kids.get(id) ?? [], signs);
   return { place, route, unplaced, signed };
+}
+
+// A ticket in no work stream: nothing would ever start it. The same rule the scheduler holds work by (unplaced, route), asked
+// before the engine relies on a ticket or files one. A board with no stream of its own places nothing, so none is left out there.
+export function inNoStream(db, lanes, ticket) {
+  if (!(lanes ?? []).some(l => !l.catchAll)) return false;
+  if (ticket.parent && !db.ticket(ticket.parent)) return true;
+  const all = [...db.tickets().filter(t => t.id !== ticket.id), ticket];
+  const B = board(db, layoutOf(lanes), all);
+  return B.unplaced(ticket) || !B.route(ticket);
 }
 
 // Inside one outcome, work that already runs (keep) goes before the tickets that wait, and only then the tracker's rank: the tracker

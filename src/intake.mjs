@@ -79,7 +79,9 @@ function recovered(db, key) {
 }
 const ended = t => !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
 // Run once per tick, where the tracker is at hand. Returns the ids of the fix tickets it filed.
-export async function escalateAlarms(db, tracker, { count = RECUR.count, hours = RECUR.hours } = {}) {
+// into: { under, repo }, the outcome (config `filing.alarms`) that holds these fix tickets. On a board with work streams a
+// ticket with no parent is in none and never runs, so without an open one nothing is filed and an alarm says so.
+export async function escalateAlarms(db, tracker, { count = RECUR.count, hours = RECUR.hours, into = null, lanes = [] } = {}) {
   const filed = [];
   for (const name of db.kvKeys(RECOVER)) {
     const key = name.slice(RECOVER.length), r = recoveries(db, name);
@@ -87,12 +89,20 @@ export async function escalateAlarms(db, tracker, { count = RECUR.count, hours =
     const at = r.at.filter(x => db.now() - x <= hours * 3600_000);
     if (at.length < count || !tracker?.create) { if (at.length !== r.at.length) db.kv(name, JSON.stringify({ at, ticket: null })); continue; }
     const title = `Fix the recurring alarm ${key}`;
+    const head = into && db.ticket(into.under);
+    const under = head && !ended(head) ? into.under : null;
+    const unfiled = `engine-unfiled:${key}`;
+    if (!under && lanes.some(l => !l.catchAll)) {
+      if (!db.alarmed(unfiled).count) db.alarm({ key: unfiled, text: `No fix ticket was filed for the recurring alarm ${key}: config filing.alarms.under names no open outcome, and a ticket outside every work stream never runs.` });
+      continue;
+    }
+    db.clearAlarm(unfiled);
     const body = [`The engine alarm ${key} recovered ${at.length} times in ${hours} hours (from ${new Date(at[0]).toISOString()} to ${new Date(at.at(-1)).toISOString()}).`,
       'Each time the engine recovered by itself, so the repeat was not seen. Find why the alarm keeps firing and fix that cause.',
       `The engine files no other ticket for ${key} while this one is open; once it closes, the count starts again.`].join('\n\n');
-    const { refused: _r, unmapped: _u, stage: _s, ...made } = await tracker.create({ title, body, parent: null, job: tracker.defaultJob ?? 'build', key: `alarm:${key}:${at[0]}` });
+    const { refused: _r, unmapped: _u, stage: _s, ...made } = await tracker.create({ title, body, parent: under, ...(under && into.repo ? { repo: into.repo } : {}), job: tracker.defaultJob ?? 'build', key: `alarm:${key}:${at[0]}` });
     db.tx(() => {
-      if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: null, blockers: [], job: tracker.defaultJob ?? 'build', ...made, source: tracker.name ?? made.source ?? 'local' });
+      if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, source: tracker.name ?? made.source ?? 'local' });
       db.kv(name, JSON.stringify({ at, ticket: made.id }));
     });
     filed.push(made.id);
@@ -141,7 +151,7 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
   }
   const started = await ctl.tick();
   // A recurring engine alarm files its fix ticket; paused, the engine files nothing (the count is kept).
-  if (!cfg.paused) try { await escalateAlarms(db, adapters.tracker); } catch (e) { warn(`alarm escalation failed: ${e.message}`); }
+  if (!cfg.paused) try { await escalateAlarms(db, adapters.tracker, { into: cfg.filing?.alarms, lanes: cfg.lanes }); } catch (e) { warn(`alarm escalation failed: ${e.message}`); }
   // Paused, the engine reads the tracker and stores what it says, but sends nothing back: a push moves tickets in the tracker.
   if (!cfg.paused && adapters.tracker?.push) {
     try { await adapters.tracker.push(db); record(db, 'push'); } catch (e) { warn(`tracker push failed: ${e.message}`); const n = record(db, 'push', e); faults?.connect(adapters.tracker.name, n, e); }
