@@ -313,7 +313,11 @@ A question from the outbound screen also holds `screen`: the hash of the exact l
 `Send them` (the lines go out as they are), `Take them out` (the agent deletes them from the change and sends it again)
 and `Stop` (nothing goes out; the run ends). An open question stored before 2026-12-13 with the labels `Approve`, `Remove the lines`
 and `Refuse` is shown with the current labels from the next engine start; one stopped only by removed lines is closed
-and its ticket runs again. An answer stored with an old label keeps its meaning. Before the engine pushes a branch it screens the branch's diff (protected paths,
+and its ticket runs again. An answer stored with an old label keeps its meaning. A stop whose only rule is an added
+credential first goes back to the builder once, with no question: the line has the shape of a credential, so a made-up sample is
+built at run time and a real key is removed. The owner is asked only when the same files stop again; that question names the
+file and the count of lines, says the builder already tried, and for a test or fixture adds `Rewrite the sample` (the builder gets
+the same words again), which it suggests. Before the engine pushes a branch it screens the branch's diff (protected paths,
 an added credential, a private word; removed lines never stop it); before it writes a branch name, a pull
 request title or body, a comment or a ticket's text it screens that text for private words. The question names
 the rule and, for a private word, only the place. `Send them` lets those exact lines through, on this run and later

@@ -560,19 +560,41 @@ export const OLD_LABELS = { approve: 'Approve', remove: 'Remove the lines', refu
 const GO = [APPROVE, OLD_LABELS.approve], TAKE_OUT = [REMOVE, OLD_LABELS.remove];
 const SAYS = { approve: 'These lines go out in the change as they are.', remove: 'The agent deletes these lines from the change and sends it again.', refuse: 'Nothing goes out. This run ends.' };
 export const SCREEN_CHOICES = [{ label: APPROVE, description: SAYS.approve }, { label: REMOVE, description: SAYS.remove }, { label: REFUSE, description: SAYS.refuse }];
+// A stop whose only rule is a key-shaped line (owner, 2026-12-19: the question read as confusing, and "Take them out" would delete a
+// test's made-up sample): the screen cannot tell a sample from a real key, so the builder gets it back once, by the files it is in.
+// The owner is asked only when the same files stop again; for a test or fixture a fourth choice sends the same words back.
+export const REWRITE = 'Rewrite the sample';
+const TEST_PATH = /(^|\/)(tests?|specs?|__tests__|__snapshots__|fixtures?|__fixtures__|testdata)\/|[._-](test|spec)\.[^/]+$|(^|\/)test_[^/]+$|\.snap$/i;
+const keyPaths = stops => [...new Set(stops.flatMap(s => s.lines.map(l => l.path)))].sort();
+const sampleWords = paths => paths.map(p => `A line in ${p} has the shape of a credential.`).join(' ')
+  + ' If it is a made-up sample, build it at run time so that no line has that shape. If it is real, remove it.'
+  + ' Every commit of the branch is pushed, so a new commit on top does not clear it: change the commit that added the line (amend it, or squash the branch into one commit).';
+const SECRET_SAYS = { approve: 'The line goes out as it is, and only this exact line. Pick this only when it is a made-up sample.', remove: 'The builder deletes the line and sends the change again. A test that reads the line can break.', refuse: 'Nothing goes out. This run ends.', rewrite: 'The builder makes the sample at run time, so no line has the shape of a key, and sends the change again.' };
 export function cleared(db, ticket, stops) {
   if (!stops.length) return;
   const key = approvalKey(stops);
   const q = db.entries(ticket, 'question').findLast(e => e.body?.screen === key);
   const reason = stops.map(s => `${s.rule} (${s.lines.length} ${s.lines.length === 1 ? 'line' : 'lines'})`).join(', ');
+  const keyOnly = stops.every(s => s.rule === 'secret'), paths = keyOnly ? keyPaths(stops) : [];
   const r = ruling(db, ticket, q, GO);
   if (r?.go) return;
   if (r) {
-    const remove = TAKE_OUT.includes(r.choice);
-    const error = refusal(`${reason}; ${remove ? 'the owner chose to remove the stopped lines: take them out of the change and send it again' : 'the owner refused'}${r.words ? `. The owner wrote: ${r.words}` : ''}`);
+    const remove = TAKE_OUT.includes(r.choice), rewrite = r.choice === REWRITE;
+    const error = refusal(`${reason}; ${remove ? 'the owner chose to remove the stopped lines: take them out of the change and send it again' : rewrite ? 'the owner chose to rewrite the sample' : 'the owner refused'}${r.words ? `. The owner wrote: ${r.words}` : ''}`);
     // Words alone are passed on as he wrote them: they are never read as taking the lines out (OSS-2598: "deletion approved" was).
-    if ((remove || r.words) && !r.sent) throw sendBack(error, ticket, q.round, r, `The outbound screen stopped the change: ${reason}.${remove ? ' Take the stopped lines out of it.' : ''}`);
+    if ((remove || rewrite || r.words) && !r.sent) throw sendBack(error, ticket, q.round, r, rewrite ? sampleWords(paths) : `The outbound screen stopped the change: ${reason}.${remove ? ' Take the stopped lines out of it.' : ''}`);
     throw error;
+  }
+  if (keyOnly) {
+    const tried = `screen-key:${ticket}:${paths.join('\n')}`;
+    if (!q && !db.entrySeq(tried)) throw Object.assign(refusal(`${reason} in ${paths.join(', ')}; sent back to the builder once`), { sendBack: sampleWords(paths), ownerKey: tried });
+    const n = stops.reduce((t, s) => t + s.lines.length, 0), sample = paths.every(p => TEST_PATH.test(p));
+    const lines = `${n} ${n === 1 ? 'line' : 'lines'}`;
+    const body = [`${paths.join(', ')} ${paths.length === 1 ? 'adds' : 'add'} ${lines} with the shape of a credential, such as an API key. The line is not shown here.`,
+      'The screen cannot tell a made-up sample from a real key. The builder was told once to build a sample at run time or to remove a real key, and the change stopped again.',
+      ...(sample ? ['The file is a test or a fixture, so the line is probably a made-up sample.'] : [])].join('\n');
+    const choices = [{ label: APPROVE, description: SECRET_SAYS.approve }, { label: REMOVE, description: SECRET_SAYS.remove }, ...(sample ? [{ label: REWRITE, description: SECRET_SAYS.rewrite }] : []), { label: REFUSE, description: SECRET_SAYS.refuse }];
+    throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text: `Send ${lines} shaped like a key in ${paths.length === 1 ? paths[0].split('/').pop() : `${paths.length} files`}?`, body, choices, screen: key, class: 'security', suggestion: sample ? REWRITE : REMOVE, evidence: `the screen's rules that stopped it: ${reason}; the builder already tried once` } });
   }
   // Plain words, short lines: what stopped and how much, then at most 5 stopped lines cut to 100 characters. A private word is
   // named (the owner wants it, 2026-12-09); a credential line is never quoted.
