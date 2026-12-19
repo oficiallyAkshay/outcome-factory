@@ -481,3 +481,38 @@ test('an alarm row with no text is a failure counter: it counts, holds a deadlin
   assert.equal(db.raw.prepare(`SELECT count(*) n FROM alarms WHERE key='q'`).get().n, 0);
   db.close();
 });
+
+test('a new text blob is stored compressed and reads back whole; an old uncompressed text blob still reads', () => {
+  const db = open();
+  const text = 'You build the ticket. '.repeat(400);
+  const hash = db.putBlob(text, 'text/plain');
+  const stored = db.raw.prepare('SELECT data FROM blobs WHERE hash=?').get(hash).data;
+  assert.ok(stored.length < text.length / 4, `stored ${stored.length} bytes of ${text.length}`);
+  assert.equal(Buffer.from(db.blob(hash).data).toString('utf8'), text);
+  db.raw.prepare('INSERT INTO blobs (hash,type,data,at) VALUES (?,?,?,?)').run('old', 'text/plain', 'an old prompt', 1); // as main stored a prompt
+  assert.equal(String(db.blob('old').data), 'an old prompt');
+  db.raw.prepare('INSERT INTO blobs (hash,type,data,at) VALUES (?,?,?,?)').run('doc', 'text/markdown', Buffer.from('# An old document'), 1); // as main stored a file
+  assert.equal(Buffer.from(db.blob('doc').data).toString('utf8'), '# An old document');
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, ...Buffer.alloc(500)]);
+  assert.deepEqual(Buffer.from(db.raw.prepare('SELECT data FROM blobs WHERE hash=?').get(db.putBlob(png, 'image/png')).data), png, 'a picture is stored as it is');
+});
+
+test('the prompts of a run that ended more than 14 days ago are pruned; a live run\'s prompt and a later run\'s pictures stay', () => {
+  let t = 0;
+  const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
+  db.upsertTicket({ id: 'T-2', source: 't', job: 'build' });
+  db.startRun({ id: 'old', ticket: 'T-1', job: 'build' });
+  db.recordInputs('old', 'a', { command: 'the old prompt', pictures: '[]' });
+  db.startRun({ id: 'live', ticket: 'T-2', job: 'build' });
+  db.recordInputs('live', 'a', { command: 'the live prompt' });
+  assert.ok(db.moveRun('old', ['running'], 'done'));
+  const [oldPrompt] = db.runInputs('old').filter(i => i.role === 'command').map(i => i.hash);
+  t = 13 * DAY;
+  assert.equal(db.pruneRunInputs(), 0, 'not yet 14 days');
+  t = 15 * DAY;
+  assert.equal(db.pruneRunInputs(), 1);
+  assert.equal(db.blob(oldPrompt), undefined, 'the old prompt is gone');
+  assert.deepEqual(db.runInputs('old').map(i => i.role), ['pictures'], 'pictures a later run reads stay');
+  assert.equal(String(db.blob(db.runInputs('live')[0].hash).data), 'the live prompt');
+});

@@ -152,9 +152,16 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
 // Named periodic work with live due-times. `tasks` maps a name to { hours(): the interval now (0 or less is off), first: ms from start to the
 // first run (default one interval), run }. `due()` reads the live config through those functions and runs what is due; while `paused()` is true
 // it runs nothing. Call it from one timer. A change to an interval takes effect at the next call.
-export function periodic(tasks, { paused = () => false, now = Date.now } = {}) {
+// With `db`, each task's last run is kept in its kv (periodic:<name>) and counted from after a restart, so an engine that an update restarts
+// more often than the interval still runs the task; a task never seen before counts from this start (and its `first`) once.
+export function periodic(tasks, { paused = () => false, now = Date.now, db = null } = {}) {
   const start = now();
-  const last = {};
+  const last = {}, fresh = {};
+  for (const name of Object.keys(tasks)) {
+    const kept = Number(db?.kv(`periodic:${name}`) ?? NaN);
+    if (Number.isFinite(kept)) last[name] = kept;
+    else { fresh[name] = true; db?.kv(`periodic:${name}`, start); }
+  }
   return async function due() {
     if (paused()) return [];
     const ran = [];
@@ -162,8 +169,9 @@ export function periodic(tasks, { paused = () => false, now = Date.now } = {}) {
       const ms = Number(t.hours()) * 3600_000;
       if (!(ms > 0)) continue;
       const since = last[name] ?? start;
-      if (now() - since < (last[name] === undefined ? (t.first ?? ms) : ms)) continue;
-      last[name] = now();
+      if (now() - since < (last[name] === undefined || fresh[name] ? (t.first ?? ms) : ms)) continue;
+      last[name] = now(); delete fresh[name];
+      db?.kv(`periodic:${name}`, last[name]);
       ran.push(name);
       // Not awaited: one slow task (a learning pass, a hung update) never holds the others. Each run has its own serial wrapper.
       try { Promise.resolve(t.run()).catch(e => console.error(`${name}: ${e?.message ?? e}`)); } catch (e) { console.error(`${name}: ${e?.message ?? e}`); }
