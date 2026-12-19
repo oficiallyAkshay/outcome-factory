@@ -355,7 +355,7 @@ const ENGINE_CHOICES = new Set(['Try again', 'Drop it', 'Drop the blocker', 'Kee
 export function aboutLook(q) {
   if (!q) return false;
   if (q.approval || pictured(q)) return true;
-  if (q.screen || q.cap || q.watch || q.missed || q.status || q.picks || q.commands?.length) return false;
+  if (q.screen || q.cap || q.watch || q.missed || producerAsk(q) || q.status || q.picks || q.commands?.length) return false;
   if (q.class && !['brand', 'other'].includes(q.class)) return false;
   return !(q.choices ?? []).some(c => ENGINE_CHOICES.has(c?.label ?? c));
 }

@@ -11,6 +11,7 @@ import { createController } from '../src/controller.mjs';
 import { ask, answer, cleared, APPROVE } from '../src/questions.mjs';
 import { approvalKey } from '../src/screen.mjs';
 import { missedLooks, WATCH_MORE, WATCH_KEEP } from '../src/watch.mjs';
+import { producerPassStep } from '../src/proof-audit.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { kinds } from './fixtures/question-kinds.mjs';
 
@@ -136,6 +137,14 @@ const CASES = {
     clock.now = T0 + 130 * MIN;
     return { raised: await missedLooks(db) };
   },
+  // A proof line nothing produces: his answer settles the outcome, and the next producer pass asks nothing.
+  producers: async () => {
+    const db = open(':memory:', { now: () => T0 });
+    db.upsertTicket({ id: 'P', source: 'local', job: 'review', intent: 'open', title: 'Outcome P', body: '## Done when\n- Real run reports\n      Proof: Happen >= 1 report; the report on this outcome; Clock every 5 minutes' });
+    assert.equal((await producerPassStep(db, {})).length, 1, 'the producer question asks');
+    answer(db, 'P', { round: 1, text: 'OSS-1 posts it' });
+    return { raised: (await producerPassStep(db, {})).length };
+  },
   // A tracker status nothing maps: his answer for the status holds for the next ticket seen in it.
   status: async () => {
     const db = open(':memory:');
@@ -186,7 +195,7 @@ test('a merge he already approved is not asked again, whichever way he said yes'
   }
 });
 
-for (const kind of ['screen', 'picks', 'cap', 'watch', 'missed', 'status', 'plain']) {
+for (const kind of ['screen', 'picks', 'cap', 'watch', 'missed', 'producers', 'status', 'plain']) {
   test(`a ${kind} question he already answered is not asked again`, async () => {
     const r = await CASES[kind]();
     assert.equal(r.asked ?? null, null, `asked again: ${r.asked}`);
