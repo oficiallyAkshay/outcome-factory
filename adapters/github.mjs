@@ -106,6 +106,20 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     }
     return found && found.replace(/^v/, '');
   };
+  // Whether `head` is exactly GitHub's update of `ours`: a merge of ours (first parent) with a commit the base already holds,
+  // whose tree is what git's own merge of the two gives. Anything else (a commit pushed on top, a changed merge) is not.
+  const updatedFrom = async (ours, head, base = baseName) => {
+    const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
+    try {
+      const b = bare(base ?? 'HEAD', cfgRemote);
+      await git('fetch', '--quiet', cfgRemote, head, `+${b === 'HEAD' ? 'HEAD' : `refs/heads/${b}`}:refs/remotes/${cfgRemote}/${b}`);
+      const parents = String(await git('rev-parse', `${head}^@`)).trim().split(/\s+/);
+      if (parents.length !== 2 || parents[0] !== ours) return false;
+      await git('merge-base', '--is-ancestor', parents[1], `refs/remotes/${cfgRemote}/${b}`);
+      const tree = String(await git('merge-tree', '--write-tree', ours, parents[1])).trim().split('\n')[0];
+      return !!tree && tree === String(await git('rev-parse', `${head}^{tree}`)).trim();
+    } catch { return false; }
+  };
   let methods;
   const allowed = async () => methods ??= await json('api', api).then(r => {
     const ok = METHODS.filter(m => r?.[m === 'merge' ? 'allow_merge_commit' : `allow_${m}_merge`] !== false);
@@ -283,7 +297,9 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (p?.isCrossRepository) refuse('it comes from a fork');
       // A pull request with no changed file merges nothing: it repeats work main already holds.
       if (p?.changedFiles === 0) refuse('it changes no files');
-      const ours = String(await run('git', ['rev-parse', '--verify', `refs/heads/${p?.headRefName}`], cwd ? { cwd } : undefined).catch(() => '')).trim();
+      let ours = String(await run('git', ['rev-parse', '--verify', `refs/heads/${p?.headRefName}`], cwd ? { cwd } : undefined).catch(() => '')).trim();
+      // A pull request brought up to date (updateBranch) has GitHub's merge of the base as its head: that head is ours too.
+      if (ours && p?.headRefOid && ours !== p.headRefOid && await updatedFrom(ours, p.headRefOid, p.baseRefName)) ours = p.headRefOid;
       if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`);
       // Held while the required check's newest run on the base branch failed: a merge would land on a red main.
       if (requiredCheck && p?.baseRefName) {
@@ -359,6 +375,25 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       await gh('pr', 'merge', String(number), '--disable-auto');
     },
     async updateBranch(number) { await gh('pr', 'update-branch', String(number)); },
+    // The base branch tip on the remote, as git ls-remote reads it; null when the branch is not there (deleted).
+    async baseHead() {
+      const b = bare(baseName ?? 'HEAD', cfgRemote);
+      const out = String(await run('git', ['ls-remote', cfgRemote, b === 'HEAD' ? 'HEAD' : `refs/heads/${b}`], cwd ? { cwd } : undefined)).trim();
+      return out.split(/\s+/)[0] || null;
+    },
+    // The commits that moved the base from `from` to `to` without a merged pull request: a direct push. A move that is no
+    // fast-forward (a force-push) or a deleted base is stray as a whole.
+    async strayOnBase(from, to) {
+      if (!to) return [from];
+      const c = await json('api', `${api}/compare/${from}...${to}`);
+      if (c?.status !== 'ahead') return [to];
+      const stray = [];
+      for (const { sha } of c.commits ?? []) {
+        const prs = (await json('api', `${api}/commits/${sha}/pulls`)) ?? [];
+        if (!prs.some(p => p?.merged_at)) stray.push(sha);
+      }
+      return stray;
+    },
     async recentMerges(paths, { days = 14, now = Date.now() } = {}) {
       if (!paths?.length) return [];
       const since = new Date(now - days * 86_400_000).toISOString().slice(0, 10);
