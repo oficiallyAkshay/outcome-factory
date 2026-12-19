@@ -29,7 +29,7 @@ export const laneOutcomes = cfg => (cfg.lanes ?? []).flatMap(l => l.outcomes ?? 
 export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const co = cfg.companions ?? {};
   // Every lesson writer is held to the screen's word list, read at each check.
-  db?.setLessonRules?.({ privateWords: () => privateWords(cfg.screen?.wordsFile) });
+  db?.setLessonRules?.({ privateWords: () => privateWords(cfg.screen) });
   if (db?.raw) backfillPickLabels(db);
   if (db?.raw) mendCutPicks(db); // an open pick question's cut findings take their full text from the run's report
   if (db?.raw) settleMergeAsks(db); // a merge question his earlier pick already answered closes, and its run goes on
@@ -128,7 +128,7 @@ export function screened(adapters, { screen = {}, db } = {}) {
     return names;
   };
   const listed = async () => {
-    const all = privateWords(screen.wordsFile);
+    const all = privateWords(screen);
     if (!all.length) return all;
     const names = await publicNames();
     return all.filter(w => !names.has(w.source.replace(/\\b|^\^|\$$|\\(?=-)/g, '').toLowerCase()));

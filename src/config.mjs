@@ -84,7 +84,7 @@ export function loadConfig(file, { job = false } = {}) {
     filing: cfg.filing ?? {},
     update: cfg.update ?? {}, learn: cfg.learn ?? {}, strays: cfg.strays ?? {},
     cors: cfg.cors ?? [], webhooks: cfg.webhooks ?? {},
-    screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {},
+    screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile), wordsSources: (cfg.screen.wordsSources ?? []).map(s => resolve(base, s)) } : cfg.screen ?? {},
     policy: resolvePolicy(cfg.limits),
     apiLimits: apiLimits(cfg.api),
   };
