@@ -12,6 +12,7 @@ import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
@@ -72,6 +73,11 @@ export const resendPrompt = why => `The engine refused your RESULT line and save
 export const sendBackPrompt = told => 'The engine refused your answer and saved nothing. Do not redo any work. Fix only what it names, ' +
   `then end with the whole RESULT line again.\n${told.map(t => `- ${t}`).join('\n')}`;
 
+// The settings' own variables (adapters.agent.environment) as the child gets them: a leading ~/ is the home folder, and ${NAME}
+// is that variable of the child's environment (empty when unset), so `"PATH": "/pins/bin:${PATH}"` puts a folder first.
+export const settingsEnv = (vars, base, home = homedir()) => Object.fromEntries(Object.entries(vars ?? {}).map(([k, v]) =>
+  [k, String(v).replace(/^~(?=\/|$)/, home).replace(/\$\{(\w+)\}/g, (_, n) => base[n] ?? '')]));
+
 // The typed api_error names of a lost login: "no_credential", "token_revoked", "authentication_error". Not "max_tokens".
 const LOST_API_ERROR = /credential|auth|login|(^|_)token(_|$)/i;
 
@@ -111,7 +117,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     // A key the engine read from the user's shell joins only when Claude is signed out (sideKeys); an account's own login never takes it.
     const inherited = childEnv(spec, process.env);
     const keys = spec.cmd === 'claude' && !account ? await sideKeys({ env: inherited, run }) : {};
-    const go = () => run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...inherited, ...keys, ...vars }, bare: true, input: prompt, signal, ...(onAct && spec.output === 'stream-json' && { onStdout: actWatcher(onAct) }) });
+    const go = () => run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...inherited, ...keys, ...settingsEnv(cfg.environment, inherited), ...vars }, bare: true, input: prompt, signal, ...(onAct && spec.output === 'stream-json' && { onStdout: actWatcher(onAct) }) });
     const once = async () => {
       try { return await go(); }
       catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) return e.out; throw e; }
