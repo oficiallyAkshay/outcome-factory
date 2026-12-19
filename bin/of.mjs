@@ -328,9 +328,15 @@ const commands = {
       update: { hours: () => updateHours(b.cfg.update), first: 60_000, run: work.track('update', check) },
       learn: { hours: () => (b.adapters.agent?.complete ? b.cfg.learn.everyHours ?? 0 : 0), run: work.track('learn', learnOne) },
       strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
-    }, { paused: () => b.cfg.paused });
+    }, { paused: () => b.cfg.paused, db: b.db });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
-    sched.interval(() => { try { b.db.snapshot(); healed(b.db, 'snapshot'); } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(b.db, 'snapshot', e); } }, 3_600_000).unref();
+    // The hourly copy runs paused too, and counts from the last copy kept in the database: a start more than an hour after it takes one now.
+    // Run prompts of runs that ended long ago are dropped first, so the copy does not keep them.
+    const copies = periodic({ snapshot: { hours: () => 1, first: 0, run: () => {
+      try { b.db.pruneRunInputs(); b.db.snapshot(); healed(b.db, 'snapshot'); } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(b.db, 'snapshot', e); }
+    } } }, { db: b.db });
+    copies();
+    sched.interval(copies, 30_000).unref();
     sched.interval(() => watchTick(b.db, b.cfg.policy.recheck), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
     sched.interval(() => { try { faults.watch(b.db, b.cfg).catch(() => {}); } catch (e) { console.error(`fault watch: ${e.message}`); } }, 60_000).unref(); // loop, stuck run, idle engine
     sched.own(watchConfig(o.config, next => { // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
