@@ -1,0 +1,1 @@
+An audit round has one Done-when line for each audit it runs: that audit's picked findings are fixed, or it found none. The outcome review files rounds in this shape, and neither it nor the proof audit writes a proof that counts picks. Before, one line waited for two picks, so a round with a clean audit could never pass.
