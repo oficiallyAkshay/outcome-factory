@@ -2,7 +2,7 @@
 //   failed: one fix ticket under the line, then the count starts again after the reading that failed;
 //   late: a missing reading is a fault too (owner, 2026-12-18): one fix ticket for each gap, shared by the late lines of one source,
 //   and the owner is asked once for that gap, through the one question writer (src/questions.mjs), only after that ticket ended and
-//   the line is still late (a gap only he can close reaches him from the fix ticket's own build);
+//   a look since still brought no reading (a gap only he can close reaches him from the fix ticket's own build);
 //   unreadable (a Proof row, or the readings a review gives): the review is sent back once with the reason (src/steps.mjs), then one
 //   alarm shows the fault, and the line's mark is left as it was.
 // The mark is stored on the line (db.markLine): { state, count, needed, reason, since (when counting began), from (the reading the
@@ -11,7 +11,7 @@ import { lineState, lateAt } from './proof.mjs';
 import { raise, titleBody } from './questions.mjs';
 import { fileChild } from './child.mjs';
 import { faultOf } from './stage.mjs';
-import { WATCH_KEEP, WATCH_STOP } from './watch.mjs';
+import { WATCH_KEEP, WATCH_STOP, lookKey } from './watch.mjs';
 
 const lineId = l => l.key ?? `#${l.line}`;
 const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
@@ -19,7 +19,7 @@ const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' U
 // stopped waiting for its After lines counts from then).
 const clockFrom = (from, since) => (from == null ? since : since == null ? from : Math.max(from, since));
 const madeOk = m => Number.isFinite(typeof m === 'string' ? Date.parse(m) : m);
-const FAULT = 'prooffault:', LATE = 'prooflate:', GAPFIX = 'proofgapfix:', FIXGAP = 'prooflatefix:';
+const FAULT = 'prooffault:', LATE = 'prooflate:', GAPFIX = 'proofgapfix:', FIXGAP = 'prooflatefix:', FIXENDED = 'proofgapended:';
 const ended = t => !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
 // A fault of the Proof row (row) clears once the row reads; one of a review's readings (read), once a review gives readings that read.
 const faultKey = (outcome, l, kind, text) => `${FAULT}${outcome}:${lineId(l)}:${kind}:${faultOf(text)}`;
@@ -119,7 +119,7 @@ async function lateGaps(db, outcome, gaps, adapters, rules) {
   for (const g of gaps) {
     const fix = linked(g);
     if (!fix) fresh.set(g.l.proof.source, [...(fresh.get(g.l.proof.source) ?? []), g]);
-    else if (ended(db.ticket(fix)) && !db.entrySeq(g.key) && !db.openQuestion(outcome)) await askLate(db, outcome, g.l, g.s, g.key, adapters, rules, fix);
+    else if (ended(db.ticket(fix)) && !db.entrySeq(g.key) && !db.openQuestion(outcome) && lookedSince(db, outcome, g, fix)) await askLate(db, outcome, g.l, g.s, g.key, adapters, rules, fix);
   }
   for (const [source, group] of fresh) {
     const prefix = `${FIXGAP}${outcome}:${source}:`;
@@ -136,6 +136,16 @@ async function lateGaps(db, outcome, gaps, adapters, rules) {
       }
     });
   }
+}
+
+// Whether a look of the outcome ran after the gap's fix ticket ended: its fix reaches the source only at the next look, so the owner is
+// asked only when that look still brought no reading (2026-12-19: the round watches' fix merged at 06:39 UTC, their next look was at
+// 09:30, and each fix ticket's end would have asked him at once).
+function lookedSince(db, outcome, g, fix) {
+  const key = FIXENDED + g.key.slice(LATE.length);
+  db.addEntry({ ticket: outcome, kind: 'note', key, body: { text: `${fix} ended: the owner is asked if the next look of line ${g.l.line} brings no reading.` } });
+  const at = db.keyed(key)[0].at;
+  return db.keyed(lookKey(outcome)).some(e => e.at > at);
 }
 
 async function askLate(db, outcome, l, s, key, adapters, rules, fix) {
