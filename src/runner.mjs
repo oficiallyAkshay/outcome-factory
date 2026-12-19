@@ -12,6 +12,7 @@ import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFault
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
+import { ringOf, ringText } from './ring.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 
@@ -426,6 +427,17 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (refuse(`wait-stream:${run}:${sid}`, `${loose.join(', ')} is in no work stream, so nothing would ever run it and this wait would never end. In the tracker, set its parent to ${under}, then send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${loose.join(', ')}, which no work stream runs`), { kind: 'fatal', shape: true }), rules.classes);
           }
+          // Nor a wait that would make outcomes wait on each other (live, 2026-12-19: a run's wait closed a ring across outcomes).
+          let held = db.tickets();
+          for (const b of on) {
+            const ring = ringOf(held, ticket.id, b);
+            if (ring) {
+              if (refuse(`wait-ring:${run}:${sid}`, `This ticket cannot wait on ${b}: ${ringText(ring)}, so neither could finish. The step that needs ${b} belongs under the later outcome: end with another status and say so, then send the whole RESULT line again.`)) { held = null; break; }
+              return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${b}, and ${ringText(ring)}`), { kind: 'fatal', shape: true }), rules.classes);
+            }
+            held = held.map(x => (x.id === ticket.id ? { ...x, blockers: [...(x.blockers ?? []), b] } : x));
+          }
+          if (!held) continue;
           for (const b of on) await adapters?.tracker?.block?.(b, ticket.id);
           const cur = db.ticket(ticket.id);
           db.upsertTicket({ id: ticket.id, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), ...on])] });
