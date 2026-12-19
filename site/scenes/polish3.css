@@ -100,7 +100,7 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 :root .scene h2.big { font-size: var(--fs-display-2); line-height: var(--lh-display-2); letter-spacing: var(--ls-display-2); font-weight: var(--fw-semibold); text-wrap: balance; }
 :root .scene.closer h2.big { font-size: var(--fs-display-2); line-height: var(--lh-display-2); }
 :root .v3feat .fhead h2 { font-size: var(--fs-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--fw-semibold); max-width: 15em; text-wrap: balance; }
-:root .eyebrow, :root .v3feat .fhead .eyebrow, :root .v3feat #asks .fhead .eyebrow, :root .kt-kind, :root .tm-label, :root .foot .fcol h4 { font-size: var(--fs-eyebrow); line-height: var(--lh-eyebrow); letter-spacing: var(--ls-eyebrow); font-weight: var(--fw-medium); text-transform: uppercase; color: var(--tx-4); }
+:root .eyebrow, :root .v3feat .fhead .eyebrow, :root .v3feat #asks .fhead .eyebrow, :root .kt-kind, :root .tm-label, :root .foot .fcol h2 { font-size: var(--fs-eyebrow); line-height: var(--lh-eyebrow); letter-spacing: var(--ls-eyebrow); font-weight: var(--fw-medium); text-transform: uppercase; color: var(--tx-4); }
 :root .v3feat .fhead .eyebrow { margin: 0 0 var(--s-3); }
 :root .v3copy .sub, :root .closer .sub { font-size: var(--fs-lead); line-height: var(--lh-lead); letter-spacing: var(--ls-lead); font-weight: var(--fw-regular); }
 :root .closer .sub { color: var(--tx-3); max-width: 28em; margin-top: var(--s-6); }
@@ -141,7 +141,7 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 :root .btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--s-2); height: 44px; padding: 0 var(--s-5); box-sizing: border-box; border-radius: var(--r-ctl); border: 1px solid var(--ln-3); font: var(--fw-medium) 15px/1 inherit; font-family: inherit; letter-spacing: -.011em; white-space: nowrap; cursor: pointer; text-decoration: none; transition: background-color var(--t-fast) var(--ease-hover), border-color var(--t-fast) var(--ease-hover), color var(--t-fast) var(--ease-hover), transform var(--t-quick) var(--ease-hover); }
 :root .btn.big { height: 52px; padding: 0 var(--s-6); font-size: 16px; }
 :root .btn .bi { width: 16px; height: 16px; margin: 0; vertical-align: 0; flex: none; }
-:root .btn .abadge { margin: 0 0 0 var(--s-1); padding: 3px 8px; font-size: 10px; letter-spacing: .08em; line-height: 1; opacity: .75; }
+:root .btn .abadge { margin: 0 0 0 var(--s-1); padding: 3px 8px; font-size: 11px; letter-spacing: .08em; line-height: 1; opacity: .75; }
 :root .btn.primary { background: var(--tx-1); color: var(--tx-ink); border-color: var(--tx-1); box-shadow: var(--sh-stack), inset 0 1px 0 rgba(255, 255, 255, .5); }
 :root .btn.primary:hover { background: #fff; border-color: #fff; }
 :root .btn.primary:active { background: #e3dfd7; border-color: #e3dfd7; transform: translateY(1px); }
@@ -162,7 +162,7 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 :root .nav .brand { display: inline-flex; align-items: center; font-weight: var(--fw-semibold); letter-spacing: -.012em; color: var(--tx-1); }
 :root .nav .brand .inf { margin-right: var(--s-2); }
 /* Alpha was amber (needs-you) outlined: it is a status, not a request, so it goes neutral. */
-:root .alpha { margin: 0; padding: 2px 8px; border: 1px solid var(--ln-3); border-radius: var(--r-pill); color: var(--tx-3); background: transparent; font-size: 11px; font-weight: var(--fw-medium); letter-spacing: .02em; vertical-align: 0; }
+:root .alpha { margin: 0; padding: 2px 8px; border: 1px solid var(--ln-3); border-radius: var(--r-pill); color: var(--tx-3); background: transparent; font-size: 12px; font-weight: var(--fw-medium); letter-spacing: .02em; vertical-align: 0; }
 :root .nav nav { gap: var(--s-1); }
 :root .nav nav a { margin: 0; display: inline-flex; align-items: center; height: 36px; padding: 0 var(--s-3); border-radius: var(--r-pill); color: var(--tx-2); font-weight: var(--fw-medium); letter-spacing: -.013em; transition: color var(--t-fast) var(--ease-hover), background-color var(--t-fast) var(--ease-hover); }
 :root .nav nav a:hover { color: var(--tx-1); background: rgba(242, 239, 233, .07); }
@@ -183,15 +183,15 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 :root .v3copy h1, :root .v3copy .sub { max-width: none; }
 :root .v3copy .sub { margin-top: var(--s-6); max-width: 24em; color: var(--tx-1); text-shadow: 0 1px 2px rgba(0, 0, 0, .55), 0 2px 18px rgba(0, 0, 0, .8); text-wrap: pretty; }
 /* Footfall strip on the picture: one panel, frame radius family, hairline, blur */
-:root .v3copy .ffhero { margin-top: var(--s-6); padding: 0 var(--s-5); max-width: 100%; background: rgba(11, 11, 11, .72); border: 1px solid var(--ln-3); border-radius: var(--r-lg); box-shadow: var(--hi), var(--sh-float); -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2); }
 /* Footfall's footer is themed only through the variables it reads (--k-ink, --k-mute, --k-line, --k-panel, --k-font); its layout is its own */
 :root .ffwrap .footfall-footer { --k-ink: var(--tx-1); --k-mute: var(--tx-3); --k-line: var(--ln-3); --k-panel: transparent; --k-font: inherit; }
+/* the credit draws at .75 opacity: tx-2 brings it to 7:1 on the frame (tx-3 gave 4.1:1) */
+:root .ffwrap .footfall-footer .k-pow { --k-mute: var(--tx-2); }
 :root .closer .ffwrap { margin-top: var(--s-8); border-top: 1px solid var(--ln-2); }
 /* the shrunk demo overlaps the hero by 22vh: on narrow screens the copy block is taller than the picture, so the hero grows and keeps the strip clear of the demo (taste rule DN04: nothing clipped) */
 @media (max-width: 560px) { :root .v3hero { height: auto; min-height: max(620px, calc(100vh - 100px)); padding-bottom: calc(22vh + var(--s-4)); } }
 @media (max-width: 700px) {
   :root .v3copy .sub { max-width: 20em; }
-  :root .v3copy .ffhero { display: block; padding: 0 var(--s-4); }
 }
 
 /* ==========================================================================
@@ -227,7 +227,7 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 :root .foot .fcol a { color: var(--tx-3); font-weight: var(--fw-regular); letter-spacing: -.013em; transition: color var(--t-fast) var(--ease-hover); }
 :root .foot .fcol a:hover { color: var(--tx-1); }
 :root .foot .fcol a small, :root .foot .fbase { color: var(--tx-4); }
-:root .foot .fcol h4 { margin-bottom: var(--s-1); }
+:root .foot .fcol h2 { margin-bottom: var(--s-1); }
 :root .foot .fcol { gap: var(--s-3); }
 :root .foot .fbadge { border: 1px solid var(--ln-3); background: transparent; color: var(--tx-3); font-weight: var(--fw-medium); letter-spacing: .06em; padding: 3px 10px; }
 :root .foot .fbase { margin-top: var(--s-12); padding-top: var(--s-5); border-top: 1px solid var(--ln-1); }
