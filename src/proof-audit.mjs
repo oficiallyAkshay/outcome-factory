@@ -28,6 +28,7 @@ export function auditPrompt(outcome, lines) {
     `- ${NEEDS_PROOF}`,
     '- "proof": the line needs a Proof row. Write it in "proof": the text after "Proof:". Name a source a reader can open without you.',
     '- "code": a merged change proves it. Write no row.',
+    '- A line that says an audit\'s picked findings are fixed, or the audit found none, is always "code": never count picks.',
     '- "unsure": you cannot tell from the text. Say why in "why".',
     PROOF_FORM,
     'Reply with JSON only, no other text, one entry for each line:',

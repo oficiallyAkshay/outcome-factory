@@ -66,6 +66,10 @@ A line at wait is looked at again later, by a new review run, until it holds or 
 - Your tools: GitHub through `gh` with `-R <owner>/<repo>` (you have no checkout); the engine's own data by opening the `database` of the `lines` item read-only (`sqlite3 "<database>"`, the address already ends in `mode=ro`), never writing to it; web pages and files with your own tools.
 - When a tool you need cannot be reached (no key, no command, no server), ask, never wait: verdict `ask`, and name the tool and what it would open.
 
+## Audit rounds
+
+An audit round has one Done-when line for each audit it runs, never one "Audits ran" line for them all: a short title "<Audit> findings fixed", then "The findings you picked from the <Audit> audit are fixed, or the audit found none." Each audit ticket and its fix tickets serve their audit's line. An audit line holds when its audit finished and either found nothing or every picked finding is fixed. It never gets a Proof row or a `proofRow`, and never counts picks: an audit that finds nothing asks no pick. When a series' round plan still has one line for all its audits, file the round with one line for each audit and say so in your summary.
+
 ## Proof lines
 
 A line whose `proof` is set (its Proof row, in the `lines` item) is measured, never judged: you read its proof's source and the engine decides from the readings whether the line is met. Its entry gives `readings` and `next`, and no `result`: never "met". A result of met on such a line is sent back.
