@@ -108,7 +108,7 @@ window, source and trigger, or `{ reason }` when the row cannot be read) and `af
 both are null with no row, and on a record written before the fields until the next read of the text. A look gives each reading of a
 proven line as `lines: [{ line, readings: [{ value, made, source }] }]`, or `{ unread: true, reason }` for a source it cannot read; each is
 kept as one `sample` entry on the outcome, dated by `made` (the time the proof was made), and a reading given again is kept once. A
-changed Proof row clears the line's samples.
+changed Proof row clears the line's samples and its next look, so the next look is due at once.
 After each look and on each engine tick, a proven line carries `mark` (src/proof-watch.mjs): `{ state, count, needed, reason, since, from }`,
 its proof state from src/proof.mjs, when counting began, and the reading its count restarted after. A line whose After row names a
 line not yet met also carries `waits` (those line numbers): its readings are not judged, it never fails or turns late, and when it stops
