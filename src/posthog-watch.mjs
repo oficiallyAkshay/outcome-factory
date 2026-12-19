@@ -5,7 +5,7 @@
 //   no function, is an evidence finding: event + kind. `shown` is one finding per message (its function).
 // - An engine death (app engine_crash, and the showDown message) is one evidence finding, unless an engine crash or uncaught report
 //   of the same install after it claims it: then it joins that report's finding as impact. It counts once the install started again.
-// - Derived kinds read usage events: an onboarding loop, setup left unfinished, a stall and slow runs.
+// - Derived kinds read usage events: an onboarding loop, setup left unfinished and slow runs.
 // - Measure = real events; real install-days for loop, stuck and the derived kinds (a run that stays open reports at each launch).
 //   Impact = real installs and events. A test event (is_test) makes a finding like a real one, but adds 0 to its measure and impact.
 // The watcher ticket names what it reads and where it files, one line each in its text:
@@ -38,8 +38,7 @@ export const queries = (days = PLAN.days) => ({
 FROM events WHERE timestamp > now() - INTERVAL ${days} DAY AND event IN ('engine_fault', 'app_fault')
 ORDER BY timestamp LIMIT 50000`,
   usage: `SELECT event, toString(timestamp) AS at, distinct_id AS install, properties.is_test AS is_test, properties.step AS step,
-  properties.engine_up AS engine_up, properties.paused AS paused, properties.tickets.by_stage.ready AS ready,
-  properties.tickets.by_stage.done AS done, properties.slots.used AS slots_used, properties.timings_24h.run_median_ms AS run_median_ms,
+  properties.timings_24h.run_median_ms AS run_median_ms,
   properties.timings_24h.runs_measured AS runs, properties.delivery.done_24h AS done_24h, properties.app_version AS app_version
 FROM events WHERE timestamp > now() - INTERVAL ${days} DAY
   AND event IN ('onboarding_step', 'onboarding_finished', 'daily_usage', 'app_opened', 'engine_started')
@@ -48,7 +47,6 @@ ORDER BY timestamp LIMIT 50000`,
 
 // ---- Rows to findings ----------------------------------------------------------------------------------------------------
 const isTest = v => v === true || v === 1 || String(v).toLowerCase() === 'true';
-const yes = v => v === true || v === 1 || String(v).toLowerCase() === 'true';
 const num = v => (v == null || v === '' ? null : Number(v));
 const timeOf = s => { const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(String(s)) ? String(s) : `${String(s).replace(' ', 'T')}Z`); return Number.isFinite(t) ? t : 0; };
 const dayOf = t => new Date(t).toISOString().slice(0, 10);
@@ -146,19 +144,9 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
       sightMany('onboarding_step:onboarding-left', derived('onboarding_step:onboarding-left', 'Setup guide left unfinished',
         `An install took setup steps and did not finish the guide within ${plan.onboardingLeft.hours} hours.`), [rows.at(-1)], `install:${install}`);
   }
-  const idle = faults.filter(r => r.event === 'engine_fault' && r.kind === 'idle');
+  // No stall is derived from daily summaries: their "ready" count holds blocked, held and off-lane tickets, so a board with nothing
+  // it may start read as stalled (live, 2026-12-14). The engine's idle report runs the planner and is the stall finding.
   for (const [install, rows] of byInstall('daily_usage')) {
-    const { summaries, hours, doneUpBy } = plan.stall, stallDays = new Set();
-    for (let i = 0; i + summaries <= rows.length; i++) {
-      const w = rows.slice(i, i + summaries), a = w[0], z = w.at(-1);
-      const stalled = w.every(r => yes(r.engine_up) && !yes(r.paused) && num(r.ready) > 0 && num(r.slots_used) === 0)
-        && z.t - a.t >= hours * HOUR && num(z.done) != null && num(a.done) != null && num(z.done) - num(a.done) <= doneUpBy;
-      if (!stalled || stallDays.has(dayOf(z.t))) continue;
-      stallDays.add(dayOf(z.t));
-      if (idle.some(r => r.install === install && r.t >= a.t && r.t <= z.t)) continue; // an idle report in its span: it joins idle
-      sightMany('daily_usage:stall', derived('daily_usage:stall', 'Engine stalls with ready work',
-        `${summaries} daily summaries in a row over ${hours} hours or more: the engine up and not paused, ready work, no slot used, and at most ${doneUpBy} ticket done.`), w, `day:${install}:${dayOf(z.t)}`);
-    }
     const { medianMinutes, runs } = plan.slowRuns;
     for (const r of rows) if (num(r.run_median_ms) > medianMinutes * 60_000 && num(r.runs) >= runs && num(r.done_24h) === 0)
       sightMany('daily_usage:slow-runs', derived('daily_usage:slow-runs', 'Runs take hours and nothing is done',

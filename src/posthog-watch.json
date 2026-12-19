@@ -12,6 +12,5 @@
   ],
   "onboardingLoop": { "welcomes": 3, "summary": "This many welcome steps from one install on one UTC day." },
   "onboardingLeft": { "hours": 24, "summary": "Setup steps with no onboarding_finished within this many hours of the first step." },
-  "stall": { "summaries": 3, "hours": 12, "doneUpBy": 1, "summary": "This many daily summaries in a row over this many hours: engine up, not paused, ready work, no slot used, done up by at most doneUpBy." },
   "slowRuns": { "medianMinutes": 60, "runs": 3, "summary": "A daily summary whose middle run is over this many minutes, of at least this many runs, with no ticket done in 24 hours." }
 }
