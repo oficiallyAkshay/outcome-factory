@@ -300,7 +300,20 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const agentLimit = Number.isFinite(own) ? own : step.timeout ? step.timeout * 1000 : policy.stepTimeout;
           // A deadline that fires aborts the agent's process group, so a retry never runs beside a live agent.
           const stop = new AbortController();
-          out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket: live, run, outputs, instructions, resume, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) : 0, `agent step ${step.id}`, () => stop.abort());
+          // The base branch tip on the remote before and after the step: a move with no merged pull request is an agent's
+          // own push (a hook skipped with --no-verify). The run stops with a fault; a failed read checks nothing.
+          const baseAt = await Promise.resolve(hub?.baseHead?.()).catch(() => null);
+          let threw = null;
+          try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket: live, run, outputs, instructions, resume, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) : 0, `agent step ${step.id}`, () => stop.abort()); }
+          catch (err) { threw = err; }
+          const baseNow = baseAt ? await Promise.resolve(hub.baseHead()).catch(() => baseAt) : baseAt;
+          const stray = baseNow !== baseAt ? await Promise.resolve(hub.strayOnBase?.(baseAt, baseNow)).catch(() => []) ?? [] : [];
+          if (stray.length) {
+            const text = `the base branch moved during agent step ${step.id} without a merged pull request (${baseAt} to ${baseNow ?? 'deleted'}): ${stray.slice(0, 5).join(', ')}`;
+            db.alarm({ key: `base-moved:${run}:${sid}`, ticket: ticket.id, text });
+            return failStep(db, run, sid, Object.assign(new Error(text), { kind: 'fatal' }), rules.classes);
+          }
+          if (threw) throw threw;
           for (const text of Array.isArray(out?.lessons) ? out.lessons : []) if (typeof text === 'string' && text.trim())
             db.keepLesson({ text: text.slice(0, 300), scope: ticket.repo ? `repo:${ticket.repo}` : 'all', source: run });
           giveInstructions(db, ticket.id, run, sid, taken);

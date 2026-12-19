@@ -1,0 +1,156 @@
+// The base branch is guarded on both sides. An agent step whose session pushes to the base itself (a hook skipped with
+// --no-verify) stops the run with a fault. A pull request that is behind the base is brought up to date (GitHub's update
+// merge) and merged once its required check passes: that merge head is accepted as the engine's own.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { github, rateGuard, MERGE_LATER } from '../adapters/github.mjs';
+import { builtins } from '../src/steps.mjs';
+import { runJob } from '../src/runner.mjs';
+import { open } from '../src/db.mjs';
+
+const ID = ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false'];
+const git = (cwd, ...a) => execFileSync('git', [...ID, ...a], { cwd, encoding: 'utf8', stdio: 'pipe' });
+const plenty = { resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } };
+
+// A bare remote with main, and a clone for the engine and one for each other writer.
+function repos() {
+  const root = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  const origin = join(root, 'origin.git');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin], { stdio: 'pipe' });
+  const clone = name => { const d = join(root, name); execFileSync('git', ['clone', '-q', origin, d], { stdio: 'pipe' }); return d; };
+  const commit = (cwd, f, text, msg) => { writeFileSync(join(cwd, f), text); git(cwd, 'add', f); git(cwd, 'commit', '-q', '-m', msg); };
+  const seed = clone('seed');
+  git(seed, 'checkout', '-q', '-b', 'main');
+  commit(seed, 'a.txt', '1\n', 'first');
+  git(seed, 'push', '-q', 'origin', 'main');
+  return { origin, clone, commit, tip: ref => git(seed, 'ls-remote', origin, ref).split(/\s+/)[0] };
+}
+
+// gh answered by a function of the call; git runs for real in the engine's clone.
+const adapter = (cwd, answer) => {
+  const calls = [];
+  const run = async (cmd, args, o) => {
+    if (cmd === 'git') return execFileSync('git', [...ID, ...args], { ...o, encoding: 'utf8' });
+    const line = [cmd, ...args].join(' ');
+    calls.push(line);
+    if (line.includes('api rate_limit')) return JSON.stringify(plenty);
+    const r = await answer(line);
+    return r == null ? '' : typeof r === 'string' ? r : JSON.stringify(r);
+  };
+  return { calls, g: github({ repo: 'o/r', run, guard: rateGuard(), cwd, base: 'main' }) };
+};
+
+test('base-guard: an agent step that pushes to the base with --no-verify stops the run with a fault', async () => {
+  const { clone, commit } = repos();
+  const engine = clone('engine'), agentDir = clone('agent');
+  const { g } = adapter(engine, line => {
+    if (line.includes('/compare/')) return { status: 'ahead', commits: [{ sha: line.split('...')[1] }] };
+    if (line.includes('/pulls')) return []; // no pull request holds the commit
+    return null;
+  });
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Do it', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  const agent = { run: async () => {
+    commit(agentDir, 'b.txt', '2\n', 'straight to main');
+    git(agentDir, 'push', '-q', '--no-verify', 'origin', 'HEAD:main');
+    return { status: 'done' };
+  } };
+  const runbook = { id: 'build', steps: [{ id: 'code', kind: 'agent', index: 'build.md' }] };
+  const res = await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent, github: g } });
+  assert.equal(res.state, 'failed');
+  assert.equal(res.kind, 'fatal');
+  assert.match(res.error, /base branch moved during agent step code without a merged pull request/);
+  assert.ok(db.alarms('T-1').some(a => /without a merged pull request/.test(a.text)), 'a fault is raised on the ticket');
+});
+
+test('base-guard: a base moved only by merged pull requests during an agent step is no fault', async () => {
+  const { clone, commit } = repos();
+  const engine = clone('engine'), other = clone('other');
+  const { g } = adapter(engine, line => {
+    if (line.includes('/compare/')) return { status: 'ahead', commits: [{ sha: line.split('...')[1] }] };
+    if (line.includes('/pulls')) return [{ number: 5, merged_at: '2026-12-18T00:00:00Z' }];
+    return null;
+  });
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Do it', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  const agent = { run: async () => { commit(other, 'b.txt', '2\n', 'a merged pull request'); git(other, 'push', '-q', 'origin', 'HEAD:main'); return { status: 'done' }; } };
+  const runbook = { id: 'build', steps: [{ id: 'code', kind: 'agent', index: 'build.md' }] };
+  const res = await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent, github: g } });
+  assert.equal(res.state, 'done');
+});
+
+test('base-guard: a force-push or a deleted base is stray as a whole', async () => {
+  const { g } = adapter(mkdtempSync(join(tmpdir(), 'of-base-guard-')), line => (line.includes('/compare/') ? { status: 'diverged', commits: [] } : null));
+  assert.deepEqual(await g.strayOnBase('aaa', 'bbb'), ['bbb']);
+  assert.deepEqual(await g.strayOnBase('aaa', null), ['aaa']);
+});
+
+test('base-guard: a pull request behind main is brought up to date, then merged once the gate passes', async () => {
+  const { clone, commit, tip } = repos();
+  const engine = clone('engine'), other = clone('other'), host = clone('host');
+  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  commit(engine, 'b.txt', '2\n', 'the work');
+  git(engine, 'push', '-q', 'origin', 'of/T-1');
+  commit(other, 'c.txt', '3\n', 'another merge'); // main moves on: the pull request is behind
+  git(other, 'push', '-q', 'origin', 'HEAD:main');
+  let phase = 'behind';
+  const gate = { pending: { __typename: 'CheckRun', name: 'gate', status: 'IN_PROGRESS' }, green: { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' } };
+  const { g, calls } = adapter(engine, line => {
+    const head = tip('refs/heads/of/T-1');
+    if (line.includes('pr update-branch')) { // what GitHub does: merge the base into the head branch
+      git(host, 'fetch', '-q', 'origin');
+      git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+      git(host, 'merge', '-q', '--no-edit', 'origin/main');
+      git(host, 'push', '-q', 'origin', 'of/T-1');
+      phase = 'pending';
+      return '';
+    }
+    if (line.includes('pr merge')) { phase = 'merged'; return ''; }
+    if (line.includes('mergeable,mergeStateStatus')) return { state: phase === 'merged' ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: phase === 'behind' ? 'BEHIND' : 'BLOCKED', headRefName: 'of/T-1', headRefOid: head, statusCheckRollup: [phase === 'pending' ? gate.pending : gate.green] };
+    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [phase === 'pending' ? gate.pending : gate.green] };
+    if (line.includes('check-runs')) return { check_runs: [] };
+    if (line.startsWith('gh api repos/o/r') && !line.includes('/', 'gh api repos/o/r'.length)) return { allow_squash_merge: true, allow_merge_commit: false, allow_rebase_merge: false };
+    return null;
+  });
+  const before = tip('refs/heads/of/T-1');
+  const wait = builtins({ github: g }, { requiredCheck: 'gate' }).waits['github.pr.merged'];
+  const db = open(':memory:'); db.setPr('T-1#1', 9);
+  db.upsertTicket({ id: 'T-1', source: 'test', intent: 'open' });
+  const ctx = { db, run: 'T-1#1', ticket: { id: 'T-1', title: 'Do it' }, outputs: { pr: { pr: 'https://github.com/o/r/pull/9' }, merge: MERGE_LATER }, step: {} };
+  assert.equal(await wait(ctx), false, 'behind: updated, not merged');
+  const updated = tip('refs/heads/of/T-1');
+  assert.notEqual(updated, before);
+  assert.equal(await wait(ctx), false, 'the gate still runs: not merged');
+  assert.ok(!calls.some(c => c.includes('pr merge')));
+  phase = 'green'; // the gate passes on the updated head
+  assert.equal(await wait(ctx), false, 'green: merged now, the next look sees it');
+  const merge = calls.find(c => c.includes('pr merge'));
+  assert.ok(merge?.includes(`--match-head-commit ${updated}`), merge);
+  assert.equal(await wait(ctx), true);
+});
+
+test('base-guard: a head that is no clean update of the engine\'s push is still refused', async () => {
+  const { clone, commit, tip } = repos();
+  const engine = clone('engine'), other = clone('other'), host = clone('host');
+  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  commit(engine, 'b.txt', '2\n', 'the work');
+  git(engine, 'push', '-q', 'origin', 'of/T-1');
+  commit(other, 'c.txt', '3\n', 'another merge');
+  git(other, 'push', '-q', 'origin', 'HEAD:main');
+  // Someone merges main and slips a change into the merge commit.
+  git(host, 'fetch', '-q', 'origin');
+  git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+  git(host, 'merge', '-q', '--no-commit', 'origin/main');
+  writeFileSync(join(host, 'evil.txt'), 'x\n'); git(host, 'add', 'evil.txt'); git(host, 'commit', '-q', '--no-edit');
+  git(host, 'push', '-q', 'origin', 'of/T-1');
+  const head = tip('refs/heads/of/T-1');
+  const { g } = adapter(engine, line => (line.includes('title,state,headRefName')
+    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
+  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
+});

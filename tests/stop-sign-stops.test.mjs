@@ -49,7 +49,9 @@ async function measure({ db, ctl, run, agent }, payload) {
   const at = Date.now();
   db.addEvent({ key: `up:${at}`, source: 'test', type: 'ticket.upsert', ticket: 'O', payload: { id: 'O', ...payload } });
   let ended = null, agentGone = null, next = null;
-  while (Date.now() - at < 20_000 && next == null) {
+  // Sampled until all three are seen: the job marks its run cancelled before its process exits, so on a slow machine the next ticket
+  // can start in the same tick, before the job has left the live set.
+  while (Date.now() - at < 20_000 && (next == null || ended == null || agentGone == null)) {
     await ctl.tick();
     if (ended == null && !ctl.live().includes(run) && db.run(run).state === 'cancelled') ended = Date.now() - at;
     if (agentGone == null && !alive(agent)) agentGone = Date.now() - at;
