@@ -2,7 +2,7 @@
 // and the engine does not restart on the new version. Real serve, a mock release, a real signal.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
@@ -21,9 +21,9 @@ if (cmd === 'init') { mkdirSync(arg, { recursive: true }); writeFileSync(arg + '
 if (cmd === 'serve') { writeFileSync(process.env.OF_TEST_PID, String(process.pid));
   setTimeout(() => { const s = createServer((q, r) => r.end(JSON.stringify({ version: '99.0.0' }))); s.listen(0, '127.0.0.1', () => console.log('api on http://127.0.0.1:' + s.address().port)); }, 2000); }`;
 
-async function scene(t, { timer = false } = {}) {
+async function scene(t, { timer = false, drainMs = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'of-stop-')), home = join(dir, 'home'), work = join(dir, 'work'), pidFile = join(dir, 'probe.pid');
-  mkdirSync(join(dir, 'pkg/package/bin'), { recursive: true }); mkdirSync(work);
+  mkdirSync(join(dir, 'pkg/package/bin'), { recursive: true }); mkdirSync(work); mkdirSync(join(dir, 'tmp'));
   writeFileSync(join(dir, 'pkg/package/package.json'), JSON.stringify({ name: 'outcome-factory', version: '99.0.0', type: 'module' }));
   writeFileSync(join(dir, 'pkg/package/bin/of.mjs'), SLOW);
   execFileSync('tar', ['-czf', join(dir, 'rel.tgz'), '-C', join(dir, 'pkg'), 'package']);
@@ -38,7 +38,7 @@ if (process.env.OF_TEST_TIMER) { // the timer's first update check is due 60 s a
   Date.now = () => now() + (t0 !== null && now() - t0 > 1000 ? 61_000 : 0);
   globalThis.setInterval = (f, ms, ...a) => { if (ms === 30_000) t0 ??= now(); return setIv(f, ms === 30_000 ? 200 : ms, ...a); };
 }`);
-  const env = { ...process.env, OF_HOME: home, OF_PORT: '0', OF_TOKEN: 't', OF_ENGINE_HOME: join(dir, 'eh'), OF_RELEASE_REPO: 'o/r', OF_TEST_TGZ: join(dir, 'rel.tgz'), OF_TEST_PID: pidFile, ...(timer && { OF_TEST_TIMER: '1' }) };
+  const env = { ...process.env, OF_HOME: home, OF_PORT: '0', OF_TOKEN: 't', OF_ENGINE_HOME: join(dir, 'eh'), OF_RELEASE_REPO: 'o/r', OF_TEST_TGZ: join(dir, 'rel.tgz'), OF_TEST_PID: pidFile, TMPDIR: join(dir, 'tmp'), ...(timer && { OF_TEST_TIMER: '1' }), ...(drainMs && { OF_DRAIN_MS: String(drainMs) }) };
   delete env.OF_SUPERVISED; delete env.OF_REPLACES_PID;
   assert.equal(spawnSync(process.execPath, ['--no-warnings', bin, 'init', '.'], { cwd: work, env }).status, 0);
   const engine = spawn(process.execPath, ['--no-warnings', '--import', join(dir, 'mock.mjs'), bin, 'serve'], { cwd: work, env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -57,7 +57,7 @@ if (process.env.OF_TEST_TIMER) { // the timer's first update check is due 60 s a
   if (!timer) fetch(`http://127.0.0.1:${claim.port}/api/update`, { method: 'POST', headers: { authorization: 'Bearer t' } }).catch(() => {});
   const probe = Number(await until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8')));
   assert.ok(probe, 'the probe started');
-  return { engine, home, probe };
+  return { engine, home, probe, tmp: join(dir, 'tmp') };
 }
 
 test('a stop while an update runs waits for it, so the probe child does not outlive the engine', async t => {
@@ -73,4 +73,13 @@ test('a stop while the timed update runs does not restart the engine on the new 
   await engine.exited;
   assert.equal(await until(() => readClaim(home), 3000), null, 'no new engine claims the port');
   assert.doesNotMatch(engine.out, /restarting/);
+});
+
+test('a stop whose drain is cut while the probe runs still kills the probe child and removes its scratch folder', async t => {
+  const { engine, probe, tmp } = await scene(t, { drainMs: 100 });
+  assert.equal(readdirSync(tmp).filter(n => n.startsWith('of-probe-')).length, 1, 'the probe made its scratch folder');
+  engine.kill('SIGTERM');
+  await engine.exited;
+  assert.ok(await until(() => !alive(probe), 2000), 'the probe child is gone when the engine is');
+  assert.deepEqual(readdirSync(tmp).filter(n => n.startsWith('of-probe-')), [], 'the probe scratch folder is gone');
 });

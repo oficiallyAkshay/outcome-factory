@@ -91,10 +91,17 @@ async function probe(dir, version, { timeout = 30_000 } = {}) {
   const env = { ...process.env, HOME: tmp, OF_HOME: join(tmp, 'home') };
   for (const k of ['OF_PORT', 'OF_SUPERVISED', 'OF_REPLACES_PID', 'OF_ENGINE_HOME', 'LINEAR_API_KEY']) delete env[k];
   const config = join(tmp, 'cfg', 'outcome-factory.json');
+  // A stop cuts the drain at its bound and exits while this probe may still run: the exit kills the probe's children and
+  // removes its scratch folder, so no second engine keeps running on a scratch home. Exit handlers are synchronous.
+  const kids = new Set();
+  const atExit = () => { for (const c of kids) try { c.kill('SIGKILL'); } catch {} try { rmSync(tmp, { recursive: true, force: true }); } catch {} };
+  process.once('exit', atExit);
+  const runKid = (c, a, o) => new Promise(ok => { const k = execFile(c, a, o, (error, stdout, stderr) => { kids.delete(k); ok({ status: error ? (error.code ?? 1) : 0, error, stdout, stderr }); }); kids.add(k); });
   try {
-    const init = await run(process.execPath, [bin, 'init', dirname(config)], { env, encoding: 'utf8', timeout });
+    const init = await runKid(process.execPath, [bin, 'init', dirname(config)], { env, encoding: 'utf8', timeout });
     if (init.status !== 0) return `init exited ${init.status ?? init.error?.message}: ${why(init.stderr)}`;
     const child = spawn(process.execPath, [bin, 'serve', '--port', '0', '--config', config], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    kids.add(child);
     try {
       let out = '';
       const url = await new Promise(ok => {
@@ -110,7 +117,7 @@ async function probe(dir, version, { timeout = 30_000 } = {}) {
       // Wait for the exit, not only send the kill: a stop drains this probe, and an engine that exits before its child is reaped leaves it in the process table.
       if (child.exitCode === null && child.signalCode === null) { const gone = new Promise(ok => child.once('exit', ok)); child.kill('SIGKILL'); await gone; }
     }
-  } finally { rmSync(tmp, { recursive: true, force: true }); }
+  } finally { process.removeListener('exit', atExit); rmSync(tmp, { recursive: true, force: true }); }
 }
 
 // An app-managed engine (the Mac app sets OF_ENGINE_HOME): each version unpacks into <home>/<version>, and the <home>/current link
