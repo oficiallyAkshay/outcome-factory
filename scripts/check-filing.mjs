@@ -23,6 +23,11 @@ function lineProblems(lines, say) {
   });
 }
 
+// A line only a later outcome's ticket could meet: it names another ticket by its id, or waits for another outcome. Its step belongs
+// on that later outcome, with the line: filed here, the two outcomes would wait on each other (2026-12-19).
+const TICKET_ID = /\b(?!(?:UTF|SHA|ISO|RFC|ES|MD|CVE|TLS|HTTP)-)[A-Z][A-Z0-9]{1,9}-\d+\b/; // a standard's number is no ticket
+const LATER = /\b(?:another|a later|the later|other|a second|the next) outcome\b|\b(?:once|after|until|when)\b.{0,60}\boutcomes?\b.{0,40}\b(?:ships?|lands?|merges?|is (?:built|done|live|shipped|merged)|delivers?)\b/i;
+
 // The filing rules a draft can meet before anything is filed.
 export function draftProblems(text) {
   const out = [];
@@ -30,6 +35,10 @@ export function draftProblems(text) {
   const lines = doneWhenDetail(text);
   if (!lines.length) say('no "Done when" list');
   lineProblems(lines, say);
+  lines.forEach((l, i) => {
+    const t = `${l.text} ${l.detail ?? ''}`, hit = (t.match(TICKET_ID) ?? t.match(LATER))?.[0];
+    if (hit) say(`line ${i + 1} only a later outcome's ticket could meet ("${hit}"): put that step and this line on the later outcome`);
+  });
   return out;
 }
 
