@@ -377,7 +377,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (r.verdict === 'files' && !items.length && !pending.length && !only) throw reask('the review gave verdict files with no files', 'Your verdict was files, but `files` was empty. Give at least one plan (a title, a goal, Done-when lines and children), or another verdict.');
     const plans = [];
     for (const [i, f] of items.entries()) {
-      const errors = f?.children?.length ? planErrors(f) : [];
+      const errors = f?.children?.length ? planErrors(f, { ticketOf: id => db.ticket(id) }) : [];
       if (errors.length && !asked) throw reask(`the filing plan is invalid: ${errors.join('; ')}`, `The engine refused your filing plan: ${errors.join('; ')}. Send the whole RESULT line again with a valid plan (schemas/plan.json: title, goal, lines, line, repo, reuse, children; a leaf has title, body, done, repo, line, needs).`);
       plans.push({ plan: f?.children?.length && !errors.length ? f : itemPlan(f), line: f?.line, answer: f?.answer ?? null, i, ok: !errors.length });
     }

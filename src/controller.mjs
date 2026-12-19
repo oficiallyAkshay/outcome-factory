@@ -19,7 +19,7 @@ import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs
 import { waitsOnJoin, askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
-import { proofAuditStep, DONE_KEY } from './proof-audit.mjs';
+import { proofAuditStep, producerPassStep, DONE_KEY } from './proof-audit.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
@@ -487,6 +487,9 @@ export function createController(db, cfg) {
     try { await bound(sendDeadlines(db, adapters.tracker, { ...DEFAULT_POLICY, ...policy })); } catch (e) { log(`look deadlines not sent: ${e.message ?? e}`); }
     // A proof line with no reading past its time plus grace is marked late and asks the owner once per gap (src/proof-watch.mjs).
     try { await bound(proofLooks(db, adapters, rules, resumed)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
+    // Live Proof rows whose evidence nothing produces are asked about once, one question per outcome, after the proof audit is done,
+    // so the rows it wrote are checked too (src/proof-audit.mjs).
+    if (db.kv(DONE_KEY) !== null) try { await bound(producerPassStep(db, adapters, { parentJob: adapters.tracker?.parentJob })); } catch (e) { log(`proof producers not checked: ${e.message ?? e}`); }
     // The proof audit runs beside the tick, one outcome at a time, until every open outcome is audited once (src/proof-audit.mjs).
     if (!chores.has(DONE_KEY) && adapters.agent?.complete && db.kv(DONE_KEY) === null) {
       chores.set(DONE_KEY, proofAuditStep(db, adapters, { parentJob: adapters.tracker?.parentJob })
