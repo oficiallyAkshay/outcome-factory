@@ -63,7 +63,6 @@ const ASKS = {
   'words beside the picks ask for a change': { text: `${BOTH}\nThe phone pictures are broken. Fix them.` },
   'the question was about a push for review, not a merge': { q: { ...PICK, text: 'Which of the 2 fixes go on the review branch, with no merge?' }, text: BOTH },
   'a statement about merging is not the question': { q: { ...PICK, text: 'Nothing is merged yet. Which fixes do you want shown?' }, text: BOTH },
-  'the picked choices had no picture': { q: { ...PICK, choices: PICK.choices.map(({ image, ...c }) => c) }, text: BOTH },
 };
 
 for (const [name, { asks, q = PICK, text }] of Object.entries(ASKS)) {
@@ -75,6 +74,14 @@ for (const [name, { asks, q = PICK, text }] of Object.entries(ASKS)) {
     assert.deepEqual(w.armed, []);
   });
 }
+
+test('a pick with no picture is a yes too (owner, 2026-12-19: anything approved is good to merge)', async () => {
+  const w = world({ asks: [{ ...PICK, choices: PICK.choices.map(({ image, ...c }) => c) }] });
+  await w.go();
+  w.say(BOTH);
+  await w.go();
+  assert.equal(w.mergeAsked(), false);
+});
 
 test('"none, skip" to more fixes leaves his earlier pick standing (owner, 2026-12-10)', async () => {
   const w = world({ asks: [PICK, { text: 'Which of the redone fixes do I add?', choices: [{ label: 'One header bar', description: 'The first person moves higher.', image: PIC }, { label: 'Full width cards', description: 'Each card uses the width.', image: PIC }], suggestion: 'One header bar', evidence: ['e'], multi: true }] });
