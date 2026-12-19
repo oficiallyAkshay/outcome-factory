@@ -1,0 +1,1 @@
+A step that the engine sends back to its agent (a wrong-shape result, a question with no suggestion) no longer counts as a new start of that step. Two send-backs counted as three starts: the engine reported a loop fault for a step that ran once, and a later crash could end the step early as cut off too often. A start and each retry still count one.

@@ -16,7 +16,8 @@ const NOW = Date.UTC(2026, 11, 18, 12, 0), DAY = 86_400_000;
 const at9 = d => Date.UTC(2026, 11, d, 9, 0);
 
 test('GET /api/tickets/:id gives each line its proof spec, samples, state, next check and parents', async () => {
-  const db = open(':memory:', { now: () => NOW });
+  const clock = { now: at9(14) };
+  const db = open(':memory:', { now: () => clock.now });
   db.upsertTicket({ id: 'G', source: 'local', title: 'goal', intent: 'open' });
   db.readLines('G', [
     { text: 'The page is written', key: 'page' },
@@ -24,8 +25,9 @@ test('GET /api/tickets/:id gives each line its proof spec, samples, state, next 
     { text: 'The feed is read', key: 'feed', rows: 'Proof: Hold >= 1; 2 days; feed-reader; Clock daily 09:00' },
     { text: 'A user signs up', key: 'signup', rows: 'Proof: Happen >= 1; 1 days; signups; Event user.signup\nAfter: up, feed' },
   ]);
+  db.addSamples('G', 3, [{ value: 4, made: at9(14) }]); // read on the 14th, no look since
+  clock.now = NOW;
   db.addSamples('G', 2, [{ value: 100, made: at9(17) }, { value: 98, made: at9(18) }]);
-  db.addSamples('G', 3, [{ value: 4, made: at9(14) }]);
   const srv = createApi(db).listen(0);
   await new Promise(r => srv.once('listening', r));
   try {
@@ -37,7 +39,7 @@ test('GET /api/tickets/:id gives each line its proof spec, samples, state, next 
 
     assert.equal(up.proof.kind, 'Hold');
     assert.deepEqual(up.proof.trigger, { type: 'Clock', schedule: { every: 1, unit: 'day', at: '09:00', day: null } });
-    assert.deepEqual(up.samples, [{ value: 100, made: at9(17), source: 'uptime-check' }, { value: 98, made: at9(18), source: 'uptime-check' }]);
+    assert.deepEqual(up.samples, [{ value: 100, made: at9(17), source: 'uptime-check', got: NOW }, { value: 98, made: at9(18), source: 'uptime-check', got: NOW }]);
     assert.equal(up.proofState.state, 'failed');
     assert.equal(up.proofState.needed, 2);
     assert.match(up.proofState.reason, /gave 98, not >= 99/);

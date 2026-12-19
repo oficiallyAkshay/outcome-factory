@@ -196,6 +196,7 @@ export function linear({
     // The issue's description replaced (a reused outcome gains new Done-when lines), or its title (a line's key put in it).
     async updateBody(issueId, body) { await gql(`mutation($i:String!,$d:String!){issueUpdate(id:$i,input:{description:$d}){success}}`, { i: issueId, d: body }); },
     async setTitle(issueId, title) { await gql(`mutation($i:String!,$t:String!){issueUpdate(id:$i,input:{title:$t}){success}}`, { i: issueId, t: title }); },
+    async deadline(issueId, at) { const iso = t => (at == null ? null : new Date(t).toISOString()); await gql(`mutation($i:String!,$b:DateTime,$s:DateTime){issueUpdate(id:$i,input:{slaBreachesAt:$b,slaStartedAt:$s}){success}}`, { i: issueId, b: iso(at), s: iso(now()) }); }, // the SLA Linear marks breached by itself
     async tick(issueId, line, text) {
       const { issue } = await gql(`query($id:String!){issue(id:$id){description}}`, { id: issueId });
       const body = tickLine(issue?.description, line, text);
@@ -204,8 +205,7 @@ export function linear({
     async attach(issueId, { name, type, data }) { // a file from the app (src/attachments.mjs): Linear's upload address, the bytes, then a link on the issue
       const u = (await gql(`mutation($t:String!,$n:String!,$s:Int!){fileUpload(contentType:$t,filename:$n,size:$s){uploadFile{uploadUrl assetUrl headers{key value}}}}`, { t: type, n: name, s: data.length }))?.fileUpload?.uploadFile;
       await putFile(fetchImpl, u?.uploadUrl, { type, data, headers: u?.headers });
-      await gql(`mutation($i:String!,$t:String!,$u:String!){attachmentCreate(input:{issueId:$i,title:$t,url:$u}){success}}`, { i: issueId, t: name, u: u.assetUrl }); return u.assetUrl;
-    },
+      await gql(`mutation($i:String!,$t:String!,$u:String!){attachmentCreate(input:{issueId:$i,title:$t,url:$u}){success}}`, { i: issueId, t: name, u: u.assetUrl }); return u.assetUrl; },
     async comment(issueId, body, key) {
       const text = body.startsWith(MARKER) ? body : `${MARKER} ${body}`;
       const id = idOf(key);

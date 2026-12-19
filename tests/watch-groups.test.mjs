@@ -123,6 +123,20 @@ test('a finding of test events only raises no question and wakes no agent; a loo
   assert.equal(db.runsOf('W').at(-1).state, 'done');
 });
 
+test('test events alone ask nothing at any code place, also a web page crash: only real faults prove the loop', async () => {
+  const { db, world, woke, pass, asks } = install({ group: SLOW });
+  // 7 test events of an uncaught error in the web page, beside 5 test-only slow reports.
+  const crash = Array.from({ length: 7 }, (_, i) => ({ event: 'app_fault', at: new Date(T0 - HOUR - i * 1000).toISOString().replace('T', ' ').replace('Z', ''),
+    install: 'inst-test', is_test: true, kind: 'uncaught', file: 'web/app.js', function: 'plantedError', connector: null, step: null, mac_version: '0.27.0', app_version: '0.27.0' }));
+  world.faults = [...crash, ...slow(T0, 'render', 1, 5, true)];
+  await pass();
+  const fp = 'app_fault:uncaught:web/app.js#plantedError';
+  assert.equal(woke.length, 0, 'test reports wake no agent');
+  assert.equal(asks().length, 0, 'no question');
+  assert.equal(db.findings('W').find(f => f.fingerprint === fp).state, 'new', 'the test-only crash finding is kept and stays quiet');
+  assert.equal(db.findings('W').find(f => f.fingerprint === fp).impact.planted, undefined, 'no finding is marked planted');
+});
+
 // The engine's own parts, with no PostHog: any watcher's look may give its findings a group.
 function bare() {
   const db = open(':memory:', { now: () => T0 });

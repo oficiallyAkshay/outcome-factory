@@ -21,11 +21,11 @@ const LAST = '2026-12-10 12:00 UTC';
 const wait = next => ({ status: 'done', result: 'watching', verdict: 'wait', lines: [{ line: 1, result: 'wait', next, value: '1 of 4', method: 'count the lines by state' }] });
 
 // A watcher on a clock the test moves; `look` gives each look's answer (or throws), and a new controller is a new engine start.
-function install() {
+function install({ tracker = {} } = {}) {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
   const state = { look: () => wait(60) };
-  const adapters = { agent: { run: async () => state.look() }, tracker: { name: 'fake', create: async () => { throw new Error('no filing'); } } };
+  const adapters = { agent: { run: async () => state.look() }, tracker: { name: 'fake', create: async () => { throw new Error('no filing'); }, ...tracker } };
   const engine = () => { const { code, waits } = builtins(adapters); return createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW }, code, waits, adapters }); };
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: 'Goal\n\n## Done when\n- Outcome G-7 meets all its lines' });
   const questions = () => db.entries('G', 'question');
@@ -38,7 +38,7 @@ test('a look overdue by more than one interval raises exactly one question namin
   const c = engine();
   await pass(c);
   assert.equal(db.lines('G')[0].next, T0 + 60 * MIN, 'the first look set the next one, one interval out');
-  assert.equal(c.nextDue(), 60 * MIN, 'the timer wakes for the next look first');
+  assert.equal(c.nextDue(), 58 * MIN, 'the timer wakes for the next look first, two minutes before its slot');
   clock.now = T0 + 120 * MIN; // the next look is overdue by exactly one interval: no alarm yet
   assert.equal(await missedLooks(db), 0);
   assert.equal(questions().length, 0);
@@ -165,4 +165,58 @@ test('a missed slot posts a missed-look note and runs the look on the first tick
   assert.equal(db.runsOf('G').length, 2, 'the same tick started the missed look');
   await c.settle();
   assert.equal(db.lines('G')[0].next, clock.now + 60 * MIN, 'the next slot counts from the look that ran');
+});
+
+// A fixed slot alone still ran over (live, 2026-12-18: the looks after pull request 333 started 0 to 17 seconds after their slot, so
+// a gap was the interval plus the second start's delay): a look may start up to two minutes before its slot, and the next slot counts
+// from that start, so each gap is at most the interval while a start is less than two minutes late.
+test('a look may start two minutes before its slot, so a late start never makes a gap longer than the interval', async () => {
+  const { db, clock, state, engine, pass } = install();
+  const c = engine();
+  state.look = () => wait(240);
+  await pass(c);
+  assert.equal(c.nextDue(), 238 * MIN, 'the timer wakes two minutes before the slot');
+  clock.now = T0 + 238 * MIN - 1;
+  await pass(c);
+  assert.equal(db.runsOf('G').length, 1, 'no look sooner than two minutes before its slot');
+  clock.now = T0 + 238 * MIN + 17_000; // the start is 17 seconds late
+  await pass(c);
+  const starts = db.runsOf('G').map(r => r.started).sort((a, b) => a - b);
+  assert.equal(starts.length, 2, 'the second look ran');
+  assert.ok(starts[1] - starts[0] <= 240 * MIN, `the gap is at most 4 hours: ${(starts[1] - starts[0]) / 1000} s`);
+  assert.equal(db.lines('G')[0].next, starts[1] + 240 * MIN, 'the next slot counts from the start');
+});
+
+// The engine was down from 2026-12-15 12:21 to 2026-12-16 02:59 UTC (live: its Mac slept), so the alarm came 10.7 hours after the
+// look fell due. The tracker holds a deadline the engine sets after each
+// look (Linear: the ticket's SLA, which Linear marks breached on the board by itself): the time that look counts as missed.
+test('each look sets the tracker deadline to the time its next look counts as missed, and the end of the watch clears it', async () => {
+  const sent = [];
+  const { db, clock, state, engine, pass } = install({ tracker: { deadline: async (id, at) => { sent.push([id, at]); } } });
+  db.upsertTicket({ id: 'G', source: 'fake', job: 'review', intent: 'open', title: 'Goal', body: 'Goal\n\n## Done when\n- Outcome G-7 meets all its lines' });
+  const c = engine();
+  await pass(c);
+  assert.deepEqual(sent, [['G', T0 + 120 * MIN]], 'one interval after the next look fell due');
+  await pass(c);
+  assert.equal(sent.length, 1, 'an unchanged deadline is not sent again');
+  clock.now = T0 + 60 * MIN;
+  await pass(c);
+  assert.deepEqual(sent.at(-1), ['G', T0 + 180 * MIN], 'the good look moved it');
+  state.look = () => ({ status: 'done', result: 'met', verdict: 'met', lines: [{ line: 1, result: 'met', value: '4 of 4', evidence: 'all met' }] });
+  clock.now = T0 + 120 * MIN;
+  await pass(c);
+  assert.deepEqual(sent.at(-1), ['G', null], 'the watch ended: the deadline is cleared');
+});
+
+test('the Linear deadline is the issue SLA: set to the missed-look time from now, and cleared with null', async () => {
+  const { linear } = await import('../adapters/tracker/linear.mjs');
+  const calls = [];
+  const fetchImpl = async (u, init) => { calls.push(JSON.parse(init.body)); return new Response(JSON.stringify({ data: { issueUpdate: { success: true } } }), { status: 200, headers: new Headers({ 'x-ratelimit-requests-remaining': '1000', 'x-ratelimit-requests-reset': '0' }) }); };
+  const t = linear({ apiKey: 'test-key', team: 'OSS', fetchImpl, now: () => T0 });
+  await t.deadline('OSS-1', T0 + 240 * MIN);
+  await t.deadline('OSS-1', null);
+  assert.match(calls[0].query, /slaBreachesAt:\$b,slaStartedAt:\$s/);
+  assert.deepEqual(calls.map(c => c.variables), [
+    { i: 'OSS-1', b: '2026-12-10T16:00:00.000Z', s: '2026-12-10T12:00:00.000Z' },
+    { i: 'OSS-1', b: null, s: null }]);
 });

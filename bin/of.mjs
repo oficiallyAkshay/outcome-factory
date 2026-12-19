@@ -29,7 +29,7 @@ import { syncInstructions, flagText } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { settleStrays } from '../src/strays.mjs';
-import { createFaults, plantedKinds, plantFaults } from '../src/faults.mjs';
+import { createFaults } from '../src/faults.mjs';
 import { restartEngine, stopEngine } from '../src/restart.mjs';
 import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
@@ -219,6 +219,10 @@ const commands = {
     let why = await standDown({ except });
     // The last engine is still stopping: wait for it, a little past its own 60 s limit.
     for (const end = Date.now() + 70_000; why && isStopping() && Date.now() < end; why = await standDown({ except })) await new Promise(ok => setTimeout(ok, 500));
+    // Under a supervisor (the Mac app, the service) an end it did not ask for is a crash: the app reported each stand-down as
+    // the engine dying. So a supervised start waits beside the other engine instead, and takes over once that one is gone.
+    if (why && process.env.OF_SUPERVISED === '1') console.log(`${why}; waiting for it to end`);
+    while (why && process.env.OF_SUPERVISED === '1') { await new Promise(ok => setTimeout(ok, 2000)); why = await standDown({ except }); }
     if (why) return console.log(why);
     process.once('exit', () => release());
     // Engine faults to PostHog (src/faults.mjs), only with usage sharing on: a hard exit leaves a crash marker, sent at the next start.
@@ -229,8 +233,6 @@ const commands = {
     try { b = await boot(); } catch (e) { faults.crashed(e); throw e; }
     b.faults = faults;
     faults.lastCrash();
-    const planted = plantedKinds(); // test builds only: OF_PLANT_FAULTS fires each named fault kind once, as a test report
-    if (planted.length) plantFaults(planted, { log: m => console.error(m) }).then(() => console.log(`planted faults: ${planted.join(', ')}`), e => console.error(`planted faults: ${e.message}`));
     prunePins(o.config, [b.proc.config]); // only the serving engine prunes old pinned copies, never its own
     try { // the board's copies of the shipped instructions take a release's new lines, or flag an edited copy (src/instructions.mjs)
       const { added, flagged, replaced } = syncInstructions({ base: b.cfg.base, state: join(dirname(b.cfg.db), 'instructions.json') });

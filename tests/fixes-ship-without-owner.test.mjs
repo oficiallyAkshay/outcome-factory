@@ -70,6 +70,19 @@ test('a fix that changes a screen the user sees waits for the owner\'s yes', asy
   for (const f of ['src/watch.mjs', 'adapters/github.mjs', 'docs/changelog.md', 'tests/x.test.mjs']) assert.ok(!SCREEN.test(f), f);
 });
 
+test('a fix to app logic that draws nothing merges with no owner yes; a view, a page or a style in the app still asks', async () => {
+  // The app faults the watcher asks about sit mostly in logic files: a fix there changes no screen the user sees.
+  const logic = ['mac/core.swift', 'mac/updater.swift', 'mac/runtime.swift', 'web/model/tickets.js', 'web/logic.js', 'web/tests/logic.test.js', 'mac/docs/notes.md'];
+  for (const f of logic) assert.ok(!SCREEN.test(f), f);
+  const s = await install({ files: ['mac/core.swift', 'web/model/tickets.js', 'web/tests/logic.test.js'] });
+  assert.equal(await s.arm(), 'armed 12');
+  assert.equal(s.db.openQuestion(s.fix), null);
+  // A view, a page or a style is a screen, also under a logic folder or with a logic word in its name.
+  for (const f of ['mac/statusitem.swift', 'mac/page.swift', 'mac/onboarding.swift', 'web/card.js', 'web/app.js', 'web/model/badge.css', 'mac/onboarding/index.html', 'mac/coreview.swift']) assert.ok(SCREEN.test(f), f);
+  const v = await install({ files: ['mac/core.swift', 'mac/statusitem.swift'] });
+  await assert.rejects(v.arm, e => e.blocked);
+});
+
 test('a merged fix that no release holds starts a release at the next look, within 24 hours of its merge, once', async () => {
   const s = await install();
   assert.equal(await s.merge(), true);

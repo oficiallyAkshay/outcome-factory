@@ -210,11 +210,12 @@ export async function askFindings(db, watcher, due, adapters, rules, why = new M
     // A new report that joins an open question replaces its text: the open round closes, and the group is asked in a new one.
     const q = db.openQuestion(id);
     if (q && fps.some(fp => !on.includes(fp)) && on.length) db.addEntry({ ticket: id, kind: 'note', round: q.round, key: `settled:${id}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: more reports of the same root problem joined it.` } });
+    const realNone = t.impact && t.impact.installs === 0 && t.impact.events === 0;
     const size = t.impact ? `the installs (${t.impact.installs}) or the events (${t.impact.events})` : 'the measure';
     await raise(db, id, { ...titleBody(`Fix "${name}", or skip it?`, 'Fix this finding of the watch, or skip it?', body), quoted: true, class: 'other', suggestion: FIX_IT,
       evidence: one ? [`${watcher} saw ${one.fingerprint} on ${one.looks} look${one.looks > 1 ? 's' : ''}, measure ${one.measure}`] : members.map(f => `${watcher} saw ${f.fingerprint} on ${f.looks} look${f.looks > 1 ? 's' : ''}, measure ${f.measure}`),
       choices: [{ label: FIX_IT, description: `One fix ticket${one ? '' : ` for all ${members.length} reports`} is filed under ${into}. ${watcher} keeps watching.` },
-        { label: SKIP, description: `No ticket. You are asked again only when ${size}${one ? '' : ' of the group'} ${t.impact ? 'double' : 'doubles'}.` }] }, adapters, rules);
+        { label: SKIP, description: realNone ? 'No ticket. You are asked again only when a real report comes.' : `No ticket. You are asked again only when ${size}${one ? '' : ' of the group'} ${t.impact ? 'double' : 'doubles'}.` }] }, adapters, rules);
     db.tx(() => {
       for (const f of members) db.addEntry({ ticket: watcher, kind: 'watchfix', key: `${ASKED}${watcher}:${id}:${f.fingerprint}`, body: { text: `Asked the owner about ${f.fingerprint} on ${id}.`, fingerprint: f.fingerprint, ask: id, outcome: into, group: g } });
       askedFindings(db, watcher, members.map(f => f.fingerprint));
@@ -382,8 +383,12 @@ async function fileAnswers(db, adapters, owed) {
 const fixedBy = (db, fix) => [...new Set(db.keyed(ASKED).map(e => e.ticket))].flatMap(w => db.findings(w).filter(f => f.fix === fix).map(f => [w, f]));
 // A watch's fix ticket merges after the required checks with no owner yes, unless its pull request changes a screen the user sees:
 // then the standing look ruling holds and he sees it first (owner, 2026-12-12). A screen is a page, a view or a style of the web
-// site, the web app or the Mac app.
-export const SCREEN = /(^|\/)(site|web|mac|app|ui|pages|components|views|screens)\/|\.(swift|html?|css|scss|jsx|tsx|vue|svelte|xib|storyboard)$/i;
+// site, the web app or the Mac app. A markup or style file is always one. In the app, a test, a doc, a model and a logic file named
+// below draw nothing, so a fix there ships like an engine fix: most app faults the watcher finds sit in such files (2026-12-18).
+const MARKUP = /\.(html?|css|scss|jsx|tsx|vue|svelte|xib|storyboard)$/i;
+const APP = /(^|\/)(site|web|mac|app|ui|pages|components|views|screens)\/|\.swift$/i;
+const DRAWS_NOTHING = /(^|\/)(tests?|docs|model|models)\/|\.test\.[cm]?[jt]s$|\.md$|(^|\/)(core|logic|runtime|monitor|update|updater|permissions|metrics|usage|telemetry)\.(swift|[cm]?[jt]s)$/i;
+export const SCREEN = { test: path => MARKUP.test(path) || (APP.test(path) && !DRAWS_NOTHING.test(path)) };
 export const isWatchFix = (db, id) => fixedBy(db, id).length > 0;
 const isVersion = s => version(s) !== null;
 
@@ -509,7 +514,8 @@ function looksOf(db, id, wait, now, policy) {
 // Why an outcome's next review waits, as { text, until } (the router's hold `watch`), or null when it is due. It waits while no line is open
 // or not met, a line is at wait and no date has come, until the earliest next look or a wake event; both also need the floor since
 // the last look and a free look under the day's cap. The look at the date needs neither, and nor does a proof line's Event (owner,
-// 2026-12-18): its review starts as soon as the event reaches the engine.
+// 2026-12-18): its review starts as soon as the event reaches the engine. A look may start `watchEarly` before its next look, and the
+// next counts from its start: each gap is at most the interval while a start is less late than that (live, 2026-12-18: 0 to 17 s).
 export function watchHold(db, id, lines, now = null, policy = DEFAULT_POLICY) {
   const wait = lines.filter(l => l.state === 'wait');
   if (!wait.length || lines.some(l => l.state === 'open' || l.state === 'not met')) return null;
@@ -519,19 +525,32 @@ export function watchHold(db, id, lines, now = null, policy = DEFAULT_POLICY) {
   const { last, gate, next } = looksOf(db, id, wait, now, policy);
   const seen = l => { const w = l.wake ? JSON.parse(l.wake) : null; return !!w && [id, w.ticket].filter(Boolean).some(t => db.eventSeen(t, last + 1, w.events)); };
   if (wait.some(l => l.proof?.trigger?.type === 'Event' && seen(l))) return null;
-  const woke = wait.some(seen);
-  if (now >= gate && (now >= next || woke)) return null;
-  const until = Math.min(date, woke ? gate : Math.max(gate, next));
+  const woke = wait.some(seen), early = next - policy.watchEarly;
+  if (now >= gate && (now >= early || woke)) return null;
+  const until = Math.min(date, woke ? gate : Math.max(gate, early));
   return { text: `Watching until ${new Date(until).toISOString().slice(0, 16).replace('T', ' ')} UTC`, until };
 }
 
-// The earliest time a held watch falls due, for the controller's timer; null when nothing is watched.
+// When each Clock proof line of an outcome may start its next look (its next look less `watchEarly`; at once before its first), by
+// line number. A line met, refused, or with no date (no longer watched) has none. A child that serves the line and never finishes
+// (the standing watcher) never holds this look (src/router.mjs finishedLines).
+export function clockLooks(lines, policy = DEFAULT_POLICY) {
+  const out = new Map();
+  for (const l of lines) {
+    if (l.proof?.trigger?.type !== 'Clock' || l.proof.reason || l.state === 'met' || l.due == null) continue;
+    out.set(l.line, l.next == null ? -Infinity : l.next - policy.watchEarly);
+  }
+  return out;
+}
+
+// The earliest time a held watch or a Clock line's look falls due, for the controller's timer; null when nothing is watched.
 export function watchDue(db, now = db.now()) {
   const at = [];
   for (const [id, lines] of db.watched()) {
     if (!['new', 'ready'].includes(db.ticket(id)?.stage)) continue;
     const h = watchHold(db, id, lines, now);
     if (h) at.push(h.until);
+    for (const t of clockLooks(lines).values()) if (t > now) at.push(t);
   }
   return at.length ? Math.min(...at) : null;
 }
@@ -602,6 +621,29 @@ export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAUL
     raised++;
   }
   return raised;
+}
+
+// The tracker's own deadline on each watched outcome (Linear: the ticket's SLA, which Linear marks breached on the board by itself), set
+// after each look to the time the next look counts as missed: a missed look shows on the board in time also while the engine is down or
+// its Mac sleeps (live, 2026-12-15: the engine's Mac slept 13 hours, and the engine's alarm came 10.7 hours late).
+// The end of the watch clears it. A ticket of another source, or a tracker with no `deadline`, is left out.
+const deadlineKey = id => `lookDeadline:${id}`;
+export async function sendDeadlines(db, tracker, policy = DEFAULT_POLICY) {
+  if (!tracker?.deadline) return 0;
+  const want = new Map(), now = db.now();
+  for (const [id, lines] of db.watched()) {
+    const t = db.ticket(id), d = t?.intent === 'open' && t.source === tracker.name && lookLate(db, id, lines, now, policy);
+    if (d) want.set(id, d.late);
+  }
+  for (const k of db.kvKeys(deadlineKey(''))) if (!want.has(k.slice(deadlineKey('').length))) want.set(k.slice(deadlineKey('').length), null);
+  let sent = 0;
+  for (const [id, late] of want) {
+    if (db.kv(deadlineKey(id)) === (late === null ? null : String(late))) continue;
+    await tracker.deadline(id, late);
+    if (late === null) db.kvDelete(deadlineKey(id)); else db.kv(deadlineKey(id), late);
+    sent++;
+  }
+  return sent;
 }
 
 // The earliest time a watcher's look counts as missed, for the controller's timer; null when none is pending.

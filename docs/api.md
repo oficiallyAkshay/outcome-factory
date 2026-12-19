@@ -77,6 +77,8 @@ tickets` (gates not counted); a gate shows `a gate: it closes with its outcome`.
 (the work children that serve it) are all done or stopped, with no open question, is reviewed before that: a line
 review judges only those lines, ticks the met ones, files tickets tied to a line not met, and never closes the
 outcome. It runs once per finish; lines that finish together share one run. An outcome with one line has no line review.
+A Clock proof line gets a line review each time its next look falls due, whatever its tickets: the standing watcher is
+an open ticket of the line it is measured by.
 Once no work child is open, the whole review runs: it judges every line again (it may reopen a ticked line), the tickets
 tied to no line, and whether the lines together meet the goal. Only the whole review closes the outcome.
 
@@ -108,7 +110,10 @@ proven line as `lines: [{ line, readings: [{ value, made, source }] }]`, or `{ u
 kept as one `sample` entry on the outcome, dated by `made` (the time the proof was made), and a reading given again is kept once. A
 changed Proof row clears the line's samples.
 After each look and on each engine tick, a proven line carries `mark` (src/proof-watch.mjs): `{ state, count, needed, reason, since, from }`,
-its proof state from src/proof.mjs, when counting began, and the reading its count restarted after. A failed reading files one fix
+its proof state from src/proof.mjs, when counting began, and the reading its count restarted after. A line whose After row names a
+line not yet met also carries `waits` (those line numbers): its readings are not judged, it never fails or turns late, and when it stops
+waiting its count begins then, after the last reading made while it waited. A Hold or Match miss before the target ever held is
+`needs proof` ("not held yet"), not failed. A failed reading files one fix
 ticket under the line and the count starts again; a line late past its time plus 30 minutes is marked late and asks the owner once
 for each gap (Keep watching or Stop watching; a reading closes it). A Proof row or readings the engine cannot read send the review
 back once with the reason; after that one alarm shows the fault, the readings are not kept, and the mark stays as it was.
@@ -125,10 +130,11 @@ is sent back. A look that finds a line with no Proof row that merged code alone 
 comment on the outcome that lists each line and the call made.
 
 `GET /api/tickets/:id` gives each line its proof in one shape (`LineProof` in docs/openapi.json): `proof` (the spec, `{ reason }`, or
-null), `samples` (its readings `{ value, made, source, unread?, reason? }`, oldest first; `[]` with no proof), `proofState` (`{ state,
+null), `samples` (its readings `{ value, made, source, got, unread?, reason? }`, oldest first, each once; `got` is the last look that
+returned it; `[]` with no proof), `proofState` (`{ state,
 count, needed, reason, gap? }` counted now from the spec and the samples as the engine counts them; `state` is `needs proof`,
-`checking`, `met`, `failed` or `late`, and failed (a reading missed the target) is never merged with late (no reading came in time, or
-the source could not be read); null with no proof), `nextCheck` (ms: a Clock line's next scheduled time plus 30 minutes, else the next
+`checking`, `met`, `failed` or `late`, and failed (a reading missed the target) is never merged with late (no reading came in time, counted from
+the last look that returned one, not from when its proof was made; or the source could not be read); null with no proof), `nextCheck` (ms: a Clock line's next scheduled time plus 30 minutes, else the next
 look of a line at wait; null for a met line, an Event line, which is checked when its event comes, and a line with no look due) and
 `parents` (the numbers of the lines its After row names; `[]` for none). A line with no proof gives the same fields, empty.
 `GET /api/tickets` keeps the plain line records, without `samples`, `proofState`, `nextCheck` and `parents`.

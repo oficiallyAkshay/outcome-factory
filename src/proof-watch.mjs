@@ -1,6 +1,8 @@
 // What the engine does with a proof line's state (src/proof.mjs lineState), so that failed, late and unreadable proof is loud:
 //   failed: one fix ticket under the line, then the count starts again after the reading that failed;
-//   late: the line is marked late and the owner is asked once for each gap, through the one question writer (src/questions.mjs);
+//   late: a missing reading is a fault too (owner, 2026-12-18): one fix ticket for each gap, shared by the late lines of one source,
+//   and the owner is asked once for that gap, through the one question writer (src/questions.mjs), only after that ticket ended and
+//   the line is still late (a gap only he can close reaches him from the fix ticket's own build);
 //   unreadable (a Proof row, or the readings a review gives): the review is sent back once with the reason (src/steps.mjs), then one
 //   alarm shows the fault, and the line's mark is left as it was.
 // The mark is stored on the line (db.markLine): { state, count, needed, reason, since (when counting began), from (the reading the
@@ -13,8 +15,12 @@ import { WATCH_KEEP, WATCH_STOP } from './watch.mjs';
 
 const lineId = l => l.key ?? `#${l.line}`;
 const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+// When a line's clock for late starts: the reading its count restarted after, or when counting began if that is later (a line that
+// stopped waiting for its After lines counts from then).
+const clockFrom = (from, since) => (from == null ? since : since == null ? from : Math.max(from, since));
 const madeOk = m => Number.isFinite(typeof m === 'string' ? Date.parse(m) : m);
-const FAULT = 'prooffault:', LATE = 'prooflate:';
+const FAULT = 'prooffault:', LATE = 'prooflate:', GAPFIX = 'proofgapfix:', FIXGAP = 'prooflatefix:';
+const ended = t => !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
 // A fault of the Proof row (row) clears once the row reads; one of a review's readings (read), once a review gives readings that read.
 const faultKey = (outcome, l, kind, text) => `${FAULT}${outcome}:${lineId(l)}:${kind}:${faultOf(text)}`;
 export function clearFaults(db, outcome, l, kind) {
@@ -42,11 +48,13 @@ export function proofFaults(r, lines, outcome) {
 // The state of each proof line of an outcome whose Proof row reads, by line number: lineState of its counted samples (those after the
 // reading its count restarted after), the engine's decision a review's line result never moves.
 export function lineStates(db, outcome, now = db.now()) {
-  const out = new Map();
-  for (const l of db.lines(outcome)) {
+  const out = new Map(), all = db.lines(outcome);
+  for (const l of all) {
     if (!l.proof || l.proof.reason) continue;
+    const waits = waitsOn(l, all);
+    if (waits.length) { out.set(l.line, { state: 'needs proof', count: 0, needed: lineState(l.proof, [], now).needed, reason: `waits for line${waits.length > 1 ? 's' : ''} ${waits.join(', ')} to be done`, waits }); continue; }
     const from = l.mark?.from ?? null;
-    out.set(l.line, lineState(l.proof, db.samples(outcome, l.line).filter(x => from == null || x.made > from), now, { since: from ?? l.mark?.since ?? now }));
+    out.set(l.line, lineState(l.proof, db.samples(outcome, l.line).filter(x => from == null || x.made > from), now, { since: clockFrom(from, l.mark?.since ?? now) }));
   }
   return out;
 }
@@ -55,15 +63,19 @@ export function lineStates(db, outcome, now = db.now()) {
 // that failed, and the late question. Lines in `skip` (their answer could not be read) keep their mark. resumed: when the engine last
 // came out of a pause.
 export async function proveLines(db, outcome, adapters = {}, rules = {}, { skip = new Set(), resumed = 0 } = {}) {
-  const now = db.now(), late = new Set(), looked = [];
+  const now = db.now(), late = new Set(), looked = [], gaps = [];
   for (const l of db.lines(outcome)) {
     if (!l.proof || l.proof.reason || skip.has(l.line)) continue;
     looked.push(`${LATE}${outcome}:${lineId(l)}:`);
     clearFaults(db, outcome, l, 'row');
-    const since = l.mark?.since ?? now;
+    // Marks as they stand now: a line met earlier in this pass is done.
+    const waits = waitsOn(l, db.lines(outcome));
+    if (waits.length) { markWaiting(db, outcome, l, waits, now); continue; }
+    // The line's count begins when its last After line is done: readings made while it waited never count.
+    const since = l.mark?.waits ? now : l.mark?.since ?? now;
     let from = l.mark?.from ?? null;
     const counted = () => db.samples(outcome, l.line).filter(x => from == null || x.made > from);
-    let s = lineState(l.proof, counted(), now, { since: from ?? since, resumed });
+    let s = lineState(l.proof, counted(), now, { since: clockFrom(from, since), resumed });
     if (s.state === 'failed') {
       const last = Math.max(...counted().filter(x => x.unread !== true && typeof x.value === 'number').map(x => x.made));
       const p = l.proof;
@@ -78,11 +90,12 @@ export async function proveLines(db, outcome, adapters = {}, rules = {}, { skip 
     if (s.state === 'late') {
       const key = `${LATE}${outcome}:${lineId(l)}:${s.gap}`;
       late.add(key);
-      if (!db.entrySeq(key) && !db.openQuestion(outcome)) await askLate(db, outcome, l, s, key, adapters, rules);
+      gaps.push({ l, s, key });
     }
     const mark = { state: s.state, count: s.count, needed: s.needed, reason: s.reason, since, ...(from != null ? { from } : {}) };
     if (JSON.stringify(mark) !== JSON.stringify(l.mark)) db.markLine(outcome, l.line, mark);
   }
+  await lateGaps(db, outcome, gaps, adapters, rules);
   // A late question whose gap a reading ended closes with no answer needed.
   const q = db.openQuestion(outcome);
   const e = q?.body?.missed && db.keyed(LATE + outcome + ':').find(x => x.round === q.round);
@@ -94,14 +107,55 @@ export async function proveLines(db, outcome, adapters = {}, rules = {}, { skip 
   }
 }
 
-async function askLate(db, outcome, l, s, key, adapters, rules) {
+// Each gap of a late line: the fix ticket that finds why no reading came (one for all late lines of one source; a line that turns late
+// while that ticket is open joins it), and the owner's question once that ticket ended and the gap is still open.
+async function lateGaps(db, outcome, gaps, adapters, rules) {
+  const made = db.entries(outcome, 'made'), linked = g => made.find(e => e.key === GAPFIX + g.key.slice(LATE.length))?.body.id;
+  const fresh = new Map();
+  for (const g of gaps) {
+    const fix = linked(g);
+    if (!fix) fresh.set(g.l.proof.source, [...(fresh.get(g.l.proof.source) ?? []), g]);
+    else if (ended(db.ticket(fix)) && !db.entrySeq(g.key) && !db.openQuestion(outcome)) await askLate(db, outcome, g.l, g.s, g.key, adapters, rules, fix);
+  }
+  for (const [source, group] of fresh) {
+    const prefix = `${FIXGAP}${outcome}:${source}:`;
+    const open = made.find(e => e.key.startsWith(prefix) && /^\d+$/.test(e.key.slice(prefix.length)) && !ended(db.ticket(e.body.id)))?.body.id;
+    const body = [`No reading came from ${source}, so ${group.length === 1 ? `line ${group[0].l.line} is` : `lines ${group.map(g => g.l.line).join(', ')} are`} late:`,
+      ...group.map(g => `- Line ${g.l.line} ("${g.l.text}"): ${g.s.reason}.`),
+      'Find why no reading came and fix that. The owner is asked only if this ticket ends and the reading still does not come.'].join('\n');
+    const id = open ?? await fileChild(db, adapters, outcome, { title: `Fix: no reading from ${source}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build',
+      line: group[0].l.line, key: `${prefix}${Math.min(...group.map(g => g.s.gap))}` });
+    db.tx(() => {
+      for (const g of group) {
+        db.addEntry({ ticket: outcome, kind: 'made', key: GAPFIX + g.key.slice(LATE.length), body: { id } });
+        db.addEntry({ ticket: outcome, kind: 'note', key: `prooflatenote:${g.key.slice(LATE.length)}`, body: { text: `Line ${g.l.line} is late (${g.s.reason}): ${id} finds why.` } });
+      }
+    });
+  }
+}
+
+async function askLate(db, outcome, l, s, key, adapters, rules, fix) {
   const t = db.ticket(outcome);
   const round = await raise(db, outcome, { ...titleBody(`Line ${l.line} of ${outcome} is late: ${s.reason}. Keep watching, or stop watching?`, 'A proof line is late. Keep watching, or stop watching?',
-    `Line ${l.line} of ${outcome} ("${t?.title ?? outcome}") reads "${l.text}". Its proof comes from ${l.proof.source}, and ${s.reason}. This question closes by itself when a reading comes.`),
+    `Line ${l.line} of ${outcome} ("${t?.title ?? outcome}") reads "${l.text}". Its proof comes from ${l.proof.source}, and ${s.reason}. ${fix} looked for why no reading came and ended, and still no reading came. This question closes by itself when a reading comes.`),
     choices: [{ label: WATCH_KEEP, description: 'The engine keeps looking on the line\'s schedule. Nothing changes.' },
       { label: WATCH_STOP, description: `Line ${l.line} reads not met. The next review files work, or asks you.` }],
-    suggestion: WATCH_KEEP, evidence: [s.reason, `gap since ${at(s.gap)}`], watch: [l.line], missed: Math.max(1, s.gap), quoted: true, class: 'other' }, adapters, rules);
+    suggestion: WATCH_KEEP, evidence: [s.reason, `gap since ${at(s.gap)}`, `${fix} ended with no reading after it`], watch: [l.line], missed: Math.max(1, s.gap), quoted: true, class: 'other' }, adapters, rules);
   db.addEntry({ ticket: outcome, kind: 'note', round, key, body: { text: `Line ${l.line} is late: ${s.reason}.` } });
+}
+
+// The lines a line's After row names that are not done yet (met by a review or by their proof), by line number. Until they are done,
+// the line's work cannot ship, so its readings are not judged: it neither fails nor turns late (owner's board, 2026-12-19).
+export function waitsOn(l, lines) {
+  if (!Array.isArray(l.after)) return [];
+  return l.after.map(k => lines.find(x => x.key === k)).filter(p => p && p.state !== 'met' && p.mark?.state !== 'met').map(p => p.line);
+}
+function markWaiting(db, outcome, l, waits, now) {
+  const made = db.samples(outcome, l.line).map(x => x.made).filter(Number.isFinite);
+  const from = made.length ? Math.max(...made, l.mark?.from ?? -Infinity) : l.mark?.from ?? null;
+  const mark = { state: 'needs proof', count: 0, needed: lineState(l.proof, [], now).needed,
+    reason: `waits for line${waits.length > 1 ? 's' : ''} ${waits.join(', ')} to be done`, since: l.mark?.since ?? now, waits, ...(from != null ? { from } : {}) };
+  if (JSON.stringify(mark) !== JSON.stringify(l.mark)) db.markLine(outcome, l.line, mark);
 }
 
 const proven = (db, id, lines) => db.ticket(id)?.intent === 'open' && lines.some(l => l.proof && !l.proof.reason);
@@ -117,9 +171,9 @@ export function proofDue(db, now = db.now(), resumed = 0) {
   for (const [id, lines] of db.watched()) {
     if (!proven(db, id, lines)) continue;
     for (const l of lines) {
-      if (!l.proof || l.proof.reason || !l.mark || l.mark.state === 'late' || l.mark.state === 'met') continue;
+      if (!l.proof || l.proof.reason || !l.mark || l.mark.waits || l.mark.state === 'late' || l.mark.state === 'met') continue;
       const from = l.mark.from ?? null;
-      const t = lateAt(l.proof, db.samples(id, l.line).filter(x => from == null || x.made > from), { since: from ?? l.mark.since, resumed });
+      const t = lateAt(l.proof, db.samples(id, l.line).filter(x => from == null || x.made > from), { since: clockFrom(from, l.mark.since), resumed });
       if (t != null && t > now) due.push(t);
     }
   }
