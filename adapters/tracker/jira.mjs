@@ -65,6 +65,12 @@ export function jira({
   }
   async function must(id, extra) { const i = await issue(id, extra); if (!i) throw new Error(`jira: no issue ${id} in ${team}`); return i; }
   const labelsEdit = (id, add, remove) => put(`/issue/${id}`, { update: { labels: [...remove.map(l => ({ remove: l })), ...add.map(l => ({ add: l }))] } });
+  // One label of a kind (repo:, stream:) on an issue: any other label of that kind goes.
+  const setOne = async (id, kind, v) => {
+    const labels = (await must(id)).fields.labels ?? [], want = `${kind}${v}`;
+    const drop = labels.filter(l => l.toLowerCase().startsWith(kind) && l !== want);
+    if (drop.length || !labels.includes(want)) await labelsEdit(id, labels.includes(want) ? [] : [want], drop);
+  };
 
   const api = {
     name: 'jira', stage: 'alpha', maintainer: 'Outcome Factory maintainers', pollSeconds: 30, parentJob, defaultJob,
@@ -100,8 +106,8 @@ export function jira({
     },
     // create files an issue: a sub-task under a task, or an issue of `issueType` under an epic. It is moved
     // out of a Backlog first status, so it starts as a Linear ticket filed in Todo does.
-    async create({ title, body, parent, blockers = [], job = null, kind = 'work', repo: tRepo = null, roles = [] }) {
-      const labels = fileLabels({ kind, job, repo: tRepo, roles, defaultJob, gateLabels });
+    async create({ title, body, parent, blockers = [], job = null, kind = 'work', repo: tRepo = null, stream = null, roles = [] }) {
+      const labels = fileLabels({ kind, job, repo: tRepo, stream, roles, defaultJob, gateLabels });
       const sub = parent && ((await must(parent)).fields.issuetype?.hierarchyLevel ?? 0) === 0;
       const { key } = await post('/issue', { fields: { project: { key: team }, issuetype: { name: sub ? subtaskType : issueType }, summary: title,
         ...(body ? { description: toAdf(body) } : {}), ...(labels.length ? { labels } : {}), ...(parent ? { parent: { key: parent } } : {}) } });
@@ -141,11 +147,8 @@ export function jira({
       return withAsked((i.fields.labels ?? []).filter(l => l.startsWith('role:')).map(l => l.slice(5)), { title: i.fields.summary, body: adfText(i.fields.description) });
     },
     // The ticket's repository as its repo:<name> label; any other repo: label goes.
-    async setRepo(id, r) {
-      const labels = (await must(id)).fields.labels ?? [];
-      const drop = labels.filter(l => l.toLowerCase().startsWith('repo:') && l !== `repo:${r}`);
-      if (drop.length || !labels.includes(`repo:${r}`)) await labelsEdit(id, labels.includes(`repo:${r}`) ? [] : [`repo:${r}`], drop);
-    },
+    async setRepo(id, r) { await setOne(id, 'repo:', r); },
+    async setStream(id, s) { await setOne(id, 'stream:', s); },
     // A move takes the issue's workflow transition to a status of that name (a cancel takes any cancel-like status). False when
     // no transition leads there and the issue is not in it already.
     async moveTo(id, status) {

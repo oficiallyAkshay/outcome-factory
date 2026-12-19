@@ -135,11 +135,11 @@ test('plan() over 10,000 tickets with blockers does not read the database once p
   db.tx(() => {
     for (let i = 0; i < N; i++) {
       const blockers = i % 3 === 0 && i > 0 ? [`t${i - 1}`] : i % 7 === 0 && i > 10 ? [`t${i - 10}`, `t${i - 5}`] : [];
-      db.upsertTicket(T(`t${i}`, { outcome: i % 2 ? 'a' : 'b', rank: i % 13, blockers, intent: i % 5 === 0 ? 'closed' : 'open' }));
+      db.upsertTicket(T(`t${i}`, { outcome: i % 2 ? 'a' : 'b', labels: [i % 2 ? 'stream:A' : 'stream:B'], rank: i % 13, blockers, intent: i % 5 === 0 ? 'closed' : 'open' }));
     }
     for (let i = 0; i < 200; i++) db.addEntry({ ticket: `t${i * 17}`, kind: 'question', round: 1, body: { text: 'why' } });
   });
-  const lanes = [{ id: 'A', outcomes: ['a'], slots: 20, min: 1, rank: 5 }, { id: 'B', outcomes: ['b'], slots: 20, rank: 3 }];
+  const lanes = [{ id: 'A', slots: 20, min: 1, rank: 5 }, { id: 'B', slots: 20, rank: 3 }];
   // Count the database reads plan() makes instead of timing it. It reads per candidate it weighs (about 200 here),
   // never per ticket: a lookup per row would make 10,000 or more. A slow shared runner cannot change the count.
   let reads = 0;

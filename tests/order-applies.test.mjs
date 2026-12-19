@@ -201,7 +201,7 @@ test('an outcome review that becomes ready waits for a free slot and never withd
 test('a one-slot lane where a running review files a child outcome across an engine restart runs one run at a time and withdraws none', async () => {
   const db = open(':memory:', { now: clock() });
   const heads = ['A', 'B', 'C'];
-  for (const id of heads) db.upsertTicket({ id, source: 'test', job: 'review', repo: id.toLowerCase(), body: '## Done when\n- Rounds keep running\n' });
+  for (const id of heads) db.upsertTicket({ id, source: 'test', job: 'review', repo: id.toLowerCase(), labels: ['stream:audits'], body: '## Done when\n- Rounds keep running\n' });
   heads.forEach((o, order) => db.placeOutcome(o, { order }));
   const review = { id: 'review', steps: [{ id: 'judge', kind: 'agent', index: '/review.md' }, { id: 'apply', kind: 'code', run: 'apply' }] };
   const gates = new Map();
@@ -214,7 +214,7 @@ test('a one-slot lane where a running review files a child outcome across an eng
       return { verdict: 'files', keepOpen: true };
     },
   };
-  const cfg = { lanes: [{ id: 'audits', outcomes: heads, slots: 1 }], slots: 6, runbooks: { review }, code,
+  const cfg = { lanes: [{ id: 'audits', slots: 1 }], slots: 6, runbooks: { review }, code,
     adapters: { agent: { run: async () => ({ status: 'done', result: 'judged' }), finish: async () => {} } } };
   const most = { n: 0 };
   const count = () => { most.n = Math.max(most.n, db.runsIn('running', 'cancelling').filter(r => r.lane === 'audits').length); };

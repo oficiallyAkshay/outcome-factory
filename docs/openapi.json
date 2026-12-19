@@ -721,7 +721,7 @@
             ]
           },
           "total": { "type": "integer", "minimum": 0, "description": "The slots the scheduler uses now: the machine total, or the sum of the slots when that is lower." },
-          "cap": { "type": "integer", "minimum": 0, "description": "The machine total: the most slots one lane can use. With lanes by outcomes it is the config's slots; else the sum of the slots." },
+          "cap": { "type": "integer", "minimum": 0, "description": "The machine total: the most slots one lane can use. With a lane by label (no key) it is the config's slots; else the sum of the slots." },
           "lanes": {
             "type": "array",
             "items": {
@@ -2616,7 +2616,7 @@
         }
       },
       "put": {
-        "summary": "Save the lanes and pools to the config file. The body is GET /api/lanes without used. A file with a lane by outcomes answers 400.",
+        "summary": "Save the lanes and pools to the config file. The body is GET /api/lanes without used. A file with a lane by label (no key) answers 400.",
         "security": [
           {
             "bearer": []

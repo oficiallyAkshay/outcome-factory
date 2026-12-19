@@ -10,7 +10,8 @@ import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { sweepCodePictures } from '../src/pictures.mjs';
-import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus } from '../src/config.mjs';
+import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists } from '../src/config.mjs';
+import { moveStreamLists } from '../src/unstick.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { schedule } from '../src/router.mjs';
@@ -19,7 +20,7 @@ import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
-import { buildEngine, allSteps, laneOutcomes } from '../src/engine.mjs';
+import { buildEngine, allSteps } from '../src/engine.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format, bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
 import { update, updateHours, notesFeed, notePicture, VERSION } from '../src/update.mjs';
@@ -74,7 +75,15 @@ async function bootOne(cfg) {
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
   b = { cfg, pinned: cfg, booted: cfg, code, waits, db, adapters, rules, ctl, proc, hooks, hooked: !!hooks, repos, setRepos };
   restartNeeded(db, []); // a start applies every key
+  moveLists(db, cfg);
   return b;
+}
+
+// A config that still lists outcomes in its streams: each listed outcome gets its stream:<id> label once (the controller writes it to
+// the tracker), and the lists leave the file.
+function moveLists(db, cfg) {
+  const { n, of } = moveStreamLists(db, cfg.streamLists, () => dropStreamLists(o.config));
+  if (of) console.log(new Date().toISOString(), `streams: ${n} of ${of} listed outcome(s) now carry a stream: label; the config lists them no more`);
 }
 
 // A command that changes state goes to the serving engine's API, so the engine stays the one writer. With none serving it is
@@ -346,7 +355,7 @@ const commands = {
       if (follow) { b.proc.config = pinConfig(o.config, next.text).path; b.pinned = next; b.setRepos?.(next.adapters?.repos); b.adapters.tracker?.setStates?.(next.adapters?.tracker?.states); } // the repository list is live: the controller takes it with the pin
       const cfg = b.cfg = bootView(b.pinned, next);
       restartNeeded(b.db, restartKeys(b.booted, next)); // the board shows each key that waits for a restart
-      prunePins(o.config, [b.proc.config]); b.ctl.configure(cfg); api.configure(cfg); b.adapters.tracker?.include?.(laneOutcomes(cfg)); }, m => console.log(new Date().toISOString(), m), { validate: next => checkConfig(next, { code: b.code, waits: b.waits }), settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));
+      prunePins(o.config, [b.proc.config]); b.ctl.configure(cfg); api.configure(cfg); moveLists(b.db, next); }, m => console.log(new Date().toISOString(), m), { validate: next => checkConfig(next, { code: b.code, waits: b.waits }), settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));
   },
   async update() {
     const r = await update({ install: !o.check });

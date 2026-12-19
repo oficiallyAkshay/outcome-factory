@@ -1,16 +1,16 @@
-// An outcome with no lane of its own takes the lane of the nearest outcome above it that has one. An outcome filed from a ticket's
-// answer (the owner's picks, filed beside its source) is placed by its own repository, not by the lane of its source.
+// An outcome with no stream label of its own takes the lane of the nearest outcome above it that has one. An outcome filed beside its
+// source by hand, with no label, is placed by its own repository, not by the lane of its source (the engine's filing carries the label).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { board } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 
-const L = () => layoutOf([{ id: 'os', outcomes: ['SRC', 'OTHER'], slots: 2 }, { id: 'all', catchAll: true, slots: 1 }], 0, []);
-const head = (db, id, o = {}) => db.upsertTicket({ id, source: 't', title: id, job: 'review', intent: 'open', ...o });
+const L = () => layoutOf([{ id: 'os', slots: 2 }, { id: 'all', catchAll: true, slots: 1 }], 0, []);
+const head = (db, id, o = {}) => db.upsertTicket({ id, source: 't', title: id, job: 'review', intent: 'open', ...(['SRC', 'OTHER'].includes(id) ? { labels: ['stream:os'] } : {}), ...o });
 const leaf = (db, id, parent) => db.upsertTicket({ id, source: 't', title: id, job: 'build', intent: 'open', parent, outcome: parent });
 
-test('an outcome the config does not list takes the lane of the nearest outcome above it that has one', () => {
+test('an outcome with no stream label takes the lane of the nearest outcome above it that has one', () => {
   const db = open(':memory:');
   head(db, 'SRC'); head(db, 'MID', { parent: 'SRC' }); leaf(db, 'W-1', 'MID');
   const B = board(db, L());

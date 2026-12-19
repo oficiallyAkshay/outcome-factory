@@ -98,10 +98,10 @@ export function ticketParts({ title, body, labels, kids, parent, teamRepo, state
 }
 
 // The labels a new ticket is filed with: a gate gets the first gate label and nothing else; other work its job: label (when not
-// the default), its repo: label and, where the tracker keeps roles as labels, a role: label each.
-export function fileLabels({ kind, job, repo, roles = [], defaultJob, gateLabels = [] }) {
+// the default), its repo: label, its stream: label and, where the tracker keeps roles as labels, a role: label each.
+export function fileLabels({ kind, job, repo, stream = null, roles = [], defaultJob, gateLabels = [] }) {
   if (kind === 'gate') return gateLabels.length ? [gateLabels[0]] : [];
-  return [...(job && job !== defaultJob ? [`job:${job}`] : []), ...(repo ? [`repo:${repo}`] : []), ...roles.map(r => `role:${r}`)];
+  return [...(job && job !== defaultJob ? [`job:${job}`] : []), ...(repo ? [`repo:${repo}`] : []), ...(stream ? [`stream:${stream}`] : []), ...roles.map(r => `role:${r}`)];
 }
 // A filed ticket as create returns it: the job it was filed for, and a gate runs no job.
 export const filed = (ticket, job, kind) => ({ ...ticket, ...(job ? { job } : {}), ...(kind === 'gate' ? { kind, job: null } : {}) });
@@ -174,12 +174,6 @@ export function outcomeScope(outcomes, parentOf, createdOf = () => null) {
     known, get on() { return !!outcomes; },
     // The time new top-level outcomes count from: set at the first pull that has a database, then kept.
     start(db, name, at) { if (!db || !outcomes) return; const k = `${name}:outcomes-from`; if (db.kv(k) === null) db.kv(k, at); from = db.kv(k); },
-    // The outcomes the workstreams list (the config reloads live): they are in scope at once, with no restart.
-    include(ids) {
-      if (!outcomes) return;
-      const add = ids.filter(id => !outcomes.includes(id));
-      if (add.length) { outcomes = [...outcomes, ...add]; cache.clear(); reread = true; }
-    },
     async has(id, parentId, db) { return !outcomes || outcomes.includes(id) || known(db, id) || (parentId ? ancestorIn(parentId, db) : fresh(id)); },
     // listed outcomes the engine does not hold yet, each asked for with one whole read; `whole` says this pull reads all
     missing: db => (db && outcomes ? outcomes : []).filter(id => !sought.has(id) && !known(db, id)),
