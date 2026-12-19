@@ -16,7 +16,7 @@ const findings = [
   { key: 'stale-pull-request', title: 'A pull request is three weeks old', problem: 'Pull request 105 is stale.', evidence: 'pr 105' },
 ];
 const adapters = { agent: { run: async () => ({ status: 'done', result: 'Three findings.', findings }) }, tracker: local({ db }) };
-const rules = { repos: ['ensemble', 'astra'] };
+const rules = { repos: ['ensemble', 'acme'] };
 const go = () => runJob(db, { run: 'OF-2#1', runbook: { id: 'audit', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] }, ticket: db.ticket('OF-2'), adapters, code: { report: () => 'ok' }, rules });
 const say = (t, a) => console.log(`${t} -> ${a}`);
 
@@ -28,7 +28,7 @@ say('run after the pick', (await go()).state);
 q = db.openQuestion('OF-2');
 say('question', q.body.text);
 say('choices', q.body.choices.map(c => c.label).join(', '));
-answer(db, 'OF-2', { round: q.round, choice: 'astra', text: '' });
+answer(db, 'OF-2', { round: q.round, choice: 'acme', text: '' });
 say('run after the repository answer', (await go()).state);
 await go(); // a repeat files nothing more
 

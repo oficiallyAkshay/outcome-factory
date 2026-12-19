@@ -1,7 +1,9 @@
-// A ticket's roles, read from its role record. The Nirman board keeps the record as a link attachment on the issue:
-// https://nirman-role.invalid/1/<id>?roles=<a,b>[&...]&at=<ms>. The link Linear made last is the whole record (a newer link
-// without a role ends it). The engine writes one only for a ticket it files with roles (adapters/tracker/linear.mjs). Pure.
-export const ROLE_HOST = 'https://nirman-role.invalid/';
+// A ticket's roles, read from its role record. A planning board keeps the record as a link attachment on the issue:
+// https://<name>-role.invalid/1/<id>?roles=<a,b>[&...]&at=<ms>. The link Linear made last is the whole record (a newer link
+// without a role ends it). Any <name> reads, so a record another tool on the same tracker wrote still counts. The engine writes
+// one, on ROLE_HOST, only for a ticket it files with roles (adapters/tracker/linear.mjs). Pure.
+export const ROLE_HOST = 'https://board-role.invalid/';
+const ROLE_LINK = /^https:\/\/[a-z0-9-]+-role\.invalid\//;
 
 // The roles that make an audit ticket's findings go to the owner as a pick before anything is filed (owner, 2026-12-09).
 export const PICK_ROLES = Object.freeze(['audit-pick', 'owner-review']);
@@ -10,7 +12,7 @@ const written = url => Number(/[?&]at=(\d+)/.exec(url)?.[1] ?? 0);
 
 // links: [{ url, createdAt }] as Linear gives them. Any link off the role host is not a role link. Returns the roles of the newest.
 export function rolesOf(links = []) {
-  const mine = (links ?? []).filter(l => String(l?.url ?? '').startsWith(ROLE_HOST));
+  const mine = (links ?? []).filter(l => ROLE_LINK.test(String(l?.url ?? '')));
   if (!mine.length) return [];
   const time = l => Date.parse(l.createdAt) || 0;
   const newest = mine.reduce((a, b) => ((time(b) - time(a)) || (written(b.url) - written(a.url))) > 0 ? b : a);

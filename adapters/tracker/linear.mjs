@@ -47,7 +47,7 @@ export function linear({
   // A write with a stable id: when it fails because an earlier try already made it (its answer was lost), the lookup finds it and the write counts as done; any other failure stands.
   const once = (mutation, variables, lookup, id) => writeOnce(() => gql(mutation, variables), async () => (await gql(`query($id:String!){${lookup}(id:$id){id}}`, { id }))?.[lookup]);
   // With a cursor the pull asks only for issues updated at or after it. Canceled issues come too, to map their stage.
-  const FIELDS = `id identifier title description sortOrder priority createdAt updatedAt archivedAt state{name type} parent{identifier} project{name}
+  const FIELDS = `id identifier previousIdentifiers title description sortOrder priority createdAt updatedAt archivedAt state{name type} parent{identifier} project{name}
     labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier state{type}}}}`;
   const ISSUES = `query($filter:IssueFilter,$after:String){issues(first:100,after:$after,orderBy:updatedAt,filter:$filter,includeArchived:true){
     pageInfo{hasNextPage endCursor} nodes{${FIELDS}
@@ -75,7 +75,6 @@ export function linear({
     const all = await statesOf(key), f = fitsOf(all, name, alike);
     return f.length === 1 ? all.find(s => s.name === f[0]).id : undefined;
   }
-
   const api = {
     include: ids => scope.include(ids),
     async statuses() { for (const k of teams) delete teamStates[k]; return statusView(map, (await Promise.all(teams.map(async k => (await statesOf(k)).map(s => ({ ...s, team: k }))))).flat(), alike); }, setStates: s => map.set(s), // Settings > Statuses, read now; saved overrides apply at once
@@ -112,6 +111,7 @@ export function linear({
           return { newest: links.map(l => l.updatedAt).sort().at(-1) ?? null, ids: [...new Set(links.map(l => l.issue?.id).filter(Boolean))] };
         },
         async visit(i, since) {
+          for (const was of i.previousIdentifiers ?? []) if (db?.renumber(was, i.identifier)) db.kvDelete(`linear:hash:${was}`); // a team move gives a new number: the old ticket moves to it (src/db.mjs renumber), at any pull and the whole read of a start
           // A full read leaves out a cancelled or archived issue the engine never held; one it holds is read, so it closes here too.
           if (!since && (i.archivedAt || ['canceled', 'duplicate'].includes(i.state?.type)) && !scope.known(db, i.identifier)) return null;
           // A scoped install keeps only its own outcomes (listed, held or new) and their tickets: older goals on the team are not its work. An Urgent issue (priority 1) needs no outcome: it always comes in.

@@ -2,6 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync, copyFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
@@ -34,14 +35,15 @@ const changeTriggers = t => [['INSERT', ''], ['UPDATE', `WHEN NEW.change IS OLD.
     `CREATE TRIGGER ${t}_change_${on.toLowerCase()} AFTER ${on} ON ${t} ${when} BEGIN
       UPDATE meta SET value=value+1 WHERE key='change';
       UPDATE ${t} SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`);
+const DECISION_KEPT = ABORT('entries_decision_kept', 'UPDATE', 'entries', `OLD.kind IN ('question','answer') AND (NEW.key IS NOT OLD.key OR NEW.ticket IS NOT OLD.ticket
+    OR NEW.kind IS NOT OLD.kind OR NEW.round IS NOT OLD.round OR NEW.body IS NOT OLD.body OR NEW.at IS NOT OLD.at)`,
+    'a question and an answer are never changed');
 const TRIGGERS = `${COUNTED.flatMap(changeTriggers).join('\n  ')}
   ${ABORT('runs_end_once', 'UPDATE OF state', 'runs', `OLD.state IN (${ENDED}) AND NEW.state IS NOT OLD.state`, 'a run ends once')}
   ${ABORT('events_append_only', 'UPDATE', 'events', `NEW.key IS NOT OLD.key OR NEW.source IS NOT OLD.source OR NEW.type IS NOT OLD.type
     OR NEW.ticket IS NOT OLD.ticket OR NEW.payload IS NOT OLD.payload OR NEW.at IS NOT OLD.at`, 'events are append only')}
   ${ABORT('events_never_deleted', 'DELETE', 'events', '', 'events are append only')}
-  ${ABORT('entries_decision_kept', 'UPDATE', 'entries', `OLD.kind IN ('question','answer') AND (NEW.key IS NOT OLD.key OR NEW.ticket IS NOT OLD.ticket
-    OR NEW.kind IS NOT OLD.kind OR NEW.round IS NOT OLD.round OR NEW.body IS NOT OLD.body OR NEW.at IS NOT OLD.at)`,
-    'a question and an answer are never changed')}
+  ${DECISION_KEPT}
   ${ABORT('entries_decision_never_deleted', 'DELETE', 'entries', `OLD.kind IN ('question','answer')`, 'a question and an answer are never deleted')}
   ${ABORT('steps_run_open', 'INSERT', 'steps', RUN_ENDED, STEP_OPEN)}
   ${ABORT('steps_done_final', 'UPDATE OF state', 'steps', `OLD.state='done' AND NEW.state NOT IN ('done','redo')`, 'a done step is final')}
@@ -467,6 +469,40 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return api.ticket(t.id);
       });
     },
+    // A ticket the tracker gave a new number (a Linear team move): its row, lines, history, runs and the links other tickets hold to it
+    // move to the new number, so the board keeps one card. A row already stored under the new number keeps what the tracker said, and
+    // the old copy's engine state (its line, verdicts, questions, runs) wins. The tracker's own inbound events keep the number they came with.
+    renumber(from, to) {
+      if (from === to || !api.ticket(from)) return false;
+      api.tx(() => {
+        const both = !!api.ticket(to);
+        if (both) {
+          const old = api.ticket(from);
+          st('UPDATE tickets SET line=coalesce(line,?), tie=coalesce(tie,?), lane=coalesce(lane,?) WHERE id=?').run(old.line == null ? null : lineStore(old.line), old.tie ?? null, old.lane ?? null, to);
+          st('DELETE FROM tickets WHERE id=?').run(from);
+          for (const t of ['lines', 'reports', 'watch_findings']) if (st(`SELECT 1 FROM ${t} WHERE outcome=?`).get(from)) st(`DELETE FROM ${t} WHERE outcome=?`).run(to);
+          st('DELETE FROM question_views WHERE ticket=? AND round IN (SELECT round FROM question_views WHERE ticket=?)').run(to, from);
+          st('DELETE FROM outcomes WHERE id=? AND EXISTS (SELECT 1 FROM outcomes WHERE id=?)').run(to, from);
+          // Two open runs cannot share a ticket: the old copy's one ends.
+          if (st(`SELECT 1 FROM runs WHERE ticket=? AND state IN (${OPEN})`).get(to))
+            st(`UPDATE runs SET state='cancelled', ended=?, claim_until=NULL, end_reason='renumbered' WHERE ticket=? AND state IN (${OPEN})`).run(now(), from);
+        } else st('UPDATE tickets SET id=? WHERE id=?').run(to, from);
+        for (const [t, c] of [['tickets', 'parent'], ['tickets', 'outcome'], ['runs', 'ticket'], ['alarms', 'ticket'], ['question_views', 'ticket'],
+          ['outcomes', 'id'], ['lines', 'outcome'], ['reports', 'outcome'], ['watch_findings', 'outcome']]) st(`UPDATE ${t} SET ${c}=? WHERE ${c}=?`).run(to, from);
+        st(`UPDATE layout SET id=? WHERE kind='cards' AND id=?`).run(to, from);
+        for (const c of ['blockers', 'closedBlockers'])
+          st(`UPDATE tickets SET ${c}=(SELECT json_group_array(CASE value WHEN ? THEN ? ELSE value END) FROM json_each(tickets.${c})) WHERE EXISTS (SELECT 1 FROM json_each(tickets.${c}) WHERE value=?)`).run(from, to, from);
+        // A question and its answer never change; moving them to the ticket's new number is no change to what was asked or said, so the
+        // guard is lifted for this one write and put back before the commit.
+        db.exec('DROP TRIGGER entries_decision_kept');
+        st('UPDATE entries SET ticket=? WHERE ticket=?').run(to, from);
+        db.exec(DECISION_KEPT);
+        for (const id of [to, ...st('SELECT id FROM tickets WHERE parent=?').all(to).map(r => r.id)]) api.refreshStage(id);
+        changed('ticket');
+      });
+      log(`renumbered ${from} to ${to}`);
+      return true;
+    },
     ticket: id => row(st('SELECT * FROM tickets WHERE id=?').get(id)),
     outcome: id => { const o = st('SELECT id, ord, created FROM outcomes WHERE id=?').get(id); return o && { id: o.id, order: o.ord, created: o.created }; },
     outcomes: () => st('SELECT id, ord, created FROM outcomes ORDER BY ord, created, id').all().map(o => ({ id: o.id, order: o.ord, created: o.created })),
@@ -800,12 +836,35 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     openQuestionIds: () => openQuestionRows(db).map(r => r.ticket),
     // Open questions that hold work: a watcher's missed-look alarm (src/watch.mjs) holds none. One query for the whole board.
     workQuestionIds: () => openQuestionRows(db).filter(r => !JSON.parse(r.body)?.missed).map(r => r.ticket),
+    // A text blob is stored gzipped when that is smaller; the hash is of the text. A row is gzipped when it starts with the gzip mark,
+    // which no UTF-8 text does, so a row stored raw before reads as it is.
     putBlob(data, type = 'application/octet-stream') {
       const hash = createHash('sha256').update(data).digest('hex');
-      st('INSERT OR IGNORE INTO blobs (hash,type,data,at) VALUES (?,?,?,?)').run(hash, type, data, now());
+      if (st('SELECT 1 FROM blobs WHERE hash=?').get(hash)) return hash;
+      const packed = type.startsWith('text/') ? gzipSync(data) : null;
+      st('INSERT OR IGNORE INTO blobs (hash,type,data,at) VALUES (?,?,?,?)').run(hash, type, packed && packed.length < Buffer.byteLength(data) ? packed : data, now());
       return hash;
     },
-    blob: hash => st('SELECT hash, type, data FROM blobs WHERE hash=?').get(hash),
+    blob(hash) {
+      const b = st('SELECT hash, type, data FROM blobs WHERE hash=?').get(hash);
+      if (b?.type.startsWith('text/') && b.data[0] === 0x1f && b.data[1] === 0x8b) b.data = gunzipSync(b.data);
+      return b;
+    },
+    // The inputs of runs that ended more than `days` ago are dropped with their blobs, except the pictures and documents a later run of
+    // the ticket reads. A blob another row, a run's runbook or an entry still names stays. Returns the count of blobs deleted.
+    pruneRunInputs(days = 14) {
+      return api.tx(() => {
+        const old = `run IN (SELECT id FROM runs WHERE ended IS NOT NULL AND ended < ?) AND role NOT IN ('pictures','documents')`, before = now() - days * DAY;
+        const hashes = st(`SELECT DISTINCT hash FROM run_inputs WHERE ${old}`).all(before).map(r => r.hash);
+        st(`DELETE FROM run_inputs WHERE ${old}`).run(before);
+        let n = 0;
+        for (const h of hashes) {
+          if (st('SELECT 1 FROM run_inputs WHERE hash=? UNION ALL SELECT 1 FROM runs WHERE runbook_hash=? UNION ALL SELECT 1 FROM entries WHERE instr(body, ?) > 0 LIMIT 1').get(h, h, h)) continue;
+          n += st('DELETE FROM blobs WHERE hash=?').run(h).changes;
+        }
+        return n;
+      });
+    },
     // Fingerprint a run step's inputs ({ role: text }): each text is a blob, and a role gets a new row only when its
     // hash differs from the one last recorded for the step, so a resumed run with changed inputs records the change.
     recordInputs(run, step, inputs) {
