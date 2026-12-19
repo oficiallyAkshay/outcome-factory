@@ -1,0 +1,42 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+// Runs the command line with warnings on (no --no-warnings), in an empty folder with its own empty home.
+const bin = join(import.meta.dirname, '../bin/of.mjs');
+function cli(...args) {
+  const dir = mkdtempSync(join(tmpdir(), 'of-cli-'));
+  try { return spawnSync(process.execPath, [bin, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, OF_HOME: join(dir, 'home'), NODE_OPTIONS: '' } }); }
+  finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('status with no outcome-factory.json says so in one line and exits 1', () => {
+  const r = cli('status');
+  assert.equal(r.status, 1);
+  const lines = r.stderr.trim().split('\n');
+  assert.equal(lines.length, 1, r.stderr);
+  assert.match(lines[0], /outcome-factory\.json/);
+  assert.match(lines[0], /outcome-factory init/);
+  assert.match(lines[0], /--config/);
+  assert.doesNotMatch(r.stderr, /\n\s+at |ENOENT|node:fs/);
+});
+
+test('version writes no ExperimentalWarning, yet other warnings still print', () => {
+  const r = cli('version');
+  assert.equal(r.status, 0);
+  assert.equal(r.stderr, '');
+  const other = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(join(import.meta.dirname, '../src/quiet-sqlite.mjs'))}); await import('node:sqlite'); process.emitWarning('kept', 'ExperimentalWarning');`], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+  assert.match(other.stderr, /ExperimentalWarning: kept/);
+  assert.doesNotMatch(other.stderr, /SQLite/);
+});
+
+test('an unknown command prints it and the usage to stderr and exits 1', () => {
+  const r = cli('stauts');
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /^unknown command: stauts\n/);
+  assert.match(r.stderr, /outcome-factory init \[dir\]/);
+});
