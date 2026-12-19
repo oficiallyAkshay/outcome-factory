@@ -112,3 +112,13 @@ test('it changes no data: the spec and the samples are left as they were', () =>
   assert.deepEqual(hold, p);
   assert.deepEqual(STATES, ['needs proof', 'checking', 'met', 'failed', 'late']);
 });
+
+test('Hold and Match: a miss before the target ever held is not yet held, never failed', () => {
+  const ship = spec('Hold = 1 new brand live; 7 days; live home page; Clock daily 09:00');
+  const s = lineState(ship, [at(0, 0), at(1, 0)], T0 + 1.1 * DAY);
+  assert.equal(s.state, 'needs proof', 'nothing shipped yet: no failure');
+  assert.match(s.reason, /^not held yet: the reading made .* gave 0, not = 1$/);
+  assert.equal(state(match, [at(0, 4)], 0.1), 'needs proof');
+  assert.equal(state(ship, [at(0, 0), at(1, 1), at(2, 0)], 2.1), 'failed', 'once it held, a miss fails');
+  assert.equal(state(ship, [at(0, 0)], 1.1), 'late', 'a missing reading is still late');
+});

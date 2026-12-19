@@ -110,7 +110,10 @@ proven line as `lines: [{ line, readings: [{ value, made, source }] }]`, or `{ u
 kept as one `sample` entry on the outcome, dated by `made` (the time the proof was made), and a reading given again is kept once. A
 changed Proof row clears the line's samples.
 After each look and on each engine tick, a proven line carries `mark` (src/proof-watch.mjs): `{ state, count, needed, reason, since, from }`,
-its proof state from src/proof.mjs, when counting began, and the reading its count restarted after. A failed reading files one fix
+its proof state from src/proof.mjs, when counting began, and the reading its count restarted after. A line whose After row names a
+line not yet met also carries `waits` (those line numbers): its readings are not judged, it never fails or turns late, and when it stops
+waiting its count begins then, after the last reading made while it waited. A Hold or Match miss before the target ever held is
+`needs proof` ("not held yet"), not failed. A failed reading files one fix
 ticket under the line and the count starts again; a line late past its time plus 30 minutes is marked late and asks the owner once
 for each gap (Keep watching or Stop watching; a reading closes it). A Proof row or readings the engine cannot read send the review
 back once with the reason; after that one alarm shows the fault, the readings are not kept, and the mark stays as it was.
