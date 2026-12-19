@@ -10,7 +10,7 @@ import { titleKeys, withKey } from './stage.mjs';
 // A child ticket goes to the tracker, which is private: with screen.tracker false (the owner's tracker) its words are not screened.
 export function screenChildren(db, screen, parent, specs) {
   if (screen?.tracker === false) return;
-  cleared(db, parent, screenText(Object.fromEntries(specs.flatMap((t, i) => [[`ticket ${i + 1} title`, t.title], [`ticket ${i + 1} body`, t.body]])), privateWords(screen?.wordsFile)));
+  cleared(db, parent, screenText(Object.fromEntries(specs.flatMap((t, i) => [[`ticket ${i + 1} title`, t.title], [`ticket ${i + 1} body`, t.body]])), privateWords(screen)));
 }
 
 // The repository a ticket with none of its own takes (owner, 2026-12-10): a "Repository: <name>" line in its text, else its parent's,

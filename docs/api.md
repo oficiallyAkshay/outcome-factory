@@ -320,7 +320,8 @@ the rule and, for a private word, only the place. `Send them` lets those exact l
 ones; a changed line asks again. `Stop` ends the step as `refused` with the reason. Settings, in the config's
 `screen`: `protected` (path globs, none by default), `maxDeletions` (still read, and ignored), `hosts` (hosts that are never new) and
 `wordsFile` (a private word list, one regular expression a line, kept outside every repository; a file set but
-unreadable refuses) and `status` (a commit status context, such as `public-scan`, that the screen posts as `success` on the pushed head once it passed, for a repository rule that requires it; not set posts none) and `tracker` (false: the tracker is private, so its comments are not screened for private words). `outcome-factory screen history <repo>` names each commit of a repository whose message,
+missing, unreadable or empty refuses) and `wordsSources` (the files or folders the list is made from; a list older than
+one of them is stale and refuses, see [screen](reference/screen.md)) and `status` (a commit status context, such as `public-scan`, that the screen posts as `success` on the pushed head once it passed, for a repository rule that requires it; not set posts none) and `tracker` (false: the tracker is private, so its comments are not screened for private words). `outcome-factory screen history <repo>` names each commit of a repository whose message,
 added lines or file names hold a private word, before the repository goes public.
 
 A question has `text` and `body`. `text` is the title: one whole question of at most 120 characters, on one line,

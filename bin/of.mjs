@@ -444,7 +444,7 @@ const commands = {
   // (never the word). Exit 1 on a hit; with no word list it refuses.
   async screen([sub, repo]) {
     if (sub !== 'history' || !repo) return console.log('usage: screen history <repo>');
-    const hits = await screenHistory(resolve(repo), privateWords(loadConfig(o.config).screen.wordsFile), exec);
+    const hits = await screenHistory(resolve(repo), privateWords(loadConfig(o.config).screen), exec);
     for (const h of hits) console.log(`${h.commit}: a private word in the ${h.where.join(', ')}`);
     console.log(hits.length ? `${hits.length} commits hold a private word` : 'history clean');
     if (hits.length) process.exitCode = 1;

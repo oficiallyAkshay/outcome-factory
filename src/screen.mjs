@@ -5,8 +5,8 @@
 // a new web address alone never stops (owner, 2026-12-12: a deny list, not an allow list): a private address goes in the
 // private word list; a public text stops on a private word. A stop is approved once for its exact
 // lines (a hash), so a new diff needs a new approval. When unsure (an unreadable word list, a diff that cannot be
-// read) it refuses. A word list that is not set at all is the owner's choice of none, and the other rules run.
-import { readFileSync } from 'node:fs';
+// read, a word list that is missing, empty or stale) it refuses. A word list that is not set at all is the owner's choice of none, and the other rules run.
+import { readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 // The screen (an added line stops the push, a question never quotes one) and the leak scan (a tracked file fails the check) read this one list.
@@ -26,12 +26,22 @@ export const KEY_SHAPES = [
 // Each commit opens with its id, then its author and committer lines, then its message, so a stop names the commit and field it hit.
 export const logArgs = () => ['--no-replace-objects', '-c', 'core.quotePath=false', 'log', '-p', '--root', '--cc', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--src-prefix=a/', '--dst-prefix=b/', '--encoding=UTF-8', '--format=%x00%H%n%an <%ae>%n%cn <%ce>%n%B%n%x00%x00'];
 
-// One regular expression a line, from a file kept outside the repository. A file that is set but unreadable throws, so the screen refuses.
-export function privateWords(file) {
+// One regular expression a line, from a file kept outside the repository (screen.wordsFile). The screen fails closed: a list
+// that is set but missing, unreadable, empty (no pattern line) or stale throws, so the screen refuses. Stale: the list was
+// last changed before one of the files or folders it is made from (screen.wordsSources) was, by modification time.
+export function privateWords({ wordsFile: file, wordsSources: sources = [] } = {}) {
   if (!file) return [];
-  try {
-    return readFileSync(file, 'utf8').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#')).map(l => new RegExp(l, 'i'));
-  } catch (e) { throw refusal(`the private word list cannot be read: ${e.message}`); }
+  let text, at;
+  try { text = readFileSync(file, 'utf8'); at = statSync(file).mtimeMs; }
+  catch (e) { throw refusal(`the private word list cannot be read: ${e.code === 'ENOENT' ? `it is missing (${file})` : e.message}`); }
+  const words = text.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+  if (!words.length) throw refusal(`the private word list is empty: ${file} holds no pattern`);
+  for (const source of sources) {
+    let changed;
+    try { changed = statSync(source).mtimeMs; } catch (e) { throw refusal(`a source of the private word list cannot be read: ${e.message}`); }
+    if (changed > at) throw refusal(`the private word list is stale: it is older than its source ${source}; make the list again`);
+  }
+  return words.map(l => new RegExp(l, 'i'));
 }
 
 export const refusal = reason => Object.assign(new Error(`outbound screen refused: ${reason}`), { kind: 'refused' });
@@ -133,7 +143,7 @@ export const approvalKey = stops => createHash('sha256').update(JSON.stringify(s
 
 export function screenState(screen = {}) {
   let words;
-  try { words = screen.wordsFile ? `${privateWords(screen.wordsFile).length} private word patterns` : 'no private word list set, so private words are not screened'; }
+  try { words = screen.wordsFile ? `${privateWords(screen).length} private word patterns` : 'no private word list set, so private words are not screened'; }
   catch (e) { return { ok: false, detail: e.message }; }
   return { ok: true, detail: `${words}; ${screen.protected?.length ?? 0} protected paths` };
 }

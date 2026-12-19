@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync, symlinkSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -177,6 +177,36 @@ test('outbound-screen-refuses-when-the-word-list-cannot-be-read', async () => {
   assert.deepEqual(hub.pushed, []);
 });
 
+test('outbound-screen-refuses-a-missing-empty-or-stale-word-list', async () => {
+  const d = dir(), source = join(d, 'source.txt'), list = join(d, 'words.txt');
+  writeFileSync(source, 'where the words come from');
+  const at = (f, s) => utimesSync(f, s, s);
+  const refused = async (screen, why) => {
+    const hub = hubWith(diffOf('a.md', ['+plain']));
+    const e = await stopOf(push(hub, screen));
+    assert.equal(e.kind, 'refused');
+    assert.match(e.message, why);
+    assert.deepEqual(hub.pushed, []);
+    assert.equal(screenState(screen).ok, false);
+  };
+  await refused({ wordsFile: join(d, 'gone.txt'), wordsSources: [source] }, /private word list cannot be read: it is missing/);
+  writeFileSync(list, '# only a comment\n\n');
+  await refused({ wordsFile: list }, /private word list is empty/);
+  writeFileSync(list, 'acme\n');
+  at(list, 1000); at(source, 2000);
+  await refused({ wordsFile: list, wordsSources: [source] }, /private word list is stale: it is older than .*source\.txt/);
+  await refused({ wordsFile: list, wordsSources: [join(d, 'no-source')] }, /source of the private word list cannot be read/);
+  // A fresh list (newer than every source) screens as before: a plain line passes, a private word stops.
+  at(list, 3000);
+  const fresh = { wordsFile: list, wordsSources: [source] };
+  const hub = hubWith(diffOf('a.md', ['+plain']));
+  await push(hub, fresh);
+  assert.deepEqual(hub.pushed, ['of/T-1']);
+  assert.equal(screenState(fresh).ok, true);
+  const e = await stopOf(push(hubWith(diffOf('a.md', ['+the acme plan'])), fresh));
+  assert.equal(e.blocked, true);
+});
+
 test('outbound-screen-approval-is-bound-to-the-changed-lines', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
@@ -255,6 +285,13 @@ test('outbound-screen-history-names-each-commit-with-a-private-word', () => {
   assert.match(r.out, new RegExp(`${inName}: a private word in the file names`));
   assert.doesNotMatch(r.out, new RegExp(clean));
   assert.doesNotMatch(r.out, /secret.?project/i);
+  // Its sources are read beside the config: one changed after the list makes it stale, and it refuses.
+  writeFileSync(join(root, 'outcome-factory.json'), JSON.stringify({ screen: { wordsFile: 'words.txt', wordsSources: ['source.txt'] } }));
+  writeFileSync(join(root, 'source.txt'), 'x');
+  utimesSync(join(root, 'words.txt'), 1000, 1000);
+  const stale = cli();
+  assert.notEqual(stale.code, 0);
+  assert.match(stale.out, /private word list is stale/);
   // No word list: it refuses rather than call the history clean.
   writeFileSync(join(root, 'outcome-factory.json'), '{}');
   const none = cli();
