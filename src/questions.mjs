@@ -375,7 +375,7 @@ export function pickedYes(db, run, ticket) {
   if (body.approval || body.screen || body.cap || body.picks || q.at < started || !asksMerge(body.text) || wordsOf(body, a.body)) return null;
   const { found } = takeLabels(body, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
   const picked = (body.choices ?? []).filter(c => found.includes(c?.label ?? c));
-  if (!picked.length || picked.some(c => !(c.image || c.picture || c.images?.length))) return null;
+  if (!picked.length) return null;
   const key = `answer:${ticket}:${q.round}`;
   if (!db.entries(ticket, 'instruction').some(e => e.body.given === key && e.body.run === run)) return null;
   if (['note', 'instruction'].some(k => db.entries(ticket, k).some(e => e.key.startsWith(`n:${ticket}:`) && e.at >= a.at))) return null;
@@ -401,9 +401,10 @@ export function reviewYes(db, id) {
     if (q.approval) { if (choiceOf(q, a.body) !== 'Merge it') held = null; continue; }
     const shown = { ...q, ...(db.questionView?.(ticket, a.round) ?? {}) };
     const { found } = takeLabels(shown, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
-    const picked = (shown.choices ?? []).filter(c => found.includes(c?.label ?? c) && (c.image || c.picture || c.images?.length));
     const words = wordsOf(shown, a.body);
     const fixes = (shown.multi || q.picks || shown.choices?.length >= 3) && [q, shown].some(x => asksWhichFixes({ ...shown, text: x.text }) || asksMerge(x.text));
+    // A pick among fixes is a yes in words alone; a pick of a look needs the look shown.
+    const picked = (shown.choices ?? []).filter(c => found.includes(c?.label ?? c) && (fixes || c.image || c.picture || c.images?.length));
     // His pick between pictured looks is his yes to the look too (owner, 2026-12-12: "always asks me again to merge it or not
     // despite approval"). A later question that only refines that look, answered with a choice and no words, settles words he
     // gave with the pick; words there hold it again.

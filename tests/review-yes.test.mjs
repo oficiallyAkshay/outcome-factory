@@ -26,10 +26,10 @@ test('a pick of pictured fixes is the yes for a later merge ticket of the same r
   assert.deepEqual(reviewYes(db, 'M'), { ticket: 'P', round: 1, picked: ['One', 'Two'] });
 });
 
-test('a pick with no picture, or with words that ask for other work, is no yes', () => {
+test('a pick is a yes with or without pictures; words that ask for other work are no yes', () => {
   const bare = world();
   pick(bare, 'P', 'One', null);
-  assert.equal(reviewYes(bare, 'M'), null);
+  assert.deepEqual(reviewYes(bare, 'M')?.picked, ['One']);
   const db = world();
   pick(db, 'P', 'One. The phone pictures are broken, fix them');
   assert.equal(reviewYes(db, 'M'), null);

@@ -18,7 +18,8 @@ import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW
 import { reportData, saveAgentReport } from './report.mjs';
 import { posthogLook } from './posthog-watch.mjs';
 import { proofFaults, proveLines, clearFaults, lineStates } from './proof-watch.mjs';
-import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, SCREEN, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { asksOwner } from './roles.mjs';
+import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -26,12 +27,13 @@ const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull requ
 const noPr = outputs => Object.values(outputs).some(v => v === NO_CHANGE || v?.noChange === true);
 
 // Work for the owner's look merges only after his yes (owner, 2026-12-09: a review ticket merged 13 page changes with no pick).
-// A pick of the pictured fixes to merge is that yes, so it is not asked a second time (pickedYes).
+// What he approved is that yes, and it is not asked a second time (owner, 2026-12-19: "anythign approved is good to merge unless
+// i ask specifically for another look").
 async function ownerYes(db, run, ticket, outputs, n, adapters) {
   // A revert of a fix a watch still sees merges without his yes (owner, 2026-12-11).
   if (ticket.roles?.includes(REVERT)) return;
-  // A watch's fix asks him only when it changes a screen the user sees (src/watch.mjs SCREEN); a file list that cannot be read asks.
-  if (isWatchFix(db, ticket.id)) { if (!(await changesScreen(adapters, ticket, n))) return; }
+  // A watch files a fix only after he ruled on it, so it merges, unless the fix ticket's own text asks him for a look.
+  if (isWatchFix(db, ticket.id)) { if (!asksOwner(ticket)) return; }
   else if (!ticket.roles?.includes('owner-review')) return;
   const approval = `merge:${ticket.id}:${n}`;
   const q = db.entries(ticket.id, 'question').findLast(e => e.body?.approval === approval);
@@ -56,13 +58,7 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
   throw Object.assign(new Error(`pull request ${n} waits for the owner's yes`), { blocked: true, question: { approval, class: 'brand',
     text: 'This change is for your look. Merge it?', body: `${ticket.title ?? ticket.id}`,
     choices: [{ label: 'Merge it', description: 'The change goes live as shown.' }, { label: 'Do not merge', description: 'With a note, the work goes back to be fixed. With no note, the run stops.' }],
-    suggestion: 'Do not merge', evidence: [`pull request ${n}`], files: dir ? make.attachments.map(f => resolvePath(dir, f)) : [], ...(kept.length ? { attachments: kept } : {}) } });
-}
-
-async function changesScreen(adapters, ticket, n) {
-  let files = null;
-  try { files = await (adapters.githubFor?.(ticket) ?? adapters.github)?.files?.(n); } catch { files = null; }
-  return !Array.isArray(files) || files.some(f => SCREEN.test(f));
+    suggestion: 'Merge it', evidence: [`pull request ${n}`], files: dir ? make.attachments.map(f => resolvePath(dir, f)) : [], ...(kept.length ? { attachments: kept } : {}) } });
 }
 
 const REPORT_ROOM = 30_000; // characters of the children's reports a review reads, in all
