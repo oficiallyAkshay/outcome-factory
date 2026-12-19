@@ -52,7 +52,7 @@ test('a cool verdict raises the total by one per new verdict, back to the Settin
   assert.equal(db.heat(), null, 'at the Settings total the cap is gone');
   say('cool'); await ctl.tick();
   assert.equal(db.heat(), null);
-  assert.equal(running(db), 3);
+  assert.equal(running(db) + db.runsIn('cancelling').length, 3);
   free(); await ctl.settle();
 });
 

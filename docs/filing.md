@@ -26,6 +26,8 @@ You see why a ticket is not running without opening it.
   the team; with none, it is the tracker's first team.
 - One `repo:` label for each repository its tickets use. The labels pick its work stream: the one whose repositories hold
   them all. With none, or with labels that span work streams, it goes to the catch-all work stream, where nothing starts.
+- A parent in a work stream. The engine cannot stop a ticket written straight into the tracker without one; it names it in an
+  alarm half an hour later, because nothing would ever run it.
 
 ## Ticket
 
