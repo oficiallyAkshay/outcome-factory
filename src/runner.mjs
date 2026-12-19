@@ -263,8 +263,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // Every answer of the wrong shape goes back to the agent session that gave it, with the reason (the agent adapter's resume): the
     // agent keeps its context and redoes nothing. A fresh agent started for a send-back once redid a finished 2-hour run.
     const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...extra, ...sessionOf(db, ticket.id, run, step.id) } });
+    // A start (the first and each retry) counts one attempt; a send-back resumes the same start: the cut-off limit and the board's
+    // loop watch read attempts, and two send-backs once read as a loop.
+    db.setStep(run, sid, 'running');
     for (;;) {
-      db.setStep(run, sid, 'running');
       try {
         let out;
         if (step.kind === 'code') {
@@ -502,7 +504,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const back = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: e.sendBack, owner: e.ownerKey });
           if (back) return back;
         }
-        if (tries++ < (step.retries ?? 0)) continue;
+        if (tries++ < (step.retries ?? 0)) { db.setStep(run, sid, 'running'); continue; }
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail, fault: e?.reask ? faultKey(e.message) : null,
             text: e?.reask ?? `The ${step.id} step failed. Fix the cause in this branch, run only the test files of the files you changed, by path, and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
