@@ -1,7 +1,7 @@
 import { resolve as resolvePath } from 'node:path';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { raise, titled as split, titleFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
+import { raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { keep } from './pictures.mjs';
@@ -465,9 +465,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (unapplied.length && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
       throw reask(`the review's report offers no way to apply it`, `${askAgain(q.text ?? r.result, unapplied)} Send the whole RESULT line again.`);
     // A title that is too long or is no question goes back once; after that it is split at a sentence.
-    const long = titleFaults(q.text ?? r.result);
+    const long = [...titleFaults(q.text ?? r.result), ...readingFaults({ text: q.text ?? r.result, body: q.body })];
     if (long.length && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
-      throw reask(`the review's question title was refused: ${long.join('; ')}`, `${ASK_TITLE(long).replace('"result"', '"question.text"').replace('"body"', '"question.body"')} Your question was: ${String(q.text ?? r.result).slice(0, 1500)}`);
+      throw reask(`the review's question was refused: ${long.join('; ')}`, `${ASK_TITLE(long).replace('"result"', '"question.text"').replace('"body"', '"question.body"')} Your question was: ${String(q.text ?? r.result).slice(0, 1500)}`);
     await raise(db, ticket.id, { ...split({ text: q.text ?? r.result, body: q.body }), choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, commands: q.commands, change: q.change ?? null, ...(attachments.length ? { attachments } : {}) }, adapters, rules);
     return { verdict: 'ask', keepOpen: true };
   }

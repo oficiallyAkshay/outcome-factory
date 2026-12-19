@@ -10,7 +10,10 @@ import { draftProblems } from '../scripts/check-filing.mjs';
 import { auditCalls, producerPassStep, PRODUCERS_KEY, DONE_KEY } from '../src/proof-audit.mjs';
 import { createController } from '../src/controller.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { shapeFaults } from '../src/watch.mjs';
+import { shapeFaults, holdsWork } from '../src/watch.mjs';
+import { holdsNoWork } from '../src/stage.mjs';
+import { holdReason } from '../src/router.mjs';
+import { ask } from '../src/questions.mjs';
 
 const T0 = Date.UTC(2026, 11, 19, 9);
 const REPORT = 'Happen >= 1 before-and-after report; the report on this outcome; Clock every 5 minutes';
@@ -97,4 +100,41 @@ test('the engine runs the pass on its tick once the proof audit is done, and not
   await c.tick(); await c.settle();
   assert.equal(db.openQuestion('P').body.text, 'What produces the evidence of this proof line?');
   assert.equal(db.kv(PRODUCERS_KEY), '1');
+});
+
+test('a command run, output, status or reply on a named machine is read there: it has a producer', () => {
+  for (const s of ['read_state cswap_list run on the production Mac', 'swarmjanitor status on the production Mac', 'the probe reply on the dev Mac'])
+    assert.equal(fault(s), null, s);
+  assert.match(fault('a before-and-after report from a real run'), /names nothing that produces/);
+});
+
+test('a met proof line is never asked about: it needs no more evidence', async () => {
+  const db = open(':memory:', { now: () => T0 });
+  db.upsertTicket({ id: 'M', source: 'local', job: 'review', intent: 'open', title: 'Outcome M', body: `## Done when\n- Real run reports\n      Proof: ${REPORT}` });
+  db.judgeLines('M', null, [{ line: 1, state: 'met', value: 'ruled', evidence: 'e', method: 'm' }]);
+  assert.deepEqual(await producerPassStep(db, {}), []);
+  assert.equal(db.openQuestion('M'), null);
+});
+
+test('a producer question holds no work: the outcome\'s looks go on, and a newer question replaces it and owes it again', async () => {
+  const db = open(':memory:', { now: () => T0 });
+  db.upsertTicket({ id: 'P', source: 'local', job: 'review', intent: 'open', title: 'Outcome P', body: `## Done when\n- Real run reports\n      Proof: ${REPORT}` });
+  await producerPassStep(db, {});
+  const q = db.openQuestion('P');
+  assert.equal(q.body.producers, true);
+  assert.notEqual(db.ticket('P').stage, 'waiting', 'its stage is not waiting');
+  assert.deepEqual(db.workQuestionIds(), []);
+  assert.equal(holdsWork(db, 'P'), false);
+  assert.equal(holdReason(db, db.ticket('P'))?.code === 'question', false);
+  // One the engine asked before the mark is known by its title.
+  assert.equal(holdsNoWork({ text: 'What produces the evidence of these 2 proof lines?' }), true);
+  assert.equal(holdsNoWork({ text: 'Another question?' }), false);
+  // A run's own question is never lost to it; the producer question is owed again.
+  assert.equal(ask(db, 'P', { text: 'Keep or drop?', choices: [{ label: 'Keep', description: 'It stays.' }, { label: 'Drop', description: 'It goes.' }], suggestion: 'Keep', evidence: ['e'] }), 2);
+  assert.equal(db.openQuestion('P').round, 2);
+  assert.equal(db.kv(`${PRODUCERS_KEY}:P`), null);
+  assert.equal(db.kv(PRODUCERS_KEY), null);
+  assert.deepEqual(await producerPassStep(db, {}), [], 'owed while the newer question is open');
+  db.addEntry({ ticket: 'P', kind: 'answer', round: 2, key: 'a:P:2', body: { choice: 'Keep' } });
+  assert.deepEqual((await producerPassStep(db, {})).map(a => a.id), ['P']);
 });

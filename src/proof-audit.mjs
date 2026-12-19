@@ -5,7 +5,7 @@
 // After the audit, each review keeps it true: a review that finds a line needing proof with no Proof row writes one (proofRow).
 import { settled, isGate } from './router.mjs';
 import { PROOF_FORM, NEEDS_PROOF, readRow, producerFault, cadenceFault, shortRow } from './proof.mjs';
-import { withProofRow, changeProofRows } from './stage.mjs';
+import { withProofRow, changeProofRows, PRODUCERS_KEY } from './stage.mjs';
 import { raise } from './questions.mjs';
 
 export const DONE_KEY = 'proof-audit';
@@ -122,13 +122,14 @@ export async function proofAuditStep(db, { agent, tracker } = {}, { signal, pare
 // The producer pass (owner, 2026-12-19): once over the open outcomes, each live Proof row whose evidence nothing produces (src/proof.mjs
 // producerFault) is listed, and each outcome with one is asked once, one question for all its lines. An outcome with another question
 // open is asked on a later tick; the pass ends (kv proof-producers: the count asked) when each open outcome is asked or has none.
-export const PRODUCERS_KEY = 'proof-producers';
+export { PRODUCERS_KEY };
 const producerKey = id => `${PRODUCERS_KEY}:${id}`;
 
-// The proof lines of one outcome with no producer: { line, text, source, why }.
+// The proof lines of one outcome with no producer: { line, text, source, why }. A met line needs no more evidence, so nothing is
+// asked about it (live, 2026-12-19: a met ruling line was asked about).
 export function producerless(db, id) {
   const ticketOf = x => db.ticket(x);
-  return db.lines(id).filter(l => l.proof && !l.proof.reason).map(l => ({ line: l.line, text: l.text, source: l.proof.source, why: producerFault(l.proof, { ticketOf }) })).filter(l => l.why);
+  return db.lines(id).filter(l => l.proof && !l.proof.reason && l.state !== 'met').map(l => ({ line: l.line, text: l.text, source: l.proof.source, why: producerFault(l.proof, { ticketOf }) })).filter(l => l.why);
 }
 
 export async function producerPassStep(db, adapters = {}, { parentJob } = {}) {
@@ -145,7 +146,7 @@ export async function producerPassStep(db, adapters = {}, { parentJob } = {}) {
       body: ['Nothing would produce the evidence of these Proof rows, so the lines can never be met:', ...lines.map(l => `- Line ${l.line} (${l.text}): ${l.why}`)].join('\n'),
       suggestion: 'For each line, name the ticket that must produce the evidence (its id, with that duty in its own Done-when), or change the source to one the engine reads itself: a pull request, CI, a metric, or a file or command on a named machine.',
       evidence: lines.map(l => `Line ${l.line} reads its proof from "${l.source}".`),
-      class: 'other', quoted: true,
+      class: 'other', quoted: true, producers: true,
     }, adapters);
     db.kv(producerKey(o.id), JSON.stringify(lines));
     asked.push({ id: o.id, lines });

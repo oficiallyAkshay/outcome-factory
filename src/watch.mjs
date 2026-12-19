@@ -6,6 +6,7 @@ import { ruling, raise, titleBody } from './questions.mjs';
 import { dueOf as dateOf } from './due.mjs';
 import { fileChild } from './child.mjs';
 import { nextClock, readRow, producerFault, cadenceFault } from './proof.mjs';
+import { holdsNoWork } from './stage.mjs';
 
 const DAY = 86_400_000;
 export const RESULTS = ['met', 'wait', 'not met'];
@@ -619,7 +620,7 @@ export function applyWatchAnswer(db, id, policy = DEFAULT_POLICY, tracker = null
 // started it), or its looks keep failing. The interval is the time from the last good look to the next look it set. The alarm is
 // one question on the watcher, once per gap (keyed by the last good look), that never holds its looks, and the next good look closes it.
 // An open question that holds its ticket's work: any but a missed-look alarm.
-export const holdsWork = (db, id) => { const q = db.openQuestion(id); return !!q && !q.body?.missed; };
+export const holdsWork = (db, id) => { const q = db.openQuestion(id); return !!q && !holdsNoWork(q.body); };
 const missedKey = (id, last) => `missed:${id}:${last}`;
 const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 

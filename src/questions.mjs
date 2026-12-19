@@ -3,7 +3,7 @@
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
 import { approvalKey, refusal, KEY_SHAPES } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
-import { OPEN_RUN, stageFacts, stageOf } from './stage.mjs';
+import { OPEN_RUN, stageFacts, stageOf, holdsNoWork, producerAsk, PRODUCERS_KEY } from './stage.mjs';
 import { choiceFaults } from './choice-rules.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
 
@@ -50,7 +50,21 @@ export function titleFaults(text) {
   return [s.length > TITLE_CHARS && `the title has ${s.length} characters, more than ${TITLE_CHARS}`, s.includes('\n') && 'the title has more than one line',
     !s.endsWith('?') && 'the title is not a question'].filter(Boolean);
 }
-export const ASK_TITLE = faults => `Your question was refused: ${faults.join('; ')}. Give "result" as one short, whole question of at most ${TITLE_CHARS} characters (the title), and "body" as plain words: what you ask, why, and what each answer changes. Send the whole RESULT line again.`;
+// An agent's question is read at a glance (owner, 2026-12-19: "it should be simple, direct, factual, so should the body copy be").
+export const BODY_WORDS = 90, BODY_LINES = 6, SENTENCE_WORDS = 22;
+// A commit hash or fingerprint, whole or shortened: it means nothing to the reader.
+const HASH = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}\b|\b[0-9a-f]{4,}(?:…|\.{3})[0-9a-f]{4,}\b/i;
+const words = t => t.split(/\s+/).filter(Boolean).length;
+export function readingFaults({ text = '', body = '' } = {}) {
+  const b = String(body ?? '').trim(), lines = b.split('\n').map(l => l.trim()).filter(Boolean);
+  const longest = Math.max(0, ...lines.flatMap(l => l.split(/(?<=[.?!])\s+/)).map(words));
+  return [words(b) > BODY_WORDS && `the body has ${words(b)} words, more than ${BODY_WORDS}`,
+    lines.length > BODY_LINES && `the body has ${lines.length} lines, more than ${BODY_LINES}`,
+    longest > SENTENCE_WORDS && `a body sentence has ${longest} words, more than ${SENTENCE_WORDS}`,
+    HASH.test(`${text}\n${b}`) && 'the title or body shows a hash or fingerprint: name the thing in words and keep the hash in the evidence'].filter(Boolean);
+}
+export const PLAIN_ASK = 'Write it for someone who has not read the work: simple, direct, factual. One fact to a line: what happened, then what each answer changes.';
+export const ASK_TITLE = faults => `Your question was refused: ${faults.join('; ')}. Give "result" as one short, whole question of at most ${TITLE_CHARS} characters (the title), and "body" as at most ${BODY_LINES} short lines and ${BODY_WORDS} words. ${PLAIN_ASK} Send the whole RESULT line again.`;
 // An engine question: its whole words when they fit as a title, else the short ask as the title and the whole words in the body.
 export function titleBody(whole, short, body = '') {
   const detail = String(body ?? '').trim();
@@ -80,7 +94,7 @@ export function titled(q) {
 // quoted: the engine wrote the question and its text quotes other words (an error, a title); `choiceFaults` does not read it.
 // reports: the raw reports under a watch question (src/watch.mjs), kept apart from its body so the app can fold them away.
 // A pick, screen, approval or round-cap question is the engine's own too. Any other must give one choice for each thing.
-export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, commands = null, watch = null, missed = null, status = null, change = null, reports = null, class: cls, classes }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, commands = null, watch = null, missed = null, producers = false, status = null, change = null, reports = null, class: cls, classes }) {
   const detail = typeof body === 'string' ? body.replace(/\r/g, '').trim().slice(0, QUESTION_CHARS) : '';
   const cmds = commandsOf({ commands });
   if (cmds.length) text = plainTitle(text, cmds);
@@ -94,10 +108,13 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
   // The open-question check and the new question are one transaction: two asks at once make one question.
   return db.tx(() => {
     const open = db.openQuestion(ticket);
-    // A watcher's missed-look alarm (src/watch.mjs) gives way to any other question: that one says more, and the alarm comes again
-    // for the same gap only if no good look follows.
-    if (open?.body?.missed) db.addEntry({ ticket, kind: 'note', round: open.round, key: `settled:${ticket}:${open.round}`, body: { text: `Question ${open.round} is closed with no answer needed: a newer question replaces it.` } });
-    else if (open) return open.round;
+    // A question that holds no work (holdsNoWork) gives way to any other question: that one holds the work, and runs go on while the
+    // first waits, so a run's own question must not be lost to it. A watcher's missed-look alarm comes again for the same gap only if no
+    // good look follows; a producer question is owed again, and the producer pass asks it once this one is answered (src/proof-audit.mjs).
+    if (holdsNoWork(open?.body)) {
+      db.addEntry({ ticket, kind: 'note', round: open.round, key: `settled:${ticket}:${open.round}`, body: { text: `Question ${open.round} is closed with no answer needed: a newer question replaces it.` } });
+      if (producerAsk(open.body)) { db.kvDelete(`${PRODUCERS_KEY}:${ticket}`); db.kvDelete(PRODUCERS_KEY); }
+    } else if (open) return open.round;
     if (!suggestion || !(Array.isArray(evidence) ? evidence.length : evidence))
       throw Object.assign(new Error('a question needs a recommendation and its evidence'), { kind: 'fatal' });
     const faults = picks || screen || approval || cap || watch || missed || status || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi, report: documentsOf({ attachments }).length > 0 });
@@ -107,7 +124,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
     attachments = versioned(db, ticket, attachments, change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
-    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
+    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(producers ? { producers: true } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
     db.refreshStage(ticket);
     return round;
   });
@@ -352,7 +369,7 @@ const ENGINE_CHOICES = new Set(['Try again', 'Drop it', 'Drop the blocker', 'Kee
 export function aboutLook(q) {
   if (!q) return false;
   if (q.approval || pictured(q)) return true;
-  if (q.screen || q.cap || q.watch || q.missed || q.status || q.picks || q.commands?.length) return false;
+  if (q.screen || q.cap || q.watch || q.missed || producerAsk(q) || q.status || q.picks || q.commands?.length) return false;
   if (q.class && !['brand', 'other'].includes(q.class)) return false;
   return !(q.choices ?? []).some(c => ENGINE_CHOICES.has(c?.label ?? c));
 }

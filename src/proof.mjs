@@ -35,6 +35,9 @@ const POSTED = /\b(?:on|to|in|under)\s+(?:this|the)\s+(?:outcome|ticket|issue|ca
 // Sources the engine reads by itself, and the local ones among them, which also name the machine they are read on.
 const REMOTE = /https?:\/\/|\b(?:pull requests?|PRs?|commits?|merges?|merged|branch(?:es)?|CI|checks?|workflows?|GitHub|Actions|builds?|releases?|npm|registry|metrics?|PostHog|analytics|dashboards?|telemetry|uptime|pages?|site|URL|API|endpoints?|board|tracker|queue|engine|test suite|stars|clones|downloads|views)\b/i;
 const LOCAL = /\b(?:files?|logs?|history|commands?|scripts?|database|tables?|query)\b|`[^`]+`|(?:^|\s)~?\/[\w.-]/i;
+// A command's run, output, status or reply on a named machine is read there too (live, 2026-12-19: "read_state cswap_list run on the
+// production Mac" was asked about as produced by nothing).
+const RUN_ON = /\b(?:runs?|outputs?|status|repl(?:y|ies))\s+on\s+(?:the\s+|a\s+)?[\w.-]+/i;
 const MACHINE = /\bon\s+(?:the\s+|a\s+)?[\w.-]+/i;
 // Why a read proof ({ source }) has no producer, or null when it names one. ticketOf (optional): the engine's ticket by id, so a named
 // ticket the engine does not know, or one that ended, is refused too.
@@ -48,7 +51,7 @@ export function producerFault(proof, { ticketOf } = {}) {
   }
   const add = 'name the ticket that must produce it (its id, with that duty in its own Done-when), or a source the engine reads itself (a pull request, CI, a metric, or a file or command on a named machine)';
   if (POSTED.test(source)) return `the source "${source}" is posted on the outcome, and no ticket is named to post it: ${add}`;
-  if (REMOTE.test(source)) return null;
+  if (REMOTE.test(source) || RUN_ON.test(source)) return null;
   if (LOCAL.test(source)) return MACHINE.test(source) ? null : `the source "${source}" names a file or command but not the machine it is read on: say where, such as "on the dev Mac"`;
   return `the source "${source}" names nothing that produces its evidence: ${add}`;
 }

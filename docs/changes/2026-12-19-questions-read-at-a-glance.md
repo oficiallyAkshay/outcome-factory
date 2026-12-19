@@ -1,0 +1,1 @@
+A question from an agent or a review is now checked for plain reading: a body of at most 6 lines and 90 words, no sentence over 22 words, and no commit hash or fingerprint in the title or body. One that breaks this goes back to the agent once.
