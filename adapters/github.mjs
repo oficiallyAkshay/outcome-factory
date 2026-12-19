@@ -398,15 +398,20 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       return out.split(/\s+/)[0] || null;
     },
     // The commits that moved the base from `from` to `to` without a merged pull request: a direct push. A move that is no
-    // fast-forward (a force-push) or a deleted base is stray as a whole.
+    // fast-forward (a force-push) or a deleted base is stray as a whole. GitHub links a merge commit to its pull request some
+    // seconds after the merge (live, 2026-12-19: a pull request merged at 09:18:26, its commit read with none at 09:18:28), so a
+    // commit whose first line names a pull request that merged as this very commit is no push either.
     async strayOnBase(from, to) {
       if (!to) return [from];
       const c = await json('api', `${api}/compare/${from}...${to}`);
       if (c?.status !== 'ahead') return [to];
       const stray = [];
-      for (const { sha } of c.commits ?? []) {
+      for (const { sha, commit } of c.commits ?? []) {
         const prs = (await json('api', `${api}/commits/${sha}/pulls`)) ?? [];
-        if (!prs.some(p => p?.merged_at)) stray.push(sha);
+        if (prs.some(p => p?.merged_at)) continue;
+        const named = /\(#(\d+)\)$|^Merge pull request #(\d+) /.exec(String(commit?.message ?? '').split('\n')[0].trim());
+        const pr = named && await json('api', `${api}/pulls/${named[1] ?? named[2]}`).catch(() => null);
+        if (!(pr?.merged_at && pr.merge_commit_sha === sha)) stray.push(sha);
       }
       return stray;
     },

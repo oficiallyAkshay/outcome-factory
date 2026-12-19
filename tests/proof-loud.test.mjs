@@ -66,6 +66,15 @@ test('a late line files one fix ticket for its gap and asks nothing', async () =
   assert.equal(db.entries('G', 'question').length, 0);
 });
 
+// Live, 2026-12-19: a line met by a review before its Proof row was written is never looked at again, so it cannot turn late.
+test('a line already met never turns late, and files nothing', async () => {
+  const { db, clock, adapters } = world();
+  db.judgeLines('G', 'r1', [{ line: 1, state: 'met', value: 'matches' }, { line: 2, state: 'wait', next: T0 + 5 * DAY, value: 'no', method: 'read it' }]);
+  for (const t of [T0 + DAY + 31 * MIN, T0 + 3 * DAY]) { clock.now = t; await proofLooks(db, adapters); }
+  assert.notEqual(db.lines('G')[0].mark?.state, 'late');
+  assert.equal(fixes(db).length, 0, 'no fix ticket is filed');
+});
+
 test('late lines that share a source file one fix ticket', async () => {
   const two = `## Done when\n- Card cache matches Google [cache-matches]\n  ${PROOF}\n- Cards stay fresh [fresh]\n  Proof: Hold < 2; 3 days; Sambandh daily report; Clock daily 09:00\n- Other report [other]\n  Proof: Hold = 0; 3 days; Other report; Clock daily 09:00`;
   const clock = { now: T0 };

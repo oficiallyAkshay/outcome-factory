@@ -302,7 +302,7 @@ export function lineProofs(lines, samplesOf, now) {
   return lines.map((l, i) => {
     const from = l.mark?.from ?? null;
     const samples = l.proof ? samplesOf(l).map(({ line, ...s }) => s) : [];
-    const proofState = l.proof ? lineState(l.proof, samples.filter(x => from == null || x.made > from), now, { since: from ?? l.mark?.since ?? now }) : null;
+    const proofState = l.proof ? lineState(l.proof, samples.filter(x => from == null || x.made > from), now, { since: from ?? l.mark?.since ?? now, paused: l.state === 'met' }) : null;
     const s = l.proof?.trigger?.type === 'Clock' ? l.proof.trigger.schedule : null;
     const nextCheck = l.state === 'met' || l.proof?.trigger?.type === 'Event' ? null : s ? nextClock(s, now) : l.state === 'wait' ? l.next ?? null : null;
     return { ...l, samples, proofState, nextCheck, parents: tree[i].parents };
