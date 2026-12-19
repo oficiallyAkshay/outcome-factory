@@ -699,8 +699,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       changed('line');
     },
     // The readings a look returns for line `line`, each { value, made (ms or ISO time the proof was made), source?, unread?, reason? }:
-    // one sample entry each, so a reading returned again (a look after a pause, or out of order) is stored once. A reading whose
-    // source could not be read is stored unread, with no value, at the look's time when it names none. Returns how many were new.
+    // one sample entry each, so a reading returned again (a look after a pause, or out of order) is counted once; a read one returned
+    // again is kept as seen at this look (samples gives it `got`, the last look that returned it: a Clock line read today is not late,
+    // whatever day its proof was made). A reading whose source could not be read is stored unread, with no value, at the look's time
+    // when it names none. Returns how many were new.
     addSamples(outcome, line, readings) {
       const l = api.lines(outcome).find(x => x.line === line);
       if (!l) throw new Error(`${outcome} has no Done-when line ${line}`);
@@ -708,13 +710,23 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const unread = r.unread === true, made = madeAt(r.made ?? (unread ? now() : undefined));
         if (!Number.isFinite(made)) throw new Error(`a reading of ${outcome} line ${line} has no time its proof was made`);
         const body = { line: sampleLine(l), value: unread ? null : r.value ?? null, source: r.source ?? l.proof?.source ?? null, made, ...(unread ? { unread: true, reason: r.reason ?? null } : {}) };
-        return n + (api.addEntry({ ticket: outcome, kind: 'sample', key: `${samplePrefix(outcome, l)}${made}`, body }) ? 1 : 0);
+        const key = `${samplePrefix(outcome, l)}${made}`;
+        if (api.addEntry({ ticket: outcome, kind: 'sample', key, body })) return n + 1;
+        if (!unread) api.addEntry({ ticket: outcome, kind: 'sample', key: `${key}@${now()}`, body });
+        return n;
       }, 0));
     },
-    // A line's samples, oldest proof first.
+    // A line's samples, oldest proof first, each once with `got`: the last time a look returned it.
     samples(outcome, line) {
       const l = api.lines(outcome).find(x => x.line === line);
-      return l ? api.keyed(samplePrefix(outcome, l)).map(e => e.body).sort((a, b) => a.made - b.made) : [];
+      if (!l) return [];
+      const by = new Map();
+      for (const e of api.keyed(samplePrefix(outcome, l))) {
+        const k = e.key.split('@')[0], was = by.get(k);
+        if (!was) by.set(k, { ...e.body, got: e.at });
+        else was.got = Math.max(was.got, e.at);
+      }
+      return [...by.values()].sort((a, b) => a.made - b.made);
     },
     addEntry(e) {
       assertValid('entry', e);

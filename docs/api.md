@@ -130,10 +130,11 @@ is sent back. A look that finds a line with no Proof row that merged code alone 
 comment on the outcome that lists each line and the call made.
 
 `GET /api/tickets/:id` gives each line its proof in one shape (`LineProof` in docs/openapi.json): `proof` (the spec, `{ reason }`, or
-null), `samples` (its readings `{ value, made, source, unread?, reason? }`, oldest first; `[]` with no proof), `proofState` (`{ state,
+null), `samples` (its readings `{ value, made, source, got, unread?, reason? }`, oldest first, each once; `got` is the last look that
+returned it; `[]` with no proof), `proofState` (`{ state,
 count, needed, reason, gap? }` counted now from the spec and the samples as the engine counts them; `state` is `needs proof`,
-`checking`, `met`, `failed` or `late`, and failed (a reading missed the target) is never merged with late (no reading came in time, or
-the source could not be read); null with no proof), `nextCheck` (ms: a Clock line's next scheduled time plus 30 minutes, else the next
+`checking`, `met`, `failed` or `late`, and failed (a reading missed the target) is never merged with late (no reading came in time, counted from
+the last look that returned one, not from when its proof was made; or the source could not be read); null with no proof), `nextCheck` (ms: a Clock line's next scheduled time plus 30 minutes, else the next
 look of a line at wait; null for a met line, an Event line, which is checked when its event comes, and a line with no look due) and
 `parents` (the numbers of the lines its After row names; `[]` for none). A line with no proof gives the same fields, empty.
 `GET /api/tickets` keeps the plain line records, without `samples`, `proofState`, `nextCheck` and `parents`.
