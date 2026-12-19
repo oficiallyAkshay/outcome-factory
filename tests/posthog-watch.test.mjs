@@ -52,7 +52,7 @@ const USAGE = [
   usage('onboarding_step', 46.8, 'inst-b', { step: 'welcome' }), usage('onboarding_finished', 46, 'inst-b'),
   // Setup left unfinished: steps and no onboarding_finished within 24 hours.
   usage('onboarding_step', 60, 'inst-c', { step: 'welcome' }), usage('onboarding_step', 59, 'inst-c', { step: 'connect' }),
-  // A stall: 3 summaries over 16 hours, ready work, no slot used, 1 ticket done.
+  // Daily summaries that read as a stall: 3 over 16 hours, ready tickets, no slot used, 1 ticket done. No finding: see below.
   summary(40, 'inst-a', { done: 1266 }), summary(34, 'inst-a', { done: 1267 }), summary(23.5, 'inst-a', { done: 1267 }),
   // Slow runs: the middle run took 19 hours, 3 runs, none done.
   usage('daily_usage', 15, 'inst-b', { engine_up: true, paused: false, slots_used: 0, run_median_ms: 69_635_646, runs: 3, done_24h: 0 }),
@@ -76,7 +76,6 @@ const EXPECTED = {
   'app_fault:engine-death': [1, 1, 2],
   'onboarding_step:onboarding-loop': [1, 1, 3],
   'onboarding_step:onboarding-left': [1, 1, 1],
-  'daily_usage:stall': [1, 1, 3],
   'daily_usage:slow-runs': [1, 1, 1],
 };
 
@@ -94,6 +93,14 @@ test('recorded PostHog answers turn each fault kind into one finding with the pl
   assert.match(by['engine_fault:crash:src/engine.mjs#tick'].detail, /Fix: change tick in src\/engine\.mjs/);
   assert.match(by['engine_fault:crash:src/engine.mjs#tick'].detail, /explains 1 engine stop/, 'the claimed engine death joins the crash');
   assert.match(by['engine_fault:loop'].detail, /no cause place/, 'a place that only detects is an evidence finding');
+});
+
+// The stage count "ready" holds blocked, held, unplaced and off-lane tickets too, so daily summaries cannot tell a stall from a
+// board with nothing it may start (live, 2026-12-14: 353 ready, 0 slots used for 2 days, and the planner picked nothing). Only the
+// engine's own idle report, which runs the planner, is a stall.
+test('daily summaries with ready tickets and no slot used make no stall finding: the engine idle report is the stall', () => {
+  const rows = [0, 6, 12, 18, 24, 30, 36, 42, 48].map(h => summary(60 - h, 'inst-a', { ready: 353, done: 1517 }));
+  assert.deepEqual(findingsOf([], rows, { now: T0 }).map(f => f.fingerprint), []);
 });
 
 test('test events make the same findings but add 0 to installs and events', () => {
