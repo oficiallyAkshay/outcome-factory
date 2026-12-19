@@ -10,7 +10,17 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 // The screen (an added line stops the push, a question never quotes one) and the leak scan (a tracked file fails the check) read this one list.
-export const KEY_SHAPES = [/\b(sk|ghp|gho|lin_api|xox[bp])[_-][A-Za-z0-9]{16,}/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/];
+export const KEY_SHAPES = [
+  /\b(sk|ghp|gho|lin_api|xox[bp])[_-][A-Za-z0-9]{16,}/,
+  /\bsk-(?:ant|proj)-[A-Za-z0-9_-]{20,}/, // Anthropic, OpenAI project keys
+  /\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}/, // Stripe secret and restricted keys
+  /\bgithub_pat_[A-Za-z0-9_]{22,}/, /\bgh[pousr]_[A-Za-z0-9]{30,}/, // GitHub fine-grained and classic tokens
+  /\bnpm_[A-Za-z0-9]{30,}/,
+  /\bxox[abpr]-[A-Za-z0-9-]{10,}/, // Slack
+  /\bAKIA[0-9A-Z]{16}\b/, // AWS access key id
+  /\bAIza[0-9A-Za-z_-]{35}/, // Google API key
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+];
 
 // Both screens read this one git log. The agent writes this repository's refs and config, so nothing it can set may change the read: no replace refs or grafts, fixed prefixes and encoding.
 // Each commit opens with its id, then its author and committer lines, then its message, so a stop names the commit and field it hit.
