@@ -219,6 +219,10 @@ const commands = {
     let why = await standDown({ except });
     // The last engine is still stopping: wait for it, a little past its own 60 s limit.
     for (const end = Date.now() + 70_000; why && isStopping() && Date.now() < end; why = await standDown({ except })) await new Promise(ok => setTimeout(ok, 500));
+    // Under a supervisor (the Mac app, the service) an end it did not ask for is a crash: the app reported each stand-down as
+    // the engine dying. So a supervised start waits beside the other engine instead, and takes over once that one is gone.
+    if (why && process.env.OF_SUPERVISED === '1') console.log(`${why}; waiting for it to end`);
+    while (why && process.env.OF_SUPERVISED === '1') { await new Promise(ok => setTimeout(ok, 2000)); why = await standDown({ except }); }
     if (why) return console.log(why);
     process.once('exit', () => release());
     // Engine faults to PostHog (src/faults.mjs), only with usage sharing on: a hard exit leaves a crash marker, sent at the next start.
