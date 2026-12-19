@@ -134,6 +134,7 @@ const ASIDE = {
   cap: [plain('Go on with more review rounds, or stop?', 'other', ['Go on', 'Stop'], { cap: true })],
   watch: [plain('Watch 30 more days, or stop watching?', 'other', ['Watch 30 more days', 'Stop watching'], { watch: [1] })],
   missed: [plain('Keep watching, or stop watching?', 'other', ['Keep watching', 'Stop watching'], { missed: 1 })],
+  producers: [plain('What produces the evidence of this proof line?', 'other', ['Name a ticket', 'Change the source'], { producers: true })],
   status: [plain('What does the status "Parked" mean?', 'other', ['held', 'open'], { status: { source: 'linear', name: 'Parked' } })],
   screen: [plain('Let this change go out?', 'other', ['Approve', 'Refuse'], { screen: 'k' })],
   picks: [plain('Which of these findings should be fixed?', 'other', ['One', 'Two'], { picks: [{ key: 'one', text: 'One' }, { key: 'two', text: 'Two' }] })],
