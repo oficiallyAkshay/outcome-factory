@@ -7,7 +7,6 @@
  "mode":{"type":"string","enum":["live","off"]},
  "description":{"type":"string","maxLength":2000},
  "abilities":{"type":"array","items":{"type":"string","minLength":1,"maxLength":300}},
- "outcomes":{"type":"array","items":{"type":"string","minLength":1,"maxLength":200}},
  "jobs":{"type":"array","items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100}},
  "min":{"type":"integer","minimum":0},"rank":{"type":"number"}}
 }

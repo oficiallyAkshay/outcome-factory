@@ -8,11 +8,12 @@ import { layoutOf } from '../src/lanes.mjs';
 import { schedule, explainer } from '../src/router.mjs';
 import { OWED_INTENT } from '../src/stage.mjs';
 
-const L = layoutOf([{ id: 'oss', slots: 3, mode: 'live', outcomes: ['O', 'P'] }], 3, []);
+const L = layoutOf([{ id: 'oss', slots: 3, mode: 'live' }], 3, []);
+const LISTED = ['O', 'P', 'S']; // the outcomes labelled stream:oss
 const rules = { repos: ['web', 'api'] };
 const board = (...rows) => {
   const db = open();
-  for (const [id, parent, extra = {}] of rows) db.upsertTicket({ id, parent, source: 'local', title: id, job: 'build', blockers: [], ...extra });
+  for (const [id, parent, extra = {}] of rows) db.upsertTicket({ id, parent, source: 'local', title: id, job: 'build', blockers: [], ...(LISTED.includes(id) ? { labels: ['stream:oss'] } : {}), ...extra });
   return db;
 };
 
@@ -243,7 +244,7 @@ test('the repository a ticket names first leads its repository question', () => 
 // OSS-2427 was asked "Which repository" with Drop it as its only choice: nothing in it or beside it named one (2026-12-12).
 // With nothing named and nothing near, the question offers the repositories of the outcome's work stream.
 test('with nothing named or near, the repository question offers the work stream\'s repositories', async () => {
-  const S = layoutOf([{ id: 'oss', key: 'repo', values: ['web', 'api'], slots: 3, mode: 'live', outcomes: ['O'] }], 3, []);
+  const S = layoutOf([{ id: 'oss', key: 'repo', values: ['web', 'api'], slots: 3, mode: 'live' }], 3, []);
   const db = board(['O', null, { job: 'review' }], ['O-1', 'O', { title: 'Make the restart gentle' }]);
   await unstick(db, S, {}, rules);
   const q = db.openQuestion('O-1')?.body;
@@ -271,4 +272,49 @@ test('a ticket with no repository at intake gets one flag that names the field, 
   assert.equal(db.entries('O-1', 'instruction').length, 0, 'no send-back');
   db.upsertTicket({ id: 'O-1', source: 'local', repo: 'api' });
   assert.ok(schedule(db, L).some(p => p.ticket.id === 'O-1'), 'a repository lifts the flag');
+});
+
+// A top ticket with no children is an outcome filed as one ticket: spanning repositories, it is split, never asked for one.
+import { local } from '../adapters/tracker/local.mjs';
+
+test('a top ticket that names two repositories gets one child per repository and is never asked for one', async () => {
+  const db = board(['S', null, { body: 'Change web and api together.' }]);
+  const tracker = local({ db });
+  await unstick(db, L, { tracker }, rules);
+  await unstick(db, L, { tracker }, rules);
+  const kids = db.children('S');
+  assert.deepEqual(kids.map(k => k.repo).sort(), ['api', 'web']);
+  assert.equal(db.ticket('S').job, 'review', 'it is their outcome now');
+  assert.equal(db.openQuestionIds().length, 0);
+  assert.ok(!schedule(db, L).some(p => p.ticket.id === 'S'), 'the outcome waits for its tickets');
+  assert.ok(schedule(db, L).some(p => p.ticket.id === kids[0].id), 'its tickets build');
+});
+
+test('two repo: labels on a top ticket split it the same way', async () => {
+  const db = board(['S', null, { job: null, labels: ['stream:oss', 'repo:web', 'repo:api'] }]);
+  await unstick(db, L, { tracker: local({ db }) }, rules);
+  assert.deepEqual(db.children('S').map(k => k.repo).sort(), ['api', 'web']);
+});
+
+test('a top ticket that names no repository asks which repositories; two picked file one child each', async () => {
+  const db = board(['S', null]);
+  const tracker = local({ db });
+  await unstick(db, L, { tracker }, rules);
+  assert.match(db.openQuestion('S').body.text, /Which repositories/);
+  assert.equal(db.openQuestion('S').body.multi, true);
+  answer(db, 'S', { round: 1, text: 'web, api' });
+  await unstick(db, L, { tracker }, rules);
+  assert.deepEqual(db.children('S').map(k => k.repo).sort(), ['api', 'web']);
+  assert.equal(db.ticket('S').repo, null);
+});
+
+test('children added by hand close an open "which repository" question with a note, and lift its hold', async () => {
+  const db = board(['S', null]);
+  await unstick(db, L, {}, rules);
+  assert.ok(db.openQuestion('S'));
+  db.upsertTicket({ id: 'S-1', parent: 'S', source: 'local', title: 'S-1', job: 'build', repo: 'web', blockers: [] });
+  db.upsertTicket({ id: 'S', source: 'local', job: 'review' });
+  await unstick(db, L, {}, rules);
+  assert.equal(db.openQuestion('S'), null);
+  assert.match(db.keyed('settled:S:').at(-1).body.text, /1 child ticket/);
 });

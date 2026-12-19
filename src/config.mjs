@@ -3,7 +3,7 @@ import { join, dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { assertValid, SCHEMAS } from './schema.mjs';
-import { layoutOf, checkLanes, withLanes, KEYS, MODES } from './lanes.mjs';
+import { layoutOf, checkLanes, withLanes, byLabel, KEYS, MODES } from './lanes.mjs';
 import { resolvePolicy } from './policy.mjs';
 import { httpError } from './http-error.mjs';
 import { FILING_RUNBOOK } from './filing.mjs';
@@ -11,6 +11,28 @@ import { REPORT_RUNBOOK, REPORT_INDEX } from './report.mjs';
 import { POSTHOG_RUNBOOK, GROUP_INDEX } from './posthog-watch.mjs';
 
 const installedWeb = () => process.env.OF_ENGINE_HOME ? join(dirname(resolve(process.env.OF_ENGINE_HOME)), 'web', 'current') : null;
+
+// An earlier config listed a lane's outcomes in it (lanes[].outcomes). Membership is now each outcome's stream:<id> label
+// (src/router.mjs), so a list is taken out before the schema reads the config and handed on as { stream: [ids] }: the serving engine
+// writes each as a label once (src/unstick.mjs moveStreamLists) and then drops the lists from the file (dropStreamLists).
+function takeStreamLists(raw) {
+  const out = {};
+  for (const l of Array.isArray(raw?.lanes) ? raw.lanes : []) {
+    if (!l || !('outcomes' in l)) continue;
+    if (!l.catchAll && Array.isArray(l.outcomes) && l.outcomes.length) out[l.id] = l.outcomes.filter(o => typeof o === 'string' && o);
+    delete l.outcomes;
+  }
+  return out;
+}
+
+// The config file with every lane's outcomes list removed; false when it held none.
+export function dropStreamLists(file) {
+  const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
+  if (!(raw.lanes ?? []).some(l => l && 'outcomes' in l)) return false;
+  takeStreamLists(raw);
+  writeConfig(file, raw);
+  return true;
+}
 
 export const DEFAULTS = Object.fromEntries(['port', 'slots'].map(k => [k, SCHEMAS.config.properties[k].default]));
 
@@ -51,7 +73,8 @@ export function loadConfig(file, { job = false } = {}) {
   const path = resolve(file);
   const base = dirname(path);
   const text = readFileSync(path, 'utf8');
-  const cfg = assertValid('config', JSON.parse(text));
+  const parsed = JSON.parse(text), streamLists = takeStreamLists(parsed);
+  const cfg = assertValid('config', parsed);
   const runbooks = readDir(join(base, cfg.runbooks ?? 'runbooks'), 'runbook', job);
   if (!runbooks[FILING_RUNBOOK.id]) runbooks[FILING_RUNBOOK.id] = structuredClone(FILING_RUNBOOK); // the filing-only run of an outcome with picks waiting (src/filing.mjs)
   // The PostHog watcher's look (src/posthog-watch.mjs); its group step reads the config's index/group.md, else the engine's own copy.
@@ -72,7 +95,7 @@ export function loadConfig(file, { job = false } = {}) {
   }
   const layout = layoutOf(withLanes(cfg.lanes), cfg.slots ?? DEFAULTS.slots, cfg.pools ?? []);
   return {
-    ...cfg, text, base, runbooks, workflows,
+    ...cfg, text, base, runbooks, workflows, streamLists,
     db: join(base, cfg.db ?? 'state/work.db'),
     snapshotCopyTo: cfg.snapshots?.copyTo ? resolve(base, cfg.snapshots.copyTo) : null,
     slots: layout.total, machineSlots: layout.cap, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key,
@@ -176,8 +199,8 @@ export function saveLanes(file, body) {
   if (!Array.isArray(body.lanes)) throw httpError(400, 'lanes must be a list');
   const raw = JSON.parse(readFileSync(path, 'utf8'));
   const old = Object.fromEntries([...(raw.lanes ?? []), ...(raw.pools ?? [])].map(x => [x.id, x]));
-  // A lane by outcomes cannot be written as a row without losing its outcomes, rank, min and jobs, and its outcomes would have no lane.
-  for (const l of raw.lanes ?? []) if (l.outcomes?.length) throw httpError(400, `lane ${l.id} is a lane by outcomes: edit the config file, this editor would drop its outcomes`);
+  // A lane by label (no key) cannot be written as a row: the editor would give it a key, and drop its rank, min and jobs.
+  for (const l of raw.lanes ?? []) if (byLabel(l)) throw httpError(400, `lane ${l.id} is a lane by label: edit the config file, this editor would drop its rank, min and jobs`);
   const keep = id => Object.fromEntries(['description', 'abilities', 'mode'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]]));
   const other = body.lanes.find(l => l?.key !== undefined && l.key !== body.key);
   if (other) throw httpError(400, `lanes mix key kinds: ${body.key} and ${other.key}; use one kind per install`);

@@ -64,6 +64,6 @@ Draw a wire from the blocker to the waiting ticket.
 
 1. Tie each ticket to its line (1 is the first). The tracker cannot hold this; the engine does:
    `PUT /api/tickets/<id>/line` with `{"line": 1}`.
-2. A new top-level outcome needs no listing: the engine reads it on its next pull. List it in a work stream's `outcomes` only to
-   put it in that stream instead of the one its `repo:` label picks.
+2. A new top-level outcome needs no listing: the engine reads it on its next pull. Give it a `stream:<work stream id>` label to
+   put it in that stream instead of the one its `repo:` label picks. With neither, the engine asks which stream runs it.
 3. Check: `node scripts/check-filing.mjs <outcome id>`. Fix every line it prints: a ticket filed in Backlog or another state the engine never runs fails it. Never report the work filed until it passes. `--board` checks the whole board: every open outcome with tickets, and every open work ticket outside one.

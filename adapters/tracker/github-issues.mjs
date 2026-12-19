@@ -65,6 +65,13 @@ export function githubIssues({
   }
   const addLabels = async (nid, names) => names.length && gql(`mutation($i:AddLabelsToLabelableInput!){addLabelsToLabelable(input:$i){clientMutationId}}`, { i: { labelableId: nid, labelIds: await Promise.all(names.map(labelId)) } });
   const dropLabels = async (nid, names) => names.length && gql(`mutation($i:RemoveLabelsFromLabelableInput!){removeLabelsFromLabelable(input:$i){clientMutationId}}`, { i: { labelableId: nid, labelIds: await Promise.all(names.map(labelId)) } });
+  // One label of a kind (repo:, stream:) on an issue: any other label of that kind goes.
+  const setOne = async (id, kind, v) => {
+    const i = await issue(id);
+    if (!i) throw new Error(`github-issues: no issue ${id} in ${repo}`);
+    await dropLabels(i.id, labelsOf(i).filter(l => l.toLowerCase().startsWith(kind) && l !== `${kind}${v}`));
+    if (!labelsOf(i).includes(`${kind}${v}`)) await addLabels(i.id, [`${kind}${v}`]);
+  };
   const update = (nid, input) => gql(`mutation($i:UpdateIssueInput!){updateIssue(input:$i){issue{id}}}`, { i: { id: nid, ...input } });
 
   const api = {
@@ -94,8 +101,8 @@ export function githubIssues({
       });
     },
     // create files an issue with the ready label, so it starts, as a Linear ticket filed in Todo does.
-    async create({ title, body, parent, blockers = [], job = null, kind = 'work', repo: tRepo = null, roles = [] }) {
-      const names = [...fileLabels({ kind, job, repo: tRepo, roles, defaultJob, gateLabels }), readyLabel];
+    async create({ title, body, parent, blockers = [], job = null, kind = 'work', repo: tRepo = null, stream = null, roles = [] }) {
+      const names = [...fileLabels({ kind, job, repo: tRepo, stream, roles, defaultJob, gateLabels }), readyLabel];
       const input = { repositoryId: await repositoryId(), title, ...(body ? { body } : {}), ...(names.length ? { labelIds: await Promise.all(names.map(labelId)) } : {}),
         ...(parent ? { parentIssueId: await nodeId(parent) } : {}) };
       const id = idOfNum((await gql(`mutation($i:CreateIssueInput!){createIssue(input:$i){issue{number}}}`, { i: input })).createIssue.issue.number);
@@ -137,12 +144,8 @@ export function githubIssues({
       return withAsked(labelsOf(i).filter(l => l.startsWith('role:')).map(l => l.slice(5)), { title: i.title, body: i.body });
     },
     // The ticket's repository as its repo:<name> label; any other repo: label goes.
-    async setRepo(id, r) {
-      const i = await issue(id);
-      if (!i) throw new Error(`github-issues: no issue ${id} in ${repo}`);
-      await dropLabels(i.id, labelsOf(i).filter(l => l.toLowerCase().startsWith('repo:') && l !== `repo:${r}`));
-      if (!labelsOf(i).includes(`repo:${r}`)) await addLabels(i.id, [`repo:${r}`]);
-    },
+    async setRepo(id, r) { await setOne(id, 'repo:', r); },
+    async setStream(id, s) { await setOne(id, 'stream:', s); },
     // A move to one of the five statuses. Ready reopens and adds the label; Open reopens and takes it off; the others close with their reason.
     async moveTo(id, status) {
       const want = statusKey(status), i = await issue(id);

@@ -67,17 +67,20 @@ the slots of every lane and pool.
 | --- | --- |
 | `id` | The lane name. |
 | `key` | What the lane filters on: `repo` (an outcome's repository) or `team` (its tracker team). One kind per install. |
-| `values` | The repositories or teams of this lane. A value is in one lane only. |
+| `values` | The repositories or teams of this lane. A value is in one lane only. A lane with no `key` and no `values` holds only the outcomes labelled for it; such lanes share the machine total (`slots`). |
 | `catchAll` | `true` for the one lane that takes every outcome no other lane names. It has no `key` or `values`. |
 | `slots` | How many of this lane's tickets run at the same time. |
 | `mode` | `live` (the default) or `off`. See `outcome-factory lane`. |
 
-An outcome lives in one lane. A lane that lists it in `outcomes` keeps it. Else the outcome's own `repo:` label (or its
+An outcome lives in one lane. Its `stream:<lane id>` label puts it in that lane, keyed or not. Else the outcome's own `repo:` label (or its
 `team`) picks the lane whose `values` hold it. An outcome that spans repositories carries one `repo:` label for each, and
 the lane whose `values` hold them all takes it. An outcome with no repository label, or with labels in two lanes, goes to
-the catch-all lane, whatever repositories its tickets use, and its tickets do not start there. An outcome never takes a repository from
+the catch-all lane, whatever repositories its tickets use, and its tickets do not start there. On a board with other lanes, each open
+outcome in the catch-all asks you once "Which work stream runs this?", with the live lanes as choices; your answer is written as its
+`stream:` label. A `stream:` or `repo:` label added in the tracker closes the question. A config of an earlier version that lists
+outcomes in a lane (`outcomes`) is moved once at the start: each listed outcome gets the `stream:` label, and the lists leave the file. An outcome never takes a repository from
 `tracker.teamRepos` or from a guess, and the engine writes no `repo:` label on it. An outcome filed from your picks on
-another outcome sits beside that outcome and is placed by its own label too. A child outcome with no lane of its own takes
+another outcome sits beside that outcome and is filed with its `stream:` label. A child outcome with no lane of its own takes
 the lane of the outcome above it. Adding or changing tickets never moves an outcome to another lane. An outcome that is no
 ticket (`outcomeFrom: "project"`) takes the most common repository among its tickets. All its build tickets run in that lane. Inside a lane, free slots go to outcomes by their
 `order` (creation order, until the web page moves one). One outcome waits on another only through a blocker
