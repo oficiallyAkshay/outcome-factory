@@ -85,6 +85,20 @@ test('base-guard: a base moved only by merged pull requests during an agent step
   assert.equal(res.state, 'done');
 });
 
+// Live, 2026-12-19: a pull request merged at 09:18:26 and the commit's pull request list, read at 09:18:28, was still empty.
+test('base-guard: a merge commit GitHub has not linked to its pull request yet is no fault; a message that only names one is', async () => {
+  const { g } = adapter(mkdtempSync(join(tmpdir(), 'of-base-guard-')), line => {
+    if (line.includes('/compare/')) return { status: 'ahead', commits: [
+      { sha: 'm1', commit: { message: 'Split the upkeep (#4709)\n\nbody' } },
+      { sha: 'm2', commit: { message: 'A push that names a merged pull request (#4709)' } },
+      { sha: 'm3', commit: { message: 'straight to main' } }] };
+    if (/\/commits\/\w+\/pulls/.test(line)) return []; // not linked yet
+    if (line.includes('/pulls/4709')) return { number: 4709, merged_at: '2026-12-19T09:18:26Z', merge_commit_sha: 'm1' };
+    return null;
+  });
+  assert.deepEqual(await g.strayOnBase('aaa', 'm3'), ['m2', 'm3']);
+});
+
 test('base-guard: a force-push or a deleted base is stray as a whole', async () => {
   const { g } = adapter(mkdtempSync(join(tmpdir(), 'of-base-guard-')), line => (line.includes('/compare/') ? { status: 'diverged', commits: [] } : null));
   assert.deepEqual(await g.strayOnBase('aaa', 'bbb'), ['bbb']);
