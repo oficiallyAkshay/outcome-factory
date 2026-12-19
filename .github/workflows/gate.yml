@@ -15,6 +15,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         node: [22, 24]
+        # The macOS legs are the slowest: a pull request runs macOS on one Node version, a push to main runs both.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}
+            node: 22
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
