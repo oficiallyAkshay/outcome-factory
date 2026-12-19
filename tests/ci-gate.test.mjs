@@ -1,7 +1,7 @@
 // Required-check hygiene: the branch rule requires one check, `gate`. These tests lock what keeps that one name honest.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const dir = fileURLToPath(new URL('../.github/workflows/', import.meta.url));
@@ -67,12 +67,7 @@ test('ci-gate: a pull request starts 3 test legs, ubuntu on both Node versions a
   assert.equal(legsOn('push').length, 4);
 });
 
-test('ci-gate: one ubuntu leg installs Playwright with Chromium and sets PLAYWRIGHT_MODULE, so the browser scene tests run', () => {
-  const t = block(gate, 'test');
-  const step = t.match(/- if: matrix\.os == 'ubuntu-latest' && matrix\.node == (\d+)\n\s+run: \|\n([\s\S]*?)\n\s+- run: npm test/);
-  assert.ok(step, 'one ubuntu leg has a browser step before npm test');
-  assert.match(step[2], /npm install --prefix "\$RUNNER_TEMP\/pw"[^\n]* playwright@\d+\.\d+\.\d+/, 'Playwright is pinned and kept out of the repository');
-  assert.match(step[2], /playwright" install --with-deps --only-shell chromium/);
-  assert.match(step[2], /PLAYWRIGHT_MODULE=\$RUNNER_TEMP\/pw\/node_modules\/playwright" >> "\$GITHUB_ENV"/);
-  assert.ok(legsOn('pull_request').includes(`ubuntu-latest ${step[1]}`), 'the browser leg runs on pull requests too');
+test('ci-gate: the gate has no browser lane; the browser scene tests were removed because they added about 2 minutes to each pull request', () => {
+  assert.doesNotMatch(gate, /playwright|PLAYWRIGHT_MODULE/i);
+  assert.equal(existsSync(new URL('./site-scenes-browser.test.mjs', import.meta.url)), false);
 });
