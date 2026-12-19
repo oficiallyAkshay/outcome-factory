@@ -17,12 +17,14 @@ export function verify(secret, raw, signature) {
   return timingSafeEqual(want, Buffer.from(got, 'hex'));
 }
 
-export const readRaw = req => new Promise((ok, no) => {
+export const readRaw = req => readBytes(req).then(b => b.toString('utf8'));
+// The body as bytes, at most `limit` of them (a file the app attaches: src/attachments.mjs).
+export const readBytes = (req, limit = LIMIT) => new Promise((ok, no) => {
   const parts = []; let n = 0;
   // Over the limit: keep the socket and drain the rest unstored, so the 413 reaches the client. The reply does not close the connection:
   // a close while the client still writes resets the socket (ECONNRESET on Node 24) and the client never sees the 413.
-  req.on('data', d => { n += d.length; if (n > LIMIT) { parts.length = 0; no(Object.assign(new Error('too large'), { status: 413, code: 'payload_too_large' })); } else parts.push(d); });
-  req.on('end', () => ok(Buffer.concat(parts).toString('utf8')));
+  req.on('data', d => { n += d.length; if (n > limit) { parts.length = 0; no(Object.assign(new Error('too large'), { status: 413, code: 'payload_too_large' })); } else parts.push(d); });
+  req.on('end', () => ok(Buffer.concat(parts)));
   req.on('error', no); req.on('aborted', () => no(Object.assign(new Error('aborted'), { status: 400 })));
 });
 

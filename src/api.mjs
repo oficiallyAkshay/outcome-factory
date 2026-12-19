@@ -7,7 +7,8 @@ import { schedule, explainer, board, usage, workingRuns, outcomeKey } from './ro
 import { ringOf, ringText } from './ring.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
 import { readLayout, writeItem } from './layout.mjs';
-import { createHooks, trackerHealth, readRaw } from './intake.mjs';
+import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
+import { attach as attachFile, MAX_BYTES as ATTACH_BYTES } from './attachments.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
 import { planGoal, REVIEW_JOB } from './outcomes.mjs';
 import { totals } from './totals.mjs';
@@ -319,6 +320,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const key = `ui:${typeof b.key === 'string' && b.key ? b.key : `note:${randomUUID()}`}`;
       const added = db.addEvent({ key, source: 'ui', type: 'note', ticket: params.id, payload: { text: b.text } });
       json(res, added ? 201 : 200, { key, added });
+    } },
+    // A file the person adds in the app (the answer box, the goal box): its own bytes, its type in content-type, its name in ?name=.
+    // It goes to the ticket in the tracker and reaches the agent of the ticket's next run (src/attachments.mjs).
+    { method: 'POST', path: '/api/tickets/:id/attachments', handler: async ({ params, url, req, res }) => {
+      const t = db.ticket(params.id);
+      if (!t) throw httpError(404, 'no ticket');
+      const name = url.searchParams.get('name');
+      if (!name?.trim()) throw httpError(400, 'name is required');
+      const data = await readBytes(req, ATTACH_BYTES);
+      json(res, 201, await attachFile(db, tracker, t, { name, type: req.headers['content-type'], data }));
     } },
     { method: 'PUT', path: '/api/tickets/:id/line', handler: async ({ params, req, res }) => {
       const b = await body(req);

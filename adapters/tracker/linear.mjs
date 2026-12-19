@@ -3,7 +3,7 @@
 // The interface every tracker adapter follows is in README.md next to this file; what every tracker does the same way (rate limits, read position, statuses, write-once, push) is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, ROLE_HOST } from '../../src/roles.mjs';
-import { stableId as idOf, statusMap, statusKey, ticketRules, limitedClient, writeOnce, outcomeScope, pullChanged, wholeEvery, pushStages, isBacklog, fitsOf, statusView, unpark } from './core.mjs';
+import { stableId as idOf, statusMap, statusKey, ticketRules, limitedClient, writeOnce, outcomeScope, pullChanged, wholeEvery, pushStages, isBacklog, fitsOf, statusView, unpark, putFile } from './core.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
@@ -44,10 +44,8 @@ export function linear({
     remainingHeader: 'x-ratelimit-requests-remaining', resetHeader: 'x-ratelimit-requests-reset',
     isLimited: (r, j) => r.status === 429 || !!j.errors?.some(e => e.extensions?.code === 'RATELIMITED'), errorsOf: j => j.errors?.map(e => e.message) ?? null });
   const gql = async (query, variables) => (await call({ query, variables })).data;
-
   // A write with a stable id: when it fails because an earlier try already made it (its answer was lost), the lookup finds it and the write counts as done; any other failure stands.
   const once = (mutation, variables, lookup, id) => writeOnce(() => gql(mutation, variables), async () => (await gql(`query($id:String!){${lookup}(id:$id){id}}`, { id }))?.[lookup]);
-
   // With a cursor the pull asks only for issues updated at or after it. Canceled issues come too, to map their stage.
   const FIELDS = `id identifier title description sortOrder priority createdAt updatedAt archivedAt state{name type} parent{identifier} project{name}
     labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier state{type}}}}`;
@@ -57,11 +55,9 @@ export function linear({
   // A link added or edited does not move its issue's updatedAt: the links changed since their own position name the issues to read again.
   const LINKS = `query($filter:AttachmentFilter,$after:String){attachments(first:100,after:$after,filter:$filter){pageInfo{hasNextPage endCursor} nodes{updatedAt issue{id}}}}`;
   const whole = wholeEvery(15 * 60_000, now); // a change that moves no updatedAt (a rename, drag order, a removed link) is read within 15 minutes and at start
-
   // A ticket the engine already holds is in scope, and so is a ticket under one: an outcome the engine files (and its whole tree) is its own work, whether or not the config lists it in `outcomes`. A top-level issue made since the scope started is a new outcome: in scope with its tree (core.mjs outcomeScope).
   const made = new Map();
   const scope = outcomeScope(outcomes, async id => { const i = (await gql(`query($id:String!){issue(id:$id){parent{identifier} createdAt}}`, { id })).issue; if (i?.createdAt) made.set(id, i.createdAt); return i?.parent?.identifier; }, id => made.get(id));
-
   const teamStates = {}, teamIds = {}, lastState = new Map(); // lastState: each issue's state at its newest read, for the push's stop sign
   // A label's id by name, created in the team when it is missing. Linear keeps one label of a name, whatever its case, across the
   // team and the whole workspace: a workspace label is used, because creating a team one beside it is refused as a duplicate.
@@ -206,6 +202,10 @@ export function linear({
       const body = tickLine(issue?.description, line, text);
       if (body !== null) await gql(`mutation($i:String!,$d:String!){issueUpdate(id:$i,input:{description:$d}){success}}`, { i: issueId, d: body });
     },
+    async attach(issueId, { name, type, data }) { // a file from the app (src/attachments.mjs): Linear's upload address, the bytes, then a link on the issue
+      const u = (await gql(`mutation($t:String!,$n:String!,$s:Int!){fileUpload(contentType:$t,filename:$n,size:$s){uploadFile{uploadUrl assetUrl headers{key value}}}}`, { t: type, n: name, s: data.length }))?.fileUpload?.uploadFile;
+      await putFile(fetchImpl, u?.uploadUrl, { type, data, headers: u?.headers });
+      await gql(`mutation($i:String!,$t:String!,$u:String!){attachmentCreate(input:{issueId:$i,title:$t,url:$u}){success}}`, { i: issueId, t: name, u: u.assetUrl }); return u.assetUrl; },
     async comment(issueId, body, key) {
       const text = body.startsWith(MARKER) ? body : `${MARKER} ${body}`;
       const id = idOf(key);

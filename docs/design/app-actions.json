@@ -4,6 +4,8 @@
   "keys": "(⌘|\\b(cmd|command|ctrl|control|alt|option|shift)\\s*[+-]\\s*)[\\p{L}\\p{N}]",
   "actions": [
     { "name": "open an outcome", "control": ".oc-card", "shows": ".gside" },
+    { "name": "open the + menu of an answer box", "control": ".attb", "shows": ".atmenu" },
+    { "name": "pick files or grab a screen region from the + menu", "control": ".atmi", "shows": ".athead" },
     { "name": "pick Stop sign", "control": ".tbtn.gsign", "shows": ".tbtn.gsign.on" },
     { "name": "open a tab of an outcome's pane", "control": ".gside nav a[data-act^=\"gtab:\"]", "shows": ".gside nav a[aria-current=\"page\"]" },
     { "name": "close an outcome's pane", "control": ".gside-x" },
