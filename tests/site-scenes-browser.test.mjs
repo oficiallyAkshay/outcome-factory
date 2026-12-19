@@ -88,6 +88,8 @@ function countLoops() {
 }
 
 const pw = await loadPlaywright();
+// A named Playwright that does not load is a fault (the CI browser leg would pass with the tests skipped), not a skip.
+if (!pw && process.env.PLAYWRIGHT_MODULE) throw new Error(`PLAYWRIGHT_MODULE is set but Playwright does not load from ${process.env.PLAYWRIGHT_MODULE}`);
 const skip = pw ? false : 'Playwright is not installed here';
 
 async function withPage(opts, fn) {
