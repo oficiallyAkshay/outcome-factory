@@ -9,7 +9,7 @@ import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs'
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, appendLines } from './outcome-file.mjs';
-import { withKey, withProofRow, withoutLine, stampKeys, doneWhenDetail } from './stage.mjs';
+import { withKey, withProofRow, withAfterRow, withoutLine, stampKeys, doneWhenDetail } from './stage.mjs';
 import { ringOf } from './ring.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
@@ -18,6 +18,7 @@ import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW
 import { reportData, saveAgentReport } from './report.mjs';
 import { posthogLook } from './posthog-watch.mjs';
 import { proofFaults, proveLines, clearFaults, lineStates } from './proof-watch.mjs';
+import { readAfterRow } from './proof.mjs';
 import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, SCREEN, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
@@ -138,7 +139,7 @@ export function builtins(adapters, rules = {}) {
       // them from, read-only: each look measures again the same way.
       const iso = ms => (ms == null ? null : new Date(ms).toISOString());
       // A line with a Proof row carries its `proof` (the spec, or { reason }): the review gives its readings, never a result of met.
-      const lines = db.lines(ticket.id).map(l => ({ line: l.line, text: l.text, state: l.state, value: l.value, method: l.method, next: iso(l.next), date: iso(l.due), ...(l.proof ? { proof: l.proof } : {}) }));
+      const lines = db.lines(ticket.id).map(l => ({ line: l.line, ...(l.key ? { key: l.key } : {}), ...(l.after ? { after: l.after } : {}), text: l.text, state: l.state, value: l.value, method: l.method, next: iso(l.next), date: iso(l.due), ...(l.proof ? { proof: l.proof } : {}) }));
       // A line review (other work of the outcome is still open): `judge` names the finished lines, the only ones this run judges.
       const judge = finishedLines(db, ticket);
       // The merged fixes of this watch's findings: a look says for each one it sees again whether its state holds the fix (holdsFix).
@@ -279,7 +280,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A filing-only run (the job `filing`, started when an audit's picks wait) files the picks and never judges lines or closes the outcome.
   const only = outputs.filing?.only === true;
   // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
-  const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, new Set(db.lines(ticket.id).filter(l => l.proof).map(l => l.line)));
+  const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, new Set(db.lines(ticket.id).filter(l => l.proof).map(l => l.line)), db.lines(ticket.id));
   if (faults.length) throw reask(`the review's answer has the wrong shape: ${faults.join('; ')}`, `The engine refused the shape of your answer: ${faults.join('; ')}. Each line gives "result": met, wait or not met; a wait also gives "next" (minutes until the next look), "value" and "method"; a line not met with no ticket gives "waits". Send the whole RESULT line again.`);
   // A Proof row or readings the engine cannot read go back once with the reason; after that each is one alarm, the line's readings
   // are not kept and its proof mark stays as it was (src/proof-watch.mjs). A fault already raised is not sent back again.
@@ -335,6 +336,10 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
         const at = typeof l?.proofRow === 'string' && db.lines(ticket.id).find(x => x.line === l.line && !x.proof);
         const body = at && withProofRow(db.ticket(ticket.id).body, at.line, at.text, l.proofRow);
         if (body) db.rebody(ticket.id, body);
+        // The same for an After row: the line then sits under the lines it names on the card (src/proof.mjs lineTree).
+        const parent = l?.afterRow !== undefined && db.lines(ticket.id).find(x => x.line === l.line && !x.after);
+        const withAfter = parent && withAfterRow(db.ticket(ticket.id).body, parent.line, parent.text, readAfterRow(l.afterRow).after ?? []);
+        if (withAfter) db.rebody(ticket.id, withAfter);
       }
       if (r.fixOutcome) nameFixOutcome(db, ticket.id, r.fixOutcome.trim());
       if (Array.isArray(r.seen) && r.seen.length) due = recordFindings(db, ticket.id, r.seen, { reverts });
