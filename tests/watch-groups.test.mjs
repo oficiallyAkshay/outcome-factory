@@ -123,24 +123,18 @@ test('a finding of test events only raises no question and wakes no agent; a loo
   assert.equal(db.runsOf('W').at(-1).state, 'done');
 });
 
-test('the planted crash of the plant setting asks one question with its test events; every other test-only finding asks nothing', async () => {
+test('test events alone ask nothing at any code place, also a web page crash: only real faults prove the loop', async () => {
   const { db, world, woke, pass, asks } = install({ group: SLOW });
-  // 7 test events of the web page's planted uncaught error, as the watcher read them live, beside 5 test-only slow reports.
-  const planted = Array.from({ length: 7 }, (_, i) => ({ event: 'app_fault', at: new Date(T0 - HOUR - i * 1000).toISOString().replace('T', ' ').replace('Z', ''),
+  // 7 test events of an uncaught error in the web page, beside 5 test-only slow reports.
+  const crash = Array.from({ length: 7 }, (_, i) => ({ event: 'app_fault', at: new Date(T0 - HOUR - i * 1000).toISOString().replace('T', ' ').replace('Z', ''),
     install: 'inst-test', is_test: true, kind: 'uncaught', file: 'web/app.js', function: 'plantedError', connector: null, step: null, mac_version: '0.27.0', app_version: '0.27.0' }));
-  world.faults = [...planted, ...slow(T0, 'render', 1, 5, true)];
+  world.faults = [...crash, ...slow(T0, 'render', 1, 5, true)];
   await pass();
   const fp = 'app_fault:uncaught:web/app.js#plantedError';
-  assert.deepEqual(woke[0]?.fresh, [fp], 'only the planted crash is handed to the grouping agent');
-  assert.equal(asks().length, 1, 'one question: the planted crash');
-  const q = db.openQuestion(asks()[0].id).body;
-  assert.match(asks()[0].title, /^Fix or skip: .*plantedError/);
-  assert.match(q.body, /Test events: 7, from the test-only plant setting/, 'the question gives its count of test events');
-  assert.doesNotMatch(q.body, /#render/, 'the test-only slow finding is in no question');
-  assert.deepEqual(q.choices.map(c => c.label), [FIX_IT, SKIP]);
-  assert.match(q.choices[1].description, /only when a real report comes/);
-  assert.equal(db.findings('W').find(f => f.fingerprint === fp).state, 'asked');
-  assert.equal(db.findings('W').find(f => f.fingerprint === slowFp('render')).state, 'new', 'the other test-only finding stays quiet');
+  assert.equal(woke.length, 0, 'test reports wake no agent');
+  assert.equal(asks().length, 0, 'no question');
+  assert.equal(db.findings('W').find(f => f.fingerprint === fp).state, 'new', 'the test-only crash finding is kept and stays quiet');
+  assert.equal(db.findings('W').find(f => f.fingerprint === fp).impact.planted, undefined, 'no finding is marked planted');
 });
 
 // The engine's own parts, with no PostHog: any watcher's look may give its findings a group.
