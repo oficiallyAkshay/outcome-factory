@@ -1,6 +1,6 @@
 {
  "date": "2026-12-19",
- "lines": 16342,
+ "lines": 16373,
  "files": 85,
  "dependencies": 0,
  "node": "22.13",
@@ -16,15 +16,15 @@
   },
   {
    "file": "src/runner.mjs",
-   "lines": 783
+   "lines": 784
   },
   {
    "file": "src/controller.mjs",
-   "lines": 766
+   "lines": 776
   },
   {
    "file": "src/steps.mjs",
-   "lines": 724
+   "lines": 729
   },
   {
    "file": "src/watch.mjs",
@@ -44,7 +44,7 @@
   },
   {
    "file": "src/router.mjs",
-   "lines": 460
+   "lines": 475
   },
   {
    "file": "src/filing.mjs",
