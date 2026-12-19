@@ -133,19 +133,44 @@ export function screened(adapters, { screen = {}, db } = {}) {
   };
   const say = async (ticket, texts) => gate(ticket, screenText(texts, await listed()));
   const wrap = (obj, fns) => obj && { ...obj, ...Object.fromEntries(Object.keys(fns).filter(k => obj[k]).map(k => [k, (...a) => fns[k](obj[k].bind(obj), ...a)])) };
+  // The stops of a push or an open pull request: its branch name, then each commit it adds to its base. commit: its head, read first.
+  const stopsOf = async (g, a, commit) => {
+    const words = await closed(g) ? [] : await listed(), stops = screenText({ branch: a.branch }, words);
+    if (g.diff) {
+      let diff;
+      try { a = { ...a, commit: await commit() }; diff = await g.diff(a); }
+      catch (e) { throw refusal(`the diff cannot be read: ${e.message}`); }
+      stops.push(...await screenDiff(diff, { ...screen, words, held: t => mask(t) !== t }));
+    }
+    return { a, stops };
+  };
+  // screen.status on every open pull request, whoever pushed it (a desktop session, a person): a head that does not carry the
+  // context yet is screened like a push and gets success when clean, failure when the screen stops it (the stop's lines stay
+  // here, never in the public status). Without it a required check only the engine posts never comes.
+  const screenOpen = async () => {
+    const done = [];
+    for (const g of (adapters.githubs ?? [adapters.github]).filter(x => x?.prHeads && x.status)) {
+      for (const pr of await g.prHeads()) {
+        if (pr.contexts.includes(screen.status)) continue;
+        try {
+          await g.fetchPr?.(pr.number);
+          const { stops } = await stopsOf(g, pr, () => pr.commit);
+          const clean = !stops.length;
+          await g.status({ ...pr, context: screen.status, state: clean ? 'success' : 'failure', description: clean ? 'clean (Outcome Factory outbound screen)' : 'the outbound screen stopped this head; run it from the engine' });
+          done.push({ repo: g.slug, number: pr.number, clean });
+        } catch (e) { console.error(`screen status: ${g.slug ?? 'repository'} pull request ${pr.number}: ${e.message}`); }
+      }
+    }
+    return done;
+  };
   const made = new WeakMap(); // one screened wrapper for each adapter, so a hub stays one object
   const code = g => g && (made.get(g) ?? made.set(g, wrapCode(g)).get(g));
   const wrapCode = g => wrap(g, {
     // A private repository is no public place: its text and diff are not read for private words (the other rules still run).
     // A public one is: its pull request and release text is written again with a generic phrase before the screen reads it.
     async push(go, a) {
-      const words = await closed(g) ? [] : await listed(), stops = screenText({ branch: a.branch }, words);
-      if (g.diff) {
-        let diff;
-        try { a = { ...a, commit: await g.tip?.(a) }; diff = await g.diff(a); }
-        catch (e) { throw refusal(`the diff cannot be read: ${e.message}`); }
-        stops.push(...await screenDiff(diff, { ...screen, words, held: t => mask(t) !== t }));
-      }
+      let stops;
+      ({ a, stops } = await stopsOf(g, a, () => g.tip?.(a)));
       gate(a.ticket, stops);
       const pushed = await go(a);
       // screen.status: a commit status posted on the pushed head once the screen passed it (a repository rule may require it, such as
@@ -176,6 +201,7 @@ export function screened(adapters, { screen = {}, db } = {}) {
     chat: wrap(adapters.chat, { async post(go, text, o) { text = mask(text); await say(null, { post: text }); return go(text, o); } }),
     github: code(adapters.github),
     githubFor: adapters.githubFor && (t => code(adapters.githubFor(t))),
+    ...(screen.status && { screenOpen }),
   };
 }
 

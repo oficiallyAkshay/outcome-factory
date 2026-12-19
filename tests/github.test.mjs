@@ -589,3 +589,17 @@ test('a pull request\'s changed paths are read, and the release workflow is star
   await based.g.startRelease();
   assert.ok(based.calls.includes('gh workflow run release.yml --ref main --repo o/r'), based.calls.join('\n'));
 });
+
+test('every open pull request is listed with its head, base and status contexts, and its head is fetched by number', async () => {
+  const { g, calls } = gh([['pr list', [{ number: 9, headRefName: 'desk/x', headRefOid: 'f'.repeat(40), baseRefName: 'main', statusCheckRollup: [{ name: 'test' }, { context: 'public-scan' }] }]]]);
+  assert.deepEqual(await g.prHeads(), [{ number: 9, branch: 'desk/x', commit: 'f'.repeat(40), base: 'main', contexts: ['test', 'public-scan'] }]);
+  await g.fetchPr(9);
+  assert.ok(calls.includes('git fetch --quiet origin +refs/pull/9/head:refs/remotes/origin/pull/9'));
+});
+
+test('whether a pull request of any repository is merged is read from the API', async () => {
+  const { g, calls } = gh([['api repos/o/app/pulls/72', { merged: false }]]);
+  assert.equal(await g.merged('o/app#72'), false);
+  assert.ok(calls.includes('gh api repos/o/app/pulls/72'));
+  assert.equal(await gh([['api repos/o/app/pulls/72', {}]]).g.merged('o/app#72'), null);
+});

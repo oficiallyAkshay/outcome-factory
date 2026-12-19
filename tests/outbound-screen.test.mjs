@@ -501,6 +501,24 @@ test('outbound-screen-posts-its-status-after-a-clean-push', async () => {
   assert.equal(posted.length, 1);
 });
 
+test('outbound-screen-posts-its-status-on-an-open-pull-request-it-did-not-push', async () => {
+  const posted = [], fetched = [];
+  const heads = [
+    { number: 1, branch: 'desk/a', commit: 'a'.repeat(40), base: 'main', contexts: ['ci'] },
+    { number: 2, branch: 'desk/b', commit: 'b'.repeat(40), base: 'main', contexts: [] },
+    { number: 3, branch: 'of/T-1', commit: 'c'.repeat(40), base: 'main', contexts: ['public-scan'] },
+  ];
+  const diffs = { ['a'.repeat(40)]: diffOf('a.js', ['+const a = 1']), ['b'.repeat(40)]: diffOf('b.js', ['+secretname here']) };
+  const hub = { slug: 'o/r', prHeads: async () => heads, fetchPr: async n => fetched.push(n), diff: async a => diffs[a.commit], status: async a => posted.push(a) };
+  const { screenOpen } = screened({ github: hub }, { screen: { status: 'public-scan', wordsFile: wordsFile('secretname') } });
+  assert.deepEqual(await screenOpen(), [{ repo: 'o/r', number: 1, clean: true }, { repo: 'o/r', number: 2, clean: false }]);
+  assert.deepEqual(fetched, [1, 2]);
+  assert.deepEqual(posted.map(p => [p.commit, p.context, p.state]), [['a'.repeat(40), 'public-scan', 'success'], ['b'.repeat(40), 'public-scan', 'failure']]);
+  assert.doesNotMatch(posted[1].description, /secretname/);
+  // An install with no status context has no sweep.
+  assert.equal(screened({ github: hub }, { screen: {} }).screenOpen, undefined);
+});
+
 test('outbound-screen-tracker-false-skips-the-word-check-on-tracker-comments', async () => {
   const words = wordsFile('secret project');
   const run = screen => {
