@@ -34,8 +34,12 @@ export function proofFaults(r, lines, outcome) {
   for (const l of lines) if (l.proof?.reason) add(l, `line ${l.line}'s Proof row cannot be read: ${l.proof.reason}`, 'row');
   for (const a of r.lines ?? []) {
     const l = lines.find(x => x.line === a?.line);
-    if (!l || a.readings === undefined) continue;
-    if (!Array.isArray(a.readings)) add(l, `line ${l.line} has "readings" that are not a list of {"value","made","source"}`);
+    if (!l) continue;
+    // A look that judged a proof line and read nothing stores no sample, and the line turns late with no fault shown (a round watch, line 1,
+    // 2026-12-18: "result": "wait" with a value and no readings).
+    if (l.proof && !l.proof.reason && (a.readings === undefined || (Array.isArray(a.readings) && !a.readings.length))) add(l, `line ${l.line} has a Proof row but gives no "readings": read ${l.proof.source} and give each reading, or {"unread":true,"reason":"<why>"}`);
+    else if (a.readings === undefined) continue;
+    else if (!Array.isArray(a.readings)) add(l, `line ${l.line} has "readings" that are not a list of {"value","made","source"}`);
     else if (!l.proof) add(l, `line ${l.line} has "readings", but it has no Proof row`);
     else {
       const bad = a.readings.findIndex(x => x?.unread !== true && !(typeof x?.value === 'number' && Number.isFinite(x.value) && madeOk(x.made)));
