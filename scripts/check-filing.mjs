@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { doneWhenDetail, tieOf } from '../src/stage.mjs';
 import { statusKey } from '../adapters/tracker/core.mjs';
-import { readProof, producerFault, TICKET_ID } from '../src/proof.mjs';
+import { readProof, producerFault, cadenceFault, TICKET_ID } from '../src/proof.mjs';
 
 const OPEN = ['open', 'held'];
 const labelsOf = t => (t.labels ?? []).filter(l => l.startsWith('repo:'));
@@ -51,6 +51,9 @@ export function draftProblems(text, live = null) {
     // A Proof row names what produces its evidence (src/proof.mjs producerFault): nothing would meet one that names no producer.
     const none = proof && producerFault(proof);
     if (none) say(`line ${i + 1} Proof row has no producer: ${none}`);
+    // A long window or a sparse check is refused unless the row gives its reason (owner, 2026-12-19).
+    const slow = cadenceFault(proof);
+    if (slow) say(`line ${i + 1} Proof row: ${slow}`);
     if (!reason) return;
     const parts = /^[ \t]*(?:[-*][ \t]+)?Proof:(.*)$/im.exec(l.rows)?.[1].split(';').map(p => p.trim()) ?? [];
     say(parts.length && !parts.some(p => WINDOW.test(p)) ? `line ${i + 1} Proof row has no window: give "<N> <minutes|hours|days|weeks>" as its second part` : `line ${i + 1} Proof row: ${reason}`);

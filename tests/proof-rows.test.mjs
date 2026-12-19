@@ -39,9 +39,9 @@ test('one valid row of each kind and each trigger reads into the stated record',
     ['Proof: Reach >= 15 merged PRs; GitHub state of the README pull requests; Event pr.merged',
       { kind: 'Reach', comparison: '>=', number: 15, unit: 'merged PRs', window: null,
         source: 'GitHub state of the README pull requests', trigger: { type: 'Event', event: 'pr.merged' } }],
-    ['Proof: Hold >= 10 % free; 7 days; free disk space on the dev Mac; Clock daily 04:00; Why: the cleanup runs weekly; a week shows one cycle',
+    ['Proof: Hold >= 10 % free; 7 days; free space the df command reports on the dev Mac; Clock daily 04:00; Why: the cleanup runs weekly; a week shows one cycle',
       { kind: 'Hold', comparison: '>=', number: 10, unit: '% free', window: { count: 7, unit: 'day', ms: 7 * DAY },
-        source: 'free disk space on the dev Mac', trigger: { type: 'Clock', schedule: { every: 1, unit: 'day', at: '04:00', day: null } },
+        source: 'free space the df command reports on the dev Mac', trigger: { type: 'Clock', schedule: { every: 1, unit: 'day', at: '04:00', day: null } },
         why: 'the cleanup runs weekly; a week shows one cycle' }],
   ];
   for (const [row, proof] of cases) assert.deepEqual(readProof(line(row)), { proof }, row);

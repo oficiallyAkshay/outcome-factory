@@ -10,7 +10,7 @@ import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
 const DAY = 86_400_000, MIN = 60_000, T0 = Date.UTC(2026, 11, 1, 9);
-const PROOF = 'Proof: Hold = 0; 3 days; Sambandh daily report; Clock daily 09:00';
+const PROOF = 'Proof: Hold = 0; 3 days; Sambandh daily report; Clock daily 09:00; Why: the report is made once a day';
 const body = (proof = PROOF) => `## Done when\n- Card cache matches Google [cache-matches]\n  ${proof}\n- Ship the parser`;
 
 function world(proof) {

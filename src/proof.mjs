@@ -21,7 +21,7 @@ export const PROOF_FORM = 'A Proof row is one row under its line. Happen and Rea
   + 'Prefer `Event <event-name>` when the source announces the change (a merge, a release, a run ending). '
   + 'A Hold or Match window over 3 days, or a Clock check less often than every 6 hours, needs its reason as a last part, `; Why: <reason>`: a row without one is refused. '
   + 'Examples: `Proof: Happen >= 1 before-and-after report; the report ABC-12 posts on this outcome; Clock every 5 minutes`, '
-  + '`Proof: Hold >= 10 % free; 3 days; free disk space on the dev Mac; Clock every 6 hours`. '
+  + '`Proof: Hold >= 10 % free; 3 days; free space the df command reports on the dev Mac; Clock every 6 hours`. '
   + 'The source names what produces the evidence: the ticket that must produce it, by its id (that ticket\'s own Done-when line says it does), '
   + 'or a source the engine reads itself (a pull request, CI, a metric, a page, or a file or command on a named machine, such as "free space in the run log on the dev Mac"). '
   + 'A report or comment on the outcome that no ticket is told to post is produced by nothing, and the row is refused.';

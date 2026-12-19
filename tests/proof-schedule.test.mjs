@@ -31,7 +31,7 @@ function install(proof, answers) {
 }
 
 test('a weekly Clock line gets its next look 7 days ahead, past the 1440-minute ceiling', async () => {
-  const { db, c, reviews, pass } = install('Hold = 0; 2 weeks; weekly report; Clock weekly Thursday 12:00', [wait()]);
+  const { db, c, reviews, pass } = install('Hold = 0; 2 weeks; weekly report; Clock weekly Thursday 12:00; Why: the report is made once a week', [wait()]);
   await pass();
   assert.equal(reviews(), 1);
   assert.equal(db.lines('G')[0].next, T0 + 7 * DAY);
@@ -39,7 +39,7 @@ test('a weekly Clock line gets its next look 7 days ahead, past the 1440-minute 
 });
 
 test('a daily Clock line looks at the next 09:00, not that time plus the grace', async () => {
-  const { db, pass } = install('Hold = 0; 3 days; daily report; Clock daily 09:00', [wait()]);
+  const { db, pass } = install('Hold = 0; 3 days; daily report; Clock daily 09:00; Why: the report is made once a day', [wait()]);
   await pass();
   assert.equal(db.lines('G')[0].next, T0 + 21 * 60 * MIN);
 });
@@ -70,7 +70,7 @@ test('an event 1 minute after the last look starts the review on that tick, with
 });
 
 test('a paused engine starts no look and marks nothing late, then catches up from the dated readings after it resumes', async () => {
-  const proof = 'Hold = 0; 3 days; daily report; Clock daily 12:00';
+  const proof = 'Hold = 0; 3 days; daily report; Clock daily 12:00; Why: the report is made once a day';
   const readings = [1, 2, 3, 4].map(d => ({ value: 0, made: T0 + d * DAY, source: 'daily report' }));
   const { db, clock, c, reviews, pass } = install(proof, [wait(), wait({ readings })]);
   await pass();
@@ -92,9 +92,9 @@ test('a paused engine starts no look and marks nothing late, then catches up fro
 });
 
 test('the look note names the next Clock look, and an Event line alone waits for its event, never a look at 1970', async () => {
-  const two = `Goal\n\n## Done when\n- The sync stays clean [clean]\n  Proof: Hold = 0; 3 days; daily report; Clock daily 09:00\n- The switch ran [switch]\n  Proof: Happen >= 1; 1 days; switch log; Event switch.ran`;
+  const two = `Goal\n\n## Done when\n- The sync stays clean [clean]\n  Proof: Hold = 0; 3 days; daily report; Clock daily 09:00; Why: the report is made once a day\n- The switch ran [switch]\n  Proof: Happen >= 1; 1 days; switch log; Event switch.ran`;
   const notes = db => db.entries('G').filter(e => e.kind === 'note' && /^Watching/.test(e.body.text)).map(e => e.body.text);
-  const mixed = install('Hold = 0; 3 days; daily report; Clock daily 09:00', [{ ...wait(), lines: [wait().lines[0], { ...wait().lines[0], line: 2 }] }]);
+  const mixed = install('Hold = 0; 3 days; daily report; Clock daily 09:00; Why: the report is made once a day', [{ ...wait(), lines: [wait().lines[0], { ...wait().lines[0], line: 2 }] }]);
   mixed.db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: two });
   await mixed.pass();
   assert.deepEqual(notes(mixed.db), [`Watching lines 1, 2: next look at ${new Date(T0 + 21 * 60 * MIN).toISOString()}.`]);

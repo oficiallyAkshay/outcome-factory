@@ -13,8 +13,8 @@ import { local } from '../adapters/tracker/local.mjs';
 import { shapeFaults } from '../src/watch.mjs';
 
 const T0 = Date.UTC(2026, 11, 19, 9);
-const REPORT = 'Happen >= 1 before-and-after report; 14 days; the report on this outcome; Clock daily 09:00';
-const fault = source => producerFault(readRow(`Happen >= 1 x; 14 days; ${source}; Clock daily 09:00`).proof);
+const REPORT = 'Happen >= 1 before-and-after report; the report on this outcome; Clock every 5 minutes';
+const fault = source => producerFault(readRow(`Happen >= 1 x; ${source}; Clock every 5 minutes`).proof);
 
 test('an outcome whose proof is a report on this outcome, with no producing ticket, is refused when it is filed', () => {
   const plan = { title: 'Disk stays free', goal: 'The disk keeps free space.', lines: [`Real run reports\nProof: ${REPORT}`],
@@ -33,11 +33,11 @@ test('an outcome whose proof is a report on this outcome, with no producing tick
 test('a named ticket the engine does not know, or one that ended, produces nothing', () => {
   const tickets = { 'OSS-1': { id: 'OSS-1', stage: 'building', intent: 'open' }, 'OSS-2': { id: 'OSS-2', stage: 'done', intent: 'open' } };
   const ticketOf = id => tickets[id];
-  const proof = id => readRow(`Happen >= 1 report; 14 days; the report ${id} posts on this outcome; Clock daily 09:00`).proof;
+  const proof = id => readRow(`Happen >= 1 report; the report ${id} posts on this outcome; Clock every 5 minutes`).proof;
   assert.equal(producerFault(proof('OSS-1'), { ticketOf }), null);
   assert.match(producerFault(proof('OSS-2'), { ticketOf }), /OSS-2, which has ended/);
   assert.match(producerFault(proof('OSS-9'), { ticketOf }), /OSS-9, a ticket the engine does not know/);
-  const plan = { title: 't', lines: [`Line\nProof: Happen >= 1 report; 14 days; the report OSS-9 posts; Clock daily 09:00`], children: [{ key: 'a', title: 'A', body: 'b', done: ['d'] }] };
+  const plan = { title: 't', lines: [`Line\nProof: Happen >= 1 report; the report OSS-9 posts; Clock every 5 minutes`], children: [{ key: 'a', title: 'A', body: 'b', done: ['d'] }] };
   assert.match(planErrors(plan, { ticketOf }).join(), /OSS-9, a ticket the engine does not know/);
 });
 

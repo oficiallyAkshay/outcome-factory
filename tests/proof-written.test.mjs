@@ -14,7 +14,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
-const ROW = 'Reach >= 15 merged PRs; 30 days; GitHub state of the README pull requests; Clock daily 09:00';
+const ROW = 'Reach >= 15 merged PRs; GitHub state of the README pull requests; Event pr.merged';
 const T0 = Date.UTC(2026, 11, 1, 9);
 
 test('the planner asks for a Proof row, and its line for a watched count holds a row the parser reads', async () => {
@@ -24,7 +24,7 @@ test('the planner asks for a Proof row, and its line for a watched count holds a
   const r = await plan(agent, { message: 'Get 15 README pull requests merged' }, { jobs: ['build'] });
   assert.equal(r.status, 200);
   assert.match(prompts[0], /merged code alone cannot prove/);
-  assert.match(prompts[0], /Proof: <kind> <comparison> <number>/);
+  assert.match(prompts[0], /Proof: <Happen\|Reach> <comparison> <number>/);
   assert.equal(r.body.lines[0], watched);
   assert.equal(readProof(r.body.lines[0]).proof.number, 15);
   assert.equal(readProof(r.body.lines[1]).proof, null, 'a line code proves carries no row');
@@ -99,7 +99,7 @@ function board() {
 const judge = prompt => {
   const lines = JSON.parse(prompt.match(/^Outcome: (.*)$/m)[1]).lines;
   return JSON.stringify({ lines: lines.map(l => (/merged|Sign-ups/.test(l.text)
-    ? { line: l.line, call: 'proof', proof: /merged/.test(l.text) ? ROW : 'Hold > 20 sign-ups; 4 weeks; the sign-up count on the stats page; Clock weekly Monday 09:00', why: 'it grows after the merge' }
+    ? { line: l.line, call: 'proof', proof: /merged/.test(l.text) ? ROW : 'Hold > 20 sign-ups; 3 days; the sign-up count on the stats page; Clock every 6 hours', why: 'it grows after the merge' }
     : { line: l.line, call: 'code', why: 'the merged page shows it' })) });
 };
 
