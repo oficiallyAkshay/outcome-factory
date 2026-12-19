@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { tellHomeless, HOMELESS_GRACE } from '../src/intake.mjs';
 
-const lanes = [{ id: 'live', values: ['a'] }, { id: 'parked', values: ['p'], mode: 'off' }, { id: 'rest', catchAll: true }];
+const lanes = [{ id: 'live', key: 'repo', values: ['a'], slots: 1 }, { id: 'parked', key: 'repo', values: ['p'], mode: 'off', slots: 1 }, { id: 'rest', catchAll: true, slots: 1 }];
 const alarm = db => db.alarms().find(a => a.key === 'homeless')?.text ?? null;
 
 test('a ticket with no outcome is named after the grace, and no longer once it has one', () => {
