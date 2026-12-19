@@ -410,8 +410,9 @@ export function explainer(db, L, { paused = false, all = null } = {}) {
       return back ? `not running: ${holdReason(db, { ...t, stage: 'ready' }, holds())?.text ?? 'waits for a free slot to go on'}` : 'running now';
     }
     if (holdsWork(db, t.id)) return 'Waits for your answer';
-    if (untiedNow(state().B, t)) return state().B.unplaced(t) ? UNPLACED_WHY : NO_LANE_WHY;
     const hold = holdReason(db, t, holds());
+    // The owner's own hold (a stop sign) names itself; past that, no line comes first: the ticket never runs even once the rest clears.
+    if (hold?.code !== 'signed' && untiedNow(state().B, t)) return state().B.unplaced(t) ? UNPLACED_WHY : NO_LANE_WHY;
     if (hold && hold.code !== 'blocked') return hold.text;
     const cycle = cycleOf(byId ??= new Map(db.tickets().map(x => [x.id, x])), t.id);
     if (cycle) return `blocker cycle: ${cycle.join(' → ')}`;
