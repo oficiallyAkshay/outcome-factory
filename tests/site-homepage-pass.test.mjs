@@ -59,3 +59,43 @@ test('every beat caption holds at least 3 seconds', () => {
   assert.match(read('scenes/workgraph.js'), /setCap\('Each card is one outcome and its done-when lines\.', true\);\n\s+var r1 = domNode\(0, now\);\n\s+await wait\(3000\)/);
   assert.match(read('scenes/asking.js'), /await tick\(3000, ok\);\n\s+\/\/ b\. it needs you/);
 });
+
+test('every demo toolbar switch carries its label as its name, so it has one before the demo starts', () => {
+  assert.match(read('appui.js'), /var sw = function \(label, on\) \{[^}]*b\.setAttribute\('aria-label', label\)/);
+});
+
+test('the asking and work-graph scenes read as pictures with their labels', () => {
+  const html = read('index.html');
+  for (const k of ['asking', 'workgraph']) assert.match(html, new RegExp(`<div class="${k}" role="img" aria-label="`), k);
+});
+
+test('the alpha pill is 12px or more and the button badge 11px or more', () => {
+  const css = read('scenes/polish3.css'), px = (sel) => +css.match(new RegExp(`:root ${sel} \\{[^}]*font-size: (\\d+)px`))[1];
+  assert.ok(px('\\.alpha') >= 12, 'alpha');
+  assert.ok(px('\\.btn \\.abadge') >= 11, 'abadge');
+});
+
+test('the footer column headings are h2 after the page headings, styled as before', () => {
+  for (const f of ['index.html', 'whats-new.html']) {
+    assert.doesNotMatch(read(f), /<h4/, f);
+    assert.match(read(f), /<div class="fcol"><h2>Product<\/h2>/, f);
+  }
+  assert.match(read('scenes/polish3.css'), /:root \.foot \.fcol h2 \{[^}]*font-size: var\(--fs-eyebrow\)/);
+  assert.match(read('scenes/foot3.css'), /\.foot \.fcol h2 \{ margin: 0 0 4px;/);
+});
+
+test('the demo window title uses no long dash', () => {
+  for (const f of ['story.js', 'story3.js']) assert.doesNotMatch(read(f), /Outcome Factory (—|\\u2014)/, f);
+});
+
+test('the page holds one Footfall credit, in the closing footer, at 4.5:1 or more', () => {
+  const html = read('index.html'), wraps = html.match(/data-footfall/g) || [];
+  assert.equal(wraps.length, 1);
+  assert.match(html, /<section class="scene dark closer" id="download">[\s\S]*data-footfall[\s\S]*<\/section>/);
+  const css = read('scenes/polish3.css'), tok = (n) => css.match(new RegExp(`--${n}: (#[0-9a-f]{6})`))[1];
+  const mute = css.match(/:root \.ffwrap \.footfall-footer \.k-pow \{ --k-mute: var\(--(tx-\d)\); \}/)[1];
+  const rgb = (s) => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16));
+  const lum = (c) => c.map((v) => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const bg = rgb(tok('bg-1')), fg = rgb(tok(mute)).map((v, i) => v * 0.75 + bg[i] * 0.25);
+  assert.ok((lum(fg) + 0.05) / (lum(bg) + 0.05) >= 4.5);
+});
