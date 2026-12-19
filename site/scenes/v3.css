@@ -7,7 +7,6 @@
 .v3copy .sub { margin: 22px 0 0; max-width: 26em; font-size: clamp(17px, 1.35vw, 21px); color: #f2efe9; text-shadow: 0 1px 12px rgba(0,0,0,.85); }
 .v3copy .btns { margin-top: 26px; display: flex; gap: 12px; justify-content: flex-start; flex-wrap: wrap; }
 .v3copy .btn.ghost { background: #141516; border-color: #3a3c44; color: #f2efe9; }
-.v3copy .ffhero { margin-top: 22px; display: inline-block; padding: 0 18px; background: rgba(12,13,16,.82); border: 1px solid #2c2e34; border-radius: 12px; color: #f2efe9; -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
 /* the demo window fits the page column by layout, no script and no scale */
 .v3demo { position: relative; z-index: 2; width: calc(100% - 2 * var(--gutter, 16px)); /* the demo window spans the screen, not the page column */ margin: -22vh auto 0; }
 .v3demo .story .stage { padding-left: 0; padding-right: 0; } /* the window meets the demo's own edges */

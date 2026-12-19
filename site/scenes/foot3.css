@@ -6,7 +6,7 @@ footer.foot { padding: 56px var(--pad) 28px; border-top: 1px solid #1f1f22; back
 .foot .fline { margin: 10px 0 0; color: #a9a59d; font-size: 14px; }
 .foot .fcols { display: flex; gap: 56px; }
 .foot .fcol { display: flex; flex-direction: column; gap: 10px; }
-.foot .fcol h4 { margin: 0 0 4px; font-size: 12px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #6f6b63; }
+.foot .fcol h2 { margin: 0 0 4px; font-size: 12px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #6f6b63; }
 .foot .fcol a { color: #a9a59d; text-decoration: none; transition: color .2s; }
 .foot .fcol a:hover, .foot .fcol a:focus-visible { color: #f2efe9; }
 .foot .fcol a small { margin-left: 6px; font-size: 12px; color: #6f6b63; }

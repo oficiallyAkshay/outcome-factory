@@ -96,7 +96,8 @@ export function recordFindings(db, outcome, seen, { contains = containsFix, reve
       const state = !was || back ? 'new' : was.state;
       const kept = back || !was ? {} : { skipMeasure: was.skipMeasure, skipImpact: was.skipImpact, fix: was.fix, fixedIn: was.fixedIn };
       const grp = regroup ? null : textOf(f.group) ?? was?.grp ?? null, cause = regroup ? null : textOf(f.cause) ?? was?.cause ?? null;
-      db.putFinding(outcome, { fingerprint: f.fingerprint, title: f.title ?? was?.title, detail: f.detail ?? was?.detail, measure: f.measure, seen: f.state ?? null, state, ...kept, looks: (was?.looks ?? 0) + 1, impact: impact ?? was?.impact ?? null, grp, cause });
+      const root = regroup ? null : was?.root ?? null;
+      db.putFinding(outcome, { fingerprint: f.fingerprint, title: f.title ?? was?.title, detail: f.detail ?? was?.detail, measure: f.measure, seen: f.state ?? null, state, ...kept, looks: (was?.looks ?? 0) + 1, impact: impact ?? was?.impact ?? null, grp, cause, root });
       if (state === 'new') due.push(f.fingerprint);
     }
     // A skip is kept per finding and comes back when its group, seen on this look, is at twice its size at the skip.
@@ -113,7 +114,10 @@ export function recordFindings(db, outcome, seen, { contains = containsFix, reve
   });
 }
 
-const impactOf = i => (Number.isFinite(i?.installs) && Number.isFinite(i?.events) ? { installs: i.installs, events: i.events, ...(Number.isFinite(i.tests) ? { tests: i.tests } : {}) } : null);
+// `ids`: the installs by id, so a group counts each install once (src/posthog-watch.mjs gives them).
+const IDS = 1000;
+const impactOf = i => (Number.isFinite(i?.installs) && Number.isFinite(i?.events) ? { installs: i.installs, events: i.events, ...(Number.isFinite(i.tests) ? { tests: i.tests } : {}),
+  ...(Array.isArray(i.ids) ? { ids: i.ids.filter(x => typeof x === 'string').slice(0, IDS) } : {}) } : null);
 const twice = (now, at) => now >= 2 * at && now > at;
 // A skipped finding comes back at twice its installs or its events at the skip; one skipped with no impact, at twice its measure.
 const grew = (measure, impact, was) => (was.skipImpact && impact
@@ -129,10 +133,48 @@ export function groupsOf(findings) {
 }
 // A finding of test events only: no real event, some test events. It asks nothing.
 export const testOnly = f => !!f?.impact && f.impact.events === 0 && f.impact.tests > 0;
-// A group's size: its measure and, when every finding has one, its installs and events (summed: one install can show in two findings).
+// A group's size: its measure and, when every finding has one, its installs and events. An install is counted once across the group
+// when every finding names its installs (`ids`); else the installs are summed, and one install can count twice.
 export function totalOf(fs) {
   const all = fs.every(f => f.impact), sum = k => fs.reduce((n, f) => n + (f.impact?.[k] ?? 0), 0);
-  return { measure: fs.reduce((n, f) => n + (f.measure ?? 0), 0), impact: all && fs.length ? { installs: sum('installs'), events: sum('events') } : null };
+  const installs = fs.every(f => Array.isArray(f.impact?.ids)) ? new Set(fs.flatMap(f => f.impact.ids)).size : sum('installs');
+  return { measure: fs.reduce((n, f) => n + (f.measure ?? 0), 0), impact: all && fs.length ? { installs, events: sum('events') } : null };
+}
+
+// ---- The words of a watch question --------------------------------------------------------------------------------------
+// Every watch question, of one report or many, reads (owner, 2026-12-18):
+//   Report: 10 slow reports, 15 events, 1 install
+//   You feel: the menu bar app stops responding
+//   Cause (likely): the 5-second refresh does all its work on the thread that draws the screen
+//   Fix: do that work in the background
+// under a title that says what the user feels. The cause is known, likely or unknown; with an unknown cause the fix says what to
+// record so the next report names it, never a repair. The grouping look gives these (its `root`); a finding it did not reach reads
+// as unknown. The raw reports go apart (`reports`), folded away.
+export const CONFIDENCE = ['known', 'likely', 'unknown'];
+const RECORD = 'record the file and function where it happens, so the next report names the cause';
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const kindOf = f => /^Fault kind: (.+?)\.?$/m.exec(f.detail ?? '')?.[1] ?? null;
+const lower = s => s.charAt(0).toLowerCase() + s.slice(1);
+const sentence = s => String(s).trim().replace(/\.$/, '');
+export function rootOf(fs) {
+  const with_ = fs.find(f => f.root) ?? fs.find(f => f.cause) ?? fs[0];
+  const r = with_?.root ?? {}, cause = textOf(with_?.cause);
+  const confidence = cause && CONFIDENCE.includes(r.confidence) ? r.confidence : cause ? 'likely' : 'unknown';
+  const fix = textOf(r.fix);
+  return { title: textOf(r.title), felt: textOf(r.felt), cause: confidence === 'unknown' ? null : cause, confidence,
+    // An unknown cause has no repair: its fix records what the next report must name.
+    fix: confidence === 'unknown' ? (fix && /^record\b/i.test(fix) ? fix : RECORD) : fix };
+}
+const rawBelow = (text, reports) => [text, '', 'Raw reports:', ...reports.map(x => `- ${x}`)].join('\n');
+export function questionOf(fs) {
+  const t = totalOf(fs), r = rootOf(fs), [first] = fs, kinds = new Set(fs.map(kindOf)), kind = kinds.size === 1 ? [...kinds][0] : null;
+  const report = [plural(fs.length, kind ? `${kind} report` : 'report'), ...(t.impact ? [plural(t.impact.events, 'event'), plural(t.impact.installs, 'install')] : [`measure ${t.measure}`])].join(', ');
+  const felt = r.felt ?? lower(sentence(first.title ?? first.fingerprint));
+  const lines = [`Report: ${report}`, `You feel: ${sentence(felt)}`, `Cause (${r.confidence}): ${r.cause ? sentence(r.cause) : 'no report names it'}`,
+    `Fix: ${r.fix ? sentence(r.fix) : 'change the code the cause names, so this no longer happens'}`];
+  const name = r.title ?? (fs.length === 1 ? first.title ?? first.fingerprint : r.cause ?? first.title ?? first.fingerprint);
+  const reports = fs.map(f => [`${f.title ?? f.fingerprint}${f.seen ? ` (on ${f.seen})` : ''}: measure ${f.measure}${f.impact ? `, ${plural(f.impact.installs, 'install')}, ${plural(f.impact.events, 'event')}` : ''}. Finding: ${f.fingerprint}`, f.detail].filter(Boolean).join('\n'));
+  return { name: sentence(name), lines, reports };
 }
 
 // The question for these fingerprints went to the owner.
@@ -198,21 +240,16 @@ export async function askFindings(db, watcher, due, adapters, rules, why = new M
     if (open && db.openQuestion(open) && fps.every(fp => on.includes(fp))) { askedFindings(db, watcher, fps); asked.push(...fps); continue; }
     const members = [...db.findings(watcher).filter(x => on.includes(x.fingerprint) && x.state === 'asked'), ...fs.filter(f => !on.includes(f.fingerprint))];
     const one = members.length === 1 ? members[0] : null, t = totalOf(members);
-    const cause = members.find(f => f.cause)?.cause;
-    const name = one ? one.title ?? one.fingerprint : cause ?? members[0].title ?? g;
-    const body = (one
-      ? [...fps.map(fp => why.get(fp)), `The watch of ${watcher} found this${one.seen ? ` on ${one.seen}` : ''}.`, one.detail, `Measure now: ${one.measure}.`, `Finding: ${one.fingerprint}`]
-      : [...fps.map(fp => why.get(fp)), `The watch of ${watcher} found ${members.length} reports of one root problem.`, cause ? `Likely cause: ${cause}` : null,
-        `Total: ${t.impact ? `${t.impact.installs} installs, ${t.impact.events} events` : `measure ${t.measure}`}.`,
-        ...members.map(f => `- ${f.title ?? f.fingerprint}${f.seen ? ` (on ${f.seen})` : ''}: measure ${f.measure}${f.impact ? `, ${f.impact.installs} installs, ${f.impact.events} events` : ''}. Finding: ${f.fingerprint}`),
-        members[0].detail ? `First report:\n${members[0].detail}` : null]).filter(Boolean).join('\n');
-    const id = open ?? await fileChild(db, adapters, into, { title: `Fix or skip: ${name}`.slice(0, 200), body, kind: 'gate', key: `finding:${watcher}:${g}:${members[0].looks}${again ? ':again' : ''}` });
+    const { name, lines, reports } = questionOf(members);
+    const body = [...fps.map(fp => why.get(fp)).filter(Boolean), ...lines].join('\n');
+    // The question ticket holds the raw reports under the four lines; the question itself keeps them apart.
+    const id = open ?? await fileChild(db, adapters, into, { title: `Fix or skip: ${name}`.slice(0, 200), body: rawBelow(body, reports), kind: 'gate', key: `finding:${watcher}:${g}:${members[0].looks}${again ? ':again' : ''}` });
     // A new report that joins an open question replaces its text: the open round closes, and the group is asked in a new one.
     const q = db.openQuestion(id);
     if (q && fps.some(fp => !on.includes(fp)) && on.length) db.addEntry({ ticket: id, kind: 'note', round: q.round, key: `settled:${id}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: more reports of the same root problem joined it.` } });
     const realNone = t.impact && t.impact.installs === 0 && t.impact.events === 0;
     const size = t.impact ? `the installs (${t.impact.installs}) or the events (${t.impact.events})` : 'the measure';
-    await raise(db, id, { ...titleBody(`Fix "${name}", or skip it?`, 'Fix this finding of the watch, or skip it?', body), quoted: true, class: 'other', suggestion: FIX_IT,
+    await raise(db, id, { ...titleBody(`Fix "${name}", or skip it?`, 'Fix this finding of the watch, or skip it?', body), reports, quoted: true, class: 'other', suggestion: FIX_IT,
       evidence: one ? [`${watcher} saw ${one.fingerprint} on ${one.looks} look${one.looks > 1 ? 's' : ''}, measure ${one.measure}`] : members.map(f => `${watcher} saw ${f.fingerprint} on ${f.looks} look${f.looks > 1 ? 's' : ''}, measure ${f.measure}`),
       choices: [{ label: FIX_IT, description: `One fix ticket${one ? '' : ` for all ${members.length} reports`} is filed under ${into}. ${watcher} keeps watching.` },
         { label: SKIP, description: realNone ? 'No ticket. You are asked again only when a real report comes.' : `No ticket. You are asked again only when ${size}${one ? '' : ' of the group'} ${t.impact ? 'double' : 'doubles'}.` }] }, adapters, rules);
@@ -248,26 +285,34 @@ async function joinFix(db, watcher, fs, fix, adapters) {
   }
 }
 
-// The first look after this release closes the finding questions still open, each asked one finding at a time, and sets their
-// findings new, so the look groups them by root problem and asks again. Once per watcher.
+// The first look after a release that changes how a finding is asked closes the finding questions still open from before, and sets
+// their findings new, so the look groups them and asks again in the new words. Once per watcher and change: grouping by root problem
+// (the questions asked one finding at a time), then the four-line question (owner, 2026-12-18: every open question reads the new way).
+const REASKS = [
+  { key: 'regrouped', closes: e => !e.body.group, why: 'the watch now asks one question per root problem' },
+  { key: 'reworded', closes: () => true, why: 'the question now gives the report, what you feel, the cause and the fix' }];
 export function regroupOnce(db, watcher, tracker = null) {
-  const key = `regrouped:${watcher}`;
-  if (db.entrySeq(key)) return 0;
   let n = 0;
-  db.tx(() => {
-    const open = [...new Set(db.keyed(`${ASKED}${watcher}:`).filter(e => !e.body.group).map(e => e.body.ask))].filter(id => !db.entrySeq(`findingdone:${id}`));
-    for (const ask of open) {
-      const q = db.openQuestion(ask);
-      if (!q) continue;
-      db.addEntry({ ticket: ask, kind: 'note', round: q.round, key: `settled:${ask}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the watch now asks one question per root problem.` } });
-      for (const fp of askedOn(db, watcher, ask)) if (db.findings(watcher).find(x => x.fingerprint === fp)?.state === 'asked') setFinding(db, watcher, fp, { state: 'new' });
-      db.setIntent(ask, 'cancelled', tracker);
-      db.addEntry({ ticket: watcher, kind: 'note', key: `findingdone:${ask}`, body: { text: `The question on ${ask} is closed: its findings are grouped again.` } });
-      db.refreshStage(ask);
-      n++;
-    }
-    db.addEntry({ ticket: watcher, kind: 'note', key, body: { text: `Closed ${n} finding question${n === 1 ? '' : 's'} to group them by root problem.` } });
-  });
+  for (const { key: k, closes, why } of REASKS) {
+    const key = `${k}:${watcher}`;
+    if (db.entrySeq(key)) continue;
+    let m = 0;
+    db.tx(() => {
+      const open = [...new Set(db.keyed(`${ASKED}${watcher}:`).filter(closes).map(e => e.body.ask))].filter(id => !db.entrySeq(`findingdone:${id}`));
+      for (const ask of open) {
+        const q = db.openQuestion(ask);
+        if (!q) continue;
+        db.addEntry({ ticket: ask, kind: 'note', round: q.round, key: `settled:${ask}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${why}.` } });
+        for (const fp of askedOn(db, watcher, ask)) if (db.findings(watcher).find(x => x.fingerprint === fp)?.state === 'asked') setFinding(db, watcher, fp, { state: 'new' });
+        db.setIntent(ask, 'cancelled', tracker);
+        db.addEntry({ ticket: watcher, kind: 'note', key: `findingdone:${ask}`, body: { text: `The question on ${ask} is closed: its findings are asked again.` } });
+        db.refreshStage(ask);
+        m++;
+      }
+      db.addEntry({ ticket: watcher, kind: 'note', key, body: { text: `Closed ${m} finding question${m === 1 ? '' : 's'}: ${why}.` } });
+    });
+    n += m;
+  }
   return n;
 }
 
@@ -287,13 +332,16 @@ export function groupContext(db, watcher, seen = []) {
   }
   return { fresh, unseen, open };
 }
-// The groups of a grouping look, put on the findings still new that they name (seen on this look or not): each takes that group and its cause.
+// The groups of a grouping look, put on the findings still new that they name (seen on this look or not): each takes that group, its
+// cause and its root (the title, what the user feels, how sure the cause is, and the fix).
 export function putGroups(db, outcome, groups) {
   const by = new Map();
   for (const g of Array.isArray(groups) ? groups : []) if (textOf(g?.group) && Array.isArray(g.fingerprints)) for (const fp of g.fingerprints) by.set(fp, g);
   for (const f of db.findings(outcome)) {
     const g = f.state === 'new' && by.get(f.fingerprint);
-    if (g) db.putFinding(outcome, { ...f, grp: textOf(g.group), cause: textOf(g.cause) ?? f.cause });
+    if (!g) continue;
+    const root = { title: textOf(g.title), felt: textOf(g.felt), confidence: CONFIDENCE.includes(g.confidence) ? g.confidence : null, fix: textOf(g.fix) };
+    db.putFinding(outcome, { ...f, grp: textOf(g.group), cause: textOf(g.cause) ?? f.cause, root: Object.values(root).some(Boolean) ? root : f.root });
   }
 }
 
@@ -367,12 +415,10 @@ async function fileAnswers(db, adapters, owed) {
     const all = fs.length ? fs : [db.findings(watcher).find(x => x.fingerprint === es[0].body.fingerprint)].filter(Boolean);
     if (r.choice === SKIP) { const at = totalOf(all); for (const f of all) setFinding(db, watcher, f.fingerprint, { state: 'skipped', at }); }
     else if (all.length) {
-      const [f] = all, cause = all.find(x => x.cause)?.cause;
-      const body = (all.length === 1 ? [f.detail, `Measure when asked: ${f.measure}.`]
-        : [`${all.length} reports of one root problem.`, cause ? `Likely cause: ${cause}` : null, ...all.map(x => `- ${x.title ?? x.fingerprint}: measure ${x.measure}. Finding: ${x.fingerprint}`), f.detail])
-        .concat([r.words ? `The owner wrote: ${r.words}` : null, `Found by the watch of ${watcher}.`, ...all.map(x => `Finding: ${x.fingerprint}`)]).filter(Boolean).join('\n');
-      const title = all.length === 1 ? f.title ?? f.fingerprint : cause ?? f.title ?? f.fingerprint;
-      const fix = await fileChild(db, adapters, outcome, { title: `Fix: ${title}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', key: `fix:${ask}` });
+      // The fix ticket carries the four lines of the question (its cause and its fix), then the raw reports.
+      const { name, lines, reports } = questionOf(all);
+      const body = rawBelow([...lines, r.words ? `The owner wrote: ${r.words}` : null, `Found by the watch of ${watcher}.`].filter(Boolean).join('\n'), reports);
+      const fix = await fileChild(db, adapters, outcome, { title: `Fix: ${name}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', key: `fix:${ask}` });
       for (const x of all) setFinding(db, watcher, x.fingerprint, { state: 'fixing', fix });
     }
     db.tx(() => { db.setIntent(ask, 'closed', adapters.tracker?.name); db.addEntry({ ticket: watcher, kind: 'note', key: done, body: { text: `The owner answered ${r.choice ?? 'in words'} on ${all.map(x => x.fingerprint).join(', ')}.` } }); });
