@@ -15,12 +15,22 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         node: [22, 24]
+        # The macOS legs are the slowest: a pull request runs macOS on one Node version, a push to main runs both.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}
+            node: 22
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: '${{ matrix.node }}' }
+      # The browser lane: one ubuntu leg installs Playwright with Chromium outside the repository, so the site scene tests run.
+      - if: matrix.os == 'ubuntu-latest' && matrix.node == 24
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" --no-save --no-audit --no-fund playwright@1.66.1
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps --only-shell chromium
+          echo "PLAYWRIGHT_MODULE=$RUNNER_TEMP/pw/node_modules/playwright" >> "$GITHUB_ENV"
       - run: npm test
   pack:
     runs-on: ubuntu-latest

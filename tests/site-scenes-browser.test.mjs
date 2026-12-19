@@ -1,6 +1,6 @@
 // The homepage scenes, measured in a real browser: at 1440 and 1920 wide no scene is clipped by its card and every feature card's
 // scene fills at least 80 percent of its height; with reduced motion on, every scene holds its final frame and no script loop runs.
-// Needs Playwright with Chromium. CI has no browser lane, so the test skips there; run it locally with PLAYWRIGHT_MODULE set to the
+// Needs Playwright with Chromium. CI runs it in one ubuntu leg of the gate; run it locally with PLAYWRIGHT_MODULE set to the
 // path of an installed playwright package (or with playwright importable).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -88,7 +88,7 @@ function countLoops() {
 }
 
 const pw = await loadPlaywright();
-const skip = pw ? false : 'Playwright is not installed here (CI has no browser lane)';
+const skip = pw ? false : 'Playwright is not installed here';
 
 async function withPage(opts, fn) {
   const server = await serve(), url = `http://127.0.0.1:${server.address().port}/index.html`;

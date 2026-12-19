@@ -49,3 +49,30 @@ test('ci-gate: every gate.yml job has a timeout and the token is read-only', () 
   assert.match(gate, /^permissions:\s*\{\s*contents: read\s*\}/m);
   for (const j of jobsOf(gate)) assert.match(block(gate, j), /timeout-minutes: \d+/, `${j} has no timeout`);
 });
+
+// The test matrix as GitHub expands it for one event: the os and node lists, less each exclude whose expression picks that event.
+const legsOn = (event) => {
+  const t = block(gate, 'test');
+  const list = (key) => t.match(new RegExp(`^\\s+${key}: \\[([^\\]]*)\\]`, 'm'))[1].split(',').map((s) => s.trim());
+  const excludes = [...t.matchAll(/- os: \$\{\{ github\.event_name == '(\w+)' && '([\w-]+)' \|\| 'none' \}\}\n\s+node: (\d+)/g)];
+  const legs = [];
+  for (const os of list('os')) for (const node of list('node')) {
+    if (!excludes.some(([, ev, o, n]) => ev === event && o === os && n === node)) legs.push(`${os} ${node}`);
+  }
+  return legs;
+};
+
+test('ci-gate: a pull request starts 3 test legs, ubuntu on both Node versions and macOS on one; push to main starts all 4', () => {
+  assert.deepEqual(legsOn('pull_request'), ['ubuntu-latest 22', 'ubuntu-latest 24', 'macos-latest 24']);
+  assert.equal(legsOn('push').length, 4);
+});
+
+test('ci-gate: one ubuntu leg installs Playwright with Chromium and sets PLAYWRIGHT_MODULE, so the browser scene tests run', () => {
+  const t = block(gate, 'test');
+  const step = t.match(/- if: matrix\.os == 'ubuntu-latest' && matrix\.node == (\d+)\n\s+run: \|\n([\s\S]*?)\n\s+- run: npm test/);
+  assert.ok(step, 'one ubuntu leg has a browser step before npm test');
+  assert.match(step[2], /npm install --prefix "\$RUNNER_TEMP\/pw"[^\n]* playwright@\d+\.\d+\.\d+/, 'Playwright is pinned and kept out of the repository');
+  assert.match(step[2], /playwright" install --with-deps --only-shell chromium/);
+  assert.match(step[2], /PLAYWRIGHT_MODULE=\$RUNNER_TEMP\/pw\/node_modules\/playwright" >> "\$GITHUB_ENV"/);
+  assert.ok(legsOn('pull_request').includes(`ubuntu-latest ${step[1]}`), 'the browser leg runs on pull requests too');
+});
