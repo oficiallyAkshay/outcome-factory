@@ -2,8 +2,7 @@
 // An outcome lives in the lane of its home (its repository or team); every ticket of it runs there, except a job
 // that a pool runs, which runs in that pool. Inside a lane, free slots go by outcome order; one outcome waits on
 // another only through a blocker between their tickets. A ticket waiting on a blocker or an answer holds no slot.
-import { layoutOf } from './lanes.mjs';
-import { modeOf } from './lanes.mjs';
+import { layoutOf, modeOf, streamOf } from './lanes.mjs';
 import { watchHold, holdsWork, fixHold, fixOutcomes, clockLooks } from './watch.mjs';
 import { signOf } from './sign.mjs';
 
@@ -168,40 +167,42 @@ export function board(db, L, all = db.tickets()) {
   const byKey = new Map();
   for (const t of all) { const k = outcomeKey(t); if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(t); }
   const rows = new Map(db.outcomes().map(o => [o.id, o]));
-  const laneOfValue = new Map(), laneOfOutcome = new Map();
+  const laneOfValue = new Map(), streams = new Set(L.lanes.filter(l => !l.catchAll).map(l => l.id));
   for (const l of L.lanes) if (!l.catchAll) for (const v of l.values ?? []) laneOfValue.set(v, l.id);
-  for (const l of L.lanes) if (!l.catchAll) for (const o of l.outcomes ?? []) laneOfOutcome.set(o, l.id);
   const laneById = new Map(L.lanes.map(l => [l.id, l]));
   const catchAll = L.lanes.find(l => l.catchAll)?.id ?? null;
   const poolOfJob = new Map();
   for (const p of L.pools) for (const j of p.jobs) poolOfJob.set(j, p.id);
   const place = new Map();
-  // An outcome with no lane of its own takes the lane of the nearest outcome above it that has one. An outcome filed from a ticket's
-  // answer (the owner's picks) sits beside its source, not under it, and is placed by its own repository like any other.
+  // Membership is a ticket fact: a stream:<id> label on an outcome head places it in that work stream, keyed or not. An outcome with
+  // no such label takes the stream of the nearest outcome above it that has one. An outcome filed from a ticket's answer (the owner's
+  // picks) sits beside its source, not under it, and carries the source's label (src/child.mjs fileChild). A label naming no stream,
+  // or the catch-all, places nothing.
   const idOf = new Map(all.map(t => [t.id, t]));
   const inherited = (k, seen = new Set()) => {
     if (seen.has(k)) return null;
     seen.add(k);
-    if (laneOfOutcome.has(k)) return laneOfOutcome.get(k);
-    const h = idOf.get(k);
+    const h = idOf.get(k), s = streamOf(h);
+    if (streams.has(s)) return s;
     return h?.parent ? inherited(h.parent, seen) : null;
   };
   for (const [k, ts] of byKey) {
     const head = ts.find(t => t.id === k);
     // Home: the head's own repo (or team). With none it stays null (the catch-all lane, unless its own labels name one lane),
-    // whatever its tickets use, so a ticket added or changed never moves it. Only an outcome with no head ticket (a project) takes the most common one among its tickets.
-    let home = head?.[L.key] ?? null;
+    // whatever its tickets use, so a ticket added or changed never moves it. Only an outcome with no head ticket (a project) takes the
+    // most common one among its tickets, and the most common stream: label among them.
+    let home = head?.[L.key] ?? null, labelled = null;
     if (!head) {
-      const n = {};
-      for (const t of ts) if (t[L.key]) n[t[L.key]] = (n[t[L.key]] ?? 0) + 1;
-      home = Object.entries(n).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
+      const most = of => { const n = {}; for (const t of ts) { const v = of(t); if (v) n[v] = (n[v] ?? 0) + 1; } return Object.entries(n).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null; };
+      home = most(t => t[L.key]);
+      labelled = most(t => (streams.has(streamOf(t)) ? streamOf(t) : null)); // the same for its stream: label
     }
     const rest = ts.filter(t => t.id !== k);
     const done = head ? settled(head) || (rest.length > 0 && rest.every(settled)) : ts.every(settled);
     const row = rows.get(k) ?? { order: Infinity, created: 0 };
     // An outcome that names several repositories (one repo: label each, no single home) runs in the one lane that holds them all.
     const spans = !home && L.key === 'repo' ? new Set((head?.labels ?? []).filter(n => n.startsWith('repo:')).map(n => laneOfValue.get(n.slice(5)) ?? null)) : new Set();
-    place.set(k, { id: k, lane: inherited(k) ?? (home && laneOfValue.get(home)) ?? (spans.size === 1 ? [...spans][0] : null) ?? catchAll, order: row.order, created: row.created, home, done, tickets: ts });
+    place.set(k, { id: k, lane: inherited(k) ?? labelled ?? (home && laneOfValue.get(home)) ?? (spans.size === 1 ? [...spans][0] : null) ?? catchAll, order: row.order, created: row.created, home, done, tickets: ts });
   }
   const cells = new Map();
   for (const p of place.values()) { const c = p.lane ?? ''; if (!cells.has(c)) cells.set(c, []); cells.get(c).push(p); }

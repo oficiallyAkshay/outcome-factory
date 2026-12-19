@@ -5,10 +5,12 @@
 //    the label too. A repository set after the ask (his label in the tracker, or a guess) closes the question with no answer.
 // 2. An outcome with only parked tickets left in it can never finish: the owner is asked, once for that set, whether or not
 //    other work waits on it.
-// 3. A blocker that stopped for a reason other than a cancel (failed, gave up) asks once, on each ticket that waits on it: drop the
+// 3. An outcome no work stream holds (it sits in the catch-all, on a board with real streams) asks once which stream runs it, the live
+//    streams as choices. His answer is written as its stream:<id> label; a stream label or repository added meanwhile closes the question.
+// 4. A blocker that stopped for a reason other than a cancel (failed, gave up) asks once, on each ticket that waits on it: drop the
 //    blocker, or keep waiting. A cancelled blocker never asks: it holds nothing (src/router.mjs holdReason).
 import { board, holdReason, mayMove, isGate, settled, cancelled, NO_REPO, NO_REPO_TEXT } from './router.mjs';
-import { modeOf } from './lanes.mjs';
+import { modeOf, streamOf, withStream } from './lanes.mjs';
 import { raise, titleBody } from './questions.mjs';
 import { repoFrom } from './child.mjs';
 
@@ -18,7 +20,7 @@ const open = t => !!t && !settled(t) && !['closed', 'cancelled'].includes(t.inte
 // Returns null when nothing has to be written or asked, so a quiet pass of the controller stays one synchronous step; else a promise.
 export function unstick(db, L, adapters = {}, rules = {}) {
   const todo = [];
-  const moving = applyAnswers(db, adapters, rules, todo);
+  const moving = applyAnswers(db, L, adapters, rules, todo);
   const all = db.tickets();
   const byId = new Map(all.map(t => [t.id, t]));
   const kids = new Map();
@@ -26,9 +28,11 @@ export function unstick(db, L, adapters = {}, rules = {}) {
   const B = board(db, L, all);
   settleRepoAsks(db);
   if (rules.repos?.length) repoRule(db, L, B, { byId, kids, all, moving }, adapters, rules, todo);
+  streamRule(db, L, B, { byId, kids }, adapters, rules, todo);
   parkedRule(db, L, B, { byId, kids, all }, adapters, rules, todo);
   blockerRule(db, { byId, all }, adapters, rules, todo);
   labels(db, adapters, todo);
+  streamLabels(db, adapters, todo);
   return todo.length ? (async () => { for (const job of todo) await job(); })() : null;
 }
 
@@ -45,6 +49,76 @@ function labels(db, adapters, todo) {
       await adapters.tracker.setRepo(t.id, t.repo);
       db.addEntry({ ticket: t.id, kind: 'note', key: `repo-label:${t.id}:${t.repo}`, body: { text: `The ticket now has the repo:${t.repo} label.` } });
     });
+  }
+}
+
+// A stream the engine set (his answer, or a moved config list: a stream-set:<ticket>:<stream> note) goes to the tracker ticket as its stream:<id> label,
+// once: the stream-label note marks it written, and a write that failed is tried again on the next pass. Until then the stored ticket
+// keeps the label, so a pull that read the tracker before the write never moves the outcome back.
+const STREAM_SET = 'stream-set:';
+const streamSet = (id, stream) => `${STREAM_SET}${id}:${stream}`;
+function streamLabels(db, adapters, todo) {
+  const last = new Map();
+  for (const e of db.keyed(STREAM_SET)) last.set(e.ticket, e.key.slice(streamSet(e.ticket, '').length));
+  for (const [id, stream] of last) {
+    const t = db.ticket(id), mark = `stream-label:${id}:${stream}`;
+    if (!t || db.keyed(mark).some(x => x.key === mark)) continue;
+    if (streamOf(t) !== stream) db.upsertTicket({ id, source: t.source, labels: withStream(t.labels, stream) });
+    const done = () => db.addEntry({ ticket: id, kind: 'note', key: mark, body: { text: `The outcome now has the stream:${stream} label.` } });
+    if (t.source === 'local' || !adapters.tracker?.setStream) { done(); continue; }
+    todo.push(async () => { await adapters.tracker.setStream(id, stream); done(); });
+  }
+}
+
+// The outcomes an earlier config listed in its streams (src/config.mjs takeStreamLists), each written once as its stream:<id> label.
+// An outcome that already has a stream label keeps it; one the engine does not hold is left out. The stored labels are written first,
+// then `drop` takes the lists out of the file, so no outcome is unplaced in between. Returns { n, of }: labelled, and listed.
+export function moveStreamLists(db, lists = {}, drop = () => {}) {
+  const of = Object.values(lists).flat().length;
+  if (!of) return { n: 0, of };
+  let n = 0;
+  for (const [stream, ids] of Object.entries(lists)) for (const id of ids) {
+    const t = db.ticket(id);
+    if (!t || streamOf(t)) continue;
+    db.tx(() => {
+      db.upsertTicket({ id, source: t.source, labels: withStream(t.labels, stream) });
+      db.addEntry({ ticket: id, kind: 'note', key: streamSet(id, stream), body: { text: `Moved from the config's ${stream} list to a stream:${stream} label.` } });
+    });
+    n++;
+  }
+  drop();
+  return { n, of };
+}
+
+// Rule 3. The catch-all holds what no stream holds; on a board with real streams nothing waits there without the question.
+function streamRule(db, L, B, idx, adapters, rules, todo) {
+  const catchAll = L.lanes.find(l => l.catchAll)?.id, live = L.lanes.filter(l => !l.catchAll && modeOf(l) === 'live');
+  if (!catchAll || !live.length) return;
+  const asks = id => db.keyed(`unstick:${id}:`).filter(e => e.key.endsWith(':stream')).map(e => Number(e.key.split(':').at(-2)));
+  for (const p of B.place.values()) {
+    const t = idx.byId.get(p.id), q = t && db.openQuestion(t.id);
+    // Placed since it was asked (a label or a repository added in the tracker): the question closes with no answer needed.
+    if (p.lane !== catchAll) {
+      if (q && asks(t.id).includes(q.round)) db.tx(() => {
+        db.addEntry({ ticket: t.id, kind: 'note', round: q.round, key: `settled:${t.id}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the outcome is in the ${p.lane} work stream now.` } });
+        db.addEntry({ ticket: t.id, kind: 'note', key: `unstuck:${t.id}:${q.round}`, body: { text: `Settled: ${p.lane}` } });
+        db.refreshStage(t.id);
+      });
+      continue;
+    }
+    // An outcome: a head with children, or one filed to be reviewed. A loose work ticket is asked for its repository instead (rule 1).
+    if (!t || p.done || !open(t) || t.intent === 'held' || isGate(t) || !(idx.kids.has(t.id) || t.job === (adapters.tracker?.parentJob ?? 'review'))) continue;
+    // Asked once: an open question waits, and an answer that named no stream is his to stand by.
+    if (q || asks(t.id).some(r => !db.keyed(`settled:${t.id}:${r}`).some(x => x.key === `settled:${t.id}:${r}`))) continue;
+    const named = namedRepos(t, live.flatMap(l => l.values ?? []));
+    const hint = live.find(l => named.some(r => (l.values ?? []).includes(r)));
+    const choices = [...(hint ? [hint] : []), ...live.filter(l => l !== hint)];
+    todo.push(() => put(db, t.id, 'stream', '', {
+      ...titleBody(`Which work stream runs "${t.title}"?`, 'Which work stream runs this?', `No work stream holds it, so it sits in ${catchAll} and does not run. Pick the stream that runs it. A stream:<id> label added in the tracker also closes this question.`),
+      choices: choices.map(l => ({ label: l.id, description: `The outcome gets the stream:${l.id} label and runs in ${l.id}.` })),
+      suggestion: choices[0].id,
+      evidence: `${t.id} has no stream: label${p.home ? `, and its repository ${p.home} is in no work stream` : ' and no repo: label'}.${hint ? ` Its text names ${named.join(', ')}.` : ''}`,
+    }, adapters, rules));
   }
 }
 
@@ -182,13 +256,13 @@ const setOf = e => e.body.text.split(': ')[1] ?? '';
 async function put(db, ticket, what, set, q, adapters, rules) {
   if (db.openQuestion(ticket)) return;
   const round = await raise(db, ticket, { quoted: true, class: 'other', ...q }, adapters, rules);
-  db.addEntry({ ticket, kind: 'note', key: `unstick:${ticket}:${round}:${what}`, body: { text: what === 'blocker' ? `Asked about a stopped blocker: ${set}` : set ? `Asked about parked tickets: ${set}` : 'Asked which repository' } });
+  db.addEntry({ ticket, kind: 'note', key: `unstick:${ticket}:${round}:${what}`, body: { text: what === 'blocker' ? `Asked about a stopped blocker: ${set}` : set ? `Asked about parked tickets: ${set}` : what === 'stream' ? 'Asked which work stream' : 'Asked which repository' } });
 }
 
 // An answered question of these rules takes effect once. A repository is set at once, so this same pass sees it; a tracker
 // ticket's new intent is a status the push writes and reads back (db.setIntent), and its tickets are returned so the rules do
 // not ask about them again meanwhile.
-function applyAnswers(db, adapters, rules, todo) {
+function applyAnswers(db, L, adapters, rules, todo) {
   const moving = new Set();
   for (const e of db.keyed('unstick:')) {
     const [round, what] = e.key.split(':').slice(-2);
@@ -200,6 +274,16 @@ function applyAnswers(db, adapters, rules, todo) {
     const mark = () => db.addEntry({ ticket: e.ticket, kind: 'note', key: done, body: { text: `Answered: ${said}` } });
     // Drop the blocker: the tracker that owns the ticket takes the relation off first (as the graph does), then the local copy. A
     // failed write is tried again on the next pass. Any other answer keeps it waiting.
+    // A stream named in his answer becomes the outcome's stream:<id> label (written to the tracker by streamLabels).
+    if (what === 'stream') {
+      const stream = L.lanes.find(l => !l.catchAll && said.split(/[\s,:]+/).includes(l.id))?.id, t = db.ticket(e.ticket);
+      if (stream && t) db.tx(() => {
+        db.upsertTicket({ id: t.id, source: t.source, labels: withStream(t.labels, stream) });
+        db.addEntry({ ticket: t.id, kind: 'note', key: streamSet(t.id, stream), body: { text: `Set to the ${stream} work stream by the owner's answer.` } });
+      });
+      mark();
+      continue;
+    }
     if (what === 'blocker') {
       const b = setOf(e), t = db.ticket(e.ticket);
       if (a.body.choice !== UNBLOCK || !t) { mark(); continue; }

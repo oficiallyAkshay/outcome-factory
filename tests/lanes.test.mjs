@@ -231,16 +231,18 @@ test('a waiting run does not resume while its lane is off, or its ticket is held
 // Its tracker ids are kept one to one with each team key swapped for a neutral one.
 const LIVE = {"slots": 6, "lanes": [{"id": "column-1", "outcomes": ["TA-2036", "TA-2004", "TB-1046"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 99, "mode": "off"}, {"id": "column-3", "outcomes": ["TB-1710"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 97, "mode": "off"}, {"id": "column-4", "outcomes": ["TB-1577", "TB-1782", "TB-1754", "TB-1749", "TC-2932", "TB-1745", "TB-1742", "TB-1738", "TB-1735", "TB-1731", "TB-1728", "TB-1725", "TB-1722", "TA-1920", "TC-2911", "TB-1378", "TC-2833", "TB-356", "TB-1648", "TB-1625", "TC-2878", "TC-2857", "TC-2074", "TC-2073", "TC-2098"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 96, "mode": "off"}, {"id": "column-5", "outcomes": ["TB-678", "TB-522", "TB-519", "TB-518", "TB-405", "TB-126", "TB-56"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 95, "mode": "off"}, {"id": "column-6", "outcomes": ["TB-1698", "TB-464", "TB-57"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 94, "mode": "off"}, {"id": "column-7", "outcomes": ["TB-876", "TC-2279", "TB-406", "TC-2067", "TC-2063"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 93, "mode": "off"}, {"id": "column-8", "outcomes": ["TC-2068"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 92, "mode": "off"}, {"id": "column-9", "outcomes": ["TB-1396", "TB-1388"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 91, "mode": "off"}, {"id": "column-10", "outcomes": ["TD-200", "TD-199", "TD-198", "TD-147"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 90, "mode": "off"}, {"id": "column-11", "outcomes": ["TA-290"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 89, "mode": "off"}, {"id": "unplaced", "outcomes": ["TF-440", "TD-362", "TE-39", "TB-768", "TA-725", "TC-2485"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 1, "mode": "off"}]};
 
-test('a live install with lanes by outcomes still loads and keeps each lane, its outcomes and its mode', async () => {
+test('a live install with lanes by outcomes still loads and keeps each lane and its mode; its lists are handed on to become labels', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   const f = join(dir, 'outcome-factory.json');
   writeFileSync(f, JSON.stringify(LIVE, null, 2));
   const cfg = loadConfig(f);
   assert.equal(cfg.slots, 6, 'the lanes share the machine total of 6');
-  assert.deepEqual(cfg.lanes.map(l => [l.id, l.mode, l.outcomes]), LIVE.lanes.map(l => [l.id, 'off', l.outcomes]));
+  assert.deepEqual(cfg.lanes.map(l => [l.id, l.mode]), LIVE.lanes.map(l => [l.id, 'off']));
+  assert.deepEqual(cfg.streamLists, Object.fromEntries(LIVE.lanes.map(l => [l.id, l.outcomes])));
   assert.ok(cfg.lanes.every(l => !l.catchAll), 'no lane takes outcomes it does not list');
   const db = open(':memory:', { now: clock() });
-  const O = (id, outcome) => db.upsertTicket({ id, source: 'test', job: 'build', outcome });
+  const at = Object.fromEntries(LIVE.lanes.flatMap(l => l.outcomes.map(o => [o, l.id])));
+  const O = (id, outcome) => db.upsertTicket({ id, source: 'test', job: 'build', outcome, ...(at[outcome] ? { labels: [`stream:${at[outcome]}`] } : {}) });
   for (let i = 0; i < 7; i++) O(`c4-${i}`, 'TB-1577');
   O('c1-0', 'TA-2036'); O('c5-0', 'TB-678'); O('x-0', 'XYZ-1');
   const ctl = () => createController(db, { ...loadConfig(f), runbooks, code });

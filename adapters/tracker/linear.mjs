@@ -68,8 +68,14 @@ export function linear({
   const statesOf = async key => (teamStates[key] ??= (await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type position}}}`,
     { team: key })).workflowStates.nodes.sort((a, b) => (a.position ?? 0) - (b.position ?? 0)));
   async function stateId(name, key = teams[0]) { const all = await statesOf(key), f = fitsOf(all, name, alike); return f.length === 1 ? all.find(s => s.name === f[0]).id : undefined; }
+  // One label of a kind (repo:, stream:) on an issue: made when missing; any other label of that kind goes.
+  async function setOne(issueId, kind, value) {
+    const issue = await mustIssue(issueId, 'id team{id} labels{nodes{id name}}');
+    const want = await labelId(issue.team.id, `${kind}${value}`);
+    const kept = (issue.labels?.nodes ?? []).filter(l => !String(l.name).toLowerCase().startsWith(kind)).map(l => l.id);
+    await gql(`mutation($i:String!,$l:[String!]!){issueUpdate(id:$i,input:{labelIds:$l}){success}}`, { i: issue.id, l: [...kept, want] });
+  }
   const api = {
-    include: ids => scope.include(ids),
     async statuses() { // Settings > Statuses, read now; saved overrides apply at once
       for (const k of teams) delete teamStates[k];
       return statusView(map, (await Promise.all(teams.map(async k => (await statesOf(k)).map(s => ({ ...s, team: k }))))).flat(), alike);
@@ -159,10 +165,10 @@ export function linear({
       for (const key of teams)
         await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId: await teamIdOf(key), resourceTypes: ['Issue'] } });
     },
-    async create({ title, body, parent, teamFrom = null, blockers = [], job = null, kind = 'work', key, repo = null, roles = [] }) {
+    async create({ title, body, parent, teamFrom = null, blockers = [], job = null, kind = 'work', key, repo = null, stream = null, roles = [] }) {
       const team = teamOfId(parent ?? teamFrom), teamId = await teamIdOf(team);
-      // repo: the repository the ticket belongs to, as the `repo:` label toTicket reads back (a gate has none).
-      const labelIds = []; for (const name of fileLabels({ kind, job, repo, defaultJob, gateLabels })) labelIds.push(await labelId(teamId, name));
+      // repo: the repository the ticket belongs to, as the `repo:` label toTicket reads back (a gate has none); stream: its work stream.
+      const labelIds = []; for (const name of fileLabels({ kind, job, repo, stream, defaultJob, gateLabels })) labelIds.push(await labelId(teamId, name));
       // Only the owner parks (2026-12-13): every ticket is filed in To Do, so it starts; a team with no such state refuses.
       const startId = await stateId(map.out.ready ?? 'Todo', team);
       if (!startId) throw Object.assign(new Error(`linear: team ${team} has no To Do state to file ${title} in`), { kind: 'fatal' });
@@ -219,12 +225,9 @@ export function linear({
     },
     // The ticket's repository as its repo:<name> label (src/unstick.mjs: a repository the engine took for it). The label is made
     // when missing; another repo: label on the ticket goes, so toTicket reads one repository back.
-    async setRepo(issueId, repo) {
-      const issue = await mustIssue(issueId, 'id team{id} labels{nodes{id name}}');
-      const want = await labelId(issue.team.id, `repo:${repo}`);
-      const kept = (issue.labels?.nodes ?? []).filter(l => !String(l.name).toLowerCase().startsWith('repo:')).map(l => l.id);
-      await gql(`mutation($i:String!,$l:[String!]!){issueUpdate(id:$i,input:{labelIds:$l}){success}}`, { i: issue.id, l: [...kept, want] });
-    },
+    async setRepo(issueId, repo) { await setOne(issueId, 'repo:', repo); },
+    // The ticket's work stream as its stream:<id> label (src/unstick.mjs: the owner's answer, or a moved config list), the same way.
+    async setStream(issueId, stream) { await setOne(issueId, 'stream:', stream); },
     async moveTo(issueId, stateName) {
       const s = await stateId(stateName, teamOfId(issueId));
       if (s) await gql(`mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s}){success}}`, { i: issueId, s });

@@ -63,14 +63,14 @@ test('an outcome takes no repository from the team default; a build ticket still
   assert.equal(t.toTicket(issue('T-2', { parent: { identifier: 'T-1' } })).repo, 'app');
 });
 
-const L = () => layoutOf([{ id: 'listed', outcomes: ['O-L', 'SRC'], slots: 1 }, { id: 'app', key: 'repo', values: ['app'], slots: 1 },
+const L = () => layoutOf([{ id: 'listed', slots: 1 }, { id: 'app', key: 'repo', values: ['app'], slots: 1 },
   { id: 'web', key: 'repo', values: ['web'], slots: 1 }, { id: 'all', catchAll: true, slots: 1 }], 0, []);
 const head = (db, id, o = {}) => db.upsertTicket({ id, source: 't', title: id, job: 'review', intent: 'open', ...o });
 const leaf = (db, id, parent, o = {}) => db.upsertTicket({ id, source: 't', title: id, job: 'build', intent: 'open', parent, outcome: parent, ...o });
 
-test('a listed outcome keeps its lane; else its own repo label picks the lane; with none it goes to the catch-all', () => {
+test('a labelled outcome keeps its lane; else its own repo label picks the lane; with none it goes to the catch-all', () => {
   const db = open(':memory:');
-  head(db, 'O-L', { repo: 'web' }); leaf(db, 'O-L-1', 'O-L', { repo: 'web' });
+  head(db, 'O-L', { repo: 'web', labels: ['stream:listed'] }); leaf(db, 'O-L-1', 'O-L', { repo: 'web' });
   head(db, 'O-A', { repo: 'app' }); leaf(db, 'O-A-1', 'O-A', { repo: 'web' });
   head(db, 'O-N'); leaf(db, 'O-N-1', 'O-N', { repo: 'app' }); leaf(db, 'O-N-2', 'O-N', { repo: 'app' });
   const B = board(db, L());
@@ -82,7 +82,7 @@ test('a listed outcome keeps its lane; else its own repo label picks the lane; w
 
 test('an outcome filed from the owner\'s picks is placed by its own repo label, not the lane of its source', () => {
   const db = open(':memory:');
-  head(db, 'SRC'); leaf(db, 'AUD', 'SRC', { repo: 'app' });
+  head(db, 'SRC', { labels: ['stream:listed'] }); leaf(db, 'AUD', 'SRC', { repo: 'app' });
   head(db, 'FIX', { repo: 'web' }); leaf(db, 'W-1', 'FIX', { repo: 'web' });
   head(db, 'FIX2'); leaf(db, 'W-2', 'FIX2', { repo: 'app' });
   for (const o of ['FIX', 'FIX2']) db.addEntry({ ticket: 'AUD', kind: 'need', key: `need:pick:AUD:${o}`, body: { kind: 'new-outcome', title: o, source: 'AUD', outcome: o } });

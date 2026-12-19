@@ -85,6 +85,7 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `create({ title, body, parent, blockers, job, kind, key, repo })` | yes | Files a ticket under an outcome. `kind: 'gate'` files a gate. A filed ticket always starts in To Do, never in Backlog: only the owner parks. `repo` names its repository (Linear: the `repo:<name>` label). |
 | `roles(ticketId)` | no | The roles of a ticket, as a list of names. A ticket with `audit-pick` or `owner-review` sends its findings to the owner as a pick before they are filed. Linear reads them from the role-record link attachments; the local board reads `role:` labels. A read that fails throws. |
 | `setRepo(ticketId, repo)` | no | Records the repository the engine took for a ticket (Linear: the `repo:<name>` label, any other `repo:` label removed). |
+| `setStream(ticketId, stream)` | no | Records the work stream of an outcome as its `stream:<id>` label, any other `stream:` label removed. `create` takes `stream` too. |
 | `block(blocker, blocked)` | no | Makes `blocker` block `blocked`; a repeat changes nothing. |
 | `unblock(blocker, blocked)` | no | Removes the block of `blocker` on `blocked`. A closed outcome calls it for each ticket it held. |
 | `setTitle(ticketId, title)` | no | Replaces the title. The engine calls it to put a Done-when line's key in a child's title. Without it, the key stays in the engine only. |
@@ -92,7 +93,6 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `updateBody(ticketId, body)` | no | Replaces the ticket's text (a reused outcome gains new Done-when lines). |
 | `moveTo(ticketId, status)` | no | Moves the ticket to a tracker status; `false` when the tracker has none of that name. |
 | `read(ticketId)` | no | Reads one ticket now, as `toTicket` maps it; `null` when there is none. The push reads a ticket before and after each status write. |
-| `include(outcomeIds)` | no | Adds outcomes to a scoped install's `outcomes` at once, with no restart. |
 | `statuses()` | no | Every status of the tracker, read now, as `statusView` in `core.mjs` builds it: `{ statuses, writes, asks }` for `GET /api/statuses`. |
 | `setStates(states)` | no | Takes new status overrides (`{ in, out }`) at once, with no restart: `PUT /api/statuses` and a config reload call it. |
 | `forDb(db)` | no | The same adapter over another database handle (the local board, for a job's fenced handle). |
