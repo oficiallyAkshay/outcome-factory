@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, mkdtempSync, readFileSync, existsSync, rmSync, utimesSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -464,6 +464,19 @@ test('open makes the worktree again when a killed git worktree add left its admi
   const p2 = await wt.open('T-L3#1-1');
   assert.ok(existsSync(join(p2, '.git')));
   await wt.close('T-L3#1-1');
+});
+
+// adapters.agent.environment: the settings' own variables for every agent child (a build, a job, a model call), so a build runs
+// the tools the settings name (a pinned copy) and not what a global install or a merge put on PATH.
+test('the settings environment reaches every agent child, with ~/ and ${NAME} filled, under the account variables', async () => {
+  const script = 'const e=process.env;console.log("RESULT: " + JSON.stringify({status:"done",result:JSON.stringify({pin:e.OF_PIN_DIR,path:e.PATH,home:e.CODEX_HOME,none:e.OF_NONE})}))';
+  const environment = { OF_PIN_DIR: '~/pins/leakgate', PATH: '/pins/bin:${PATH}', CODEX_HOME: '/mine', OF_NONE: '${OF_NOT_SET_ANYWHERE}' };
+  const out = await cliAgent({ preset: 'codex', cmd: process.execPath, args: ['-e', script], environment, env: go => go({ CODEX_HOME: '/acct' }) }).run({ index: 'i.md', ticket, outputs: {} });
+  const seen = JSON.parse(out.result);
+  assert.equal(seen.pin, join(homedir(), 'pins/leakgate'));
+  assert.equal(seen.path, `/pins/bin:${process.env.PATH}`);
+  assert.equal(seen.home, '/acct', 'an account variable wins over the settings');
+  assert.equal(seen.none, '');
 });
 
 test('the agent child sees only the basics, its preset keys and the account variables of the engine environment', async () => {
