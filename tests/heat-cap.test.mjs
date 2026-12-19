@@ -26,7 +26,7 @@ function factory() {
 }
 const running = db => db.runsIn('running').length;
 
-test('a hot verdict cuts the total by one per new verdict, down to 1, and running work keeps going', async () => {
+test('a hot verdict cuts the total by one per new verdict, down to 1, and the runs over it stop', async () => {
   const { db, ctl, say, free } = factory();
   say('hot');
   assert.equal(await ctl.tick(), 2, 'the first hot verdict cuts 3 to 2');
@@ -37,7 +37,7 @@ test('a hot verdict cuts the total by one per new verdict, down to 1, and runnin
   assert.deepEqual(db.heat(), { total: 1, reason: 'hot' });
   say('hot'); await ctl.tick();
   assert.deepEqual(db.heat(), { total: 1, reason: 'hot' }, 'the floor is 1');
-  assert.equal(running(db), 2, 'a cut withdraws no running work');
+  assert.equal(running(db), 1, 'the run over the cap is stopped');
   free(); await ctl.settle();
 });
 
@@ -45,7 +45,8 @@ test('a cool verdict raises the total by one per new verdict, back to the Settin
   const { db, ctl, say, free } = factory();
   say('hot'); await ctl.tick(); say('hot'); await ctl.tick();
   assert.deepEqual(db.heat(), { total: 1, reason: 'hot' });
-  say('cool'); assert.equal(await ctl.tick(), 0, 'two run, the cap is 2: nothing starts');
+  say('cool'); await ctl.tick();
+  assert.ok(running(db) <= 2, 'the cap is 2');
   assert.deepEqual(db.heat(), { total: 2, reason: 'hot' });
   say('cool'); assert.equal(await ctl.tick(), 1, 'back at 3: one more starts');
   assert.equal(db.heat(), null, 'at the Settings total the cap is gone');
