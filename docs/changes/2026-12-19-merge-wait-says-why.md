@@ -1,0 +1,1 @@
+A ticket whose run waits for its pull request names that pull request and what it waits for: "waits for checks on pull request 78" while the checks run, and "waits for pull request 78 to merge" once they pass. Before, its card said "stage is waiting".

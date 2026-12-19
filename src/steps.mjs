@@ -164,10 +164,14 @@ export function builtins(adapters, rules = {}) {
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
   const waits = {
-    'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], async ({ db, run, ticket, outputs }) => {
+    // While it waits, ctx.said names the pull request and what it waits for (checks that run, or the merge): the runner keeps it
+    // on the waiting step, and the explainer says it on the card in place of the bare stage.
+    'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], async ctx => {
+      const { db, run, ticket, outputs } = ctx;
       if (noPr(outputs)) return true;
       const n = pullOf(db, run);
       const { state, conflicting, behind, checks, branch, head } = await hub(ticket).pr(n);
+      ctx.said = { pr: n, on: checks.pending.length ? 'checks' : 'merge' };
       if (state === 'merged') {
         db.clearAlarm(`merge-stuck:${ticket.id}`);
         // A watch finding fixed by this ticket is fixed now, in the state that holds the merge (src/watch.mjs).
@@ -188,7 +192,7 @@ export function builtins(adapters, rules = {}) {
         db.addEntry({ ticket: ticket.id, kind: 'finding', body: { rerun: url }, key });
         again = true;
       }
-      if (again) return false;
+      if (again) { ctx.said.on = 'checks'; return false; }
       if (!checks.pending.length && !db.entrySeq(`ci:${run}:${head}`)) await noteCi(db, run, ticket, hub(ticket), n);
       if (checks.failing.length && !checks.pending.length) {
         await hub(ticket).checks(n);
@@ -206,6 +210,7 @@ export function builtins(adapters, rules = {}) {
         if (done >= (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) throw Object.assign(new Error(`pull request ${n} fell behind its base ${done} times: it is not updated again`), { kind: 'fatal' });
         db.alarm({ key: `behind:${run}` });
         await hub(ticket).updateBranch?.(n);
+        ctx.said.on = 'checks'; // the update starts the checks again
         return false;
       }
       if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket).armMerge(n);

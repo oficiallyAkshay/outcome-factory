@@ -395,6 +395,20 @@ function planState(db, L, { fresh = false, resuming = new Set() } = {}) {
 const nth = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
+// A run waiting at the merged step names its pull request and what it waits for, read from the waiting step: its wake list says it
+// waits on a merge, and what the wait last read says checks still run or they passed (live 2026-12-19: two such cards read
+// "stage is waiting"). A step written before the wait recorded its reading names the merge.
+function mergeWait(db, t) {
+  for (const r of db.runsOf(t.id).filter(x => x.state === 'waiting')) {
+    const o = db.waitingStep(r.id)?.output;
+    if (!o?.wake?.includes('pr.merged')) continue;
+    const n = o.said?.pr ?? db.pr(r.id);
+    if (!n) continue;
+    return o.said?.on === 'checks' ? `waits for checks on pull request ${n}` : `waits for pull request ${n} to merge`;
+  }
+  return null;
+}
+
 export function explainer(db, L, { paused = false, all = null } = {}) {
   let s, byId, hc;
   const state = () => (s ??= planState(db, inMode(L, 'live')));
@@ -407,6 +421,7 @@ export function explainer(db, L, { paused = false, all = null } = {}) {
       return back ? `not running: ${holdReason(db, { ...t, stage: 'ready' }, holds())?.text ?? 'waits for a free slot to go on'}` : 'running now';
     }
     if (holdsWork(db, t.id)) return 'Waits for your answer';
+    if (t.stage === 'waiting') { const w = mergeWait(db, t); if (w) return w; }
     const hold = holdReason(db, t, holds());
     if (hold && hold.code !== 'blocked') return hold.text;
     const cycle = cycleOf(byId ??= new Map(db.tickets().map(x => [x.id, x])), t.id);
