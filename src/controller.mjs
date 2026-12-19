@@ -296,8 +296,8 @@ export function createController(db, cfg) {
   // The heat cap (owner, 2026-12-12): while Virama's fresh verdict says hot, the whole factory's total drops by 1 for each new
   // verdict, down to 1; while it says cool, the total rises by 1 for each new verdict, back to the Settings total. No verdict, or a
   // stale one, applies no cap. A step is taken once per verdict write, not per tick: an event-driven tick can come many times a
-  // second, and would cut the total to 1 on one hot reading. The cap only holds back starts and resumes into a slot: running work
-  // keeps going (the withdraw plan reads the Settings total). Lanes and pools share what is left as they do under the Settings total.
+  // second, and would cut the total to 1 on one hot reading. The cap only holds back starts and resumes into a slot, and the withdraw plan
+  // stops the lowest-ranked runs over the cap, keeping their commits (owner, 2026-12-19). A run with a pull request still finishes. Lanes and pools share what is left as they do under the Settings total.
   let heatCap = null, heatStamp = null;
   function checkHeat() {
     const settings = layoutOf(lanes, slots, pools).total;
@@ -339,7 +339,7 @@ export function createController(db, cfg) {
   // nothing: the ticket is ready again, and its API data carries the stop as `stopped` until its next run starts (db.stops).
   const recordStop = (r, reason, on, outcome) => db.addEntry({ ticket: r.ticket, kind: 'stopped', key: `stopped:${r.id}`, body: { run: r.id, reason, on, ...(outcome && { outcome }) } });
   function withdraw() {
-    const keep = new Set(ideal(db, inMode('live')).map(p => p.ticket.id));
+    const keep = new Set(ideal(db, heated(inMode('live'))).map(p => p.ticket.id));
     const checking = checkingRuns(db);
     const moves = mover();
     for (const r of db.runsIn('running', 'interrupted')) {
@@ -353,7 +353,7 @@ export function createController(db, cfg) {
       const hold = byTracker ? null : holdReason(db, { ...t, stage: 'ready' });
       if (hold?.code === 'signed') recordStop(r, 'sign', [hold.sign]);
       else if (hold?.code === 'blocked') recordStop(r, hold.outcome ? 'outcome' : 'blocker', hold.open, hold.outcome);
-      log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : hold?.code === 'signed' ? 'a stop sign holds it; its commits are kept' : hold?.code === 'blocked' ? hold.text : 'the order changed: it waits for its turn'}`);
+      log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : hold?.code === 'signed' ? 'a stop sign holds it; its commits are kept' : hold?.code === 'blocked' ? hold.text : heatCap != null ? 'the Mac is hot; its commits are kept' : 'the order changed: it waits for its turn'}`);
     }
   }
 
@@ -464,6 +464,7 @@ export function createController(db, cfg) {
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
     readEvents();
     holdAdopted();
+    checkHeat(); // before the withdraw plan: a hot reading stops the runs over the cap on this same tick
     withdraw();
     // A run left waiting on a ticket the tracker stopped is cancelled: no job holds it, so it ends now. A closed ticket is not:
     // the engine's own pull request closes it on merge, and the run must still read the merge and finish its last steps. A report
@@ -500,7 +501,6 @@ export function createController(db, cfg) {
     lastWall = wall; lastMono = m;
     const grace = wall < graceUntil;
     let started = 0;
-    checkHeat();
     // No resume while the disk is short: a job that died on a full disk would only die again.
     const resumeRoom = roomOnDisk();
     if (resumeRoom) log(`${resumeRoom}, no resumes`);
