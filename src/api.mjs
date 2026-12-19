@@ -519,6 +519,15 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       json(res, 200, await statusesNow());
     } },
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
+    // What a draft outcome must find before it is filed (scripts/check-filing.mjs --draft): the repository keys of adapters.repos,
+    // each work stream's values, and the tracker's labels for the team (null: this tracker keeps no team labels).
+    { method: 'GET', path: '/api/filing', handler: async ({ url, res }) => {
+      const team = url.searchParams.get('team') || undefined;
+      let read = { team: team ?? null, labels: null };
+      try { if (tracker?.labels) read = await tracker.labels(team); }
+      catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
+      json(res, 200, { ...read, repos: Object.keys(repos ?? {}), key: L.key, streams: L.lanes.filter(l => !l.catchAll).map(l => ({ id: l.id, values: [...(l.values ?? [])] })) });
+    } },
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
       L = saveLanes(configFile, await body(req));

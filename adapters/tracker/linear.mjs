@@ -74,6 +74,18 @@ export function linear({
       for (const k of teams) delete teamStates[k];
       return statusView(map, (await Promise.all(teams.map(async k => (await statesOf(k)).map(s => ({ ...s, team: k }))))).flat(), alike);
     },
+    // The label names a ticket in the team may carry (the team's and the workspace's), read now: the filing check names a
+    // repo: label the team lacks before anything is filed (scripts/check-filing.mjs --draft).
+    async labels(key = teams[0]) {
+      const names = [];
+      for (let after = null, page; !page || after;) {
+        page = (await gql(`query($k:String!,$after:String){issueLabels(first:250,after:$after,filter:{or:[{team:{key:{eq:$k}}},{team:{null:true}}]}){
+          pageInfo{hasNextPage endCursor} nodes{name}}}`, { k: key, after })).issueLabels;
+        names.push(...page.nodes.map(l => l.name));
+        after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+      }
+      return { team: key, labels: names };
+    },
     setStates: s => map.set(s), name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
     repoFallback: id => teamRepos[teamOfId(id)] ?? null,
     toTicket(i) {

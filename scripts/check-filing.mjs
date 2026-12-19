@@ -1,5 +1,6 @@
 // Checks filed outcomes against docs/filing.md, as the running engine reads them: node scripts/check-filing.mjs <id>...
-// Draft mode checks an unfiled outcome's text, from a file or stdin (-): node scripts/check-filing.mjs --draft <file>
+// Draft mode checks an unfiled outcome's text, from a file or stdin (-): node scripts/check-filing.mjs --draft <file>. A draft that
+// names a repo: label is also checked against the running engine: the team's labels, adapters.repos and the work streams.
 // Board mode checks every open outcome that has a Done-when list, and every open work ticket outside one: node scripts/check-filing.mjs --board
 // Save mode is a Claude Code PreToolUse hook (.claude/settings.json): a tracker save of a new ticket under an outcome that misses a
 // field exits 2 and names it, so the save never happens: node scripts/check-filing.mjs --save, the tool call on stdin.
@@ -9,6 +10,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { doneWhenDetail, tieOf } from '../src/stage.mjs';
 import { statusKey } from '../adapters/tracker/core.mjs';
+import { readProof } from '../src/proof.mjs';
 
 const OPEN = ['open', 'held'];
 const labelsOf = t => (t.labels ?? []).filter(l => l.startsWith('repo:'));
@@ -28,10 +30,28 @@ function lineProblems(lines, say) {
 const TICKET_ID = /\b(?!(?:UTF|SHA|ISO|RFC|ES|MD|CVE|TLS|HTTP)-)[A-Z][A-Z0-9]{1,9}-\d+\b/; // a standard's number is no ticket
 const LATER = /\b(?:another|a later|the later|other|a second|the next) outcome\b|\b(?:once|after|until|when)\b.{0,60}\boutcomes?\b.{0,40}\b(?:ships?|lands?|merges?|is (?:built|done|live|shipped|merged)|delivers?)\b/i;
 
-// The filing rules a draft can meet before anything is filed.
-export function draftProblems(text) {
+// The repo: labels a draft names, and its team from a `Team: <key>` row (none: the tracker's first team).
+export const draftRepos = text => [...new Set([...String(text ?? '').matchAll(/\brepo:([a-z0-9][\w.-]*[a-z0-9]|[a-z0-9])/gi)].map(m => m[1]))];
+export const draftTeam = text => /^[ \t]*(?:[-*][ \t]+)?Team:[ \t]*([A-Za-z0-9]+)[ \t]*$/m.exec(String(text ?? ''))?.[1];
+const WINDOW = /^\d+\s+(?:minute|hour|day|week)s?$/i;
+
+// The filing rules a draft can meet before anything is filed. live: what the engine read for it (GET /api/filing: team, labels,
+// repos, key, streams), null when the draft names no repository. Each prerequisite the engine needs is named at once, so a filing
+// stops before any write rather than at the step that would fail.
+export function draftProblems(text, live = null) {
   const out = [];
   const say = what => out.push(`draft: ${what}`);
+  for (const repo of live ? draftRepos(text) : []) {
+    if (live.labels && !live.labels.some(l => l.toLowerCase() === `repo:${repo}`.toLowerCase())) say(`label repo:${repo} is missing on team ${live.team}: create it before filing`);
+    if (!live.repos.includes(repo)) say(`repository ${repo} has no key in adapters.repos of the engine config`);
+    else if (live.key === 'repo' && !live.streams.some(s => s.values.includes(repo))) say(`repository ${repo} is in no work stream's values: add it to one`);
+  }
+  doneWhenDetail(text, { rows: true }).forEach((l, i) => {
+    const { reason } = readProof(l.rows);
+    if (!reason) return;
+    const parts = /^[ \t]*(?:[-*][ \t]+)?Proof:(.*)$/im.exec(l.rows)?.[1].split(';').map(p => p.trim()) ?? [];
+    say(parts.length && !parts.some(p => WINDOW.test(p)) ? `line ${i + 1} Proof row has no window: give "<N> <minutes|hours|days|weeks>" as its second part` : `line ${i + 1} Proof row: ${reason}`);
+  });
   const lines = doneWhenDetail(text);
   if (!lines.length) say('no "Done when" list');
   lineProblems(lines, say);
@@ -122,7 +142,22 @@ async function main(ids) {
   if (ids[0] === '--save') return checkSave();
   if (ids[0] === '--draft') {
     if (!ids[1]) throw new Error('give a draft file, or - for stdin');
-    const found = draftProblems(readFileSync(ids[1] === '-' ? 0 : ids[1], 'utf8'));
+    const text = readFileSync(ids[1] === '-' ? 0 : ids[1], 'utf8');
+    // A draft that names a repository is checked against the engine and the tracker as they are now; one that cannot be read fails.
+    let live = null;
+    if (draftRepos(text).length) {
+      try {
+        const { url, token } = engine(), team = draftTeam(text);
+        const r = await fetch(new URL(`/api/filing${team ? `?team=${encodeURIComponent(team)}` : ''}`, url), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
+        if (!r.ok) throw new Error(`the engine answered ${r.status}`);
+        live = await r.json();
+      } catch (e) {
+        console.log(`draft: labels, repository keys and work streams not checked (${e.message}): start or update the engine and run the check again`);
+        process.exitCode = 1;
+        return;
+      }
+    }
+    const found = draftProblems(text, live);
     console.log(found.length ? found.join('\n') : 'draft: ok');
     if (found.length) process.exitCode = 1;
     return;
