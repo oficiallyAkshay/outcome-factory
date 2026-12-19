@@ -35,8 +35,8 @@ function world({ rules = {}, line = 1 } = {}) {
 }
 const FINDINGS = [
   { key: 'leak-in-history', title: 'A key leaked into the history', problem: 'The key sits in git history.', evidence: 'git log', done: ['The key is rotated'], repo: 'ensemble' },
-  { key: 'no-scan', title: 'CI runs no leak scan', problem: 'No scan runs.', evidence: '.github', repo: 'astra' },
-  { key: 'no-policy', title: 'The repository has no SECURITY.md', problem: 'None exists.', evidence: 'root', repo: 'astra' },
+  { key: 'no-scan', title: 'CI runs no leak scan', problem: 'No scan runs.', evidence: '.github', repo: 'acme' },
+  { key: 'no-policy', title: 'The repository has no SECURITY.md', problem: 'None exists.', evidence: 'root', repo: 'acme' },
 ];
 async function audited(w, findings = FINDINGS) {
   const { db, tracker, rules } = w;
@@ -61,23 +61,23 @@ const tree = (db, id, depth = 0) => { const kids = db.children(id); return [...k
 const perRepo = {
   status: 'done', result: 'files', verdict: 'files', files: [{
     title: 'Fix what the audit found: Full audit', goal: 'Every picked finding of the audit is fixed.', answer: 'all three', line: 1,
-    lines: ['Every picked finding in ensemble is fixed', 'Every picked finding in astra is fixed'],
+    lines: ['Every picked finding in ensemble is fixed', 'Every picked finding in acme is fixed'],
     children: [
       { key: 'ensemble', title: 'Fix what the audit found in ensemble', goal: 'Ensemble findings.', repo: 'ensemble', line: 1, lines: ['Fixed: A key leaked into the history'],
         children: [{ title: 'A key leaked into the history', body: 'The key sits in git history.', done: ['The key is rotated'], repo: 'ensemble', line: 1 }] },
-      { key: 'astra', title: 'Fix what the audit found in astra', goal: 'Astra findings.', repo: 'astra', line: 2, lines: ['Fixed: CI runs no leak scan', 'Fixed: The repository has a SECURITY.md'],
-        children: [{ title: 'CI runs no leak scan', body: 'No scan runs.', repo: 'astra', line: 1 }, { title: 'The repository has no SECURITY.md', body: 'None exists.', repo: 'astra', line: 2 }] }]
+      { key: 'acme', title: 'Fix what the audit found in acme', goal: 'Acme findings.', repo: 'acme', line: 2, lines: ['Fixed: CI runs no leak scan', 'Fixed: The repository has a SECURITY.md'],
+        children: [{ title: 'CI runs no leak scan', body: 'No scan runs.', repo: 'acme', line: 1 }, { title: 'The repository has no SECURITY.md', body: 'None exists.', repo: 'acme', line: 2 }] }]
   }],
 };
 
 test('the review agent gets the audit-pick preference, the picked findings, the repos and the reuse candidates in its context', async () => {
-  const w = world({ rules: { repos: ['ensemble', 'astra'], filing: { preferences: [{ source: 'audit-pick', shape: 'per-repo', rule: PREF }, { source: 'review', rule: 'Keep tickets small.' }, 'Use plain words.'] } } });
+  const w = world({ rules: { repos: ['ensemble', 'acme'], filing: { preferences: [{ source: 'audit-pick', shape: 'per-repo', rule: PREF }, { source: 'review', rule: 'Keep tickets small.' }, 'Use plain words.'] } } });
   await audited(w);
   const r = review(w, { status: 'done', result: 'x', verdict: 'files', files: perRepo.files });
   assert.equal((await r.go()).state, 'done');
   const ctx = r.seen[0].outputs.filing;
   assert.deepEqual(ctx.preferences.map(p => p.rule), [PREF, 'Keep tickets small.', 'Use plain words.']);
-  assert.deepEqual(ctx.repos, ['ensemble', 'astra']);
+  assert.deepEqual(ctx.repos, ['ensemble', 'acme']);
   assert.deepEqual(ctx.picks[0].findings.map(f => f.key), ['leak-in-history', 'no-scan', 'no-policy']);
   assert.equal(ctx.picks[0].answer, 'leak-in-history; no-scan; no-policy');
   assert.ok(Array.isArray(ctx.candidates));
@@ -110,9 +110,9 @@ test('a compound per-repository audit tree: the review agent\'s plan is filed as
     [0, 'Fix what the audit found: Full audit', 'open', null, 1, 'review'],
     [1, 'Fix what the audit found in ensemble', 'open', 'ensemble', 1, 'review'],
     [2, 'A key leaked into the history', 'open', 'ensemble', 1, 'build'],
-    [1, 'Fix what the audit found in astra', 'open', 'astra', 2, 'review'],
-    [2, 'CI runs no leak scan', 'open', 'astra', 1, 'build'],
-    [2, 'The repository has no SECURITY.md', 'open', 'astra', 2, 'build']]);
+    [1, 'Fix what the audit found in acme', 'open', 'acme', 2, 'review'],
+    [2, 'CI runs no leak scan', 'open', 'acme', 1, 'build'],
+    [2, 'The repository has no SECURITY.md', 'open', 'acme', 2, 'build']]);
   const head = w.db.children('C-1').find(x => x.id !== 'C-2');
   assert.deepEqual(doneWhenDetail(head.body).map(l => l.text), perRepo.files[0].lines);
   assert.deepEqual(doneWhenDetail(w.db.children(head.id)[1] ? w.db.ticket(w.db.children(head.id)[0].id).body : '').map(l => l.text), ['Fixed: A key leaked into the history']);
@@ -275,12 +275,12 @@ test('updateBody: the local board replaces a ticket\'s text and its Done-when li
 test('a head whose leaves span more than one repo has no repo label (not its parent\'s, not the first leaf\'s); one whose leaves share a repo gets it', async () => {
   const w = world(); // the conductor C-1 is labelled ensemble
   const leaf = (title, repo) => ({ title, body: 'b', ...(repo ? { repo } : {}) });
-  const many = await fileTree(w.db, { tracker: w.tracker }, {}, { key: 'm', parent: 'C-1', source: 'C-1', plan: { title: 'Spans two repos', children: [leaf('One', 'ensemble'), leaf('Two', 'astra')] } });
+  const many = await fileTree(w.db, { tracker: w.tracker }, {}, { key: 'm', parent: 'C-1', source: 'C-1', plan: { title: 'Spans two repos', children: [leaf('One', 'ensemble'), leaf('Two', 'acme')] } });
   assert.equal(w.db.ticket(many.head).repo, null);
-  const nested = await fileTree(w.db, { tracker: w.tracker }, {}, { key: 'n', parent: 'C-1', source: 'C-1', plan: { title: 'Nested span', children: [{ title: 'Inner a', children: [leaf('A', 'astra')] }, { title: 'Inner b', children: [leaf('B', 'ensemble')] }] } });
+  const nested = await fileTree(w.db, { tracker: w.tracker }, {}, { key: 'n', parent: 'C-1', source: 'C-1', plan: { title: 'Nested span', children: [{ title: 'Inner a', children: [leaf('A', 'acme')] }, { title: 'Inner b', children: [leaf('B', 'ensemble')] }] } });
   assert.equal(w.db.ticket(nested.head).repo, null);
-  const one = await fileTree(w.db, { tracker: w.tracker }, {}, { key: 'o', parent: 'C-1', source: 'C-1', plan: { title: 'One repo', children: [leaf('A', 'astra'), leaf('B', 'astra')] } });
-  assert.equal(w.db.ticket(one.head).repo, 'astra');
+  const one = await fileTree(w.db, { tracker: w.tracker }, {}, { key: 'o', parent: 'C-1', source: 'C-1', plan: { title: 'One repo', children: [leaf('A', 'acme'), leaf('B', 'acme')] } });
+  assert.equal(w.db.ticket(one.head).repo, 'acme');
 });
 
 // ---- Consolidation: a picked finding is not always one ticket (owner, 2026-12-09) --------------------------------------------
@@ -292,7 +292,7 @@ test('the fallback merges two picked findings of one repository that name the sa
     { key: 'a-wrong-limit', title: 'The retry limit is wrong', problem: 'It retries forever.', evidence: 'src/runner.mjs line 40', repo: 'ensemble' },
     { key: 'b-no-test', title: 'The retry limit has no test', problem: 'Nothing checks it.', evidence: 'src/runner.mjs:41', repo: 'ensemble', done: ['A test fails without the limit'] },
     { key: 'c-other', title: 'The docs are stale', problem: 'Old text.', evidence: 'docs/api.md', repo: 'ensemble' },
-    { key: 'd-same-file-other-repo', title: 'Another runner problem', problem: 'x', evidence: 'src/runner.mjs', repo: 'astra' }]);
+    { key: 'd-same-file-other-repo', title: 'Another runner problem', problem: 'x', evidence: 'src/runner.mjs', repo: 'acme' }]);
   await review(w, { status: 'done', result: 'x', verdict: 'more', tickets: [{ title: 'x' }] }).go();
   const leaves = w.db.tickets().filter(t => w.db.entries(t.id, 'covers').length).map(t => bare(t.title));
   assert.deepEqual(leaves.sort(), ['Another runner problem', 'The docs are stale', 'The retry limit is wrong']);
@@ -307,8 +307,8 @@ test('a finding an open ticket already names is not filed: the plan skips it and
   w.db.upsertTicket({ id: 'C-9', source: 'test', title: 'Rotate the leaked key', parent: 'C-1', job: 'build', intent: 'open', repo: 'ensemble', body: 'The key sits in git history.' });
   await audited(w, [FINDINGS[0], FINDINGS[1]]);
   const r = review(w, n => n === 1
-    ? { status: 'done', result: 'x', verdict: 'files', files: [{ title: 'Fix the scan', goal: 'g', covers: ['no-scan'], children: [{ title: 'CI runs no leak scan', body: 'b', repo: 'astra', covers: ['no-scan'] }] }] }
-    : { status: 'done', result: 'x', verdict: 'files', files: [{ title: 'Fix the scan', goal: 'g', covers: ['no-scan', 'leak-in-history'], skipped: [{ key: 'leak-in-history', why: 'C-9 already names it', ticket: 'C-9' }], children: [{ title: 'CI runs no leak scan', body: 'b', repo: 'astra', covers: ['no-scan'] }] }] });
+    ? { status: 'done', result: 'x', verdict: 'files', files: [{ title: 'Fix the scan', goal: 'g', covers: ['no-scan'], children: [{ title: 'CI runs no leak scan', body: 'b', repo: 'acme', covers: ['no-scan'] }] }] }
+    : { status: 'done', result: 'x', verdict: 'files', files: [{ title: 'Fix the scan', goal: 'g', covers: ['no-scan', 'leak-in-history'], skipped: [{ key: 'leak-in-history', why: 'C-9 already names it', ticket: 'C-9' }], children: [{ title: 'CI runs no leak scan', body: 'b', repo: 'acme', covers: ['no-scan'] }] }] });
   assert.ok((await r.go()).redo, 'the first plan left a pick out and is sent back');
   assert.match(r.seen[0].outputs.filing.open.map(t => t.id).join(), /C-9/, 'the agent was shown the open tickets of the tree');
   assert.equal((await r.go()).state, 'done');
@@ -324,7 +324,7 @@ test('a finding an open ticket already names is not filed: the plan skips it and
 test('the same sent-back plan after the re-ask files what it names, and the fallback files the pick it left out', async () => {
   const w = world();
   await audited(w, [FINDINGS[0], FINDINGS[1]]);
-  const plan = { title: 'Fix the scan', goal: 'g', covers: ['no-scan'], children: [{ title: 'CI runs no leak scan', body: 'b', repo: 'astra', covers: ['no-scan'] }] };
+  const plan = { title: 'Fix the scan', goal: 'g', covers: ['no-scan'], children: [{ title: 'CI runs no leak scan', body: 'b', repo: 'acme', covers: ['no-scan'] }] };
   const r = review(w, { status: 'done', result: 'x', verdict: 'files', files: [plan] });
   await r.go(); assert.equal((await r.go()).state, 'done');
   const titles = w.db.tickets().map(t => bare(t.title));
@@ -334,7 +334,7 @@ test('the same sent-back plan after the re-ask files what it names, and the fall
 
 test('an owner choice inside a finding becomes a question on the outcome, not a ticket', async () => {
   const w = world();
-  await audited(w, [FINDINGS[0], { key: 'pick-a-scanner', title: 'The scanner needs choosing', problem: 'Two scanners fit; the owner must pick one.', evidence: 'docs', repo: 'astra' }]);
+  await audited(w, [FINDINGS[0], { key: 'pick-a-scanner', title: 'The scanner needs choosing', problem: 'Two scanners fit; the owner must pick one.', evidence: 'docs', repo: 'acme' }]);
   const r = review(w, { status: 'done', result: 'x', verdict: 'files', files: [{ title: 'Close the key leak', goal: 'g', covers: ['leak-in-history', 'pick-a-scanner'],
     ask: { text: 'Which scanner should CI run?', choices: ['Gitleaks', 'Trufflehog'], suggestion: 'Gitleaks', evidence: ['Both fit the stack', 'Gitleaks is already allowed'], covers: ['pick-a-scanner'] },
     children: [{ title: 'A key leaked into the history', body: 'b', repo: 'ensemble', covers: ['leak-in-history'] }] }] });

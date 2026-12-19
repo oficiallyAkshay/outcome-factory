@@ -232,11 +232,11 @@ test('an audit-pick job that finds nothing records a plain "No findings" note an
 });
 
 // An audit changes nothing: after its pick (or with no findings) no push or pull request follows, so the outbound screen never reads
-// its ticket title (OSS-1952 and OSS-1954 stopped on "Astra" and "Ensemble" in the title, and "Remove the lines" could not remove a title).
+// its ticket title (OSS-1952 and OSS-1954 stopped on "Acme" and "Ensemble" in the title, and "Remove the lines" could not remove a title).
 test('an audit-pick job never reaches the push and the pull request, so a private word in its title stops nothing', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'OSS-1', source: 'test', title: 'Conductor', job: 'review', intent: 'open' });
-  db.upsertTicket({ id: 'OSS-2', source: 'test', title: 'Astra: CI audit', parent: 'OSS-1', job: 'build', intent: 'open', labels: ['role:audit-pick'] });
+  db.upsertTicket({ id: 'OSS-2', source: 'test', title: 'Acme: CI audit', parent: 'OSS-1', job: 'build', intent: 'open', labels: ['role:audit-pick'] });
   db.startRun({ id: 'OSS-2#1', ticket: 'OSS-2', job: 'build' });
   const called = [];
   const rb = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'push' }, { id: 'pr', kind: 'code', run: 'pr' }] };

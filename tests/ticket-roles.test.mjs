@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 
-const link = (roles, createdAt = '2026-12-09T01:00:00.000Z') => ({ url: `https://nirman-role.invalid/1/x?roles=${roles}&at=1`, createdAt });
+const link = (roles, createdAt = '2026-12-09T01:00:00.000Z') => ({ url: `https://board-role.invalid/1/x?roles=${roles}&at=1`, createdAt });
 const issue = attachments => ({ id: 'u-T-1', identifier: 'T-1', title: 'T', description: 'x', sortOrder: -1, updatedAt: '2026-12-09T00:00:00.000Z', state: { name: 'To Do', type: 'unstarted' }, parent: null,
   project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] }, comments: { nodes: [] }, children: { nodes: [] }, ...(attachments ? { attachments: { nodes: attachments } } : {}) });
 const pull = async (nodes, db) => {
@@ -49,4 +49,12 @@ test('a database from before the roles column gets the column, and the first pul
   assert.match(first[0].key, /^linear:T-1:[0-9a-f]{16}$/); // its key is its content, so it is no repeat of the stored one
   const second = await t.pull(db);
   assert.ok(queries[1].updatedAt); // after it, only what changed
+});
+
+test('a role link on any <name>-role.invalid host reads, so a record another tool on the tracker wrote still counts; another host does not', async () => {
+  const { rolesOf, ROLE_HOST } = await import('../src/roles.mjs');
+  const at = (host, roles, t) => ({ url: `https://${host}/1/x?roles=${roles}&at=1`, createdAt: t });
+  assert.deepEqual(rolesOf([at('planner-role.invalid', 'audit-pick', '2026-12-09T01:00:00Z')]), ['audit-pick']);
+  assert.deepEqual(rolesOf([at('planner-role.invalid', 'audit-pick', '2026-12-09T01:00:00Z'), { url: `${ROLE_HOST}1/x?roles=owner-review&at=2`, createdAt: '2026-12-09T02:00:00Z' }]), ['owner-review']);
+  assert.deepEqual(rolesOf([at('role.invalid.example.com', 'audit-pick', '2026-12-09T01:00:00Z'), at('example.com', 'audit-pick', '2026-12-09T01:00:00Z')]), []);
 });

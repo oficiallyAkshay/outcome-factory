@@ -46,7 +46,7 @@ function world() {
   return { f, db, adapters: { tracker }, rules: {} };
 }
 const SPEC = { key: 'k1', parent: 'OSS-1', title: 'Fix the leaks', why: 'Close every leak found.', line: 1,
-  children: [{ key: 'a', title: 'Rotate the key', body: 'It sits in history.', done: ['The key is rotated'], repo: 'ensemble' }, { key: 'b', title: 'Scan in CI', body: 'No scan.', repo: 'astra' }] };
+  children: [{ key: 'a', title: 'Rotate the key', body: 'It sits in history.', done: ['The key is rotated'], repo: 'ensemble' }, { key: 'b', title: 'Scan in CI', body: 'No scan.', repo: 'acme' }] };
 
 test('fileOutcome through Linear files the head and the children in To Do, under the right parents, with labels and Done-when', async () => {
   const { f, db, adapters, rules } = world();
@@ -58,7 +58,7 @@ test('fileOutcome through Linear files the head and the children in To Do, under
   assert.equal(head.parentId, 'uuid-OSS-1', 'the head sits under the parent');
   assert.deepEqual(head.labelIds, ['label-job:review'], 'the head carries the job label of the outcome review');
   assert.match(head.description, /## Done when/);
-  assert.deepEqual(kids.map(k => [k.stateId, k.parentId, k.labelIds]), [['st-todo', `uuid-${r.head}`, ['label-repo:ensemble']], ['st-todo', `uuid-${r.head}`, ['label-repo:astra']]]);
+  assert.deepEqual(kids.map(k => [k.stateId, k.parentId, k.labelIds]), [['st-todo', `uuid-${r.head}`, ['label-repo:ensemble']], ['st-todo', `uuid-${r.head}`, ['label-repo:acme']]]);
   assert.ok(kids.every(k => /## Done when/.test(k.description)));
 });
 

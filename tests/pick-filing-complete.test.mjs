@@ -64,28 +64,28 @@ test('a line the conductor does not have is not served: the audit\'s own line is
 });
 
 test('the repository label of a finding is filed when the repository is in the config', async () => {
-  const { pick, filed } = setup({ findings: [{ ...FINDINGS[0], repo: 'astra' }], rules: { repos: ['ensemble', 'astra'] } });
+  const { pick, filed } = setup({ findings: [{ ...FINDINGS[0], repo: 'acme' }], rules: { repos: ['ensemble', 'acme'] } });
   assert.equal((await pick('leakgate-ci-x')).state, 'done');
-  assert.equal(filed()[0].repo, 'astra');
+  assert.equal(filed()[0].repo, 'acme');
 });
 
 test('a finding whose repository is not in the config raises "file under which repository?" and files nothing', async () => {
-  const { db, go, pick, filed } = setup({ findings: [{ ...FINDINGS[0], repo: 'mystery' }], rules: { repos: ['ensemble', 'astra'] } });
+  const { db, go, pick, filed } = setup({ findings: [{ ...FINDINGS[0], repo: 'mystery' }], rules: { repos: ['ensemble', 'acme'] } });
   const res = await pick('leakgate-ci-x');
   assert.equal(res.state, 'waiting');
   assert.equal(filed().length, 0);
   const q = db.openQuestion('OF-2');
   assert.match(q.body.text, /file under which repository\?/i);
-  assert.deepEqual(q.body.choices.map(c => c.label ?? c), ['ensemble', 'astra']);
-  answer(db, 'OF-2', { round: q.round, choice: 'astra', text: '' });
+  assert.deepEqual(q.body.choices.map(c => c.label ?? c), ['ensemble', 'acme']);
+  answer(db, 'OF-2', { round: q.round, choice: 'acme', text: '' });
   assert.equal((await go()).state, 'done');
   assert.equal(filed().length, 1);
-  assert.equal(filed()[0].repo, 'astra');
+  assert.equal(filed()[0].repo, 'acme');
   assert.equal(db.openQuestion('OF-2'), null);
 });
 
 test('an answer that names no known repository asks again', async () => {
-  const { db, go, pick, filed } = setup({ findings: [{ ...FINDINGS[0], repo: 'mystery' }], rules: { repos: ['ensemble', 'astra'] } });
+  const { db, go, pick, filed } = setup({ findings: [{ ...FINDINGS[0], repo: 'mystery' }], rules: { repos: ['ensemble', 'acme'] } });
   await pick('leakgate-ci-x');
   answer(db, 'OF-2', { round: db.openQuestion('OF-2').round, choice: null, text: 'dunno' });
   assert.equal((await go()).state, 'waiting');
