@@ -8,9 +8,10 @@ import { keep } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild, repoFrom } from './child.mjs';
-import { fileTree, fixLineOf, filePicksUnder } from './outcome-file.mjs';
-import { withKey, withProofRow } from './stage.mjs';
-import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings } from './filing.mjs';
+import { fileTree, fixLineOf, filePicksUnder, appendLines } from './outcome-file.mjs';
+import { withKey, withProofRow, withoutLine, stampKeys, doneWhenDetail } from './stage.mjs';
+import { ringOf } from './ring.mjs';
+import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
@@ -247,7 +248,7 @@ const lineReviewOf = outputs => {
 // An error the review step is sent back for once: `reask` is the instruction its agent reads on the second try.
 const reask = (message, text) => Object.assign(new Error(message), { reask: text });
 // The fields a review's ticket may carry; the engine sets every other one (id, stage, parent) itself.
-const TICKET_FIELDS = ['title', 'body', 'line', 'blockedBy', 'job', 'kind', 'repo', 'roles'];
+const TICKET_FIELDS = ['title', 'body', 'line', 'blockedBy', 'job', 'kind', 'repo', 'roles', 'outcome'];
 const reviewRedo = e => `The engine could not apply your review: ${String(e?.message ?? e).slice(0, 3000)}. You only judge and plan: do not change files, commit or file tickets yourself; the engine files the tickets of your plan. Send the whole RESULT line again with a corrected verdict and plan. A ticket carries only ${TICKET_FIELDS.join(', ')}.`;
 
 // A review's question that bundles its choices, or that the owner has settled, goes back to the review step (src/choice-rules.mjs);
@@ -554,16 +555,64 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (bare.length) throw reask(`${bare.length} new ticket${bare.length > 1 ? 's name' : ' names'} no repository`,
       `This outcome has no repository of its own, so each ticket you file needs "repo". Ticket${bare.length > 1 ? 's' : ''} ${bare.map(([, n]) => n).join(', ')} ${bare.length > 1 ? 'have' : 'has'} none. Give each one "repo", one of: ${rules.repos.join(', ')}. Split a ticket that needs two.`);
   }
+  // A ticket blocked by work of an outcome that already waits on this one would make the two wait on each other (src/ring.mjs): the
+  // step belongs to that later outcome, with the Done-when line it serves (2026-12-19: a review kept filing it here
+  // until the lines were rewritten by hand). Sent back once; on the second miss the engine files it there itself.
+  const moves = kept.map((t, i) => [i + 1, t, laterOutcome(db, ticket.id, t)]).filter(([, t, o]) => o && t.outcome !== o);
+  if (moves.length) {
+    if (!db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
+      throw reask(`${moves.length} new ticket${moves.length > 1 ? 's wait' : ' waits'} on a later outcome that waits on this one`, `${moves.map(([n, t, o]) => `Ticket ${n} ("${String(t.title).slice(0, 80)}") waits on work of ${o}, and ${o} already waits on this outcome, so the two would wait on each other.`).join(' ')} File each under that later outcome: give it "outcome": the id named, and its Done-when line moves there with it. Send the whole RESULT line again.`);
+    const to = new Map(moves.map(([, t, o]) => [t, o]));
+    r = { ...r, tickets: r.tickets.map(t => (to.has(t) ? { ...t, outcome: to.get(t) } : t)) };
+  }
   screenChildren(db, rules.screen, ticket.id, kept);
-  const ids = [], at = new Map();
+  const ids = [], at = new Map(), gone = [];
   for (const [i, t] of r.tickets.entries()) {
     if (waitsOnPick(t)) continue;
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? at.get(Number(b.slice(1)) - 1) : b)).filter(Boolean);
-    const id = await fileChild(db, adapters, ticket.id, { title: t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.repo ? { repo: t.repo } : {}), ...(t.roles?.length ? { roles: t.roles } : {}), line: t.line ?? null, key: `made:${run}:${i}` });
+    const later = laterHead(db, ticket.id, t.outcome), moved = later ? moveLine(db, ticket.id, later, t.line) : null;
+    if (moved) gone.push(moved.from);
+    const id = await fileChild(db, adapters, ticket.id, { title: moved?.key ? withKey(t.title, moved.key) : t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.repo ? { repo: t.repo } : {}), ...(t.roles?.length ? { roles: t.roles } : {}), line: later ? moved?.line ?? null : t.line ?? null, key: `made:${run}:${i}`, ...(later ? { under: later } : {}) });
+    if (later) db.addEntry({ ticket: ticket.id, kind: 'note', key: `later:${run}:${i}`, body: { text: `Filed ${id} under ${later}, which waits on this outcome${moved ? `, and moved the line "${moved.from.text}" there` : ''}.` } });
     if (t.covers?.length && !db.entries(id, 'covers').length) db.addEntry({ ticket: id, kind: 'covers', key: `covers:${id}`, body: { keys: t.covers.map(String), source: ticket.id } });
     at.set(i, id); ids.push(id);
   }
+  // A moved line leaves this outcome once no open ticket here serves it; the last line stays, so the outcome keeps a Done-when list.
+  for (const l of gone) {
+    const now_ = db.lines(ticket.id), n = now_.find(x => x.text === l.text)?.line;
+    if (!n || now_.length < 2 || db.children(ticket.id).some(k => k.kind !== 'gate' && !['done', 'stopped'].includes(k.stage) && [k.line].flat().includes(n))) continue;
+    const body = withoutLine(db.ticket(ticket.id).body, n, l.text);
+    if (body !== null) db.rebody(ticket.id, body);
+  }
   return { verdict: 'more', made: ids, keepOpen: true };
+}
+
+// The later outcome a review's ticket belongs to: the one that holds a blocker it names, when that outcome already waits on this one
+// (src/ring.mjs ringOf). Null when no blocker rings, or the ring runs through this outcome's own tree.
+function laterOutcome(db, outcome, t) {
+  const all = [...db.tickets(), { id: '\0new', parent: outcome, blockers: [], stage: 'new' }];
+  for (const b of (t.blockedBy ?? []).filter(x => !/^#\d+$/.test(x))) {
+    if (!ringOf(all, '\0new', b)) continue;
+    const o = db.children(b).some(c => c.kind !== 'gate') ? b : db.ticket(b)?.parent;
+    if (laterHead(db, outcome, o)) return o;
+  }
+  return null;
+}
+// id, when it is an open outcome other than this one, not above it and not under it; else null.
+function laterHead(db, outcome, id) {
+  const o = id ? db.ticket(id) : null;
+  if (!o || id === outcome || ['done', 'stopped'].includes(o.stage) || !(o.job === 'review' || db.children(id).some(c => c.kind !== 'gate')) || ancestorsOf(db, outcome).includes(id) || ancestorsOf(db, id).includes(outcome)) return null;
+  return id;
+}
+// Adds Done-when line `line` of `from` to `to` (when `to` has no line that reads the same) and returns { from: the line, line: its
+// number on `to`, key }. The line leaves `from` after filing (applyReview). No line: null.
+function moveLine(db, from, to, line) {
+  const l = db.lines(from).find(x => x.line === [line].flat()[0]);
+  if (!l) return null;
+  const t = db.ticket(to), have = doneWhenDetail(t.body).findIndex(x => x.text === l.text);
+  if (have < 0) db.rebody(to, stampKeys(appendLines(t.body, [l.detail ? `${l.text}\n${l.detail}` : l.text])));
+  const n = doneWhenDetail(db.ticket(to).body).findIndex(x => x.text === l.text);
+  return { from: l, line: n + 1, key: db.lines(to).find(x => x.line === n + 1)?.key ?? null };
 }
 
 // The owner's picks filed under this outcome, on the line they serve (owner, 2026-12-12), never as a root outcome beside it. The
