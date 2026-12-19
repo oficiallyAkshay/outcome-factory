@@ -159,6 +159,17 @@ export function tickLine(body, line, text, on = true) {
   return rows.join('\n');
 }
 
+// The text with Done-when line `line` (from 1) taken out, with its detail rows, when that line still reads `text`; else null.
+export function withoutLine(body, line, text) {
+  const rows = String(body ?? '').split('\n');
+  const it = items(rows)[line - 1];
+  if (it?.text !== text) return null;
+  let end = it.i + 1;
+  while (end < rows.length && /^\s+\S/.test(rows[end]) && !/^\s*[-*]\s/.test(rows[end])) end++;
+  rows.splice(it.i, end - it.i);
+  return rows.join('\n');
+}
+
 // The text with `Proof: <row>` written under Done-when line `line` (from 1), after its own rows and at their indent (six spaces
 // when it has none), when that line still reads `text` and has no Proof row; else null. Nothing else in the text changes.
 export function withProofRow(body, line, text, row) {
