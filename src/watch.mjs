@@ -5,7 +5,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { ruling, raise, titleBody } from './questions.mjs';
 import { dueOf as dateOf } from './due.mjs';
 import { fileChild } from './child.mjs';
-import { nextClock, GRACE_MS, readRow } from './proof.mjs';
+import { nextClock, GRACE_MS, readRow, producerFault } from './proof.mjs';
 
 const DAY = 86_400_000;
 export const RESULTS = ['met', 'wait', 'not met'];
@@ -34,7 +34,7 @@ export function shapeFaults(r, count = Infinity, proofs = new Set()) {
     const other = n => Number.isInteger(n) && n >= 1 && n <= count && n !== l?.line;
     if (l?.waits !== undefined && l.waits !== 'owner' && !(Array.isArray(l.waits) && l.waits.length && l.waits.every(other)))
       out.push(`${at} has "waits" ${JSON.stringify(l.waits)}: give the numbers of the other lines it waits on, or "owner"`);
-    if (l?.proofRow !== undefined) { const p = typeof l.proofRow === 'string' ? readRow(l.proofRow) : { reason: 'it is not text' }; if (p.reason || !p.proof) out.push(`${at} has a "proofRow" that cannot be read: ${p.reason ?? 'it is empty'}`); }
+    if (l?.proofRow !== undefined) { const p = typeof l.proofRow === 'string' ? readRow(l.proofRow) : { reason: 'it is not text' }; if (p.reason || !p.proof) out.push(`${at} has a "proofRow" that cannot be read: ${p.reason ?? 'it is empty'}`); else if (producerFault(p.proof)) out.push(`${at} has a "proofRow" with no producer: ${producerFault(p.proof)}`); }
     if (proofs.has(l?.line)) {
       if (l.result === 'met') out.push(`${at} has a Proof row: give its "readings" and "next", never "result": "met"; the engine decides it from the readings`);
       else if (l.result === undefined && !(typeof l.next === 'number' && l.next > 0)) out.push(`${at} gives readings with no "next": the minutes until the next look`);
