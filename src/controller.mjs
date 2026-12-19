@@ -44,6 +44,10 @@ const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the eng
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 // Virama writes its verdict about every 10 s; one older than three writes means Virama is down, and counts as no verdict.
 const VERDICT_FRESH = 30_000;
+// After a hot cut, the total rises by 1 only once cool has held this long since the cap last moved. A rise on every cool
+// verdict refilled all slots within a minute, the Mac heated again, and the next cut withdrew the new runs: live, 2026-12-19,
+// 18 runs withdrawn in three cuts within 7 minutes.
+export const HEAT_RISE_MS = 120_000;
 
 // Virama's live verdict for the Mac, { verdict: 'hot' | 'cool', stamp: the write's mtime }, or null when the file is unset,
 // missing, unreadable, stale or says something else.
@@ -67,7 +71,7 @@ export function freeBytes(path) {
 
 export function createController(db, cfg) {
   let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
-    minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir), heatFile = null } = cfg;
+    minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir), heatFile = null, heatRiseMs = HEAT_RISE_MS } = cfg;
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
   const bound = p => withDeadline(() => p, pol('callTimeout'), 'call');
   const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); };
@@ -294,16 +298,22 @@ export function createController(db, cfg) {
   const inMode = m => modeLayout(layoutOf(lanes, slots, pools), m);
 
   // The heat cap (owner, 2026-12-12): while Virama's fresh verdict says hot, the whole factory's total drops by 1 for each new
-  // verdict, down to 1; while it says cool, the total rises by 1 for each new verdict, back to the Settings total. No verdict, or a
+  // verdict, down to 1; while it says cool, the total rises by 1 once cool has held heatRiseMs since the cap last moved (a hot
+  // verdict restarts that wait), back to the Settings total. No verdict, or a
   // stale one, applies no cap. A step is taken once per verdict write, not per tick: an event-driven tick can come many times a
   // second, and would cut the total to 1 on one hot reading. The cap only holds back starts and resumes into a slot, and the withdraw plan
   // stops the lowest-ranked runs over the cap, keeping their commits (owner, 2026-12-19). A run with a pull request still finishes. Lanes and pools share what is left as they do under the Settings total.
-  let heatCap = null, heatStamp = null;
+  let heatCap = null, heatStamp = null, heatMoved = null;
   function checkHeat() {
     const settings = layoutOf(lanes, slots, pools).total;
     const v = readVerdict(typeof heatFile === 'function' ? heatFile() : heatFile);
-    if (!v) heatCap = null;
-    else if (v.stamp !== heatStamp) heatCap = v.verdict === 'hot' ? Math.max(1, (heatCap ?? settings) - 1) : heatCap == null || heatCap + 1 >= settings ? null : heatCap + 1;
+    if (!v) { heatCap = null; heatMoved = null; }
+    else if (v.stamp !== heatStamp) {
+      const was = heatCap;
+      if (v.verdict === 'hot') heatCap = Math.max(1, (heatCap ?? settings) - 1);
+      else if (heatCap != null && (heatMoved == null || v.stamp - heatMoved >= heatRiseMs)) heatCap = heatCap + 1 >= settings ? null : heatCap + 1;
+      if (heatCap !== was || v.verdict === 'hot') heatMoved = v.stamp;
+    }
     if (heatCap != null && heatCap > settings) heatCap = null; // Settings lowered below the cap: Settings rules
     heatStamp = v?.stamp ?? null;
     const reason = v?.verdict === 'hot' || heatCap != null ? 'hot' : null;

@@ -1,5 +1,5 @@
 // The heat cap: while Virama's fresh verdict says hot, the factory's total drops by 1 for each new verdict (down to 1); while it
-// says cool, it rises by 1 for each new verdict, back to the Settings total. No verdict or a stale one applies no cap.
+// says cool, it rises by 1 once cool has held heatRiseMs since the cap last moved, back to the Settings total. No verdict or a stale one applies no cap.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, utimesSync } from 'node:fs';
@@ -12,7 +12,7 @@ import { createApi } from '../src/api.mjs';
 const lanes = [{ id: 'main', catchAll: true, slots: 3 }]; // Settings total 3
 const runbooks = { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'hold' }] } };
 
-function factory() {
+function factory({ heatRiseMs = 0 } = {}) {
   const file = join(mkdtempSync(join(tmpdir(), 'heat-')), 'verdict');
   let write = 0;
   // Each say is a new Virama write: a fresh mtime that moves on each call.
@@ -21,7 +21,7 @@ function factory() {
   const db = open(':memory:', { now: () => ++clock });
   for (let i = 1; i <= 6; i++) db.upsertTicket({ id: `T-${i}`, source: 'test', job: 'build', intent: 'open' });
   let free; const gate = new Promise(r => { free = r; });
-  const ctl = createController(db, { lanes, slots: 3, runbooks, code: { hold: async () => { await gate; return { ok: true }; } }, minFreeGb: 0, disk: () => 1e12, heatFile: () => file });
+  const ctl = createController(db, { lanes, slots: 3, runbooks, code: { hold: async () => { await gate; return { ok: true }; } }, minFreeGb: 0, disk: () => 1e12, heatFile: () => file, heatRiseMs });
   return { db, ctl, say, file, free };
 }
 const running = db => db.runsIn('running').length;
@@ -53,6 +53,20 @@ test('a cool verdict raises the total by one per new verdict, back to the Settin
   say('cool'); await ctl.tick();
   assert.equal(db.heat(), null);
   assert.equal(running(db) + db.runsIn('cancelling').length, 3);
+  free(); await ctl.settle();
+});
+
+test('after a hot cut, cool verdicts raise the total only once cool has held heatRiseMs', async () => {
+  const { db, ctl, say, file, free } = factory({ heatRiseMs: 60_000 });
+  const at = s => utimesSync(file, s, s);
+  const base = Math.floor(Date.now() / 1000) - 20;
+  writeFileSync(file, 'hot\n'); at(base); await ctl.tick();
+  writeFileSync(file, 'hot\n'); at(base + 1); await ctl.tick();
+  assert.deepEqual(db.heat(), { total: 1, reason: 'hot' });
+  writeFileSync(file, 'cool\n'); at(base + 2); await ctl.tick();
+  writeFileSync(file, 'cool\n'); at(base + 3); await ctl.tick();
+  assert.deepEqual(db.heat(), { total: 1, reason: 'hot' }, 'cool for 2 seconds raises nothing');
+  assert.equal(running(db), 1, 'no run starts into a slot the next cut would take back');
   free(); await ctl.settle();
 });
 
