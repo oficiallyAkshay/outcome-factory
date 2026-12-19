@@ -22,7 +22,7 @@ test('a job that has run for a while sees a cancel from another process in under
   let exited = null;
   child.on('exit', () => { exited = Date.now(); });
   try {
-    await sleep(9000); // just after a poll of the old backoff (polls near 1, 2.5, 4.8, 8.1, 13.1 s)
+    await sleep(1500); // just after the first poll (1 s); the next is 30 s later, so only the wake file can stop it in time
     assert.equal(exited, null, 'the job ended before the cancel');
     const at = Date.now();
     assert.ok(db.moveRun('T-1#1', ['running'], 'cancelling'));

@@ -5,7 +5,7 @@
 // same way is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { withAsked } from '../../src/roles.mjs';
-import { stableId as idOf, statusMap, statusKey, ticketRules, limitedClient, pullChanged, wholeEvery, pushStages, isBacklog, statusView } from './core.mjs';
+import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, limitedClient, pullChanged, wholeEvery, pushStages, isBacklog, statusView } from './core.mjs';
 
 const API = 'https://api.github.com/graphql';
 export const MARKER = '[outcome-factory]';
@@ -73,19 +73,10 @@ export function githubIssues({
       const id = idOfNum(i.number), labels = labelsOf(i), state = stateOf(i);
       const blocks = (i.blockedBy?.nodes ?? []), blockers = blocks.map(b => idOfNum(b.number)), closedBlockers = blocks.filter(b => b.state === 'CLOSED').map(b => idOfNum(b.number));
       const parent = parentOf(i), kids = (i.subIssues?.totalCount ?? 0) > 0;
-      const stage = map.stageOf(state);
-      const repoLabels = labels.filter(n => n.startsWith('repo:')).map(n => n.slice(5));
-      const gate = !kids && !!parent && rules.isGate(i.title, labels);
-      const bareHead = !kids && !gate && /^\s*parent:/i.test(i.title ?? '') && /^\s*(#+\s*)?done when\b/im.test(i.body ?? '');
-      const head = kids || bareHead;
-      const refused = repoLabels.length > 1 && !head ? `two repo labels: ${repoLabels.join(', ')}` : null; // an outcome may name several
-      const tRepo = repoLabels.length > 1 ? undefined : repoLabels[0] ?? (head ? undefined : teamRepos[team]);
+      const { repo: tRepo, job, head, tail } = ticketParts({ title: i.title, body: i.body, labels, kids, parent, teamRepo: teamRepos[team], state, rules, map, repos, parentJob });
       return { id, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team, ...(tRepo ? { repo: tRepo } : {}), ...(i.body != null ? { body: String(i.body).slice(0, 100_000) } : {}),
         parent, blockers, closedBlockers, labels, roles: labels.filter(l => l.startsWith('role:')).map(l => l.slice(5)), rank: -i.number, priority: 0,
-        outcome: parent ?? id, job: head ? parentJob : gate || refused || rules.skipped(i.title) || (repos && tRepo && !repos.includes(tRepo)) ? null : rules.jobOf(labels),
-        signed: i.state !== 'CLOSED' && isBacklog(state) && head, // an open outcome without the ready label holds its tree
-        ...(rules.gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: state.type === 'canceled' ? 'cancelled' : map.intentOf(stage), ...(stage === 'ready' ? { stage } : {}),
-        ...(refused ? { refused } : {}), ...(map.unmapped(state) ? { unmapped: map.unmapped(state) } : {}) };
+        outcome: parent ?? id, job, signed: i.state !== 'CLOSED' && isBacklog(state) && head /* an open outcome without the ready label holds its tree */, ...tail };
     },
     async pull(db) {
       const full = whole.due();
@@ -104,13 +95,12 @@ export function githubIssues({
     },
     // create files an issue with the ready label, so it starts, as a Linear ticket filed in Todo does.
     async create({ title, body, parent, blockers = [], job = null, kind = 'work', repo: tRepo = null, roles = [] }) {
-      const names = [...(kind !== 'gate' && job && job !== defaultJob ? [`job:${job}`] : []), ...(kind === 'gate' && gateLabels.length ? [gateLabels[0]] : []),
-        ...(tRepo && kind !== 'gate' ? [`repo:${tRepo}`] : []), ...(kind !== 'gate' ? roles.map(r => `role:${r}`) : []), readyLabel];
+      const names = [...fileLabels({ kind, job, repo: tRepo, roles, defaultJob, gateLabels }), readyLabel];
       const input = { repositoryId: await repositoryId(), title, ...(body ? { body } : {}), ...(names.length ? { labelIds: await Promise.all(names.map(labelId)) } : {}),
         ...(parent ? { parentIssueId: await nodeId(parent) } : {}) };
       const id = idOfNum((await gql(`mutation($i:CreateIssueInput!){createIssue(input:$i){issue{number}}}`, { i: input })).createIssue.issue.number);
       for (const b of blockers) await api.block(b, id);
-      return { ...api.toTicket(await issue(id)), ...(job ? { job } : {}), ...(kind === 'gate' ? { kind, job: null } : {}) };
+      return filed(api.toTicket(await issue(id)), job, kind);
     },
     // Put a block: issue `blocked` is blocked by `blocker` (a repeat changes nothing).
     async block(blocker, blocked) {

@@ -78,6 +78,34 @@ export function ticketRules({ jobLabels = {}, defaultJob = 'build', skipTitles =
   };
 }
 
+// What a ticket's labels, title, body and state make of it, the same for every tracker. `kids`: it has child tickets; `gone`:
+// archived or removed. An outcome head (a ticket with children, or a "Parent: ..." title with Done-when lines and no child yet)
+// runs `parentJob`, the outcome review, never a build; its repository is its own repo: label only, never the team default, and it
+// may name several (src/router.mjs places it by them). A ticket to build with two repo: labels is refused. A missing repository is
+// not an unknown one (src/unstick.mjs finds it or asks). `tail` goes last in the ticket, so its content hash keeps its key order.
+export function ticketParts({ title, body, labels, kids, parent, teamRepo, state, gone = false, rules, map, repos, parentJob }) {
+  const repoLabels = labels.filter(n => n.startsWith('repo:')).map(n => n.slice(5));
+  const gate = !kids && !!parent && rules.isGate(title, labels);
+  const head = !!kids || (!gate && /^\s*parent:/i.test(title ?? '') && /^\s*(#+\s*)?done when\b/im.test(body ?? ''));
+  const refused = repoLabels.length > 1 && !head ? `two repo labels: ${repoLabels.join(', ')}` : null;
+  const repo = repoLabels.length > 1 ? undefined : repoLabels[0] ?? (head ? undefined : teamRepo);
+  const job = head ? parentJob : gate || refused || rules.skipped(title) || (repos && repo && !repos.includes(repo)) ? null : rules.jobOf(labels);
+  const stage = gone ? 'stopped' : map.stageOf(state), unmapped = !gone && map.unmapped(state);
+  // Canceled and Duplicate: closed for good, whatever the config maps them to.
+  const tail = { ...(rules.gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: state?.type === 'canceled' ? 'cancelled' : map.intentOf(stage),
+    ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}), ...(unmapped ? { unmapped } : {}) };
+  return { repo, job, head, tail };
+}
+
+// The labels a new ticket is filed with: a gate gets the first gate label and nothing else; other work its job: label (when not
+// the default), its repo: label and, where the tracker keeps roles as labels, a role: label each.
+export function fileLabels({ kind, job, repo, roles = [], defaultJob, gateLabels = [] }) {
+  if (kind === 'gate') return gateLabels.length ? [gateLabels[0]] : [];
+  return [...(job && job !== defaultJob ? [`job:${job}`] : []), ...(repo ? [`repo:${repo}`] : []), ...roles.map(r => `role:${r}`)];
+}
+// A filed ticket as create returns it: the job it was filed for, and a gate runs no job.
+export const filed = (ticket, job, kind) => ({ ...ticket, ...(job ? { job } : {}), ...(kind === 'gate' ? { kind, job: null } : {}) });
+
 // One HTTP door to the tracker with its rate limit. A rate limit never sleeps the caller (the loop or a job): the call
 // fails at once with the retry time, kept here, and every call before that time fails the same way without going out.
 // When the budget is nearly gone the retry time is the reset; on a rate-limit answer it is the reset, else `waitMs`.
@@ -116,9 +144,11 @@ export function limitedClient({ name, url, headers = {}, fetchImpl = fetch, now 
 
 // Write, then read back: a write with a stable id that fails because an earlier try already made it (its answer was
 // lost) counts as done when `exists` finds it (and returns null); any other failure stands.
-export async function writeOnce(write, exists) {
+export const writeOnce = (write, exists) => writeOrUpdate(write, exists, () => null);
+// The same, but a write that an earlier try already made is done again as an update (`update`), so its newest content stands.
+export async function writeOrUpdate(write, exists, update) {
   try { return await write(); }
-  catch (e) { if (await exists().catch(() => false)) return null; throw e; }
+  catch (e) { if (await exists().catch(() => false)) return update(); throw e; }
 }
 
 // The outcomes an install works. Unset: every ticket is in scope. Set: a listed outcome, a ticket the engine already

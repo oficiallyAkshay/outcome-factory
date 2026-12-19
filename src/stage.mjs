@@ -130,15 +130,6 @@ export function tieOf(title, lines) {
   if (hit) return { line: hit.line, flag: null };
   return { line: null, flag: !keys.length ? 'none' : keys.length > 1 ? 'several' : 'unknown' };
 }
-// The row index of each Done-when item, and the row after the last item and its description rows (where a new item goes); null with no list.
-export function doneWhenEnd(body) {
-  const rows = String(body ?? '').split('\n');
-  const its = items(rows);
-  if (!its.length) return null;
-  let at = its.at(-1).i + 1;
-  while (at < rows.length && /^\s+\S/.test(rows[at]) && !/^\s*[-*]\s/.test(rows[at])) at++;
-  return at;
-}
 function items(rows) {
   const at = rows.findIndex(l => /^\s*(#+\s*)?(done when|kept true when)\b/i.test(l));
   const out = [];
