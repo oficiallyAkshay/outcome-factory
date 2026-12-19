@@ -15,6 +15,7 @@ import { billingHold, billingKey, inNoStream } from './router.mjs';
 import { ringOf, ringText } from './ring.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
+import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -341,6 +342,22 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             const text = `pull request ${open.join(', ')} is not merged, and this ticket's job is to take it to merge`;
             if (refuse(`not-merged:${run}:${sid}`, `You ended "done", but ${text}. The ticket is done only once it is merged. Take it to merge; if it waits on a check, a review or the owner, end "waiting" or "blocked" with why, never "done".`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(text), { kind: 'fatal' }), rules.classes);
+          }
+        }
+        // A build of something the owner sees ends with screenshots of the built app, and a mock comparison when the outcome has an
+        // approved mock (src/seen-build.mjs): a done without them goes back once, then the run ends blocked.
+        const pushAt = step.kind === 'agent' && out?.status === 'done' && out.noChange !== true && !Array.isArray(out.findings) ? runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push') : null;
+        if (pushAt) {
+          const live = db.ticket(ticket.id) ?? ticket;
+          // A file list that cannot be read (no repository, git fails) sends nothing back: only the build's own "seen" counts then.
+          const files = out.seen === true ? null : await (async () => (adapters.githubFor?.(live) ?? adapters.github)?.changedFiles?.({ branch: pushAt.branch ?? out.branch ?? branchFor(ticket.id, adapters.agent?.branchPrefix), base: pushAt.base, cwd: pushAt.cwd }))().catch(() => null);
+          if (seenChange(out, files)) {
+            const { lacks, screens } = seenFaults(db, await dirOf(), out, hasMock(db, live));
+            if (lacks.length) {
+              if (refuse(`seen-build:${run}:${sid}`, SEEN_BACK(lacks))) continue;
+              return failStep(db, run, sid, Object.assign(new Error(`blocked: the build changes something the owner sees and ended without ${lacks.join(' and ')} after it was sent back once`), { kind: 'fatal', shape: true }), rules.classes);
+            }
+            db.recordInputs(run, step.id, { screens: JSON.stringify({ screens, mock: out.mock ?? [] }) });
           }
         }
         // The findings are read before the output is cut to its cap: the question holds their full text.

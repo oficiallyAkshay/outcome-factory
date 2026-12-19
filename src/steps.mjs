@@ -9,7 +9,8 @@ import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs'
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, appendLines } from './outcome-file.mjs';
-import { withKey, withProofRow, withoutLine, stampKeys, doneWhenDetail } from './stage.mjs';
+import { withKey, withProofRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
+import { screenLines, mockLines } from './seen-build.mjs';
 import { ringOf } from './ring.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
@@ -105,6 +106,17 @@ export function builtins(adapters, rules = {}) {
         ['Steps', out.steps && JSON.stringify(out.steps)], ['No note', out.noNote]]
         .filter(([, v]) => v).map(([k, v]) => `${k}: ${String(v).replace(/\s+/g, ' ').trim()}`) : [];
       if (note.length) pr.body += `\n\n${note.join('\n')}`;
+      // A build of something seen: its screenshots go on the ticket (the tracker's upload) and in the body, with its mock lines.
+      const shown = db.runInputs(run).filter(i => i.role === 'screens').at(-1);
+      if (shown) {
+        const { screens, mock } = JSON.parse(String(db.blob(shown.hash).data));
+        for (const s of screens) {
+          if (!adapters.tracker?.attach || !tracked(ticket, adapters.tracker.name)) break;
+          try { s.url = await adapters.tracker.attach(ticket.id, { name: s.name ?? `${s.label}.png`, type: s.type ?? 'image/png', data: db.blob(s.hash).data }) ?? null; } catch { s.url = null; }
+        }
+        const lines = [...screenLines(screens), ...mockLines(mock)];
+        if (lines.length) pr.body += `\n\n${lines.join('\n')}`;
+      }
       if (kind) pr.body += `\n\nKind: ${kind}`;
       const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
       // The run's one pull request fact: later steps and the controller read it, never an output.

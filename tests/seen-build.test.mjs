@@ -1,0 +1,135 @@
+// A build of something the owner sees ends with screenshots of the built app, and with a mock comparison when the outcome has an
+// approved mock. A done without them goes back once with the reason, then the run ends blocked. The images go on the pull request
+// and the ticket, never into the repository.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { open } from '../src/db.mjs';
+import { runJob } from '../src/runner.mjs';
+import { builtins } from '../src/steps.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+import { github, rateGuard } from '../adapters/github.mjs';
+import { parseResult } from '../adapters/agent/result.mjs';
+import { seenChange, hasMock } from '../src/seen-build.mjs';
+
+const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'open', kind: 'code', run: 'github.pr.open' }] };
+const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000280000001e0', 'hex'); // 640 x 480
+
+function build(outs, { files = ['site/index.html'], body = 'Make the board page show the count.', parent, attach } = {}) {
+  const db = open(':memory:');
+  const dir = mkdtempSync(join(tmpdir(), 'of-seen-'));
+  writeFileSync(join(dir, 'board.png'), PNG);
+  const source = attach ? 'linear' : 'test';
+  if (parent) db.upsertTicket({ id: 'ABC-0', source, title: 'The board', body: parent, intent: 'open' });
+  db.upsertTicket({ id: 'ABC-1', source, title: 'Show the count', body, job: 'build', intent: 'open', repo: 'app', ...(parent ? { parent: 'ABC-0' } : {}) });
+  db.startRun({ id: 'ABC-1#1', ticket: 'ABC-1', job: 'build' });
+  const asked = [], bodies = [], uploads = [];
+  const hub = { changed: async () => true, changedFiles: async () => files, push: async () => 'pushed', openPr: async ({ body: b }) => { bodies.push(b); return 'https://github.com/o/r/pull/7'; } };
+  const tracker = { ...local({ db }), ...(attach ? { name: 'linear', attach: async (id, f) => { uploads.push([id, f.name, f.data.length]); return `https://uploads.example/${f.name}`; } } : {}) };
+  let n = 0;
+  const adapters = { agent: { run: async ({ instructions }) => { asked.push(instructions); return outs[Math.min(n++, outs.length - 1)]; }, dir: async () => dir }, tracker, githubFor: () => hub };
+  const go = () => runJob(db, { run: 'ABC-1#1', runbook: BUILD, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code });
+  return { db, go, asked, bodies, uploads, calls: () => n };
+}
+
+const SHOT = [{ label: 'Board', image: 'board.png', shows: 'screen' }];
+
+test('a seen build with no images is sent back once, then the run ends blocked', async () => {
+  const { go, calls, bodies, db } = build([{ status: 'done', result: 'Built.' }]);
+  const res = await go();
+  assert.equal(calls(), 2, 'sent back once');
+  const back = db.entries('ABC-1', 'instruction').find(x => x.key.startsWith('seen-build:'));
+  assert.match(back.body.text, /no screenshots of the built app \("images"\)/);
+  assert.equal(res.state, 'failed');
+  assert.match(res.error, /^blocked: the build changes something the owner sees and ended without images/);
+  assert.equal(bodies.length, 0, 'no pull request opens');
+});
+
+test('a build that says "seen": true needs images even when its diff touches no screen', async () => {
+  const { go, calls } = build([{ status: 'done', result: 'Built.', seen: true }], { files: ['src/count.mjs'] });
+  const res = await go();
+  assert.equal(calls(), 2);
+  assert.equal(res.state, 'failed');
+});
+
+test('a seen build sent back gives its images and passes, and they reach the pull request body', async () => {
+  const { go, calls, bodies } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', images: SHOT }]);
+  const res = await go();
+  assert.equal(res.state, 'done', res.error);
+  assert.equal(calls(), 2);
+  assert.match(bodies[0], /Screens:\n- Board \(board\.png\)/);
+});
+
+test('a seen build with images and a mock comparison passes; the images go on the ticket and in the pull request body', async () => {
+  const { go, calls, bodies, uploads } = build([{ status: 'done', result: 'Built.', images: SHOT, mock: ['The count sits left of the title, the mock has it right'] }], { parent: 'Mock: the approved board mock in the design folder', attach: true });
+  const res = await go();
+  assert.equal(res.state, 'done', res.error);
+  assert.equal(calls(), 1, 'nothing sent back');
+  assert.deepEqual(uploads, [['ABC-1', 'board.png', PNG.length]]);
+  assert.match(bodies[0], /Screens:\n!\[Board\]\(https:\/\/uploads\.example\/board\.png\)/);
+  assert.match(bodies[0], /Mock:\n- The count sits left of the title, the mock has it right/);
+});
+
+test('an outcome with an approved mock sends back a seen build with images and no mock line', async () => {
+  const { go, calls, db } = build([{ status: 'done', result: 'Built.', images: SHOT }, { status: 'done', result: 'Built.', images: SHOT, mock: ['matches'] }], { body: 'Show the count.\n\nMock: figma board frame' });
+  const res = await go();
+  assert.equal(res.state, 'done', res.error);
+  assert.equal(calls(), 2);
+  assert.match(db.entries('ABC-1', 'instruction').find(x => x.key.startsWith('seen-build:')).body.text, /"mock": one line for each difference/);
+});
+
+test('an image the engine cannot read is no image', async () => {
+  const { go, calls } = build([{ status: 'done', result: 'Built.', images: [{ label: 'Board', image: 'gone.png' }] }]);
+  assert.equal((await go()).state, 'failed');
+  assert.equal(calls(), 2);
+});
+
+test('a build that changes nothing seen needs no images', async () => {
+  const { go, calls, bodies } = build([{ status: 'done', result: 'Built.' }], { files: ['src/count.mjs', 'tests/count.test.mjs', 'site/docs/notes.md'] });
+  const res = await go();
+  assert.equal(res.state, 'done', res.error);
+  assert.equal(calls(), 1);
+  assert.doesNotMatch(bodies[0], /Screens:/);
+});
+
+test('a file list that cannot be read sends nothing back', () => {
+  assert.equal(seenChange({}, null), false);
+  assert.equal(seenChange({ seen: true }, null), true);
+  assert.equal(seenChange({}, ['web/app.css']), true);
+});
+
+test('a mock is approved by a "Mock:" line on the ticket or an outcome above it', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'A-0', source: 'test', title: 'o', body: '- **Mock:** the board frame', intent: 'open' });
+  db.upsertTicket({ id: 'A-1', source: 'test', title: 't', body: 'No mock here; mocked tests only.', parent: 'A-0', intent: 'open' });
+  db.upsertTicket({ id: 'B-1', source: 'test', title: 't', body: 'No mock here.', intent: 'open' });
+  assert.equal(hasMock(db, db.ticket('A-1')), true);
+  assert.equal(hasMock(db, db.ticket('B-1')), false);
+});
+
+test('the RESULT line takes "seen": true, "images" and "mock", and a watch\'s "seen" list still parses', () => {
+  const r = parseResult('RESULT: {"status":"done","result":"Built.","seen":true,"images":[{"label":"Board","image":"board.png","shows":"screen"}],"mock":"matches"}');
+  assert.equal(r.seen, true);
+  assert.deepEqual(r.mock, ['matches']);
+  assert.equal(r.images.length, 1);
+  assert.equal(parseResult('RESULT: {"status":"done","seen":[{"fingerprint":"f"}]}').seen.length, 1);
+});
+
+test('the branch\'s changed files are read against the base', async () => {
+  const ID = ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid'];
+  const root = mkdtempSync(join(tmpdir(), 'of-seen-git-')), origin = join(root, 'o.git'), work = join(root, 'w');
+  const git = (...a) => execFileSync('git', [...ID, ...a], { cwd: work, encoding: 'utf8' });
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+  execFileSync('git', ['clone', '-q', origin, work]);
+  git('checkout', '-q', '-b', 'main');
+  writeFileSync(join(work, 'a.txt'), '1'); git('add', 'a.txt'); git('commit', '-q', '-m', 'first'); git('push', '-q', 'origin', 'main');
+  git('checkout', '-q', '-b', 'of/T-1');
+  execFileSync('mkdir', ['-p', join(work, 'site')]);
+  writeFileSync(join(work, 'site/index.html'), '<p>'); git('add', 'site/index.html'); git('commit', '-q', '-m', 'page');
+  const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? [...ID, ...args] : args, { ...o, encoding: 'utf8' });
+  const g = github({ repo: 'o/r', run, guard: rateGuard(), cwd: work, base: 'main' });
+  assert.deepEqual(await g.changedFiles({ branch: 'of/T-1', base: 'main' }), ['site/index.html']);
+});

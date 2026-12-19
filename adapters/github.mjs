@@ -177,6 +177,12 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       const own = await run('git', ['cherry', tip, head], dir ? { cwd: dir } : undefined);
       return String(own).split('\n').some(l => l.startsWith('+'));
     },
+    // The paths the branch changes against the base (the pull request's file list): the build check reads whether one is a screen.
+    async changedFiles({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
+      base = bare(base, remote);
+      await fetchBase(base, dir, remote);
+      return String(await run('git', ['diff', '--name-only', `refs/remotes/${remote}/${base}...${commit ?? `refs/heads/${branch}`}`], dir ? { cwd: dir } : undefined)).split('\n').filter(Boolean);
+    },
     async named(text, { base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote } = {}) {
       base = bare(base, remote);
       await fetchBase(base, dir, remote);
