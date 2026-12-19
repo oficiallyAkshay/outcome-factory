@@ -1,5 +1,7 @@
 // Event intake: signed webhooks from the tracker and the code host (each adapter owns its mapping), and a poll with a cursor for when a hook is missed.
 // Each payload becomes one engine event with a stable key, so a webhook and a pull of the same change add it once.
+import { board, settled, outcomeKey } from './router.mjs';
+import { layoutOf, modeOf } from './lanes.mjs';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { hookSources } from '../adapters/hooks.mjs';
 import { SCHEMAS } from './schema.mjs';
@@ -109,6 +111,27 @@ export async function escalateAlarms(db, tracker, { count = RECUR.count, hours =
   }
   return filed;
 }
+// A ticket nothing will ever run (no outcome, or no work stream that takes it) is said, not left to sit (owner, 2026-12-19): one
+// alarm names them. A new one is given HOMELESS_GRACE first, for its filer to set the parent or add children. Streams that are
+// off are left alone.
+export const HOMELESS_GRACE = 30 * 60_000;
+export function tellHomeless(db, lanes = []) {
+  const all = db.tickets();
+  const L = layoutOf(lanes ?? []), B = board(db, L, all);
+  const off = new Set(L.lanes.filter(l => modeOf(l) === 'off').map(l => l.id));
+  const found = !L.lanes.some(l => !l.catchAll) ? [] : all.filter(t => !settled(t) && (t.intent ?? 'open') === 'open'
+    && (B.unplaced(t) || !B.route(t)) && !off.has(B.place.get(outcomeKey(t))?.lane));
+  let seen = {};
+  try { seen = JSON.parse(db.kv('homeless') ?? '{}'); } catch {}
+  const next = Object.fromEntries(found.map(t => [t.id, seen[t.id] ?? db.now()]));
+  if (JSON.stringify(next) !== JSON.stringify(seen)) db.kv('homeless', JSON.stringify(next));
+  const late = Object.keys(next).filter(id => db.now() - next[id] >= HOMELESS_GRACE).sort();
+  const names = late.slice(0, 10).join(', ') + (late.length > 10 ? ` and ${late.length - 10} more` : '');
+  const text = late.length ? `Nothing will ever run ${names}: give ${late.length === 1 ? 'it' : 'each'} a parent outcome in a work stream, or move it to Backlog.` : null;
+  const had = db.alarms().find(a => a.key === 'homeless');
+  if (had && had.text !== text) db.clearAlarm('homeless');
+  if (text && had?.text !== text) db.alarm({ key: 'homeless', text });
+}
 // A config key that changed since the engine started and applies only after a restart: one alarm each, "restart needed: <key>".
 // A key changed back, or a restart, clears it.
 export function restartNeeded(db, keys) {
@@ -150,6 +173,7 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
     try { const pulled = await adapters.tracker.pull(db); db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); const n = record(db, 'pull', e); faults?.connect(adapters.tracker.name, n, e); }
   }
   const started = await ctl.tick();
+  try { tellHomeless(db, cfg.lanes); } catch (e) { warn(`tickets with no home not checked: ${e.message}`); }
   // A recurring engine alarm files its fix ticket; paused, the engine files nothing (the count is kept).
   if (!cfg.paused) try { await escalateAlarms(db, adapters.tracker, { into: cfg.filing?.alarms, lanes: cfg.lanes }); } catch (e) { warn(`alarm escalation failed: ${e.message}`); }
   // Paused, the engine reads the tracker and stores what it says, but sends nothing back: a push moves tickets in the tracker.
