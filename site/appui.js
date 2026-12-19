@@ -665,7 +665,7 @@
     var sm = el('div', 'wsdd'), summ = el('div', 'tbtn off');
     summ.appendChild(document.createTextNode(ws.label + ' ')); summ.appendChild(el('span', 'wn', String(ws.count))); summ.appendChild(icon('chevron-down', 14)); sm.appendChild(summ); bar.appendChild(sm);
     var pause = el('button', 'tbtn wspz', 'Pause all workstreams'); pause.type = 'button'; pause.disabled = true; bar.appendChild(pause);
-    var sw = function (label, on) { var b = el('button', 'gsw'); b.type = 'button'; b.setAttribute('role', 'switch'); b.setAttribute('aria-checked', String(!!on)); var i = el('i'); i.setAttribute('aria-hidden', 'true'); b.appendChild(i); b.appendChild(el('span', null, label)); return b; };
+    var sw = function (label, on) { var b = el('button', 'gsw'); b.type = 'button'; b.setAttribute('role', 'switch'); b.setAttribute('aria-label', label); b.setAttribute('aria-checked', String(!!on)); var i = el('i'); i.setAttribute('aria-hidden', 'true'); b.appendChild(i); b.appendChild(el('span', null, label)); return b; };
     var nums = sw('Order numbers', true); bar.appendChild(nums);
     var vs = function () { var i = el('i', 'vsep'); i.setAttribute('aria-hidden', 'true'); return i; };
     bar.appendChild(vs());

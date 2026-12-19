@@ -266,7 +266,7 @@
   lights.append(el('i'), el('i'), el('i'));
   const clock = el('span', 'clock'), doing = el('span', 'doing');
   const sun = el('span', 'sun');
-  bar.append(lights, el('span', 'wtitle', 'Outcome Factory — The Climb'), doing, sun, clock);
+  bar.append(lights, el('span', 'wtitle', 'Outcome Factory · The Climb'), doing, sun, clock);
   // A toolbar, like any node editor.
   const tools = el('div', 'toolbar');
   const addBtn = el('span', 'tbtn add', '+ Add work');

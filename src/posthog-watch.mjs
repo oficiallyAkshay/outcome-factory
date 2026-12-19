@@ -155,7 +155,8 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
 
   return [...found.values()].map(f => {
     const measure = f.daily || PER_DAY.has(f.kind) ? f.units.size : f.events;
-    const impact = { installs: f.installs.size, events: f.events + (f.shown ?? 0), tests: f.tests };
+    // The install ids go with the counts, so a group of findings counts each install once (src/watch.mjs totalOf).
+    const impact = { installs: f.installs.size, events: f.events + (f.shown ?? 0), tests: f.tests, ids: [...f.installs].map(String).sort() };
     const fix = f.cause
       ? `Fix: change ${f.cause.function} in ${f.cause.file}${f.cause.connector ? ` (the ${f.cause.connector} connector)` : ''} so this ${f.kind} no longer happens there.`
       : 'Fix: no cause place is reported. Reproduce it on the owner\'s factory first; its log and database name the place to change.';
