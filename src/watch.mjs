@@ -113,7 +113,7 @@ export function recordFindings(db, outcome, seen, { contains = containsFix, reve
   });
 }
 
-const impactOf = i => (Number.isFinite(i?.installs) && Number.isFinite(i?.events) ? { installs: i.installs, events: i.events, ...(Number.isFinite(i.tests) ? { tests: i.tests } : {}), ...(i.planted === true ? { planted: true } : {}) } : null);
+const impactOf = i => (Number.isFinite(i?.installs) && Number.isFinite(i?.events) ? { installs: i.installs, events: i.events, ...(Number.isFinite(i.tests) ? { tests: i.tests } : {}) } : null);
 const twice = (now, at) => now >= 2 * at && now > at;
 // A skipped finding comes back at twice its installs or its events at the skip; one skipped with no impact, at twice its measure.
 const grew = (measure, impact, was) => (was.skipImpact && impact
@@ -127,9 +127,8 @@ export function groupsOf(findings) {
   for (const f of findings) (m.get(groupOf(f)) ?? m.set(groupOf(f), []).get(groupOf(f))).push(f);
   return m;
 }
-// A finding of test events only: no real event, some test events. It asks nothing, unless it is the planted crash (`planted` in its
-// impact, from the test-only plant setting): that one asks, so a fix can be proven on it.
-export const testOnly = f => !!f?.impact && f.impact.events === 0 && f.impact.tests > 0 && f.impact.planted !== true;
+// A finding of test events only: no real event, some test events. It asks nothing.
+export const testOnly = f => !!f?.impact && f.impact.events === 0 && f.impact.tests > 0;
 // A group's size: its measure and, when every finding has one, its installs and events (summed: one install can show in two findings).
 export function totalOf(fs) {
   const all = fs.every(f => f.impact), sum = k => fs.reduce((n, f) => n + (f.impact?.[k] ?? 0), 0);
@@ -202,10 +201,10 @@ export async function askFindings(db, watcher, due, adapters, rules, why = new M
     const cause = members.find(f => f.cause)?.cause;
     const name = one ? one.title ?? one.fingerprint : cause ?? members[0].title ?? g;
     const body = (one
-      ? [...fps.map(fp => why.get(fp)), `The watch of ${watcher} found this${one.seen ? ` on ${one.seen}` : ''}.`, one.detail, `Measure now: ${one.measure}.`, testsOf(one), `Finding: ${one.fingerprint}`]
+      ? [...fps.map(fp => why.get(fp)), `The watch of ${watcher} found this${one.seen ? ` on ${one.seen}` : ''}.`, one.detail, `Measure now: ${one.measure}.`, `Finding: ${one.fingerprint}`]
       : [...fps.map(fp => why.get(fp)), `The watch of ${watcher} found ${members.length} reports of one root problem.`, cause ? `Likely cause: ${cause}` : null,
         `Total: ${t.impact ? `${t.impact.installs} installs, ${t.impact.events} events` : `measure ${t.measure}`}.`,
-        ...members.map(f => `- ${f.title ?? f.fingerprint}${f.seen ? ` (on ${f.seen})` : ''}: measure ${f.measure}${f.impact ? `, ${f.impact.installs} installs, ${f.impact.events} events` : ''}${f.impact?.planted ? `, ${f.impact.tests} test events from the plant setting` : ''}. Finding: ${f.fingerprint}`),
+        ...members.map(f => `- ${f.title ?? f.fingerprint}${f.seen ? ` (on ${f.seen})` : ''}: measure ${f.measure}${f.impact ? `, ${f.impact.installs} installs, ${f.impact.events} events` : ''}. Finding: ${f.fingerprint}`),
         members[0].detail ? `First report:\n${members[0].detail}` : null]).filter(Boolean).join('\n');
     const id = open ?? await fileChild(db, adapters, into, { title: `Fix or skip: ${name}`.slice(0, 200), body, kind: 'gate', key: `finding:${watcher}:${g}:${members[0].looks}${again ? ':again' : ''}` });
     // A new report that joins an open question replaces its text: the open round closes, and the group is asked in a new one.
@@ -225,9 +224,6 @@ export async function askFindings(db, watcher, due, adapters, rules, why = new M
   }
   return asked;
 }
-
-// The test events of the planted crash, said in its question (other findings of test events ask nothing).
-const testsOf = f => (f.impact?.planted && f.impact.tests ? `Test events: ${f.impact.tests}, from the test-only plant setting.` : null);
 
 // The findings asked on the question ticket `ask`.
 const askedOn = (db, watcher, ask) => [...new Set(db.keyed(`${ASKED}${watcher}:`).filter(e => e.body.ask === ask).map(e => e.body.fingerprint))];
