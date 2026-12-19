@@ -487,6 +487,11 @@ writes the lane's config key; the scheduler and the `slots` of `/api/stats` use 
 the live lanes that add up to more than `cap` are not refused: higher-ranked work goes first. A lane with `0` slots starts
 nothing until it has a slot again.
 
+`GET /api/filing?team=<key>` answers what a draft outcome must find before it is filed: `{ team, labels, repos, key, streams }`.
+`labels` is the tracker's labels for the team and the workspace, read now (`null` when the tracker keeps no team labels), `repos`
+the keys of `adapters.repos`, and `streams` each work stream's `values`. With no `team`, it is the tracker's first team. 502 when
+the tracker does not answer. `node scripts/check-filing.mjs --draft` reads it.
+
 ## Lessons
 
 ```

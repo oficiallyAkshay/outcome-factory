@@ -20,7 +20,10 @@ You see why a ticket is not running without opening it.
 
 - Each line is a short title (2 to 5 words) with the full sentence indented under it.
 - File it with no tickets and the engine writes them. If you file tickets yourself, every line has one.
-- Check a draft before anyone reviews it: `node scripts/check-filing.mjs --draft <file>` (`-` reads stdin).
+- Check a draft before anyone reviews it: `node scripts/check-filing.mjs --draft <file>` (`-` reads stdin). For each `repo:`
+  label the draft names, the check asks the running engine and names a label the team lacks, a repository with no key in
+  `adapters.repos` and one in no work stream's values. It also names a Proof row with no window. A `Team: <key>` row picks
+  the team; with none, it is the tracker's first team.
 - One `repo:` label for each repository its tickets use. The labels pick its work stream: the one whose repositories hold
   them all. With none, or with labels that span work streams, it goes to the catch-all work stream, where nothing starts.
 
