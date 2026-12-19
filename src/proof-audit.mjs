@@ -4,8 +4,8 @@
 // the outcome's text (sent to the tracker by the next tick), and the outcome gets one comment that lists each line and the call made.
 // After the audit, each review keeps it true: a review that finds a line needing proof with no Proof row writes one (proofRow).
 import { settled, isGate } from './router.mjs';
-import { PROOF_FORM, NEEDS_PROOF, readRow, producerFault } from './proof.mjs';
-import { withProofRow } from './stage.mjs';
+import { PROOF_FORM, NEEDS_PROOF, readRow, producerFault, cadenceFault, shortRow } from './proof.mjs';
+import { withProofRow, changeProofRows } from './stage.mjs';
 import { raise } from './questions.mjs';
 
 export const DONE_KEY = 'proof-audit';
@@ -49,6 +49,8 @@ export function auditCalls(raw, lines) {
     if (p.reason || !p.proof) return { ...base, call: 'unsure', row: null, why: `the Proof row it wrote cannot be read: ${p.reason ?? 'it is empty'} (${row || 'no row'})` };
     const none = producerFault(p.proof);
     if (none) return { ...base, call: 'unsure', row: null, why: `the Proof row it wrote has no producer: ${none} (${row})` };
+    const slow = cadenceFault(p.proof);
+    if (slow) return { ...base, call: 'unsure', row: null, why: `the Proof row it wrote breaks the short checks: ${slow} (${row})` };
     return { ...base, call: 'proof', row, why };
   });
 }
@@ -150,4 +152,29 @@ export async function producerPassStep(db, adapters = {}, { parentJob } = {}) {
   }
   if (!owed) db.kv(PRODUCERS_KEY, String(openOutcomes(db, { parentJob }).filter(o => String(db.kv(producerKey(o.id))).startsWith('[')).length));
   return asked;
+}
+
+// The cadence pass (owner, 2026-12-19: proofs have no deadline and are checked as often as their evidence can change): once over the
+// open outcomes, each live Proof row is rewritten by the four rules (src/proof.mjs shortRow) in the outcome's text, which the next tick
+// sends to the tracker, and each outcome with a change gets one comment that lists each change. Ends with kv proof-cadence: the count
+// of rows changed. A row that gives its reason (`Why:`) is kept.
+export const CADENCE_KEY = 'proof-cadence';
+export function cadenceComment(changes) {
+  return ['Proof rows rewritten by the short-check rules (owner, 2026-12-19): Happen and Reach have no deadline, Hold and Match hold at most 3 days, and each check runs as often as its evidence can change.', '',
+    '| Line | Text | Before | After |', '| --- | --- | --- | --- |',
+    ...changes.map(c => `| ${c.line} | ${c.text.replace(/\|/g, '\\|')} | \`Proof: ${c.was.replace(/\|/g, '\\|')}\` | \`Proof: ${c.now.replace(/\|/g, '\\|')}\` |`)].join('\n');
+}
+export async function cadencePassStep(db, { tracker } = {}, { parentJob } = {}) {
+  if (db.kv(CADENCE_KEY) !== null) return [];
+  const done = [];
+  for (const o of openOutcomes(db, { parentJob })) {
+    const { body, changes } = changeProofRows(db.ticket(o.id).body, shortRow);
+    if (!changes.length) continue;
+    db.rebody(o.id, body);
+    done.push({ id: o.id, changes });
+    try { if (tracker?.comment) await tracker.comment(o.id, cadenceComment(changes), `${CADENCE_KEY}:${o.id}`); }
+    catch (e) { db.alarm({ key: `${CADENCE_KEY}:${o.id}`, ticket: o.id, text: `the proof row rewrite of ${o.id} was not posted: ${String(e.message ?? e).slice(0, 200)}` }); }
+  }
+  db.kv(CADENCE_KEY, String(done.reduce((n, o) => n + o.changes.length, 0)));
+  return done;
 }

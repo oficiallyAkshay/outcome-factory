@@ -104,17 +104,17 @@ pick gives its line `"owner"`. A line not met with no ticket and no `waits` is a
 the second miss the engine files that line's ticket. `GET /api/tickets` and the event stream send `waits` with each line.
 
 A line whose indented rows hold a `Proof:` or `After:` row (src/proof.mjs) carries `proof` (the spec: kind, comparison, number, unit,
-window, source and trigger, or `{ reason }` when the row cannot be read) and `after` (the keys of the lines it follows, or `{ reason }`);
+window (null for a Happen or Reach line, which has no deadline), source, trigger and an optional `why`, or `{ reason }` when the row cannot be read) and `after` (the keys of the lines it follows, or `{ reason }`);
 both are null with no row, and on a record written before the fields until the next read of the text. A look gives each reading of a
 proven line as `lines: [{ line, readings: [{ value, made, source }] }]`, or `{ unread: true, reason }` for a source it cannot read; each is
 kept as one `sample` entry on the outcome, dated by `made` (the time the proof was made), and a reading given again is kept once. A
-changed Proof row clears the line's samples.
+Proof row with a changed measure or source clears the line's samples; a new window, check or reason keeps them.
 After each look and on each engine tick, a proven line carries `mark` (src/proof-watch.mjs): `{ state, count, needed, reason, since, from }`,
 its proof state from src/proof.mjs, when counting began, and the reading its count restarted after. A line whose After row names a
 line not yet met also carries `waits` (those line numbers): its readings are not judged, it never fails or turns late, and when it stops
 waiting its count begins then, after the last reading made while it waited. A Hold or Match miss before the target ever held is
 `needs proof` ("not held yet"), not failed. A failed reading files one fix
-ticket under the line and the count starts again; a line late past its time plus 30 minutes is marked late and files one fix ticket for each gap;
+ticket under the line and the count starts again; a line late past its time plus its grace (a fifth of its period, at most 30 minutes) is marked late and files one fix ticket for each gap;
 once that ticket ended and a look since still brought no reading, it asks the owner once (Keep watching or Stop watching; a reading closes it). A Proof row or readings the engine cannot read send the review
 back once with the reason; after that one alarm shows the fault, the readings are not kept, and the mark stays as it was.
 
@@ -132,13 +132,18 @@ Each Proof row names what produces its evidence (src/proof.mjs `producerFault`):
 source the engine reads itself (a pull request, CI, a metric, a page, or a file or command on a named machine). A row nothing produces
 (a report on the outcome that no ticket posts) is refused in a filing plan, in a `proofRow` and in the audit. Once the audit is done,
 the engine lists the live Proof rows with no producer and asks one question per outcome that names each one.
+A proof closes as soon as its evidence exists (src/proof.mjs `cadenceFault`, owner, 2026-12-19): a Happen or Reach row has no deadline
+(`measure; source; trigger`), a Hold or Match window is at most 3 days, and a Clock check runs at least every 6 hours, unless the row
+gives its reason as a last part `; Why: <reason>`; a filing plan, a `proofRow` and the audit refuse a row without one. Once, the engine
+rewrites the live Proof rows of every open outcome by these rules (src/proof-audit.mjs `cadencePassStep`) and lists each change in one
+comment on its outcome. A Clock proof line is looked at on its own schedule, with no floor and no daily cap.
 
 `GET /api/tickets/:id` gives each line its proof in one shape (`LineProof` in docs/openapi.json): `proof` (the spec, `{ reason }`, or
 null), `samples` (its readings `{ value, made, source, got, unread?, reason? }`, oldest first, each once; `got` is the last look that
 returned it; `[]` with no proof), `proofState` (`{ state,
 count, needed, reason, gap? }` counted now from the spec and the samples as the engine counts them; `state` is `needs proof`,
 `checking`, `met`, `failed` or `late`, and failed (a reading missed the target) is never merged with late (no reading came in time, counted from
-the last look that returned one, not from when its proof was made; or the source could not be read); null with no proof), `nextCheck` (ms: a Clock line's next scheduled time plus 30 minutes, else the next
+the last look that returned one, not from when its proof was made; or the source could not be read); null with no proof), `nextCheck` (ms: a Clock line's next scheduled time, not that time plus its grace, else the next
 look of a line at wait; null for a met line, an Event line, which is checked when its event comes, and a line with no look due) and
 `parents` (the numbers of the lines its After row names; `[]` for none). A line with no proof gives the same fields, empty.
 `GET /api/tickets` keeps the plain line records, without `samples`, `proofState`, `nextCheck` and `parents`.

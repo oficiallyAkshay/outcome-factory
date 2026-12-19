@@ -19,7 +19,7 @@ import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs
 import { waitsOnJoin, askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
-import { proofAuditStep, producerPassStep, DONE_KEY } from './proof-audit.mjs';
+import { proofAuditStep, producerPassStep, cadencePassStep, DONE_KEY } from './proof-audit.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
@@ -490,6 +490,8 @@ export function createController(db, cfg) {
     // Live Proof rows whose evidence nothing produces are asked about once, one question per outcome, after the proof audit is done,
     // so the rows it wrote are checked too (src/proof-audit.mjs).
     if (db.kv(DONE_KEY) !== null) try { await bound(producerPassStep(db, adapters, { parentJob: adapters.tracker?.parentJob })); } catch (e) { log(`proof producers not checked: ${e.message ?? e}`); }
+    // Once, the live Proof rows of every open outcome are rewritten by the short-check rules, each change listed on its outcome.
+    try { await bound(cadencePassStep(db, adapters, { parentJob: adapters.tracker?.parentJob })); } catch (e) { log(`proof rows not shortened: ${e.message ?? e}`); }
     // The proof audit runs beside the tick, one outcome at a time, until every open outcome is audited once (src/proof-audit.mjs).
     if (!chores.has(DONE_KEY) && adapters.agent?.complete && db.kv(DONE_KEY) === null) {
       chores.set(DONE_KEY, proofAuditStep(db, adapters, { parentJob: adapters.tracker?.parentJob })

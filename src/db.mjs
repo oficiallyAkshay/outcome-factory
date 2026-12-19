@@ -11,7 +11,7 @@ import { faultOf, stageOf, stageFacts, openQuestionRows, doneWhenDetail, tieOf, 
 import { DEFAULT_POLICY } from './policy.mjs';
 import { withAsked } from './roles.mjs';
 import { dueOf } from './due.mjs';
-import { readProof, readAfter, checkAfter } from './proof.mjs';
+import { readProof, readAfter, checkAfter, measureOf } from './proof.mjs';
 
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
@@ -680,8 +680,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           if (was) { used.add(was.line); moved.set(was.line, i + 1); }
           const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays), waits: null, mark: null };
           const n = { ...(was && was.text === text ? was : fresh), line: i + 1, key, text, detail, ...proofOf(text, rows ?? detail) };
-          // A changed Proof row restarts the count: the line's samples and its mark are taken off.
-          if (JSON.stringify(n.proof) !== JSON.stringify(was?.proof ?? null)) {
+          // A changed measure or source restarts the count: the line's samples and its mark are taken off. A new window, check or
+          // reason keeps them: its readings still count (owner, 2026-12-19: the short-check rewrite of the live rows).
+          if (JSON.stringify(measureOf(n.proof)) !== JSON.stringify(measureOf(was?.proof ?? null))) {
             n.mark = null;
             st('DELETE FROM entries WHERE kind=? AND key >= ? AND key < ?').run('sample', samplePrefix(outcome, n), `${samplePrefix(outcome, n)}\uffff`);
           }

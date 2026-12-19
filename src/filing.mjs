@@ -12,7 +12,7 @@
 import { validate } from './schema.mjs';
 import { isGate, settled } from './router.mjs';
 import { doneWhenDetail } from './stage.mjs';
-import { readProof, producerFault } from './proof.mjs';
+import { readProof, producerFault, cadenceFault } from './proof.mjs';
 
 export const AUDIT_PREFERENCE = {
   source: 'audit-pick', shape: 'per-repo',
@@ -136,6 +136,9 @@ export function planErrors(plan, { root = true, ticketOf } = {}) {
     for (const [i, l] of (node.lines ?? []).entries()) {
       const { proof } = readProof(String(l ?? '')), none = proof && producerFault(proof, { ticketOf });
       if (none) errors.push(`${at}.lines[${i}]: the Proof row has no producer: ${none}`);
+      // A long window or a sparse check is refused unless the row gives its reason (owner, 2026-12-19).
+      const slow = cadenceFault(proof);
+      if (slow) errors.push(`${at}.lines[${i}]: the Proof row ${slow}`);
     }
   };
   if (root && !plan.children?.length) errors.push('$: the plan has no children');
