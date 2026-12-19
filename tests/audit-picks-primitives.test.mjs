@@ -36,7 +36,7 @@ function setup({ out = OUT, labels = [], runbook = 'build', tracker, repo = 'ens
 }
 
 test('rolesOf: the newest role link is the whole record; links off the role host are ignored', () => {
-  const link = (roles, createdAt, at = 1) => ({ url: `https://nirman-role.invalid/1/abc?roles=${roles}&at=${at}`, createdAt });
+  const link = (roles, createdAt, at = 1) => ({ url: `https://board-role.invalid/1/abc?roles=${roles}&at=${at}`, createdAt });
   assert.deepEqual(rolesOf([link('audit-pick', '2026-12-05T10:00:00Z'), link('audit-pick,owner-review', '2026-12-05T11:00:00Z')]), ['audit-pick', 'owner-review']);
   assert.deepEqual(rolesOf([link('audit-pick,owner-review', '2026-12-05T10:00:00Z'), link('', '2026-12-05T11:00:00Z')]), [], 'a newer link without a role ends it');
   assert.deepEqual(rolesOf([{ url: 'https://github.com/o/r/pull/1', createdAt: '2026-12-05T10:00:00Z' }]), []);
@@ -176,7 +176,7 @@ test('Linear create files every ticket in To Do, never Backlog, with its repo la
 });
 
 test('Linear roles reads the role-record links of the issue', async () => {
-  const f = fakeLinear({ attachments: [{ url: 'https://nirman-role.invalid/1/abc?roles=audit-pick,owner-review&at=1', createdAt: '2026-12-05T10:00:00Z' }, { url: 'https://github.com/o/r/pull/3', createdAt: '2026-12-06T10:00:00Z' }] });
+  const f = fakeLinear({ attachments: [{ url: 'https://board-role.invalid/1/abc?roles=audit-pick,owner-review&at=1', createdAt: '2026-12-05T10:00:00Z' }, { url: 'https://github.com/o/r/pull/3', createdAt: '2026-12-06T10:00:00Z' }] });
   const t = linear({ apiKey: 'k', team: 'OSS', fetchImpl: f.fetchImpl });
   assert.deepEqual(await t.roles('OSS-2'), ['audit-pick', 'owner-review']);
 });
