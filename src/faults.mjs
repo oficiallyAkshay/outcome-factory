@@ -21,6 +21,18 @@ const SYMBOL = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
 const FRAME = /^\s*at (?:async )?(?:(.+?) \()?(.+?):(\d+):\d+\)?\s*$/;
 const CONNECTORS = { linear: 'linear', 'github-issues': 'github', github: 'github', jira: 'jira', local: 'local', slack: 'slack', claude: 'claude' };
 export const connectorOf = name => CONNECTORS[name] ?? 'other';
+const STEP_KINDS = ['code', 'agent', 'wait', 'workflow'];
+
+// The open step of a run (the last one running or waiting) and its runbook entry: a step id is `<runbook>/<step>`, a child
+// workflow's `<parent>><child>/<step>`. An agent step's id is the user's own word, so only a code step is named, by its `run`.
+function openStep(db, run, steps) {
+  const s = steps.filter(x => x.state === 'running' || x.state === 'waiting').sort((a, b) => (a.at ?? 0) - (b.at ?? 0)).at(-1);
+  if (!s) return {};
+  const rb = db.runbookOf?.(run.id);
+  const [b, id] = String(s.id).split('>').at(-1).split('/');
+  const def = (b === rb?.id ? rb : rb?.children?.[b])?.steps?.find(x => x.id === id);
+  return def ? { kind: def.kind, run: def.run } : {};
+}
 
 /** The first frame of a stack that lies in our own source: { file, line, function? }, or {} when none does. */
 export function codePlace(stack, { root = ROOT, skip = [] } = {}) {
@@ -38,12 +50,14 @@ export function codePlace(stack, { root = ROOT, skip = [] } = {}) {
   return {};
 }
 
-/** The engine_fault fields of one fault: kind, code place, connector and the Mac app's version. Nothing else. */
-export function faultProps(kind, place = {}, { connector, appVersion } = {}) {
+/** The engine_fault fields of one fault: kind, code place, connector, the stuck step and the Mac app's version. Nothing else. */
+export function faultProps(kind, place = {}, { connector, appVersion, step } = {}) {
   if (!Object.hasOwn(THRESHOLDS, kind) || kind === 'about') throw new Error(`no fault kind ${kind}`);
   const out = { kind };
   if (place.file) Object.assign(out, { file: place.file, line: place.line }, place.function ? { function: place.function } : {});
   if (kind === 'connect') out.connector = connectorOf(connector);
+  if (kind === 'stuck' && step) Object.assign(out, STEP_KINDS.includes(step.kind) ? { step_kind: step.kind } : {}, step.kind === 'code' && SYMBOL.test(step.run ?? '') && step.run.length <= 80 ? { step: step.run } : {},
+    Number.isFinite(step.idleMinutes) ? { idle_minutes: Math.max(0, Math.floor(step.idleMinutes)) } : {});
   if (typeof appVersion === 'string' && /^\d+(\.\d+){0,3}$/.test(appVersion)) out.mac_version = appVersion;
   return out;
 }
@@ -52,9 +66,9 @@ export function createFaults({ send = sendEvent, sendOpts = {}, home = engineHom
   const seen = new Set();
   // The caller's place in our code; with none (a caller outside the source root), the detector's own place.
   const here = (stack = new Error().stack) => { const p = codePlace(stack, { skip: [SELF] }); return p.file ? p : codePlace(stack); };
-  const report = (kind, place = here(), { connector } = {}) => {
-    const props = faultProps(kind, place, { connector, appVersion });
-    const key = [kind, props.file, props.line, props.function, props.connector].join('|');
+  const report = (kind, place = here(), { connector, step } = {}) => {
+    const props = faultProps(kind, place, { connector, appVersion, step });
+    const key = [kind, props.file, props.line, props.function, props.connector, props.step_kind, props.step].join('|');
     if (seen.has(key)) return Promise.resolve({ sent: 0, repeat: true });
     seen.add(key);
     return Promise.resolve().then(() => send('engine_fault', props, sendOpts)).catch(e => { log(`fault report not sent: ${e.message}`); return { sent: 0 }; });
@@ -86,7 +100,8 @@ export function createFaults({ send = sendEvent, sendOpts = {}, home = engineHom
       const place = typeof m?.file === 'string' && SOURCE.test(m.file) && Number.isInteger(m.line) ? { file: m.file, line: m.line, ...(SYMBOL.test(m.function ?? '') ? { function: m.function } : {}) } : {};
       return report('crash', place);
     },
-    /** The board checks: a step started too often (loop), a running run with no progress (stuck), ready work with nothing running (idle). */
+    /** The board checks: a step started too often (loop), a running run with no progress (stuck: with the kind of its open step,
+     *  a code step's function and the minutes since its last progress, one report per step in a launch), ready work with nothing running (idle). */
     watch(db, cfg = {}) {
       const out = [];
       const t = now();
@@ -94,7 +109,7 @@ export function createFaults({ send = sendEvent, sendOpts = {}, home = engineHom
         const steps = db.runSteps(r.id);
         if (steps.some(s => s.attempts >= thresholds.loop.repeats)) out.push(report('loop', codePlace(new Error().stack)));
         const last = Math.max(r.started ?? 0, r.act_at ?? 0, ...steps.map(s => s.at ?? 0));
-        if (r.state === 'running' && t - last > thresholds.stuck.minutes * 60_000) out.push(report('stuck', codePlace(new Error().stack)));
+        if (r.state === 'running' && t - last > thresholds.stuck.minutes * 60_000) out.push(report('stuck', codePlace(new Error().stack), { step: { ...openStep(db, r, steps), idleMinutes: (t - last) / 60_000 } }));
       }
       const ready = !cfg.paused && workingRuns(db).length === 0 && schedule(db, layoutOf(cfg.lanes ?? [], cfg.slots ?? 1, cfg.pools ?? [])).length > 0;
       idleSince = ready ? idleSince ?? t : null;

@@ -95,6 +95,15 @@ test('recorded PostHog answers turn each fault kind into one finding with the pl
   assert.match(by['engine_fault:loop'].detail, /no cause place/, 'a place that only detects is an evidence finding');
 });
 
+test('a stuck report that names its open step is a finding of that step, which says the step and its minutes without progress', () => {
+  const rows = [fault('engine_fault', 5, 'inst-a', 'stuck', 'src/faults.mjs', 'Object.watch', { step_kind: 'code', step: 'github.push', idle_minutes: 95 }),
+    fault('engine_fault', 4, 'inst-b', 'stuck', 'src/faults.mjs', 'Object.watch', { step_kind: 'agent', idle_minutes: 70 })];
+  const by = Object.fromEntries(findingsOf(rows, [], { now: T0 }).map(f => [f.fingerprint, f]));
+  assert.deepEqual(Object.keys(by).sort(), ['engine_fault:stuck:agent', 'engine_fault:stuck:code.github.push']);
+  assert.match(by['engine_fault:stuck:code.github.push'].detail, /on the job step github\.push with no progress for 95 minutes/);
+  assert.match(by['engine_fault:stuck:agent'].detail, /on a step of kind agent with no progress for 70 minutes/);
+});
+
 // The stage count "ready" holds blocked, held, unplaced and off-lane tickets too, so daily summaries cannot tell a stall from a
 // board with nothing it may start (live, 2026-12-14: 353 ready, 0 slots used for 2 days, and the planner picked nothing). Only the
 // engine's own idle report, which runs the planner, is a stall.

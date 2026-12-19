@@ -1,7 +1,7 @@
 // The PostHog watcher: a look on a timer (never an event) that reads Outcome Factory's fault reports and usage events from PostHog
 // and gives each fault one finding, by the approved triage plan, for the outcome watch (src/watch.mjs) to keep and ask about.
 // - Report kinds (engine_fault, app_fault): fingerprint = event + kind + place (file#function, + connector for connect, + step for
-//   app onboarding); the line and the version are left out. A report from a place that only detects (posthog-watch.json), or with
+//   app onboarding, + the open step's kind and job function for an engine stuck run, even from a place that only detects); the line and the version are left out. A report from a place that only detects (posthog-watch.json), or with
 //   no function, is an evidence finding: event + kind. `shown` is one finding per message (its function).
 // - An engine death (app engine_crash, and the showDown message) is one evidence finding, unless an engine crash or uncaught report
 //   of the same install after it claims it: then it joins that report's finding as impact. It counts once the install started again.
@@ -34,7 +34,7 @@ const fatal = m => Object.assign(new Error(m), { kind: 'fatal' });
 export const queries = (days = PLAN.days) => ({
   faults: `SELECT event, toString(timestamp) AS at, distinct_id AS install, properties.is_test AS is_test, properties.kind AS kind,
   properties.file AS file, properties.function AS function, properties.connector AS connector, properties.step AS step,
-  properties.mac_version AS mac_version, properties.app_version AS app_version
+  properties.step_kind AS step_kind, properties.idle_minutes AS idle_minutes, properties.mac_version AS mac_version, properties.app_version AS app_version
 FROM events WHERE timestamp > now() - INTERVAL ${days} DAY AND event IN ('engine_fault', 'app_fault')
 ORDER BY timestamp LIMIT 50000`,
   usage: `SELECT event, toString(timestamp) AS at, distinct_id AS install, properties.is_test AS is_test, properties.step AS step,
@@ -94,11 +94,12 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
       continue;
     }
     const place = causePlace(r, plan.detectOnly);
-    const extra = r.kind === 'connect' && r.connector ? `:${r.connector}` : r.event === 'app_fault' && r.kind === 'onboarding' && r.step ? `:${r.step}` : '';
-    const fp = place ? `${r.event}:${r.kind}:${place}${extra}` : `${r.event}:${r.kind}`;
+    const stuckOn = r.event === 'engine_fault' && r.kind === 'stuck' && r.step_kind ? `${r.step_kind}${r.step ? `.${r.step}` : ''}` : '';
+    const extra = r.kind === 'connect' && r.connector ? `:${r.connector}` : r.event === 'app_fault' && r.kind === 'onboarding' && r.step ? `:${r.step}` : stuckOn ? `:${stuckOn}` : '';
+    const fp = place ? `${r.event}:${r.kind}:${place}${extra}` : `${r.event}:${r.kind}${stuckOn ? extra : ''}`;
     sight(fp, () => ({ kind: r.kind, side: r.event === 'app_fault' ? 'app' : 'engine', title: `${sender} ${r.kind}${place ? ` in ${r.function}` : ''}${extra ? ` (${extra.slice(1)})` : ''}`,
       cause: place ? { file: r.file, function: r.function, connector: r.kind === 'connect' ? r.connector : undefined } : null,
-      what: `${sender} reported the fault kind ${r.kind}${place ? ` at ${r.file}, function ${r.function}` : r.file ? ` from ${r.file}${r.function ? ` (${r.function})` : ''}, a place that only detects it` : ''}.` }),
+      what: `${sender} reported the fault kind ${r.kind}${place ? ` at ${r.file}, function ${r.function}` : r.file ? ` from ${r.file}${r.function ? ` (${r.function})` : ''}, a place that only detects it` : ''}${stuckOn ? `, on ${r.step ? `the job step ${r.step}` : `a step of kind ${r.step_kind}`}${num(r.idle_minutes) != null ? ` with no progress for ${num(r.idle_minutes)} minutes` : ''}` : ''}.` }),
     r, PER_DAY.has(r.kind) ? `day:${r.install}:${dayOf(r.t)}` : undefined);
   }
 
