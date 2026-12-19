@@ -1,5 +1,5 @@
 // Failed, late and unreadable proof is loud (src/proof-watch.mjs): a failed reading files a fix ticket under its line and restarts
-// the count; a late line files one fix ticket for each gap (one for a source) and asks the owner once only after it ended and a look since brought no reading; a Proof row or readings the engine cannot read go back once, then raise one
+// the count; a late line files one fix ticket for each gap (one for a source, or for one cause across outcomes) and asks the owner once only after it ended and a look since brought no reading; a Proof row or readings the engine cannot read go back once, then raise one
 // alarm, and the line's mark stays as it was.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -74,13 +74,52 @@ test('late lines that share a source file one fix ticket', async () => {
   const adapters = { tracker: local({ db }) };
   db.judgeLines('G', 'r1', [1, 2, 3].map(line => ({ line, state: 'wait', next: T0 + DAY + 30 * MIN, value: '0', method: 'daily report' })));
   await proofLooks(db, adapters);
+  // The other source read once more at noon, so its gap begins 12 hours later: another cause.
+  clock.now = T0 + DAY / 2;
+  db.addSamples('G', 3, [{ value: 0, made: T0 + DAY / 2 }]);
   clock.now = T0 + DAY + 31 * MIN;
   await proofLooks(db, adapters);
+  assert.equal(fixes(db).length, 1, 'the two lines of one source share one ticket');
+  clock.now = T0 + DAY * 1.5 + 31 * MIN;
+  await proofLooks(db, adapters);
   const filed = fixes(db);
-  assert.equal(filed.length, 2, 'one ticket for each source');
+  assert.equal(filed.length, 2, 'a source whose gap began hours later files its own ticket');
   const shared = filed.find(f => /Sambandh daily report/.test(f.title));
   assert.match(shared.body, /lines 1, 2 are late/);
   assert.equal(db.entries('G', 'question').length, 0);
+});
+
+test('twelve outcomes late together from one cause file one fix ticket, and each line names it', async () => {
+  const clock = { now: T0 };
+  const db = open(':memory:', { now: () => clock.now });
+  const adapters = { tracker: local({ db }) };
+  const ids = Array.from({ length: 12 }, (_, i) => `A${i + 1}`);
+  for (const id of ids) {
+    db.upsertTicket({ id, source: 's', job: 'review', intent: 'open', title: `Audit ${id}`, body: `## Done when\n- Round runs [round]\n  Proof: Happen = 1; 1 day; board list of ${id} round tickets; Clock daily 09:00` });
+    db.judgeLines(id, 'r1', [{ line: 1, state: 'wait', next: T0 + DAY + 30 * MIN, value: '0', method: 'board list' }]);
+  }
+  await proofLooks(db, adapters);
+  clock.now = T0 + DAY + 31 * MIN;
+  await proofLooks(db, adapters);
+  const filed = ids.flatMap(id => db.children(id).filter(c => /^Fix:/.test(c.title)));
+  assert.equal(filed.length, 1, 'one fix ticket for the one cause');
+  const [fix] = filed;
+  for (const id of ids) {
+    assert.equal(db.lines(id)[0].mark.state, 'late');
+    assert.ok(db.entries(id, 'note').some(e => e.body.text.includes(`Line 1 is late`) && e.body.text.includes(`waits on ${fix.id}`)), `${id}'s line names the ticket it waits on`);
+  }
+  const told = db.entries(fix.id, 'finding').map(e => e.body.text).join('\n');
+  for (const id of ids.slice(1)) assert.match(told, new RegExp(`${id} line 1 `), `the fix ticket lists ${id}`);
+  for (const t of [T0 + 2 * DAY, T0 + 3 * DAY]) { clock.now = t; await proofLooks(db, adapters); }
+  assert.equal(ids.flatMap(id => db.children(id).filter(c => /^Fix:/.test(c.title))).length, 1, 'later ticks file nothing more');
+  // A gap that begins hours apart is another cause: a new ticket.
+  closeFix(db, fix.id);
+  db.upsertTicket({ id: 'B', source: 's', job: 'review', intent: 'open', title: 'Audit B', body: `## Done when\n- Round runs [round]\n  Proof: Happen = 1; 1 day; board list of B round tickets; Clock daily 09:00` });
+  db.judgeLines('B', 'r1', [{ line: 1, state: 'wait', next: T0 + 4 * DAY, value: '0', method: 'board list' }]);
+  await proofLooks(db, adapters);
+  clock.now = T0 + 4 * DAY + 31 * MIN;
+  await proofLooks(db, adapters);
+  assert.equal(db.children('B').filter(c => /^Fix:/.test(c.title)).length, 1, 'a later gap files its own ticket');
 });
 
 test('a fix ticket that ended, then a look with still no reading, asks the owner once', async () => {

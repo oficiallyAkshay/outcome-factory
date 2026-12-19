@@ -1,6 +1,7 @@
 // What the engine does with a proof line's state (src/proof.mjs lineState), so that failed, late and unreadable proof is loud:
 //   failed: one fix ticket under the line, then the count starts again after the reading that failed;
-//   late: a missing reading is a fault too (owner, 2026-12-18): one fix ticket for each gap, shared by the late lines of one source,
+//   late: a missing reading is a fault too (owner, 2026-12-18): one fix ticket for each gap, shared by the late lines of one source or
+//   of one cause across outcomes (lateGaps),
 //   and the owner is asked once for that gap, through the one question writer (src/questions.mjs), only after that ticket ended and
 //   a look since still brought no reading (a gap only he can close reaches him from the fix ticket's own build);
 //   unreadable (a Proof row, or the readings a review gives): the review is sent back once with the reason (src/steps.mjs), then one
@@ -19,7 +20,8 @@ const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' U
 // stopped waiting for its After lines counts from then).
 const clockFrom = (from, since) => (from == null ? since : since == null ? from : Math.max(from, since));
 const madeOk = m => Number.isFinite(typeof m === 'string' ? Date.parse(m) : m);
-const FAULT = 'prooffault:', LATE = 'prooflate:', GAPFIX = 'proofgapfix:', FIXGAP = 'prooflatefix:', FIXENDED = 'proofgapended:';
+const FAULT = 'prooffault:', LATE = 'prooflate:', GAPFIX = 'proofgapfix:', FIXGAP = 'prooflatefix:', FIXENDED = 'proofgapended:', CAUSE = 'proofcause:';
+const CAUSE_MS = 3 * 3_600_000;
 const ended = t => !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
 // A fault of the Proof row (row) clears once the row reads; one of a review's readings (read), once a review gives readings that read.
 const faultKey = (outcome, l, kind, text) => `${FAULT}${outcome}:${lineId(l)}:${kind}:${faultOf(text)}`;
@@ -111,32 +113,52 @@ export async function proveLines(db, outcome, adapters = {}, rules = {}, { skip 
   }
 }
 
-// Each gap of a late line: the fix ticket that finds why no reading came (one for all late lines of one source; a line that turns late
-// while that ticket is open joins it), and the owner's question once that ticket ended and the gap is still open.
+// Each gap of a late line: the fix ticket that finds why no reading came, and the owner's question once that ticket ended and the gap
+// is still open. Late lines share one ticket when they share a source (a line that turns late while that ticket is open joins it) or a
+// cause: the same kind of gap (a Clock line with no reading, an Event line whose source could not be read) begun within CAUSE_MS of
+// each other, in this outcome or another (2026-12-18: one look that answered with no number made every audit outcome late at once,
+// and about two dozen tickets were filed, one each). Each line's note names the ticket it waits on; the ticket of another outcome is
+// told of each line that joins it.
 async function lateGaps(db, outcome, gaps, adapters, rules) {
   const made = db.entries(outcome, 'made'), linked = g => made.find(e => e.key === GAPFIX + g.key.slice(LATE.length))?.body.id;
-  const fresh = new Map();
+  const groups = [];
   for (const g of gaps) {
     const fix = linked(g);
-    if (!fix) fresh.set(g.l.proof.source, [...(fresh.get(g.l.proof.source) ?? []), g]);
-    else if (ended(db.ticket(fix)) && !db.entrySeq(g.key) && !db.openQuestion(outcome) && lookedSince(db, outcome, g, fix)) await askLate(db, outcome, g.l, g.s, g.key, adapters, rules, fix);
+    if (!fix) {
+      const into = groups.find(gr => gr.some(x => x.l.proof.source === g.l.proof.source || sameCause(x, g)));
+      if (into) into.push(g); else groups.push([g]);
+    } else if (ended(db.ticket(fix)) && !db.entrySeq(g.key) && !db.openQuestion(outcome) && lookedSince(db, outcome, g, fix)) await askLate(db, outcome, g.l, g.s, g.key, adapters, rules, fix);
   }
-  for (const [source, group] of fresh) {
-    const prefix = `${FIXGAP}${outcome}:${source}:`;
-    const open = made.find(e => e.key.startsWith(prefix) && /^\d+$/.test(e.key.slice(prefix.length)) && !ended(db.ticket(e.body.id)))?.body.id;
-    const body = [`No reading came from ${source}, so ${group.length === 1 ? `line ${group[0].l.line} is` : `lines ${group.map(g => g.l.line).join(', ')} are`} late:`,
+  for (const group of groups) {
+    const gap = Math.min(...group.map(g => g.s.gap)), kind = gapKind(group[0].l), sources = [...new Set(group.map(g => g.l.proof.source))];
+    const bySource = made.find(e => sources.some(src => e.key.startsWith(`${FIXGAP}${outcome}:${src}:`)) && /:\d+$/.test(e.key) && !ended(db.ticket(e.body.id)))?.body.id;
+    const byCause = !bySource && db.keyed(`${CAUSE}${kind}:`).find(e => Math.abs(Number(e.key.split(':')[2]) - gap) <= CAUSE_MS && !ended(db.ticket(e.body.id)));
+    const lines = `${group.length === 1 ? `line ${group[0].l.line} is` : `lines ${group.map(g => g.l.line).join(', ')} are`} late`;
+    const body = [`No reading came from ${sources.join(', ')}, so ${lines}:`,
       ...group.map(g => `- Line ${g.l.line} ("${g.l.text}"): ${g.s.reason}.`),
-      'Find why no reading came and fix that. The owner is asked only if this ticket ends and the reading still does not come.'].join('\n');
-    const id = open ?? await fileChild(db, adapters, outcome, { title: `Fix: no reading from ${source}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build',
-      line: group[0].l.line, key: `${prefix}${Math.min(...group.map(g => g.s.gap))}` });
+      'Find why no reading came and fix that. Late lines of other outcomes with the same kind of gap at about the same time join this ticket.',
+      'The owner is asked only if this ticket ends and the reading still does not come.'].join('\n');
+    const id = bySource ?? byCause?.body.id ?? await fileChild(db, adapters, outcome, { title: `Fix: no reading from ${sources.join(', ')}`.slice(0, 200), body,
+      job: adapters.tracker?.defaultJob ?? 'build', line: group[0].l.line, key: `${FIXGAP}${outcome}:${sources[0]}:${gap}` });
+    if (byCause) {
+      const t = db.ticket(byCause.ticket);
+      const text = [`The same gap made ${outcome} ${lines} too, so its fix waits on this ticket (filed under ${byCause.ticket}${t?.title ? ` "${t.title}"` : ''}):`,
+        ...group.map(g => `- ${outcome} line ${g.l.line} ("${g.l.text}"), from ${g.l.proof.source}: ${g.s.reason}.`)].join('\n');
+      try { await adapters.tracker?.comment?.(id, text, `${CAUSE}joined:${id}:${outcome}:${gap}`); } catch { /* the notes below still name the ticket */ }
+    }
     db.tx(() => {
+      if (!byCause) db.addEntry({ ticket: outcome, kind: 'made', key: `${CAUSE}${kind}:${gap}:${outcome}`, body: { id } });
+      for (const src of sources) db.addEntry({ ticket: outcome, kind: 'made', key: `${FIXGAP}${outcome}:${src}:${gap}`, body: { id } });
       for (const g of group) {
         db.addEntry({ ticket: outcome, kind: 'made', key: GAPFIX + g.key.slice(LATE.length), body: { id } });
-        db.addEntry({ ticket: outcome, kind: 'note', key: `prooflatenote:${g.key.slice(LATE.length)}`, body: { text: `Line ${g.l.line} is late (${g.s.reason}): ${id} finds why.` } });
+        db.addEntry({ ticket: outcome, kind: 'note', key: `prooflatenote:${g.key.slice(LATE.length)}`, body: { text: `Line ${g.l.line} is late (${g.s.reason}): it waits on ${id}, which finds why${byCause ? ` for this and other outcomes (filed under ${byCause.ticket})` : ''}.` } });
       }
     });
   }
 }
+// The kind of a late line's gap, and whether two gaps share a cause: the same kind, begun within CAUSE_MS of each other.
+const gapKind = l => (l.proof.trigger?.type === 'Clock' ? 'clock' : 'event');
+const sameCause = (a, b) => gapKind(a.l) === gapKind(b.l) && Math.abs(a.s.gap - b.s.gap) <= CAUSE_MS;
 
 // Whether a look of the outcome ran after the gap's fix ticket ended: its fix reaches the source only at the next look, so the owner is
 // asked only when that look still brought no reading (2026-12-19: the round watches' fix merged at 06:39 UTC, their next look was at
