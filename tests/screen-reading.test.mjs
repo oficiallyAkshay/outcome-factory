@@ -56,3 +56,20 @@ test('the author and the committer of a commit are screened, in the diff and in 
   assert.equal((await screenHistory(repo, words, exec)).length, 1);
   rmSync(root, { recursive: true, force: true });
 });
+
+test('screen history reads a repository with merge commits and a file that holds a carriage return before a NUL', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'of-merge-'));
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'init.defaultBranch=main', '-C', repo, ...a], { stdio: 'pipe' }).toString().trim();
+  g('init', '-q');
+  writeFileSync(join(repo, 'a'), 'x\n'); g('add', '.'); g('commit', '-qm', 'base');
+  g('checkout', '-qb', 'side');
+  writeFileSync(join(repo, 'blob.bin'), Buffer.from([0x41, 0x0d, 0x00, 0x42, 0x0a, 0x0d, 0x00, 0x43]));
+  g('add', '.'); g('commit', '-qm', 'a binary file');
+  g('checkout', '-q', 'main');
+  writeFileSync(join(repo, 'c'), 'the zebracorn\n'); g('add', '.'); g('commit', '-qm', 'later');
+  g('merge', '-q', '--no-ff', 'side', '-m', 'merge side');
+  const hits = await screenHistory(repo, [/zebracorn/], exec);
+  assert.deepEqual(hits.map(h => h.where), [['added lines']]);
+  assert.equal(hits[0].commit, g('rev-parse', 'main~1'));
+  rmSync(repo, { recursive: true, force: true });
+});
