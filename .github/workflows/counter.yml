@@ -6,6 +6,15 @@ name: clonometer
 on:
   schedule: [{cron: "17 * * * *"}]
   workflow_dispatch:
+    inputs:
+      # The one recovery switch: tick it on a single manual run to start a
+      # ledger that is missing from the badges branch (a metric added later,
+      # or a ledger another workflow deleted). Ledgers that exist are read
+      # and kept as they are. Scheduled runs never set it.
+      allow-restart:
+        description: Start a missing ledger fresh, for this one run only
+        type: boolean
+        default: false
 permissions: {}
 concurrency: {group: clonometer}
 jobs:
@@ -27,3 +36,4 @@ jobs:
           runs-per-day: ${{ vars.CLONOMETER_RUNS_PER_DAY }}
           # Views too: the README's views badge reads badges/views.json.
           metrics: clones,views
+          allow-restart: ${{ github.event_name == 'workflow_dispatch' && inputs.allow-restart && 'true' || 'false' }}
