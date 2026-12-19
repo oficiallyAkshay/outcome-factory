@@ -3,6 +3,10 @@
 //    its Done-when line, the tickets beside it), and the tracker ticket gets it as a repo:<name> label. With none, and only when it
 //    would start otherwise, the owner is asked which one, the repository its text names suggested first; his answer is written as
 //    the label too. A repository set after the ask (his label in the tracker, or a guess) closes the question with no answer.
+//    A ticket at the top (no parent) with no children is an outcome filed as one ticket. When it names several repositories (its
+//    repo: labels and its text), it is never asked for one: it gets one child ticket per repository and becomes their outcome. When it
+//    names none, the question asks which repositories it is for: one answer sets its repository, several file one child each.
+//    Children added by hand close a "which repository" question too: its cause is gone.
 // 2. An outcome with only parked tickets left in it can never finish: the owner is asked, once for that set, whether or not
 //    other work waits on it.
 // 3. An outcome no work stream holds (it sits in the catch-all, on a board with real streams) asks once which stream runs it, the live
@@ -12,7 +16,7 @@
 import { board, holdReason, mayMove, isGate, settled, cancelled, NO_REPO, NO_REPO_TEXT } from './router.mjs';
 import { modeOf, streamOf, withStream } from './lanes.mjs';
 import { raise, titleBody } from './questions.mjs';
-import { repoFrom } from './child.mjs';
+import { repoFrom, fileChild } from './child.mjs';
 
 const DROP = 'Drop it', NOW = 'Do them now', DROP_ALL = 'Drop them', KEEP = 'Leave them parked', UNBLOCK = 'Drop the blocker', WAIT = 'Keep waiting';
 const open = t => !!t && !settled(t) && !['closed', 'cancelled'].includes(t.intent);
@@ -26,7 +30,7 @@ export function unstick(db, L, adapters = {}, rules = {}) {
   const kids = new Map();
   for (const t of all) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
   const B = board(db, L, all);
-  settleRepoAsks(db);
+  settleRepoAsks(db, kids);
   if (rules.repos?.length) repoRule(db, L, B, { byId, kids, all, moving }, adapters, rules, todo);
   streamRule(db, L, B, { byId, kids }, adapters, rules, todo);
   parkedRule(db, L, B, { byId, kids, all }, adapters, rules, todo);
@@ -131,23 +135,48 @@ export const namedRepos = (t, repos) => {
   return repos.filter(r => at(r) >= 0).sort((a, b) => at(a) - at(b));
 };
 
-// An open "which repository" question on a ticket that now has a repository closes with a note: its cause is gone.
-function settleRepoAsks(db) {
+// An open "which repository" question on a ticket that now has a repository, or child tickets (an outcome, whose children carry the
+// repositories), closes with a note saying why: its cause is gone.
+function settleRepoAsks(db, kids) {
   for (const id of db.openQuestionIds()) {
-    const t = db.ticket(id), q = t?.repo ? db.openQuestion(id) : null;
+    const t = db.ticket(id), n = kids.get(id)?.length ?? 0, q = t?.repo || n ? db.openQuestion(id) : null;
     if (!q || !db.keyed(`unstick:${id}:${q.round}:repo`).length) continue;
+    const why = t.repo ? `the ticket now has the repo:${t.repo} label` : `it now has ${n} child ticket${n === 1 ? '' : 's'}, so it is an outcome and its children name the repositories`;
     db.tx(() => {
-      db.addEntry({ ticket: id, kind: 'note', round: q.round, key: `settled:${id}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the ticket now has the repo:${t.repo} label.` } });
-      db.addEntry({ ticket: id, kind: 'note', key: `unstuck:${id}:${q.round}`, body: { text: `Settled: repo:${t.repo}` } });
+      db.addEntry({ ticket: id, kind: 'note', round: q.round, key: `settled:${id}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${why}.` } });
+      db.addEntry({ ticket: id, kind: 'note', key: `unstuck:${id}:${q.round}`, body: { text: `Settled: ${t.repo ? `repo:${t.repo}` : 'children'}` } });
       db.refreshStage(id);
     });
   }
 }
 
+// One child ticket per repository under a top ticket that spans them; it becomes their outcome. The 'made' keys make a retry file nothing twice.
+async function split(db, t, repos, adapters) {
+  for (const repo of repos) await fileChild(db, adapters, t.id, { key: `split:${t.id}:${repo}`, title: `${t.title} (${repo})`.slice(0, 200),
+    body: `The part of ${t.id} in ${repo}. Its text and Done-when lines are on ${t.id}.`, repo, job: adapters.tracker?.defaultJob ?? 'build' });
+  const cur = db.ticket(t.id);
+  db.tx(() => {
+    db.upsertTicket({ id: cur.id, source: cur.source, job: adapters.tracker?.parentJob ?? 'review' });
+    db.addEntry({ ticket: t.id, kind: 'note', key: `split:${t.id}`, body: { text: `It names ${repos.join(', ')}: filed one ticket per repository, and it is their outcome now.` } });
+  });
+}
+
 function repoRule(db, L, B, idx, adapters, rules, todo) {
+  const parentJob = adapters.tracker?.parentJob ?? 'review';
   for (const t of idx.all) {
+    if (t.repo || isGate(t) || !open(t) || idx.kids.has(t.id) || idx.moving.has(t.id) || t.job === parentJob) continue;
+    // A top ticket with no children is an outcome filed as one ticket. Naming several repositories (two repo: labels refuse it a job),
+    // it is never one build: it gets one ticket per repository.
+    const atTop = !idx.byId.get(t.parent), labelled = (t.labels ?? []).filter(n => n.startsWith('repo:')).map(n => n.slice(5));
+    const spans = atTop ? [...new Set([...labelled, ...namedRepos(t, rules.repos)])] : [];
+    if (spans.length > 1 && (t.job || labelled.length > 1)) {
+      if (db.keyed(`split:${t.id}`).some(e => e.key === `split:${t.id}`)) continue;
+      db.addEntry({ ticket: t.id, kind: 'note', key: NO_REPO(t.id), body: { text: NO_REPO_TEXT } }); // no build starts before its children exist
+      todo.push(() => split(db, t, spans, adapters));
+      continue;
+    }
     // An outcome (a head: children, or the parent job) never gets a guessed repository: with no repo label it sits in the catch-all lane.
-    if (t.repo || !t.job || t.job === (adapters.tracker?.parentJob ?? 'review') || isGate(t) || !open(t) || idx.kids.has(t.id) || idx.moving.has(t.id)) continue;
+    if (!t.job) continue;
     const found = guessRepo(t, idx, rules.repos);
     if (found) {
       db.upsertTicket({ id: t.id, source: t.source, repo: found });
@@ -169,9 +198,13 @@ function repoRule(db, L, B, idx, adapters, rules, todo) {
     const lane = L.lanes.find(l => l.id === B.route(top));
     const streamRepos = (lane?.values ?? []).filter(r => rules.repos.includes(r));
     const choices = [...new Set([...named, ...[...near].sort(), ...streamRepos])].slice(0, 3);
+    // A top ticket may span repositories: he picks every one it is for, and several become one child ticket each.
     todo.push(() => put(db, t.id, 'repo', '', {
-      ...titleBody(`Which repository is "${t.title}" for?`, 'Which repository is this ticket for?', 'It has no repo label, so it cannot start. Pick one or type its name. A repo label added in the tracker also closes this question.'),
-      choices: [...choices.map(label => ({ label, description: `The ticket gets the repo:${label} label and starts in ${label}.` })), { label: DROP, description: 'The ticket is cancelled and never starts.' }],
+      ...(atTop
+        ? titleBody(`Which repositories is "${t.title}" for?`, 'Which repositories is this ticket for?', 'It has no repo label and names no repository, so it cannot start. Pick each repository it is for, or type their names. One sets its repository; several file one ticket per repository under it. A repo label added in the tracker also closes this question.')
+        : titleBody(`Which repository is "${t.title}" for?`, 'Which repository is this ticket for?', 'It has no repo label, so it cannot start. Pick one or type its name. A repo label added in the tracker also closes this question.')),
+      ...(atTop ? { multi: true } : {}),
+      choices: [...choices.map(label => ({ label, description: atTop ? `It runs in ${label}: alone, the ticket gets the repo:${label} label; with others, a ticket of its own there.` : `The ticket gets the repo:${label} label and starts in ${label}.` })), { label: DROP, description: 'The ticket is cancelled and never starts.' }],
       suggestion: choices[0] ?? 'Type the repository name',
       evidence: [named.length ? `Its text names ${named.join(', ')}.` : '', near.size ? `Other tickets of ${top.id} use ${[...near].sort().join(', ')}.` : `No ticket of ${top.id} names a repository.`].filter(Boolean).join(' '),
     }, adapters, rules));
@@ -298,7 +331,14 @@ function applyAnswers(db, L, adapters, rules, todo) {
     const intent = what === 'parked' && a.body.choice === NOW ? 'open'
       : (what === 'parked' && a.body.choice === DROP_ALL) || a.body.choice === DROP ? 'cancelled' : null;
     if (!intent) {
-      const repo = what === 'repo' && (rules.repos ?? []).find(r => said.split(/[\s,:]+/).includes(r));
+      const words = said.split(/[\s,:]+/), picked = what === 'repo' ? (rules.repos ?? []).filter(r => words.includes(r)) : [];
+      const repo = picked.length === 1 && picked[0], t = db.ticket(e.ticket);
+      // Several repositories for a top ticket: one child ticket each, and it is their outcome.
+      if (picked.length > 1 && t && !db.ticket(t.parent)) {
+        todo.push(async () => { await split(db, t, picked, adapters); mark(); });
+        moving.add(t.id);
+        continue;
+      }
       if (repo) {
         db.upsertTicket({ id: e.ticket, source: db.ticket(e.ticket).source, repo });
         db.addEntry({ ticket: e.ticket, kind: 'note', key: `repo-guess:${e.ticket}`, body: { text: `No repo label: set to ${repo} by the owner's answer.` } });

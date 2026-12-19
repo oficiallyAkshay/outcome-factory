@@ -45,7 +45,7 @@ export function behind(get, id, memo = new Map()) {
 // The first reason a ticket is not ready, as { code, text, n? }, or null. The planner and the explainer both ask this one
 // function, so the rules and their reasons cannot drift.
 // A work ticket that arrived with no repo label and none could be taken for it (src/unstick.mjs): parked by this one flag, which a
-// repository lifts. It starts no run, so it is never sent back.
+// repository lifts, or child tickets (it is an outcome then, and runs its review). It starts no run, so it is never sent back.
 export const NO_REPO = id => `norepo:${id}:`;
 export const NO_REPO_TEXT = 'held: it has no repo: label. Add one, or answer which repository';
 export function holdReason(db, t, ctx) {
@@ -55,7 +55,7 @@ export function holdReason(db, t, ctx) {
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
   if (!t.job) return { code: 'nojob', text: 'no job is set' };
-  if (!t.repo && (ctx?.noRepo ? ctx.noRepo.has(t.id) : db.keyed(NO_REPO(t.id)).length)) return { code: 'norepo', text: NO_REPO_TEXT };
+  if (!t.repo && (ctx?.noRepo ? ctx.noRepo.has(t.id) : db.keyed(NO_REPO(t.id)).length) && !(ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id)).length) return { code: 'norepo', text: NO_REPO_TEXT };
   const get = id => (ctx ? ctx.byId.get(id) : db.ticket(id));
   const memo = ctx ? (ctx.behind ??= new Map()) : new Map();
   // The ticket and the outcomes above it: work behind a finished blocker never holds on these.
