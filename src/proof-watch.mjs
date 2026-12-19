@@ -81,7 +81,10 @@ export async function proveLines(db, outcome, adapters = {}, rules = {}, { skip 
     const since = l.mark?.waits ? now : l.mark?.since ?? now;
     let from = l.mark?.from ?? null;
     const counted = () => db.samples(outcome, l.line).filter(x => from == null || x.made > from);
-    let s = lineState(l.proof, counted(), now, { since: clockFrom(from, since), resumed });
+    // A met line is never looked at again (src/watch.mjs clockLooks), so it never turns late (live, 2026-12-19: a line
+    // met before its Proof row was written was marked late and filed a fix ticket).
+    const paused = l.state === 'met';
+    let s = lineState(l.proof, counted(), now, { since: clockFrom(from, since), resumed, paused });
     if (s.state === 'failed') {
       const last = Math.max(...counted().filter(x => x.unread !== true && typeof x.value === 'number').map(x => x.made));
       const p = l.proof;
@@ -91,7 +94,7 @@ export async function proveLines(db, outcome, adapters = {}, rules = {}, { skip 
       const id = await fileChild(db, adapters, outcome, { title: `Fix: ${l.text}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', line: l.line, key: `prooffix:${outcome}:${lineId(l)}:${last}` });
       db.addEntry({ ticket: outcome, kind: 'note', key: `prooffixed:${outcome}:${lineId(l)}:${last}`, body: { text: `Line ${l.line} failed (${s.reason}): ${id} fixes it, and the count starts again.` } });
       from = last;
-      s = lineState(l.proof, counted(), now, { since: from, resumed });
+      s = lineState(l.proof, counted(), now, { since: from, resumed, paused });
     }
     if (s.state === 'late') {
       const key = `${LATE}${outcome}:${lineId(l)}:${s.gap}`;
@@ -207,7 +210,7 @@ export function proofDue(db, now = db.now(), resumed = 0) {
   for (const [id, lines] of db.watched()) {
     if (!proven(db, id, lines)) continue;
     for (const l of lines) {
-      if (!l.proof || l.proof.reason || !l.mark || l.mark.waits || l.mark.state === 'late' || l.mark.state === 'met') continue;
+      if (!l.proof || l.proof.reason || !l.mark || l.mark.waits || l.mark.state === 'late' || l.mark.state === 'met' || l.state === 'met') continue;
       const from = l.mark.from ?? null;
       const t = lateAt(l.proof, db.samples(id, l.line).filter(x => from == null || x.made > from), { since: clockFrom(from, l.mark.since), resumed });
       if (t != null && t > now) due.push(t);

@@ -113,7 +113,8 @@ clears the line's next look, so the next look is due at once.
 After each look and on each engine tick, a proven line carries `mark` (src/proof-watch.mjs): `{ state, count, needed, reason, since, from }`,
 its proof state from src/proof.mjs, when counting began, and the reading its count restarted after. A line whose After row names a
 line not yet met also carries `waits` (those line numbers): its readings are not judged, it never fails or turns late, and when it stops
-waiting its count begins then, after the last reading made while it waited. A Hold or Match miss before the target ever held is
+waiting its count begins then, after the last reading made while it waited. A line already met is never looked at again, so it never
+turns late. A Hold or Match miss before the target ever held is
 `needs proof` ("not held yet"), not failed. A failed reading files one fix
 ticket under the line and the count starts again; a line late past its time plus its grace (a fifth of its period, at most 30 minutes) is marked late and files one fix ticket for each gap;
 once that ticket ended and a look since still brought no reading, it asks the owner once (Keep watching or Stop watching; a reading closes it). A Proof row or readings the engine cannot read send the review
