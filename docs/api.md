@@ -77,6 +77,8 @@ tickets` (gates not counted); a gate shows `a gate: it closes with its outcome`.
 (the work children that serve it) are all done or stopped, with no open question, is reviewed before that: a line
 review judges only those lines, ticks the met ones, files tickets tied to a line not met, and never closes the
 outcome. It runs once per finish; lines that finish together share one run. An outcome with one line has no line review.
+A Clock proof line gets a line review each time its next look falls due, whatever its tickets: the standing watcher is
+an open ticket of the line it is measured by.
 Once no work child is open, the whole review runs: it judges every line again (it may reopen a ticked line), the tickets
 tied to no line, and whether the lines together meet the goal. Only the whole review closes the outcome.
 

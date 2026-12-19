@@ -102,3 +102,29 @@ test('the look note names the next Clock look, and an Event line alone waits for
   await event.pass();
   assert.deepEqual(notes(event.db), ['Watching line 1: next look when its event comes.']);
 });
+
+// Live, 2026-12-18: the standing watcher is an open child that serves the line it is measured by, so the outcome waited for its
+// open children and no look ever read its Clock line ("no reading since 19:33", 4 hours on).
+test('a Clock line served by a child that never finishes still gets a look on its schedule', async () => {
+  const two = `Goal\n\n## Done when\n- The watcher looks every 4 hours [looks]\n  Proof: Hold <= 4 hours; 7 days; watcher run log; Clock every 4 hours\n- Fixes ship [ships]`;
+  const judged = [];
+  const reading = () => ({ status: 'done', result: 'watching', verdict: 'wait', lines: [{ line: 1, result: 'wait', next: 240, value: '3', method: 'read the log', readings: [{ value: 3, made: new Date(clock.now).toISOString(), source: 'watcher run log' }] }] });
+  const clock = { now: T0 };
+  const db = open(':memory:', { now: () => clock.now });
+  const agent = { run: async a => { judged.push(a.outputs.children?.find(x => x.kind === 'lines')?.judge ?? null); return reading(); } };
+  const adapters = { agent, tracker: { name: 'fake', create: async () => { throw new Error('a look files nothing'); } } };
+  const { code, waits } = builtins(adapters);
+  const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW }, code, waits, adapters });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: two });
+  db.upsertTicket({ id: 'W', source: 's', parent: 'G', intent: 'open', line: 1 }); // the watcher: open for as long as it watches
+  const pass = async (n = 4) => { for (let i = 0; i < n; i++) { await c.tick(); await c.settle(); } };
+  await pass();
+  assert.deepEqual(judged, [[1]], 'one look, of the Clock line only');
+  assert.equal(db.samples('G', 1).length, 1, 'its reading is kept');
+  assert.equal(db.lines('G')[0].next, T0 + 4 * 60 * MIN + GRACE_MS);
+  assert.equal(c.nextDue(), 4 * 60 * MIN + GRACE_MS - 2 * MIN, 'the timer is armed for the next look');
+  clock.now = T0 + 4 * 60 * MIN + GRACE_MS - 2 * MIN;
+  await pass();
+  assert.deepEqual(judged, [[1], [1]], 'the next look comes on the schedule, with the child still open');
+  assert.equal(db.samples('G', 1).length, 2);
+});

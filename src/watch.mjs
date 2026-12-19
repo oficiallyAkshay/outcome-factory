@@ -535,13 +535,26 @@ export function watchHold(db, id, lines, now = null, policy = DEFAULT_POLICY) {
   return { text: `Watching until ${new Date(until).toISOString().slice(0, 16).replace('T', ' ')} UTC`, until };
 }
 
-// The earliest time a held watch falls due, for the controller's timer; null when nothing is watched.
+// When each Clock proof line of an outcome may start its next look (its next look less `watchEarly`; at once before its first), by
+// line number. A line met, refused, or with no date (no longer watched) has none. A child that serves the line and never finishes
+// (the standing watcher) never holds this look (src/router.mjs finishedLines).
+export function clockLooks(lines, policy = DEFAULT_POLICY) {
+  const out = new Map();
+  for (const l of lines) {
+    if (l.proof?.trigger?.type !== 'Clock' || l.proof.reason || l.state === 'met' || l.due == null) continue;
+    out.set(l.line, l.next == null ? -Infinity : l.next - policy.watchEarly);
+  }
+  return out;
+}
+
+// The earliest time a held watch or a Clock line's look falls due, for the controller's timer; null when nothing is watched.
 export function watchDue(db, now = db.now()) {
   const at = [];
   for (const [id, lines] of db.watched()) {
     if (!['new', 'ready'].includes(db.ticket(id)?.stage)) continue;
     const h = watchHold(db, id, lines, now);
     if (h) at.push(h.until);
+    for (const t of clockLooks(lines).values()) if (t > now) at.push(t);
   }
   return at.length ? Math.min(...at) : null;
 }
