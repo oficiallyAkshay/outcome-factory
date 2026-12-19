@@ -22,7 +22,7 @@ function world() {
 }
 const KIDS = [
   { key: 'a', title: 'Rotate the leaked key', body: 'The key sits in the history.', done: ['The key is rotated', 'The old key is refused'], repo: 'ensemble' },
-  { key: 'b', title: 'Add a leak scan to CI', body: 'No scan runs.', repo: 'astra' },
+  { key: 'b', title: 'Add a leak scan to CI', body: 'No scan runs.', repo: 'acme' },
 ];
 const SPEC = { key: 'k1', parent: 'C-1', title: 'Fix the leaks', why: 'Close every leak found.', children: KIDS, source: 'C-2', answer: 'yes, file them', line: 1 };
 
@@ -43,7 +43,7 @@ test('each child of a filed outcome serves a line, has its own Done-when, its re
   const { db, adapters, rules } = world();
   const r = await fileOutcome(db, adapters, rules, SPEC);
   const kids = r.children.map(id => db.ticket(id));
-  assert.deepEqual(kids.map(k => [k.parent, k.line, k.repo, k.intent, k.job, k.blockers]), [[r.head, 1, 'ensemble', 'open', 'build', []], [r.head, 1, 'astra', 'open', 'build', []]]);
+  assert.deepEqual(kids.map(k => [k.parent, k.line, k.repo, k.intent, k.job, k.blockers]), [[r.head, 1, 'ensemble', 'open', 'build', []], [r.head, 1, 'acme', 'open', 'build', []]]);
   assert.deepEqual(doneWhenDetail(kids[0].body).map(l => l.text), ['The key is rotated', 'The old key is refused']);
   assert.match(doneWhenDetail(kids[1].body)[0].text, /a check proves it/, 'the fallback line when the child names none');
 });

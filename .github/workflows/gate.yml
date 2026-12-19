@@ -39,7 +39,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      # The private word list is the repository secret OF_LEAK_WORDS (comma-separated), so the scan names nothing private.
       - run: node scripts/leak-scan.mjs
+        env:
+          OF_LEAK_WORDS: ${{ secrets.OF_LEAK_WORDS }}
       - run: npm pack --dry-run
   # Each pull request says its kind, "Kind: feature" or "Kind: fix" (scripts/pr-kind.mjs); the release sets the version from it.
   # The check is the base's: a pull request cannot weaken the rule it is judged by (and the one that adds it is not judged).
