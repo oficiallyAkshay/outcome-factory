@@ -1,5 +1,5 @@
 // Failed, late and unreadable proof is loud (src/proof-watch.mjs): a failed reading files a fix ticket under its line and restarts
-// the count; a late line files one fix ticket for each gap (one for a source) and asks the owner once only after it ended; a Proof row or readings the engine cannot read go back once, then raise one
+// the count; a late line files one fix ticket for each gap (one for a source) and asks the owner once only after it ended and a look since brought no reading; a Proof row or readings the engine cannot read go back once, then raise one
 // alarm, and the line's mark stays as it was.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -83,7 +83,7 @@ test('late lines that share a source file one fix ticket', async () => {
   assert.equal(db.entries('G', 'question').length, 0);
 });
 
-test('a fix ticket that ended with still no reading asks the owner once', async () => {
+test('a fix ticket that ended, then a look with still no reading, asks the owner once', async () => {
   const { db, clock, adapters } = world();
   db.judgeLines('G', 'r1', [{ line: 1, state: 'wait', next: T0 + DAY + 30 * MIN, value: '0', method: 'daily report' }]);
   const questions = () => db.entries('G', 'question');
@@ -98,7 +98,11 @@ test('a fix ticket that ended with still no reading asks the owner once', async 
   closeFix(db, fixes(db)[0].id);
   clock.now = T0 + DAY + 40 * MIN;
   await proofLooks(db, adapters);
-  assert.equal(questions().length, 1, 'the owner is asked');
+  assert.equal(questions().length, 0, 'the fix ticket ended, but no look ran since: the owner is asked nothing yet');
+  clock.now = T0 + DAY + 50 * MIN;
+  db.addEntry({ ticket: 'G', kind: 'note', key: 'look:G:r2', body: { text: 'Watching line 1: next look at a later time.' } });
+  await proofLooks(db, adapters);
+  assert.equal(questions().length, 1, 'a look after it brought no reading: the owner is asked');
   assert.match(questions()[0].body.text, /Line 1 of G is late/);
   assert.deepEqual(questions()[0].body.watch, [1]);
   for (const t of [T0 + 2 * DAY, T0 + 5 * DAY]) { clock.now = t; await proofLooks(db, adapters); }

@@ -1,0 +1,1 @@
+A late proof line now asks the owner only after its fix ticket ended and the next look still brought no reading. Before, the question came the moment the fix ticket ended, before the fixed look could run.
