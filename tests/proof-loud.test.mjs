@@ -162,7 +162,7 @@ test('an unreadable Proof row goes back once, then raises one fault, and leaves 
   db.upsertTicket({ id: 'G', source: 's', body: body() });
   clock.now += 2 * 60 * MIN;
   await pass();
-  assert.equal(db.alarms('G').length, 0);
+  assert.equal(db.alarms('G').filter(a => /Proof row cannot be read/.test(a.text)).length, 0, 'the row fault clears (the fake review still gives no readings, its own fault)');
   assert.equal(db.lines('G')[0].mark.state, 'needs proof');
   assert.ok(proofDue(db) != null && c.nextDue() <= proofDue(db) - db.now(), 'the engine timer wakes by the time the line turns late');
 });
@@ -181,6 +181,15 @@ test('readings the engine cannot read go back once, then raise one fault; no sam
   assert.deepEqual(db.lines('G')[0].mark, mark, 'the line state is unchanged');
 });
 
+test('a proof line answered with a result and no readings goes back once, then raises one fault', async () => {
+  const { db, said, pass } = engine();
+  await pass();
+  assert.equal(said.length, 2, 'the review ran, was sent back once, and ran again');
+  assert.equal(db.alarms('G').length, 1);
+  assert.match(db.alarms('G')[0].text, /line 1 has a Proof row but gives no "readings"/);
+  assert.equal(db.samples('G', 1).length, 0);
+});
+
 test('the shape faults of readings', () => {
   const lines = [{ line: 1, key: 'a', proof: { kind: 'Hold' } }, { line: 2, key: null, proof: null }, { line: 3, key: 'c', proof: { reason: 'the source is empty' } }];
   const of = (line, readings) => proofFaults({ lines: [{ line, result: 'met', readings }] }, lines, 'G').map(f => f.text);
@@ -189,6 +198,9 @@ test('the shape faults of readings', () => {
   assert.match(of(1, [{ value: 0 }])[1], /reading 1 is not/);
   assert.match(of(1, [{ value: 0, made: T0 }, { value: '0', made: T0 }])[1], /reading 2 is not/);
   assert.match(of(2, [{ value: 0, made: T0 }])[1], /line 2 has "readings", but it has no Proof row/);
+  assert.match(of(1, undefined)[1], /line 1 has a Proof row but gives no "readings"/);
+  assert.match(of(1, [])[1], /line 1 has a Proof row but gives no "readings"/);
+  assert.equal(of(3, undefined).length, 1, 'a row that cannot be read asks for no readings');
   assert.match(proofFaults({}, lines, 'G')[0].key, /^prooffault:G:c:row:/);
 });
 

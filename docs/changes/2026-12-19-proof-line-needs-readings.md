@@ -1,0 +1,1 @@
+A review that answers a proof line with a result and no readings is now sent back once with the reason, then shows one alarm. Before, the engine took that answer, kept no reading, and the line turned late with no fault to show why.
