@@ -22,8 +22,13 @@ You see why a ticket is not running without opening it.
 - File it with no tickets and the engine writes them. If you file tickets yourself, every line has one.
 - Check a draft before anyone reviews it: `node scripts/check-filing.mjs --draft <file>` (`-` reads stdin). For each `repo:`
   label the draft names, the check asks the running engine and names a label the team lacks, a repository with no key in
-  `adapters.repos` and one in no work stream's values. It also names a Proof row with no window. A `Team: <key>` row picks
+  `adapters.repos` and one in no work stream's values. It also names a Proof row with no window, and a Proof row whose source
+  names no producer. A `Team: <key>` row picks
   the team; with none, it is the tracker's first team.
+- A Proof row's source says what produces its evidence: the ticket that must produce it, by its id, with that duty in its own
+  Done-when, or a source the engine reads itself (a pull request, CI, a metric, a page, or a file or command on a named machine,
+  such as "free space in the run log on the dev Mac"). The engine refuses a row nothing produces, such as "the report on this
+  outcome" with no ticket named to post it.
 - One `repo:` label for each repository its tickets use. The labels pick its work stream: the one whose repositories hold
   them all. With none, or with labels that span work streams, it goes to the catch-all work stream, where nothing starts.
 - A parent in a work stream. The engine cannot stop a ticket written straight into the tracker without one; it names it in an

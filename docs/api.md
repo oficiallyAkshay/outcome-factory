@@ -128,6 +128,10 @@ is sent back. A look that finds a line with no Proof row that merged code alone 
 `Proof:`); the engine writes it under the line in the outcome's text. Once after this change, the engine audits every open outcome
 (src/proof-audit.mjs): one model call per outcome decides for each line proof, code or unsure, writes each Proof row, and posts one
 comment on the outcome that lists each line and the call made.
+Each Proof row names what produces its evidence (src/proof.mjs `producerFault`): a ticket that must produce it, by its id, or a
+source the engine reads itself (a pull request, CI, a metric, a page, or a file or command on a named machine). A row nothing produces
+(a report on the outcome that no ticket posts) is refused in a filing plan, in a `proofRow` and in the audit. Once the audit is done,
+the engine lists the live Proof rows with no producer and asks one question per outcome that names each one.
 
 `GET /api/tickets/:id` gives each line its proof in one shape (`LineProof` in docs/openapi.json): `proof` (the spec, `{ reason }`, or
 null), `samples` (its readings `{ value, made, source, got, unread?, reason? }`, oldest first, each once; `got` is the last look that
