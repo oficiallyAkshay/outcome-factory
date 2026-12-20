@@ -36,6 +36,7 @@ import { createFaults } from '../src/faults.mjs';
 import { restartEngine, stopEngine } from '../src/restart.mjs';
 import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
+import { readMemory, formatMemory } from '../src/memory.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 
 const platform = createPlatform();
@@ -124,7 +125,7 @@ async function reportBackfill(ask) {
   console.log(`${missing.length} outcome${missing.length === 1 ? '' : 's'} ${scope} with no report${invalid ? ` or an invalid one (${invalid} invalid)` : ''}${ask ? `; ${asked} asked for now` : ''}`);
 }
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -439,6 +440,10 @@ const commands = {
       db.addEvent({ key: `report:${id}:${db.now()}`, source: 'cli', type: 'report', ticket: id });
     } finally { db.close(); }
     console.log(`the report of ${id} is queued`);
+  },
+  async memory() {
+    const g = readMemory({ serve: (await running())?.pid });
+    console.log(o.json ? JSON.stringify(g, null, 2) : formatMemory(g));
   },
   lanes() {
     const { lanes, pools, laneKey } = loadConfig(o.config);
