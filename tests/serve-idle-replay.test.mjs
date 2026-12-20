@@ -20,6 +20,7 @@ import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { serial } from '../src/intake.mjs';
 import { runbooks, waits } from './fixtures/replay-engine.mjs';
+import { DONE_KEY } from '../src/proof-audit.mjs';
 
 const IDLE_MIN = Number(process.env.OF_REPLAY_IDLE_MIN ?? 0.9);
 const WINDOW_MS = 10_000;
@@ -38,7 +39,7 @@ const LINES = ['The engine stays idle at least 90 percent of ten seconds while t
 // 30 outcomes with 19 tickets under each: 600 tickets. 19 runs wait a day on their retry time; three wait on a failure question
 // that was closed with no answer: two done-report runs of a cancelled outcome and one build of a ticket closed in the tracker.
 // The board was written an hour ago, as the live questions were, so each wait's recheck time has passed.
-function board(path, outcomes = 30, jobs = 1) {
+function board(path, outcomes = 30, jobs = 1, live = false) {
   const db = open(path, { now: () => Date.now() - 3_600_000, log: () => {} });
   const tickets = [];
   db.tx(() => {
@@ -70,16 +71,46 @@ function board(path, outcomes = 30, jobs = 1) {
       db.addEntry({ ticket, kind: 'note', round: 1, key: `settled:${ticket}:1`, body: { text: 'Question 1 is closed with no answer needed: the ticket was cancelled in the tracker.' } });
     }
     for (let i = 0; i < 120; i++) db.addEntry({ ticket: tickets[i * 4 + 3], kind: 'question', round: 1, key: `q:${i}`, body: { text: 'Which one?' } });
+    if (live) liveBoard(db, tickets);
   });
   return db;
 }
+
+// The live board of 2026-12-20 besides its tickets: 3,156 runs (all but the running and waiting ones ended), 28,000 entries (about
+// eight a ticket), and one outcome whose Proof row the producer pass filled on every tick. Its source named two ended tickets first,
+// so the rule still found no producer after the fill ("produced by" its open child): each tick wrote the row again, and the tracker
+// read on the next tick put the tracker's own text back (the live outcome's text went 33,434, 33,456 and 33,478 bytes and back, its
+// ticket and line written 16 and 28 times in 30 s). The proof audit is done, so the producer pass runs, as on the live Mac.
+const LOOP = 'MV-0', LOOP_BODY = `${BODY}\n\n## Done when\n- The move plan is reviewed\n      Proof: Happen >= 1 owner review of the move plan; Linear state and comments of MV-1 and MV-2; Clock every 1 hours\n`;
+function liveBoard(db, tickets) {
+  db.upsertTicket({ id: LOOP, source: 'test', title: 'The move', job: 'review', intent: 'open', body: LOOP_BODY });
+  for (const id of ['MV-1', 'MV-2']) db.upsertTicket({ id, source: 'test', title: id, job: 'build', parent: LOOP, intent: 'closed', body: BODY });
+  db.upsertTicket({ id: 'MV-3', source: 'test', title: 'Review the move plan', job: 'build', parent: LOOP, intent: 'open', body: '## Done when\n- The owner review of the move plan is recorded in Linear state and comments' });
+  db.addEntry({ ticket: LOOP, kind: 'question', round: 1, key: `q:${LOOP}:1`, body: { text: 'Which one?' } });
+  db.kv(DONE_KEY, 'audited');
+  for (let i = 0; i < 3_130; i++) {
+    const id = `${tickets[i % tickets.length]}#e${i}`;
+    db.startRun({ id, ticket: tickets[i % tickets.length], job: 'build', lane: 'm', ttl: DAY, owner: 'me' });
+    db.setStep(id, 'build/merged', 'done');
+    db.moveRun(id, ['running'], i % 3 ? 'done' : 'cancelled');
+  }
+  for (let i = 0; i < 27_500; i++) db.addEntry({ ticket: tickets[i % tickets.length], kind: 'note', round: 1, key: `n:${i}`, body: { text: 'What the run did, as a live note says it.' } });
+}
+// The live tracker as the engine saw it: a read of that outcome takes about a second and gives the tracker's own text, which the
+// engine's sent text never became; a comment on that outcome takes about a second too (the board's other questions were posted long
+// ago), and the change it makes on the tracker wakes the engine again (live: 12 ticks and 8 fills of the row in 30 s).
+const LIVE_TRACKER_MS = 1300;
+const liveTracker = wake => ({ name: 'test', parentJob: 'review',
+  read: async id => (id === LOOP ? (await new Promise(r => setTimeout(r, LIVE_TRACKER_MS)), { title: 'The move', body: LOOP_BODY }) : null),
+  updateBody: async () => {}, setTitle: async () => {}, comment: async id => { if (id === LOOP) { await new Promise(r => setTimeout(r, LIVE_TRACKER_MS)); setImmediate(wake); } } });
 
 // The engine: the serve loop of bin/of.mjs (one tick at a time, woken by an event and by the timer of its next deadline) with the
 // API on a free port. Each job runs in its own process, as on the live Mac. It reports its CPU time over the window the parent names.
 async function engine(path) {
   const db = open(path, { log: () => {} });
   const slots = Number(process.env.OF_REPLAY_JOBS ?? 1); // a slot for each running job, so the engine stops none of them
-  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots }], slots, ttl: DAY, log: () => {}, runbooks, waits, code: {}, process: { db: path, engine: JOB_ENGINE } });
+  const adapters = process.env.OF_REPLAY_LIVE ? { tracker: liveTracker(() => wake()) } : {};
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots }], slots, ttl: DAY, log: () => {}, runbooks, waits, code: {}, adapters, process: { db: path, engine: JOB_ENGINE } });
   const api = createApi(db, { token: 't', lanes: [{ id: 'm', catchAll: true, slots }], slots, log: () => {} });
   await new Promise(r => api.listen(0, '127.0.0.1', r));
   const one = serial(() => {});
@@ -87,11 +118,13 @@ async function engine(path) {
   const arm = () => { clearTimeout(timer); const ms = ctl.nextDue(); if (ms != null) timer = setTimeout(() => wake(), Math.min(Math.max(ms + 5, 1000), 2 ** 31 - 1)); };
   const wake = one(async () => { try { await ctl.tick(); } finally { arm(); } });
   db.on('event', wake);
+  const beat = setInterval(() => wake(), 10_000); // the --every beat of the live Mac (pullEverySeconds 10)
   await wake();
   const tick = ctl.tick;
   process.on('message', async m => {
     if (m.measure) {
       const prof = process.env.OF_REPLAY_PROFILE && await profiler(process.env.OF_REPLAY_PROFILE);
+      const stamp = () => db.raw.prepare("SELECT n FROM stamps WHERE tbl='tickets'").get().n, w0 = stamp();
       const c0 = process.cpuUsage(), t0 = performance.now();
       let n = 0;
       ctl.tick = (...a) => (n++, tick(...a));
@@ -103,9 +136,9 @@ async function engine(path) {
       const c = process.cpuUsage(c0), wall = performance.now() - t0;
       await prof?.();
       db.allLines = lines;
-      process.send({ busy: (c.user + c.system) / 1000 / wall, ticks: n, builds });
+      process.send({ busy: (c.user + c.system) / 1000 / wall, ticks: n, builds, writes: stamp() - w0 });
     }
-    if (m.stop) { clearTimeout(timer); api.closeAllConnections?.(); api.close(); await ctl.shutdown({ grace: 10 }); db.close(); process.exit(0); }
+    if (m.stop) { clearTimeout(timer); clearInterval(beat); api.closeAllConnections?.(); api.close(); await ctl.shutdown({ grace: 10 }); db.close(); process.exit(0); }
   });
   process.send({ port: api.address().port });
 }
@@ -123,11 +156,11 @@ if (process.env.OF_REPLAY_ENGINE) await engine(process.env.OF_REPLAY_ENGINE);
 else {
 // Start the engine on the replay board, let it settle, start the load, and measure the engine's CPU over the window. `load` gets the
 // API's base address and the job's own database handle, and returns its stop function.
-async function replay(load, outcomes, jobs = 1) {
+async function replay(load, outcomes, jobs = 1, live = false) {
   const dir = mkdtempSync(join(tmpdir(), 'of-replay-'));
   const path = join(dir, 'work.db');
-  board(path, outcomes, jobs).close();
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', fileURLToPath(import.meta.url)], { env: { ...process.env, OF_REPLAY_ENGINE: path, OF_REPLAY_JOBS: String(jobs) }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+  board(path, outcomes, jobs, live).close();
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', fileURLToPath(import.meta.url)], { env: { ...process.env, OF_REPLAY_ENGINE: path, OF_REPLAY_JOBS: String(jobs), ...(live && { OF_REPLAY_LIVE: '1' }) }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
   const reply = () => new Promise((ok, no) => { child.once('message', ok); child.once('exit', c => no(new Error(`the engine exited ${c}`))); });
   const job = open(path, { log: () => {} });
   const timers = [];
@@ -153,9 +186,9 @@ async function replay(load, outcomes, jobs = 1) {
     // An engine too busy to answer within 5 s of the window's end counts as busy the whole window.
     const measured = Promise.race([reply(), new Promise(ok => setTimeout(ok, WINDOW_MS + 5000, { busy: 1, ticks: 'unknown', builds: Infinity }))]);
     child.send({ measure: WINDOW_MS });
-    const { busy, ticks, builds } = await measured;
+    const { busy, ticks, builds, writes } = await measured;
     const waiting = job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='waiting'`).get().n + job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='running'`).get().n - jobs;
-    return { idle: 1 - busy, busy, ticks, waiting, builds, steps };
+    return { idle: 1 - busy, busy, ticks, waiting, builds, steps, writes };
   } finally {
     for (const t of timers) { clearInterval(t); clearTimeout(t); }
     stop();
@@ -242,6 +275,36 @@ for (const jobs of [1, 3]) test(`the live client load (18 connections, 3 change 
   assert.ok(r.steps >= 1, 'a job wrote a step in the window');
   assert.ok(r.builds <= 1, `the ticket list was built ${r.builds} times for ${r.steps} step writes in the window: an act or a running step write built it again`);
   assert.ok(r.idle >= IDLE_MIN, `the engine was busy ${(r.busy * 100).toFixed(1)} percent of the window (${r.ticks} ticks, ${reads} whole-board reads): idle under ${IDLE_MIN * 100} percent`);
+});
+
+// The live engine of 2026-12-20, profiled for 10 s with one job running (0.47.4, 11.5 percent of its main thread busy, 12.5 percent of
+// its process in six windows of 10 s without the profiler): the board above at its live size, and the one app window open, which
+// reads every 5 s, without the change stream: the tickets (pages of 1,000), 800 runs (pages of 200), the stats, the config, the
+// version and the 31 tickets open on its cards (the live count of each in 20 s). Before the fix this replay was about as busy as the
+// live engine; now the looping outcome writes nothing, and the board list is built once.
+const CARDS = 31;
+function poller(base, cards) {
+  const agent = new Agent({ keepAlive: true, maxSockets: 6 });
+  const get = u => new Promise(ok => { const q = request(base + u, { agent, headers }, r => { r.resume(); r.on('end', () => ok(Number(r.headers['x-total-count'] ?? 0))); r.on('error', () => ok(0)); }); q.on('error', () => ok(0)); q.end(); });
+  const pages = async (u, size) => { for (let off = 0; ; off += size) { const total = await get(`${u}?limit=${size}&offset=${off}`); if (off + size >= Math.min(total, u === '/api/runs' ? 800 : total)) break; } };
+  let reads = 0;
+  const round = async () => { await Promise.all([pages('/api/tickets', 1000), pages('/api/runs', 200), get('/api/stats'), get('/api/config'), get('/api/version'), ...cards.map(id => get(`/api/tickets/${id}`))]); reads++; };
+  round();
+  const t = setInterval(round, 5000);
+  return { stop: () => { clearInterval(t); agent.destroy(); }, reads: () => reads };
+}
+
+test(`the live board and app of 2026-12-20 with one job running leave the engine idle at least ${IDLE_MIN * 100} percent of ${WINDOW_MS / 1000} s`, { timeout: 120_000 }, async () => {
+  let app;
+  const cards = Array.from({ length: CARDS }, (_, i) => `K-${i * 5}-0`);
+  const r = await replay(base => { app = poller(base, cards); return app.stop; }, LIVE_OUTCOMES, 1, true);
+  report(r, `the live board, one app window reading every 5 s (${app.reads()} reads), ${r.writes} ticket writes, ${r.builds} list builds`);
+  assert.equal(r.waiting, 22, 'the 22 runs still wait');
+  assert.ok(app.reads() >= 2, `the app read the board (${app.reads()} reads)`);
+  // The budget that does not depend on the machine: the outcome its producer pass filled once is not written again.
+  assert.equal(r.writes, 0, `the engine wrote tickets ${r.writes} times in the window with nothing new to write`);
+  assert.ok(r.builds <= 1, `the ticket list was built ${r.builds} times in the window`);
+  assert.ok(r.idle >= IDLE_MIN, `the engine was busy ${(r.busy * 100).toFixed(1)} percent of the window (${r.ticks} ticks): idle under ${IDLE_MIN * 100} percent`);
 });
 
 // The same hold, in one process: a run whose failure question closed with no answer arms no timer and starts no job; one whose
