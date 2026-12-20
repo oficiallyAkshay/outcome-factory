@@ -2701,6 +2701,23 @@
         }
       }
     },
+    "/api/filing/check/{outcome}": {
+      "get": {
+        "summary": "Whether an outcome is fully filed (src/filing-check.mjs, printed by scripts/check-filing.mjs <outcome id>): every Done-when line has a session ticket, every open ticket serves one line, has one repository with a config key and a team label, and can run (in a work stream, in a state the engine runs). A work stream that is off is a note, not a fault.",
+        "parameters": [{ "name": "outcome", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The outcome id." }],
+        "responses": {
+          "200": { "description": "The faults and notes.", "content": { "application/json": { "schema": { "type": "object", "required": ["outcome", "ok", "faults", "notes"], "properties": {
+            "outcome": { "type": "string" },
+            "ok": { "type": "boolean" },
+            "faults": { "type": "array", "items": { "type": "object", "required": ["ticket", "rule", "text"], "properties": { "ticket": { "type": "string" }, "rule": { "type": "string", "enum": ["title", "done-when", "stream", "line-title", "line-ticket", "serves", "repository", "repo-key", "repo-label", "held"] }, "text": { "type": "string" }, "line": { "type": "integer" } } } },
+            "notes": { "type": "array", "items": { "type": "object", "required": ["ticket", "rule", "text"], "properties": { "ticket": { "type": "string" }, "rule": { "type": "string", "enum": ["stream-off"] }, "text": { "type": "string" } } } }
+          } } } } },
+          "401": { "description": "No token or a wrong one.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No ticket with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "502": { "description": "The tracker did not answer.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/outcomes/{id}/chat": {
       "post": {
         "summary": "The Chat tab of an outcome, answered as an AI SDK UI message stream (protocol v1). Each request starts a fresh agent session with the outcome's read context: its goal, Done-when lines with their states, tickets, pull requests, runs, alarms, review verdicts and done report. It answers with a text part. It may file one ticket (a fileTicket tool part) or one outcome (a fileOutcome tool part) under this outcome, through the engine's own filing path; the tool-output-available part gives the filed id. It changes nothing else.",
