@@ -358,8 +358,12 @@ too long or is no question is sent back to the agent once; after that the engine
 question is the title, the rest goes to the body). Older questions may hold their detail in `evidence` and have no `body`.
 `PUT /api/questions/:ticket` takes `body` as well, and splits a long `text` the same way.
 
-`class` is the owner's class of the question: `money`, `client data`, `brand`, `security`, `release` or `other` (a
-config may give its own list; any other value is `other`). `suggestion` is the recommendation and `evidence` a line
+`class` is the owner's class of the question: `money`, `client data`, `brand`, `security`, `accounts`, `deletion`,
+`release`, `owner` (a call that is his by its kind: a pick of findings, a plan or report approval, keep or stop a late
+watch, a hand step) or `other` (a config may give its own list; any other value is `other`). A question of class `other`
+is not posted when one of its choices carries `"undoable": true` and not `"needsOwner": true`: the engine takes that
+choice (the suggestion first), closes the question with it, and writes an entry of kind `decision` (`question`, `choice`,
+`why`) on the ticket. `suggestion` is the recommendation and `evidence` a line
 or a list of lines that back it. A question without both is refused, so a bare ask never reaches the owner; older
 questions may lack them. Older questions may hold choices as plain strings; read a string as its label. A choice may
 carry one picture in `image`, or several in `images`: `[{ "label": "Add", "image": "<sha-256>" }, { "label": "Held", "image": "<sha-256>" }]`,
