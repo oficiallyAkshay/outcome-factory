@@ -14,6 +14,7 @@ import { ringOf, ringText, firstRing } from './ring.mjs';
 import { watchDue, holdsWork, clockLookDue, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proofDue, proveLines } from './proof-watch.mjs';
 import { dueLooks, lookDue, lookLine, MAX_LOOKS } from './proof-look.mjs';
+import { answerBuildFindings } from './build-findings.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs';
@@ -605,6 +606,8 @@ export function createController(db, cfg) {
     try { markNoLine(db, layoutOf(lanes, slots, pools)); } catch (e) { log(`no-line holds not marked: ${e.message ?? e}`); }
     // The owner's answers on watch findings file their fix tickets before the picks (src/watch.mjs).
     try { const filing = answerFindings(db, adapters); if (filing) await bound(filing); } catch (e) { log(`watch findings not filed: ${e.message ?? e}`); }
+    // The owner's answers on a build's findings file their fix tickets (src/build-findings.mjs).
+    try { await bound(answerBuildFindings(db, adapters)); } catch (e) { log(`build findings not filed: ${e.message ?? e}`); }
     if (!room) started += startLooks();
     const picks = schedule(db, heated(layoutOf(lanes, slots, pools)), { busy: load?.busy || !!room || outage });
     for (const { ticket, lane } of picks) {

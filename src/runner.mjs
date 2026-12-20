@@ -16,6 +16,7 @@ import { ringOf, ringText, waitLink } from './ring.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
+import { askBuildFindings, gateFailed } from './build-findings.mjs';
 import { diagnose, fileFix } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 
@@ -415,6 +416,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (required && !found.length && !declaresNoFindings(out))
             return failStep(db, run, sid, Object.assign(new Error(`the audit ended with no question for the owner: its result holds no findings list the engine can read and does not say there are no findings. Start of the result: ${String(out?.result ?? '').slice(0, 300)}`), { kind: 'fatal' }), rules.classes);
         }
+        // A report that says its gate failed never closes with its findings dropped: a list the result gives in words is read, and
+        // one with none goes back once, then the step fails (src/build-findings.mjs).
+        if (step.kind === 'agent' && out?.status === 'done' && !found.length && gateFailed(out) && !declaresNoFindings(out)) {
+          found = findingsOf(out, { loose: true });
+          if (!found.length && refuse(`gate-fail:${run}:${sid}`, 'Your result says the gate failed and gives no findings list. Give "findings": one entry for each open item, with "needsOwner": true on each one that is the owner\'s call. Send the whole RESULT line again.')) continue;
+          if (!found.length) return failStep(db, run, sid, Object.assign(new Error('the build says its gate failed and names no finding to ask or file'), { kind: 'fatal', shape: true }), rules.classes);
+        }
         // A plain "no findings" is recorded, so the card shows why the audit ended with no question (never a silent done).
         if (required && !found.length) db.addEntry({ ticket: ticket.id, kind: 'note', key: `no-findings:${run}`, body: { text: `No findings. ${String(out?.result ?? '').replace(/\s+/g, ' ').slice(0, 400)}`.trim() } });
         const gatedBy = found.length ? { result: out?.result } : null; // the text the gate reads, before the cap cuts it
@@ -441,6 +449,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             `${[doubt.length && ASK_SHOWS(doubt.map(f => f.title || f.key)), bare.length && ASK_AGAIN(bare.map(f => f.title || f.key)), (bare.length || single.length) && ASK_PAIR([...bare, ...single].map(f => f.title || f.key))].filter(Boolean).join(' ')} Your list was: ${JSON.stringify(found.map(({ picture, pictures, image, images, text, plain, ...f }) => ({ ...f, problem: plain ?? text }))).slice(0, 8000)}`,
             { note: JSON.stringify({ found, out: { status: 'done', result: String(out?.result ?? '').slice(0, 4000) }, shots }) })) continue;
           return await askPicks(found, out, shots);
+        } else if (found.length && step.kind === 'agent') {
+          // A build's findings that are no pick are never dropped: each one the owner must rule on is asked on its own, and each other
+          // one is filed on the build's line, before the build closes (src/build-findings.mjs).
+          const dir = found.some(f => f.image || f.images?.length) ? await dirOf() : null;
+          const { asked, filed } = await askBuildFindings(db, adapters, rules, db.ticket(ticket.id) ?? ticket, dropCode(found).list.map(f => pictured(db, dir, f)));
+          if (out && typeof out === 'object') out = { ...out, ...(asked.length ? { asked } : {}), ...(filed.length ? { filed } : {}) };
         }
         db.setStep(run, sid, 'done', out);
         outputs[step.id] = out;
