@@ -333,6 +333,21 @@ function verdictResults(db) {
   db.exec('COMMIT');
 }
 
+// A done report's title is the outcome's goal: the "Parent: " that marks an outcome head on the tracker is not part of it (42 of
+// 62 stored reports showed it, against the agreed design). The writer drops it, and a stored report that has it is rewritten
+// at open while one is left (a cheap read when none is).
+const PARENT = /^\s*Parent:\s*/i;
+export const reportTitle = title => (typeof title === 'string' && PARENT.test(title) && title.replace(PARENT, '').trim()) || title;
+function reportTitles(db) {
+  const old = db.prepare(`SELECT outcome, body FROM reports WHERE json_extract(body, '$.title') LIKE 'Parent:%'`).all()
+    .map(r => ({ outcome: r.outcome, b: JSON.parse(r.body) })).filter(r => reportTitle(r.b.title) !== r.b.title);
+  if (!old.length) return;
+  db.exec('BEGIN IMMEDIATE');
+  const set = db.prepare('UPDATE reports SET body=? WHERE outcome=?');
+  for (const { outcome, b } of old) set.run(JSON.stringify({ ...b, title: reportTitle(b.title) }), outcome);
+  db.exec('COMMIT');
+}
+
 const WAKES = new Set(['event', 'run', 'ticket']);
 
 export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, log = m => console.error(m) } = {}) {
@@ -346,6 +361,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (path !== ':memory:') { checkWhole(db, path, existed); db.exec('PRAGMA journal_mode=WAL'); }
     migrate(db, path !== ':memory:' ? path : null);
     verdictResults(db);
+    reportTitles(db);
   } catch (e) { try { db.close(); } catch {} throw e; }
   let ticketsCache = null;
   const deepFreeze = t => { for (const v of Object.values(t)) if (v && typeof v === 'object') Object.freeze(v); return Object.freeze(t); };
@@ -1076,6 +1092,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // A done report is checked against schemas/report.json before it is saved; one that does not fit throws with each reason
     // (e.errors) and nothing is written. It is read back exactly as it was given.
     saveReport(r) {
+      if (reportTitle(r?.title) !== r?.title) r = { ...r, title: reportTitle(r.title) };
       assertValid('report', r);
       st('INSERT INTO reports (outcome,kind,at,body) VALUES (?,?,?,?) ON CONFLICT(outcome) DO UPDATE SET kind=excluded.kind, at=excluded.at, body=excluded.body')
         .run(r.outcome, r.kind, r.at, JSON.stringify(r));
