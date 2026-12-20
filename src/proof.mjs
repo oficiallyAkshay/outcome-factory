@@ -39,9 +39,11 @@ const LOCAL = /\b(?:files?|logs?|history|commands?|scripts?|database|tables?|que
 // production Mac" was asked about as produced by nothing).
 const RUN_ON = /\b(?:runs?|outputs?|status|repl(?:y|ies))\s+on\s+(?:the\s+|a\s+)?[\w.-]+/i;
 const MACHINE = /\bon\s+(?:the\s+|a\s+)?[\w.-]+/i;
-// Why a read proof ({ source }) has no producer, or null when it names one. ticketOf (optional): the engine's ticket by id, so a named
-// ticket the engine does not know, or one that ended, is refused too.
-export function producerFault(proof, { ticketOf } = {}) {
+// Why a read proof ({ source }) has no producer, or null when it names one: the one rule the filing check, the review's filing and the
+// proof audit all read a source by. ticketOf (optional): the engine's ticket by id, so a named ticket the engine does not know, or one
+// that ended, is refused too. machines (optional, the config's filing.machines): the machines the engine reads, so a file or command
+// read on any other machine is refused with its fix (none set: every named machine is read).
+export function producerFault(proof, { ticketOf, machines } = {}) {
   const source = String(proof?.source ?? '').trim(), id = source.match(TICKET_ID)?.[0];
   if (id) {
     const t = ticketOf ? ticketOf(id) : undefined;
@@ -51,9 +53,17 @@ export function producerFault(proof, { ticketOf } = {}) {
   }
   const add = 'name the ticket that must produce it (its id, with that duty in its own Done-when), or a source the engine reads itself (a pull request, CI, a metric, or a file or command on a named machine)';
   if (POSTED.test(source)) return `the source "${source}" is posted on the outcome, and no ticket is named to post it: ${add}`;
-  if (REMOTE.test(source) || RUN_ON.test(source)) return null;
-  if (LOCAL.test(source)) return MACHINE.test(source) ? null : `the source "${source}" names a file or command but not the machine it is read on: say where, such as "on the dev Mac"`;
+  if (REMOTE.test(source)) return null;
+  if (RUN_ON.test(source) || (LOCAL.test(source) && MACHINE.test(source))) return unread(source, machines);
+  if (LOCAL.test(source)) return `the source "${source}" names a file or command but not the machine it is read on: say where, such as "on the dev Mac"`;
   return `the source "${source}" names nothing that produces its evidence: ${add}`;
+}
+// A source read on a machine not in machines: the machine it names (the words after its last "on"), and the fix.
+function unread(source, machines) {
+  const known = (machines ?? []).filter(Boolean), low = source.toLowerCase();
+  if (!known.length || known.some(m => low.includes(m.toLowerCase()))) return null;
+  const at = /^.*\bon\s+(.+)$/is.exec(source)?.[1].trim() ?? source;
+  return `the source "${source}" is read on ${at}, a machine the engine cannot read: read it on the ${known[0]}, or name the ticket that copies it there`;
 }
 // When a line needs one, in the same words for each prompt.
 export const NEEDS_PROOF = 'A line needs a Proof row when merged code alone cannot prove it: a count that grows, a value read from a live system, '

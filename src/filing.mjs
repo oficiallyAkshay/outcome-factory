@@ -115,7 +115,8 @@ export function lineFault(l) {
 }
 
 // ticketOf (optional): the engine's ticket by id, so a Proof row that names a producing ticket names one the engine knows and is open.
-export function planErrors(plan, { root = true, ticketOf } = {}) {
+// machines (optional, the config's filing.machines): the machines the engine reads a source on (src/proof.mjs producerFault).
+export function planErrors(plan, { root = true, ticketOf, machines } = {}) {
   const errors = validate('plan', plan).map(e => `${e.path}: ${e.message}`);
   if (errors.length) return errors;
   let n = 0;
@@ -134,7 +135,7 @@ export function planErrors(plan, { root = true, ticketOf } = {}) {
     if (node.children?.length) for (const [i, l] of (node.lines ?? []).entries()) { const why = lineFault(l); if (why) errors.push(`${at}.lines[${i}]: ${why}`); }
     // A proof nothing would produce is refused at filing (owner, 2026-12-19): its line could only pass if someone happened to post.
     for (const [i, l] of (node.lines ?? []).entries()) {
-      const { proof } = readProof(String(l ?? '')), none = proof && producerFault(proof, { ticketOf });
+      const { proof } = readProof(String(l ?? '')), none = proof && producerFault(proof, { ticketOf, machines });
       if (none) errors.push(`${at}.lines[${i}]: the Proof row has no producer: ${none}`);
       // A long window or a sparse check is refused unless the row gives its reason (owner, 2026-12-19).
       const slow = cadenceFault(proof);

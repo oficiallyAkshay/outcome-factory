@@ -2685,7 +2685,7 @@
     },
     "/api/filing": {
       "get": {
-        "summary": "What a draft outcome must find before it is filed (scripts/check-filing.mjs --draft): the tracker's labels for the team (the team's and the workspace's; null when the tracker keeps no team labels), the repository keys of adapters.repos, the work stream key kind, and each work stream's values.",
+        "summary": "What a draft outcome must find before it is filed (scripts/check-filing.mjs --draft): the tracker's labels for the team (the team's and the workspace's; null when the tracker keeps no team labels), the repository keys of adapters.repos, the work stream key kind, each work stream's values, and the machines the engine reads a proof source on.",
         "parameters": [{ "name": "team", "in": "query", "required": false, "schema": { "type": "string" }, "description": "The tracker team key. None: the tracker's first team." }],
         "responses": {
           "200": { "description": "The labels, repository keys and work streams.", "content": { "application/json": { "schema": { "type": "object", "required": ["team", "labels", "repos", "key", "streams"], "properties": {
@@ -2693,7 +2693,8 @@
             "labels": { "type": ["array", "null"], "items": { "type": "string" } },
             "repos": { "type": "array", "items": { "type": "string" } },
             "key": { "type": "string", "enum": ["repo", "team"] },
-            "streams": { "type": "array", "items": { "type": "object", "required": ["id", "values"], "properties": { "id": { "type": "string" }, "values": { "type": "array", "items": { "type": "string" } } } } }
+            "streams": { "type": "array", "items": { "type": "object", "required": ["id", "values"], "properties": { "id": { "type": "string" }, "values": { "type": "array", "items": { "type": "string" } } } } },
+            "machines": { "type": "array", "items": { "type": "string" }, "description": "The machines the engine reads a proof source on (filing.machines); a file or command read on another machine is refused. Empty: every named machine." }
           } } } } },
           "401": { "description": "No token or a wrong one.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "502": { "description": "The tracker did not answer.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
