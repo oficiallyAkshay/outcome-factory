@@ -1,9 +1,15 @@
 // A build that changes something the owner sees shows it: a done carries screenshots of the built app in `images`, and, when the
 // outcome has an approved mock, a `mock` line for each difference from it (or "matches"). The build says so with "seen": true, or
-// its diff touches the repository's web, site or app files (src/watch.mjs SCREEN). A done without them goes back once with the
+// its diff touches the repository's web, site or app files (SCREEN below). A done without them goes back once with the
 // reason; then the run ends blocked. The images go on the pull request and the ticket, never into the repository.
 import { pictured, unpictured } from './pictures.mjs';
-import { SCREEN } from './watch.mjs';
+
+// A screen is a page, a view or a style of the web site, the web app or the Mac app. A markup or style file is always one. In the
+// app, a test, a doc, a model and a logic file named below draw nothing.
+const MARKUP = /\.(html?|css|scss|jsx|tsx|vue|svelte|xib|storyboard)$/i;
+const APP = /(^|\/)(site|web|mac|app|ui|pages|components|views|screens)\/|\.swift$/i;
+const DRAWS_NOTHING = /(^|\/)(tests?|docs|model|models)\/|\.test\.[cm]?[jt]s$|\.md$|(^|\/)(core|logic|runtime|monitor|update|updater|permissions|metrics|usage|telemetry)\.(swift|[cm]?[jt]s)$/i;
+export const SCREEN = { test: path => MARKUP.test(path) || (APP.test(path) && !DRAWS_NOTHING.test(path)) };
 
 // Is the build's change one the owner sees? `files`: the paths its branch changes (null when they cannot be read).
 export const seenChange = (out, files) => out?.seen === true || (Array.isArray(files) && files.some(f => SCREEN.test(f)));
