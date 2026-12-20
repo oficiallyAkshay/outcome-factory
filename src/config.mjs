@@ -262,6 +262,15 @@ function restOf(schema, v, a, b, deep = false) {
   return out;
 }
 
+// A reload whose adapters.repos drops a repository that still has open tickets would leave those tickets with no job (they fall
+// back to stage new and their running work is cancelled), so it is refused: one problem names each such repository and its count.
+// A repository with no open ticket may leave. open: { <repo>: count of open tickets } (db.openRepos).
+export function droppedRepos(before, after, open = {}) {
+  if (!before || !after) return [];
+  const gone = Object.keys(before).filter(r => !Object.hasOwn(after, r) && open[r] > 0);
+  return gone.length ? [`adapters.repos drops ${gone.map(r => `${r} (${open[r]} open ticket${open[r] === 1 ? '' : 's'})`).join(', ')}: a reload that leaves open tickets with no job is refused`] : [];
+}
+
 // A reload keeps the fields of boot keys at the values the engine booted with, so the controller, the stray sweep
 // and the pull cadence agree with the running jobs until a restart. (The runbooks folder name is a boot key too, but
 // the runbook files in it are live, so it is not pinned.)
