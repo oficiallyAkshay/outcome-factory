@@ -30,6 +30,7 @@ export const PROOF_FORM = 'A Proof row is one row under its line. Happen and Rea
 // the engine reads itself: a pull request, CI, a metric, a page, or a file or command on a named machine. A report or comment someone
 // posts on the outcome, with no ticket named to post it, is produced by nothing.
 export const TICKET_ID = /\b(?!(?:UTF|SHA|ISO|RFC|ES|MD|CVE|TLS|HTTP)-)[A-Z][A-Z0-9]{1,9}-\d+\b/; // a standard's number is no ticket
+const PRODUCED_BY = new RegExp(`\\bproduced by (${TICKET_ID.source})`, 'g');
 // Evidence someone posts on the outcome itself: only a named ticket produces it.
 const POSTED = /\b(?:on|to|in|under)\s+(?:this|the)\s+(?:outcome|ticket|issue|card|line)\b|\bcomments?\b/i;
 // Sources the engine reads by itself, and the local ones among them, which also name the machine they are read on.
@@ -44,7 +45,8 @@ const MACHINE = /\bon\s+(?:the\s+|a\s+)?[\w.-]+/i;
 // that ended, is refused too. machines (optional, the config's filing.machines): the machines the engine reads, so a file or command
 // read on any other machine is refused with its fix (none set: every named machine is read).
 export function producerFault(proof, { ticketOf, machines } = {}) {
-  const source = String(proof?.source ?? '').trim(), id = source.match(TICKET_ID)?.[0];
+  // A row the producer pass filled names its producer last (", produced by <id>"): that id is the one read, not the first the source names.
+  const source = String(proof?.source ?? '').trim(), id = [...source.matchAll(PRODUCED_BY)].at(-1)?.[1] ?? source.match(TICKET_ID)?.[0];
   if (id) {
     const t = ticketOf ? ticketOf(id) : undefined;
     if (ticketOf && !t) return `the source names ${id}, a ticket the engine does not know: name the open ticket that produces this evidence`;

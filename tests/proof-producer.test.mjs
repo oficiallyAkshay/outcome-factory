@@ -180,3 +180,22 @@ test('an outcome whose children produce the readings gets its Proof rows filled 
   assert.deepEqual(producerless(db, 'OSS-3017'), []);
   assert.equal(db.kv(PRODUCERS_KEY), '0');
 });
+
+// Live 2026-12-20: a row whose source named two ended tickets got ", produced by <child>" on every tick, as the rule still read the
+// first id it named. Each tick wrote the outcome and its line, the tracker read put its own text back, and the engine stayed about
+// 12 percent busy with one job. The filled child is the producer, and a row that names it is not filled again.
+test('a Proof row filled with its producing child is read as produced by that child, and is never filled again', async () => {
+  const db = open(':memory:', { now: () => T0 });
+  const row = 'Happen >= 1 owner review of the plan; Linear state and comments of OSS-1 and OSS-2; Clock every 1 hours';
+  db.upsertTicket({ id: 'OSS-10', source: 'local', job: 'review', intent: 'open', title: 'The move', body: `## Done when\n- The plan is reviewed\n      Proof: ${row}` });
+  for (const id of ['OSS-1', 'OSS-2']) db.upsertTicket({ id, source: 'local', job: 'build', intent: 'closed', parent: 'OSS-10', title: id, body: 'x' });
+  db.upsertTicket({ id: 'OSS-11', source: 'local', job: 'build', intent: 'open', parent: 'OSS-10', title: 'Review the plan', body: '## Done when\n- The owner review of the plan is recorded in Linear state and comments' });
+  ask(db, 'OSS-10', { text: 'Keep or drop?', choices: [{ label: 'Keep', description: 'It stays.' }, { label: 'Drop', description: 'It goes.' }], suggestion: 'Keep', evidence: ['e'] });
+  await producerPassStep(db, {});
+  const filled = db.ticket('OSS-10').body;
+  assert.match(filled, /Linear state and comments of OSS-1 and OSS-2, produced by OSS-11; Clock/);
+  assert.deepEqual(producerless(db, 'OSS-10'), [], 'the named child produces it');
+  for (let i = 0; i < 3; i++) await producerPassStep(db, {});
+  assert.equal(db.ticket('OSS-10').body, filled, 'later passes write nothing');
+  assert.equal(producerFault(readRow('Happen >= 1 x; a report of OSS-1, produced by OSS-11; Clock every 5 minutes').proof, { ticketOf: id => db.ticket(id) }), null);
+});
