@@ -6,6 +6,7 @@
   "why":{"type":"string","maxLength":5000},
   "body":{"type":"string","maxLength":20000},
   "lines":{"type":"array","maxItems":50,"items":{"type":"string","minLength":1,"maxLength":1000}},
+  "proofs":{"type":"array","maxItems":50,"items":{"type":"object","additionalProperties":false,"required":["line","proof"],"properties":{"line":{"type":"integer","minimum":1},"proof":{"type":"object"}}}},
   "done":{"type":"array","maxItems":50,"items":{"type":"string","minLength":1,"maxLength":1000}},
   "line":{"type":"integer","minimum":1},
   "repo":{"type":"string","minLength":1,"maxLength":200},

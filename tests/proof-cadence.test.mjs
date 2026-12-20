@@ -36,12 +36,13 @@ test('a Hold or Match window over 3 days, or a check less often than every 6 hou
     assert.equal(fault(ok), null, ok);
   assert.equal(readRow('Hold = 1; 2 weeks; x on the dev Mac; Clock daily 04:00; Why: weekly cycle; twice').proof.why, 'weekly cycle; twice');
   assert.match(readRow('Hold = 1; 2 weeks; x; Clock daily 04:00; Why:').reason, /Why part is empty/);
-  // Filing: the plan check, the draft check, the review's proofRow and the proof audit all refuse it.
+  // Filing: the plan check and the proof audit refuse it.
   const slow = 'Hold >= 10 % free; 7 days; free space the df command reports on the dev Mac; Clock daily 04:00';
   const plan = { title: 't', lines: [`Disk stays free\nProof: ${slow}`], children: [{ key: 'a', title: 'A', body: 'b', done: ['d'] }] };
   assert.match(planErrors(plan).join('\n'), /\$\.lines\[0\]: the Proof row the window "7 days" is over 3 days/);
-  assert.match(draftProblems(`Goal.\n\n## Done when\n\n- Disk stays free\n      Proof: ${slow}\n`).join('\n'), /line 1 Proof row: the window "7 days" is over 3 days/);
-  assert.match(shapeFaults({ lines: [{ line: 1, result: 'wait', next: 60, proofRow: slow }] }).join(), /"proofRow" whose the window "7 days"/);
+  // The draft check and the review take a typed proof only, whose window always gives its reason (src/proof-write.mjs).
+  assert.match(draftProblems(`Goal.\n\n## Done when\n\n- Disk stays free\n      Proof: ${slow}\n`).join('\n'), /line 1 holds a Proof row/);
+  assert.match(shapeFaults({ lines: [{ line: 1, result: 'wait', next: 60, proofRow: slow }] }).join(), /"proofRow": a proof is a typed record/);
   assert.equal(auditCalls({ lines: [{ line: 1, call: 'proof', proof: slow }] }, [{ line: 1, text: 'Disk stays free' }])[0].call, 'unsure');
 });
 

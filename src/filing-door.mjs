@@ -10,6 +10,7 @@ import { checkFiling } from './filing-check.mjs';
 import { fileChild } from './child.mjs';
 import { crossingOf } from './ring.mjs';
 import { headBody, doneSection } from './outcome-file.mjs';
+import { proofsFaults, writeProofs, PROOF_ROW } from './proof-write.mjs';
 import { privateWords, screenText } from './screen.mjs';
 import { ended, isGate, isOpenOutcome, holdsAsBlocker } from './board-facts.mjs';
 
@@ -46,7 +47,8 @@ export function shapePlan(plan) {
       repo: text(t?.repo) || null, line: Number.isInteger(t?.line) ? t.line : null, blockers: (Array.isArray(t?.blockers) ? t.blockers : []).map(text).filter(Boolean) };
   });
   const repos = [...new Set(tickets.map(t => t.repo).filter(Boolean))];
-  return { into, title: text(o.title), body: headBody(o.goal, lines), lines, stream: text(o.stream) || null, parent: text(o.parent) || null,
+  const proofs = Array.isArray(o.proofs) ? o.proofs : o.proofs === undefined ? [] : o.proofs; // not a list: named by the check
+  return { into, title: text(o.title), body: headBody(o.goal, lines), lines, proofs, stream: text(o.stream) || null, parent: text(o.parent) || null,
     repo: repos.length === 1 ? repos[0] : null, noRepo: repos.length > 1, tickets,
     fates: (into || !Array.isArray(plan?.fates) ? [] : plan.fates).map(f => ({ outcome: text(f?.outcome), fate: text(f?.fate), why: text(f?.why) })) };
 }
@@ -73,11 +75,17 @@ function order(tickets, fault) {
 //  - streamsFor(outcome, tickets): the streamOf function of the board with those tickets added (src/filing-check.mjs ctx.streamOf).
 //  - inStream(stream): the ids placed in that work stream; those that pass isOpenOutcome each need a fate, and the open children of a
 //    closed one there are named in a note.
-//  - repos, labels, team: as the filing check reads them. screen: the config's screen rules.
+//  - repos, labels, team: as the filing check reads them. screen: the config's screen rules. machines: the config's filing.machines,
+//    the machines a typed proof may be read on (src/proof-write.mjs).
 // Returns { key, ok, faults, notes, shaped, order }.
-export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build' } = {}) {
+export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines } = {}) {
   const key = planKey(plan), p = shapePlan(plan), extra = [];
   const fault = (ticket, rule, text) => extra.push({ ticket, rule, text });
+  // A proof is a typed record on its line (outcome.proofs: [{ line, proof }]), checked by the one proof writer's rule and never text
+  // in a line: a Proof row in the outcome's text is refused.
+  for (const f of proofsFaults(p.proofs, p.lines.length, { machines })) fault(PLAN_OUTCOME, 'proof', f);
+  if (p.into && p.proofs.length) fault(PLAN_OUTCOME, 'proof', 'a plan with into adds tickets only: give proofs on the outcome that holds the lines');
+  p.lines.forEach((l, i) => { if (PROOF_ROW.test(l)) fault(PLAN_OUTCOME, 'proof', `line ${i + 1} holds a Proof row: give its proof in outcome.proofs as { "line": ${i + 1}, "proof": {...} }, never as text`); });
   if (!p.tickets.length) fault(PLAN_OUTCOME, 'plan', 'the plan has no ticket');
   const keys = new Set();
   for (const t of p.tickets) {
@@ -163,6 +171,9 @@ export async function fileFiling(db, adapters, plan, ctx = {}) {
       ...(p.repo ? { repo: p.repo } : {}), ...(p.noRepo ? { noRepo: true } : {}), ...(p.stream ? { stream: p.stream } : {}),
       blockers: p.fates.filter(f => f.fate === 'blocks').map(f => f.outcome), session: true });
     db.kv(`${K}:outcome`, got.outcome);
+    // Its typed proofs, through the one proof writer: a line that holds a proof already (an earlier send) keeps it.
+    const lines = db.lines(got.outcome), todo = p.proofs.filter(x => !lines.find(l => l.line === x.line)?.proof);
+    if (todo.length) writeProofs(db, got.outcome, todo, { machines: ctx.machines });
     for (const t of c.order) {
       const blockers = t.blockers.map(b => got.tickets.get(b) ?? b);
       got.tickets.set(t.key, await fileChild(db, adapters, got.outcome, { key: `${K}:${t.key}`, title: t.title, body: t.body, repo: t.repo, line: t.line, blockers, job: tracker?.defaultJob ?? 'build', session: true }));

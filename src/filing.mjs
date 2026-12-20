@@ -14,6 +14,7 @@ import { isGate } from './router.mjs';
 import { ended, hasReview } from './board-facts.mjs';
 import { doneWhenDetail, deriveKey, titleKeys } from './stage.mjs';
 import { readProof, producerFault, cadenceFault, readAfter, afterFault } from './proof.mjs';
+import { proofsFaults } from './proof-write.mjs';
 
 export const AUDIT_PREFERENCE = {
   source: 'audit-pick', shape: 'per-repo',
@@ -141,6 +142,12 @@ export function planErrors(plan, { root = true, ticketOf, machines } = {}) {
       // A long window or a sparse check is refused unless the row gives its reason (owner, 2026-12-19).
       const slow = cadenceFault(proof);
       if (slow) errors.push(`${at}.lines[${i}]: the Proof row ${slow}`);
+    }
+    // A head's typed proofs ({ line: the 1-based number in its lines, proof }) meet the one proof writer's check (src/proof-write.mjs),
+    // so a filing with a bad one stops before any write and names the fault.
+    if (node.proofs?.length) {
+      if (!node.children?.length) errors.push(`${at}: proofs are given on an outcome head (a node with children), never on a ticket`);
+      else for (const f of proofsFaults(node.proofs, (node.lines ?? []).length || 1, { machines })) errors.push(`${at}.${f}`);
     }
     // A new head's After rows name its own lines by key, with no ring (an added line on a reused outcome may name a line it already has).
     if (node.children?.length && !node.reuse) for (const f of afterFaults(node.lines ?? [])) errors.push(`${at}.lines[${f.i}]: the After row cannot stand: ${f.why}`);
