@@ -305,7 +305,7 @@ function climb(db, path) {
     // number that lacks one takes it here, under one write lock.
     const cols = db.prepare('PRAGMA table_info(tickets)').all().map(x => x.name);
     const table = name => db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(name);
-    const lineCols = ['waits', 'proof', 'after', 'mark'].every(c => db.prepare('PRAGMA table_info(lines)').all().some(x => x.name === c));
+    const lineCols = ['waits', 'proof', 'after', 'mark', 'typed'].every(c => db.prepare('PRAGMA table_info(lines)').all().some(x => x.name === c));
     if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers') || !table('reports') || !table('watch_findings') || !db.prepare('PRAGMA table_info(watch_findings)').all().some(x => x.name === 'root') || !table('layout') || !lineCols) {
       db.exec('BEGIN IMMEDIATE');
       try { addExtras(db); lineKeys(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
