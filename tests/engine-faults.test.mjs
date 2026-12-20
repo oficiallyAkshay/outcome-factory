@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { serial, fault, healed, tickFinished, tickAge, watchTick, escalateAlarms, RECUR } from '../src/intake.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { watchConfig } from '../src/config.mjs';
+import { watchConfig, droppedRepos } from '../src/config.mjs';
 import { bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
 
 const reasons = db => db.alarms().filter(a => a.key.startsWith('engine:')).map(a => a.key);
@@ -112,6 +112,40 @@ test('a config reload that fails is an alarm until a reload works', async () => 
     assert.ok(await until(() => reasons(db).includes('engine:config')), 'the failed reload left its reason');
     writeFileSync(f, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 2, mode: 'live' }] }));
     assert.ok(await until(() => !reasons(db).length), 'a good reload cleared it');
+    w.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a reload that would leave open tickets with no repository is refused with a fault naming the repositories; the old config stays', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-faults-'));
+  try {
+    const f = join(dir, 'outcome-factory.json');
+    const repos = names => Object.fromEntries(names.map(n => [n, { path: `clones/${n}`, github: `owner/${n}` }]));
+    const cfg = names => JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1, mode: 'live' }], adapters: { repos: repos(names) } });
+    writeFileSync(f, cfg(['engine', 'desk', 'janitor']));
+    const db = open(':memory:');
+    db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'desk', intent: 'open' });
+    db.upsertTicket({ id: 'T-2', source: 'test', job: 'build', repo: 'janitor', intent: 'open' });
+    db.upsertTicket({ id: 'T-3', source: 'test', job: 'build', repo: 'janitor', intent: 'open' });
+    db.upsertTicket({ id: 'T-4', source: 'test', job: 'build', repo: 'old', intent: 'closed' });
+    assert.deepEqual(db.openRepos(), { desk: 1, janitor: 2 });
+    let live = repos(['engine', 'desk', 'janitor']);
+    const applied = [];
+    const w = watchConfig(f, next => { applied.push(Object.keys(next.adapters.repos)); live = next.adapters.repos; }, () => {}, {
+      interval: 30, debounce: 20, validate: next => droppedRepos(live, next.adapters?.repos, db.openRepos()),
+      settled: e => (e ? fault(db, 'config', e) : healed(db, 'config')) });
+    const until = async ok => { for (let i = 0; i < 100 && !ok(); i++) await new Promise(r => setTimeout(r, 30)); return ok(); };
+    writeFileSync(f, cfg(['engine']));
+    assert.ok(await until(() => reasons(db).includes('engine:config')), 'the refused reload left its reason');
+    const [a] = db.alarms().filter(x => x.key === 'engine:config');
+    assert.match(a.text, /desk \(1 open ticket\)/);
+    assert.match(a.text, /janitor \(2 open tickets\)/);
+    assert.deepEqual(applied, [], 'the engine kept the old repository list');
+    writeFileSync(f, cfg(['engine', 'desk', 'janitor', 'new']));
+    assert.ok(await until(() => !reasons(db).length), 'a reload that keeps them clears the fault');
+    assert.deepEqual(applied, [['engine', 'desk', 'janitor', 'new']]);
+    writeFileSync(f, cfg(['engine', 'desk', 'janitor']));
+    assert.ok(await until(() => applied.length === 2), 'a repository with no open ticket may leave');
     w.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
