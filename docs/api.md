@@ -116,8 +116,14 @@ line not yet met also carries `waits` (those line numbers): its readings are not
 waiting its count begins then, after the last reading made while it waited. A line already met is never looked at again, so it never
 turns late. A Hold or Match miss before the target ever held is
 `needs proof` ("not held yet"), not failed. A failed reading files one fix
-ticket under the line and the count starts again; a line late past its time plus its grace (a fifth of its period, at most 30 minutes) is marked late and files one fix ticket for each gap;
-once that ticket ended and a look since still brought no reading, it asks the owner once (Keep watching or Stop watching; a reading closes it). A Proof row or readings the engine cannot read send the review
+ticket under the line and the count starts again; a line late past its time plus its grace (a fifth of its period, at most 30 minutes) is marked late and goes to its heal ticket:
+one for each line and source, opened again for a later gap instead of filed again, and shared with another outcome only on the same source
+or the same failing proof look. Its brief holds the source and the engine's own record of the line (the last proof look, its refusals,
+the last review run, the open owner question). A heal ticket that ended while no reading came opens again, at most twice for one gap;
+then the owner is asked once (Keep watching or Stop watching; a reading closes it). Each Clock line also gets its own proof look on its
+clock: a short agent call on a cheap model (`models.look`, else Claude's small model) that reads the source by the method note of its
+last good reading and gives one reading. No review, run or open owner question holds it. A proof line's answer that gives no `next`
+takes the time of its Clock row. A Proof row or readings the engine cannot read send the review
 back once with the reason; after that one alarm shows the fault, the readings are not kept, and the mark stays as it was.
 
 The After rows of an outcome are checked as a set when its text is read: a row that closes a cycle (`a` after `b` after `a`, a line
