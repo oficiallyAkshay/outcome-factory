@@ -68,7 +68,7 @@ test('ci-gate: the macOS leg runs for a file that reads the platform, a deleted 
   for (const f of ['src/a.mjs', 'tests/c.test.mjs', 'src/deleted.mjs', '.github/workflows/gate.yml', 'scripts/gate-legs.mjs', 'package.json']) assert.equal(macChanged(['src/b.mjs', f], read), true, f);
 });
 
-test('ci-gate: the test job runs the legs the scope job printed, each in its shard, with node's default of one core free', () => {
+test('ci-gate: the test job runs the legs the scope job printed, each in its shard, with one core left free of test files', () => {
   assert.match(block(gate, 'scope'), /run: node scripts\/gate-legs\.mjs >> "\$GITHUB_OUTPUT"/);
   assert.match(block(gate, 'scope'), /fetch-depth: 2/, 'the diff needs the base commit');
   const t = block(gate, 'test');
