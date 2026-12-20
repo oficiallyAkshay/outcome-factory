@@ -317,9 +317,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const added = new Set([o, ...ts].map(x => x.id)), V = board(db, L, [...all.filter(x => !added.has(x.id)), o, ...ts]);
       return x => { const l = !V.unplaced(x) && byId.get(V.route(x)); return l ? { id: l.id, mode: modeOf(l) } : null; };
     };
-    const openOutcomes = stream => [...B.place.values()].filter(p => p.lane === stream && !p.done).map(p => db.ticket(p.id))
-      .filter(t => t && t.kind !== 'gate' && (t.job === parentJob || db.children(t.id).length)).map(t => t.id);
-    return fileFiling(db, { tracker, repos: keys }, plan, { streamsFor, openOutcomes, repos: keys, labels: read.labels, team: read.team, screen: rules.screen });
+    // The work stream list: what is placed there; the door keeps the open outcomes by its one test (isOpenOutcome).
+    const inStream = stream => [...B.place.values()].filter(p => p.lane === stream && !p.done).map(p => p.id);
+    return fileFiling(db, { tracker, repos: keys }, plan, { streamsFor, inStream, parentJob, repos: keys, labels: read.labels, team: read.team, screen: rules.screen });
   };
   const routes = [
     { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },

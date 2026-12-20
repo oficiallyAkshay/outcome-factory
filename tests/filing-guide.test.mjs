@@ -31,7 +31,7 @@ test('the guide describes one way to file, and its plan passes the filing check 
   assert.match(guide, /filed only from a receipt with every row `done`/);
   const db = open();
   db.upsertTicket({ id: 'OSS-12', source: 't', title: 'Parent: other work', body: '', job: 'review', intent: 'open', labels: [], repo: 'app' });
-  const r = checkPlan(db, plan, { streamsFor: () => () => ({ id: 'l', mode: 'live' }), openOutcomes: () => ['OSS-12'], repos: ['app'] });
+  const r = checkPlan(db, plan, { streamsFor: () => () => ({ id: 'l', mode: 'live' }), inStream: () => ['OSS-12'], repos: ['app'] });
   assert.deepEqual(r.faults, []);
   assert.equal(doneWhenDetail(shapePlan(plan).body).length, 2);
   assert.deepEqual(draftProblems(example('outcome')), []);
