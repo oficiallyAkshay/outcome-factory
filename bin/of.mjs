@@ -39,6 +39,7 @@ import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
 import { readMemory, formatMemory } from '../src/memory.mjs';
 import { receiptText } from '../src/filing-door.mjs';
+import { installFilingHooks } from '../src/filing-hook.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 
 const platform = createPlatform();
@@ -264,6 +265,10 @@ const commands = {
       for (const a of added) console.log(new Date().toISOString(), `instructions: ${a.file} took ${a.lines.length} new shipped line(s)`);
       if (flagged.length || unwritable.length) fault(b.db, 'instructions', flagText(flagged, unwritable)); else healed(b.db, 'instructions');
     } catch (e) { console.error(`instructions: ${e.message}`); }
+    // A session in any repository the engine runs files only through the ticket door: each clone gets the hook that refuses a direct
+    // tracker write (src/filing-hook.mjs), again when the repository list changes. One it cannot go into is one line and an alarm.
+    const filingHooks = repos => { const cannot = installFilingHooks(repos); for (const l of cannot) console.log(new Date().toISOString(), l); if (cannot.length) fault(b.db, 'filing-hook', cannot.join('; ')); else healed(b.db, 'filing-hook'); };
+    filingHooks(b.repos ?? b.cfg.adapters.repos);
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const api = createApi(b.db, { token, meters: b.cfg.meters, guard: b.cfg.guard, lanes: b.cfg.lanes, slots: b.cfg.machineSlots ?? b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
@@ -371,7 +376,7 @@ const commands = {
     sched.interval(() => { try { faults.watch(b.db, b.cfg).catch(() => {}); } catch (e) { console.error(`fault watch: ${e.message}`); } }, 60_000).unref(); // loop, stuck run, idle engine
     sched.own(watchConfig(o.config, next => { // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
       const follow = !restartKeys(b.pinned, next, ['boot']).length;
-      if (follow) { b.proc.config = pinConfig(o.config, next.text).path; b.pinned = next; b.setRepos?.(next.adapters?.repos); b.adapters.tracker?.setStates?.(next.adapters?.tracker?.states); } // the repository list is live: the controller takes it with the pin
+      if (follow) { b.proc.config = pinConfig(o.config, next.text).path; b.pinned = next; if (b.setRepos?.(next.adapters?.repos)) filingHooks(next.adapters.repos); b.adapters.tracker?.setStates?.(next.adapters?.tracker?.states); } // the repository list is live: the controller takes it with the pin
       const cfg = b.cfg = bootView(b.pinned, next);
       restartNeeded(b.db, restartKeys(b.booted, next)); // the board shows each key that waits for a restart
       prunePins(o.config, [b.proc.config]); b.ctl.configure(cfg); api.configure(cfg); moveLists(b.db, next); }, m => console.log(new Date().toISOString(), m), { validate: next => checkConfig(next, { code: b.code, waits: b.waits }), settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));
