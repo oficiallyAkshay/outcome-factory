@@ -374,6 +374,12 @@ A build whose change can be seen (it says `"seen": true`, or its branch changes 
 line, `"mock"` (one line per difference, or `["matches"]`). A done without them is sent back once; then the run fails as
 blocked. The screenshots go on the ticket and in the pull request body, never into the repository.
 
+An outcome review's line about something seen (a `Mock:` row under it, `"seen": true` on its entry, or a line that names a
+screen part when the outcome has a mock) gives `"screens"`: one reading for each state of the mock, `{state, image, card:
+"live"|"seeded", differences}` or `{state, notChecked}`. A met with no screenshot, with a state not read, or with a state not
+checked is sent back once. A difference sets the line not met and files a fix ticket under it. The screenshots are kept on the
+outcome and named in the line's evidence.
+
 Each document attached to a question gets a version per ticket and file name: `version` (1, 2, ...), `date` (`YYYY-MM-DD`)
 and `change` (one line on what changed, from the agent's `"change"`; `First version` for v1). The same bytes asked again keep
 their version. The question text and its approve choices (a label such as Approve, Build or Apply) name it as `<name> v<n>`.
