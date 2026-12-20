@@ -42,7 +42,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.19';
+const API_VERSION = '0.9.20';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -302,6 +302,23 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const out = { stream: streamOf(id), ...writeItem(db, id, kind, item, value) };
     watcher.layout(id);
     return out;
+  };
+  // The one ticket door (src/filing-door.mjs), for POST /api/filing and the Chat tab alike: the plan is checked against the board as
+  // it would be filed, before any write.
+  const door = async plan => {
+    if (!tracker?.create) throw httpError(409, 'this engine has no tracker to file in');
+    let read = { team: null, labels: null };
+    try { if (tracker.labels) read = await tracker.labels(); }
+    catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
+    const byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l])), parentJob = tracker.parentJob ?? outcomeJob ?? REVIEW_JOB;
+    const all = db.tickets(), B = board(db, L, all), keys = Object.keys(repos ?? {});
+    const streamsFor = (o, ts) => {
+      const added = new Set([o, ...ts].map(x => x.id)), V = board(db, L, [...all.filter(x => !added.has(x.id)), o, ...ts]);
+      return x => { const l = !V.unplaced(x) && byId.get(V.route(x)); return l ? { id: l.id, mode: modeOf(l) } : null; };
+    };
+    const openOutcomes = stream => [...B.place.values()].filter(p => p.lane === stream && !p.done).map(p => db.ticket(p.id))
+      .filter(t => t && t.kind !== 'gate' && (t.job === parentJob || db.children(t.id).length)).map(t => t.id);
+    return fileFiling(db, { tracker, repos: keys }, plan, { streamsFor, openOutcomes, repos: keys, labels: read.labels, team: read.team, screen: rules.screen });
   };
   const routes = [
     { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
@@ -606,17 +623,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // through fileChild, all of it, with a receipt. 422: the check's faults, nothing written. 502: the tracker failed part way; the
     // same plan sent again finishes it.
     { method: 'POST', path: '/api/filing', handler: async ({ req, res }) => {
-      const plan = await body(req);
-      if (!tracker?.create) throw httpError(409, 'this engine has no tracker to file in');
-      let read = { team: null, labels: null };
-      try { if (tracker.labels) read = await tracker.labels(); }
-      catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
-      const byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l])), parentJob = tracker.parentJob ?? outcomeJob ?? REVIEW_JOB;
-      const all = db.tickets(), B = board(db, L, all), keys = Object.keys(repos ?? {});
-      const streamsFor = (o, ts) => { const V = board(db, L, [...all, o, ...ts]); return x => { const l = !V.unplaced(x) && byId.get(V.route(x)); return l ? { id: l.id, mode: modeOf(l) } : null; }; };
-      const openOutcomes = stream => [...B.place.values()].filter(p => p.lane === stream && !p.done).map(p => db.ticket(p.id))
-        .filter(t => t && t.kind !== 'gate' && (t.job === parentJob || db.children(t.id).length)).map(t => t.id);
-      const r = await fileFiling(db, { tracker, repos: keys }, plan, { streamsFor, openOutcomes, repos: keys, labels: read.labels, team: read.team, screen: rules.screen });
+      const r = await door(await body(req));
       json(res, r.status === 'refused' ? 422 : r.status === 'partial' ? 502 : 200, { ok: r.status === 'filed', status: r.status, faults: r.faults, notes: r.notes, receipt: r.receipt });
     } },
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
@@ -667,7 +674,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const msgs = Array.isArray(b.messages) ? b.messages : [];
       if (!msgs.some(m => m?.role === 'user')) throw httpError(400, 'a user message is required');
       if (!agent?.complete) return fail(res, httpError(501, 'no agent configured'));
-      const out = await chat(agent, db, { outcome: t.id, messages: msgs }, { filing: { tracker, rules }, signal });
+      const out = await chat(agent, db, { outcome: t.id, messages: msgs }, { filing: { file: door, repos: Object.keys(repos ?? {}) }, signal });
       signal.throwIfAborted();
       if (out.some(c => c.type === 'tool-output-available')) db.wake();
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-vercel-ai-ui-message-stream': 'v1' });
