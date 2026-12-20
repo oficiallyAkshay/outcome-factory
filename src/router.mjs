@@ -343,12 +343,13 @@ export function ideal(db, L) {
 // watches, fix outcomes, billed repositories and a stop-sign memo. Without it each ticket's reason queries the database again
 // and walks the stop-sign links from scratch, which on a full board keeps the engine busy enough to starve its tick.
 export function holdContext(db, all = db.tickets()) {
-  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), fixes: fixOutcomes(db), signs: new Map() };
+  const view = db.board && all === db.tickets() ? db.board() : null; // the board view of this change, when the list is the board's
+  const ctx = { byId: view?.byId ?? new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), fixes: fixOutcomes(db), signs: new Map() };
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
   ctx.noRepo = new Set(db.keyed('norepo:').map(e => e.ticket));
-  ctx.kids = new Map();
-  for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
+  ctx.kids = view?.kids ?? new Map();
+  if (!view) for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
   return ctx;
 }
 
