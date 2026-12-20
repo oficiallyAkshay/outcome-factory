@@ -29,11 +29,11 @@ const plan = (o = {}) => ({
 });
 const auth = { authorization: 'Bearer made-up', 'content-type': 'application/json' };
 
-async function engine({ create = null, seed = () => {}, labels = null } = {}) {
+async function engine({ create = null, seed = () => {}, labels = null, extra = {} } = {}) {
   const db = open();
   seed(db);
   const board = local({ db });
-  const tracker = { ...board, ...(create ? { create: t => create(t, board) } : {}), ...(labels ? { labels } : {}) };
+  const tracker = { ...board, ...(create ? { create: t => create(t, board) } : {}), ...(labels ? { labels } : {}), ...extra };
   const srv = createApi(db, { tracker, lanes, repos: { r: {} }, token: 'made-up', log: () => {} }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
@@ -76,12 +76,63 @@ test('a plan that fails the check writes nothing and returns each fault', async 
     const r = await send(bad);
     assert.equal(r.http, 422);
     assert.equal(r.ok, false);
-    assert.deepEqual(r.faults.map(f => `${f.ticket} ${f.rule}`), ['plan:route repo-key', 'plan:cli blocker', 'plan:outcome fate']);
+    assert.deepEqual(r.faults.map(f => `${f.ticket} ${f.rule}`), ['plan:route repo-key', 'plan:cli blocker']);
     assert.ok(r.receipt.rows.every(x => !x.done));
     assert.equal(db.tickets().length, before, 'nothing is written');
     const fated = await send(plan({ fates: [{ outcome: 'O-9', fate: 'keep' }] }));
     assert.equal(fated.http, 200, JSON.stringify(fated.faults));
     assert.deepEqual(fated.receipt.rows.at(-1), { row: 'fate', outcome: 'O-9', fate: 'keep', done: true });
+  } finally { srv.close(); }
+});
+
+test('an open outcome of the work stream the plan names no fate for is kept, and the receipt lists each kept by default', async () => {
+  const other = id => ({ id, source: 't', title: `Parent: other work ${id}`, body: '## Done when\n\n- Other work done\n      It is done.\n', job: 'review', intent: 'open', labels: ['stream:of'], repo: 'r' });
+  const { db, srv, send } = await engine({ seed: db => { db.upsertTicket(other('O-8')); db.upsertTicket(other('O-9')); } });
+  try {
+    const r = await send(plan({ key: 'kept', outcome: { ...plan().outcome, stream: 'of' }, fates: [{ outcome: 'O-8', fate: 'waits' }] }));
+    assert.equal(r.http, 200, JSON.stringify(r.faults));
+    assert.deepEqual(r.receipt.rows.filter(x => x.row === 'fate'), [
+      { row: 'fate', outcome: 'O-8', fate: 'waits', done: true },
+      { row: 'fate', outcome: 'O-9', fate: 'keep', done: true, defaulted: true },
+    ]);
+    const { receiptText } = await import('../src/filing-door.mjs');
+    const text = receiptText(r);
+    assert.match(text, /^done  fate O-8 waits$/m);
+    assert.match(text, /^done  fate O-9 keep \(by default: the plan names no fate\)$/m);
+    assert.deepEqual(db.ticket('O-9').blockers ?? [], [], 'a kept outcome gets no link');
+  } finally { srv.close(); }
+});
+
+test('the refusal names a command that runs with no outcome-factory on the command path, and it files the plan', async () => {
+  const { writeRefusal } = await import('../src/filing-hook.mjs');
+  const { db, srv } = await engine();
+  const home = mkdtempSync(join(tmpdir(), 'of-door-cmd-'));
+  claim({ home, port: srv.address().port, version: 'test', token: 'made-up' });
+  try {
+    const why = writeRefusal('mcp__linear__save_issue', { title: 'Draw the wait wire' });
+    const cmd = /run `([^`]*<plan file>)`/.exec(why)?.[1];
+    assert.ok(cmd, why);
+    const file = join(home, 'plan.json');
+    writeFileSync(file, JSON.stringify(plan({ key: 'door-cmd' })));
+    const { stdout } = await promisify(execFile)('/bin/sh', ['-c', cmd.replace('<plan file>', `'${file}'`)], { env: { PATH: '/usr/bin:/bin', OF_HOME: home } });
+    const head = db.tickets().find(t => t.title === plan().outcome.title);
+    assert.ok(head, 'the command from the refusal files the outcome');
+    assert.match(stdout, new RegExp(`^done  outcome ${head.id} `));
+  } finally { release({ home }); srv.close(); }
+});
+
+test('a repository label the team the plan files in lacks is named in the first answer with every other fault, before any write', async () => {
+  const labels = async team => ({ team: team ?? 'A', labels: team === 'B' ? [] : ['repo:r'] });
+  const { db, srv, send } = await engine({ extra: { labels },
+    seed: db => db.upsertTicket({ id: 'B-1', source: 't', team: 'B', title: 'Parent: the bigger goal', body: '## Done when\n\n- Bigger goal met\n      It is met.\n', job: 'review', intent: 'open', repo: 'r' }) });
+  try {
+    const before = db.tickets().length;
+    const bad = plan({ key: 'label', outcome: { ...plan().outcome, parent: 'B-1' }, tickets: [plan().tickets[0], { ...plan().tickets[1], blockers: ['nothing'] }] });
+    const r = await send(bad);
+    assert.equal(r.http, 422);
+    assert.deepEqual(r.faults.map(f => `${f.ticket} ${f.rule}`).sort(), ['plan:cli blocker', 'plan:cli repo-label', 'plan:route repo-label']);
+    assert.match(r.faults.find(f => f.rule === 'repo-label').text, /label repo:r is missing on team B/);
+    assert.equal(db.tickets().length, before, 'nothing is written');
   } finally { srv.close(); }
 });
 

@@ -26,8 +26,9 @@ The plan is JSON:
 ```
 
 - The engine checks the plan first, as it would be filed: every line has a ticket, every ticket serves one line and has one
-  repository the engine runs, the outcome is in a work stream, every blocker exists, and every other open outcome of the work
-  stream has a fate (`keep`, `blocks` or `waits`). A ticket that waits on a ticket of another outcome is a fault that names the
+  repository the engine runs, the outcome is in a work stream, every blocker exists, and every fate is `keep`, `blocks` or `waits`
+  and names an open outcome; another open outcome of the work stream that the plan names no fate for is kept, and the receipt
+  says so. A ticket that waits on a ticket of another outcome is a fault that names the
   outcome link to use. A plan that fails writes nothing; the command prints each fault and exits 1.
 - A plan with `"into": "<outcome id>"` in place of `outcome` adds its tickets to that open outcome, in the outcome's own team, with no
   new outcome and no fates.

@@ -70,8 +70,9 @@ function order(tickets, fault) {
 }
 
 // The check of a plan before any write: the filing check on the plan's tickets as they would be filed, and the plan's own rules
-// (a ticket with no title, two tickets with one key, a blocker that is no plan ticket and no open ticket, a fate for each other open
-// outcome of the work stream, the private-word screen). ctx:
+// (a ticket with no title, two tickets with one key, a blocker that is no plan ticket and no open ticket, a fate that names no open
+// outcome, the private-word screen). Another open outcome of the work stream the plan names no fate for is kept, and its fate row
+// says so (defaulted), so the receipt lists each one the plan should perhaps block on or wait on. ctx:
 //  - streamsFor(outcome, tickets): the streamOf function of the board with those tickets added (src/filing-check.mjs ctx.streamOf).
 //  - inStream(stream): the ids placed in that work stream; those that pass isOpenOutcome each need a fate, and the open children of a
 //    closed one there are named in a note.
@@ -106,7 +107,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   const all = checkFiling(outcome, home ? [...db.children(home.id), ...tickets] : tickets, { streamOf, repos, labels, team, crossing });
   const mine = new Set(tickets.map(t => t.id));
   const checked = home ? { faults: all.faults.filter(f => mine.has(f.ticket)), notes: all.notes.filter(n => mine.has(n.ticket)) } : all;
-  // The fates: every other open outcome of the work stream has one, and each names an open outcome.
+  // The fates: each named fate names an open outcome; another open outcome of the work stream with none is kept (defaulted).
   const stream = home ? null : streamOf(outcome)?.id ?? null, fated = new Map();
   for (const f of p.fates) {
     const t = db.ticket(f.outcome);
@@ -118,7 +119,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   const seen = [];
   for (const id of stream ? inStream(stream) : []) {
     const t = db.ticket(id);
-    if (isOpenOutcome(db, t, parentJob)) { if (!fated.has(id) && id !== p.parent && id !== filed) fault(PLAN_OUTCOME, 'fate', `${id} is an open outcome of work stream ${stream} with no fate: keep, blocks or waits`); }
+    if (isOpenOutcome(db, t, parentJob)) { if (!fated.has(id) && id !== p.parent && id !== filed) p.fates.push({ outcome: id, fate: 'keep', why: 'the plan names no fate', defaulted: true }); }
     else if (t && closed(t)) for (const c of db.children(id)) if (!isGate(c) && !closed(c))
       seen.push({ ticket: c.id, rule: 'fate', text: `${c.id} is open under ${id}, which is closed: it needs no fate, read it` });
   }
@@ -140,7 +141,7 @@ function receipt(key, p, got, error = null) {
   const rows = [
     { row: 'outcome', title: p.title, id: got.outcome, done: !!got.outcome },
     ...p.tickets.map(t => ({ row: 'ticket', key: t.key, title: t.title, line: t.line, repo: t.repo, id: id(t.key), done: !!id(t.key), waitsOn: waitsOn(t) })),
-    ...p.fates.map(f => ({ row: 'fate', outcome: f.outcome, fate: f.fate, done: got.fates.has(f.outcome) })),
+    ...p.fates.map(f => ({ row: 'fate', outcome: f.outcome, fate: f.fate, done: got.fates.has(f.outcome), ...(f.defaulted ? { defaulted: true } : {}) })),
   ];
   const first = p.tickets[0];
   return { key, outcome: got.outcome, ok: !error && rows.every(r => r.done), rows,
@@ -185,7 +186,7 @@ export function receiptText({ faults = [], notes = [], receipt: r }) {
     const mark = row.done ? 'done' : 'not done';
     if (row.row === 'outcome') out.push(`${mark}  outcome ${row.id ?? '-'}  ${row.title}`);
     else if (row.row === 'ticket') out.push(`${mark}  ticket ${row.id ?? '-'}  line ${row.line ?? '-'}  ${row.repo ?? '-'}  ${row.title}${row.waitsOn.length ? `  (waits on ${row.waitsOn.join(', ')})` : ''}`);
-    else out.push(`${mark}  fate ${row.outcome} ${row.fate}`);
+    else out.push(`${mark}  fate ${row.outcome} ${row.fate}${row.defaulted ? ' (by default: the plan names no fate)' : ''}`);
   }
   if (r.first) out.push(`first ticket ${r.first.id ?? r.first.key} waits on ${r.first.waitsOn.length ? r.first.waitsOn.join(', ') : 'nothing'}`);
   if (r.error) out.push(`stopped: ${r.error}. Send the same plan again to finish it.`);
