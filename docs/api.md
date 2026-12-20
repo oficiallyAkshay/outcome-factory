@@ -581,17 +581,18 @@ such ticket, 502 when the tracker does not answer. `node scripts/check-filing.mj
 `outcome-factory file <plan file>` sends it (see [file](reference/file.md)). The plan is `{ key?, outcome: { title, goal, lines,
 stream?, parent? }, tickets: [{ key?, title, body, done, repo, line, blockers? }], fates: [{ outcome, fate, why? }] }`. A line is a
 string (the short title, a line break, its sentence) or `{ title, detail }`. A blocker is the key of a plan ticket or the id of an
-open ticket. Each other open outcome of the work stream needs a fate: `keep` (no link), `blocks` (the new outcome waits on it) or
-`waits` (it waits on the new outcome). A plan with `into` (an open outcome's id) in place of `outcome` adds its tickets to that
+open ticket. Each other open outcome of the work stream has a fate: `keep` (no link), `blocks` (the new outcome waits on it) or
+`waits` (it waits on the new outcome). One the plan names no fate for is kept, and its receipt row has `defaulted: true`. A plan with `into` (an open outcome's id) in place of `outcome` adds its tickets to that
 outcome, with no fates: each ticket meets the same rules, and only the faults of the plan's tickets count. The Chat tab of an
 outcome (`POST /api/outcomes/:id/chat`) files through this door: a refusal comes back in the chat as a tool error that names each fault.
 
 - The filing check above runs on the plan as it would be filed, before any write, with four rules of the plan itself: `plan`
   (no ticket, no title, two tickets with one key, an unknown parent), `blocker` (a blocker that is no plan ticket and no open
-  ticket, or a ring), `fate` (an open outcome with no fate, a fate that names no open outcome) and `screen` (a word of the private
+  ticket, or a ring), `fate` (a fate that is not `keep`, `blocks` or `waits`, or names no open outcome) and `screen` (a word of the private
   word list). A fault names `plan:outcome` or `plan:<ticket key>`. 422 with the faults: nothing is written.
 - A plan that passes is filed through `fileChild`: the outcome, then each ticket after the plan tickets it waits on, then the
-  fates. `fileChild` itself refuses a ticket that names a line its outcome lacks or a repository with no key in `adapters.repos`.
+  fates. The labels are read for the team the plan files in (its parent's or its `into` outcome's team), so a `repo-label` fault
+  comes in the first answer with every other one. `fileChild` itself refuses a ticket that names a line its outcome lacks or a repository with no key in `adapters.repos`.
 - Each write has a key made from the plan's key (with no `key`, a hash of the plan). The same plan sent twice files once.
 - The answer is `{ ok, status, faults, notes, receipt }`, `status` one of `filed`, `refused` and `partial`. The receipt has each
   row of the plan (`outcome`, each `ticket` with its `id`, line and `waitsOn`, each `fate`) as done or not done, and `first`: the

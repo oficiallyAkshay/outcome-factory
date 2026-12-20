@@ -45,8 +45,10 @@ for each part ([file](reference/file.md)).
 - **Into an open outcome.** To add tickets to an outcome that exists, send `"into": "<outcome id>"` in place of `outcome` and `fates`. The tickets
   go under that outcome, in its team, by the same rules; `line` counts the outcome's Done-when lines (1 is the first), and a ticket's
   title ends with its line's key. Small fixes go this way into the Nit fixes outcome.
-- **Fates.** Every other open outcome of that work stream gets one `fates` row: `keep` (they do not touch), `blocks` (the new
-  outcome waits on it) or `waits` (it waits on the new outcome).
+- **Fates.** Give a `fates` row only for another open outcome of that work stream that the new outcome touches: `blocks` (the
+  new outcome waits on it) or `waits` (it waits on the new outcome). Every open outcome the plan names no fate for is kept (no
+  link), and the receipt lists each one as `keep (by default: the plan names no fate)`: read that list for an outcome the plan
+  should wait on or fold in.
 - **Where it goes.** `into` names an open outcome (not a question, a work ticket, or a closed, cancelled or failed outcome).
   `outcome.parent` names an open ticket. A blocker is an open ticket, or one that failed and still holds. Each rule is checked
   before any write, and the fault says which rule failed.
@@ -76,6 +78,9 @@ You see why a ticket is not running without opening it.
 outcome-factory file plan.json
 ```
 
+Where `outcome-factory` is not on the command path, run the command the refusal names: the engine's own Node and CLI by their
+full paths, with `file <plan file>`.
+
 A plan that fails the check writes nothing: the command prints each fault and exits 1. Fix the plan and run it again. The
 same plan sent again files nothing twice, so a run that a tracker error stopped part way is finished by running it again.
 
@@ -86,6 +91,7 @@ done  outcome OSS-40  Parent: you see why a ticket is not running
 done  ticket OSS-41  line 1  app  Draw the wait wire
 done  ticket OSS-42  line 2  app  Show the open question  (waits on OSS-41)
 done  fate OSS-12 keep
+done  fate OSS-15 keep (by default: the plan names no fate)
 first ticket OSS-41 waits on nothing
 ```
 
@@ -94,8 +100,8 @@ Say the work is filed only from a receipt with every row `done`. A row `not done
 ## Direct tracker writes are refused
 
 A session's direct tracker write of a new outcome, or of a new ticket under an outcome, is refused, and the refusal names
-`outcome-factory file <plan file>`. An edit of an existing ticket is not refused, but a link it writes between tickets of two
-outcomes is, and the refusal names the outcome link to use. The refusal is a Claude Code hook
+`outcome-factory file <plan file>` as a command that runs on this Mac (the engine's Node and CLI by full path). An edit of
+an existing ticket is not refused, but a link it writes between tickets of two outcomes is, and the refusal names the outcome link to use. The refusal is a Claude Code hook
 (`src/filing-hook.mjs`). The engine installs it in each repository of `adapters.repos`, in that clone's
 `.claude/settings.local.json`, when it starts and when the repository list changes. A repository it cannot install in is named
 in one line of the engine log and in an alarm.

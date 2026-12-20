@@ -10,13 +10,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const SELF = fileURLToPath(import.meta.url);
 export const MATCHER = 'mcp__.*__(save_issue|create_issue|CreateIssue|update_issue|UpdateIssue)';
 export const DOOR = 'outcome-factory file <plan file>';
+// The door as a command that runs wherever this engine is installed: this Node and this install's own CLI by full path, since
+// `outcome-factory` is not on the command path of every Mac (2026-12-20: a desktop session found no such command).
+const BIN = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
+export const doorCommand = () => `"${process.execPath}" "${BIN}" file <plan file>`;
 
 // Why a tracker write is refused, or null. A write with an id edits an existing ticket and goes through (an update tool always
 // edits); one with none makes a new outcome or ticket, which only the door may file.
 export function writeRefusal(tool, input) {
   if (!/^mcp__.*__(save_issue|create_issue|CreateIssue)$/.test(tool ?? '') || input?.id || input?.issue?.id) return null;
   const what = /^\s*parent:/i.test(input?.title ?? '') ? 'a new outcome' : 'a new ticket';
-  return `Not saved: ${what} is filed only through the one ticket door. Write the filing plan and run \`${DOOR}\`, then read the receipt (docs/filing.md). An edit of an existing ticket (one with its id) is not refused.`;
+  return `Not saved: ${what} is filed only through the one ticket door. Write the filing plan and run \`${doorCommand()}\` (the same as \`${DOOR}\`), then read the receipt (docs/filing.md). An edit of an existing ticket (one with its id) is not refused.`;
 }
 
 const hookCommand = () => `"${process.execPath}" "${SELF}"`;

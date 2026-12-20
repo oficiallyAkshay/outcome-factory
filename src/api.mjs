@@ -43,7 +43,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.20';
+const API_VERSION = '0.9.21';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -308,10 +308,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // it would be filed, before any write.
   const door = async plan => {
     if (!tracker?.create) throw httpError(409, 'this engine has no tracker to file in');
-    let read = { team: null, labels: null };
-    // A plan with `into` files in that outcome's team, so the labels are read for that team (the default team's labels are not its own).
-    const homeTeam = plan?.into ? db.ticket(String(plan.into).trim())?.team ?? undefined : undefined;
-    try { if (tracker.labels) read = await tracker.labels(homeTeam); }
+    // The labels of the team the plan files in (its outcome's parent, or the outcome it goes into), so a repo: label that team
+    // lacks is a fault of the first answer, beside every other one.
+    const team = db.ticket(String(plan?.into || plan?.outcome?.parent || '').trim())?.team ?? undefined;
+    let read = { team: team ?? null, labels: null };
+    try { if (tracker.labels) read = await tracker.labels(team); }
     catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
     const byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l])), parentJob = tracker.parentJob ?? outcomeJob ?? REVIEW_JOB;
     const all = db.tickets(), B = board(db, L, all), keys = Object.keys(repos ?? {});
