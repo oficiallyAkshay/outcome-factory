@@ -73,6 +73,24 @@ test('an outcome that closes as met gets a saved full report with at least one i
   assert.equal(db.runsOf('G').filter(x => x.job === REPORT_JOB).length, 1);
 });
 
+test('the saved report\'s work block holds the six counts of the design, read from the board, never the agent\'s own counts', async () => {
+  const fixes = [{ text: 'The engine reads the list once.' }, { text: 'A copy raises an alarm.' }];
+  const { db, c } = world([id => ({ ...full(id), work: { tickets: 9, pullRequests: 9, runs: 9 }, fixes })]);
+  await c.tick();
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'C1', source: 's', parent: 'G', title: 'Publish [package-out]', job: 'build', intent: 'open', line: 1 });
+  db.upsertTicket({ id: 'C2', source: 's', parent: 'G', title: 'Drop the old page', job: 'build', intent: 'cancelled' });
+  db.upsertTicket({ id: 'C3', source: 's', parent: 'G', title: 'Fix the readme', job: 'build', intent: 'open', line: 1 });
+  db.addEntry({ ticket: 'G', kind: 'made', key: 'made:r1:0', body: { id: 'C1' } }); // the first review round files the start plan
+  db.addEntry({ ticket: 'G', kind: 'made', key: 'made:r2:0', body: { id: 'C3' } }); // a later round files on the way
+  db.upsertTicket({ id: 'N', source: 's', title: 'A new outcome', body: BODY, job: 'review', intent: 'held' });
+  db.addEntry({ ticket: 'C1', kind: 'made', key: 'outcome:C1:outcome', body: { id: 'N' } }); // a new outcome a child filed
+  assert.ok(await drive(c, db, () => db.report('G')), 'a report is saved');
+  const reviews = db.runsOf('G').filter(r => r.job === 'review').length;
+  assert.ok(reviews >= 1);
+  assert.deepEqual(db.report('G').work, { ticketsDone: 2, filed: 1, fixes: 2, reviews, cancelled: 1, outcomesFiled: 1 });
+});
+
 test('a cancelled outcome gets a saved short report with no impact', async () => {
   const { db, c, seen } = world([short]);
   await c.tick();

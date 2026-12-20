@@ -139,6 +139,28 @@ export function mendTexts(r) {
   return r;
 }
 
+// The Work block's six counts, in the design's order, read from the board when the report is saved (the agent's own counts are
+// replaced: one report showed Tickets, Pull requests and Runs). Filed on the way: a child an engine run filed while the outcome ran
+// (a later review round, a proof or finding watch, a chat ask), not one of the plan's: those filed by `outcome:` and `file:` keys, or,
+// with none, by the first review round that filed (an outcome with no plan gets its first tickets there). Factory fixes: the report's
+// own fixes list, so the count matches its tab. New outcomes filed: by the outcome or any of its child tickets.
+export function workCounts(db, t, r) {
+  const kids = db.children(t.id).filter(k => !isGate(k)), ids = new Set(kids.map(k => k.id));
+  const made = db.entries(t.id, 'made').filter(e => ids.has(e.body?.id) && !e.key.endsWith(':outcome'));
+  const runOf = e => /^made:(.+):\d+$/.exec(e.key)?.[1];
+  const first = made.some(e => /^(outcome|file):/.test(e.key)) ? null : made.map(runOf).find(Boolean);
+  const filed = new Set(made.filter(e => !/^(outcome|file):/.test(e.key) && (!first || runOf(e) !== first)).map(e => e.body.id));
+  const outcomes = db.filedOutcomes();
+  return {
+    ticketsDone: kids.filter(k => k.stage === 'done').length,
+    filed: filed.size,
+    fixes: Array.isArray(r.fixes) ? r.fixes.length : 0,
+    reviews: db.runsOf(t.id).filter(x => x.job === t.job && x.job !== REPORT_JOB).length,
+    cancelled: kids.filter(k => k.intent === 'cancelled' && k.stage !== 'done').length,
+    outcomesFiled: new Set([t.id, ...ids].flatMap(id => (outcomes.get(id) ?? []).map(o => o.id))).size,
+  };
+}
+
 export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
   const want = outputs.data ?? {};
   const r = outputs[step.from ?? 'report']?.report;
@@ -150,6 +172,7 @@ export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
   else {
     try {
       mendTexts(r);
+      r.work = workCounts(db, db.ticket(ticket.id) ?? ticket, r);
       db.saveReport(r);
       db.clearAlarm(`report:${ticket.id}`);
       return { saved: true, kind: r.kind };
