@@ -7,7 +7,9 @@ import { OPEN_RUN, stageFacts, stageOf, holdsNoWork, producerAsk, PRODUCERS_KEY 
 import { choiceFaults } from './choice-rules.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
 
-const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
+// The owner's classes: only a question of one of these reaches him ('other' is settled by the engine, settleChoice below).
+// 'owner' is a call that is his by its kind: a pick of findings, a plan or report approval, keep or stop a late watch, a hand step.
+const CLASSES = ['money', 'client data', 'brand', 'security', 'accounts', 'deletion', 'release', 'owner', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
 
 // A question is read by a person, so its text is kept readable (owner, 2026-12-09): no run of spaces, at most 24 lines and 4000
@@ -157,8 +159,40 @@ function followsOf(db, ticket) {
   return pictures.length ? { round: prev.round, asked: prev.body.text, said: said.slice(0, QUESTION_CHARS), pictures } : null;
 }
 
+// Only his calls reach him (owner ticket, 2026-12-20). A question of class 'other' is not posted: the engine takes the choice that
+// needs nothing from the owner and can be undone (marked `undoable`, and not `needsOwner`): the suggestion when it is both, else the
+// first choice that is. A question with no such choice, a command for him to run, a report or plan, or one of the engine's own checks
+// (a pick, screen, approval, round cap, watch, status) still goes to him. Returns { choice, why }, or null when he is asked.
+export function settleChoice(q = {}, classes) {
+  if (classOf(q.class, classes) !== 'other') return null;
+  if (q.picks || q.screen || q.approval || q.cap || q.watch || q.missed || q.producers || q.status || commandsOf(q).length || documentsOf(q).length) return null;
+  const ok = (q.choices ?? []).filter(c => c && typeof c === 'object' && c.label && c.undoable === true && c.needsOwner !== true);
+  if (!ok.length) return null;
+  const said = String(q.suggestion ?? '').trim();
+  const named = ok.find(c => c.label.toLowerCase() === said.toLowerCase());
+  return named ? { choice: named.label, why: 'It is the suggestion, it needs nothing from the owner, and it can be undone.' }
+    : { choice: ok[0].label, why: `The suggestion${said ? ` (${said.slice(0, 200)})` : ''} needs the owner or cannot be undone; this is the first choice that needs nothing from the owner and can be undone.` };
+}
+
+// The engine's decision closes the question it just stored, unposted, the way his answer would: the run that waits on it goes on.
+function decide(db, ticket, round, { choice, why }) {
+  const done = db.tx(() => {
+    const q = db.openQuestion(ticket);
+    if (q?.round !== round || !db.addEntry({ ticket, kind: 'decision', round, key: `decided:${ticket}:${round}`, body: { question: q.body.text, choice, why } })) return false;
+    db.addEntry({ ticket, kind: 'answer', round, body: { choice, text: '', note: 'decided by the engine' }, key: `a:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: `You asked: ${[q.body.text, q.body.body].filter(Boolean).join('\n')}\nThe engine decided: ${choice}. ${why}` } });
+    db.refreshStage(ticket);
+    return true;
+  });
+  if (done) db.wake();
+  return done;
+}
+
 export async function raise(db, ticket, q, adapters = {}, { base = '', classes } = {}) {
+  const before = db.entries(ticket, 'question').length;
   const round = ask(db, ticket, { classes, ...q });
+  const pick = round > before ? settleChoice(db.openQuestion(ticket)?.body, classes) : null;
+  if (pick && decide(db, ticket, round, pick)) return round;
   await post(db, ticket, round, adapters, { base });
   return round;
 }
