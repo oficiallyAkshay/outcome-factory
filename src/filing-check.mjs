@@ -22,9 +22,21 @@ export function lineTitleFaults(lines) {
   return out;
 }
 
-// A session ticket serves its line; the engine's own line ticket does not, so a line only it serves is not filed. A cancelled
+// The role the engine marks every ticket it files by itself with (src/child.mjs fileChild).
+export const ENGINE_ROLE = 'engine';
+// A ticket the engine filed by itself: its mark, or (filed before the mark) the title of its own line ticket.
+export const isEngineTicket = c => (c.roles ?? []).includes(ENGINE_ROLE) || (c.labels ?? []).includes(`role:${ENGINE_ROLE}`) || ENGINE_LINE_TICKET.test(c.title ?? '');
+
+// The Done-when line an engine ticket serves when its path names none: the first line of its outcome not yet met, else line 1.
+// An outcome with no lines: null.
+export function engineLine(db, outcome) {
+  const lines = outcome ? db.lines(outcome) : [];
+  return (lines.find(l => l.state !== 'met') ?? lines[0])?.line ?? null;
+}
+
+// A session ticket serves its line; an engine ticket never does, so a line only engine tickets serve is not filed. A cancelled
 // ticket and a gate serve no line.
-const sessionTickets = tickets => tickets.filter(c => c.intent !== 'cancelled' && c.kind !== 'gate' && !ENGINE_LINE_TICKET.test(c.title ?? ''));
+const sessionTickets = tickets => tickets.filter(c => c.intent !== 'cancelled' && c.kind !== 'gate' && !isEngineTicket(c));
 
 // The numbers of the Done-when lines no session ticket serves. lines: [{ line, state? }]; a line already met needs no ticket.
 // The router holds an outcome with any (src/router.mjs holdReason): the engine never writes an outcome's first tickets.

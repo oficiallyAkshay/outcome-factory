@@ -6,6 +6,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { hookSources } from '../adapters/hooks.mjs';
 import { SCHEMAS } from './schema.mjs';
 import { backoff } from './runner.mjs';
+import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
 
 const LIMIT = 1 << 20; // 1 MiB of body at most
 
@@ -102,9 +103,12 @@ export async function escalateAlarms(db, tracker, { count = RECUR.count, hours =
     const body = [`The engine alarm ${key} recovered ${at.length} times in ${hours} hours (from ${new Date(at[0]).toISOString()} to ${new Date(at.at(-1)).toISOString()}).`,
       'Each time the engine recovered by itself, so the repeat was not seen. Find why the alarm keeps firing and fix that cause.',
       `The engine files no other ticket for ${key} while this one is open; once it closes, the count starts again.`].join('\n\n');
-    const { refused: _r, unmapped: _u, stage: _s, ...made } = await tracker.create({ title, body, parent: under, ...(under && into.repo ? { repo: into.repo } : {}), job: tracker.defaultJob ?? 'build', key: `alarm:${key}:${at[0]}` });
+    // The engine's own ticket: it carries the engine mark and the line of its outcome it serves (src/filing-check.mjs).
+    const line = engineLine(db, under), roles = [ENGINE_ROLE];
+    const { refused: _r, unmapped: _u, stage: _s, ...made } = await tracker.create({ title, body, parent: under, ...(under && into.repo ? { repo: into.repo } : {}), job: tracker.defaultJob ?? 'build', roles, key: `alarm:${key}:${at[0]}` });
     db.tx(() => {
-      if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, source: tracker.name ?? made.source ?? 'local' });
+      if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, line, roles, source: tracker.name ?? made.source ?? 'local' });
+      else if (line !== null && db.ticket(made.id).line == null) db.upsertTicket({ id: made.id, source: db.ticket(made.id).source, line });
       db.kv(name, JSON.stringify({ at, ticket: made.id }));
     });
     filed.push(made.id);

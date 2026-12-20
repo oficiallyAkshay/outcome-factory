@@ -71,7 +71,7 @@ test('a finding seen on a state that holds the merged fix files a revert that me
   await apply(look({ measure: 3, state: '1.5.0', holdsFix: true }));
   const revert = db.children('F').find(t => t.title.startsWith('Revert:'));
   assert.ok(revert, 'a revert ticket is filed under the fix outcome');
-  assert.deepEqual(db.ticket(revert.id).roles, [REVERT]);
+  assert.deepEqual(db.ticket(revert.id).roles, [REVERT, 'engine'], 'a revert is the engine\'s own ticket');
   assert.match(revert.body, /Revert pull request 41 \(merge commit abc1234def\)/);
   assert.equal(revert.job, 'build');
   // Its pull request is armed with no merge question.

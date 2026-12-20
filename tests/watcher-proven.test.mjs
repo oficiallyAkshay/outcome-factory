@@ -144,7 +144,7 @@ test('a test watcher on a moved clock files, asks once across a restart, brings 
     await later(LOOK);
     const revert = db.children('F').find(t => t.title?.startsWith('Revert:'));
     assert.ok(revert, 'a fix after which the finding still shows is reverted');
-    assert.deepEqual(db.ticket(revert.id).roles, [REVERT]);
+    assert.deepEqual(db.ticket(revert.id).roles, [REVERT, 'engine'], 'a revert is the engine\'s own ticket');
     assert.ok(askOf('crash-a'), 'and its finding is asked again');
     world.holdsFix = false;
     answer(db, askOf('crash-a'), { round: 1, choice: SKIP });

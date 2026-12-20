@@ -11,7 +11,7 @@ test('a ticket filed under a ticket for his look is for his look too, and merges
   db.upsertTicket({ id: 'P', source: 's', title: 'Review', job: 'review', intent: 'open', roles: ['owner-review'] });
   const adapters = { tracker: local({ db }) };
   const id = await fileChild(db, adapters, 'P', { title: 'Change the page', job: 'build', key: 'k' });
-  assert.deepEqual(db.ticket(id).roles, ['owner-review']);
+  assert.deepEqual(db.ticket(id).roles, ['owner-review', 'engine']); // the engine's own filing carries its mark too
   let armed = 0;
   const { code } = builtins({ ...adapters, github: { armMerge: async () => { armed++; return 'armed'; } } });
   db.startRun({ id: 'r', ticket: id, job: 'build' });

@@ -39,7 +39,7 @@ for each part ([file](reference/file.md)).
   that touch the same code are linked. A link joins two tickets of one outcome, or two outcomes: a ticket that waits on a
   ticket of another outcome is refused, and the fault names the outcome link to use. Before filing, look for an open ticket
   that already does the work. An outcome with a line no ticket serves starts nothing: the engine never writes an outcome's
-  first tickets.
+  first tickets, and a ticket the engine files itself never counts toward a line.
 - **Its work stream.** The tickets' repositories pick the work stream: the one whose repositories hold them all. `stream`
   in the outcome picks one by its id instead.
 - **Into an open outcome.** To add tickets to an outcome that exists, send `"into": "<outcome id>"` in place of `outcome` and `fates`. The tickets
@@ -104,3 +104,8 @@ with no reading, and the owner's Fix it on a watch finding. Each kind is one ent
 it, its title and text, the ticket it goes under, the line it serves and the causes it fixes. One writer builds every one of them
 and files it through the ticket door (`fileChild`). While a fix ticket for the same cause is open, a new finding joins it and files
 no copy. To add a fix kind, add an entry to the index.
+
+Every ticket the engine files by itself (a review's fix, a proof or watch fix, a revert, an alarm's fix) carries the `engine`
+role, kept by the engine and shown in the tracker, and names the Done-when line it serves. The filing check counts only the
+tickets a session filed, so an engine ticket never fills an empty line. A review files its fix tickets only on an outcome that
+passes the filing check.

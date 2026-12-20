@@ -160,11 +160,11 @@ export async function fileFiling(db, adapters, plan, ctx = {}) {
     // The outcome. With no parent there is no ticket to hold its 'made' record, so the engine's own record holds it.
     got.outcome = p.into ?? db.kv(`${K}:outcome`) ?? await fileChild(db, adapters, p.parent, { key: `${K}:outcome`, title: p.title, body: p.body, job: tracker?.parentJob ?? 'review',
       ...(p.repo ? { repo: p.repo } : {}), ...(p.noRepo ? { noRepo: true } : {}), ...(p.stream ? { stream: p.stream } : {}),
-      blockers: p.fates.filter(f => f.fate === 'blocks').map(f => f.outcome) });
+      blockers: p.fates.filter(f => f.fate === 'blocks').map(f => f.outcome), session: true });
     db.kv(`${K}:outcome`, got.outcome);
     for (const t of c.order) {
       const blockers = t.blockers.map(b => got.tickets.get(b) ?? b);
-      got.tickets.set(t.key, await fileChild(db, adapters, got.outcome, { key: `${K}:${t.key}`, title: t.title, body: t.body, repo: t.repo, line: t.line, blockers, job: tracker?.defaultJob ?? 'build' }));
+      got.tickets.set(t.key, await fileChild(db, adapters, got.outcome, { key: `${K}:${t.key}`, title: t.title, body: t.body, repo: t.repo, line: t.line, blockers, job: tracker?.defaultJob ?? 'build', session: true }));
     }
     for (const f of p.fates) {
       if (f.fate === 'waits' && !db.ticket(f.outcome)?.blockers?.includes(got.outcome)) await tracker.block(got.outcome, f.outcome);

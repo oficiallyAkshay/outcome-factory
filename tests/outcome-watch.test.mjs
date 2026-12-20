@@ -210,6 +210,7 @@ test('more with a line at wait files work only for the line not met', async () =
   const tracker = fakeTracker();
   const { code } = builtins({ tracker });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY(['a', 'b']) });
+  filed(db, 'G'); // a review files its fixes only on a fully filed outcome
   const review = { verdict: 'more', lines: [{ line: 1, result: 'wait', next: 60, value: 'v', method: 'm' }, { line: 2, result: 'not met' }],
     tickets: [{ title: 'Push a', line: 1 }] };
   const out = await code['outcome.apply']({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review } });
@@ -223,6 +224,7 @@ test('a line whose engine-made ticket already closed gets no second one: the run
   const { code } = builtins({ tracker });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY(['a', 'b']) });
   db.upsertTicket({ id: 'G-1', source: 's', parent: 'G', line: 2, title: 'Make this true: b', job: 'build', intent: 'closed' });
+  filed(db, 'G'); // a review files its fixes only on a fully filed outcome
   assert.equal(db.ticket('G-1').stage, 'done');
   db.addEntry({ ticket: 'G', kind: 'instruction', key: 'redo:G#2:review/apply:1', body: { text: 'sent back once' } }); // the review was sent back once already
   const review = { verdict: 'more', lines: [{ line: 1, result: 'not met' }, { line: 2, result: 'not met' }] };

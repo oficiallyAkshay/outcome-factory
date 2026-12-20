@@ -36,8 +36,9 @@ test('a filed ticket whose text says "Owner review: yes", or whose plan gives ro
   await fileChild(db, { tracker }, 'G', { key: 'a', title: 'Look at the page', body: 'Owner review: yes\nShow him the page.' });
   await fileChild(db, { tracker }, 'G', { key: 'b', title: 'Another look', body: 'x', roles: ['owner-review'] });
   await fileChild(db, { tracker }, 'G', { key: 'c', title: 'Plain work', body: 'x' });
-  assert.deepEqual(seen.map(t => t.roles ?? []), [['owner-review'], ['owner-review'], []]);
-  assert.deepEqual(await tracker.roles(db.children('G').find(t => t.title === 'Look at the page').id), ['owner-review']);
+  // Each is the engine's own filing, so it carries the engine mark beside its roles (src/child.mjs fileChild).
+  assert.deepEqual(seen.map(t => t.roles ?? []), [['owner-review', 'engine'], ['owner-review', 'engine'], ['engine']]);
+  assert.deepEqual(await tracker.roles(db.children('G').find(t => t.title === 'Look at the page').id), ['owner-review', 'engine']);
 });
 
 test('Linear create writes the role record link for a ticket filed with roles', async () => {

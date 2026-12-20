@@ -33,11 +33,12 @@ test('a design-options ticket the engine files carries the role with no extra st
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', repo: 'r' });
   const a = await fileChild(db, { tracker }, 'G', { key: 'a', ...design });
   const b = await fileChild(db, { tracker }, 'G', { key: 'b', ...plain });
-  assert.deepEqual(seen.map(t => t.roles ?? []), [['owner-review'], []]);
-  assert.deepEqual(db.ticket(a).roles, ['owner-review']);
-  assert.deepEqual(db.ticket(b).roles, []);
-  assert.deepEqual(await tracker.roles(a), ['owner-review']);
-  assert.deepEqual(await tracker.roles(b), []);
+  // Both are the engine's own filings, so each carries the engine mark too (src/child.mjs fileChild).
+  assert.deepEqual(seen.map(t => t.roles ?? []), [['owner-review', 'engine'], ['engine']]);
+  assert.deepEqual(db.ticket(a).roles, ['owner-review', 'engine']);
+  assert.deepEqual(db.ticket(b).roles, ['engine']);
+  assert.deepEqual(await tracker.roles(a), ['owner-review', 'engine']);
+  assert.deepEqual(await tracker.roles(b), ['engine']);
 });
 
 // AST-3002's goal: the owner rules from a written finding. Text that only tells of an earlier ruling, or quotes one, is a build.
