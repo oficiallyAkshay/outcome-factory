@@ -13,6 +13,7 @@ import { proofAuditStep, auditReport, DONE_KEY } from '../src/proof-audit.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { filed } from './fixtures/filed.mjs';
 
 const ROW = 'Reach >= 15 merged PRs; GitHub state of the README pull requests; Event pr.merged';
 const T0 = Date.UTC(2026, 11, 1, 9);
@@ -69,6 +70,7 @@ test('a review that finds a proof line with no Proof row writes one under the li
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 2 }], slots: 2, runbooks: { review: REVIEW }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- 15 README PRs are merged [fifteen]\n      Checked once a day.\n- The page is shown' });
+  filed(db, 'G');
   await c.tick(); await c.settle();
   assert.equal(db.ticket('G').body, `## Done when\n- 15 README PRs are merged [fifteen]\n      Checked once a day.\n      Proof: ${ROW}\n- The page is shown [the-page-is]`);
   assert.equal(db.lines('G')[0].proof.kind, 'Reach');

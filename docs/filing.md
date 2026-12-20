@@ -23,6 +23,8 @@ You see why a ticket is not running without opening it.
 
 - Each line is a short title (2 to 5 words) with the full sentence indented under it.
 - Every line has at least one ticket you file. A ticket the engine writes itself (`Make this true: ...`) does not count.
+  An outcome with a line that no ticket of yours serves starts nothing: no review and no build. It reads "Not fully filed"
+  and names those lines. The engine never writes an outcome's first tickets: the session that shapes it files them.
 - Check a draft before anyone reviews it: `node scripts/check-filing.mjs --draft <file>` (`-` reads stdin). For each `repo:`
   label the draft names, the check asks the running engine and names a label the team lacks, a repository with no key in
   `adapters.repos` and one in no work stream's values. It also names a Proof row with no window, and a Proof row whose source

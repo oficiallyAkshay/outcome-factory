@@ -25,7 +25,7 @@ A ticket whose result is research or a plan does not change the repository. Writ
 
 ## Asking the owner
 
-When this ticket must wait for other tickets to finish first (the owner said to wait, or the work needs theirs), end with `RESULT: {"status":"waiting","result":"<why, in one line>","waitsOn":["<id>"]}`. The engine links them as blockers, ends the run and starts the ticket again once they are done. Never ask the owner whether to wait, and never report a wait as a question.
+When this ticket must wait for other tickets to finish first (the owner said to wait, or the work needs theirs), end with `RESULT: {"status":"waiting","result":"<why, in one line>","waitsOn":["<id>"]}`. The engine links them as blockers, ends the run and starts the ticket again once they are done. A ticket under another outcome links the two outcomes instead, so this whole outcome waits; your branch is kept. Never ask the owner whether to wait, and never report a wait as a question.
 
 When the work belongs in another repository than the one you run in (the ticket names its routes, files or screens there, or the part in this repository is already done and the rest is there), commit nothing and end with `RESULT: {"status":"moved","result":"<why, in one line>","repo":"<repository name>"}`. The engine gives the ticket that repository's label and starts it again there. Never ask the owner which repository, never change the label yourself, and never report a wrong repository as a failure or a question.
 

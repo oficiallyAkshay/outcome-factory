@@ -17,6 +17,7 @@ import { forget, MASK } from '../src/secrets.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { answer } from '../src/questions.mjs';
 import { FIX_IT, SKIP, REVERT, WATCH_MORE, WATCH_STOP } from '../src/watch.mjs';
+import { filed } from './fixtures/filed.mjs';
 
 const VALUE = 'made-up-test-item-value-7f3c', ITEM = { env: 'TEST_ITEM', vault: 'Test', item: 'Test watcher item', field: 'read key' };
 const REVIEW = { id: 'review', steps: [
@@ -86,6 +87,7 @@ test('a test watcher on a moved clock files, asks once across a restart, brings 
   try {
     let { db, c, pass } = engine(file, clock);
     db.upsertTicket({ id: 'W', source: 's', job: 'review', intent: 'open', title: 'Watch the crashes', body: BODY('No crash is seen for 30 days') });
+    filed(db, 'W');
     const asks = () => db.children('F').filter(t => t.kind === 'gate');
     const openAsks = () => asks().filter(t => db.openQuestion(t.id));
     const askOf = fp => openAsks().find(t => t.body.includes(`Finding: ${fp}`))?.id;
@@ -100,6 +102,7 @@ test('a test watcher on a moved clock files, asks once across a restart, brings 
     assert.deepEqual(saw, [VALUE], 'the look read the named test item through the vault reader');
     assert.deepEqual(db.findings('W').map(f => f.state), ['new', 'new']);
     db.upsertTicket({ id: 'F', source: 's', job: 'review', intent: 'open', title: 'Fix the watched crashes', body: BODY('Each crash the owner picks is fixed') });
+    filed(db, 'F');
     await later(LOOK);
     assert.equal(looks(), 2);
     assert.equal(db.runsOf('F').length, 0, 'the fix outcome is held, not reviewed');

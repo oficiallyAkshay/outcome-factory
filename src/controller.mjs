@@ -2,7 +2,7 @@
 // A tick never waits on a job. Each job runs in its own process when `process` is set (in this process otherwise),
 // renews its claim with a heartbeat, and writes its own end state. A run whose job died resumes at its first
 // unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
-import { unstick } from './unstick.mjs';
+import { unstick, unfiledPass } from './unstick.mjs';
 import { reapJob } from './proc-start.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -509,6 +509,8 @@ export function createController(db, cfg) {
     // Live Proof rows whose evidence nothing produces are asked about once, one question per outcome, after the proof audit is done,
     // so the rows it wrote are checked too (src/proof-audit.mjs).
     if (db.kv(DONE_KEY) !== null) try { await bound(producerPassStep(db, adapters, { parentJob: adapters.tracker?.parentJob, machines: rules.filing?.machines })); } catch (e) { log(`proof producers not checked: ${e.message ?? e}`); }
+    // Once, the open outcomes not fully filed when the engine stopped writing first tickets are named in one question (src/unstick.mjs).
+    try { await bound(unfiledPass(db, adapters, rules)); } catch (e) { log(`unfiled outcomes not named: ${e.message ?? e}`); }
     // Once, the live Proof rows of every open outcome are rewritten by the short-check rules, each change listed on its outcome.
     try { await bound(cadencePassStep(db, adapters, { parentJob: adapters.tracker?.parentJob })); } catch (e) { log(`proof rows not shortened: ${e.message ?? e}`); }
     // The proof audit runs beside the tick, one outcome at a time, until every open outcome is audited once (src/proof-audit.mjs).

@@ -24,6 +24,8 @@ function world(agent) {
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- Site ships the new page\n      Only the later delivery makes it true.\n- Old page stays\n      Nothing breaks.' });
   db.upsertTicket({ id: 'L', source: 's', job: 'review', intent: 'open', blockers: ['G'], body: '## Done when\n- Delivery is made\n      The later outcome makes it.' });
   db.upsertTicket({ id: 'L-1', source: 's', job: 'build', parent: 'L', intent: 'open', line: 1 });
+  // Fully filed: finished session tickets serve G's lines, so its review is the one after the build (the engine writes no first tickets).
+  for (const line of [1, 2]) db.upsertTicket({ id: `G-S${line}`, source: 's', job: 'build', parent: 'G', intent: 'closed', repo: 'r', line, title: `Build line ${line}` });
   return { db, c };
 }
 const review = extra => ({ status: 'done', result: 'line 1 needs the later delivery', verdict: 'more',
@@ -40,7 +42,7 @@ test('a ticket blocked by a later outcome that waits on this one is sent back, t
   const said = db.entries('G', 'instruction').map(e => e.body.text).filter(Boolean);
   assert.equal(said.length, 1, 'sent back once');
   assert.match(said[0], /Ticket 1 \("Ship the new page"\) waits on work of L, and L already waits on this outcome/);
-  assert.equal(db.children('G').filter(k => k.kind !== 'gate').length, 0, 'nothing filed under the earlier outcome');
+  assert.equal(db.children('G').filter(k => k.kind !== 'gate' && !k.id.startsWith('G-S')).length, 0, 'nothing filed under the earlier outcome');
   const t = later(db);
   assert.ok(t, 'filed under the later outcome');
   assert.deepEqual(t.blockers, ['L-1'], 'it keeps its wait: inside one outcome it rings nothing');
@@ -67,7 +69,7 @@ test('a blocker in an outcome that does not wait on this one files here as befor
   db.upsertTicket({ id: 'L', source: 's', blockers: [] });
   await c.tick(); await c.settle();
   assert.equal(db.entries('G', 'instruction').filter(e => e.body.text).length, 0);
-  const mine = db.children('G').filter(k => k.kind !== 'gate');
+  const mine = db.children('G').filter(k => k.kind !== 'gate' && !k.id.startsWith('G-S'));
   assert.equal(mine.length, 1);
   assert.deepEqual(mine[0].blockers, [], 'the link crosses two outcomes: it is not made card to card');
   assert.ok(db.ticket('G').blockers.includes('L'), 'the outcome link is on in its place');
@@ -82,4 +84,15 @@ test('the draft check flags a Done-when line only a later outcome could meet', (
   const run = spawnSync(process.execPath, [script, '--draft', '-'], { input: draft, encoding: 'utf8' });
   assert.equal(run.status, 1);
   assert.match(run.stdout, /draft: line 1 only a later outcome's ticket could meet \("OSS-12"\)/);
+});
+
+test('a review ticket that needs a ticket of another outcome, with no loop, is filed here and the outcomes are linked', async () => {
+  const { db, c } = world((db, { ticket }) => (ticket.id === 'G' ? review({ blockedBy: ['H-1'] }) : hold));
+  db.upsertTicket({ id: 'H', source: 's', job: 'review', intent: 'open', body: '## Done when\n- Other work\n      Another outcome.' });
+  db.upsertTicket({ id: 'H-1', source: 's', job: 'build', parent: 'H', intent: 'open', line: 1 });
+  await c.tick(); await c.settle();
+  const [t] = db.children('G').filter(k => k.kind !== 'gate');
+  assert.ok(t, 'filed under this outcome');
+  assert.deepEqual(t.blockers, [], 'no ticket link across outcomes');
+  assert.deepEqual(db.ticket('G').blockers, ['H'], 'the whole outcome waits on the other');
 });

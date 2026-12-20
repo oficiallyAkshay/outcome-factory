@@ -10,6 +10,7 @@ import { layoutOf } from '../src/lanes.mjs';
 import { dueOf, watchHold, lookKey, WATCH_MORE, WATCH_STOP } from '../src/watch.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
 import { answer } from '../src/questions.mjs';
+import { filed, isSession } from './fixtures/filed.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -41,6 +42,7 @@ function install(answers, { lines = ['Outcome G-7 meets all its lines'] } = {}) 
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: BODY(lines) });
+  filed(db, 'G');
   const reviews = () => db.runsOf('G').length;
   const pass = async (n = 4) => { for (let i = 0; i < n; i++) { await c.tick(); await c.settle(); } };
   return { db, clock, c, tracker, seen, reviews, pass };
@@ -55,7 +57,7 @@ test('a review answering wait files no work, ends its run and leaves the outcome
   const run = db.runsOf('G')[0];
   assert.equal(run.state, 'done', 'the run ended');
   assert.deepEqual(tracker.made, [], 'a wait files no work, not even fallback work');
-  assert.deepEqual(db.children('G'), []);
+  assert.deepEqual(db.children('G').filter(k => !isSession(k)), []);
   assert.equal(db.lines('G')[0].state, 'wait');
   assert.equal(db.lines('G')[0].method, 'sqlite3 read-only: lines of G-7 by state');
   assert.equal(db.lines('G')[0].next, T0 + 240 * MIN);

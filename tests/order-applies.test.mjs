@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
+import { filed } from './fixtures/filed.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
 const T = (id, outcome, o = {}) => ({ id, source: 'test', job: 'build', outcome, repo: 'x', ...o });
@@ -202,6 +203,7 @@ test('a one-slot lane where a running review files a child outcome across an eng
   const db = open(':memory:', { now: clock() });
   const heads = ['A', 'B', 'C'];
   for (const id of heads) db.upsertTicket({ id, source: 'test', job: 'review', repo: id.toLowerCase(), labels: ['stream:audits'], body: '## Done when\n- Rounds keep running\n' });
+  for (const id of heads) filed(db, id, 1, { source: 'test', repo: id.toLowerCase() });
   heads.forEach((o, order) => db.placeOutcome(o, { order }));
   const review = { id: 'review', steps: [{ id: 'judge', kind: 'agent', index: '/review.md' }, { id: 'apply', kind: 'code', run: 'apply' }] };
   const gates = new Map();
