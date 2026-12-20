@@ -17,6 +17,7 @@ import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
 import { diagnose, fileFix } from './diagnose.mjs';
+import { releaseAsk, releaseCame } from './release-wait.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -258,6 +259,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       const a = db.entries(ticket.id, 'answer').find(x => x.round === prior.output.asked);
       if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${prior.output.asked}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text) } });
     }
+    // A step that waited for a self-updating tool's release (src/release-wait.mjs) is told what the updater pass read, and asks no second wait.
+    const released = prior?.state === 'waiting' && prior.output?.release?.read !== undefined ? prior.output.release : null;
+    if (released) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `release:${run}:${sid}`, body: { text: releaseCame(released) } });
     let tries = 0;
     const dirOf = async () => adapters.agent?.dir?.({ run, ticket });
     // Findings held while the agent was asked for their pictures: a second pass that fails or reports none never loses them.
@@ -499,6 +503,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `moved:${run}:${sid}`, body: { text: `Moved from ${ticket.repo ?? 'no repository'} to ${to}${e.moved.reason ? `: ${String(e.moved.reason).slice(0, 500)}` : ''}` } });
           db.setStep(run, sid, 'done', { movedTo: to });
           return { state: 'withdrawn', step: sid, moved: to };
+        }
+        // A question of how a version of a self-updating tool reaches its machine is no question: the step waits for the next
+        // updater pass (src/release-wait.mjs), which reads the version back and resumes it. Nothing is posted.
+        const release = e?.blocked && step.kind === 'agent' && !released ? releaseAsk(e.question, rules.updaters) : null;
+        if (release) {
+          db.addEntry({ ticket: ticket.id, kind: 'note', key: `waits-release:${run}:${sid}`, body: { text: `Waits for ${release.tool} ${release.version} on ${release.machine}: its updater brings it, so nothing is asked. ${String(e.question.text).slice(0, 300)}` } });
+          db.setStep(run, sid, 'waiting', { release, question: e.question.text });
+          return { state: 'waiting', step: sid, release };
         }
         if (e?.blocked && e.question?.text) {
           const { files = [], attachments: kept = [], lost = [], ...q } = e.question;

@@ -104,6 +104,7 @@ function edits(work) {
     companions: () => ({ cleanup: 'none' }),
     update: () => ({ auto: false, everyHours: 400 }),
     strays: () => ({ everyHours: 400 }),
+    updaters: () => [{ tool: 'tp', machine: 'dev Mac', version: 'tp --version' }],
     pullEverySeconds: () => 120,
     pullBackoffSeconds: () => 60,
     pullBackoffMaxMinutes: () => 20,

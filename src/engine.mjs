@@ -78,6 +78,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     generated: a.github?.generated,
     ...(a.repos && { repos: names, repoInfo: repoMap }),
     agentBase: a.agent?.base, agentRemote: a.agent?.remote,
+    ...(cfg.updaters?.length && { updaters: cfg.updaters }),
   };
   const out = screened(adapters, { screen: rules.screen, db });
   const { code, waits } = await allSteps(cfg, out, { ...rules, policy: pol });
