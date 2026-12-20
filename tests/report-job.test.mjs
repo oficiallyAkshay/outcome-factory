@@ -124,6 +124,22 @@ test('an owner order the report leaves out is sent back once, then saved as a co
   assert.deepEqual(db.report('G').constraints, [{ text: 'Keep the old command working.', result: 'Not checked: the report did not say whether this held.' }]);
 });
 
+test('the saved report holds the building time of its runs, read from the board, and the release the agent found', async () => {
+  const rel = [{ package: 'pkg', version: '0.1.0' }];
+  const { db, c } = world([id => ({ ...full(id), buildingMs: 1, changed: { ...full(id).changed, releases: rel } })]);
+  await c.tick();
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'C1', source: 's', parent: 'G', title: 'Publish [package-out]', job: 'build', intent: 'open', line: 1 });
+  assert.ok(await drive(c, db, () => db.report('G')), 'a report is saved');
+  const runs = ['G', 'C1'].flatMap(id => db.runsOf(id)).filter(r => r.job !== REPORT_JOB);
+  assert.ok(runs.length >= 2 && runs.every(r => r.ended != null));
+  const r = db.report('G');
+  assert.equal(typeof r.buildingMs, 'number');
+  assert.ok(r.buildingMs !== 1, 'the agent\'s own value is replaced by the board\'s');
+  assert.ok(r.buildingMs <= Math.max(...runs.map(x => x.ended)) - Math.min(...runs.map(x => x.started)));
+  assert.deepEqual(r.changed.releases, rel);
+});
+
 test('a cancelled outcome gets a saved short report with no impact', async () => {
   const { db, c, seen } = world([short]);
   await c.tick();

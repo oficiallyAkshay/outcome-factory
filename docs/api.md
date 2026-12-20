@@ -244,6 +244,9 @@ tickets cancelled and not done) and `outcomesFiled` (new outcomes filed by the o
 Its `constraints` (`{text, result}`) list the owner's orders on the outcome and its child tickets (his notes the engine read
 as instructions), each with whether it held and why; an order the report's agent left out after one send-back has the result
 "Not checked: the report did not say whether this held.". An outcome with no order may have no `constraints`.
+Its `buildingMs`, read from the board the same way, is the time the runs of the outcome and its child tickets worked, from
+each start to its end, overlaps counted once and the report's own runs left out. The release the header shows is the first of
+`changed.releases` (`package`, `version`), which the report's agent reads from npm or GitHub.
 
 ## Notes
 
