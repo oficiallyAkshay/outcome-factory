@@ -443,9 +443,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   };
   const cache = new Map();
   // Lines by outcome, in line order, for the outcomes the WHERE clause picks.
-  const linesBy = where => {
+  // The whole list reads past the view (allRead): its memo keeps the answer, and its rows (two for each ticket on a live board) went over
+  // the view's cap of 5,000 rows, so each build copied every row and then emptied the view of every other read (2026-12-20: half the
+  // cost of a whole-list build on a board of 3,200 tickets).
+  const linesSql = where => `SELECT outcome, ${LINE_COLS} FROM lines ${where} ORDER BY outcome, line`;
+  let allRead = null;
+  const linesBy = (where, read = st(linesSql(where))) => {
     const out = new Map();
-    for (const { outcome, ...line } of st(`SELECT outcome, ${LINE_COLS} FROM lines ${where} ORDER BY outcome, line`).all()) (out.get(outcome) ?? out.set(outcome, []).get(outcome)).push(lineRow(line));
+    for (const { outcome, ...line } of read.all()) (out.get(outcome) ?? out.set(outcome, []).get(outcome)).push(lineRow(line));
     return out;
   };
   const reads = { prepare: sql => st(sql) }; // the view, for the readers that take a database (src/stage.mjs)
@@ -708,7 +713,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     watched: () => linesBy(`WHERE outcome IN (SELECT outcome FROM lines WHERE state='wait')`),
     // The lines of every outcome, by outcome: a whole ticket list's one read of them, kept until a line is written (a step or act
     // write builds the list again but changes no line). Shared: a reader does not change it.
-    allLines: () => memo('allLines', ['lines'], () => linesBy('')),
+    allLines: () => memo('allLines', ['lines'], () => linesBy('', allRead ??= db.prepare(linesSql('')))),
     // The findings the looks of an outcome saw, and one written whole (src/watch.mjs decides its state).
     findings: outcome => st('SELECT fingerprint, title, detail, measure, seen, state, skipMeasure, fix, fixedIn, looks, impact, skipImpact, grp, cause, root, at FROM watch_findings WHERE outcome=? ORDER BY fingerprint').all(outcome)
       .map(f => ({ ...f, impact: f.impact ? JSON.parse(f.impact) : null, skipImpact: f.skipImpact ? JSON.parse(f.skipImpact) : null, root: f.root ? JSON.parse(f.root) : null })),

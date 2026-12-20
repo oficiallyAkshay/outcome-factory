@@ -4,7 +4,8 @@
 // job only read that no answer had come. One run, or three, is running: each job (this process, on its own database connection, as
 // a job process does) writes what its agent does every few seconds and a step now and then, and the app reads the board. The engine
 // runs in a child process, so its CPU time is its own. Besides the idle bar, the live load has a budget that does not depend on the
-// machine: an act write never builds the ticket list again (live 0.47.1 with 3 jobs: built again by most reads, 15 percent busy).
+// machine: an act write, or the write of a running step, never builds the ticket list again (live 0.47.1 with 3 jobs: built again by
+// most reads, 15 percent busy; main after pull request 427: built again by each step write, 10.6 percent busy with one job on CI).
 // Raise the bar by environment variable to see the test fail: OF_REPLAY_IDLE_MIN=1 node --test tests/serve-idle-replay.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -234,9 +235,12 @@ for (const jobs of [1, 3]) test(`the live client load (18 connections, 3 change 
   report(r, `${jobs} job(s), 3 pages, ${reads} whole-board reads, ${r.builds} list builds, ${r.steps} step writes`);
   assert.equal(r.waiting, 22, 'the 22 runs still wait');
   assert.ok(reads >= 3, `each page read the board (${reads} reads)`);
-  // The budget that does not depend on the machine: an act write changes no reason, lane or order, so only a step write (and the
-  // first read) builds the ticket list again; the acts of all the jobs reuse it (live 2026-12-20: built again by most reads).
-  assert.ok(r.builds <= r.steps + 1, `the ticket list was built ${r.builds} times for ${r.steps} step writes in the window: an act write built it again`);
+  // The budget that does not depend on the machine: an act write, and a step write that leaves every waiting step and every run that
+  // only re-checks a wait as it was, change no reason, lane or order, so only the first read builds the ticket list; the acts and
+  // steps of all the jobs reuse it (live 2026-12-20: built again by most reads; on main after pull request 427, built again by each
+  // running step write, two builds a window and 10.6 percent busy with one job on the CI Mac).
+  assert.ok(r.steps >= 1, 'a job wrote a step in the window');
+  assert.ok(r.builds <= 1, `the ticket list was built ${r.builds} times for ${r.steps} step writes in the window: an act or a running step write built it again`);
   assert.ok(r.idle >= IDLE_MIN, `the engine was busy ${(r.busy * 100).toFixed(1)} percent of the window (${r.ticks} ticks, ${reads} whole-board reads): idle under ${IDLE_MIN * 100} percent`);
 });
 

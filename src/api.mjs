@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
-import { explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
+import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey } from './router.mjs';
 import { ringOf, ringText } from './ring.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
 import { readLayout, writeItem } from './layout.mjs';
@@ -220,13 +220,19 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // per memo, so the list pages and the lane and stats polls read no ticket between two board changes.
   // The memo also outlives the writes that changed only what a running agent does now (a run's act, written up to every 1.5 s by each
   // agent, and each one sends every window a board read): no reason, lane or order reads it, so only `now` and the rows that show it
-  // are made again. A write to any other table, or to any other field of a run, builds the memo again.
+  // are made again. So does a step write that leaves the waiting steps as they were (stepSig below). A write to any other table, to
+  // any other field of a run, or to a waiting step, builds the memo again.
   let placeMemo = null;
   const MEMO_MS = 30_000;
   const ACT_ONLY = new Set(['act', 'act_at', 'change', 'claim_until']);
   const runSig = r => JSON.stringify(Object.entries(r).filter(([k]) => !ACT_ONLY.has(k)));
-  const actsOnly = (m, change) => db.topChange('runs') === Number(change) && ['tickets', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'].every(t => db.topChange(t) <= m.change)
-    && db.changesAfter('runs', m.change).every(r => m.runs.get(r.id) === runSig(r));
+  // A step write is read the same way: the list reads steps only through the waiting steps (a reason names what a wait reads) and the
+  // runs that only re-check a wait (they hold no slot in the start plan). A running job writes its step about every 30 s, and each
+  // write built the board again (main after pull request 427: two builds in each 10 s with one job, 10.6 percent busy on the CI Mac).
+  const stepSig = () => JSON.stringify([[...checkingRuns(db)].sort(), db.raw.prepare("SELECT run, id, output, at FROM steps WHERE state='waiting' ORDER BY run, id").all()]);
+  const actsOnly = (m, change) => Math.max(db.topChange('runs'), db.topChange('steps')) === Number(change)
+    && ['tickets', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'].every(t => db.topChange(t) <= m.change)
+    && db.changesAfter('runs', m.change).every(r => m.runs.get(r.id) === runSig(r)) && (db.topChange('steps') <= m.change || stepSig() === m.steps);
   const placeCtx = () => {
     const change = db.meta('change'), paused = isPaused(), at = Date.now();
     if (placeMemo && placeMemo.paused === paused && placeMemo.L === L && at - placeMemo.at < MEMO_MS) {
@@ -243,7 +249,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     }
     const all = db.tickets();
     const ctx = { all, B: board(db, L, all), isHead: headTest(), why: explainer(db, L, { paused, all }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
-    placeMemo = { change, paused, L, at, ctx, runs: new Map(db.openRuns().map(r => [r.id, runSig(r)])) };
+    placeMemo = { change, paused, L, at, ctx, runs: new Map(db.openRuns().map(r => [r.id, runSig(r)])), steps: stepSig() };
     return ctx;
   };
   // The whole list reads every outcome's lines in one query, not one per ticket.
