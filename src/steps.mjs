@@ -10,6 +10,7 @@ import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, appendLines } from './outcome-file.mjs';
 import { withKey, withProofRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
+import { ENGINE_LINE_TICKET } from './filing-check.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
@@ -692,8 +693,7 @@ function lastRepoOf(db, outcome, line, repos) {
 // A line the engine already filed its own ticket for, and that ticket closed with the line still not met, gets no second one: that
 // ticket had nothing it could do (OSS-2402 filed "Make this true: One question per finding" three times in 20 minutes while the line
 // waited on findings that only another line can bring, 2026-12-12). The review must name the work or the wait itself.
-const LINE_TICKET = /^Make this true: /;
-export const engineTried = (db, outcome, line) => db.children(outcome).some(k => k.stage === 'done' && LINE_TICKET.test(k.title ?? '') && [k.line].flat().includes(line));
+export const engineTried = (db, outcome, line) => db.children(outcome).some(k => k.stage === 'done' && ENGINE_LINE_TICKET.test(k.title ?? '') && [k.line].flat().includes(line));
 function untried(db, outcome, run, lines) {
   const tried = lines.filter(l => engineTried(db, outcome, l.line));
   if (tried.length) db.addEntry({ ticket: outcome, kind: 'note', key: `tried:${run}`, body: { text: `No new ticket for line${tried.length > 1 ? 's' : ''} ${tried.map(l => l.line).join(', ')}: the engine's own ticket for ${tried.length > 1 ? 'them' : 'it'} already closed and the line is still not met. The next review names the work or what it waits on.` } });

@@ -9,7 +9,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { doneWhenDetail } from '../src/stage.mjs';
 import { statusMap } from '../adapters/tracker/core.mjs';
-import { problems, draftProblems, saveProblems } from '../scripts/check-filing.mjs';
+import { draftProblems, saveProblems } from '../scripts/check-filing.mjs';
+import { checkFiling } from '../src/filing-check.mjs';
 
 const script = fileURLToPath(new URL('../scripts/check-filing.mjs', import.meta.url));
 
@@ -17,7 +18,8 @@ const read = p => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const guide = read('docs/filing.md');
 const example = name => guide.match(new RegExp(`<!-- example:${name} -->\\n\`\`\`markdown\\n([\\s\\S]*?)\`\`\``))[1];
 
-const head = { id: 'A-1', title: 'Parent: x', lane: 'l', body: example('outcome') };
+const head = { id: 'A-1', title: 'Parent: x', body: example('outcome') };
+const problems = (h, kids) => checkFiling(h, kids, { streamOf: () => ({ id: 'l', mode: 'live' }), repos: ['r'] }).faults.map(f => `${f.ticket}: ${f.text}`);
 const child = (id, line) => ({ id, title: 't', intent: 'open', job: 'build', line, labels: ['repo:r'], body: example('ticket') });
 
 test('the guide examples pass the checker', () => {
@@ -27,7 +29,7 @@ test('the guide examples pass the checker', () => {
 
 test('the checker names a missing ticket, label and line', () => {
   const found = problems(head, [{ ...child('A-2', null), labels: [] }]).join('\n');
-  for (const want of ['line 1 has no ticket', 'one repo: label', 'must serve one line']) assert.ok(found.includes(want), want);
+  for (const want of ['line 1 "Waits are visible" has no session ticket', 'one repo: label', 'must serve one line']) assert.ok(found.includes(want), want);
 });
 
 // A child read as the tracker adapter reads it: Linear's Backlog maps to held, its Todo (type unstarted) to open.
@@ -39,8 +41,8 @@ test('a child filed in Backlog fails the check, and the same child in Todo passe
   assert.deepEqual(problems(head, [child('A-2', 1), filedIn('Todo', 'unstarted')]), []);
 });
 
-test('an outcome filed with no ticket passes', () => {
-  assert.deepEqual(problems(head, []), []);
+test('an outcome filed with no ticket fails on each line', () => {
+  assert.deepEqual(problems(head, []), ['A-1: line 1 "Waits are visible" has no session ticket', 'A-1: line 2 "Questions are named" has no session ticket']);
 });
 
 test('the skill points to the guide and the checker, and checks the draft before filing', () => {

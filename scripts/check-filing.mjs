@@ -11,19 +11,11 @@ import { pathToFileURL } from 'node:url';
 import { doneWhenDetail, tieOf } from '../src/stage.mjs';
 import { statusKey } from '../adapters/tracker/core.mjs';
 import { readProof, producerFault, cadenceFault, TICKET_ID } from '../src/proof.mjs';
+import { lineTitleFaults, looseFaults } from '../src/filing-check.mjs';
 
 const OPEN = ['open', 'held'];
 const labelsOf = t => (t.labels ?? []).filter(l => l.startsWith('repo:'));
-
-// Each Done-when line is a 2 to 5 word title with its sentence indented under it; a bare requirement is no line.
-function lineProblems(lines, say) {
-  lines.forEach((l, i) => {
-    const words = l.text.split(/\s+/).length;
-    if (words > 5) say(`line ${i + 1} title is over 5 words: "${l.text}"`);
-    if (words < 2) say(`line ${i + 1} title is under 2 words`);
-    if (!l.detail) say(`line ${i + 1} has no description under it`);
-  });
-}
+const lineProblems = (lines, say) => lineTitleFaults(lines).forEach(f => say(f.text));
 
 // A line only a later outcome's ticket could meet: it names another ticket by its id, or waits for another outcome. Its step belongs
 // on that later outcome, with the line: filed here, the two outcomes would wait on each other (2026-12-19).
@@ -67,40 +59,6 @@ export function draftProblems(text, live = null) {
     const t = `${l.text} ${said}`, hit = (t.match(TICKET_ID) ?? t.match(LATER))?.[0];
     if (hit) say(`line ${i + 1} only a later outcome's ticket could meet ("${hit}"): put that step and this line on the later outcome`);
   });
-  return out;
-}
-
-export function problems(head, children) {
-  const out = [];
-  const say = (id, what) => out.push(`${id}: ${what}`);
-  const lines = doneWhenDetail(head.body);
-  if (!/^\s*parent:/i.test(head.title)) say(head.id, 'title does not start with "Parent:"');
-  if (!lines.length) say(head.id, 'no "Done when" list');
-  if (!head.lane) say(head.id, 'in no work stream');
-  // An outcome with no ticket yet is complete: the engine writes its tickets.
-  const live = children.filter(c => c.intent !== 'cancelled' && c.kind !== 'gate');
-  const served = c => [c.line].flat().filter(Boolean);
-  lineProblems(lines, what => say(head.id, what));
-  lines.forEach((l, i) => {
-    if (live.length && !live.some(c => served(c).includes(i + 1))) say(head.id, `line ${i + 1} has no ticket`);
-  });
-  for (const c of live.filter(c => OPEN.includes(c.intent) && !/^\s*parent:/i.test(c.title))) {
-    // A child filed in a tracker state the engine does not run (Backlog, Triage, an unmapped one) is held: it never starts.
-    if (c.intent === 'held') say(c.id, `is held${c.unmapped ? ` in "${c.unmapped}"` : ''}, a state the engine never runs: move it to Todo`);
-    if (labelsOf(c).length !== 1) say(c.id, `needs one repo: label, has ${labelsOf(c).length}`);
-    else if (!c.job) say(c.id, 'the engine will not run it: is the repository in the config?');
-    if (served(c).length !== 1) say(c.id, `must serve one line, serves ${served(c).length}`);
-    if (!doneWhenDetail(c.body).length) say(c.id, 'no "Done when" list');
-  }
-  return out;
-}
-
-// A work ticket outside any checked outcome still needs a repository the engine runs: with none it waits as a question.
-export function looseProblems(t) {
-  const out = [];
-  if (t.job === 'review' || t.kind === 'gate') return out;
-  if (labelsOf(t).length !== 1) out.push(`${t.id}: needs one repo: label, has ${labelsOf(t).length}`);
-  else if (!t.job) out.push(`${t.id}: the engine will not run it: is the repository in the config?`);
   return out;
 }
 
@@ -177,25 +135,25 @@ async function main(ids) {
     if (!r.ok) throw new Error(`${path}: ${r.status} (a new ticket can take a few seconds to be read)`);
     return r.json();
   };
-  const all = [];
-  for (let page; page?.length !== 0; all.push(...page)) page = await get(`/api/tickets?limit=100&offset=${all.length}`);
   let bad = 0;
   if (ids[0] === '--board') {
+    const all = [];
+    for (let page; page?.length !== 0; all.push(...page)) page = await get(`/api/tickets?limit=100&offset=${all.length}`);
     const open = all.filter(t => OPEN.includes(t.intent));
     const heads = open.filter(t => /^\s*parent:/i.test(t.title) && all.some(k => k.parent === t.id));
     const loose = open.filter(t => !/^\s*parent:/i.test(t.title) && t.kind !== 'gate' && !heads.some(h => h.id === t.parent));
     const found = [];
-    for (const t of loose) { const full = await get(`/api/tickets/${t.id}`); found.push(...looseProblems(full)); }
+    for (const t of loose) found.push(...looseFaults(await get(`/api/tickets/${t.id}`)).map(f => `${f.ticket}: ${f.text}`));
     ids = heads.map(h => h.id);
     bad += found.length;
     if (found.length) console.log(found.join('\n'));
   }
+  // The rules are the engine's (src/filing-check.mjs): this prints what GET /api/filing/check/:outcome returns.
   for (const id of ids) {
-    const head = await get(`/api/tickets/${id}`);
-    const children = await Promise.all(all.filter(t => t.parent === id).map(t => get(`/api/tickets/${t.id}`)));
-    const found = problems(head, children);
-    bad += found.length;
-    console.log(found.length ? found.join('\n') : `${id}: ok`);
+    const { faults, notes } = await get(`/api/filing/check/${encodeURIComponent(id)}`);
+    bad += faults.length;
+    for (const n of notes) console.log(`${n.ticket}: note: ${n.text}`);
+    console.log(faults.length ? faults.map(f => `${f.ticket}: ${f.text}`).join('\n') : `${id}: ok`);
   }
   if (bad) process.exitCode = 1;
 }
