@@ -1,0 +1,1 @@
+A plan that adds tickets into an existing outcome (`into`) is checked against the labels of that outcome's team. Before, the check read the default team's labels, so a filing into an outcome of another team (such as the Nit fixes outcome) was refused with "label repo:... is missing on team". The plan form `into` is now written in the filing guide and the file command page.

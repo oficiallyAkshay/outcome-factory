@@ -42,6 +42,9 @@ for each part ([file](reference/file.md)).
   first tickets, and a ticket the engine files itself never counts toward a line.
 - **Its work stream.** The tickets' repositories pick the work stream: the one whose repositories hold them all. `stream`
   in the outcome picks one by its id instead.
+- **Into an open outcome.** To add tickets to an outcome that exists, send `"into": "<outcome id>"` in place of `outcome` and `fates`. The tickets
+  go under that outcome, in its team, by the same rules; `line` counts the outcome's Done-when lines (1 is the first), and a ticket's
+  title ends with its line's key. Small fixes go this way into the Nit fixes outcome.
 - **Fates.** Every other open outcome of that work stream gets one `fates` row: `keep` (they do not touch), `blocks` (the new
   outcome waits on it) or `waits` (it waits on the new outcome).
 - **Proof rows.** A Proof row in a line's detail says what produces its evidence: the ticket that must produce it, by its id,

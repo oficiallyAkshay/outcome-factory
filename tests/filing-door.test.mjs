@@ -29,11 +29,11 @@ const plan = (o = {}) => ({
 });
 const auth = { authorization: 'Bearer made-up', 'content-type': 'application/json' };
 
-async function engine({ create = null, seed = () => {} } = {}) {
+async function engine({ create = null, seed = () => {}, labels = null } = {}) {
   const db = open();
   seed(db);
   const board = local({ db });
-  const tracker = create ? { ...board, create: t => create(t, board) } : board;
+  const tracker = { ...board, ...(create ? { create: t => create(t, board) } : {}), ...(labels ? { labels } : {}) };
   const srv = createApi(db, { tracker, lanes, repos: { r: {} }, token: 'made-up', log: () => {} }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
@@ -140,5 +140,18 @@ test('a closed work ticket with an open child needs no fate and the plan passes;
     assert.deepEqual(r.notes.filter(n => n.rule === 'fate'), [{ ticket: 'C-1', rule: 'fate', text: 'C-1 is open under W-1, which is closed: it needs no fate, read it' }]);
     const { receiptText } = await import('../src/filing-door.mjs');
     assert.match(receiptText(r), /^note C-1: C-1 is open under W-1, which is closed: it needs no fate, read it$/m);
+  } finally { srv.close(); }
+});
+
+test('a plan into an outcome reads the tracker labels of that outcome\'s team, not the default team', async () => {
+  const asked = [];
+  const { srv, send } = await engine({
+    labels: async team => { asked.push(team); return { team, labels: team === 'OSS' ? ['repo:r'] : [] }; },
+    seed: db => db.upsertTicket({ id: 'O-5', source: 't', title: 'Parent: nits', body: '## Done when\n\n- A line\n      It is done.\n', job: 'review', intent: 'open', labels: ['stream:of'], repo: 'r', team: 'OSS' }),
+  });
+  try {
+    const r = await send({ key: 'into-team', into: 'O-5', tickets: [{ key: 'a', title: 'A nit [a-line]', body: 'Fix it.', done: ['It is fixed, with a test.'], repo: 'r', line: 1 }] });
+    assert.deepEqual(asked, ['OSS']);
+    assert.ok(!r.faults.some(f => /label/.test(f.text)), JSON.stringify(r.faults));
   } finally { srv.close(); }
 });
