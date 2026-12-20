@@ -48,3 +48,28 @@ test('list-reads-board-once: an agent act write keeps the board read and the lis
     assert.ok(reads > once, 'a run state change reads the board again');
   } finally { srv.close(); }
 });
+
+// A running job writes its step about every 30 s, and each write built the board again (main after pull request 427: two builds in
+// each 10 s with one job). A step write that leaves every waiting step as it was changes no reason, lane or order: the board read
+// stays, and the list shows the new step. A step that starts to wait reads the board again, so the reasons say what it waits for.
+test('list-reads-board-once: a running step write keeps the board read; a step that starts to wait reads it again', async () => {
+  const db = open();
+  for (let i = 0; i < 30; i++) db.upsertTicket({ id: `T-${i}`, source: 't', job: 'build', intent: 'open' });
+  db.startRun({ id: 'T-0#1', ticket: 'T-0', job: 'build', lane: 'm', ttl: 86_400_000, owner: 'job' });
+  db.setStep('T-0#1', 'build/code', 'running');
+  let reads = 0; const tickets = db.tickets.bind(db); db.tickets = (...a) => (reads++, tickets(...a));
+  const srv = createApi(db, {}).listen(0, '127.0.0.1'); await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const now = async () => (await (await fetch(`${base}/api/tickets?limit=100`)).json()).find(t => t.id === 'T-0').now;
+  try {
+    assert.equal((await now()).step, 'build/code');
+    const once = reads;
+    db.setStep('T-0#1', 'build/code', 'done');
+    db.setStep('T-0#1', 'build/test', 'running');
+    assert.equal((await now()).step, 'build/test', 'the list shows the new step');
+    assert.equal(reads - once, 0, `a running step write read every ticket ${reads - once} more times`);
+    db.setStep('T-0#1', 'build/test', 'waiting', { wake: ['pr.merged'] });
+    assert.equal((await now()).state, 'waiting');
+    assert.ok(reads > once, 'a step that starts to wait reads the board again');
+  } finally { srv.close(); }
+});
