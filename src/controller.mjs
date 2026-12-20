@@ -618,7 +618,7 @@ export function createController(db, cfg) {
     // The owner's answers on watch findings file their fix tickets before the picks (src/watch.mjs).
     try { const filing = answerFindings(db, adapters); if (filing) await bound(filing); } catch (e) { log(`watch findings not filed: ${e.message ?? e}`); }
     // The owner's answers on a build's findings file their fix tickets (src/build-findings.mjs).
-    try { await bound(answerBuildFindings(db, adapters)); } catch (e) { log(`build findings not filed: ${e.message ?? e}`); }
+    try { const asked = answerBuildFindings(db, adapters); if (asked) await bound(asked); } catch (e) { log(`build findings not filed: ${e.message ?? e}`); }
     if (!room) started += startLooks();
     const picks = schedule(db, heated(layoutOf(lanes, slots, pools)), { busy: load?.busy || !!room || outage });
     for (const { ticket, lane } of picks) {

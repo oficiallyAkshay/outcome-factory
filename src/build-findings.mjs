@@ -54,13 +54,22 @@ export function unaskedFindings(db, id) {
   return findingsOf(out).filter(f => !db.entrySeq(`${ASKED}${id}:${f.key}`) && !db.entrySeq(`${MADE}${id}:${f.key}`));
 }
 
-// The owner's answers on build findings: Fix it files one build ticket on the build's line, Keep it as it is files nothing; the gate closes.
-export async function answerBuildFindings(db, adapters) {
+// The owner's answers on build findings: Fix it files one build ticket on the build's line, Keep it as it is files nothing; the gate
+// closes. Returns null when no answer waits (the tick goes on without a wait, like src/watch.mjs answerFindings), else the filing.
+export function answerBuildFindings(db, adapters) {
+  const owed = [];
   for (const e of db.keyed(ASKED)) {
-    const { ask, holder, line, finding: f } = e.body ?? {};
+    const { ask } = e.body ?? {};
     if (!ask || db.entrySeq(`done:${e.key}`)) continue;
     const r = ruling(db, ask, db.entries(ask, 'question').at(-1), [FIX_IT]);
-    if (!r) continue;
+    if (r) owed.push([e, r]);
+  }
+  return owed.length ? fileAnswers(db, adapters, owed) : null;
+}
+
+async function fileAnswers(db, adapters, owed) {
+  for (const [e, r] of owed) {
+    const { ask, holder, line, finding: f } = e.body;
     if (r.go || r.words) {
       await fileChild(db, adapters, holder, { key: `fix:${e.key}`, title: labelOf(f), line, repo: f.repo ?? db.ticket(e.ticket)?.repo ?? null,
         body: `${f.text}${r.words ? `\n\nThe owner said: ${r.words}` : ''}\n\nFound by ${e.ticket}; the owner picked ${r.choice ?? 'it'} on ${ask}.\n\n## Done when\n${doneOf(f).map(d => `- ${d}`).join('\n')}` });
