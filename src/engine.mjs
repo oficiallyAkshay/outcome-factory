@@ -65,8 +65,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     github: github({ ...where, ...(a.github ?? {}), limits: lim }),
     agent: a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
-    githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy })) : null,
-    githubFor: a.repos ? (t => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy }); }) : null,
+    githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow })) : null,
+    githubFor: a.repos ? (t => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow }); }) : null,
     chat: chat({ policy: pol, ...(a.chat ?? {}) }),
   };
   const rules = {
@@ -91,7 +91,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     Object.assign(repoMap, next);
     names.splice(0, Infinity, ...Object.keys(next));
     guard.repos.splice(0, Infinity, ...Object.values(next).map(r => r.github).filter(Boolean));
-    adapters.githubs.splice(0, Infinity, ...Object.values(next).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy })));
+    adapters.githubs.splice(0, Infinity, ...Object.values(next).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow })));
     adapters.agent.forget?.(changed);
     if (['linear', 'github-issues', 'jira'].includes(adapters.tracker?.name)) db?.kvDelete?.(`${adapters.tracker.name}:since`);
     return true;
@@ -237,7 +237,8 @@ export function routedAgent(repos, cfg) {
   };
 }
 const hubs = {};
-const gh = (repo, cwd, requiredCheck, minuteCost, lim, where = {}) => (hubs[repo] ??= github({ repo, cwd, requiredCheck, limits: lim, ...where, ...(minuteCost && { minuteCost }) }));
+// One adapter for each repository and its settings: a reload that changes a setting (deploy, releaseWorkflow) makes it anew.
+const gh = (repo, cwd, requiredCheck, minuteCost, lim, where = {}) => (hubs[JSON.stringify([repo, cwd, requiredCheck, where])] ??= github({ repo, cwd, requiredCheck, limits: lim, ...where, ...(minuteCost && { minuteCost }) }));
 
 export async function allSteps(cfg, adapters, rules = {}) {
   const b = builtins(adapters, rules);

@@ -63,7 +63,7 @@ export const MERGE_LATER = 'merge-when-green';
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
-export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy } = {}) {
+export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow } = {}) {
   const { callMs = 120_000, pushMs = 300_000, grace } = limits;
   // The base branch and remote (adapters.agent.base and remote) every push, diff and pull request here uses: the same
   // ones the run's worktree started from. Not set: the remote's default branch, origin.
@@ -92,16 +92,49 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (/\bpull_request/.test(String(await git('show', `${sha}:${f}`)))) return true;
     return false;
   };
+  const num = t => t.replace(/^v/, '').split('.').map(Number);
+  const newer = (a, b) => { const x = num(a), y = num(b); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (y[i] ?? 0) - (x[i] ?? 0); return 0; };
+  const holds = async (sha, ref) => ['ahead', 'identical'].includes((await json('api', `${api}/compare/${sha}...${ref}`))?.status);
+  // A repository released by a workflow run, not a tag (repos.<name>.releaseWorkflow: the Mac app's app.yml publishes each mac/
+  // change on main as the app release): a successful run publishes the version its log prints as `"version": "x.y.z"` (the feed
+  // it writes), the form the app's fault reports carry. A run's version never changes, so each is read once.
+  const runVersions = new Map();
+  const runVersion = async id => {
+    if (runVersions.has(id)) return runVersions.get(id);
+    let v = null;
+    for (const j of (await json('api', `${api}/actions/runs/${id}/jobs`))?.jobs ?? []) {
+      v = /"version":\s*"v?(\d+(?:\.\d+)+)"/.exec(String(await gh('api', `${api}/actions/jobs/${j.id}/logs`)))?.[1] ?? null;
+      if (v) break;
+    }
+    runVersions.set(id, v);
+    return v;
+  };
+  // The first version a run that holds `sha` published that is newer than the version of the run before them: builds share a
+  // version, and an earlier build of the same version lacks the fix, so a fault seen on it must not count against the fix.
+  // The newest 30 successful runs are read, newest first, until one does not hold it. Null when no run holds it yet.
+  const workflowRelease = async sha => {
+    const runs = (await json('api', `${api}/actions/workflows/${releaseWorkflow}/runs?status=success&per_page=30${baseName ? `&branch=${baseName}` : ''}`))?.workflow_runs ?? [];
+    const holding = [];
+    let before = null;
+    for (const r of runs) {
+      if (!(await holds(sha, r.head_sha))) { before = r; break; }
+      holding.push(r);
+    }
+    const prev = before && await runVersion(before.id);
+    for (const r of holding.reverse()) {
+      const v = await runVersion(r.id);
+      if (v && (!prev || newer(prev, v) > 0)) return v;
+    }
+    return null;
+  };
   // The oldest version tag (v1.2.3) whose commit holds `sha`, without its v; null when none does. The newest 50 tags are read,
-  // newest first, until one does not hold it.
+  // newest first, until one does not hold it. A repository released by a workflow reads its runs instead.
   const releaseOf = async sha => {
-    const num = t => t.replace(/^v/, '').split('.').map(Number);
-    const newer = (a, b) => { const x = num(a), y = num(b); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (y[i] ?? 0) - (x[i] ?? 0); return 0; };
+    if (releaseWorkflow) return workflowRelease(sha);
     const tags = ((await json('api', `${api}/tags?per_page=50`)) ?? []).map(t => t.name).filter(n => /^v?\d+(\.\d+)+$/.test(n)).sort(newer);
     let found = null;
     for (const tag of tags) {
-      const c = await json('api', `${api}/compare/${sha}...${tag}`);
-      if (!['ahead', 'identical'].includes(c?.status)) break;
+      if (!(await holds(sha, tag))) break;
       found = tag;
     }
     return found && found.replace(/^v/, '');
@@ -254,8 +287,9 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     releaseOf,
     // The paths a pull request changes: a watch's fix that changes a screen waits for the owner's look (src/steps.mjs).
     async files(number) { return ((await json('pr', 'view', String(number), '--json', 'files'))?.files ?? []).map(f => f.path); },
-    // Start the release workflow on the base branch now: a watch's merged fix that no release holds yet (src/watch.mjs).
-    async startRelease({ workflow = 'release.yml' } = {}) { await gh('workflow', 'run', workflow, ...(baseName ? ['--ref', baseName] : [])); },
+    // Start the release workflow on the base branch now (releaseWorkflow, else release.yml): a watch's merged fix that no release
+    // holds yet (src/watch.mjs).
+    async startRelease({ workflow = releaseWorkflow ?? 'release.yml' } = {}) { await gh('workflow', 'run', workflow, ...(baseName ? ['--ref', baseName] : [])); },
     async deleteBranch(branch) {
       try { await gh('api', '-X', 'DELETE', `${api}/git/refs/heads/${branch}`); }
       catch (e) { if (!/reference does not exist|HTTP 422|HTTP 404/i.test(String(e.message))) throw e; }

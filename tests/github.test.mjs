@@ -582,6 +582,34 @@ test('a merged pull request is held by its merge commit and the oldest version t
   assert.equal(await gh([['/tags?', [{ name: 'v2.0.0' }]], ['/compare/', { status: 'behind' }]]).g.releaseOf('c0ffee'), null);
 });
 
+// The Mac app's repository has no tags: app.yml builds each change on main into the app release, and its log prints the feed it
+// writes ({"version": ..., "build": ...}), the version the app's fault reports carry. Builds 54 and 55 are both 0.44.8.
+const appRuns = { 4: ['d4', '0.44.11', '56'], 3: ['d3', '0.44.8', '55'], 2: ['d2', '0.44.8', '54'], 1: ['d1', '0.42.2', '53'] };
+const appRepo = (holds, runs = appRuns) => [
+  ['/actions/workflows/app.yml/runs?', { workflow_runs: Object.entries(runs).reverse().map(([id, [head_sha]]) => ({ id: Number(id), head_sha })) }],
+  ['/compare/', line => JSON.stringify({ status: holds.includes(line.split('...').at(-1)) ? 'ahead' : 'behind' })],
+  ['/logs', line => { const [, v, b] = runs[Number(/jobs\/1(\d+)\/logs/.exec(line)[1])]; return `2026-12-19T22:30:00Z {"version": "${v}", "build": "${b}", "sha256": "e"}\n`; }],
+  ['/jobs', line => { const id = /runs\/(\d+)\/jobs/.exec(line)[1]; return JSON.stringify({ jobs: [{ id: 100 + Number(id) }] }); }],
+];
+
+test('a fix in a repository released by a workflow is in the first app version after the build before it, and a fix no run holds starts that workflow', async () => {
+  const app = (holds, opts) => gh([['mergeCommit', { mergeCommit: { oid: 'f1x' } }], ...appRepo(holds)], { releaseWorkflow: 'app.yml', base: 'origin/main', ...opts });
+  const { g, calls } = app(['d4', 'd3', 'd2']);
+  assert.deepEqual(await g.mergedIn(12), { commit: 'f1x', version: '0.44.8' }, 'build 54 holds it, and the build before it was 0.42.2');
+  assert.ok(calls.some(c => c.includes('/actions/workflows/app.yml/runs?status=success&per_page=30&branch=main')), calls.join('\n'));
+  assert.ok(!calls.some(c => c.includes('/tags?')), 'no version tag is read');
+  assert.equal(await app(['d4', 'd3']).g.releaseOf('f1x'), '0.44.11', 'build 55 shares 0.44.8 with build 54, which lacks the fix');
+  assert.equal(await app([]).g.releaseOf('f1x'), null, 'no app build holds it yet');
+  const n = app(['d4']);
+  await n.g.releaseOf('f1x');
+  await n.g.releaseOf('f1x');
+  assert.equal(n.calls.filter(c => c.includes('/logs')).length, 2, 'each run\'s version is read once');
+  const s = app([]);
+  await s.g.startRelease();
+  assert.ok(s.calls.includes('gh workflow run app.yml --ref main --repo o/r'), s.calls.join('\n'));
+  assert.ok(!s.calls.some(c => c.includes('release.yml')));
+});
+
 test('a pull request\'s changed paths are read, and the release workflow is started on the base branch', async () => {
   const { g } = gh([['--json files', { files: [{ path: 'src/a.mjs' }, { path: 'mac/Pane.swift' }] }]]);
   assert.deepEqual(await g.files(12), ['src/a.mjs', 'mac/Pane.swift']);

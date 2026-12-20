@@ -11,6 +11,7 @@ import { answer } from '../src/questions.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { FIX_IT, answerFindings } from '../src/watch.mjs';
 import { findingsOf } from '../src/posthog-watch.mjs';
+import { github } from '../adapters/github.mjs';
 
 const HOUR = 3_600_000;
 const BODY = line => `Goal\n\n## Done when\n- ${line}`;
@@ -132,4 +133,46 @@ test('a test event on a newer version does not make a real fault show on that ve
   const row = (app_version, is_test) => ({ event: 'app_fault', at: '2026-12-12 10:00:00', install: 'i', is_test, kind: 'onboarding', file: 'mac/Setup.swift', function: 'next', app_version });
   assert.equal(findingsOf([row('1.4.0', false), row('1.5.0', true)], [])[0].state, '1.4.0');
   assert.equal(findingsOf([row('1.5.0', true)], [])[0].state, '1.5.0', 'a finding of test events only keeps their version');
+});
+
+// The Mac app's fixes merge in a repository with no tags (repos.<name>.releaseWorkflow app.yml): each change on main becomes an
+// app build, and its run log prints the app version its fault reports carry. Builds 54 and 55 share 0.44.8.
+function appHub(holds) {
+  const runs = { 3: ['d3', '0.44.8', '55'], 2: ['d2', '0.44.8', '54'], 1: ['d1', '0.42.2', '53'] };
+  const calls = [];
+  const run = async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    calls.push(line);
+    if (line.includes('/actions/workflows/app.yml/runs?')) return JSON.stringify({ workflow_runs: Object.entries(runs).reverse().map(([id, [head_sha]]) => ({ id: Number(id), head_sha })) });
+    if (line.includes('/compare/')) return JSON.stringify({ status: holds.includes(line.split('...').at(-1)) ? 'ahead' : 'behind' });
+    if (line.includes('/logs')) { const [, v, b] = runs[Number(/jobs\/1(\d+)\/logs/.exec(line)[1])]; return `{"version": "${v}", "build": "${b}"}`; }
+    if (line.includes('/jobs')) return JSON.stringify({ jobs: [{ id: 100 + Number(/runs\/(\d+)\/jobs/.exec(line)[1]) }] });
+    return '';
+  };
+  const hub = github({ repo: 'o/web', releaseWorkflow: 'app.yml', base: 'main', run, guard: { before: async () => {}, exhausted() {} } });
+  return { releaseOf: hub.releaseOf, startRelease: hub.startRelease, calls };
+}
+
+test('a merged app fix that an app build holds names that app version and stays fixed after 24 hours', async () => {
+  const s = await install(appHub(['d3', 'd2']));
+  await s.merge();
+  assert.equal(s.finding().fixedIn, SHA);
+  s.later(4);
+  await s.apply(look('0.42.2'));
+  assert.deepEqual([s.finding().state, s.finding().fixedIn], ['fixed', '0.44.8']);
+  s.later(25);
+  await s.apply(look(null, false));
+  assert.deepEqual([s.finding().state, s.finding().fixedIn], ['fixed', '0.44.8'], 'not handed back as unreleased');
+  assert.equal(s.db.keyed('fixunreleased:').length, 0);
+  assert.equal(s.open().length, 0);
+});
+
+test('a merged app fix that no app build holds yet starts the app workflow, not release.yml', async () => {
+  const hub = appHub([]);
+  const s = await install(hub);
+  await s.merge();
+  s.later(4);
+  await s.apply(look('0.42.2'));
+  assert.equal(s.finding().fixedIn, SHA);
+  assert.deepEqual(hub.calls.filter(c => c.startsWith('gh workflow run')), ['gh workflow run app.yml --ref main --repo o/web']);
 });
