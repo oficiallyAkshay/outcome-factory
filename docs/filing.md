@@ -61,6 +61,9 @@ Draw a wire from the blocker to the waiting ticket.
 
 - One ticket, one repository, one outcome line. Split anything else.
 - Order is a "blocked by" link, never a sentence in the text. Two tickets that touch the same code are linked.
+- A link joins two tickets of one outcome, or two outcomes. A link between tickets of two outcomes is refused: the check, the one ticket door (`outcome-factory file`), the save
+  hook, the engine's own filing and `PUT /api/tickets/:id/blockers` each name the outcome link to use in its place. The engine's
+  own filing still files the ticket and puts that outcome link on. A link that would make outcomes wait in a loop is refused.
 - File it in the To Do status so it starts. Backlog parks it.
 - In this repository a Claude Code hook (`.claude/settings.json`) checks a session's tracker save of a new ticket under an
   outcome: one `repo:` label, the state Todo or In Progress, and its line's key in the title, such as `[waits-are-visible]`.
@@ -77,8 +80,8 @@ Draw a wire from the blocker to the waiting ticket.
 3. Check: `node scripts/check-filing.mjs <outcome id>`. It prints what the engine's check returns (`GET /api/filing/check/<id>`):
    a line with no ticket, a ticket with no line or two, a ticket with no `repo:` label or two, a repository with no key in the
    config or no label on the team, and a ticket that cannot run (in no work stream, or in Backlog or another state the engine
-   never runs), an open outcome in its work stream with no fate, a folded-in ticket not under it on a line, and a replaced or
-   cancelled outcome still open. A blocker or a stop sign is no fault. A work stream that is off is a note, not a fault. Fix every fault line.
+   never runs), an open outcome in its work stream with no fate, a folded-in ticket not under it on a line, a replaced or
+   cancelled outcome still open, and a link to a ticket under another outcome (the fault names the outcome link). A blocker or a stop sign is no fault. A work stream that is off is a note, not a fault. Fix every fault line.
    Never report the work filed until it passes. `--board` checks the whole board: every open outcome with tickets, and every
    open work ticket outside one.
 
