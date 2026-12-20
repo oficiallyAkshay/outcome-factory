@@ -27,8 +27,8 @@ test('a filing run whose apply failed once goes on by itself while the outcome h
   const c = createController(db, { lanes: [{ id: 'l', key: 'repo', values: ['r'], slots: 4 }], slots: 4, runbooks: { build: BUILD, filing: FILING_RUNBOOK }, code, waits, adapters });
   db.on('event', () => c.tick());
   db.upsertTicket({ id: 'TOP', source: 's', title: 'Top', repo: 'r', job: 'review', intent: 'open', body: '## Done when\n- fixed' });
-  db.upsertTicket({ id: 'A1', source: 's', title: 'Audit one', parent: 'TOP', job: 'build', intent: 'open', repo: 'r', labels: ['role:audit-pick'] });
-  db.upsertTicket({ id: 'A2', source: 's', title: 'Audit two', parent: 'TOP', job: 'build', intent: 'open', repo: 'r', labels: ['role:audit-pick'] });
+  db.upsertTicket({ id: 'A1', source: 's', title: 'Audit one', parent: 'TOP', job: 'build', intent: 'open', repo: 'r', line: 1, labels: ['role:audit-pick'] });
+  db.upsertTicket({ id: 'A2', source: 's', title: 'Audit two', parent: 'TOP', job: 'build', intent: 'open', repo: 'r', line: 1, labels: ['role:audit-pick'] });
   await c.tick();
   await until(() => db.openQuestion('A1'));
   answer(db, 'A1', { round: db.openQuestion('A1').round, text: 'a' });

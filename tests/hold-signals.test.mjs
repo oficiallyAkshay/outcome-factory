@@ -38,11 +38,12 @@ const CASES = {
   billing: db => { goal(db, 'G'); kid(db, 'K', 'G'); db.addEntry({ ticket: 'G', kind: 'finding', key: 'billing:r:1', body: { repo: 'r', round: 1, error: 'billing' } }); return db.ticket('K'); },
   question: db => { goal(db, 'G'); kid(db, 'K', 'G'); ask(db, 'K', { suggestion: 'yes', evidence: 'a test', text: 'which?' }); return { ...db.ticket('K'), stage: 'ready' }; }, // as a run sent back reads it
   watch: db => {
-    goal(db, 'G', { body: BODY });
+    goal(db, 'G', { body: BODY }); kid(db, 'K', 'G', { line: 1, intent: 'closed' });
     db.judgeLines('G', null, [{ line: 1, state: 'wait', next: db.now() + DAY }]);
     db.watchLines('G', [1], { due: db.now() + 30 * DAY });
     return db.ticket('G');
   },
+  unfiled: db => { goal(db, 'G', { body: BODY }); return db.ticket('G'); }, // a line no session ticket serves: the session files it
   fixes: db => {
     goal(db, 'W', { body: BODY });
     db.judgeLines('W', null, [{ line: 1, state: 'wait', next: db.now() + DAY }]);

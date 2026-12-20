@@ -28,6 +28,8 @@ function install({ tracker = {} } = {}) {
   const adapters = { agent: { run: async () => state.look() }, tracker: { name: 'fake', create: async () => { throw new Error('no filing'); }, ...tracker } };
   const engine = () => { const { code, waits } = builtins(adapters); return createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW }, code, waits, adapters }); };
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: 'Goal\n\n## Done when\n- Outcome G-7 meets all its lines' });
+  // Fully filed: a finished session ticket serves the line (an outcome with a line no session ticket serves starts no look).
+  db.upsertTicket({ id: 'S1', source: 's', parent: 'G', job: 'build', intent: 'closed', repo: 'r', line: 1, title: 'Point the watch at G-7' });
   const questions = () => db.entries('G', 'question');
   const pass = async (c, n = 4) => { for (let i = 0; i < n; i++) { await c.tick(); await c.settle(); } };
   return { db, clock, state, engine, questions, pass };

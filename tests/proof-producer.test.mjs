@@ -14,6 +14,7 @@ import { shapeFaults, holdsWork } from '../src/watch.mjs';
 import { holdsNoWork } from '../src/stage.mjs';
 import { holdReason } from '../src/router.mjs';
 import { ask } from '../src/questions.mjs';
+import { filed } from './fixtures/filed.mjs';
 
 const T0 = Date.UTC(2026, 11, 19, 9);
 const REPORT = 'Happen >= 1 before-and-after report; the report on this outcome; Clock every 5 minutes';
@@ -93,6 +94,7 @@ test('live proof lines with no producer are asked about once, one question per o
 test('the engine runs the pass on its tick once the proof audit is done, and not before', async () => {
   const db = open(':memory:', { now: () => T0 });
   db.upsertTicket({ id: 'P', source: 'local', job: 'review', intent: 'open', title: 'Outcome P', body: `## Done when\n- Real run reports\n      Proof: ${REPORT}` });
+  filed(db, 'P', 1, { source: 'local' });
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 0 }], slots: 0, adapters: { tracker: local({ db }) } });
   await c.tick(); await c.settle();
   assert.equal(db.openQuestion('P'), null, 'no pass before the proof audit is done');
