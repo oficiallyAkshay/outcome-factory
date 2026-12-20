@@ -715,6 +715,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     lines: outcome => st(`SELECT ${LINE_COLS} FROM lines WHERE outcome=? ORDER BY line`).all(outcome).map(lineRow),
     // The lines of every outcome that has a line at wait, by outcome: the router's one read for its watch holds.
     watched: () => linesBy(`WHERE outcome IN (SELECT outcome FROM lines WHERE state='wait')`),
+    // The lines that carry a proof, by outcome: the proof scheduler's one read on each tick (src/proof-schedule.mjs), never the
+    // whole board's lines.
+    proofLines: () => linesBy('WHERE proof IS NOT NULL'),
     // The lines of every outcome, by outcome: a whole ticket list's one read of them, kept until a line is written (a step or act
     // write builds the list again but changes no line). Shared: a reader does not change it.
     allLines: () => memo('allLines', ['lines'], () => linesBy('', allRead ??= db.prepare(linesSql('')))),
@@ -1039,11 +1042,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       }
       return { ...r, inputs: [...last.values()], changed, steps: api.runSteps(id) };
     },
-    addEvent(ev) {
+    // An event the engine only keeps (handled: true, such as proof met or report landed) is stored as handled: no handler reads it,
+    // nothing wakes for it, and only the proof scheduler reads it back (eventsOf).
+    addEvent(ev, { handled = false } = {}) {
       assertValid('event', ev);
-      const r = st('INSERT OR IGNORE INTO events (key,source,type,ticket,payload,at) VALUES (?,?,?,?,?,?)')
-        .run(ev.key, ev.source, ev.type, ev.ticket ?? null, JSON.stringify(ev.payload ?? {}), now());
-      if (r.changes === 1) { bus.emit('event', ev); touch('event'); }
+      const r = st('INSERT OR IGNORE INTO events (key,source,type,ticket,payload,at,handled) VALUES (?,?,?,?,?,?,?)')
+        .run(ev.key, ev.source, ev.type, ev.ticket ?? null, JSON.stringify(ev.payload ?? {}), now(), handled ? 1 : 0);
+      if (r.changes === 1 && !handled) { bus.emit('event', ev); touch('event'); }
       return r.changes === 1;
     },
     event: key => { const r = st('SELECT * FROM events WHERE key=?').get(key); return r && { ...r, payload: JSON.parse(r.payload) }; },
@@ -1146,7 +1151,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
@@ -1224,7 +1229,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         .run(r.outcome, r.kind, r.at, JSON.stringify(r));
       changed('report');
       // A named report landed: a proof whose trigger is report-landed wakes (src/proof-schedule.mjs).
-      api.addEvent({ key: `engine:report.landed:${r.outcome}:${r.at}`, source: 'engine', type: 'report.landed', ticket: r.outcome, payload: { kind: r.kind } });
+      api.addEvent({ key: `engine:report.landed:${r.outcome}:${r.at}`, source: 'engine', type: 'report.landed', ticket: r.outcome, payload: { kind: r.kind } }, { handled: true });
       return api.report(r.outcome);
     },
     report: outcome => { const r = st('SELECT body FROM reports WHERE outcome=?').get(outcome); return r ? JSON.parse(r.body) : null; },

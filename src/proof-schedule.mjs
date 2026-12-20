@@ -79,12 +79,12 @@ function heard(db, outcome, ids, t, since) {
 // pending check gets one. Returns the checks this pass added, [{ outcome, at, lines }].
 export function scheduleProofs(db, now = db.now()) {
   const added = [];
-  for (const [outcome, lines] of db.allLines()) {
+  for (const [outcome, lines] of db.proofLines()) {
     if (!open(db, outcome)) continue;
     for (const l of lines) if (met(l) && l.proof && !l.proof.reason)
-      db.addEvent({ key: `engine:${PROOF_MET}:${lid(outcome, l)}`, source: 'engine', type: PROOF_MET, ticket: outcome, payload: { line: l.line, ...(l.key ? { key: l.key } : {}) } });
+      db.addEvent({ key: `engine:${PROOF_MET}:${lid(outcome, l)}`, source: 'engine', type: PROOF_MET, ticket: outcome, payload: { line: l.line, ...(l.key ? { key: l.key } : {}) } }, { handled: true });
   }
-  for (const [outcome, lines] of db.allLines()) {
+  for (const [outcome, lines] of db.proofLines()) {
     if (!open(db, outcome)) continue;
     const kids = db.children(outcome), ids = [outcome, ...kids.map(c => c.id)], due = [];
     for (const l of lines) {
@@ -117,7 +117,7 @@ export const checkEnded = (db, outcome) => db.kvDelete(PENDING + outcome);
 // timer; null when none.
 export function proofClockDue(db, now = db.now()) {
   let at = null;
-  for (const [outcome, lines] of db.allLines()) {
+  for (const [outcome, lines] of db.proofLines()) {
     if (!open(db, outcome) || db.kv(PENDING + outcome) !== null) continue;
     for (const l of lines) {
       const t = triggerOf(l), unlock = num(db.kv(UNLOCK + lid(outcome, l)));
