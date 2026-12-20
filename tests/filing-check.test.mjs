@@ -59,6 +59,56 @@ test('an outcome in a work stream that is off passes, with a note', () => {
   assert.deepEqual(r.notes, [{ ticket: 'O-1', rule: 'stream-off', text: 'work stream of is off: nothing in it starts until it is live again' }]);
 });
 
+// Every other open outcome in the work stream gets a fate in the filing: keep, fold in, replace or cancel. The check refuses silence.
+const fated = rows => ({ ...head, body: `${body}\n## Other outcomes\n\n${rows.map(r => `- ${r}`).join('\n')}\n` });
+const beside = [{ id: 'O-2', title: 'Parent: runs are cheap' }, { id: 'O-3', title: 'Parent: waits are short' }];
+
+test('an open outcome in the work stream with no fate is refused, and the fault names it', () => {
+  const r = checkFiling(fated(['O-2: keep']), [kid('A', 1), kid('B', 2)], ctx({ beside }));
+  assert.deepEqual(rules(r), ['O-1 fate']);
+  assert.match(r.faults[0].text, /^O-3 "Parent: waits are short" is open in this work stream and has no fate/);
+  assert.deepEqual(rules(checkFiling(fated(['O-2: keep', 'O-3: keep']), [kid('A', 1), kid('B', 2)], ctx({ beside }))), []);
+});
+
+test('one row gives one fate to every other open outcome, and a row with no fate is a fault', () => {
+  assert.deepEqual(rules(checkFiling(fated(['every other: keep']), [kid('A', 1), kid('B', 2)], ctx({ beside }))), []);
+  const r = checkFiling(fated(['O-2: keep', 'O-3: merge it']), [kid('A', 1), kid('B', 2)], ctx({ beside }));
+  assert.deepEqual(r.faults.map(f => f.text), ['O-3: no fate (one of keep, fold in, replace, cancel)']);
+});
+
+test('a fold-in whose tickets are not under the new outcome on a line is refused', () => {
+  const childrenOf = id => (id === 'O-3' ? [kid('T-3', 1, { intent: 'closed' }), kid('X', 1, { intent: 'cancelled' })] : []);
+  const r = checkFiling(fated(['O-2: keep', 'O-3: fold in']), [kid('A', 1), kid('B', 2)], ctx({ beside, childrenOf }));
+  assert.deepEqual(r.faults.map(f => f.text), ['T-3, folded in from O-3, is not under this outcome on a line']);
+  // Moved under the new outcome on a line, done or open, the fold-in passes; a fold-in row that names a ticket checks it too.
+  assert.deepEqual(rules(checkFiling(fated(['O-2: keep', 'O-3: fold in T-3']), [kid('A', 1), kid('B', 2), kid('T-3', 2, { intent: 'closed' })], ctx({ beside }))), []);
+  assert.deepEqual(rules(checkFiling(fated(['O-2: keep', 'O-3: fold in T-3']), [kid('A', 1), kid('B', 2), kid('T-3', undefined, { intent: 'closed' })], ctx({ beside }))), ['O-1 fold-in']);
+  // "every other: fold in" folds the tickets of each open outcome it covers.
+  assert.deepEqual(rules(checkFiling(fated(['every other: fold in']), [kid('A', 1), kid('B', 2)], ctx({ beside, childrenOf }))), ['O-1 fold-in']);
+});
+
+test('a replaced or cancelled outcome is closed by the filing: still open, it is a fault', () => {
+  const r = checkFiling(fated(['O-2: replace', 'O-3: cancel']), [kid('A', 1), kid('B', 2)], ctx({ beside }));
+  assert.deepEqual(r.faults.map(f => f.text), ['O-2 is to be replaced by this filing but is still open: close it', 'O-3 is to be cancelled by this filing but is still open: close it']);
+  assert.deepEqual(rules(checkFiling(fated(['O-2: replace', 'O-3: cancel']), [kid('A', 1), kid('B', 2)], ctx({ beside: [] }))), []);
+});
+
+// The filing of 2026-12-20, with no private names: a new outcome with no tickets, an open outcome beside it with no fate, and two
+// done tickets named as folded in from an earlier outcome but left under it.
+test('the filing of 2026-12-20 is refused with each of its three faults named', () => {
+  const filing = fated(['O-0: fold in D-1, D-2']);
+  const childrenOf = id => (id === 'O-0' ? [kid('D-1', 1, { intent: 'closed' }), kid('D-2', 2, { intent: 'closed' })] : []);
+  const r = checkFiling(filing, [], ctx({ beside: [{ id: 'O-2', title: 'Parent: runs are cheap' }], childrenOf }));
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.faults.map(f => [f.rule, f.text]), [
+    ['line-ticket', 'line 1 "Waits are visible" has no session ticket'],
+    ['line-ticket', 'line 2 "Questions are named" has no session ticket'],
+    ['fold-in', 'D-1, folded in from O-0, is not under this outcome on a line'],
+    ['fold-in', 'D-2, folded in from O-0, is not under this outcome on a line'],
+    ['fate', 'O-2 "Parent: runs are cheap" is open in this work stream and has no fate: keep, fold in, replace or cancel'],
+  ]);
+});
+
 // The route on a real database and board, and the script against that same route: the same faults for the same outcome.
 async function engine({ mode = 'live', down = false } = {}) {
   const db = open();
@@ -66,6 +116,8 @@ async function engine({ mode = 'live', down = false } = {}) {
   db.upsertTicket({ id: 'A', source: 't', parent: 'O-1', outcome: 'O-1', title: 'Do A', body: kidBody, job: 'build', intent: 'open', repo: 'r', labels: ['repo:r', 'repo:s'], line: 1 });
   db.upsertTicket({ id: 'B', source: 't', parent: 'O-1', outcome: 'O-1', title: 'Make this true: Questions are named', body: kidBody, job: 'build', intent: 'open', repo: 'r', labels: ['repo:r'], line: 2 });
   db.upsertTicket({ id: 'L', source: 't', title: 'Loose work', body: kidBody, job: 'build', intent: 'open', labels: [] });
+  db.upsertTicket({ id: 'O-2', source: 't', title: 'Parent: runs are cheap', body, job: 'review', intent: 'open', labels: ['stream:of'] });
+  db.upsertTicket({ id: 'O-9', source: 't', title: 'Parent: a closed one', body, job: 'review', intent: 'closed', labels: ['stream:of'] });
   const tracker = { async labels(team = 'OSS') { if (down) throw new Error('offline'); return { team, labels: ['repo:r'] }; } };
   const lanes = [{ id: 'of', key: 'repo', values: ['r'], slots: 1, mode }, { id: 'rest', catchAll: true, slots: 1 }];
   const srv = createApi(db, { tracker, lanes, repos: { r: {} }, token: 'made-up', log: () => {} }).listen(0, '127.0.0.1');
@@ -88,7 +140,8 @@ test('GET /api/filing/check/:outcome and the script return the same faults for t
   try {
     const res = await fetch(`${base}/api/filing/check/O-1`, { headers: { authorization: 'Bearer made-up' } });
     const r = await res.json();
-    assert.deepEqual(rules(r), ['O-1 line-ticket', 'A repository']);
+    assert.deepEqual(rules(r), ['O-1 line-ticket', 'A repository', 'O-1 fate']);
+    assert.match(r.faults[2].text, /^O-2 /);
     const run = await runScript(base, 'O-1');
     assert.equal(run.status, 1);
     assert.equal(run.out.trim(), r.faults.map(f => `${f.ticket}: ${f.text}`).join('\n'));
