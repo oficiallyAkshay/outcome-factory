@@ -65,8 +65,9 @@ A hole goes back to Grill. After three rounds that still find one, show the draf
 ## 4. Approve and file
 
 Show the draft and wait for a clear yes. A change asked for is not a yes. Before filing, save the outcome text to a
-file and run `node scripts/check-filing.mjs --draft <file>` until it prints `draft: ok`. Then file as
-[docs/filing.md](../../../docs/filing.md) says, and run `node scripts/check-filing.mjs <outcome id>` once.
+file and run `node scripts/check-filing.mjs --draft <file>` until it prints `draft: ok`. Then write the filing plan and
+run `outcome-factory file <plan file>` as [docs/filing.md](../../../docs/filing.md) says. Say it is filed only from a
+receipt with every row done; `node scripts/check-filing.mjs <outcome id>` checks it again later.
 
 ## Never
 

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { raise, settleChoice } from '../src/questions.mjs';
+import { raise, repost, settleChoice } from '../src/questions.mjs';
 import { createController } from '../src/controller.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 
@@ -31,8 +31,10 @@ test('a blocked result with class other and an undoable suggestion posts no ques
   const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, chat: f.chat } });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
   await c.tick(); await c.settle();
-  assert.equal(f.comments.length, 0, 'nothing reaches the tracker');
   assert.equal(f.posts.length, 0, 'nothing reaches chat');
+  assert.equal(f.comments.length, 1, 'only the call reaches the tracker, as a record: no question is posted');
+  assert.match(f.comments[0].body, /The engine settled question 1 on L-1 without asking you: Rename the command\?/);
+  assert.match(f.comments[0].body, /It took: Rename it\. It is the suggestion, it needs nothing from the owner, and it can be undone\./);
   assert.equal(db.openQuestion('L-1'), null);
   const [d] = db.entries('L-1', 'decision');
   assert.equal(d.body.question, 'Rename the command?');
@@ -42,6 +44,24 @@ test('a blocked result with class other and an undoable suggestion posts no ques
   assert.equal(calls, 2, 'the run goes on as if the owner had answered');
   assert.match(seen[1].join('\n'), /The engine decided: Rename it/);
   assert.equal(db.ticket('L-1').stage, 'done');
+  await c.tick(); await c.settle();
+  assert.equal(f.comments.length, 1, 'the call is written once');
+});
+
+test('a call whose tracker post fails is written by the next repost, once', async () => {
+  const db = fresh();
+  db.upsertTicket({ id: 'a', source: 'tracker', job: 'build', outcome: 'o' });
+  const f = fakes();
+  let down = true;
+  const tracker = { comment: async (id, body) => { if (down) throw new Error('down'); f.comments.push({ id, body }); return { success: true }; } };
+  await raise(db, 'a', { text: 'Rename the command?', suggestion: 'Rename it', evidence: 'a test', class: 'other', choices: CHOICES }, { tracker, chat: f.chat });
+  assert.equal(f.comments.length, 0);
+  assert.equal(f.posts.length, 0);
+  down = false;
+  await repost(db, { tracker });
+  await repost(db, { tracker });
+  assert.equal(f.comments.length, 1);
+  assert.match(f.comments[0].body, /It took: Rename it/);
 });
 
 test('a suggestion that cannot be undone gives way to the first choice that can', () => {

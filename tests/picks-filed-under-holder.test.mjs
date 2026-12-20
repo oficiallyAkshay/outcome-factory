@@ -116,3 +116,56 @@ test('an audit round still keeps its picks in its own fix outcome inside the rou
   assert.equal(round.parent, 'OUT', 'inside the round');
   assert.equal(fixes(db)[0]?.parent ?? db.children(round.id)[0]?.parent, round.id, 'the fix sits in the round fix outcome');
 });
+
+// A pick whose audit sits under a closed work ticket that is no outcome (live fault: the fix was filed under that closed ticket, sat
+// in a group with no head and held back every new filing of its work stream): it goes to the nearest open outcome above, or is
+// refused with the reason written on the ticket, and nothing is filed under the closed ticket.
+function heldByWork({ top = true } = {}) {
+  const db = open(':memory:');
+  const adapters = { tracker: local({ db }) };
+  const { code } = builtins(adapters, { repos: ['engine'] });
+  if (top) db.upsertTicket({ id: 'TOP', source: 's', title: 'Make filing safe', repo: 'engine', job: 'review', intent: 'open', body: 'Goal.\n\n## Done when\n- Filing is safe' });
+  db.upsertTicket({ id: 'WORK', source: 's', title: 'Review the sync', ...(top ? { parent: 'TOP' } : {}), job: 'build', intent: 'closed', repo: 'engine', line: 1, body: 'Do it.\n\n## Done when\n- It is reviewed\n- Its picks are fixed' });
+  db.upsertTicket({ id: 'AUD', source: 's', title: 'Audit of the sync', parent: 'WORK', job: 'build', intent: 'closed', repo: 'engine', labels: ['role:audit-pick'] });
+  const body = { ticket: 'AUD', round: 1, title: 'Audit of the sync', answer: 'drop-it', repo: 'engine', line: 2, findings: [{ ...finding('drop-it', 'failure.mjs'), line: 2 }] };
+  db.addEntry({ ticket: 'AUD', kind: 'pick', key: 'picked:AUD:1', body });
+  const apply = () => code['outcome.apply']({ db, run: 'WORK#filing-1', ticket: db.ticket('WORK'), step: {}, outputs: { filing: { only: true, picks: [body] }, review: { status: 'done', result: 'x', verdict: 'files', files: [] } } });
+  return { db, apply };
+}
+
+test('a pick under a closed holder that is no outcome files under the nearest open outcome above it, on its fix line', async () => {
+  const { db, apply } = heldByWork();
+  await apply();
+  const [t, ...more] = fixes(db);
+  assert.equal(more.length, 0);
+  assert.equal(t.parent, 'TOP', 'under the open outcome above, never under the closed work ticket');
+  assert.equal(db.children('WORK').filter(k => k.id !== 'AUD').length, 0, 'nothing under the closed work ticket');
+  assert.equal(db.ticket('WORK').intent, 'closed', 'the work ticket stays closed');
+  assert.match(db.ticket('TOP').body, /Picked fixes landed/, 'the outcome above gains its fix line');
+  assert.equal(t.line, 2, 'on that fix line, not on the line the pick named on the work ticket');
+  assert.ok(db.entries('AUD', 'need').some(e => e.key === pickNeedKey('AUD', 1)), 'the pick is marked filed');
+});
+
+test('a pick under a closed holder with no open outcome above is refused, with the reason on the holder and the audit', async () => {
+  const { db, apply } = heldByWork({ top: false });
+  const out = await apply();
+  assert.equal(fixes(db).length, 0, 'nothing is filed');
+  assert.equal(db.children('WORK').filter(k => k.id !== 'AUD').length, 0);
+  assert.match(out.refused?.[0]?.why ?? '', /WORK, which holds the audit, is no outcome and is closed, and no open outcome is above it/);
+  assert.ok(db.entries('WORK', 'note').some(e => /no open outcome is above it/.test(e.body.text)), 'the reason is on the holder');
+  assert.ok(db.entries('AUD', 'note').some(e => /no open outcome is above it/.test(e.body.text)), 'the reason is on the audit');
+  assert.ok(db.entries('AUD', 'need').some(e => e.key === pickNeedKey('AUD', 1) && e.body.plan?.refused), 'marked, so no filing run starts again');
+});
+
+test('the ticket door refuses a child under a closed ticket that is no outcome; a revert and a gate may go there', async () => {
+  const { fileChild } = await import('../src/child.mjs');
+  const db = open(':memory:');
+  const adapters = { tracker: local({ db }) };
+  db.upsertTicket({ id: 'WORK', source: 's', title: 'Done work', job: 'build', intent: 'closed', repo: 'engine' });
+  db.upsertTicket({ id: 'DONE', source: 's', title: 'Done outcome', job: 'review', intent: 'closed', repo: 'engine', body: 'G.\n\n## Done when\n- x' });
+  await assert.rejects(fileChild(db, adapters, 'WORK', { title: 'Fix it', body: 'b', repo: 'engine', job: 'build', key: 'k1' }), /WORK is closed and is no outcome/);
+  assert.equal(db.children('WORK').length, 0, 'nothing written');
+  assert.ok(await fileChild(db, adapters, 'WORK', { title: 'Revert: x', body: 'b', repo: 'engine', job: 'build', key: 'k2', closed: 'a revert' }));
+  assert.ok(await fileChild(db, adapters, 'WORK', { title: 'Fix or skip: x', body: 'b', kind: 'gate', key: 'k3' }));
+  assert.ok(await fileChild(db, adapters, 'DONE', { title: 'Fix it', body: 'b', repo: 'engine', job: 'build', key: 'k4', line: 1 }), 'a done outcome still takes a child');
+});
