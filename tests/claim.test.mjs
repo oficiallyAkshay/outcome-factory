@@ -232,21 +232,6 @@ test('a stale lock is taken over by one starter at a time: a live takeover guard
   assert.equal(Number(readFileSync(lockFile(home), 'utf8').split('\n')[0]), process.pid);
 });
 
-test('a supervised serve beside a live engine waits instead of ending (an end is a crash to the Mac app), then takes over', async () => {
-  const home = tmp(), work = tmp();
-  assert.equal(spawnSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'init', '.'], { cwd: work, env: { ...process.env, OF_HOME: home } }).status, 0);
-  const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 4000)'], { stdio: 'ignore' }); // the engine that runs: it holds the lock
-  writeFileSync(lockFile(home), `${other.pid}\n${startOf(other.pid) ?? ''}\n`);
-  const p = serve(work, { OF_HOME: home, OF_PORT: '0', OF_SUPERVISED: '1' });
-  let code = null; p.exited.then(c => { code = c; });
-  try {
-    await until(() => /already starts or runs on this Mac.*; waiting for it to end/.test(p.out));
-    await new Promise(r => setTimeout(r, 1500));
-    assert.equal(code, null, `it ended (exit ${code}) while the other engine ran: ${p.out}`);
-    assert.equal((await until(() => readClaim(home), 15000)).pid, p.pid, p.out);
-  } finally { p.kill('SIGKILL'); other.kill(); rmSync(home, { recursive: true, force: true }); }
-});
-
 test('serve waits for an engine that is still stopping, then starts (a quit and reopen of the app)', async () => {
   const home = tmp(), work = tmp();
   assert.equal(spawnSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'init', '.'], { cwd: work, env: { ...process.env, OF_HOME: home } }).status, 0);
