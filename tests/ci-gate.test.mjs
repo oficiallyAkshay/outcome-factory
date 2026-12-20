@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { SHARDS, legs, macChanged } from '../scripts/gate-legs.mjs';
 
 const dir = fileURLToPath(new URL('../.github/workflows/', import.meta.url));
 const gate = readFileSync(dir + 'gate.yml', 'utf8');
@@ -50,21 +51,31 @@ test('ci-gate: every gate.yml job has a timeout and the token is read-only', () 
   for (const j of jobsOf(gate)) assert.match(block(gate, j), /timeout-minutes: \d+/, `${j} has no timeout`);
 });
 
-// The test matrix as GitHub expands it for one event: the os and node lists, less each exclude whose expression picks that event.
-const legsOn = (event) => {
-  const t = block(gate, 'test');
-  const list = (key) => t.match(new RegExp(`^\\s+${key}: \\[([^\\]]*)\\]`, 'm'))[1].split(',').map((s) => s.trim());
-  const excludes = [...t.matchAll(/- os: \$\{\{ github\.event_name == '(\w+)' && '([\w-]+)' \|\| 'none' \}\}\n\s+node: (\d+)/g)];
-  const legs = [];
-  for (const os of list('os')) for (const node of list('node')) {
-    if (!excludes.some(([, ev, o, n]) => ev === event && o === os && n === node)) legs.push(`${os} ${node}`);
-  }
-  return legs;
-};
+// The test legs come from scripts/gate-legs.mjs: the scope job prints them and the test job's matrix reads them.
+const names = (rows) => rows.map((l) => `${l.os} ${l.node} ${l.shard}`);
+const LINUX = ['ubuntu-latest 22 1/3', 'ubuntu-latest 22 2/3', 'ubuntu-latest 22 3/3', 'ubuntu-latest 24 1/3', 'ubuntu-latest 24 2/3', 'ubuntu-latest 24 3/3'];
 
-test('ci-gate: a pull request starts 3 test legs, ubuntu on both Node versions and macOS on one; push to main starts all 4', () => {
-  assert.deepEqual(legsOn('pull_request'), ['ubuntu-latest 22', 'ubuntu-latest 24', 'macos-latest 24']);
-  assert.equal(legsOn('push').length, 4);
+test('ci-gate: a pull request runs Linux in three shards on both Node versions, and macOS on one only for a platform change; push to main runs macOS on both', () => {
+  assert.deepEqual(names(legs('pull_request', false)), LINUX);
+  assert.deepEqual(names(legs('pull_request', true)), [...LINUX, 'macos-latest 24 1/1']);
+  assert.deepEqual(names(legs('push', false)), [...LINUX, 'macos-latest 22 1/1', 'macos-latest 24 1/1']);
+});
+
+test('ci-gate: the macOS leg runs for a file that reads the platform, a deleted code file, the gate and the package, and for no other change', () => {
+  const read = (f) => ({ 'src/a.mjs': 'const mac = process.platform === "darwin";', 'src/b.mjs': 'export const b = 1;', 'tests/c.test.mjs': 'launchctl list' })[f] ?? null;
+  assert.equal(macChanged(['src/b.mjs', 'docs/guides/gate.md', 'site/index.html'], read), false);
+  assert.equal(macChanged(['docs/platform.md'], () => 'darwin'), false, 'a file outside the code is not read');
+  for (const f of ['src/a.mjs', 'tests/c.test.mjs', 'src/deleted.mjs', '.github/workflows/gate.yml', 'scripts/gate-legs.mjs', 'package.json']) assert.equal(macChanged(['src/b.mjs', f], read), true, f);
+});
+
+test('ci-gate: the test job runs the legs the scope job printed, each in its shard with one test file for each core', () => {
+  assert.match(block(gate, 'scope'), /run: node scripts\/gate-legs\.mjs >> "\$GITHUB_OUTPUT"/);
+  assert.match(block(gate, 'scope'), /fetch-depth: 2/, 'the diff needs the base commit');
+  const t = block(gate, 'test');
+  assert.match(t, /needs: scope/);
+  assert.match(t, /include: \$\{\{ fromJSON\(needs\.scope\.outputs\.legs\) \}\}/);
+  assert.match(t, /--test-shard=\$\{\{ matrix\.shard \}\} --test-concurrency=/);
+  assert.equal(SHARDS, 3);
 });
 
 test('ci-gate: the gate has no browser lane; the browser scene tests were removed because they added about 2 minutes to each pull request', () => {

@@ -9,23 +9,34 @@ concurrency:
   group: gate-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # Which test legs run (scripts/gate-legs.mjs): Linux in three shards on each Node version; macOS on a pull request only when it
+  # changes a file that reads the platform, the gate or the package, and on every push to main.
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      legs: ${{ steps.legs.outputs.legs }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - id: legs
+        run: node scripts/gate-legs.mjs >> "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
   test:
+    needs: scope
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        node: [22, 24]
-        # The macOS legs are the slowest: a pull request runs macOS on one Node version, a push to main runs both.
-        exclude:
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}
-            node: 22
+        include: ${{ fromJSON(needs.scope.outputs.legs) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: '${{ matrix.node }}' }
-      - run: npm test
+      # npm test, in this leg's shard and with one test file for each core: node's default leaves one core unused.
+      - run: node --no-warnings --test --test-shard=${{ matrix.shard }} --test-concurrency="$(node -p 'os.availableParallelism()')" tests/*.test.mjs
   pack:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -74,10 +85,10 @@ jobs:
   # One stable check name for branch rules and auto-merge, whatever the matrix holds.
   gate:
     if: always()
-    needs: [test, pack, kind, note]
+    needs: [scope, test, pack, kind, note]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - run: |
-          if [ "${{ needs.test.result }}" = success ] && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || { [ "${{ needs.kind.result }}" = success ] && [ "${{ needs.note.result }}" = success ]; }; }; then exit 0; fi
-          echo "gate failed: test=${{ needs.test.result }} pack=${{ needs.pack.result }} kind=${{ needs.kind.result }} note=${{ needs.note.result }}"; exit 1
+          if [ "${{ needs.scope.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || { [ "${{ needs.kind.result }}" = success ] && [ "${{ needs.note.result }}" = success ]; }; }; then exit 0; fi
+          echo "gate failed: scope=${{ needs.scope.result }} test=${{ needs.test.result }} pack=${{ needs.pack.result }} kind=${{ needs.kind.result }} note=${{ needs.note.result }}"; exit 1
