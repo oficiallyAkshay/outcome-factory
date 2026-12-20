@@ -706,8 +706,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     lines: outcome => st(`SELECT ${LINE_COLS} FROM lines WHERE outcome=? ORDER BY line`).all(outcome).map(lineRow),
     // The lines of every outcome that has a line at wait, by outcome: the router's one read for its watch holds.
     watched: () => linesBy(`WHERE outcome IN (SELECT outcome FROM lines WHERE state='wait')`),
-    // The lines of every outcome, by outcome: a whole ticket list's one read of them.
-    allLines: () => linesBy(''),
+    // The lines of every outcome, by outcome: a whole ticket list's one read of them, kept until a line is written (a step or act
+    // write builds the list again but changes no line). Shared: a reader does not change it.
+    allLines: () => memo('allLines', ['lines'], () => linesBy('')),
     // The findings the looks of an outcome saw, and one written whole (src/watch.mjs decides its state).
     findings: outcome => st('SELECT fingerprint, title, detail, measure, seen, state, skipMeasure, fix, fixedIn, looks, impact, skipImpact, grp, cause, root, at FROM watch_findings WHERE outcome=? ORDER BY fingerprint').all(outcome)
       .map(f => ({ ...f, impact: f.impact ? JSON.parse(f.impact) : null, skipImpact: f.skipImpact ? JSON.parse(f.skipImpact) : null, root: f.root ? JSON.parse(f.root) : null })),

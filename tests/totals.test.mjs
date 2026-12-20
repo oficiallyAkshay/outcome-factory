@@ -27,3 +27,23 @@ test('totals count the work, its depth, its questions and its errors, and hold n
   assert.doesNotMatch(JSON.stringify(t), /private|SECRET/);
   db.close();
 });
+
+test('totals count the board once until a ticket, line, entry or alarm is written, and read the run counts each time', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'A', source: 't', job: 'build' });
+  db.startRun({ id: 'A#1', ticket: 'A', job: 'build', lane: 'm', ttl: 60_000, owner: 'me' });
+  let reads = 0;
+  const raw = db.raw.prepare.bind(db.raw);
+  db.raw.prepare = sql => (/FROM tickets/.test(sql) && reads++, raw(sql));
+  const first = totals(db, 0);
+  assert.equal(reads, 1);
+  db.noteAct('A#1', 'Running a tool');
+  db.raw.prepare(`UPDATE runs SET state='done' WHERE id='A#1'`).run();
+  const second = totals(db, 0);
+  assert.equal(reads, 1, 'a write to runs alone counts no ticket again');
+  assert.deepEqual([first.runs.done, second.runs.done], [0, 1], 'the run counts are read each time');
+  db.upsertTicket({ id: 'B', source: 't' });
+  assert.equal(totals(db, 0).tickets.filed, 2, 'a ticket write counts the board again');
+  assert.equal(reads, 2);
+  db.close();
+});
