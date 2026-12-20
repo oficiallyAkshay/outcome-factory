@@ -2,6 +2,9 @@
 
 How to file work by hand, or from an agent session, so the engine picks it up and runs it without asking anything.
 
+From a session, file the whole outcome in one step: write a filing plan and run `outcome-factory file <plan file>` ([file](reference/file.md)).
+The engine checks it before any write, files every ticket on its line and prints a receipt. The steps below are the same rules by hand.
+
 ## Outcome
 
 Title it `Parent: <what is true when it is done>`. The body is the goal in one or two sentences, then the lines:

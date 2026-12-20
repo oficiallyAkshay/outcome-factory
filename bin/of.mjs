@@ -37,6 +37,7 @@ import { restartEngine, stopEngine } from '../src/restart.mjs';
 import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
 import { readMemory, formatMemory } from '../src/memory.mjs';
+import { receiptText } from '../src/filing-door.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 
 const platform = createPlatform();
@@ -125,7 +126,7 @@ async function reportBackfill(ask) {
   console.log(`${missing.length} outcome${missing.length === 1 ? '' : 's'} ${scope} with no report${invalid ? ` or an invalid one (${invalid} invalid)` : ''}${ask ? `; ${asked} asked for now` : ''}`);
 }
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -171,6 +172,19 @@ const commands = {
       }
       console.log(`goal ${t.id} added: ${t.title}${t.repo ? ` (repo ${t.repo})` : ''}. outcome-factory serve runs it.`);
     } catch (e) { console.error(e.message); process.exitCode = 1; }
+  },
+  // One filing plan to the serving engine's door (POST /api/filing): the check first, then the whole outcome, and its receipt.
+  async file([path]) {
+    if (!path) { console.error('usage: outcome-factory file <plan file> [--json]'); process.exitCode = 1; return; }
+    let plan;
+    try { plan = JSON.parse(readFileSync(path === '-' ? 0 : path, 'utf8')); } catch (e) { console.error(`${path}: ${e.message}`); process.exitCode = 1; return; }
+    const engine = await running();
+    if (!engine) { console.error('no engine serves here: start it with outcome-factory serve, then file the plan again'); process.exitCode = 1; return; }
+    const r = await fetch(`${engine.url}/api/filing`, { method: 'POST', headers: { 'content-type': 'application/json', ...(engine.token && { authorization: `Bearer ${engine.token}` }) }, body: JSON.stringify(plan) });
+    const answer = await r.json().catch(() => ({}));
+    if (!answer.receipt) { console.error(answer.error ?? `the engine answered ${r.status}`); process.exitCode = 1; return; }
+    console.log(o.json ? JSON.stringify(answer, null, 2) : receiptText(answer));
+    if (!answer.ok) process.exitCode = 1;
   },
   async install([src]) {
     if (!src) return console.log('usage: outcome-factory install <git url or folder> [--dir <where to clone>] [--no-service]');
