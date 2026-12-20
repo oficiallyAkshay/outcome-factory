@@ -337,7 +337,11 @@ export function createController(db, cfg) {
     return r => { const t = db.ticket(r.ticket); return !!t && (r.job === REPORT_JOB || mayMove(t, B, L, { merging: merging(r) }) || (t.stage === 'done' && (r.state === 'waiting' || db.pr(r.id) !== null))); };
   };
   // Behind a stop sign nothing is read or asked: a note there stays unread until the sign is off.
-  const behindSign = id => { const t = id && db.ticket(id); return !!t && !!signOf(t, x => db.ticket(x), x => db.children(x)); };
+  // Read from the tick's board view (db.board), one per board change; its stop-sign memo is shared until the board changes.
+  const behindSign = id => {
+    const v = db.board(), t = id && v.byId.get(id);
+    return !!t && !!signOf(t, x => v.byId.get(x), x => v.kids.get(x) ?? [], (v.signs ??= new Map()));
+  };
 
   // Running work matches the owner's order at once: a build a fresh plan does not pick (its outcome must now wait on a
   // blocker, or work placed higher takes its slot) is withdrawn. Its worktree keeps its commits, its ticket is ready again,
@@ -454,8 +458,9 @@ export function createController(db, cfg) {
   // the engine shows the tracker's truth while it starts no work. A note stays unread (reading one may resume a run) until unpause.
   const COMMANDS = new Set(['cancel', 'restart', 'answer', 'goal', 'report']), DATA = 'ticket.upsert';
   const pausedReads = ev => ev.type === DATA || (COMMANDS.has(ev.type) && ev.source !== adapters.tracker?.name);
+  let eventsReadAt = -Infinity; // the time the last tick read its pending events at (nextDue)
   function readEvents(only = null) {
-    for (const ev of db.pendingEvents()) {
+    for (const ev of db.pendingEvents(eventsReadAt = db.now())) {
       if (chores.has(ev.key) || (only && !only(ev)) || (ev.type === 'note' && behindSign(ev.ticket))) continue;
       let reading;
       try { reading = handle(ev); } catch (e) { failed(ev, e); continue; }
@@ -472,6 +477,7 @@ export function createController(db, cfg) {
     if (!paused) disarmedHold.clear();
     if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
+    db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();
     holdAdopted();
     checkHeat(); // before the withdraw plan: a hot reading stops the runs over the cap on this same tick
@@ -710,7 +716,9 @@ export function createController(db, cfg) {
     const held = pausedUntil();
     if (!paused && held > now && held !== Infinity) at.push(held); // a paused tick settles neither a capacity pause nor a wait
     // A paused tick reads no event and retakes no claim, so a failed event's retry stays in the past: not listed while paused.
-    const retry = paused ? null : db.nextEventRetry();
+    // A retry the last tick's read already reached is an event it skipped (a note behind a stop sign, one an agent still reads): what
+    // frees it wakes the loop itself, so listing it armed a timer that ticked once a second while nothing was due.
+    const retry = paused ? null : db.nextEventRetry(eventsReadAt);
     if (retry != null) at.push(retry);
     // While a pause, a capacity pause or a stop holds, tick returns before it retakes a claim or resumes a wait: listing those
     // deadlines (also under the clock-jump grace) would arm a 0 ms timer for the whole pause.
