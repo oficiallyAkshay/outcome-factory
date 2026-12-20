@@ -11,7 +11,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
-import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
+import { watchDue, holdsWork, clockLookDue, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proofDue } from './proof-watch.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
@@ -359,7 +359,7 @@ export function createController(db, cfg) {
     for (const r of db.runsIn('running', 'interrupted')) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null) || keep.has(t.id)) continue;
-      const own = r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
+      const own = r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || clockLookDue(db.lines(t.id), db.now()) || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
       if (moves(r) && (db.pr(r.id) !== null || own || agentDone(db, r))) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
@@ -647,17 +647,17 @@ export function createController(db, cfg) {
   // A watcher's look that is due (src/watch.mjs: its next look, set by the last look that judged its line) starts at once, beside the
   // slots, like a filing or report run: a short code run, which a full queue must not push past its next look. A look withdrawn or
   // cancelled before its apply judged the line keeps the earlier next look, so the next one starts on this tick. Only a watcher that
-  // has looked once: its first look takes a slot like any start.
+  // has looked once: its first look takes a slot like any start. An outcome's review whose Clock proof line look is due starts the
+  // same way (src/watch.mjs clockLookDue).
   function startLooks() {
-    if (!runbooks[WATCH_JOB]) return 0;
     const busy = new Set(db.openRuns().map(r => r.ticket));
     let n = 0, route;
-    for (const id of db.watched().keys()) {
+    for (const [id, lines] of db.watched()) {
       const t = db.ticket(id);
-      if (!t || t.job !== WATCH_JOB || t.intent !== 'open' || busy.has(id) || holdReason(db, t)) continue;
+      if (!t || !runbooks[t.job] || !(t.job === WATCH_JOB || clockLookDue(lines, db.now())) || t.intent !== 'open' || busy.has(id) || holdReason(db, t)) continue;
       route ??= board(db, layoutOf(lanes, slots, pools)).route;
       const runId = `${id}#${db.now()}-${++seq}`;
-      if (!db.startRun({ id: runId, ticket: id, job: WATCH_JOB, lane: route(t) ?? t.lane ?? null, ttl, owner, runbook: runbookOf(WATCH_JOB) })) continue;
+      if (!db.startRun({ id: runId, ticket: id, job: t.job, lane: route(t) ?? t.lane ?? null, ttl, owner, runbook: runbookOf(t.job) })) continue;
       log(`${id} look ${runId}: its next look is due`);
       launch(runId); n++;
     }

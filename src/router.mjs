@@ -3,7 +3,7 @@
 // that a pool runs, which runs in that pool. Inside a lane, free slots go by outcome order; one outcome waits on
 // another only through a blocker between their tickets. A ticket waiting on a blocker or an answer holds no slot.
 import { layoutOf, modeOf, streamOf } from './lanes.mjs';
-import { watchHold, holdsWork, fixHold, fixOutcomes, clockLooks } from './watch.mjs';
+import { watchHold, holdsWork, fixHold, fixOutcomes, clockLooks, clockLookDue } from './watch.mjs';
 import { signOf } from './sign.mjs';
 
 export { signOf };
@@ -368,7 +368,8 @@ function planState(db, L, { fresh = false, resuming = new Set() } = {}) {
   // A withdrawn run holds its slot in the start plan until its job has ended (cancelling): its slot given at once ran two jobs in a
   // one-slot lane (live, 2026-12-12).
   const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done' && db.pr(r.id) !== null) : [...working, ...db.runsIn('cancelling')];
-  const inc = fresh ? new Set([...working.filter(r => !SIDE_JOBS.has(r.job)), ...db.runsIn('interrupted')].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage))) : resuming;
+  // A due Clock look started beside the slots (src/controller.mjs startLooks) is side work too: it never takes a build's planned slot.
+  const inc = fresh ? new Set([...working.filter(r => !SIDE_JOBS.has(r.job) && !clockLookDue(db.lines(r.ticket), db.now())),...db.runsIn('interrupted')].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage))) : resuming;
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
   const ctx = holdContext(db, all);
