@@ -88,15 +88,17 @@ test('the pass rewrites the live rows of every open outcome once, lists each cha
   assert.deepEqual(await cadencePassStep(db, {}), [], 'the pass runs once');
 });
 
-test('a changed measure or source still clears the readings', () => {
+test('a changed source in the text keeps the readings as history, restarts the count and records the edit', () => {
   const db = open(':memory:', { now: () => T0 });
   const body = src => `## Done when\n- Disk stays free [disk]\n      Proof: Hold >= 10 % free; 3 days; ${src}; Clock every 6 hours`;
   db.upsertTicket({ id: 'P', source: 'local', job: 'review', intent: 'open', title: 'P', body: body('free space the df command reports on the dev Mac') });
   db.lines('P');
   db.addCheckIns('P', 1, [{ value: 40, made: T0 - HOUR }]);
   db.upsertTicket({ id: 'P', source: 'local', body: body('free disk space on the build Mac') });
-  db.lines('P');
-  assert.equal(db.checkIns('P', 1).length, 0);
+  const [l] = db.lines('P');
+  assert.equal(db.checkIns('P', 1).length, 1, 'no check-in is deleted');
+  assert.equal(l.mark.from, T0, 'the count restarts after the source change');
+  assert.deepEqual(l.edits.map(e => [e.by, e.changes.map(c => c.field)]), [['text', ['source']]]);
 });
 
 test('the engine tick runs the pass once', async () => {
