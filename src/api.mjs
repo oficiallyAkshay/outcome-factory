@@ -583,9 +583,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       let read = { team: t.team ?? null, labels: null };
       try { if (tracker?.labels) read = await tracker.labels(t.team ?? undefined); }
       catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
-      const { B } = placeCtx(), byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l]));
+      const { B, all, isHead } = placeCtx(), byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l]));
       const streamOf = x => { const l = !B.unplaced(x) && byId.get(B.route(x)); return l ? { id: l.id, mode: modeOf(l) } : null; };
-      json(res, 200, checkFiling(t, db.children(t.id), { streamOf, repos: Object.keys(repos ?? {}), labels: read.labels, team: read.team }));
+      // The other open outcomes ("Parent:" heads, not loose work) in its work stream: the filing states a fate for each.
+      const own = streamOf(t)?.id;
+      const beside = own ? all.filter(x => x.id !== t.id && ['open', 'held'].includes(x.intent) && isHead(x) && /^\s*parent:/i.test(x.title ?? '') && streamOf(x)?.id === own).map(x => ({ id: x.id, title: x.title })) : [];
+      json(res, 200, checkFiling(t, db.children(t.id), { streamOf, repos: Object.keys(repos ?? {}), labels: read.labels, team: read.team, beside, childrenOf: db.children }));
     } },
     // The one ticket door (src/filing-door.mjs): a whole filing plan, checked as it would be filed before any write, then filed
     // through fileChild, all of it, with a receipt. 422: the check's faults, nothing written. 502: the tracker failed part way; the
