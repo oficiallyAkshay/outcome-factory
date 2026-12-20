@@ -227,14 +227,15 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const placeCtx = () => {
     const change = db.meta('change'), paused = isPaused(), at = Date.now();
     if (placeMemo && placeMemo.paused === paused && placeMemo.L === L && at - placeMemo.at < 2000) {
-      if (placeMemo.change === change) return placeMemo.ctx;
+      if (placeMemo.change === change) { globalThis.__c=(globalThis.__c??{}); __c.hit=(__c.hit??0)+1; return placeMemo.ctx; }
       if (actsOnly(placeMemo, change)) {
         const { list, pages, ...was } = placeMemo.ctx, now = nowOf(db, labelOf), same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
         const ctx = { ...was, now, ...(list && { list: list.map(r => (same(r.now, now.get(r.id)) ? r : { ...r, now: now.get(r.id) ?? null })) }) };
-        placeMemo = { ...placeMemo, change, ctx };
+        placeMemo = { ...placeMemo, change, ctx }; globalThis.__c=(globalThis.__c??{}); __c.act=(__c.act??0)+1;
         return ctx;
       }
     }
+    globalThis.__c=(globalThis.__c??{}); const why0 = !placeMemo ? 'none' : Date.now() - placeMemo.at >= 2000 ? 'age' : placeMemo.paused !== isPaused() ? 'pause' : 'write'; __c[why0]=(__c[why0]??0)+1;
     const all = db.tickets();
     const ctx = { all, B: board(db, L, all), isHead: headTest(), why: explainer(db, L, { paused, all }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
     placeMemo = { change, paused, L, at, ctx, runs: new Map(db.openRuns().map(r => [r.id, runSig(r)])) };

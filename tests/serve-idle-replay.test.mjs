@@ -83,13 +83,13 @@ async function engine(path) {
   process.on('message', async m => {
     if (m.measure) {
       const prof = process.env.OF_REPLAY_PROFILE && await profiler(process.env.OF_REPLAY_PROFILE);
-      const c0 = process.cpuUsage(), t0 = performance.now();
+      globalThis.__c = {}; const c0 = process.cpuUsage(), t0 = performance.now();
       let n = 0;
       ctl.tick = (...a) => (n++, tick(...a));
       await new Promise(r => setTimeout(r, m.measure));
       const c = process.cpuUsage(c0), wall = performance.now() - t0;
       await prof?.();
-      process.send({ busy: (c.user + c.system) / 1000 / wall, ticks: n });
+      console.log('memo', JSON.stringify(globalThis.__c)); process.send({ busy: (c.user + c.system) / 1000 / wall, ticks: n });
     }
     if (m.stop) { clearTimeout(timer); api.closeAllConnections?.(); api.close(); await ctl.shutdown({ grace: 10 }); db.close(); process.exit(0); }
   });
@@ -126,10 +126,14 @@ async function replay(load, outcomes, jobs = 1) {
     // The one running job (this process, on its own database connection, as a job process does): it writes what its agent does
     // every 1.5 s, the most its act watcher sends, and a step every 5 s.
     let n = 0;
-    for (const id of RUNNERS.slice(0, jobs)) {
-      timers.push(setInterval(() => job.noteAct(id, `Running step ${n++}`), 1500));
+    // An agent calls a tool every few seconds, not on every beat of its watcher: each job writes what its agent does after a gap of
+    // 2 to 8 s (a fixed sequence, so each run of the test is the same), and the jobs do not keep step with each other.
+    RUNNERS.slice(0, jobs).forEach((id, j) => {
+      let k = j;
+      const next = () => timers.push(setTimeout(() => { job.noteAct(id, `Running step ${n++}`); next(); }, 2000 + ((k++ * 2654435761) % 6001)));
+      next();
       timers.push(setInterval(() => job.setStep(id, 'build/merged', 'running', { act: `step ${n}` }), 5000));
-    }
+    });
     // An engine too busy to answer within 5 s of the window's end counts as busy the whole window.
     const measured = Promise.race([reply(), new Promise(ok => setTimeout(ok, WINDOW_MS + 5000, { busy: 1, ticks: 'unknown' }))]);
     child.send({ measure: WINDOW_MS });
@@ -138,7 +142,7 @@ async function replay(load, outcomes, jobs = 1) {
     if (process.env.OF_REPLAY_DEBUG) console.log(job.raw.prepare(`SELECT id, state, owner, epoch FROM runs WHERE state NOT IN ('waiting')`).all());
     return { idle: 1 - busy, busy, ticks, waiting };
   } finally {
-    for (const t of timers) clearInterval(t);
+    for (const t of timers) { clearInterval(t); clearTimeout(t); }
     stop();
     if (child.exitCode === null) {
       const gone = new Promise(r => child.once('exit', r));
