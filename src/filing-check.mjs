@@ -38,7 +38,9 @@ export function unservedLines(lines, tickets) {
 //  - repos: the repository keys of adapters.repos.
 //  - labels: the tracker's label names on the team, or null when the tracker keeps none (no label rule then).
 //  - team: the team the labels were read for, named in the fault.
-export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null } = {}) {
+//  - beside: the other open outcomes in the outcome's work stream ({ id, title }); each needs a fate in the filing.
+//  - childrenOf(id): the tickets under an outcome, for a fold-in.
+export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null, beside = [], childrenOf = () => [] } = {}) {
   const faults = [], notes = [];
   const fault = (ticket, rule, text, line) => faults.push({ ticket, rule, text, ...(line ? { line } : {}) });
   const off = new Set();
@@ -68,7 +70,49 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
     if (!stream(c)) fault(c.id, 'stream', 'in no work stream: nothing would ever start it');
     if (!doneWhenDetail(c.body).length) fault(c.id, 'done-when', 'no "Done when" list');
   }
+  fateFaults(outcome, tickets, beside, childrenOf, fault);
   return { outcome: outcome.id, ok: !faults.length, faults, notes };
+}
+
+// The fate of every other open outcome in the work stream, one row each under an "Other outcomes" heading:
+// `- OSS-12: keep`, `- OSS-13: fold in`, `- OSS-14: replace`, `- OSS-15: cancel`, or `- every other: keep` for the rest. A fold-in row
+// may also name tickets by id (`- OSS-13: fold in OSS-20, OSS-21`). The check never judges whether two outcomes mean the same thing:
+// it refuses only silence (2026-12-20: a filing made a new outcome for work an open one in its stream already held).
+export const FATES = ['keep', 'fold in', 'replace', 'cancel'];
+const FATE_ROW = /^\s*[-*]\s*(?:\[.\]\s*)?(every other|[A-Za-z][A-Za-z0-9]*-\d+)\s*:\s*(.*)$/i;
+const IDS = /\b[A-Za-z][A-Za-z0-9]*-\d+\b/g;
+export function fatesOf(body) {
+  const rows = new Map();
+  let inside = false;
+  for (const l of String(body ?? '').split('\n')) {
+    if (/^\s*#+\s/.test(l)) { inside = /^\s*#+\s*other outcomes\s*$/i.test(l); continue; }
+    const m = inside && l.match(FATE_ROW);
+    if (!m) continue;
+    const fate = FATES.find(f => m[2].toLowerCase().replace(/\s+/g, ' ').startsWith(f)) ?? null;
+    rows.set(/^every other$/i.test(m[1]) ? '*' : m[1].toUpperCase(), { fate, tickets: fate ? (m[2].slice(fate.length).match(IDS) ?? []).map(i => i.toUpperCase()) : [] });
+  }
+  return rows;
+}
+
+function fateFaults(outcome, tickets, beside, childrenOf, fault) {
+  const rows = fatesOf(outcome.body);
+  for (const [id, r] of rows) if (!r.fate) fault(outcome.id, 'fate', `${id === '*' ? 'every other' : id}: no fate (one of ${FATES.join(', ')})`);
+  const onLine = new Set(tickets.filter(c => linesOf(c).length).map(c => c.id.toUpperCase()));
+  const folded = new Set();
+  const fold = (id, r) => {
+    for (const k of [...childrenOf(id).filter(c => c.intent !== 'cancelled' && c.kind !== 'gate').map(c => c.id), ...r.tickets]) {
+      if (onLine.has(k.toUpperCase()) || folded.has(k)) continue;
+      folded.add(k);
+      fault(outcome.id, 'fold-in', `${k}, folded in from ${id}, is not under this outcome on a line`);
+    }
+  };
+  for (const [id, r] of rows) if (id !== '*' && r.fate === 'fold in') fold(id, r);
+  for (const o of beside) {
+    const r = rows.get(o.id.toUpperCase()) ?? rows.get('*');
+    if (!r) { fault(outcome.id, 'fate', `${o.id} "${o.title ?? ''}" is open in this work stream and has no fate: keep, fold in, replace or cancel`); continue; }
+    if (!rows.has(o.id.toUpperCase()) && r.fate === 'fold in') fold(o.id, { tickets: [] });
+    if (r.fate === 'replace' || r.fate === 'cancel') fault(outcome.id, 'fate-close', `${o.id} is to ${r.fate === 'replace' ? 'be replaced' : 'be cancelled'} by this filing but is still open: close it`);
+  }
 }
 
 // A work ticket outside any checked outcome still needs a repository the engine runs: with none it waits as a question.

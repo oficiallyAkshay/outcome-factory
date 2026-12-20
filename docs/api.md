@@ -557,7 +557,8 @@ the tracker does not answer. `node scripts/check-filing.mjs --draft` reads it.
 
 `GET /api/filing/check/:outcome` answers whether an outcome is fully filed: `{ outcome, ok, faults, notes }`. Each fault is
 `{ ticket, rule, text, line? }`; `rule` is one of `title`, `done-when`, `stream`, `line-title`, `line-ticket`, `serves`,
-`repository`, `repo-key`, `repo-label` and `held`. A work stream that is off is a note (`stream-off`), not a fault. 404 for no
+`repository`, `repo-key`, `repo-label`, `held`, `fate` (an open outcome in its work stream with no fate under `## Other
+outcomes`), `fold-in` (a folded-in ticket not under it on a line) and `fate-close` (a replaced or cancelled outcome still open). A work stream that is off is a note (`stream-off`), not a fault. 404 for no
 such ticket, 502 when the tracker does not answer. `node scripts/check-filing.mjs <outcome id>` prints it.
 
 ## Lessons

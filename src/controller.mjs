@@ -734,7 +734,7 @@ export function createController(db, cfg) {
     const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
     if (!why) return fits(db, heated(inMode('live')), r.ticket);
     if (held || db.children(r.ticket).length > 0) return true;
-    if (why.code === 'nojob' || why.code === 'gate') dead?.set(r.id, [r.ticket, why.text]);
+    if (why.code === 'nojob' || why.code === 'tworepos' || why.code === 'gate') dead?.set(r.id, [r.ticket, why.text]);
     return false;
   }
 

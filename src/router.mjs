@@ -50,13 +50,17 @@ export function behind(get, id, memo = new Map()) {
 export const NO_REPO = id => `norepo:${id}:`;
 export const NO_REPO_TEXT = 'held: it has no repo: label. Add one, or answer which repository';
 export const NOT_FILED = 'Not fully filed';
+// A work ticket with two repo: labels (a hand edit in the tracker after the filing check) is refused a job by the tracker adapter:
+// it is held with one reason naming both labels, starts no run, and is never split (the session that files it splits it).
+export const repoLabels = t => (t.labels ?? []).filter(n => String(n).startsWith('repo:'));
+export const TWO_REPOS_TEXT = names => `held: it has ${names.length} repo labels (${names.join(', ')}). Keep one, or file one ticket per repository`;
 export function holdReason(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return { code: 'stage', text: `stage is ${t.stage}` };
   const sign = signOf(t, id => (ctx ? ctx.byId.get(id) : db.ticket(id)), id => (ctx ? ctx.kids.get(id) ?? [] : db.children(id)), ctx?.signs);
   if (sign) return { code: 'signed', text: sign === t.id ? 'held: a stop sign is on it' : `held: the stop sign on ${sign}`, sign };
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
-  if (!t.job) return { code: 'nojob', text: 'no job is set' };
+  if (!t.job) return repoLabels(t).length > 1 ? { code: 'tworepos', text: TWO_REPOS_TEXT(repoLabels(t)) } : { code: 'nojob', text: 'no job is set' };
   if (!t.repo && (ctx?.noRepo ? ctx.noRepo.has(t.id) : db.keyed(NO_REPO(t.id)).length) && !(ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id)).length) return { code: 'norepo', text: NO_REPO_TEXT };
   // The blocker walk reads tickets only, so for a board ticket it is kept on the board view until a ticket changes: the start plan
   // and the withdraw plan of one tick, and the ticks after it while only runs and steps change, judge each ticket's links once.
