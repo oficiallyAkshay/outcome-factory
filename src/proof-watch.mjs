@@ -11,7 +11,8 @@ import { lineState, lateAt } from './proof.mjs';
 import { raise, titleBody } from './questions.mjs';
 import { fileChild } from './child.mjs';
 import { faultOf, OWED_INTENT } from './stage.mjs';
-import { lastLook, lookMethod } from './proof-look.mjs';
+import { lastLook, lookMethod, clearFaults, waitsOn, FAULT } from './proof-look.mjs';
+export { clearFaults, waitsOn };
 import { WATCH_KEEP, WATCH_STOP, lookKey } from './watch.mjs';
 
 const lineId = l => l.key ?? `#${l.line}`;
@@ -20,13 +21,9 @@ const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' U
 // stopped waiting for its After lines counts from then).
 const clockFrom = (from, since) => (from == null ? since : since == null ? from : Math.max(from, since));
 const madeOk = m => Number.isFinite(typeof m === 'string' ? Date.parse(m) : m);
-const FAULT = 'prooffault:', LATE = 'prooflate:', GAPFIX = 'proofgapfix:', FIXGAP = 'prooflatefix:', FIXENDED = 'proofgapended:', CAUSE = 'proofcause:';
+const LATE = 'prooflate:', GAPFIX = 'proofgapfix:', FIXGAP = 'prooflatefix:', FIXENDED = 'proofgapended:', CAUSE = 'proofcause:';
 const ended = t => !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
-// A fault of the Proof row (row) clears once the row reads; one of a review's readings (read), once a review gives readings that read.
 const faultKey = (outcome, l, kind, text) => `${FAULT}${outcome}:${lineId(l)}:${kind}:${faultOf(text)}`;
-export function clearFaults(db, outcome, l, kind) {
-  for (const a of db.alarms(outcome)) if (a.key.startsWith(`${FAULT}${outcome}:${lineId(l)}:${kind}:`)) db.clearAlarm(a.key);
-}
 
 // The proof faults of a review's answer and of the outcome's lines, one { line, key, text } each: a Proof row that cannot be read, and
 // readings that are not a list of { value: a number, made: a time } or { unread: true }, or that a line with no Proof row gives.
@@ -248,12 +245,6 @@ async function askLate(db, outcome, l, s, key, adapters, rules, fix) {
   db.addEntry({ ticket: outcome, kind: 'note', round, key, body: { text: `Line ${l.line} is late: ${s.reason}.` } });
 }
 
-// The lines a line's After row names that are not done yet (met by a review or by their proof), by line number. Until they are done,
-// the line's work cannot ship, so its readings are not judged: it neither fails nor turns late (owner's board, 2026-12-19).
-export function waitsOn(l, lines) {
-  if (!Array.isArray(l.after)) return [];
-  return l.after.map(k => lines.find(x => x.key === k)).filter(p => p && p.state !== 'met' && p.mark?.state !== 'met').map(p => p.line);
-}
 function markWaiting(db, outcome, l, waits, now) {
   const made = db.samples(outcome, l.line).map(x => x.made).filter(Number.isFinite);
   const from = made.length ? Math.max(...made, l.mark?.from ?? -Infinity) : l.mark?.from ?? null;

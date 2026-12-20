@@ -6,7 +6,6 @@
 // Stored per line (kv): its next look, the method note of its last good reading, and the record of its last look (the heal ticket's
 // brief reads it, src/proof-watch.mjs).
 import { nextClock } from './proof.mjs';
-import { waitsOn, clearFaults } from './proof-watch.mjs';
 
 export const LOOK_TRIES = 3; // the first answer and two sends back
 export const LOOK_RETRY_MS = 10 * 60_000; // a look that brought no reading tries again this soon, at the latest on its next slot
@@ -14,6 +13,20 @@ export const MAX_LOOKS = 3; // looks at work at once
 const NEXT = 'prooflook:next:', METHOD = 'prooflook:method:', LAST = 'prooflook:last:';
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
 const MS = { minute: 60_000, hour: 3_600_000, day: 86_400_000 };
+export const FAULT = 'prooffault:';
+
+// A fault of the Proof row (row) clears once the row reads; one of a review's readings (read), once a reading reads. Here and not in
+// src/proof-watch.mjs (which imports this file) so the two do not import each other.
+export function clearFaults(db, outcome, l, kind) {
+  for (const a of db.alarms(outcome)) if (a.key.startsWith(`${FAULT}${outcome}:${l.key ?? `#${l.line}`}:${kind}:`)) db.clearAlarm(a.key);
+}
+
+// The lines a line's After row names that are not done yet (met by a review or by their proof), by line number. Until they are done,
+// the line's work cannot ship, so its readings are not judged: it neither fails nor turns late (owner's board, 2026-12-19).
+export function waitsOn(l, lines) {
+  if (!Array.isArray(l.after)) return [];
+  return l.after.map(k => lines.find(x => x.key === k)).filter(p => p && p.state !== 'met' && p.mark?.state !== 'met').map(p => p.line);
+}
 
 // The record of a line's last proof look: { at, result, refusals, error? }, or null before the first.
 export function lastLook(db, outcome, l) { try { return JSON.parse(db.kv(LAST + lid(outcome, l))); } catch { return null; } }
