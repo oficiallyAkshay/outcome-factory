@@ -13,7 +13,10 @@
 //    streams as choices. His answer is written as its stream:<id> label; a stream label or repository added meanwhile closes the question.
 // 4. A blocker that stopped for a reason other than a cancel (failed, gave up) asks once, on each ticket that waits on it: drop the
 //    blocker, or keep waiting. A cancelled blocker never asks: it holds nothing (src/router.mjs holdReason).
-import { board, holdReason, mayMove, isGate, settled, cancelled, NO_REPO, NO_REPO_TEXT } from './router.mjs';
+// 5. Once, the open outcomes that have a Done-when line with no session ticket are named in one question (unfiledPass): the engine
+//    no longer writes an outcome's first tickets, so each waits as "Not fully filed" until a session files them.
+import { board, holdReason, mayMove, isGate, settled, cancelled, NO_REPO, NO_REPO_TEXT, NOT_FILED } from './router.mjs';
+import { unservedLines } from './filing-check.mjs';
 import { modeOf, streamOf, withStream } from './lanes.mjs';
 import { raise, titleBody } from './questions.mjs';
 import { repoFrom, fileChild } from './child.mjs';
@@ -354,4 +357,26 @@ function applyAnswers(db, L, adapters, rules, todo) {
     mark();
   }
   return moving;
+}
+
+// Rule 5, once on a board: the open outcomes with a line no session ticket serves, named in one question on the first of them. The
+// engine writes no ticket for them. Returns the ids named; [] when there are none or the pass already ran.
+export const UNFILED_KEY = 'unfiled-named';
+export async function unfiledPass(db, adapters = {}, rules = {}) {
+  if (db.kv(UNFILED_KEY) !== null) return [];
+  const kids = db.board?.().kids ?? new Map(db.tickets().map(t => [t.id, db.children(t.id)]));
+  const named = db.tickets().filter(t => t.job === 'review' && open(t) && !isGate(t))
+    .map(t => ({ t, lines: unservedLines(db.lines(t.id), kids.get(t.id) ?? []) })).filter(x => x.lines.length);
+  db.kv(UNFILED_KEY, JSON.stringify(named.map(x => x.t.id)));
+  if (!named.length) return [];
+  const n = named.length, list = named.slice(0, 20).map(x => `- ${x.t.id} "${x.t.title ?? ''}": line${x.lines.length > 1 ? 's' : ''} ${x.lines.join(', ')}`);
+  const label = 'I will file their tickets';
+  await raise(db, named[0].t.id, {
+    quoted: true, class: 'owner',
+    text: `File the session tickets for ${n === 1 ? 'this open outcome' : `${n} open outcomes`} with an empty line?`,
+    body: [`The engine no longer writes an outcome's first tickets. ${n === 1 ? 'This outcome has' : 'These outcomes have'} a Done-when line with no session ticket, so ${n === 1 ? 'it starts' : 'they start'} nothing and ${n === 1 ? 'reads' : 'read'} "${NOT_FILED}":`, ...list, ...(n > 20 ? [`- and ${n - 20} more`] : [])].join('\n'),
+    choices: [{ label, description: `Each one stays "${NOT_FILED}" and starts no run until a session files a ticket for each empty line.` }],
+    suggestion: label, evidence: named.map(x => `${x.t.id}: no session ticket for line ${x.lines.join(', ')}`),
+  }, adapters, rules);
+  return named.map(x => x.t.id);
 }

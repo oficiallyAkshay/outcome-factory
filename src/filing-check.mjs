@@ -21,6 +21,17 @@ export function lineTitleFaults(lines) {
   return out;
 }
 
+// A session ticket serves its line; the engine's own line ticket does not, so a line only it serves is not filed. A cancelled
+// ticket and a gate serve no line.
+const sessionTickets = tickets => tickets.filter(c => c.intent !== 'cancelled' && c.kind !== 'gate' && !ENGINE_LINE_TICKET.test(c.title ?? ''));
+
+// The numbers of the Done-when lines no session ticket serves. lines: [{ line, state? }]; a line already met needs no ticket.
+// The router holds an outcome with any (src/router.mjs holdReason): the engine never writes an outcome's first tickets.
+export function unservedLines(lines, tickets) {
+  const served = new Set(sessionTickets(tickets).flatMap(linesOf));
+  return lines.filter(l => l.state !== 'met' && !served.has(l.line)).map(l => l.line);
+}
+
 // outcome: the outcome ticket ({ id, title, body }); tickets: its child tickets ({ id, title, body, labels, line, intent, kind }).
 // ctx: what the engine reads for them.
 //  - streamOf(t): the work stream that runs t ({ id, mode }), or null when it is in none (unplaced, the catch-all, or no lane takes it).
@@ -41,12 +52,8 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
   if (!lines.length) fault(outcome.id, 'done-when', 'no "Done when" list');
   if (!stream(outcome)) fault(outcome.id, 'stream', 'in no work stream');
   for (const f of lineTitleFaults(lines)) fault(outcome.id, 'line-title', f.text, f.line);
-  const live = tickets.filter(c => c.intent !== 'cancelled' && c.kind !== 'gate');
-  // A session ticket serves its line; the engine's own line ticket does not, so a line only it serves is not filed.
-  const session = live.filter(c => !ENGINE_LINE_TICKET.test(c.title ?? ''));
-  lines.forEach((l, i) => {
-    if (!session.some(c => linesOf(c).includes(i + 1))) fault(outcome.id, 'line-ticket', `line ${i + 1} "${l.text}" has no session ticket`, i + 1);
-  });
+  const session = sessionTickets(tickets);
+  for (const n of unservedLines(lines.map((l, i) => ({ line: i + 1 })), tickets)) fault(outcome.id, 'line-ticket', `line ${n} "${lines[n - 1].text}" has no session ticket`, n);
   for (const c of session.filter(c => ['open', 'held'].includes(c.intent ?? 'open') && !HEAD.test(c.title ?? ''))) {
     const served = linesOf(c), repo = repoLabels(c);
     if (served.length !== 1) fault(c.id, 'serves', `must serve one line, serves ${served.length}`);

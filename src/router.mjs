@@ -5,6 +5,7 @@
 import { layoutOf, modeOf, streamOf } from './lanes.mjs';
 import { watchHold, holdsWork, fixHold, fixOutcomes, clockLooks, clockLookDue } from './watch.mjs';
 import { signOf } from './sign.mjs';
+import { unservedLines } from './filing-check.mjs';
 
 export { signOf };
 
@@ -48,6 +49,7 @@ export function behind(get, id, memo = new Map()) {
 // repository lifts, or child tickets (it is an outcome then, and runs its review). It starts no run, so it is never sent back.
 export const NO_REPO = id => `norepo:${id}:`;
 export const NO_REPO_TEXT = 'held: it has no repo: label. Add one, or answer which repository';
+export const NOT_FILED = 'Not fully filed';
 export function holdReason(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return { code: 'stage', text: `stage is ${t.stage}` };
   const sign = signOf(t, id => (ctx ? ctx.byId.get(id) : db.ticket(id)), id => (ctx ? ctx.kids.get(id) ?? [] : db.children(id)), ctx?.signs);
@@ -64,6 +66,10 @@ export function holdReason(db, t, ctx) {
   const blocked = keep ? ctx.blocks.get(t.id) : blockHold(db, t, ctx);
   if (blocked) return blocked;
   const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
+  // An outcome with a Done-when line that no session ticket serves is not fully filed: it starts nothing, and the engine never
+  // writes its first tickets (a review that sees only the outcome text loses what the shaping session knew). The session files them.
+  const unfiled = t.job === 'review' ? unservedLines(ctx?.lines ? ctx.lines.get(t.id) ?? [] : db.lines(t.id), kids) : [];
+  if (unfiled.length) return { code: 'unfiled', text: `${NOT_FILED}: line${unfiled.length > 1 ? 's' : ''} ${unfiled.join(', ')} ${unfiled.length > 1 ? 'have' : 'has'} no session ticket`, lines: unfiled };
   // A child that reads Done but has an open question is open work: the tracker showing back a Done the engine pushed before it took
   // the ticket back for the owner's pick never lets its outcome review before he has answered. His own close settles the question
   // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
@@ -367,6 +373,7 @@ export function holdContext(db, all = db.tickets()) {
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
   ctx.noRepo = new Set(db.keyed('norepo:').map(e => e.ticket));
+  ctx.lines = db.allLines ? db.allLines() : null; // every outcome's Done-when lines, one read (the unfiled hold)
   ctx.kids = view?.kids ?? new Map();
   if (!view) for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
   return ctx;
