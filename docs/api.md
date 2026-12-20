@@ -536,6 +536,11 @@ nothing until it has a slot again.
 the keys of `adapters.repos`, and `streams` each work stream's `values`. With no `team`, it is the tracker's first team. 502 when
 the tracker does not answer. `node scripts/check-filing.mjs --draft` reads it.
 
+`GET /api/filing/check/:outcome` answers whether an outcome is fully filed: `{ outcome, ok, faults, notes }`. Each fault is
+`{ ticket, rule, text, line? }`; `rule` is one of `title`, `done-when`, `stream`, `line-title`, `line-ticket`, `serves`,
+`repository`, `repo-key`, `repo-label` and `held`. A work stream that is off is a note (`stream-off`), not a fault. 404 for no
+such ticket, 502 when the tracker does not answer. `node scripts/check-filing.mjs <outcome id>` prints it.
+
 ## Lessons
 
 ```

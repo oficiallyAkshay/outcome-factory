@@ -19,7 +19,7 @@ You see why a ticket is not running without opening it.
 ```
 
 - Each line is a short title (2 to 5 words) with the full sentence indented under it.
-- File it with no tickets and the engine writes them. If you file tickets yourself, every line has one.
+- Every line has at least one ticket you file. A ticket the engine writes itself (`Make this true: ...`) does not count.
 - Check a draft before anyone reviews it: `node scripts/check-filing.mjs --draft <file>` (`-` reads stdin). For each `repo:`
   label the draft names, the check asks the running engine and names a label the team lacks, a repository with no key in
   `adapters.repos` and one in no work stream's values. It also names a Proof row with no window, and a Proof row whose source
@@ -66,4 +66,9 @@ Draw a wire from the blocker to the waiting ticket.
    `PUT /api/tickets/<id>/line` with `{"line": 1}`.
 2. A new top-level outcome needs no listing: the engine reads it on its next pull. Give it a `stream:<work stream id>` label to
    put it in that stream instead of the one its `repo:` label picks. With neither, the engine asks which stream runs it.
-3. Check: `node scripts/check-filing.mjs <outcome id>`. Fix every line it prints: a ticket filed in Backlog or another state the engine never runs fails it. Never report the work filed until it passes. `--board` checks the whole board: every open outcome with tickets, and every open work ticket outside one.
+3. Check: `node scripts/check-filing.mjs <outcome id>`. It prints what the engine's check returns (`GET /api/filing/check/<id>`):
+   a line with no ticket, a ticket with no line or two, a ticket with no `repo:` label or two, a repository with no key in the
+   config or no label on the team, and a ticket that cannot run (in no work stream, or in Backlog or another state the engine
+   never runs). A blocker or a stop sign is no fault. A work stream that is off is a note, not a fault. Fix every fault line.
+   Never report the work filed until it passes. `--board` checks the whole board: every open outcome with tickets, and every
+   open work ticket outside one.

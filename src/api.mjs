@@ -28,6 +28,7 @@ import { boardFacts } from './report.mjs';
 import { chat } from './chat.mjs';
 import { lineRow } from './db.mjs';
 import { lineTree, lineProofs } from './proof.mjs';
+import { checkFiling } from './filing-check.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -573,6 +574,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       try { if (tracker?.labels) read = await tracker.labels(team); }
       catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
       json(res, 200, { ...read, repos: Object.keys(repos ?? {}), key: L.key, streams: L.lanes.filter(l => !l.catchAll).map(l => ({ id: l.id, values: [...(l.values ?? [])] })), machines: rules.filing?.machines ?? [] });
+    } },
+    // Is the outcome fully filed (src/filing-check.mjs)? Its faults and notes, judged on the board as the scheduler places it now.
+    { method: 'GET', path: '/api/filing/check/:outcome', handler: async ({ params, res }) => {
+      const t = db.ticket(params.outcome);
+      if (!t) throw httpError(404, 'no outcome');
+      let read = { team: t.team ?? null, labels: null };
+      try { if (tracker?.labels) read = await tracker.labels(t.team ?? undefined); }
+      catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
+      const { B } = placeCtx(), byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l]));
+      const streamOf = x => { const l = !B.unplaced(x) && byId.get(B.route(x)); return l ? { id: l.id, mode: modeOf(l) } : null; };
+      json(res, 200, checkFiling(t, db.children(t.id), { streamOf, repos: Object.keys(repos ?? {}), labels: read.labels, team: read.team }));
     } },
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
