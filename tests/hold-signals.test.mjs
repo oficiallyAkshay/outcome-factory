@@ -31,6 +31,7 @@ const CASES = {
   intent: db => { goal(db, 'G'); kid(db, 'K', 'G', { intent: 'held' }); return db.ticket('K'); },
   gate: db => { goal(db, 'G'); kid(db, 'K', 'G', { kind: 'gate' }); return db.ticket('K'); },
   nojob: db => { goal(db, 'G'); db.upsertTicket({ id: 'K', source: 'test', title: 'Work K', repo: 'r', parent: 'G', outcome: 'G' }); return db.ticket('K'); },
+  tworepos: db => { goal(db, 'G'); db.upsertTicket({ id: 'K', source: 'test', title: 'Work K', parent: 'G', outcome: 'G', labels: ['repo:a', 'repo:b'] }); return db.ticket('K'); },
   norepo: db => { goal(db, 'G'); db.upsertTicket({ id: 'K', source: 'test', job: 'build', title: 'Work K', parent: 'G', outcome: 'G' }); db.addEntry({ ticket: 'K', kind: 'note', key: NO_REPO('K'), body: { text: 'no repo' } }); return db.ticket('K'); },
   blocked: db => { goal(db, 'G'); kid(db, 'B', 'G'); kid(db, 'K', 'G', { blockers: ['B'] }); return db.ticket('K'); },
   kids: db => { goal(db, 'G'); kid(db, 'K', 'G'); return db.ticket('G'); },
