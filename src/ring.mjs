@@ -67,3 +67,6 @@ export function crossingOf(tickets, waiter, blocker, isOutcome = () => false) {
   return null;
 }
 export const crossingText = (waiter, blocker, link) => `${waiter} and ${blocker} sit under different outcomes: link the outcomes instead, ${link.waiter} waits on ${link.blocker}`;
+// The link a writer of the engine puts on when `waiter` needs `blocker` (owner, 2026-12-20): inside one outcome the ticket link, as
+// { waiter, blocker }; when the two sit under different outcomes, the outcome link crossingOf names, so the whole outcome waits.
+export const waitLink = (tickets, waiter, blocker) => crossingOf(tickets, waiter, blocker) ?? { waiter, blocker };

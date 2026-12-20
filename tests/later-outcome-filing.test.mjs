@@ -83,3 +83,14 @@ test('the draft check flags a Done-when line only a later outcome could meet', (
   assert.equal(run.status, 1);
   assert.match(run.stdout, /draft: line 1 only a later outcome's ticket could meet \("OSS-12"\)/);
 });
+
+test('a review ticket that needs a ticket of another outcome, with no loop, is filed here and the outcomes are linked', async () => {
+  const { db, c } = world((db, { ticket }) => (ticket.id === 'G' ? review({ blockedBy: ['H-1'] }) : hold));
+  db.upsertTicket({ id: 'H', source: 's', job: 'review', intent: 'open', body: '## Done when\n- Other work\n      Another outcome.' });
+  db.upsertTicket({ id: 'H-1', source: 's', job: 'build', parent: 'H', intent: 'open', line: 1 });
+  await c.tick(); await c.settle();
+  const [t] = db.children('G').filter(k => k.kind !== 'gate');
+  assert.ok(t, 'filed under this outcome');
+  assert.deepEqual(t.blockers, [], 'no ticket link across outcomes');
+  assert.deepEqual(db.ticket('G').blockers, ['H'], 'the whole outcome waits on the other');
+});
