@@ -35,7 +35,7 @@ export const draftTeam = text => /^[ \t]*(?:[-*][ \t]+)?Team:[ \t]*([A-Za-z0-9]+
 const WINDOW = /^\d+\s+(?:minute|hour|day|week)s?$/i;
 
 // The filing rules a draft can meet before anything is filed. live: what the engine read for it (GET /api/filing: team, labels,
-// repos, key, streams), null when the draft names no repository. Each prerequisite the engine needs is named at once, so a filing
+// repos, key, streams, machines), null when the draft names no repository. Each prerequisite the engine needs is named at once, so a filing
 // stops before any write rather than at the step that would fail.
 export function draftProblems(text, live = null) {
   const out = [];
@@ -49,7 +49,7 @@ export function draftProblems(text, live = null) {
   rowed.forEach((l, i) => {
     const { reason, proof } = readProof(l.rows);
     // A Proof row names what produces its evidence (src/proof.mjs producerFault): nothing would meet one that names no producer.
-    const none = proof && producerFault(proof);
+    const none = proof && producerFault(proof, { machines: live?.machines });
     if (none) say(`line ${i + 1} Proof row has no producer: ${none}`);
     // A long window or a sparse check is refused unless the row gives its reason (owner, 2026-12-19).
     const slow = cadenceFault(proof);

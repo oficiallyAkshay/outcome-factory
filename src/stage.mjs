@@ -182,11 +182,12 @@ export function withoutLine(body, line, text) {
 
 // The text with each Done-when line's Proof row passed through `change` (the row after `Proof:` in, its new row or null out), and
 // the changes made, { body, changes: [{ line, text, was, now }] }. Nothing else in the text changes.
+// change(row, line, text) gets each Proof row with its Done-when line number (from 1) and text.
 export function changeProofRows(body, change) {
   const rows = String(body ?? '').split('\n'), changes = [];
   for (const [n, it] of items(rows).entries()) {
     for (let i = it.i + 1; i < rows.length && /^\s+\S/.test(rows[i]) && !/^\s*[-*]\s/.test(rows[i]); i++) {
-      const m = /^(\s*Proof:\s*)(.*?)\s*$/i.exec(rows[i]), now = m && change(m[2]);
+      const m = /^(\s*Proof:\s*)(.*?)\s*$/i.exec(rows[i]), now = m && change(m[2], n + 1, it.text);
       if (!now) continue;
       rows[i] = `${m[1]}${now}`;
       changes.push({ line: n + 1, text: it.text, was: m[2], now });
