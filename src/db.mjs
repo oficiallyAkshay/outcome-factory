@@ -651,6 +651,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     topChange: table => st(`SELECT max(change) m FROM ${table}`).get().m ?? 0,
     countAfter: (table, after) => st(`SELECT count(*) n FROM ${table} WHERE change > ?`).get(after).n,
     stageCounts: () => Object.fromEntries(st('SELECT stage, count(*) n FROM tickets GROUP BY stage ORDER BY stage').all().map(r => [r.stage, r.n])),
+    // Open tickets per repository: a reload may not drop a repository that still has one (src/config.mjs droppedRepos).
+    openRepos: () => Object.fromEntries(st(`SELECT repo, count(*) n FROM tickets WHERE repo IS NOT NULL AND stage NOT IN ('done','stopped') GROUP BY repo`).all().map(r => [r.repo, r.n])),
     stoppedIds: () => st(`SELECT id FROM tickets WHERE stage='stopped' ORDER BY updated DESC, id`).all().map(r => r.id),
     // The one writer of the stage cache: it derives the stage and stores it when it differs, with a stage entry the tracker push reads.
     refreshStage(id, facts = stageFacts(reads, [id]).get(id)) {
