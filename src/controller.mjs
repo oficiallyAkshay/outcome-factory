@@ -11,6 +11,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
+import { fixCrossings } from './old-links.mjs';
 import { watchDue, holdsWork, clockLookDue, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proofDue, proveLines } from './proof-watch.mjs';
 import { dueLooks, lookDue, lookLine, MAX_LOOKS } from './proof-look.mjs';
@@ -88,7 +89,7 @@ export function createController(db, cfg) {
   const clockJump = pol('clockJump');
   let lastWall = null, lastMono = null, graceUntil = 0;
   // When the engine last came out of a pause: a look that fell due during the pause is not late (src/watch.mjs lookLate).
-  let wasPaused = paused, resumed = 0, ringsRead = false;
+  let wasPaused = paused, resumed = 0, ringsRead = false, moved = false;
   const pausedUntil = () => db.capacityUntil() ?? 0;
   const gate = cfg.onGate ?? (() => {});
   db.on('change', k => { if (k === 'gate') gate(); });
@@ -102,7 +103,9 @@ export function createController(db, cfg) {
       // (a whole ticket row) states its intent by a stage that differs from the stored one.
       // A ticket the adapter refuses (such as two repo labels) is kept with no job; the reason is a finding, once.
       const { stage, refused, unmapped, ...rest } = p;
-      const { stage: before } = db.ticket(p.id) ?? {};
+      const { stage: before, parent: was } = db.ticket(p.id) ?? {};
+      // A move to another parent can make the ticket's links, and those of the tickets under it, cross two outcomes (fixCrossings).
+      if (before !== undefined && p.parent !== undefined && (p.parent ?? null) !== (was ?? null)) moved = true;
       const said = stage !== undefined && (p.intent === undefined || stage !== before);
       const t = { ...rest, ...(said ? { intent: intentOfStage(stage) } : {}), source: ev.source };
       // A link new from the tracker that would make outcomes wait on each other is reported on the ticket, not applied.
@@ -495,6 +498,14 @@ export function createController(db, cfg) {
     await disarmArmed(['cancelled'], 'cancelled');
     await bound(repost(db, adapters, { ...rules, skip: behindSign })).catch(e => log(`questions not reposted: ${e.message ?? e}`));
     try { keyLines(db, { parentJob: adapters.tracker?.parentJob }); await bound(sendKeys(db, adapters.tracker)); } catch (e) { log(`line keys not written: ${e.message ?? e}`); }
+    if (moved) {
+      moved = false;
+      try {
+        const r = await bound(fixCrossings(db, adapters.tracker));
+        if (r.converted || r.skipped) log(`a move made links cross two outcomes: ${r.converted} turned into outcome links, ${r.skipped} kept (a loop)`);
+        for (const f of r.failed) log(`${f.waiter} waits on ${f.blocker} not linked: ${f.error}`);
+      } catch (e) { log(`crossing links not converted: ${e.message ?? e}`); }
+    }
     if (stopping) return 0;
     if (db.now() < pausedUntil()) return 0;
     // A watcher whose look is missed, also while the engine was down (the first tick is at start), asks the owner once per gap.
