@@ -370,6 +370,8 @@ function reportTitles(db) {
 }
 
 const WAKES = new Set(['event', 'run', 'ticket']);
+// What a running agent does now ('act') is a run change for the stream, but no tick plans from it: it wakes nothing.
+const shown = kind => (kind === 'act' ? 'run' : kind);
 
 export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, log = m => console.error(m) } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
@@ -482,12 +484,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       } catch { text = 'event\n'; } // unreadable: wake for everything
       const kinds = text.split('\n').filter(Boolean);
       if (kinds.some(k => WAKES.has(k))) bus.emit('event');
-      for (const k of new Set(kinds)) bus.emit('change', k);
+      for (const k of new Set(kinds.map(shown))) bus.emit('change', k);
     });
     watcher.unref();
   };
   let held = [];
-  const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch(kind)));
+  const changed = kind => (depth ? held.push(kind) : (bus.emit('change', shown(kind)), touch(kind)));
   // What a question asks (its words, outbound-screen key and attached files) and the state it asks on. A step row reset for a redo is left out; an agent step's row counts each time it
   // runs (every step's row when the run keeps no runbook), any other step's only once it is done, so a step that fails again the same way is no change.
   const questionState = (ticket, q) => createHash('sha256').update([faultOf(q.text), faultOf(q.body), q.screen, ...(q.attachments ?? []).map(a => a?.hash ?? a), ...Object.values(st('SELECT title, body FROM tickets WHERE id=?').get(ticket) ?? {}),
@@ -1100,7 +1102,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     // What the agent is doing now: a short phrase, kept on the run. Throttled by the caller; a run that ended keeps none.
     noteAct(id, text) {
-      if (st(`UPDATE runs SET act=?, act_at=? WHERE id=? AND state IN ('running','waiting')`).run(String(text).slice(0, 80), now(), id).changes) changed('run');
+      if (st(`UPDATE runs SET act=?, act_at=? WHERE id=? AND state IN ('running','waiting')`).run(String(text).slice(0, 80), now(), id).changes) changed('act');
     },
     step: (run, id) => {
       const r = st('SELECT * FROM steps WHERE run=? AND id=?').get(run, id);
