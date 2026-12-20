@@ -56,7 +56,7 @@ export function lineStates(db, outcome, now = db.now()) {
     const waits = waitsOn(l, all);
     if (waits.length) { out.set(l.line, { state: 'needs proof', count: 0, needed: lineState(l.proof, [], now).needed, reason: `waits for line${waits.length > 1 ? 's' : ''} ${waits.join(', ')} to be done`, waits }); continue; }
     const from = l.mark?.from ?? null;
-    out.set(l.line, lineState(l.proof, db.samples(outcome, l.line).filter(x => from == null || x.made > from), now, { since: clockFrom(from, l.mark?.since ?? now) }));
+    out.set(l.line, lineState(l.proof, db.checkIns(outcome, l.line).filter(x => from == null || x.made > from), now, { since: clockFrom(from, l.mark?.since ?? now) }));
   }
   return out;
 }
@@ -76,7 +76,7 @@ export async function proveLines(db, outcome, adapters = {}, rules = {}, { skip 
     // The line's count begins when its last After line is done: readings made while it waited never count.
     const since = l.mark?.waits ? now : l.mark?.since ?? now;
     let from = l.mark?.from ?? null;
-    const counted = () => db.samples(outcome, l.line).filter(x => from == null || x.made > from);
+    const counted = () => db.checkIns(outcome, l.line).filter(x => from == null || x.made > from);
     // A met line is never looked at again (src/watch.mjs clockLooks), so it never turns late (live, 2026-12-19: a line
     // met before its Proof row was written was marked late and filed a fix ticket).
     const paused = l.state === 'met';
@@ -246,7 +246,7 @@ async function askLate(db, outcome, l, s, key, adapters, rules, fix) {
 }
 
 function markWaiting(db, outcome, l, waits, now) {
-  const made = db.samples(outcome, l.line).map(x => x.made).filter(Number.isFinite);
+  const made = db.checkIns(outcome, l.line).map(x => x.made).filter(Number.isFinite);
   const from = made.length ? Math.max(...made, l.mark?.from ?? -Infinity) : l.mark?.from ?? null;
   const mark = { state: 'needs proof', count: 0, needed: lineState(l.proof, [], now).needed,
     reason: `waits for line${waits.length > 1 ? 's' : ''} ${waits.join(', ')} to be done`, since: l.mark?.since ?? now, waits, ...(from != null ? { from } : {}) };
@@ -268,7 +268,7 @@ export function proofDue(db, now = db.now(), resumed = 0) {
     for (const l of lines) {
       if (!l.proof || l.proof.reason || !l.mark || l.mark.waits || l.mark.state === 'late' || l.mark.state === 'met' || l.state === 'met') continue;
       const from = l.mark.from ?? null;
-      const t = lateAt(l.proof, db.samples(id, l.line).filter(x => from == null || x.made > from), { since: clockFrom(from, l.mark.since), resumed });
+      const t = lateAt(l.proof, db.checkIns(id, l.line).filter(x => from == null || x.made > from), { since: clockFrom(from, l.mark.since), resumed });
       if (t != null && t > now) due.push(t);
     }
   }

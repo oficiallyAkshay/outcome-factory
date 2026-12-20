@@ -24,9 +24,9 @@ test('GET /api/tickets/:id gives each line its proof spec, samples, state, next 
     { text: 'The feed is read', key: 'feed', rows: 'Proof: Hold >= 1; 2 days; feed-reader; Clock daily 09:00' },
     { text: 'A user signs up', key: 'signup', rows: 'Proof: Happen >= 1; 1 days; signups; Event user.signup\nAfter: up, feed' },
   ]);
-  db.addSamples('G', 3, [{ value: 4, made: at9(14) }]); // read on the 14th, no look since
+  db.addCheckIns('G', 3, [{ value: 4, made: at9(14) }]); // read on the 14th, no look since
   clock.now = NOW;
-  db.addSamples('G', 2, [{ value: 100, made: at9(17) }, { value: 98, made: at9(18) }]);
+  db.addCheckIns('G', 2, [{ value: 100, made: at9(17) }, { value: 98, made: at9(18) }]);
   const srv = createApi(db).listen(0);
   await new Promise(r => srv.once('listening', r));
   try {

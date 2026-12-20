@@ -201,7 +201,7 @@ function proofOf(text, rows) {
   const all = `${text}\n${rows ?? ''}`, p = readProof(all), a = readAfter(all);
   return { proof: p.reason ? { reason: p.reason } : p.proof, after: a.reason ? { reason: a.reason } : a.after.length ? a.after : null };
 }
-// A line's samples are entries of kind sample on its outcome, keyed by the line (its key, else its number) and the time the proof was made.
+// A line's check-ins are entries on its outcome, of kind sample (the stored name, kept so older rows still read), keyed by the line (its key, else its number) and the time the proof was made.
 const sampleLine = l => l.key ?? `#${l.line}`;
 const samplePrefix = (outcome, l) => `sample:${outcome}:${sampleLine(l)}:`;
 const madeAt = m => (typeof m === 'number' ? m : typeof m === 'string' ? Date.parse(m) : NaN);
@@ -860,17 +860,17 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       st('UPDATE lines SET mark=? WHERE outcome=? AND line=?').run(waitsText(mark), outcome, line);
       changed('line');
     },
-    // The readings a look returns for line `line`, each { value, made (ms or ISO time the proof was made), source?, unread?, reason? }:
-    // one sample entry each, so a reading returned again (a look after a pause, or out of order) is counted once; a read one returned
-    // again is kept as seen at this look (samples gives it `got`, the last look that returned it: a Clock line read today is not late,
-    // whatever day its proof was made). A reading whose source could not be read is stored unread, with no value, at the look's time
+    // The check-ins a look returns for line `line`, each { value, made (ms or ISO time the proof was made), source?, unread?, reason? }:
+    // one entry each, so a check-in returned again (a look after a pause, or out of order) is counted once; a read one returned
+    // again is kept as seen at this look (checkIns gives it `got`, the last look that returned it: a Clock line read today is not late,
+    // whatever day its proof was made). A check-in whose source could not be read is stored unread, with no value, at the look's time
     // when it names none. Returns how many were new.
-    addSamples(outcome, line, readings) {
+    addCheckIns(outcome, line, checkIns) {
       const l = api.lines(outcome).find(x => x.line === line);
       if (!l) throw new Error(`${outcome} has no Done-when line ${line}`);
-      return api.tx(() => readings.reduce((n, r) => {
+      return api.tx(() => checkIns.reduce((n, r) => {
         const unread = r.unread === true, made = madeAt(r.made ?? (unread ? now() : undefined));
-        if (!Number.isFinite(made)) throw new Error(`a reading of ${outcome} line ${line} has no time its proof was made`);
+        if (!Number.isFinite(made)) throw new Error(`a check-in of ${outcome} line ${line} has no time its proof was made`);
         const body = { line: sampleLine(l), value: unread ? null : r.value ?? null, source: r.source ?? l.proof?.source ?? null, made, ...(unread ? { unread: true, reason: r.reason ?? null } : {}) };
         const key = `${samplePrefix(outcome, l)}${made}`;
         if (api.addEntry({ ticket: outcome, kind: 'sample', key, body })) return n + 1;
@@ -878,8 +878,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         return n;
       }, 0));
     },
-    // A line's samples, oldest proof first, each once with `got`: the last time a look returned it.
-    samples(outcome, line) {
+    // A line's check-ins, oldest proof first, each once with `got`: the last time a look returned it.
+    checkIns(outcome, line) {
       const l = api.lines(outcome).find(x => x.line === line);
       if (!l) return [];
       const by = new Map();
@@ -1122,7 +1122,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'samples', 'watched', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);

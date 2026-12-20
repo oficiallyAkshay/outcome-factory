@@ -352,9 +352,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // a merged fix in no release starts one, and one still in none after a day is asked again with what failed (src/watch.mjs).
     for (const [fp, text] of await releasedFixes(db, ticket.id, t => adapters.githubFor?.(t) ?? adapters.github, policy, now)) why.set(fp, text);
     db.tx(() => {
-      // Each reading a line's look returns is one sample, dated when its proof was made (src/db.mjs addSamples), stored before the
+      // Each reading a line's look returns is one check-in, dated when its proof was made (src/db.mjs addCheckIns), stored before the
       // lines are judged: a proof line's state is the engine's, from its readings (src/proof-watch.mjs lineStates).
-      for (const l of r.lines ?? []) if (l?.readings?.length && !unread.has(l.line)) { db.addSamples(ticket.id, l.line, l.readings); clearFaults(db, ticket.id, l, 'read'); }
+      for (const l of r.lines ?? []) if (l?.readings?.length && !unread.has(l.line)) { db.addCheckIns(ticket.id, l.line, l.readings); clearFaults(db, ticket.id, l, 'read'); }
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy, lineStates(db, ticket.id, now), db.run(run)?.started ?? now)) : db.lines(ticket.id);
       // A line the review found needing proof with no Proof row gets the row it wrote, under the line in the outcome's text
       // (sent to the tracker by the next tick): the next look measures it.
@@ -384,7 +384,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A proof line at wait whose latest reading misses its rule (or has none) still takes the review's tickets: the readings show its
   // work is missing. A line that waits for a date, a merge, the owner or another line drops them.
   const all = db.lines(ticket.id);
-  const short = l => { const s = all.find(x => x.line === l.line); return !!s?.proof && !s.proof.reason && !l.waits && !waitsOn(s, all).length && shortOfTarget(s.proof, db.samples(ticket.id, l.line)); };
+  const short = l => { const s = all.find(x => x.line === l.line); return !!s?.proof && !s.proof.reason && !l.waits && !waitsOn(s, all).length && shortOfTarget(s.proof, db.checkIns(ticket.id, l.line)); };
   const waiting = judged.filter(l => l.state === 'wait'), atWait = new Set(waiting.filter(l => !short(l)).map(l => l.line));
   const onWait = t => { const ls = [t.line].flat().filter(Number.isInteger); return ls.length > 0 && ls.every(n => atWait.has(n)); };
   if (waiting.length && ['met', 'more', 'wait'].includes(r.verdict)) {
