@@ -32,7 +32,7 @@ a closed or cancelled ticket to an open state, or a restart lifts a stop, the ru
 makes the ticket `done` or `stopped`.
 
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.
-Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `answer_conflict`, `ticket_owned`, `no_outcome`, `no_line`, `no_blocker`, `not_outcome`, `cycle`, `layout_refused`, `busy`, `unavailable`, `timeout`, `bad_gateway`, `client_closed`, `internal`, `error`); `unavailable` is a `503` answer (a hook that has no secret); `timeout` is the `504` deadline; `bad_gateway` is the `502` answer when the planner agent fails; `client_closed` is `499`; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a failed config or lanes check is `bad_request` with the list of problems in `details`. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
+Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `answer_conflict`, `ticket_owned`, `no_outcome`, `no_line`, `no_blocker`, `not_outcome`, `cycle`, `crossing`, `layout_refused`, `busy`, `unavailable`, `timeout`, `bad_gateway`, `client_closed`, `internal`, `error`); `unavailable` is a `503` answer (a hook that has no secret); `timeout` is the `504` deadline; `bad_gateway` is the `502` answer when the planner agent fails; `client_closed` is `499`; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a failed config or lanes check is `bad_request` with the list of problems in `details`. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
 
 ## Token
 
@@ -156,6 +156,11 @@ count, needed, reason, gap? }` counted now from the spec and the samples as the 
 the last look that returned one, not from when its proof was made; or the source could not be read); null with no proof), `nextCheck` (ms: a Clock line's next scheduled time, not that time plus its grace, else the next
 look of a line at wait; null for a met line, an Event line, which is checked when its event comes, and a line with no look due) and
 `parents` (the numbers of the lines its After row names; `[]` for none). A line with no proof gives the same fields, empty.
+Each line of an outcome also carries `reason`, why nothing of it runs (src/filing-check.mjs), or null: `{ code: "not-filed", text }`
+when no session ticket serves the line, or `{ code: "stream-off", stream, text }` when the outcome's work stream is off (every line
+then carries it), or every open ticket of the line sits in a work stream that is off; `stream` is that work stream's id. An outcome
+that fails the filing check also carries `filing`: `{ text: "Not fully filed", lines }`, `lines` being the numbers of the lines at
+fault; null when it passes. A ticket that is not an outcome has neither field.
 `GET /api/tickets` keeps the plain line records, without `samples`, `proofState`, `nextCheck` and `parents`.
 
 The store reads and writes a line's check-ins with `checkIns(outcome, line)` and `addCheckIns(outcome, line, checkIns)` (they were
@@ -327,7 +332,7 @@ every override away. 400 for an unknown key or write, 409 with no config file or
 ## Graph writes
 
 - `PUT /api/tickets/:id/sign` with `{ "signed": true }` or `{ "signed": false }` puts a stop sign on an outcome or takes it off. The sign is the outcome's Backlog state in its tracker: on moves the outcome to Backlog; off moves it to In Progress when any ticket under it has a run or is Done, else to To Do. Nothing about the old state is stored. The outcome's open question closes and its waiting run is withdrawn, as a move to Backlog by hand does. A move out of Backlog by hand lifts the sign the same way. A signed outcome holds itself, every ticket under it and every card reached after it along the links, a Done one included (`explain` says `held: the stop sign on <id>`): nothing starts, a running run stops and keeps its commits (one whose pull request waits to merge still merges), no note is read and no question is posted or reposted there, and the tracker push writes no status over Backlog or a held ticket except Done (the write is owed until the sign is off). Other held states (Triage, any unmapped state) are no sign. Every ticket carries `signed`; an outcome head also carries `holdsWork`, true when it is signed and no card that links into it is open. 400 when `signed` is not true or false, or with code `not_outcome` when the ticket is not an outcome; 404 when the ticket is unknown; 502 when the tracker refuses the move.
-- `PUT /api/tickets/:id/blockers` with `{ "add": [ids], "remove": [ids] }` puts blockers on a ticket or takes them off. The tracker that owns the ticket writes the relation (a repeat changes nothing); the answer is the ticket. A block that would make a loop is refused (`cycle`), and so is one that would make two or more outcomes wait on each other through their tickets (`cycle`, the outcomes named); an unknown blocker answers `no_blocker`; an engine with no tracker answers 501.
+- `PUT /api/tickets/:id/blockers` with `{ "add": [ids], "remove": [ids] }` puts blockers on a ticket or takes them off. The tracker that owns the ticket writes the relation (a repeat changes nothing); the answer is the ticket. A block that would make a loop is refused (`cycle`), and so is one that would make two or more outcomes wait on each other through their tickets (`cycle`, the outcomes named). A link between tickets of two outcomes is refused (`crossing`): the error names the outcome link to use, and `details.link` holds it as `{ waiter, blocker }`. A link inside one outcome, and a link between two outcomes, are taken. An unknown blocker answers `no_blocker`; an engine with no tracker answers 501.
 - `PUT /api/tickets/:id/line` takes a whole number, a list of them (a ticket may serve several Done-when lines) or `null`. One line puts its key in the ticket's title (sent to the tracker on the next tick); `null` takes the keys off.
 - `GET /api/tickets/:id/ci` reads the ticket's pull request and its checks from GitHub now: `{ pr, url, state, merge, ci, checks }`, `ci` being `pass`, `fail`, `pending` or `none`; `{ "pr": null }` for a ticket with no pull request; 501 when the engine has no GitHub access.
 - `GET /api/questions?state=open|answered|all&ticket=` lists the questions with their readable wording laid over the entry. The entry is the decision record and never changes; its plain text, choices and suggestion are kept per ticket and round (`question_views`), and the ticket route and the stream's entries carry the same wording. `now.act` on a ticket says what its agent does now, in a few plain words.
@@ -555,10 +560,13 @@ nothing until it has a slot again.
 the keys of `adapters.repos`, and `streams` each work stream's `values`. With no `team`, it is the tracker's first team. 502 when
 the tracker does not answer. `node scripts/check-filing.mjs --draft` reads it.
 
-`GET /api/filing/check/:outcome` answers whether an outcome is fully filed: `{ outcome, ok, faults, notes }`. Each fault is
+`GET /api/filing/check/:outcome` answers whether an outcome is fully filed: `{ outcome, ok, text?, atFault?, faults, notes, lines }`. Each fault is
 `{ ticket, rule, text, line? }`; `rule` is one of `title`, `done-when`, `stream`, `line-title`, `line-ticket`, `serves`,
 `repository`, `repo-key`, `repo-label`, `held`, `fate` (an open outcome in its work stream with no fate under `## Other
-outcomes`), `fold-in` (a folded-in ticket not under it on a line) and `fate-close` (a replaced or cancelled outcome still open). A work stream that is off is a note (`stream-off`), not a fault. 404 for no
+outcomes`), `fold-in` (a folded-in ticket not under it on a line) and `fate-close` (a replaced or cancelled outcome still open). A
+work stream that is off is a note (`stream-off`, with its `stream` id), not a fault. `lines` gives each Done-when line
+`{ line, reason }`, the same `reason` as `GET /api/tickets/:id`; an outcome that fails also gives `text` ("Not fully filed") and
+`atFault`, the numbers of the lines at fault. 404 for no
 such ticket, 502 when the tracker does not answer. `node scripts/check-filing.mjs <outcome id>` prints it.
 
 `POST /api/filing` is the one ticket door: it files a whole outcome from one filing plan and answers with a receipt.

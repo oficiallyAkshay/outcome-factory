@@ -1,0 +1,1 @@
+The engine files every fix ticket of its own one way. The engine fault fix, the proof fix, the fix for late proof with no reading and the watch fix are now entries of one fix index, and one writer files them. A second finding with the same cause while its fix ticket is open joins that ticket, so the owner no longer gets two fix tickets for one fault.

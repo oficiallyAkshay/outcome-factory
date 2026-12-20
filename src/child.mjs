@@ -1,7 +1,7 @@
 // One way to file a child ticket, for a review that wants more work and for a workflow that files tickets.
 import { privateWords, screenText } from './screen.mjs';
 import { cleared } from './questions.mjs';
-import { ringOf, ringText } from './ring.mjs';
+import { ringOf, ringText, crossingOf, crossingText } from './ring.mjs';
 import { asksOwner } from './roles.mjs';
 import { approvedPlan, followsLine } from './documents.mjs';
 import { titleKeys, withKey, doneWhenDetail } from './stage.mjs';
@@ -72,15 +72,26 @@ export async function fileChild(db, adapters, parent, spec) {
     if (bad.length) throw Object.assign(new Error(`the filing check refuses "${t.title}": ${bad.map(f => f.text).join('; ')}`), { kind: 'refused', faults: bad });
   }
   // A link that would make outcomes wait on each other is left out, and the new ticket says why (src/ring.mjs ringOf).
-  const rings = [];
+  // A link to a ticket under another outcome is not made card to card: the link goes on the two outcomes (src/ring.mjs crossingOf),
+  // the ticket is still filed, and says so. A lifted link onto an outcome above it is written after the ticket is.
+  const rings = [], lifts = [];
   if (t.blockers?.length) {
-    let all = [...db.tickets(), { id: '\0new', parent: place, blockers: [], stage: 'new' }];
+    const head = x => x.id === '\0new' && t.job === (adapters.tracker?.parentJob ?? 'review');
+    let all = [...db.tickets(), { id: '\0new', parent: place, title: t.title, blockers: [], stage: 'new' }];
     t.blockers = t.blockers.filter(b => {
       const ring = ringOf(all, '\0new', b);
       if (ring) rings.push(`not linked to wait on ${b}: ${ringText(ring).replaceAll('\0new', 'this ticket')}`);
       else all = all.map(x => (x.id === '\0new' ? { ...x, blockers: [...x.blockers, b] } : x));
       return !ring;
     });
+    t.blockers = [...new Set(t.blockers.flatMap(b => {
+      const link = crossingOf(all, '\0new', b, head);
+      if (!link) return [b];
+      rings.push(`${crossingText('this ticket', b, link).replaceAll('\0new', 'this ticket')}: the engine puts that link on`);
+      if (link.waiter === '\0new') return [link.blocker];
+      lifts.push(link);
+      return [];
+    }))];
   }
   // The tracker's read of the new ticket may carry its stage (Linear: To Do reads as ready): the stage is derived, never stored.
   const { refused: _r, unmapped: _u, stage: _s, ...made } = await adapters.tracker.create({ ...t, ...(repo ? { repo } : {}), ...(stream ? { stream } : {}), ...(roles.length ? { roles } : {}), parent: place, ...(under === undefined ? {} : { teamFrom: parent }), key });
@@ -93,5 +104,13 @@ export async function fileChild(db, adapters, parent, spec) {
     for (const error of rings) db.addEntry({ ticket: made.id, kind: 'finding', key: `ring:${made.id}:${error}`, body: { error } });
     if (key && parent && !db.entries(parent, 'made').some(e => e.key === key)) db.addEntry({ ticket: parent, kind: 'made', key, body: { id: made.id } });
   });
+  for (const l of lifts) {
+    const cur = db.ticket(l.waiter);
+    if (!cur || (cur.blockers ?? []).includes(l.blocker)) continue;
+    const ring = ringOf(db.tickets(), l.waiter, l.blocker);
+    if (ring) { db.addEntry({ ticket: made.id, kind: 'finding', key: `ring:${made.id}:${l.waiter}:${l.blocker}`, body: { error: `${l.waiter} not linked to wait on ${l.blocker}: ${ringText(ring)}` } }); continue; }
+    await adapters.tracker.block?.(l.blocker, l.waiter);
+    db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] });
+  }
   return made.id;
 }

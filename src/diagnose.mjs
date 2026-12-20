@@ -10,6 +10,7 @@
 // Any other fault (no cause found) asks as before.
 import { faultOf } from './stage.mjs';
 import { isShapeFault } from '../adapters/agent/result.mjs';
+import { writeFix } from './fixes.mjs';
 
 const UPDATE_CONFLICT = /cannot update (?:the )?(?:pr|pull request) branch due to conflicts/i;
 const SENT_BACK = /^([a-z][\w-]*):(.+)$/;
@@ -48,26 +49,13 @@ export function diagnose(db, { ticket, run, sid, error, class: cls, failed, shap
 
 const ended = t => !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
 
-// File one engine fix ticket for the cause (or reuse the open one filed for the same cause) and make the ticket wait on it.
-// Returns the fix ticket's id, or null when nothing can be filed (no tracker, or no open `filing.alarms` outcome): the caller asks.
+// File one engine fix ticket for the cause through the one fix writer (src/fixes.mjs, kind engine; it reuses the open one filed for
+// the same cause) and make the ticket wait on it. Returns the fix ticket's id, or null when nothing can be filed (no tracker, or no
+// open `filing.alarms` outcome): the caller asks.
 export async function fileFix(db, { ticket, run, sid, error, found }, adapters = {}, rules = {}) {
   const tracker = adapters.tracker, into = rules.filing?.alarms, head = into?.under && db.ticket(into.under);
   if (!tracker?.create || !head || ended(head)) return null;
-  const key = `diagnose:${found.kind}:${faultOf(error)}`.slice(0, 400);
-  let fix = db.kv(key);
-  if (!fix || ended(db.ticket(fix))) {
-    const title = `Fix the engine fault that stopped ${ticket}: ${found.kind}`;
-    const body = [`The engine diagnosed a breaking step of ${ticket} (run ${run}, step ${sid}) from its run record.`,
-      `Cause: ${found.cause}`, `Error: ${String(error ?? '').slice(0, 1000)}`,
-      `${ticket} waits on this ticket and runs again once it is done.`,
-      'Done when:\n- A test replays this run record, and the run ends without this fault and without a question to the owner.'].join('\n\n');
-    const { refused: _r, unmapped: _u, stage: _s, ...made } = await tracker.create({ title, body, parent: into.under, ...(into.repo ? { repo: into.repo } : {}), job: tracker.defaultJob ?? 'build', key });
-    db.tx(() => {
-      if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: into.under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, source: tracker.name ?? made.source ?? 'local' });
-      db.kv(key, made.id);
-    });
-    fix = made.id;
-  }
+  const { id: fix } = await writeFix(db, adapters, 'engine', { ticket, run, sid, error, found, into, fault: faultOf(error) });
   await tracker.block?.(fix, ticket);
   const cur = db.ticket(ticket);
   db.upsertTicket({ id: ticket, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), fix])] });
