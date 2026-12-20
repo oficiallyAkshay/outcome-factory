@@ -32,7 +32,7 @@ function build(outs, { files = ['site/index.html'], body = 'Make the board page 
   let n = 0;
   const adapters = { agent: { run: async ({ instructions }) => { asked.push(instructions); return outs[Math.min(n++, outs.length - 1)]; }, dir: async () => dir }, tracker, githubFor: () => hub };
   const go = () => runJob(db, { run: 'ABC-1#1', runbook: BUILD, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code });
-  return { db, go, asked, bodies, uploads, calls: () => n };
+  return { db, go, adapters, asked, bodies, uploads, calls: () => n };
 }
 
 const SHOT = [{ label: 'Board', image: 'board.png', shows: 'screen' }];
@@ -132,4 +132,18 @@ test('the branch\'s changed files are read against the base', async () => {
   const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? [...ID, ...args] : args, { ...o, encoding: 'utf8' });
   const g = github({ repo: 'o/r', run, guard: rateGuard(), cwd: work, base: 'main' });
   assert.deepEqual(await g.changedFiles({ branch: 'of/T-1', base: 'main' }), ['site/index.html']);
+});
+
+test('a redo of a seen build that gave its images earlier in the run goes on to push without giving them again', async () => {
+  const runbook = { id: 'build', steps: [...BUILD.steps, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'make' }] };
+  let ci = 0;
+  const waits = { c: () => { if (++ci === 1) throw Object.assign(new Error('checks failed on pull request 7: changeset'), { checksFailed: true, kind: 'checks-failed', pr: 7 }); return true; } };
+  const { db, adapters, calls, bodies } = build([{ status: 'done', result: 'Built.', images: SHOT }, { status: 'done', result: 'Fixed the changeset summary.' }]);
+  const go = () => runJob(db, { run: 'ABC-1#1', runbook, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code, waits });
+  assert.equal((await go()).redo, 'make', 'CI fails and the build gets a fix round');
+  const res = await go();
+  assert.equal(res.state, 'done', res.error);
+  assert.equal(calls(), 2, 'the redo is not sent back for images');
+  assert.equal(db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('seen-build:')).length, 0);
+  assert.match(bodies.at(-1), /Screens:\n- Board \(board\.png\)/);
 });
