@@ -115,3 +115,23 @@ test('a database at this schema version that has no report table gains it when i
     db.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a done report never keeps the "Parent:" of an outcome head in its title, saved new or stored before', () => {
+  const db = open();
+  assert.equal(db.saveReport({ ...short(), title: 'Parent: Vidya holds everything known' }).title, 'Vidya holds everything known');
+  assert.equal(db.report('OUT-2').title, 'Vidya holds everything known');
+  const dir = mkdtempSync(join(tmpdir(), 'of-reports-'));
+  try {
+    const path = join(dir, 'work.db');
+    const first = open(path);
+    first.saveReport(full());
+    first.raw.prepare('UPDATE reports SET body=? WHERE outcome=?').run(JSON.stringify({ ...full(), title: 'Parent: Publish and integrate a package' }), 'OUT-1');
+    first.raw.prepare('INSERT INTO reports (outcome,kind,at,body) VALUES (?,?,?,?)').run('OUT-2', 'short', short().at, JSON.stringify(short()));
+    first.close();
+    const db2 = open(path);
+    assert.equal(db2.reports().filter(r => /^\s*Parent:/i.test(r.title)).length, 0);
+    assert.deepEqual(db2.report('OUT-1'), full());
+    assert.deepEqual(db2.report('OUT-2'), short());
+    db2.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
