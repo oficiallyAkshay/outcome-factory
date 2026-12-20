@@ -338,8 +338,17 @@ function overAsk(db, t, q) {
   if (stageOf(t, { ...stageFacts(db.raw, [t.id]).get(t.id), asked: false }) === 'done') return 'the ticket is done'; // its stage without this question
   return runs.some(r => r.job === asker.job && r.state === 'done' && r.started >= asker.started) ? 'a newer run of this step finished' : null;
 }
+// The tickets with a run that ended, kept in the read view until a run changes.
+const endedRunTickets = db => {
+  const read = () => new Set(db.runs().filter(r => !OPEN_RUN.includes(r.state)).map(r => r.ticket));
+  return db.viewMemo ? db.viewMemo('endedRunTickets', ['runs'], read) : read();
+};
 export function settleClosedAsk(db, ticket) {
-  const t = db.board().byId.get(ticket), q = t ? db.openQuestion(ticket) : null; // the shared row: read only here
+  const t = db.board().byId.get(ticket);
+  // Only a tracker move or a run that ended can close it: a ticket with neither keeps its question without reading it (a tick asks
+  // this for every open question).
+  if (!t || (!MOVED[t.intent] && !endedRunTickets(db).has(ticket))) return false;
+  const q = db.openQuestion(ticket); // the shared row: read only here
   if (!q || (q.body?.status && t.intent === 'held')) return false; // a status question asks about the hold itself (src/controller.mjs)
   const why = MOVED[t.intent] && !(SHOWN[t.intent] && ownEnd(db, ticket, t.intent, q)) ? `the ticket was ${MOVED[t.intent]} in the tracker` : overAsk(db, t, q);
   if (!why) return false;

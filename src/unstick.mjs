@@ -230,7 +230,10 @@ const under = (id, top, idx) => { for (let t = idx.byId.get(id), hops = 0; t && 
 // Every listed, live outcome whose open work is all parked tickets under it asks once for that set, whether or not other work waits on it.
 // An outcome inside one that is itself all parked is left to the outer one: one question for the whole tree.
 function parkedRule(db, L, B, idx, adapters, rules, todo) {
-  const memo = new Map();
+  // Each ticket's leaves read tickets only, so the board view keeps them until a ticket changes (a tick on a live-size board spent a
+  // sixth of its time walking them again).
+  const view = db.board?.();
+  const memo = view?.byId === idx.byId ? (view.leaves ??= new Map()) : new Map();
   const stuck = new Map();
   for (const { id } of db.outcomes()) {
     const x = idx.byId.get(id);
