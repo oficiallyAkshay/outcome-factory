@@ -123,7 +123,8 @@ function blockHold(db, t, ctx) {
 }
 
 // The first open ticket under outcome `root` linked to an open ticket of another outcome, as a hold reason, or null.
-// A finished or cancelled ticket's link holds nothing new; so does a link to a cancelled ticket or to one the tracker reports closed.
+// A finished or cancelled ticket's link holds nothing new; so does a link to a cancelled ticket, to a lone ticket or to one not on
+// the board.
 function crossHold(db, root, get, top, ctx, memo, named) {
   const kidsOf = id => (ctx ? ctx.kids.get(id) ?? [] : db.children(id));
   const seen = new Set([root]);
@@ -133,8 +134,9 @@ function crossHold(db, root, get, top, ctx, memo, named) {
     if (settled(x)) continue;
     for (const b of x.blockers ?? []) {
       const bt = get(b);
-      if (cancelled(bt) || (!bt && (x.closedBlockers ?? []).includes(b))) continue;
-      if (top(b) === root) continue;
+      // Only a ticket of another outcome: one the board knows that sits under an outcome. A lone ticket or one the board never read
+      // holds only the ticket linked to it, as before.
+      if (!bt?.parent || cancelled(bt) || top(b) === root) continue;
       const open = (bt?.stage === 'done' ? behind(get, b, memo) : [b]).filter(w => top(w) !== root);
       if (open.length) return { code: 'blocked', text: `${x.id} is blocked by ${b}, a ticket of another outcome: the link is read as an outcome link, so ${root} waits on ${named(open)}`, open, outcome: root };
     }

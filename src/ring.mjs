@@ -18,7 +18,7 @@ export function ringOf(tickets, waiter, blocker) {
   const top = id => ups(id).at(-1);
   const across = new Map();
   const crossing = r => {
-    if (!across.has(r)) across.set(r, [...new Set(tickets.filter(t => t.id !== r && live(t.id) && top(t.id) === r).flatMap(t => (t.blockers ?? []).filter(b => byId.has(b) && top(b) !== r)))]);
+    if (!across.has(r)) across.set(r, [...new Set(tickets.filter(t => t.id !== r && live(t.id) && top(t.id) === r).flatMap(t => (t.blockers ?? []).filter(b => byId.get(b)?.parent && top(b) !== r)))]);
     return across.get(r);
   };
   if (!live(waiter) || !live(blocker) || under(blocker, waiter)) return null;

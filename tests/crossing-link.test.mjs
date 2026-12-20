@@ -70,3 +70,11 @@ test('a crossing link from the tracker that would loop is one finding and holds 
   assert.match(f[0], /B-2 waits on A-3 in the tracker.*O-2 and O-1 would wait on each other/);
   assert.deepEqual(ids(plan(db, ALL)), ['B-1', 'B-2'], 'O-2 holds nothing new; O-1 still waits on O-2');
 });
+
+test('a link to a lone ticket or to one the board never read holds only the ticket linked to it', () => {
+  const db = board();
+  db.upsertTicket({ id: 'A-1', source: 'test', blockers: ['L-1', 'ext-1'] });
+  db.upsertTicket({ id: 'L-1', source: 'test', job: 'build' });
+  assert.deepEqual(ids(plan(db, ALL)), ['A-2', 'A-3', 'B-1', 'B-2', 'L-1']);
+  assert.equal(explain(db, 'A-1', ALL), 'Blocked by L-1, ext-1');
+});
