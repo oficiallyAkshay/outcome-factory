@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.19",
+    "version": "0.9.20",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -2704,7 +2704,8 @@
       },
       "post": {
         "summary": "The one ticket door (src/filing-door.mjs, sent by outcome-factory file <plan file>): files a whole outcome from one filing plan. The filing check runs on the plan as it would be filed before any write; a plan that fails writes nothing and returns each fault. A plan that passes is filed through fileChild: the outcome, every ticket on its line with its repository and blockers, and the fate of each other open outcome of its work stream. Each write has a key made from the plan's key, so the same plan sent twice files once, and a plan stopped part way by a tracker error is finished, with no copy, by sending it again.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["outcome", "tickets"], "properties": {
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["tickets"], "properties": {
+          "into": { "type": "string", "description": "An open outcome to add the tickets to, in place of outcome: no new outcome and no fates. The Chat tab of an outcome files through it." },
           "key": { "type": "string", "description": "The filing's key. With none, a hash of the plan." },
           "outcome": { "type": "object", "required": ["title", "lines"], "properties": {
             "title": { "type": "string", "description": "Starts with Parent:." },

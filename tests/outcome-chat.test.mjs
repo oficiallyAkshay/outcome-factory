@@ -1,5 +1,5 @@
 // The Chat tab of an outcome: POST /api/outcomes/:id/chat answers as an AI SDK UI message stream, gives the agent session only the
-// outcome's read context and the two filing tools, and files through the engine's own filing path.
+// outcome's read context and the two filing tools, and files through the one ticket door, under the rules a session's filing meets.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -15,7 +15,8 @@ function world() {
   return db;
 }
 async function serve(db, opts) {
-  const srv = createApi(db, { tracker: local({ db }), ...opts }).listen(0, '127.0.0.1');
+  const lanes = [{ id: 'web', key: 'repo', values: ['web'], slots: 1, mode: 'live' }, { id: 'rest', catchAll: true, slots: 1 }];
+  const srv = createApi(db, { tracker: local({ db }), lanes, repos: { web: {} }, ...opts }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   return { srv, base: `http://127.0.0.1:${srv.address().port}` };
 }
@@ -62,7 +63,7 @@ test('the agent session gets only the read context and the two filing tools, and
 
 test('a fileTicket call files one ticket on the board under that outcome, and the same message again files nothing more', async () => {
   const db = world();
-  const raw = { reply: 'Filed.', tool: 'fileTicket', input: { title: 'Show the currency on the PDF too', body: 'The PDF invoice still shows dollars.', done: ['The PDF shows the customer currency'] } };
+  const raw = { reply: 'Filed.', tool: 'fileTicket', input: { title: 'Show the currency on the PDF too', body: 'The PDF invoice still shows dollars.', done: ['The PDF shows the customer currency'], line: 1, repo: 'web' } };
   const { srv, base } = await serve(db, { agent: agentSaying(raw) });
   try {
     const kids = () => db.children('O-1').map(t => t.id);
@@ -75,7 +76,7 @@ test('a fileTicket call files one ticket on the board under that outcome, and th
     const added = kids().filter(k => !had.includes(k));
     assert.deepEqual(added, [out.output.id], 'one ticket filed');
     const t = db.ticket(out.output.id);
-    assert.deepEqual([t.parent, t.title, t.job, t.repo], ['O-1', 'Show the currency on the PDF too', 'build', 'web']);
+    assert.deepEqual([t.parent, t.title, t.job, t.repo, t.line], ['O-1', 'Show the currency on the PDF too', 'build', 'web', 1]);
     assert.match(t.body, /## Done when\n- The PDF shows the customer currency/);
     await chunks(await say(base, 'O-1', { messages: [user('File a ticket for the PDF', 'u7')] }));
     assert.equal(kids().length, had.length + 1, 'a repeat of the same request files nothing more');
@@ -84,7 +85,7 @@ test('a fileTicket call files one ticket on the board under that outcome, and th
 
 test('a fileOutcome call files an outcome head with its child under that outcome', async () => {
   const db = world();
-  const raw = { reply: 'Filed.', tool: 'fileOutcome', input: { title: 'Refunds in local currency', why: 'Refunds match the invoice.', lines: ['Every refund uses the invoice currency'], children: [{ title: 'Use the invoice currency for refunds', body: 'Refunds are in dollars.', done: ['A refund test passes'] }] } };
+  const raw = { reply: 'Filed.', tool: 'fileOutcome', input: { title: 'Parent: Refunds in local currency', why: 'Refunds match the invoice.', lines: [{ title: 'Refunds use invoice currency', detail: 'Every refund uses the invoice currency.' }], children: [{ title: 'Use the invoice currency for refunds', body: 'Refunds are in dollars.', done: ['A refund test passes'], line: 1, repo: 'web' }], fates: [] } };
   const { srv, base } = await serve(db, { agent: agentSaying(raw) });
   try {
     const c = await chunks(await say(base, 'O-1', { messages: [user('File an outcome for refunds')] }));
@@ -93,6 +94,27 @@ test('a fileOutcome call files an outcome head with its child under that outcome
     assert.equal(db.ticket(output.id).job, 'review');
     assert.deepEqual(db.children(output.id).map(t => t.title.replace(/\s*\[[^\]]+\]$/, '')), ['Use the invoice currency for refunds']);
   } finally { srv.close(); }
+});
+
+test('a chat filing that breaks a rule of the filing check is refused with its faults in the chat, and nothing is filed', async () => {
+  const db = world();
+  // No line, and a repository the engine does not run: a session's filing is refused for both, so the chat's is too.
+  const ticket = { reply: 'Filed.', tool: 'fileTicket', input: { title: 'Show the currency on the PDF too', body: 'The PDF still shows dollars.', done: ['The PDF shows the currency'], repo: 'mobile' } };
+  // An outcome with a title and lines that break the rules, and a ticket on a line it lacks.
+  const outcome = { reply: 'Filed.', tool: 'fileOutcome', input: { title: 'Refunds', why: 'Refunds match.', lines: ['Refunds'], children: [{ title: 'Refunds', body: 'x', done: ['y'], line: 3, repo: 'web' }] } };
+  for (const [raw, faults] of [[ticket, [/must serve one line/, /repository mobile has no key/]], [outcome, [/does not start with "Parent:"/, /under 2 words/, /serves line 3/]]]) {
+    const { srv, base } = await serve(db, { agent: agentSaying(raw) });
+    try {
+      const before = db.tickets().length;
+      const c = await chunks(await say(base, 'O-1', { messages: [user('File it')] }));
+      assert.ok(!c.some(x => x.type === 'tool-output-available'), 'not filed');
+      const err = c.find(x => x.type === 'tool-output-error');
+      assert.ok(err, 'the chat shows the refusal');
+      assert.match(err.errorText, /^not filed: /);
+      for (const f of faults) assert.match(err.errorText, f);
+      assert.equal(db.tickets().length, before, 'nothing written');
+    } finally { srv.close(); }
+  }
 });
 
 test('the chat route answers 404 for an unknown outcome, 400 with no user message and 501 with no agent', async () => {
