@@ -1,0 +1,118 @@
+// The proof check (`outcome-factory proof audit`, src/proof-check.mjs): every proof of every open outcome is checked read only, one
+// fault each (outcome, line, fault, fix), and the fault count is the last line. Each fault kind has a case, and a clean store counts 0.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { open } from '../src/db.mjs';
+import { writeProofs } from '../src/proof-write.mjs';
+import { auditProofs, auditLines, reachOf } from '../src/proof-check.mjs';
+
+const BODY = '## Done when\n- Page is live [page-live]\n- Release follows [release-follows]\n- Ship the editor';
+const page = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'web-page', url: 'https://example.test/', read: 'the title' }, readOn: 'anywhere' };
+const chained = { target: 'yes', window: null, trigger: { type: 'event', event: 'proof-met', line: 'page-live' }, source: { type: 'board-query', query: 'release done' }, readOn: 'anywhere' };
+
+function clean() {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: BODY });
+  writeProofs(db, 'G', [{ line: 1, proof: page }, { line: 2, proof: chained }]);
+  db.upsertTicket({ id: 'B', source: 's', parent: 'G', job: 'build', intent: 'open', title: 'Build', line: 1 });
+  db.markLine('G', 1, { state: 'needs proof', count: 0, needed: 1, reason: 'waits', lock: 1 });
+  return db;
+}
+const kinds = faults => faults.map(f => `${f.outcome} ${f.line ?? '-'} ${f.fault}`);
+
+test('a clean store counts 0 faults, and the check writes nothing and starts nothing', async () => {
+  const db = clean(), before = db.lines('G').map(l => JSON.stringify(l)), reached = [];
+  const faults = await auditProofs(db, { reach: async p => { reached.push(p.source.type); return null; } });
+  assert.deepEqual(faults, []);
+  assert.deepEqual(auditLines(faults), ['0'], 'the last line is the fault count');
+  assert.deepEqual(reached.sort(), ['board-query', 'web-page'], 'each typed proof is reached');
+  assert.deepEqual(db.lines('G').map(l => JSON.stringify(l)), before);
+  assert.deepEqual(db.openRuns(), []);
+  assert.deepEqual(db.pendingEvents(), []);
+});
+
+test('each fault kind is found, with one line each and the count last', async () => {
+  const db = open(':memory:');
+  // Old state: an outcome whose description holds a Proof row, which is an old (untyped) proof.
+  db.upsertTicket({ id: 'OLD', source: 's', job: 'review', intent: 'open', title: 'Old', body: '## Done when\n- Merged\n  Proof: Happen >= 1; merges on GitHub; Event pr-merged' });
+  // Field faults, a machine not in the settings, an event the engine does not hear, chains that name nothing, and a wrong lock.
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- Line one [line-one]\n- Line two [line-two]\n- Line three [line-three]\n- Line four [line-four]\n- Line five [line-five]\n- Line six [line-six]' });
+  db.setTypedProof('G', 1, { ...page, window: { count: 1, unit: 'days' } });
+  db.setTypedProof('G', 2, { ...page, source: { type: 'file', path: '/tmp/x', read: 'size' }, readOn: 'build-mac' });
+  db.setTypedProof('G', 3, { ...page, trigger: { type: 'event', event: 'moon-rise' } });
+  db.setTypedProof('G', 4, { ...chained, trigger: { type: 'event', event: 'proof-met', line: 'nope' } });
+  db.setTypedProof('G', 5, { ...chained, trigger: { type: 'event', event: 'proof-met', line: 'line-six' } });
+  db.markLine('G', 5, { state: 'needs proof', count: 0, needed: 1, reason: 'waits', lock: 2 });
+  // Unreachable: the source does not answer.
+  db.upsertTicket({ id: 'R', source: 's', job: 'review', intent: 'open', title: 'Reach', body: '## Done when\n- Up' });
+  writeProofs(db, 'R', [{ line: 1, proof: page }]);
+  // A closed outcome is not checked.
+  db.upsertTicket({ id: 'X', source: 's', job: 'review', intent: 'closed', title: 'Closed', body: '## Done when\n- Gone\n  Proof: Happen >= 1; merges on GitHub; Event pr-merged' });
+  const reach = async p => (p.source.url === page.source.url ? 'https://example.test/ answered 503' : null);
+  const faults = await auditProofs(db, { machines: ['dev-mac'], reach });
+  const got = kinds(faults);
+  const want = [
+    [/^OLD - the description carries proof text$/, 'description'],
+    [/^OLD 1 the proof is an old Proof row, not a typed proof$/, 'old'],
+    [/^G 1 window\.reason: missing/, 'field'],
+    [/^G 2 readOn: "build-mac" is not a machine of the engine's settings: dev-mac$/, 'machine'],
+    [/^G 3 trigger\.event: "moon-rise" is not one of/, 'event'],
+    [/^G 4 the chained proof names line "nope", which is not a line of this outcome$/, 'chain to nothing'],
+    [/^G 5 the chained proof names line 6, which has no proof$/, 'chain to no proof'],
+    [/^G 5 the lock says 2 open build tickets under the line, but 0 are open$/, 'lock'],
+    [/^R 1 the source cannot be reached: https:\/\/example\.test\/ answered 503$/, 'reach'],
+  ];
+  for (const [re, kind] of want) assert.ok(got.some(g => re.test(g)), `no ${kind} fault in:\n${got.join('\n')}`);
+  assert.ok(!got.some(g => g.startsWith('X ')), 'a closed outcome is not checked');
+  assert.ok(faults.every(f => f.fix), 'each fault names its fix');
+  const lines = auditLines(faults);
+  assert.equal(lines.at(-1), String(faults.length), 'the last line is the fault count');
+  assert.match(lines.find(l => l.startsWith('G\tline 2')), /^G\tline 2\treadOn: .*\tfix: add "build-mac" to filing\.machines/);
+});
+
+test('a named machine with no machines in the settings is a fault', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- Log' });
+  writeProofs(db, 'G', [{ line: 1, proof: { ...page, source: { type: 'file', path: '/tmp/x', read: 'size' }, readOn: 'dev-mac' } }]);
+  assert.deepEqual(kinds(await auditProofs(db)), ['G 1 readOn: "dev-mac" is not a machine of the engine\'s settings: filing.machines lists none']);
+});
+
+test('reachOf reads each source type from this machine, read only', async () => {
+  const fetch = async url => ({ status: url.includes('down') ? 404 : 200 });
+  const files = new Set(['/home/u/log.txt', '/usr/bin/df']), exists = p => files.has(p);
+  const gh = async slug => (slug === 'me/secret' ? 'HTTP 404' : null);
+  const reach = reachOf({ repos: { web: { github: 'me/web' } }, fetch, exists, gh, path: '/usr/bin', home: '/home/u' });
+  const p = source => ({ source });
+  assert.equal(await reach(p({ type: 'web-page', url: 'https://up.test/' })), null);
+  assert.equal(await reach(p({ type: 'web-page', url: 'https://down.test/' })), 'https://down.test/ answered 404');
+  assert.equal(await reach(p({ type: 'file', path: '~/log.txt' })), null);
+  assert.equal(await reach(p({ type: 'file', path: '/nope' })), 'no file at /nope');
+  assert.equal(await reach(p({ type: 'command', command: 'df -h /' })), null);
+  assert.equal(await reach(p({ type: 'command', command: 'nosuch --x' })), 'the command nosuch is not on this machine');
+  assert.equal(await reach(p({ type: 'pull-request', repo: 'web', number: 1 })), null);
+  assert.equal(await reach(p({ type: 'ci-check', repo: 'me/secret', workflow: 'ci', branch: 'main' })), 'the repository me/secret cannot be read: HTTP 404');
+  assert.match(await reach(p({ type: 'github-query', repo: 'nameless', query: 'q' })), /not one of the engine's repositories/);
+  assert.equal(await reach(p({ type: 'metric', provider: 'posthog', name: 'x' })), null);
+  const boom = reachOf({ fetch: async () => { throw new Error('getaddrinfo ENOTFOUND gone.test'); } });
+  assert.equal(await boom(p({ type: 'web-page', url: 'https://gone.test/' })), 'getaddrinfo ENOTFOUND gone.test');
+});
+
+test('outcome-factory proof audit prints the faults and the count as its last line', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-proof-audit-'));
+  try {
+    const config = join(dir, 'outcome-factory.json');
+    writeFileSync(config, JSON.stringify({ db: 'work.db', lanes: [{ id: 'main', catchAll: true, slots: 1 }], adapters: { tracker: { kind: 'local' } } }));
+    const db = open(join(dir, 'work.db'));
+    db.upsertTicket({ id: 'OLD', source: 's', job: 'review', intent: 'open', title: 'Old', body: '## Done when\n- Merged\n  Proof: Happen >= 1; merges on GitHub; Event pr-merged' });
+    db.close();
+    const env = { ...process.env, HOME: join(dir, 'home'), OF_HOME: join(dir, 'home') };
+    const out = execFileSync(process.execPath, [fileURLToPath(new URL('../bin/of.mjs', import.meta.url)), 'proof', 'audit', '--config', config], { env, encoding: 'utf8', stdio: 'pipe' }).trim().split('\n');
+    assert.equal(out.at(-1), '2');
+    assert.match(out[0], /^OLD\tdescription\tthe description carries proof text\tfix: /);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

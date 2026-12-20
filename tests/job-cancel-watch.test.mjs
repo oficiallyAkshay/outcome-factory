@@ -22,7 +22,11 @@ test('a job that has run for a while sees a cancel from another process in under
   let exited = null;
   child.on('exit', () => { exited = Date.now(); });
   try {
-    await sleep(1500); // just after the first poll (1 s); the next is 30 s later, so only the wake file can stop it in time
+    // Wait until the job runs its step (it records its pid then; a loaded runner can take seconds to start it), then past
+    // its first poll (1 s); the next is 30 s later, so only the wake file can stop it in time.
+    for (let i = 0; i < 400 && exited == null && !db.run('T-1#1')?.job_pid; i++) await sleep(50);
+    assert.ok(db.run('T-1#1')?.job_pid, 'the job never started its step');
+    await sleep(1200);
     assert.equal(exited, null, 'the job ended before the cancel');
     const at = Date.now();
     assert.ok(db.moveRun('T-1#1', ['running'], 'cancelling'));
