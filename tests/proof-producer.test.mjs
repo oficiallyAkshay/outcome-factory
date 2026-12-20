@@ -7,7 +7,7 @@ import { open } from '../src/db.mjs';
 import { readRow, producerFault } from '../src/proof.mjs';
 import { planErrors } from '../src/filing.mjs';
 import { draftProblems } from '../scripts/check-filing.mjs';
-import { auditCalls, producerPassStep, PRODUCERS_KEY, DONE_KEY } from '../src/proof-audit.mjs';
+import { auditCalls, producerPassStep, producerless, PRODUCERS_KEY, DONE_KEY } from '../src/proof-audit.mjs';
 import { createController } from '../src/controller.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { shapeFaults, holdsWork } from '../src/watch.mjs';
@@ -137,4 +137,46 @@ test('a producer question holds no work: the outcome\'s looks go on, and a newer
   assert.deepEqual(await producerPassStep(db, {}), [], 'owed while the newer question is open');
   db.addEntry({ ticket: 'P', kind: 'answer', round: 2, key: 'a:P:2', body: { choice: 'Keep' } });
   assert.deepEqual((await producerPassStep(db, {})).map(a => a.id), ['P']);
+});
+
+test('a filing or an audit row read on a machine the engine cannot read is refused by one rule, and the refusal names the fix', () => {
+  const machines = ['dev Mac'];
+  const row = 'Hold >= 50 GB; 3 days; free space in the run log on the production Mac; Clock every 6 hours';
+  const plan = { title: 't', lines: [`Disk stays free\nProof: ${row}`], children: [{ key: 'a', title: 'A', body: 'b', done: ['d'] }] };
+  assert.match(planErrors(plan, { machines }).join(), /the source "free space in the run log on the production Mac" is read on the production Mac, a machine the engine cannot read: read it on the dev Mac, or name the ticket that copies it there/);
+  const [c] = auditCalls({ lines: [{ line: 1, call: 'proof', proof: row }] }, [{ line: 1, text: 'Disk stays free' }], { machines });
+  assert.equal(c.call, 'unsure');
+  assert.match(c.why, /a machine the engine cannot read/);
+  // The same rule passes a machine it reads, a command run there, and any machine when no list is set.
+  assert.deepEqual(planErrors({ ...plan, lines: [`Disk stays free\nProof: ${row.replace('production Mac', 'dev Mac')}`] }, { machines }), []);
+  assert.match(producerFault(readRow('Happen >= 1 x; swarmjanitor status on the production Mac; Clock every 5 minutes').proof, { machines }), /cannot read/);
+  assert.deepEqual(planErrors(plan), []);
+  // The draft filing check reads the same rule with the machines GET /api/filing gives.
+  const draft = `Disk stays free.\n\n## Done when\n\n- Disk stays free\n      Proof: ${row}\n`;
+  assert.match(draftProblems(draft, { labels: null, repos: [], key: 'repo', streams: [], machines }).join('\n'), /line 1 Proof row has no producer: .*a machine the engine cannot read: read it on the dev Mac/);
+  assert.deepEqual(draftProblems(draft), []);
+});
+
+test('an outcome whose children produce the readings gets its Proof rows filled with the child ids, and no question', async () => {
+  const db = open(':memory:', { now: () => T0 });
+  const posted = [];
+  const adapters = { tracker: { comment: async (id, text, key) => posted.push({ id, text, key }) } };
+  db.upsertTicket({ id: 'OSS-3017', source: 'local', job: 'review', intent: 'open', title: 'Cleanup frees the disk',
+    body: `## Done when\n- Real run reports\n      Proof: ${REPORT}\n- Space comes back\n      Proof: Happen >= 1 freed-space count; a comment with the freed gigabytes; Clock every 5 minutes` });
+  db.upsertTicket({ id: 'OSS-3034', source: 'local', job: 'build', intent: 'open', parent: 'OSS-3017', title: 'Run the cleanup for real',
+    body: '## Done when\n- A real run posts its before-and-after report on the outcome' });
+  db.upsertTicket({ id: 'OSS-3035', source: 'local', job: 'build', intent: 'open', parent: 'OSS-3017', title: 'Count what came back',
+    body: '## Done when\n- The run posts the freed gigabytes as a comment on the outcome' });
+  db.upsertTicket({ id: 'OSS-3036', source: 'local', job: 'build', intent: 'open', parent: 'OSS-3017', title: 'Free the disk', body: '## Done when\n- The disk is freed' });
+  assert.deepEqual(await producerPassStep(db, adapters), []);
+  assert.equal(db.openQuestion('OSS-3017'), null, 'no question');
+  const rows = db.lines('OSS-3017').map(l => l.proof.source);
+  assert.deepEqual(rows, ['the report on this outcome, produced by OSS-3034', 'a comment with the freed gigabytes, produced by OSS-3035']);
+  assert.match(db.ticket('OSS-3017').body, /Proof: Happen >= 1 before-and-after report; the report on this outcome, produced by OSS-3034; Clock every 5 minutes/);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0].text, /Line 1 \(Real run reports\): OSS-3034/);
+  assert.match(posted[0].text, /Line 2 \(Space comes back\): OSS-3035/);
+  // Filled, the rows name an open ticket, so the shared rule passes them.
+  assert.deepEqual(producerless(db, 'OSS-3017'), []);
+  assert.equal(db.kv(PRODUCERS_KEY), '0');
 });
