@@ -12,6 +12,7 @@ import { doneWhenDetail, tieOf } from '../src/stage.mjs';
 import { statusKey } from '../adapters/tracker/core.mjs';
 import { readProof, producerFault, cadenceFault, TICKET_ID } from '../src/proof.mjs';
 import { lineTitleFaults, looseFaults } from '../src/filing-check.mjs';
+import { crossingOf, crossingText } from '../src/ring.mjs';
 
 const OPEN = ['open', 'held'];
 const labelsOf = t => (t.labels ?? []).filter(l => l.startsWith('repo:'));
@@ -71,8 +72,30 @@ const RUN_STATES = ['todo', 'inprogress'];
 // title, state, labels }); lines: the outcome's Done-when lines ({ line, key }), null when they could not be read (no line rule then).
 // An edit (an id) and an outcome of its own are not checked. A new ticket under no outcome is refused: no work stream holds it,
 // so it never runs (live, 2026-12-18). Each problem is { field, text }.
-export function saveProblems(save, lines = null) {
-  if (!save || save.id || /^\s*parent:/i.test(save.title ?? '')) return [];
+// The links a save writes, as [waiter, blocker] (this ticket is `self`): save_issue's blockedBy and blocks, and the relationships
+// (CreateIssue) or issueRelations (UpdateIssue) entries isBlockedBy and isBlocking.
+export function saveLinks(save, self) {
+  const ids = v => (Array.isArray(v) ? v : []).map(x => String(x?.id ?? x)).filter(Boolean);
+  const rel = [...(save?.relationships ?? []), ...(save?.issueRelations ?? [])];
+  return [...ids(save?.blockedBy).map(b => [self, b]), ...ids(save?.blocks).map(w => [w, self]),
+    ...rel.filter(r => r?.isBlockedBy).map(r => [self, String(r.isBlockedBy)]), ...rel.filter(r => r?.isBlocking).map(r => [String(r.isBlocking), self])];
+}
+
+// A link the save writes between tickets of two outcomes, refused with the outcome link to use. tickets: the engine's rows of each
+// end and the tickets above them; a link to a ticket the engine does not know is not judged.
+export function linkProblems(save, tickets = []) {
+  const self = save?.id ?? save?.issue?.id ?? '\0new', parent = save?.parentId ?? save?.parent?.id;
+  const known = tickets.filter(t => t.id !== self), mine = tickets.find(t => t.id === self);
+  const all = [...known, { ...mine, id: self, title: save?.title ?? mine?.title, parent: parent ?? mine?.parent ?? null }];
+  return saveLinks(save, self).flatMap(([w, b]) => {
+    const link = crossingOf(all, w, b);
+    return link ? [{ field: 'link', text: crossingText(w, b, link).replaceAll('\0new', 'this ticket') }] : [];
+  });
+}
+
+export function saveProblems(save, lines = null, tickets = null) {
+  const links = tickets ? linkProblems(save, tickets) : [];
+  if (!save || save.id || save.issue || /^\s*parent:/i.test(save.title ?? '')) return links;
   const parent = save.parentId ?? save.parent?.id;
   if (!parent) return [{ field: 'outcome', text: 'no parent: a ticket under no outcome is in no work stream and never runs: give the outcome as its parent' }];
   const out = [];
@@ -81,7 +104,7 @@ export function saveProblems(save, lines = null) {
   if (!RUN_STATES.includes(statusKey(save.state?.type === 'unstarted' || save.state?.type === 'started' ? 'Todo' : save.state))) out.push({ field: 'state', text: `${save.state ? `"${save.state}" is` : 'no state given is'} a state the engine never runs: give state "Todo"` });
   const tie = tieOf(save.title, lines ?? []);
   if (tie.flag) out.push({ field: 'line', text: `the title ${{ none: 'names no', unknown: 'names an unknown', several: 'names more than one' }[tie.flag]} Done-when line key of ${parent}: end it with one of ${lines.filter(l => l.key).map(l => `[${l.key}]`).join(', ')}` });
-  return out;
+  return [...out, ...links];
 }
 
 const engine = () => JSON.parse(readFileSync(join(homedir(), '.outcome-factory/engine.json'), 'utf8'));
@@ -90,15 +113,29 @@ const engine = () => JSON.parse(readFileSync(join(homedir(), '.outcome-factory/e
 // The outcome's lines come from the engine; with no engine to read, the other rules still apply.
 async function checkSave() {
   const { tool_name: tool, tool_input: save } = JSON.parse(readFileSync(0, 'utf8') || '{}');
-  if (!/(save_issue|create_issue|CreateIssue)$/.test(tool ?? '')) return;
-  let lines = null;
+  if (!/(save_issue|create_issue|CreateIssue|update_issue|UpdateIssue)$/.test(tool ?? '')) return;
+  let lines = null, tickets = null;
   const parent = save?.parentId ?? save?.parent?.id;
-  if (parent) try {
+  try {
     const { url, token } = engine();
-    const r = await fetch(new URL(`/api/tickets/${encodeURIComponent(parent)}`, url), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
-    if (r.ok) lines = doneWhenDetail((await r.json()).body).map((l, i) => ({ ...l, line: i + 1 }));
-  } catch { /* no engine: no line rule */ }
-  const found = saveProblems(save, lines);
+    const read = async id => {
+      const r = await fetch(new URL(`/api/tickets/${encodeURIComponent(id)}`, url), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
+      return r.ok ? r.json() : null;
+    };
+    if (parent) { const p = await read(parent); if (p) lines = doneWhenDetail(p.body).map((l, i) => ({ ...l, line: i + 1 })); }
+    // Each end of a link the save writes, and the tickets above it, for the crossing rule.
+    const ends = saveLinks(save, save?.id ?? save?.issue?.id ?? null).flat().filter(Boolean);
+    if (ends.length) {
+      tickets = [];
+      for (let q = [...ends, parent].filter(Boolean), n = 0; q.length && n < 40; n++) {
+        const id = q.shift();
+        if (tickets.some(t => t.id === id)) continue;
+        const t = await read(id);
+        if (t) { tickets.push(t); if (t.parent) q.push(t.parent); }
+      }
+    }
+  } catch { /* no engine: no line or link rule */ }
+  const found = saveProblems(save, lines, tickets);
   if (!found.length) return;
   console.error(`Not saved: this ticket misses what the engine needs to run it (docs/filing.md).\n${found.map(p => `${p.field}: ${p.text}`).join('\n')}`);
   process.exitCode = 2;

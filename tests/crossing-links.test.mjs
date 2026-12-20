@@ -1,0 +1,103 @@
+// A link between tickets of two outcomes is refused wherever a link is written (owner, 2026-12-20): the graph drew it card to card,
+// as if the whole outcome waited. Each refusal names the outcome link to use. A link inside one outcome, and a link between two
+// outcomes, still save; an outcome link that would loop is refused.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { createApi } from '../src/api.mjs';
+import { fileChild } from '../src/child.mjs';
+import { checkFiling } from '../src/filing-check.mjs';
+import { crossingOf } from '../src/ring.mjs';
+import { saveProblems } from '../scripts/check-filing.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+
+// Two outcomes with two tickets each, and nothing linked.
+function board(db = open(':memory:')) {
+  db.upsertTicket({ id: 'O-1', source: 't', title: 'Parent: one', job: 'review' });
+  db.upsertTicket({ id: 'O-2', source: 't', title: 'Parent: two', job: 'review' });
+  for (const [id, parent] of [['A-1', 'O-1'], ['A-2', 'O-1'], ['B-1', 'O-2'], ['B-2', 'O-2']]) db.upsertTicket({ id, source: 't', job: 'build', parent });
+  return db;
+}
+
+test('crossingOf names the outcome link for a link between tickets of two outcomes, and passes the others', () => {
+  const all = board().tickets();
+  assert.deepEqual(crossingOf(all, 'A-1', 'B-1'), { waiter: 'O-1', blocker: 'O-2' });
+  assert.deepEqual(crossingOf(all, 'O-1', 'B-1'), { waiter: 'O-1', blocker: 'O-2' }, 'an outcome waiting on a ticket of another');
+  assert.equal(crossingOf(all, 'A-1', 'A-2'), null, 'inside one outcome');
+  assert.equal(crossingOf(all, 'O-1', 'O-2'), null, 'an outcome link');
+});
+
+test('the blockers route refuses a crossing link, names the outcome link, and writes nothing', async t => {
+  const db = board();
+  const calls = [];
+  const srv = createApi(db, { tracker: { block: async (a, b) => calls.push([a, b]), unblock: async () => {} } }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  t.after(() => srv.close());
+  const put = (id, b) => fetch(`http://127.0.0.1:${srv.address().port}/api/tickets/${id}/blockers`, { method: 'PUT', body: JSON.stringify(b) });
+  const r = await put('A-1', { add: ['B-1'] });
+  assert.equal(r.status, 400);
+  const e = await r.json();
+  assert.equal(e.code, 'crossing');
+  assert.match(e.error, /A-1 and B-1 sit under different outcomes: link the outcomes instead, O-1 waits on O-2/);
+  assert.deepEqual(e.details.link, { waiter: 'O-1', blocker: 'O-2' });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(db.ticket('A-1').blockers, []);
+  assert.equal((await put('A-2', { add: ['A-1'] })).status, 200, 'a link inside one outcome saves');
+  assert.equal((await put('O-1', { add: ['O-2'] })).status, 200, 'a link between two outcomes saves');
+  assert.deepEqual(db.ticket('O-1').blockers, ['O-2']);
+  const loop = await put('O-2', { add: ['O-1'] });
+  assert.equal(loop.status, 400, 'an outcome link that would loop is refused');
+  assert.equal((await loop.json()).code, 'cycle');
+  assert.deepEqual(db.ticket('O-2').blockers, []);
+});
+
+test('fileChild files the ticket without a crossing link and puts the link on the two outcomes', async () => {
+  const db = board();
+  const tracker = local({ db });
+  const id = await fileChild(db, { tracker }, 'O-1', { key: 'k', title: 'More work', blockers: ['B-1', 'A-2'] });
+  assert.deepEqual(db.ticket(id).blockers, ['A-2'], 'the link inside its outcome stays');
+  assert.deepEqual(db.ticket('O-1').blockers, ['O-2'], 'the outcome link is on');
+  assert.match(db.entries(id, 'finding')[0].body.error, /this ticket and B-1 sit under different outcomes: link the outcomes instead, O-1 waits on O-2/);
+});
+
+test('fileChild does not put on an outcome link that would loop', async () => {
+  const db = board();
+  db.upsertTicket({ id: 'O-2', source: 't', blockers: ['O-1'] });
+  const id = await fileChild(db, { tracker: local({ db }) }, 'O-1', { key: 'k', title: 'More work', blockers: ['B-1'] });
+  assert.deepEqual(db.ticket(id).blockers, []);
+  assert.deepEqual(db.ticket('O-1').blockers ?? [], []);
+  assert.ok(db.entries(id, 'finding').some(f => /would wait on each other/.test(f.body.error)));
+});
+
+test('the filing check faults a crossing link and names the outcome link; links inside and between outcomes pass', () => {
+  const db = board();
+  db.upsertTicket({ id: 'A-1', source: 't', blockers: ['B-1', 'A-2'] });
+  db.upsertTicket({ id: 'O-1', source: 't', blockers: ['O-2'] });
+  const all = db.tickets(), crossing = (w, b) => crossingOf(all, w, b);
+  const r = checkFiling(db.ticket('O-1'), db.children('O-1'), { crossing });
+  const f = r.faults.filter(x => x.rule === 'crossing');
+  assert.deepEqual(f.map(x => x.ticket), ['A-1']);
+  assert.match(f[0].text, /waits on B-1, which sits under another outcome: link the outcomes instead, O-1 waits on O-2/);
+});
+
+test('the filing door refuses a save whose link crosses outcomes, and passes one inside an outcome', () => {
+  const rows = board().tickets();
+  const save = rel => ({ parentId: 'O-1', title: 'Do it', state: 'Todo', labels: ['repo:r'], ...rel });
+  const crossing = saveProblems(save({ blockedBy: ['B-1'] }), null, rows);
+  assert.deepEqual(crossing.map(p => p.field), ['link']);
+  assert.match(crossing[0].text, /this ticket and B-1 sit under different outcomes: link the outcomes instead, O-1 waits on O-2/);
+  assert.deepEqual(saveProblems(save({ relationships: [{ isBlockedBy: 'A-2' }] }), null, rows), [], 'inside one outcome');
+  assert.deepEqual(saveProblems({ issue: { id: 'O-1' }, issueRelations: [{ isBlockedBy: 'O-2' }] }, null, rows), [], 'an outcome link edit');
+  assert.deepEqual(saveProblems({ issue: { id: 'B-2' }, issueRelations: [{ isBlocking: 'A-1' }] }, null, rows).map(p => p.field), ['link'], 'an edit that blocks across');
+});
+
+test('the one ticket door refuses a plan ticket that waits on a ticket of another outcome, and names the outcome link', async () => {
+  const { checkPlan } = await import('../src/filing-door.mjs');
+  const db = board();
+  const plan = blockers => ({ key: 'x', outcome: { title: 'Parent: three', goal: 'g', lines: [{ title: 'Line', detail: 'd' }] },
+    tickets: [{ key: 'a', title: 'Do it', body: 'b', done: ['It is done, with a test.'], line: 1, blockers }], fates: [] });
+  const crossing = checkPlan(db, plan(['A-1'])).faults.filter(f => f.rule === 'crossing');
+  assert.equal(crossing.length, 1);
+  assert.match(crossing[0].text, /link the outcomes instead, plan:outcome waits on O-1/);
+  assert.deepEqual(checkPlan(db, plan([])).faults.filter(f => f.rule === 'crossing'), [], 'no link, no crossing fault');
+});

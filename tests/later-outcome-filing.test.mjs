@@ -69,7 +69,8 @@ test('a blocker in an outcome that does not wait on this one files here as befor
   assert.equal(db.entries('G', 'instruction').filter(e => e.body.text).length, 0);
   const mine = db.children('G').filter(k => k.kind !== 'gate');
   assert.equal(mine.length, 1);
-  assert.deepEqual(mine[0].blockers, ['L-1']);
+  assert.deepEqual(mine[0].blockers, [], 'the link crosses two outcomes: it is not made card to card');
+  assert.ok(db.ticket('G').blockers.includes('L'), 'the outcome link is on in its place');
   assert.equal(db.lines('G').length, 2);
 });
 

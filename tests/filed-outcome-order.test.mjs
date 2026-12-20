@@ -29,7 +29,7 @@ test('`after` drops closed tickets, unknown ids and the source itself', async ()
   const { db, tracker } = world();
   db.upsertTicket({ id: 'A', source: 's', intent: 'closed' });
   const x = await fileTree(db, { tracker }, {}, { key: 'k', parent: 'S', source: 'S', plan: plan(['A', 'NOPE', 'S', 'S-audit']), beside: true, screened: true });
-  assert.deepEqual(db.ticket(x.head).blockers, ['S-audit']);
+  assert.deepEqual(db.ticket(x.head).blockers, ['S'], 'a ticket under another outcome becomes the outcome link');
 });
 
 test('the filer sees the work stream queue in graph order, and the plan schema takes `after`', () => {

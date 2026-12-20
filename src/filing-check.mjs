@@ -45,7 +45,8 @@ export function ticketFaults(c, { repos = null, lines = 0, stated = false } = {}
 //  - team: the team the labels were read for, named in the fault.
 //  - beside: the other open outcomes in the outcome's work stream ({ id, title }); each needs a fate in the filing.
 //  - childrenOf(id): the tickets under an outcome, for a fold-in.
-export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null, beside = [], childrenOf = () => [] } = {}) {
+//  - crossing(waiter, blocker): the outcome link to use in place of a link between tickets of two outcomes, or null (src/ring.mjs crossingOf).
+export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null, beside = [], childrenOf = () => [], crossing = () => null } = {}) {
   const faults = [], notes = [];
   const fault = (ticket, rule, text, line) => faults.push({ ticket, rule, text, ...(line ? { line } : {}) });
   const off = new Set();
@@ -61,6 +62,11 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
   if (!home) fault(outcome.id, 'stream', 'in no work stream');
   for (const f of lineTitleFaults(lines)) fault(outcome.id, 'line-title', f.text, f.line);
   const live = tickets.filter(c => c.intent !== 'cancelled' && c.kind !== 'gate');
+  // A link between tickets of two outcomes is a fault: only the link, which goes on the two outcomes (named in the fault).
+  for (const c of [outcome, ...live]) for (const b of c.blockers ?? []) {
+    const link = crossing(c.id, b);
+    if (link) fault(c.id, 'crossing', `waits on ${b}, which sits under another outcome: link the outcomes instead, ${link.waiter} waits on ${link.blocker}`);
+  }
   // A session ticket serves its line; the engine's own line ticket does not, so a line only it serves is not filed.
   const session = live.filter(c => !ENGINE_LINE_TICKET.test(c.title ?? ''));
   lines.forEach((l, i) => {

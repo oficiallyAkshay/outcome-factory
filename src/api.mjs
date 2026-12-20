@@ -4,7 +4,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey } from './router.mjs';
-import { ringOf, ringText } from './ring.mjs';
+import { ringOf, ringText, crossingOf, crossingText } from './ring.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
 import { readLayout, writeItem } from './layout.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
@@ -285,7 +285,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // The other open outcomes ("Parent:" heads, not loose work) in its work stream: the filing states a fate for each.
     const own = streamOf(t)?.id;
     const beside = own ? all.filter(x => x.id !== t.id && ['open', 'held'].includes(x.intent) && isHead(x) && /^\s*parent:/i.test(x.title ?? '') && streamOf(x)?.id === own).map(x => ({ id: x.id, title: x.title })) : [];
-    return checkFiling(t, db.children(t.id), { streamOf, repos: Object.keys(repos ?? {}), labels: read.labels, team: read.team, beside, childrenOf: db.children });
+    const every = db.tickets(), crossing = (w, b) => crossingOf(every, w, b);
+    return checkFiling(t, db.children(t.id), { streamOf, repos: Object.keys(repos ?? {}), labels: read.labels, team: read.team, beside, childrenOf: db.children, crossing });
   };
   const outcomeKeyOf = (id, ctx) => {
     if (ctx.B.place.has(id) && db.outcome(id)) return id;
@@ -441,6 +442,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       for (const x of add) {
         const ring = ringOf(all, t.id, x);
         if (ring) throw httpError(400, `${t.id} cannot wait on ${x}: ${ringText(ring)}`, { code: 'cycle' });
+        // A link between tickets of two outcomes is refused: the outcomes link instead (src/ring.mjs crossingOf).
+        const link = crossingOf(all, t.id, x);
+        if (link) throw httpError(400, crossingText(t.id, x, link), { code: 'crossing', details: { link } });
         all = all.map(y => (y.id === t.id ? { ...y, blockers: [...y.blockers, x] } : y));
       }
       try { for (const x of add) await tracker.block?.(x, t.id); for (const x of remove) await tracker.unblock?.(x, t.id); }

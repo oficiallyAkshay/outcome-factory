@@ -51,7 +51,9 @@ test('the app refuses a link that makes two outcomes wait on each other, naming 
   assert.equal((await put('A-2', { add: ['A-1'] })).status, 200, 'a link inside one outcome is taken');
   assert.equal((await put('B-2', { add: ['B-1', 'A-2'] })).status, 400, 'the second link of one request rings');
   assert.equal((await put('O-1', { remove: ['O-2'] })).status, 200);
-  assert.equal((await put('B-1', { add: ['A-1'] })).status, 200, 'with the outcome link gone the same link is taken');
+  const crossing = await put('B-1', { add: ['A-1'] });
+  assert.equal(crossing.status, 400, 'with the outcome link gone the same link still crosses two outcomes');
+  assert.equal((await crossing.json()).code, 'crossing');
 });
 
 test('a ring link pulled from the tracker is reported, not applied; its other links are', async () => {
