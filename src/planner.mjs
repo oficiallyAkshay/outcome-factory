@@ -1,6 +1,6 @@
 // The planner behind POST /api/planner: one model call per message. Whatever the model sends is checked and trimmed
 // here; nothing from it is trusted as it comes.
-import { PROOF_FORM, NEEDS_PROOF } from './proof.mjs';
+import { PROOF_FORM, NEEDS_PROOF, AFTER_FORM } from './proof.mjs';
 
 const MAX = { reply: 1200, suggestion: 200, line: 600, step: 300, lesson: 300, title: 120, est: 40, suggestions: 3, lines: 5, plan: 8, lessons: 3, history: 20 };
 
@@ -8,6 +8,8 @@ const text = (v, n) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
 const list = (v, n, each) => [...new Set((Array.isArray(v) ? v : []).map(x => text(typeof x === 'object' && x ? x.text : x, each)).filter(Boolean))].slice(0, n);
 
 const PROOF_RULE = `- ${NEEDS_PROOF} Write that line's Proof row after a line break in the same line string ("<line>\\nProof: ..."). ${PROOF_FORM}`;
+// The card nests a line under the lines it depends on (src/proof.mjs lineTree): a line names them in its After row.
+const AFTER_RULE = `- ${AFTER_FORM} Give a new line that another line names a key: end its first row with " [key]" (lowercase words and dashes). Write the After row after a line break in the same line string ("<line>\\nAfter: <key>").`;
 
 function plannerPrompt({ outcome = {}, message = '', history = [] }, jobs = []) {
   const have = list(outcome.lines, 50, MAX.line);
@@ -23,6 +25,7 @@ function plannerPrompt({ outcome = {}, message = '', history = [] }, jobs = []) 
     '- Ask one clarifying question at a time, and only when the answer would change the plan.',
     '- Write done-when lines that are measurable: a machine or a person can check each one. Give a number, a date or a thing to look at. Add none that already exist.',
     PROOF_RULE,
+    AFTER_RULE,
     `- Write a plan of 4 to 8 steps. Each step has "text", "after" (the 1-based numbers of the steps it waits on, or []), "job" (one of: ${jobs.join(', ') || 'build, research, review'}) and "est" (a short time, or "waits for you").`,
     '- Add a step for anything only a person can do, with job "review" and est "waits for you".',
     '- Add a lesson only when the person states a rule for how work should always be done.',
@@ -105,6 +108,7 @@ function intakePrompt({ outcome = {}, history = [] }, jobs = []) {
     `- Stop asking and propose when the outcome is clear, or after ${IMAX.questions} questions (${asked} asked so far).`,
     '- A proposal has a short title, 2 to 5 done-when lines a machine or a person can check (a number, a date or a thing to look at), and a plan of 3 to 8 steps.',
     PROOF_RULE,
+    AFTER_RULE,
     `- Each plan step has "text", "after" (the 1-based numbers of the steps it waits on, or []) and "job" (one of: ${jobs.join(', ') || 'build, research, review'}). A step only a person can do has job "review".`,
     '- "reply" is one or two short sentences to the person: plain English, active voice. Do not repeat the question in it.',
     'Reply with JSON only, no other text. Either:',

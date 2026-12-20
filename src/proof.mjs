@@ -71,6 +71,13 @@ function unread(source, machines) {
 export const NEEDS_PROOF = 'A line needs a Proof row when merged code alone cannot prove it: a count that grows, a value read from a live system, '
   + 'a thing a person or time must do, or a state that must keep holding after the merge. A line a merged change shows by itself (a test, a file, a screen it adds) needs none. '
   + 'A proof closes as soon as its evidence exists: Happen and Reach have no deadline, Hold and Match hold at most 3 days, and the check runs as often as the evidence can change.';
+// How a prompt asks for an After row (the planner, the filing review, the review, the after audit): one text, so each writes what readAfter reads.
+export const AFTER_FORM = 'A line that can only become true once other lines of the same outcome are true names them in an After row, one row under it: '
+  + '`After: <key>[, <key> ...]`, where each key is the one in square brackets at the end of the line it names. Name only the lines it directly '
+  + 'depends on, never itself, and never in a ring (a after b after a). A line that can become true on its own gets no After row. '
+  + 'Example: the line "Card shows proof [card-shows-proof]" that needs "One shape in the API [one-shape-in]" gets `After: one-shape-in`.';
+// An After row's text after `After:` read alone.
+export const readAfterRow = row => readAfter(`After: ${Array.isArray(row) ? row.join(', ') : row ?? ''}`);
 // A Proof row's text after `Proof:` read alone.
 export const readRow = row => readProof(`Proof: ${row ?? ''}`);
 const MS = { minute: 60_000, hour: 3_600_000, day: 86_400_000, week: 604_800_000 };
@@ -288,6 +295,20 @@ export function checkAfter(lines) {
   };
   const loops = lines.map(l => (l.key && Array.isArray(l.after) ? loop(l.key) : null));
   return lines.map((l, i) => (loops[i] ? { ...l, after: { reason: `the After rows make a cycle: ${loops[i].join(' after ')}` } } : l));
+}
+
+// Why an After row `row` (the text after `After:`, or its keys) cannot go under line `line` of `lines` ({ line, key, after }), or
+// null when it can: it must read, name only other lines of the outcome by their keys, and close no ring with the rows already there.
+export function afterFault(lines, line, row) {
+  const a = readAfterRow(row), me = lines.find(l => l.line === line);
+  if (a.reason) return a.reason;
+  if (!a.after.length) return 'the After row names no line';
+  if (!me?.key) return `line ${line} has no key yet`;
+  const keys = new Set(lines.map(l => l.key).filter(Boolean));
+  const bad = a.after.find(k => k === me.key || !keys.has(k));
+  if (bad) return bad === me.key ? 'the After row names its own line' : `"${bad}" is not the key of a line of this outcome`;
+  const ring = checkAfter(lines.map(l => (l.line === line ? { ...l, after: a.after } : l))).find(l => l.line === line)?.after?.reason;
+  return ring ?? null;
 }
 
 // The tree of an outcome's lines: each line with the line numbers of its parents (its After keys that name a line) and of its
