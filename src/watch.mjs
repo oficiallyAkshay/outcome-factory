@@ -660,7 +660,7 @@ export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAUL
       choices: [{ label: WATCH_KEEP, description: 'The engine keeps looking on its timer. Nothing changes.' },
         { label: WATCH_STOP, description: `Line${waiting.length > 1 ? 's' : ''} ${waiting.join(', ')} read not met. The next review files work, or asks you.` }],
       suggestion: WATCH_KEEP, evidence: [`last good look: ${at(d.last)}`, `next look due: ${at(d.next)}`, failing ? 'looks started since then and failed' : 'no look started since then'],
-      watch: waiting, missed: d.last, quoted: true, class: 'other' }, adapters, rules);
+      watch: waiting, missed: d.last, quoted: true, class: 'owner' }, adapters, rules);
     db.addEntry({ ticket: id, kind: 'note', round, key: missedKey(id, d.last), body: { text: `Watcher ${id} missed its look: no good look since ${at(d.last)}.` } });
     raised++;
   }

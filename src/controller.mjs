@@ -573,7 +573,8 @@ export function createController(db, cfg) {
       const out = held?.output ?? {};
       // A run that waits on the same fault's question on another ticket goes on once that question is answered or closed.
       if (waitsOnJoin(db, out)) continue;
-      const due = onAnswer(out) ? !!failureAnswer(db, r.ticket, out) : !!out.joins || !held || db.now() >= waitAt(held) || (!out.retryAt && (db.entries(r.ticket, 'answer').some(a => a.at >= held.at)
+      // A question the engine decided (src/questions.mjs, settleChoice) was answered before its step began to wait on it.
+      const due = onAnswer(out) ? !!failureAnswer(db, r.ticket, out) : !!out.joins || !held || db.now() >= waitAt(held) || (out.asked != null && db.entrySeq(`decided:${r.ticket}:${out.asked}`) > 0) || (!out.retryAt && (db.entries(r.ticket, 'answer').some(a => a.at >= held.at)
         || (out.wake && db.eventSeen(r.ticket, held.at, out.wake))));
       if (!due || !mayGo(r, held, dead)) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
