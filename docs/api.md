@@ -237,6 +237,10 @@ and metrics the report shape allows: a report with any other is refused when it 
 the time its value was read, and `stale`. A source that fails or gives no answer in 15 seconds keeps the saved value and
 its saved `read`, with `stale: true` and the `error`; the other measures still load.
 Nothing read is saved: no cache outlives the request. No report: `404`.
+Its `work` holds six counts, read from the board on every call and when the report is saved: `ticketsDone` (child
+tickets done), `filed` (child tickets an engine run filed while the outcome ran: a later review round, a watch or a chat
+ask, not the plan's, nor those of the first review round that filed when the outcome had no plan), `fixes` (the items of the report's `fixes` list), `reviews` (the outcome's review runs), `cancelled` (child
+tickets cancelled and not done) and `outcomesFiled` (new outcomes filed by the outcome or its child tickets).
 
 ## Notes
 

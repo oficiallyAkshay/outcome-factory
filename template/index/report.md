@@ -46,7 +46,8 @@ Check what you write. Read each pull request you list (`gh pr view <number> -R <
 - `left`: what was left to do (the lines not met, the open child tickets).
 - No `impact`: a short report has none, and one that gives it is refused.
 
-Both kinds may add `title`, `started`, `ended`, `changed`, `lines`, `repos`, `work` (counts), `timeline`, `fixes`, `learnings`, `plans` and `answers`, in the shape of `schemas/report.json`: `repos` `{"name", "what"}`, `timeline` `{"at", "text"}`, `constraints` `{"text", "result"}`, and `fixes`, `learnings`, `plans` and `answers` `{"text", "group", "where", "at", "ref"}` (only `text` is required). Every list holds objects, never plain strings, and no object carries a field not named here. Every time is ISO 8601 with its zone (`2026-12-07T21:11:00Z`).
+Both kinds may add `title`, `started`, `ended`, `changed`, `lines`, `repos`, `timeline`, `fixes`, `learnings`, `plans` and `answers`, in the shape of `schemas/report.json`: `repos` `{"name", "what"}`, `timeline` `{"at", "text"}`, `constraints` `{"text", "result"}`, and `fixes`, `learnings`, `plans` and `answers` `{"text", "group", "where", "at", "ref"}` (only `text` is required). Every list holds objects, never plain strings, and no object carries a field not named here. Every time is ISO 8601 with its zone (`2026-12-07T21:11:00Z`).
+Leave out `work`: the engine counts it from the board when it saves the report.
 
 End with one line:
 RESULT: {"status":"done","result":"<one line>","report":{"outcome":"<this outcome id>","kind":"full"|"short","at":"<now, ISO 8601>", ...}}
