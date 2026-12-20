@@ -244,6 +244,13 @@ export function lineState(spec, samples, now, { since = null, checking = false, 
   return { state: 'needs proof', count, needed, reason: runs ? `${of(count)} readings in a row` : 'no reading has met the target yet' };
 }
 const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+// A proof line whose latest read sample does not meet its rule, or that has none: its work is missing, so a review may file a ticket
+// for it while the line is at wait (OSS-3123's review wrote 4 such tickets and none was filed, 2026-12-20).
+export function shortOfTarget(spec, samples) {
+  if (!spec || spec.reason || !TEST[spec.comparison]) return false;
+  const last = (samples ?? []).filter(x => Number.isFinite(x?.made) && x.unread !== true && typeof x.value === 'number' && Number.isFinite(x.value)).sort((a, b) => a.made - b.made).at(-1);
+  return !last || !TEST[spec.comparison](last.value, spec.number);
+}
 // When a read sample last came: the last look that returned it (`got`, src/db.mjs samples), never before its proof was made.
 const heard = x => Math.max(x.made, Number.isFinite(x.got) ? x.got : -Infinity);
 

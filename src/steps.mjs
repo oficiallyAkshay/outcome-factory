@@ -19,7 +19,8 @@ import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
 import { posthogLook } from './posthog-watch.mjs';
-import { proofFaults, proveLines, clearFaults, lineStates } from './proof-watch.mjs';
+import { proofFaults, proveLines, clearFaults, lineStates, waitsOn } from './proof-watch.mjs';
+import { shortOfTarget } from './proof.mjs';
 import { asksOwner } from './roles.mjs';
 import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
@@ -379,7 +380,11 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     await proveLines(db, ticket.id, adapters, rules, { skip: unread });
   }
   // The line states decide between met, more and wait: a line not met files work, and only for lines not at wait; ask and files stay.
-  const waiting = judged.filter(l => l.state === 'wait'), atWait = new Set(waiting.map(l => l.line));
+  // A proof line at wait whose latest reading misses its rule (or has none) still takes the review's tickets: the readings show its
+  // work is missing. A line that waits for a date, a merge, the owner or another line drops them.
+  const all = db.lines(ticket.id);
+  const short = l => { const s = all.find(x => x.line === l.line); return !!s?.proof && !s.proof.reason && !l.waits && !waitsOn(s, all).length && shortOfTarget(s.proof, db.samples(ticket.id, l.line)); };
+  const waiting = judged.filter(l => l.state === 'wait'), atWait = new Set(waiting.filter(l => !short(l)).map(l => l.line));
   const onWait = t => { const ls = [t.line].flat().filter(Number.isInteger); return ls.length > 0 && ls.every(n => atWait.has(n)); };
   if (waiting.length && ['met', 'more', 'wait'].includes(r.verdict)) {
     const tickets = (r.tickets ?? []).filter(t => !onWait(t));
