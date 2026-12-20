@@ -272,7 +272,28 @@ function fromReleased(db) {
   lineKeys(db);
 }
 
+// Each table's write count, bumped by a trigger on every insert, update and delete from any connection, so the read view keeps a read
+// until a table it names changes (open). Added without a schema number, like the extras: an older build ignores the table, and its
+// writes still count. Last in every climb, as watchLines rebuilds a table and its triggers.
+const unstamped = db => db.prepare(`SELECT name FROM sqlite_master m WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'stamps'
+  AND NOT EXISTS (SELECT 1 FROM sqlite_master t WHERE t.type='trigger' AND t.name=m.name || '_stamp_delete')`).all().map(r => r.name);
+function stampTables(db) {
+  db.exec('CREATE TABLE IF NOT EXISTS stamps (tbl TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0)');
+  for (const t of unstamped(db)) {
+    db.prepare('INSERT OR IGNORE INTO stamps (tbl) VALUES (?)').run(t);
+    for (const on of ['INSERT', 'UPDATE', 'DELETE'])
+      db.exec(`CREATE TRIGGER IF NOT EXISTS ${t}_stamp_${on.toLowerCase()} AFTER ${on} ON ${t} BEGIN UPDATE stamps SET n=n+1 WHERE tbl='${t}'; END;`);
+  }
+}
+
 function migrate(db, path) {
+  climb(db, path);
+  if (unstamped(db).length) {
+    db.exec('BEGIN IMMEDIATE');
+    try { stampTables(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
+  }
+}
+function climb(db, path) {
   db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const at = () => Number(db.prepare(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0);
   if (at() > SCHEMA_VERSION && !isReleased(at()))
@@ -365,30 +386,56 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   } catch (e) { try { db.close(); } catch {} throw e; }
   let ticketsCache = null;
   const deepFreeze = t => { for (const v of Object.values(t)) if (v && typeof v === 'object') Object.freeze(v); return Object.freeze(t); };
-  const thaw = t => t && Object.assign(Object.create(null), Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]))); // a caller's own copy of a shared row
-  // The board view when it is current: built for this change. A lookup never builds it alone, as one row costs less than every row.
-  const listed = () => (ticketsCache?.byId && ticketsCache.k === api.meta('change') ? ticketsCache : null);
-  // The view: a read's rows are kept until any write lands, from this connection (total_changes) or another process (data_version), so
-  // a tick that finds nothing new reads each table once at most, and the next one with no write in between reads none. Each answer is
-  // a fresh copy, as callers fill rows in place. A rollback drops the view: it undoes writes total_changes still counts.
-  const stamp = db.prepare('SELECT total_changes() t, data_version d FROM pragma_data_version');
-  let view = { at: null, rows: new Map(), n: 0 };
-  const dropView = () => { view = { at: null, rows: new Map(), n: 0 }; };
-  const openByTicket = () => {
-    const s = stamp.get();
-    if (view.at !== `${s.t}:${s.d}` || !view.openBy) { const by = new Map(openQuestionRows(reads).map(r => [r.ticket, r])); view.openBy = by; }
-    return view.openBy;
+  const thaw = t => { if (!t) return t; const c = Object.assign(Object.create(null), t); for (const k in c) if (Array.isArray(c[k])) c[k] = [...c[k]]; return c; }; // a caller's own copy of a shared row
+  // The board view when it is current: built for this ticket stamp. A lookup never builds it alone, as one row costs less than every row.
+  const listed = () => (ticketsCache?.byId && ticketsCache.k === stampOf('tickets') ? ticketsCache : null);
+  // The view: a read's rows are kept until a write changes a table its SQL names. Any write, from this connection (total_changes) or
+  // another process (data_version), makes the view read each table's write count (stamps) once and drop the reads of the tables that
+  // changed, so a job's step write keeps every ticket and question read. A read that names no table, or asks the clock or the
+  // connection, is kept only until the next write. Each answer is a fresh copy, as callers fill rows in place. A rollback drops the view
+  // and the board list: it undoes writes the counts still hold, and the next write can bring a count back to a number already seen.
+  // Two plain statements that return arrays: the check runs on every read, and this is half the cost of one query that joins them.
+  const ownWrites = db.prepare('SELECT total_changes()'), otherWrites = db.prepare('PRAGMA data_version');
+  ownWrites.setReturnArrays(true); otherWrites.setReturnArrays(true);
+  const stampRows = db.prepare('SELECT tbl, n FROM stamps');
+  const TABLES = new Set(stampRows.all().map(r => r.tbl)), ANY = '';
+  const depsOf = sql => {
+    const names = [...new Set((sql.match(/\b\w+\b/g) ?? []).filter(w => TABLES.has(w)))];
+    return !names.length || /'now'|\brandom\(|changes\(|last_insert_rowid|pragma_|sqlite_/i.test(sql) ? [...names, ANY] : names;
   };
+  const sigOf = deps => deps.map(d => (d === ANY ? view.at : view.tabs.get(d))).join(',');
+  let view;
+  const dropView = () => { view = { at: null, tabs: new Map(), rows: new Map(), memo: new Map(), n: 0 }; ticketsCache = null; };
+  dropView();
+  const fresh = () => {
+    const t = ownWrites.get()[0], d = otherWrites.get()[0];
+    if (t === view.t && d === view.d) return;
+    view.t = t; view.d = d; view.at = `${t}:${d}`;
+    view.tabs = new Map(stampRows.all().map(r => [r.tbl, r.n]));
+    for (const [k, e] of view.rows) if (sigOf(e.deps) !== e.sig) { view.n -= e.rows.size; view.rows.delete(k); }
+    for (const [k, e] of view.memo) if (sigOf(e.deps) !== e.sig) view.memo.delete(k);
+  };
+  const stampOf = t => { fresh(); return view.tabs.get(t); };
+  // A value built from reads of the named tables, kept as long as their rows are.
+  const memo = (name, deps, build) => {
+    fresh();
+    let e = view.memo.get(name);
+    if (!e || e.sig !== sigOf(deps)) view.memo.set(name, e = { deps, sig: sigOf(deps), value: build() });
+    return e.value;
+  };
+  const openByTicket = () => memo('openBy', ['entries'], () => new Map(openQuestionRows(reads).map(r => [r.ticket, r])));
   const inView = (sql, p) => {
+    const deps = depsOf(sql);
     const copy = r => r && Object.assign(Object.create(null), r);
     const take = (how, a) => {
       if (a.some(x => x !== null && typeof x === 'object')) return p[how](...a); // named or binary values: read as asked
-      const s = stamp.get(), at = `${s.t}:${s.d}`, key = `${how}${a.map(x => `${typeof x}:${x}`).join('\0')}`;
-      if (view.at !== at || view.n > 5000) view = { at, rows: new Map(), n: 0 };
-      let rows = view.rows.get(sql);
-      if (!rows) view.rows.set(sql, rows = new Map());
-      if (!rows.has(key)) { rows.set(key, p[how](...a)); view.n++; }
-      return rows.get(key);
+      fresh();
+      if (view.n > 5000) { view.rows.clear(); view.n = 0; }
+      const key = `${how}${a.map(x => `${typeof x}:${x}`).join('\0')}`;
+      let e = view.rows.get(sql);
+      if (!e) view.rows.set(sql, e = { deps, sig: sigOf(deps), rows: new Map() });
+      if (!e.rows.has(key)) { e.rows.set(key, p[how](...a)); view.n++; }
+      return e.rows.get(key);
     };
     return { get: (...a) => copy(take('get', a)), all: (...a) => take('all', a).map(copy), run: (...a) => p.run(...a) };
   };
@@ -454,6 +501,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   const lineList = l => (Array.isArray(l) ? [...new Set(l)].sort((a, b) => a - b) : l === null || l === undefined ? [] : [l]);
   const lineStore = l => { const a = lineList(l); return a.length === 0 ? null : a.length === 1 ? a[0] : a.join(','); };
   const api = {
+    // A value built from reads of the named tables only, kept until a write changes one of them (the read view).
+    viewMemo: (name, tables, build) => memo(name, tables, build),
     // The database file, for a reader that opens it read-only (the outcome review); null in memory.
     file: path === ':memory:' ? null : path,
     snapshot: () => { if (path === ':memory:') return null; const copy = snapshot(db, path, SCHEMA_VERSION); prune(snapDir(path)); if (copyTo) mirror(path, copyTo); return copy; },
@@ -561,10 +610,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       changed('outcome');
       return api.outcome(id);
     },
-    // Every ticket, read once per board change: the tick and the API ask for this list many times between writes, and reading and
+    // Every ticket, read once per write to the tickets table: the tick and the API ask for this list many times between writes, and reading and
     // parsing every row each time kept the engine at a full core (live, 2026-12-19). The rows are frozen, as callers share them.
     tickets: () => {
-      const k = api.meta('change');
+      const k = stampOf('tickets');
       if (ticketsCache?.k !== k) ticketsCache = { k, list: Object.freeze(st('SELECT * FROM tickets ORDER BY rank DESC, id').all().map(r => deepFreeze(row(r)))) };
       return ticketsCache.list;
     },
@@ -904,9 +953,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // Each ticket's open question from one index per view: a tick asks for every ticket's, and copying every open question per ask
     // took a fifth of a tick on a board of 3,000 tickets and 600 questions (live copy, 2026-12-20).
     openQuestion: ticket => { const r = openByTicket().get(ticket); return r ? { ...r, body: viewed(r) } : null; },
-    openQuestionIds: () => openQuestionRows(reads).map(r => r.ticket),
-    // Open questions that hold work: a missed-look alarm and a producer question hold none (holdsNoWork). One query for the whole board.
-    workQuestionIds: () => openQuestionRows(reads).filter(r => !holdsNoWork(JSON.parse(r.body))).map(r => r.ticket),
+    openQuestionIds: () => [...openByTicket().keys()], // in the order asked
+    // Open questions that hold work: a missed-look alarm and a producer question hold none (holdsNoWork). One query for the whole board,
+    // its bodies read once per view.
+    workQuestionIds: () => [...memo('workQuestions', ['entries'], () => [...openByTicket().values()].filter(r => !holdsNoWork(JSON.parse(r.body))).map(r => r.ticket))],
     // A text blob is stored gzipped when that is smaller; the hash is of the text. A row is gzipped when it starts with the gzip mark,
     // which no UTF-8 text does, so a row stored raw before reads as it is.
     putBlob(data, type = 'application/octet-stream') {
@@ -1067,7 +1117,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'samples', 'watched', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
-        'entrySeq', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
+        'entrySeq', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {

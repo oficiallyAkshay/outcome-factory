@@ -339,7 +339,7 @@ function overAsk(db, t, q) {
   return runs.some(r => r.job === asker.job && r.state === 'done' && r.started >= asker.started) ? 'a newer run of this step finished' : null;
 }
 export function settleClosedAsk(db, ticket) {
-  const t = db.ticket(ticket), q = t ? db.openQuestion(ticket) : null;
+  const t = db.board().byId.get(ticket), q = t ? db.openQuestion(ticket) : null; // the shared row: read only here
   if (!q || (q.body?.status && t.intent === 'held')) return false; // a status question asks about the hold itself (src/controller.mjs)
   const why = MOVED[t.intent] && !(SHOWN[t.intent] && ownEnd(db, ticket, t.intent, q)) ? `the ticket was ${MOVED[t.intent]} in the tracker` : overAsk(db, t, q);
   if (!why) return false;
