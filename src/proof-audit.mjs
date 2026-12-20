@@ -2,7 +2,8 @@
 // call for each outcome decides, for each Done-when line with no Proof row, whether merged code alone proves it ("code"), whether it
 // needs a proof ("proof", with the row it writes under the line), or that it cannot tell ("unsure", with why). Each Proof row goes into
 // the outcome's text (sent to the tracker by the next tick), and the outcome gets one comment that lists each line and the call made.
-// After the audit, each review keeps it true: a review that finds a line needing proof with no Proof row writes one (proofRow).
+// After the audit, each review keeps it true: a review that finds a line needing proof with none gives a typed one (addProof),
+// which the one proof writer (src/proof-write.mjs) puts on the line.
 import { settled, isGate } from './router.mjs';
 import { PROOF_FORM, NEEDS_PROOF, readRow, producerFault, cadenceFault, shortRow } from './proof.mjs';
 import { withProofRow, changeProofRows, doneWhenDetail, PRODUCERS_KEY } from './stage.mjs';

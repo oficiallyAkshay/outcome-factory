@@ -21,6 +21,7 @@ export const RETIRED = [
   // A proof is a typed record written by one writer, never a row of text (owner, 2026-12-20).
   { file: 'review.md', old: '- `proofRow`: a line with no `proof`', now: '- `addProof`: a line with no `proof`' },
   { file: 'review.md', old: 'A `proofRow` nothing produces', now: 'The engine writes an `addProof` on the line' },
+  { file: 'review.md', old: 'It never gets a Proof row or a `proofRow`', now: 'It never gets a proof or an `addProof`' },
 ];
 const real = t => t.split('\n').filter(l => l.trim());
 const READ_ONLY = new Set(['EACCES', 'EPERM', 'EROFS']);
