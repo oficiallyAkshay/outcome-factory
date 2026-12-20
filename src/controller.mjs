@@ -707,7 +707,8 @@ export function createController(db, cfg) {
   // and a question his tracker move closed with no answer never gets one. A recheck of it started a job that read no answer and waited
   // again without a new step time, so the run was due again at once: three such runs took a new job each 1.3 s (live, 2026-12-20).
   function onAnswer(out) { return !!out?.failure && out.asked != null && !out.joins; }
-  function waitAt(held) { return !held ? db.now() : onAnswer(held.output) ? Infinity : held.output?.retryAt ?? held.at + recheck; }
+  // A run that waits for a self-updating tool's release goes on only once the updater pass read it (src/release-wait.mjs).
+  function waitAt(held) { return !held ? db.now() : onAnswer(held.output) || (held.output?.release && held.output.release.read === undefined) ? Infinity : held.output?.retryAt ?? held.at + recheck; }
 
   // The runbook a new run keeps. One that cannot load is not kept: the job meets the same fault and the start-fail count handles it.
   function runbookOf(job) { try { return bundleOf(runbooks, job); } catch { return undefined; } }
