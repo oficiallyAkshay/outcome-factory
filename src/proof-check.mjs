@@ -1,0 +1,102 @@
+// The proof check (`outcome-factory proof audit`): one read-only pass over every proof of every open outcome, in every work stream,
+// paused ones included. It changes nothing and starts nothing: it reads the engine's store and each proof's source, and returns one
+// fault for each thing wrong ({ outcome, line, fault, fix }). A paused work stream is checked the same way, from its definition and
+// its reach: the pass starts no run anywhere.
+//   - Each field is filled and passes the validator (src/proof-typed.mjs proofFaults), the machine is in the engine's settings.
+//   - The source can be reached (reach: the address answers, the file or command exists, the repository is readable).
+//   - A chained proof (proof-met) names a line of the outcome that has a proof; an event is one the engine hears (the validator).
+//   - The lock on the line's record agrees with the open build tickets under the line (src/proof-look.mjs lockOn).
+//   - No proof is left as an old Proof row (not typed), and no description carries proof text.
+import { existsSync } from 'node:fs';
+import { join, delimiter } from 'node:path';
+import { homedir } from 'node:os';
+import { execFile } from 'node:child_process';
+import { proofFaults } from './proof-typed.mjs';
+import { PROOF_ROW } from './proof-write.mjs';
+import { lockOn } from './proof-look.mjs';
+import { openOutcomes } from './proof-audit.mjs';
+
+const FIX = {
+  field: 'write the proof again through the proof writer with this field filled and valid',
+  machine: m => `add "${m}" to filing.machines in the config, or read the source on a machine listed there`,
+  reach: {
+    'web-page': 'fix the address, or the page it names',
+    file: 'fix the path, or make the file on the machine the proof is read on',
+    command: 'fix the command, or install it on the machine the proof is read on',
+    repo: 'name a repository of the engine (adapters.repos) or owner/name that this machine can read',
+  },
+  chain: 'name the key of a line of this outcome that has a proof',
+  lock: 'the engine marks the line again on its next tick; if this stays, the lock record is wrong',
+  old: 'write it again as a typed proof through the proof writer',
+  text: 'delete the Proof row from the description: the proof lives on the line',
+};
+
+// Each fault of the open outcomes' proofs. machines: the config's filing.machines. reach(proof): a reason the proof's source cannot
+// be reached, or null (async). parentJob: the tracker's outcome job.
+export async function auditProofs(db, { machines = [], reach = async () => null, parentJob = 'review' } = {}) {
+  const out = [];
+  for (const o of openOutcomes(db, { parentJob })) {
+    const add = (line, fault, fix) => out.push({ outcome: o.id, line, fault, fix });
+    if (PROOF_ROW.test(o.body ?? '')) add(null, 'the description carries proof text', FIX.text);
+    const lines = db.lines(o.id);
+    for (const l of lines) {
+      if (!l.typed) {
+        if (l.proof) add(l.line, `the proof is an old Proof row, not a typed proof${l.proof.reason ? ` (${l.proof.reason})` : ''}`, FIX.old);
+        continue;
+      }
+      const p = l.typed, faults = proofFaults(p, { machines: machines.length ? machines : undefined });
+      for (const f of faults) add(l.line, `${f.field}: ${f.reason}`, f.field === 'readOn' && typeof p.readOn === 'string' ? FIX.machine(p.readOn) : FIX.field);
+      if (typeof p.readOn === 'string' && p.readOn !== 'anywhere' && !machines.length) add(l.line, `readOn: "${p.readOn}" is not a machine of the engine's settings: filing.machines lists none`, FIX.machine(p.readOn));
+      const t = p.trigger;
+      if (t?.type === 'event' && t.event === 'proof-met' && t.line) {
+        const to = lines.find(x => x.key === t.line || String(x.line) === String(t.line));
+        if (!to || to.line === l.line) add(l.line, `the chained proof names line "${t.line}", ${to ? 'its own line' : 'which is not a line of this outcome'}`, FIX.chain);
+        else if (!to.typed && !to.proof) add(l.line, `the chained proof names line ${to.line}, which has no proof`, FIX.chain);
+      }
+      if (l.mark && l.state !== 'met' && l.mark.state !== 'met') {
+        const had = l.mark.lock ?? 0, { waitsFor } = lockOn(db, o.id, l);
+        if (had !== waitsFor) add(l.line, `the lock says ${had} open build ticket${had === 1 ? '' : 's'} under the line, but ${waitsFor} ${waitsFor === 1 ? 'is' : 'are'} open`, FIX.lock);
+      }
+      if (!faults.length) {
+        const why = await reach(p);
+        if (why) add(l.line, `the source cannot be reached: ${why}`, FIX.reach[p.source.type] ?? FIX.reach.repo);
+      }
+    }
+  }
+  return out;
+}
+
+// One line for each fault (outcome, line, fault, fix), then the count of faults alone on the last line.
+export function auditLines(faults) {
+  return [...faults.map(f => `${f.outcome}\t${f.line == null ? 'description' : `line ${f.line}`}\t${f.fault}\tfix: ${f.fix}`), String(faults.length)];
+}
+
+// The reach of a proof's source from this machine, read only: a web page answers below 400, a file exists, a command is on PATH (it
+// is never run), a repository answers `gh api repos/<owner/name>`. A board query, a metric and judged text have no address to reach.
+// repos: the config's adapters.repos ({ name: { github } }). The OS calls are arguments, so tests pass fakes.
+export function reachOf({ repos = {}, fetch = globalThis.fetch, exists = existsSync, gh = ghRead, path = process.env.PATH ?? '', home = homedir() } = {}) {
+  const local = s => (s.startsWith('~/') ? join(home, s.slice(2)) : s);
+  return async p => {
+    const s = p.source;
+    try {
+      if (s.type === 'web-page') {
+        const r = await fetch(s.url, { signal: AbortSignal.timeout(15_000) });
+        return r.status >= 400 ? `${s.url} answered ${r.status}` : null;
+      }
+      if (s.type === 'file') return exists(local(s.path)) ? null : `no file at ${s.path}`;
+      if (s.type === 'command') {
+        const bin = s.command.trim().split(/\s+/)[0];
+        const found = bin.includes('/') ? exists(local(bin)) : path.split(delimiter).filter(Boolean).some(d => exists(join(d, bin)));
+        return found ? null : `the command ${bin} is not on this machine`;
+      }
+      if (['pull-request', 'ci-check', 'github-query'].includes(s.type)) {
+        const slug = repos[s.repo]?.github ?? (/^[\w.-]+\/[\w.-]+$/.test(s.repo) ? s.repo : null);
+        if (!slug) return `the repository "${s.repo}" is not one of the engine's repositories and names no owner`;
+        const err = await gh(slug);
+        return err ? `the repository ${slug} cannot be read: ${err}` : null;
+      }
+      return null;
+    } catch (e) { return String(e.message ?? e).split('\n')[0]; }
+  };
+}
+const ghRead = slug => new Promise(res => execFile('gh', ['api', `repos/${slug}`, '--silent'], { timeout: 20_000 }, (e, _out, err) => res(e ? String(err || e.message).trim().split('\n')[0] : null)));
