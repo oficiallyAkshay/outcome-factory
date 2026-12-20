@@ -5,7 +5,9 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { ruling, raise, titleBody } from './questions.mjs';
 import { dueOf as dateOf } from './due.mjs';
 import { fileChild } from './child.mjs';
-import { nextClock, readRow, producerFault, cadenceFault } from './proof.mjs';
+import { writeFix, rawBelow } from './fixes.mjs';
+import { nextClock, afterFault } from './proof.mjs';
+import { proofFaults, faultText } from './proof-typed.mjs';
 import { holdsNoWork } from './stage.mjs';
 
 const DAY = 86_400_000;
@@ -29,7 +31,9 @@ const wakeOk = w => !!w && typeof w === 'object' && !Array.isArray(w) && Array.i
 // A proof line (`proofs`: the numbers of the lines with a Proof row) is measured, never judged: it gives its readings and its next
 // look, and no result of met; the engine decides it from the readings (src/proof.mjs lineState). An "addProof" is a typed proof the one writer takes
 // (src/proof-typed.mjs proofFaults; machines: the engine's filing.machines).
-export function shapeFaults(r, count = Infinity, proofs = new Set(), { machines } = {}) {
+// An "afterRow" (the keys of the lines it depends on) must name other lines of the outcome (`lines`: its stored lines) and close no ring;
+// one on a line that already has an After row is left out, never sent back.
+export function shapeFaults(r, count = Infinity, proofs = new Set(), lines = [], { machines } = {}) {
   const out = [];
   for (const [i, l] of (r.lines ?? []).entries()) {
     const at = `line entry ${i + 1}${Number.isInteger(l?.line) ? ` (line ${l.line})` : ''}`;
@@ -37,7 +41,8 @@ export function shapeFaults(r, count = Infinity, proofs = new Set(), { machines 
     if (l?.waits !== undefined && l.waits !== 'owner' && !(Array.isArray(l.waits) && l.waits.length && l.waits.every(other)))
       out.push(`${at} has "waits" ${JSON.stringify(l.waits)}: give the numbers of the other lines it waits on, or "owner"`);
     if (l?.proofRow !== undefined) out.push(`${at} has a "proofRow": a proof is a typed record, never a row of text: give it in "addProof"`);
-    if (l?.addProof !== undefined) { const f = proofFaults(l.addProof, { machines }); if (f.length) out.push(`${at} has an "addProof" that is refused: ${faultText(f)}`); }
+    if (l?.addProof !== undefined) { const f = proofFaults(l.addProof, { machines: machines?.length ? machines : undefined }); if (f.length) out.push(`${at} has an "addProof" that is refused: ${faultText(f)}`); }
+    if (l?.afterRow !== undefined && !lines.find(x => x.line === l?.line)?.after) { const why = typeof l.afterRow === 'string' || Array.isArray(l.afterRow) ? afterFault(lines, l.line, l.afterRow) : 'it is not text'; if (why) out.push(`${at} has an "afterRow" that cannot be written: ${why}`); }
     if (proofs.has(l?.line)) {
       if (l.result === 'met') out.push(`${at} has a Proof row: give its "readings" and "next", never "result": "met"; the engine decides it from the readings`);
       else if (l.result === undefined && !(typeof l.next === 'number' && l.next > 0)) out.push(`${at} gives readings with no "next": the minutes until the next look`);
@@ -180,7 +185,6 @@ export function rootOf(fs) {
     // An unknown cause has no repair: its fix records what the next report must name.
     fix: confidence === 'unknown' ? (fix && /^record\b/i.test(fix) ? fix : RECORD) : fix };
 }
-const rawBelow = (text, reports) => [text, '', 'Raw reports:', ...reports.map(x => `- ${x}`)].join('\n');
 export function questionOf(fs) {
   const t = totalOf(fs), r = rootOf(fs), [first] = fs, kinds = new Set(fs.map(kindOf)), kind = kinds.size === 1 ? [...kinds][0] : null;
   const report = [plural(fs.length, kind ? `${kind} report` : 'report'), ...(t.impact ? [plural(t.impact.events, 'event'), plural(t.impact.installs, 'install')] : [`measure ${t.measure}`])].join(', ');
@@ -407,7 +411,7 @@ export async function revertFixes(db, watcher, reverts, adapters) {
     if (!t?.parent || !n) continue;
     const body = [`Revert pull request ${n}${merged && merged !== `pull request ${n}` ? ` (merge commit ${merged})` : ''}, the fix of ${fix}: the watch of ${watcher} still sees ${fp}${state ? ` on ${state}` : ''}, a state that holds the fix.`,
       'Make the revert with git revert of that merge, and nothing else. It merges without the owner\'s yes.', `Finding: ${fp}`].join('\n');
-    const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], key: `revert:${fix}`, ...(t.repo ? { repo: t.repo } : {}) });
+    const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], key: `revert:${fix}`, closed: 'a revert undoes the fix where the fix sits, also once its holder closed', line: t.line ?? null, ...(t.repo ? { repo: t.repo } : {}) });
     db.addEntry({ ticket: watcher, kind: 'note', key: `reverted:${fix}`, body: { text: `${fp} is seen on a state that holds the fix ${fix}: ${id} reverts pull request ${n}, and ${fp} is asked again.` } });
     made.push({ fingerprint: fp, fix, id, state });
   }
@@ -438,10 +442,10 @@ async function fileAnswers(db, adapters, owed) {
     const all = fs.length ? fs : [db.findings(watcher).find(x => x.fingerprint === es[0].body.fingerprint)].filter(Boolean);
     if (r.choice === SKIP) { const at = totalOf(all); for (const f of all) setFinding(db, watcher, f.fingerprint, { state: 'skipped', at }); }
     else if (all.length) {
-      // The fix ticket carries the four lines of the question (its cause and its fix), then the raw reports.
+      // The fix ticket carries the four lines of the question (its cause and its fix), then the raw reports, through the one fix
+      // writer (src/fixes.mjs): a finding whose fix ticket is still open joins it.
       const { name, lines, reports } = questionOf(all);
-      const body = rawBelow([...lines, r.words ? `The owner wrote: ${r.words}` : null, `Found by the watch of ${watcher}.`].filter(Boolean).join('\n'), reports);
-      const fix = await fileChild(db, adapters, outcome, { title: `Fix: ${name}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', key: `fix:${ask}` });
+      const { id: fix } = await writeFix(db, adapters, 'watcher', { watcher, outcome, ask, name, lines, reports, words: r.words, fingerprints: all.map(x => x.fingerprint) });
       for (const x of all) setFinding(db, watcher, x.fingerprint, { state: 'fixing', fix });
     }
     db.tx(() => { db.setIntent(ask, 'closed', adapters.tracker?.name); db.addEntry({ ticket: watcher, kind: 'note', key: done, body: { text: `The owner answered ${r.choice ?? 'in words'} on ${all.map(x => x.fingerprint).join(', ')}.` } }); });

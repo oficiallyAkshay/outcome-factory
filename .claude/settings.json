@@ -2,8 +2,8 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "mcp__.*__(save_issue|create_issue|CreateIssue)",
-        "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/check-filing.mjs\" --save" }]
+        "matcher": "mcp__.*__(save_issue|create_issue|CreateIssue|update_issue|UpdateIssue)",
+        "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/src/filing-hook.mjs\"" }]
       }
     ]
   }

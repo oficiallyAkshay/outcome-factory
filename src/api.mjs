@@ -4,7 +4,8 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey } from './router.mjs';
-import { ringOf, ringText } from './ring.mjs';
+import { crossingOf } from './ring.mjs';
+import { setBlockers } from './old-links.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
 import { readLayout, writeItem } from './layout.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
@@ -30,6 +31,7 @@ import { chat } from './chat.mjs';
 import { lineRow } from './db.mjs';
 import { lineTree, lineProofs } from './proof.mjs';
 import { checkFiling } from './filing-check.mjs';
+import { fileFiling } from './filing-door.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -42,7 +44,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.18';
+const API_VERSION = '0.9.22';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -278,6 +280,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const out = { ...t, roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
     return p && isHead(t) ? { ...out, order: p.pos, holdsWork: holdsWork(t, B) } : out;
   });
+  // The filing check of an outcome on the board as the scheduler places it now (labels: the tracker's read, none for no label rule).
+  const filingOf = (t, read = { team: t.team ?? null, labels: null }) => {
+    const { B, all, isHead } = placeCtx(), byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l]));
+    const streamOf = x => { const l = !B.unplaced(x) && byId.get(B.route(x)); return l ? { id: l.id, mode: modeOf(l) } : null; };
+    // The other open outcomes ("Parent:" heads, not loose work) in its work stream: the filing states a fate for each.
+    const own = streamOf(t)?.id;
+    const beside = own ? all.filter(x => x.id !== t.id && ['open', 'held'].includes(x.intent) && isHead(x) && /^\s*parent:/i.test(x.title ?? '') && streamOf(x)?.id === own).map(x => ({ id: x.id, title: x.title })) : [];
+    const every = db.tickets(), crossing = (w, b) => crossingOf(every, w, b);
+    return checkFiling(t, db.children(t.id), { streamOf, repos: Object.keys(repos ?? {}), labels: read.labels, team: read.team, beside, childrenOf: db.children, crossing });
+  };
   const outcomeKeyOf = (id, ctx) => {
     if (ctx.B.place.has(id) && db.outcome(id)) return id;
     const t = db.ticket(id);
@@ -292,6 +304,28 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const out = { stream: streamOf(id), ...writeItem(db, id, kind, item, value) };
     watcher.layout(id);
     return out;
+  };
+  // The one ticket door (src/filing-door.mjs), for POST /api/filing and the Chat tab alike: the plan is checked against the board as
+  // it would be filed, before any write.
+  const door = async plan => {
+    if (!tracker?.create) throw httpError(409, 'this engine has no tracker to file in');
+    // The labels of the team the plan files in (its outcome's parent, or the outcome it goes into), so a repo: label that team
+    // lacks is a fault of the first answer, beside every other one.
+    const team = db.ticket(String(plan?.into || plan?.outcome?.parent || '').trim())?.team ?? undefined;
+    let read = { team: team ?? null, labels: null };
+    try { if (tracker.labels) read = await tracker.labels(team); }
+    catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
+    const byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l])), parentJob = tracker.parentJob ?? outcomeJob ?? REVIEW_JOB;
+    const all = db.tickets(), B = board(db, L, all), keys = Object.keys(repos ?? {});
+    const streamsFor = (o, ts) => {
+      const added = new Set([o, ...ts].map(x => x.id)), V = board(db, L, [...all.filter(x => !added.has(x.id)), o, ...ts]);
+      return x => { const l = !V.unplaced(x) && byId.get(V.route(x)); return l ? { id: l.id, mode: modeOf(l) } : null; };
+    };
+    // The work stream list: everything placed there; the door keeps the open outcomes by its one test (isOpenOutcome). Not the place's
+    // own done mark: an open outcome whose children are all done (its review is next) is still open, and a closed head with an open
+    // child must reach the door for its note.
+    const inStream = stream => [...B.place.values()].filter(p => p.lane === stream).map(p => p.id);
+    return fileFiling(db, { tracker, repos: keys }, plan, { streamsFor, inStream, parentJob, repos: keys, labels: read.labels, team: read.team, screen: rules.screen, machines: rules.filing?.machines });
   };
   const routes = [
     { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
@@ -345,7 +379,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      json(res, 200, { ...placed([t])[0], lines: lineProofs(db.lines(t.id), l => db.checkIns(t.id, l.line), db.now()), entries: db.entries(params.id), runs: db.runsOf(params.id) });
+      const lines = lineProofs(db.lines(t.id), l => db.checkIns(t.id, l.line), db.now());
+      // An outcome's lines each carry why nothing of them runs (src/filing-check.mjs); one that fails the check says "Not fully filed".
+      const check = lines.length && placeCtx().isHead(t) ? filingOf(t) : null, why = new Map((check?.lines ?? []).map(l => [l.line, l.reason]));
+      const filing = check && !check.ok ? { text: check.text, lines: check.atFault } : null;
+      json(res, 200, { ...placed([t])[0], lines: lines.map(l => ({ ...l, reason: why.get(l.line) ?? null })), ...(check && { filing }), entries: db.entries(params.id), runs: db.runsOf(params.id) });
     } },
     // An outcome's done report, its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache),
     // and its Work counts and building time read from the board, so a report saved before them shows them too.
@@ -415,27 +453,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'PUT', path: '/api/tickets/:id/blockers', handler: async ({ params, req, res }) => {
       const b = await body(req), add = b.add ?? [], remove = b.remove ?? [];
       if (![add, remove].every(l => Array.isArray(l) && l.every(x => typeof x === 'string'))) throw httpError(400, 'add and remove are lists of ticket ids');
-      const t = db.ticket(params.id);
-      if (!t) throw httpError(404, 'no ticket');
+      if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       if (!tracker) throw httpError(501, 'this engine has no tracker to write blocks to');
-      const reaches = (from, to, seen = new Set()) => from === to || (!seen.has(from) && (seen.add(from), (db.ticket(from)?.blockers ?? []).some(x => reaches(x, to, seen))));
-      for (const x of add) {
-        if (!db.ticket(x)) throw httpError(400, `no ticket ${x}`, { code: 'no_blocker' });
-        if (x === t.id || reaches(x, t.id)) throw httpError(400, `${x} already waits on ${t.id}: that would make a loop`, { code: 'cycle' });
-      }
-      // A link that makes outcomes wait on each other through their tickets is refused too, each added link counted with the ones before it.
-      let all = db.tickets().map(x => (x.id === t.id ? { ...x, blockers: (x.blockers ?? []).filter(b => !remove.includes(b)) } : x));
-      for (const x of add) {
-        const ring = ringOf(all, t.id, x);
-        if (ring) throw httpError(400, `${t.id} cannot wait on ${x}: ${ringText(ring)}`, { code: 'cycle' });
-        all = all.map(y => (y.id === t.id ? { ...y, blockers: [...y.blockers, x] } : y));
-      }
-      try { for (const x of add) await tracker.block?.(x, t.id); for (const x of remove) await tracker.unblock?.(x, t.id); }
-      catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
-      const cur = db.ticket(t.id);
-      db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), ...add])].filter(x => !remove.includes(x)) });
+      const t = await setBlockers(db, tracker, params.id, { add, remove });
       db.wake();
-      json(res, 200, placed([db.ticket(t.id)])[0]);
+      json(res, 200, placed([t])[0]);
     } },
     // Take back a finished ticket whose audit findings never went to the owner: it opens its pick question and waits for the answer.
     // The findings are read from the ticket's last run; a repeat changes nothing. 200 { added, round?, run?, findings? | reason }.
@@ -583,9 +605,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       let read = { team: t.team ?? null, labels: null };
       try { if (tracker?.labels) read = await tracker.labels(t.team ?? undefined); }
       catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
-      const { B } = placeCtx(), byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l]));
-      const streamOf = x => { const l = !B.unplaced(x) && byId.get(B.route(x)); return l ? { id: l.id, mode: modeOf(l) } : null; };
-      json(res, 200, checkFiling(t, db.children(t.id), { streamOf, repos: Object.keys(repos ?? {}), labels: read.labels, team: read.team }));
+      json(res, 200, filingOf(t, read));
+    } },
+    // The one ticket door (src/filing-door.mjs): a whole filing plan, checked as it would be filed before any write, then filed
+    // through fileChild, all of it, with a receipt. 422: the check's faults, nothing written. 502: the tracker failed part way; the
+    // same plan sent again finishes it.
+    { method: 'POST', path: '/api/filing', handler: async ({ req, res }) => {
+      const r = await door(await body(req));
+      json(res, r.status === 'refused' ? 422 : r.status === 'partial' ? 502 : 200, { ok: r.status === 'filed', status: r.status, faults: r.faults, notes: r.notes, receipt: r.receipt });
     } },
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
@@ -635,7 +662,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const msgs = Array.isArray(b.messages) ? b.messages : [];
       if (!msgs.some(m => m?.role === 'user')) throw httpError(400, 'a user message is required');
       if (!agent?.complete) return fail(res, httpError(501, 'no agent configured'));
-      const out = await chat(agent, db, { outcome: t.id, messages: msgs }, { filing: { tracker, rules }, signal });
+      const out = await chat(agent, db, { outcome: t.id, messages: msgs }, { filing: { file: door, repos: Object.keys(repos ?? {}) }, signal });
       signal.throwIfAborted();
       if (out.some(c => c.type === 'tool-output-available')) db.wake();
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-vercel-ai-ui-message-stream': 'v1' });

@@ -14,6 +14,7 @@ import { shapeFaults, holdsWork } from '../src/watch.mjs';
 import { holdsNoWork } from '../src/stage.mjs';
 import { holdReason } from '../src/router.mjs';
 import { ask } from '../src/questions.mjs';
+import { filed } from './fixtures/filed.mjs';
 
 const T0 = Date.UTC(2026, 11, 19, 9);
 const REPORT = 'Happen >= 1 before-and-after report; the report on this outcome; Clock every 5 minutes';
@@ -25,11 +26,9 @@ test('an outcome whose proof is a report on this outcome, with no producing tick
   const errors = planErrors(plan);
   assert.equal(errors.length, 1);
   assert.match(errors[0], /^\$\.lines\[0\]: the Proof row has no producer: the source "the report on this outcome" is posted on the outcome, and no ticket is named to post it: name the ticket/);
+  // The draft check takes a proof only as a typed record (src/proof-write.mjs): a Proof row of text is refused there.
   const draft = `The disk keeps free space.\n\n## Done when\n\n- Real run reports\n      A real run reports before and after.\n      Proof: ${REPORT}\n`;
-  assert.match(draftProblems(draft).join('\n'), /draft: line 1 Proof row has no producer: the source "the report on this outcome" is posted/);
-  // Named, the ticket told to post it produces it; the draft check does not take its id for a later outcome's step.
-  const named = draft.replace('the report on this outcome', 'the report OSS-2201 posts on this outcome');
-  assert.deepEqual(draftProblems(named), []);
+  assert.match(draftProblems(draft).join('\n'), /draft: line 1 holds a Proof row: give its proof as a typed record/);
   assert.deepEqual(planErrors({ ...plan, lines: [`Real run reports\nProof: ${REPORT.replace('the report on', 'OSS-2201 posts the report on')}`] }), []);
 });
 
@@ -63,7 +62,8 @@ test('the proof audit and the review never write a row nothing produces', () => 
   assert.match(c.why, /the Proof row it wrote has no producer: the source "the report on this outcome"/);
   const [ok] = auditCalls({ lines: [{ line: 1, call: 'proof', proof: REPORT.replace('the report on this outcome', 'free space in the run log on the dev Mac') }] }, lines);
   assert.equal(ok.call, 'proof');
-  assert.match(shapeFaults({ lines: [{ line: 1, result: 'met', proofRow: REPORT }] })[0], /"proofRow" with no producer/);
+  // The review gives a typed "addProof"; a "proofRow" of text is sent back whatever it says.
+  assert.match(shapeFaults({ lines: [{ line: 1, result: 'met', proofRow: REPORT }] })[0], /"proofRow": a proof is a typed record/);
 });
 
 test('live proof lines with no producer are asked about once, one question per outcome', async () => {
@@ -93,6 +93,7 @@ test('live proof lines with no producer are asked about once, one question per o
 test('the engine runs the pass on its tick once the proof audit is done, and not before', async () => {
   const db = open(':memory:', { now: () => T0 });
   db.upsertTicket({ id: 'P', source: 'local', job: 'review', intent: 'open', title: 'Outcome P', body: `## Done when\n- Real run reports\n      Proof: ${REPORT}` });
+  filed(db, 'P', 1, { source: 'local' });
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 0 }], slots: 0, adapters: { tracker: local({ db }) } });
   await c.tick(); await c.settle();
   assert.equal(db.openQuestion('P'), null, 'no pass before the proof audit is done');
@@ -151,9 +152,10 @@ test('a filing or an audit row read on a machine the engine cannot read is refus
   assert.deepEqual(planErrors({ ...plan, lines: [`Disk stays free\nProof: ${row.replace('production Mac', 'dev Mac')}`] }, { machines }), []);
   assert.match(producerFault(readRow('Happen >= 1 x; swarmjanitor status on the production Mac; Clock every 5 minutes').proof, { machines }), /cannot read/);
   assert.deepEqual(planErrors(plan), []);
-  // The draft filing check reads the same rule with the machines GET /api/filing gives.
-  const draft = `Disk stays free.\n\n## Done when\n\n- Disk stays free\n      Proof: ${row}\n`;
-  assert.match(draftProblems(draft, { labels: null, repos: [], key: 'repo', streams: [], machines }).join('\n'), /line 1 Proof row has no producer: .*a machine the engine cannot read: read it on the dev Mac/);
+  // The draft filing check reads a typed proof's machine with the machines GET /api/filing gives.
+  const typed = { target: { comparison: '>=', number: 50, unit: 'bytes' }, window: null, trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'file', path: 'run.log', read: 'free space' }, readOn: 'production Mac' };
+  const draft = `Disk stays free.\n\n## Done when\n\n- Disk stays free\n      The disk keeps free space.\n\n\`\`\`proofs\n${JSON.stringify([{ line: 1, proof: typed }])}\n\`\`\`\n`;
+  assert.match(draftProblems(draft, { labels: null, repos: [], key: 'repo', streams: [], machines }).join('\n'), /line 1 proof is refused: readOn: "production Mac" is not a machine of the engine's settings: dev Mac/);
   assert.deepEqual(draftProblems(draft), []);
 });
 

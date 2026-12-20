@@ -175,11 +175,14 @@ export function settleChoice(q = {}, classes) {
 }
 
 // The engine's decision closes the question it just stored, unposted, the way his answer would: the run that waits on it goes on.
+// The call and its reason go on the tracker ticket as a record, owed like an answer (repost sends it again until it lands).
+const DECIDED = 'decided by the engine';
 function decide(db, ticket, round, { choice, why }) {
   const done = db.tx(() => {
     const q = db.openQuestion(ticket);
     if (q?.round !== round || !db.addEntry({ ticket, kind: 'decision', round, key: `decided:${ticket}:${round}`, body: { question: q.body.text, choice, why } })) return false;
-    db.addEntry({ ticket, kind: 'answer', round, body: { choice, text: '', note: 'decided by the engine' }, key: `a:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'answer', round, body: { choice, text: '', note: DECIDED }, key: `a:${ticket}:${round}` });
+    db.kv(`${ANSWER_OWED}${ticket}:${round}`, '1');
     db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: `You asked: ${[q.body.text, q.body.body].filter(Boolean).join('\n')}\nThe engine decided: ${choice}. ${why}` } });
     db.refreshStage(ticket);
     return true;
@@ -191,16 +194,18 @@ function decide(db, ticket, round, { choice, why }) {
 export async function raise(db, ticket, q, adapters = {}, { base = '', classes } = {}) {
   const before = db.entries(ticket, 'question').length;
   const round = ask(db, ticket, { classes, ...q });
-  const pick = round > before ? settleChoice(db.openQuestion(ticket)?.body, classes) : null;
-  if (pick && decide(db, ticket, round, pick)) return round;
-  await post(db, ticket, round, adapters, { base });
+  if (round > before) await post(db, ticket, round, adapters, { base, classes });
   return round;
 }
 
 // Post a question that was just asked to the tracker and the chat, once, while it is open: an ask that returned a round it did not
 // write (the open one, or the answered one it repeats) posts nothing. A failed post is owed, and repost sends it again.
-export async function post(db, ticket, round, { tracker, chat } = {}, { base = '' } = {}) {
+// The one check before every post: a question outside the owner's classes that the engine can settle (settleChoice) is not posted;
+// only the call and its reason go to the tracker ticket.
+export async function post(db, ticket, round, { tracker, chat } = {}, { base = '', classes } = {}) {
   const q = db.openQuestion(ticket);
+  const pick = q?.round === round ? settleChoice(q.body, classes) : null;
+  if (pick && decide(db, ticket, round, pick)) { if (tracker?.comment) await answerToTracker(db, `${ANSWER_OWED}${ticket}:${round}`, tracker); return; }
   if (q?.round !== round || !db.addEntry({ ticket, kind: 'note', round, key: `qp:${ticket}:${round}`, body: { posted: 'asked' } })) return;
   const text = questionText(ticket, round, q.body, base);
   await Promise.allSettled([
@@ -246,8 +251,11 @@ async function answerToTracker(db, owed, tracker) {
   const a = db.keyed(`a:${ticket}:${round}`).find(e => e.key === `a:${ticket}:${round}`);
   if (!a) { db.kvDelete(owed); return; }
   const said = (b => [b.choice, b.text].filter(Boolean).join(': '))(a.body ?? {});
+  const d = a.body?.note === DECIDED && db.keyed(`decided:${ticket}:${round}`).find(e => e.key === `decided:${ticket}:${round}`)?.body;
+  const text = d ? `The engine settled question ${round} on ${ticket} without asking you: ${d.question}\nIt took: ${d.choice}. ${d.why}`
+    : `Answer to question ${round} on ${ticket}: ${said || '(no words)'}`;
   try {
-    await tracker.comment(ticket, `Answer to question ${round} on ${ticket}: ${said || '(no words)'}`, `a:${ticket}:${round}`);
+    await tracker.comment(ticket, text, `a:${ticket}:${round}`);
     db.kvDelete(owed);
     db.clearAlarm(`answer:${ticket}:${round}`); db.clearAlarm(`af:${ticket}:${round}`);
   } catch (e) {

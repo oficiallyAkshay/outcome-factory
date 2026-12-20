@@ -19,7 +19,7 @@ export function proofsFaults(proofs, lines, { machines } = {}) {
     if (!l) return out.push(`${at}: line ${JSON.stringify(p?.line)} is not a Done-when line of the outcome`);
     if (seen.has(l.line)) return out.push(`${at}: line ${l.line} has a proof already in this list`);
     seen.add(l.line);
-    const f = proofFaults(p.proof, { machines });
+    const f = proofFaults(p.proof, { machines: machines?.length ? machines : undefined }); // no list set: any named machine
     if (f.length) out.push(`${at}: line ${l.line} proof is refused: ${faultText(f)}`);
   });
   return out;

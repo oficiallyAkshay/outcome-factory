@@ -1,10 +1,72 @@
 # Filing tickets
 
-How to file work by hand, or from an agent session, so the engine picks it up and runs it without asking anything.
+There is one way to file work the engine runs: write a filing plan, run `outcome-factory file <plan file>`, and read the
+receipt. The engine checks the whole plan before any write, files the outcome and every ticket on its line, and prints one row
+for each part ([file](reference/file.md)).
 
-## Outcome
+## 1. Write the filing plan
 
-Title it `Parent: <what is true when it is done>`. The body is the goal in one or two sentences, then the lines:
+<!-- example:plan -->
+```json
+{
+  "key": "waits-are-visible",
+  "outcome": {
+    "title": "Parent: you see why a ticket is not running",
+    "goal": "You see why a ticket is not running without opening it.",
+    "lines": [
+      { "title": "Waits are visible", "detail": "A ticket held by a blocker shows what it waits on." },
+      { "title": "Questions are named", "detail": "A ticket waiting on you shows its question." }
+    ]
+  },
+  "tickets": [
+    { "key": "wire", "title": "Draw the wait wire", "repo": "app", "line": 1,
+      "body": "Today a blocked ticket looks like any queued one.\n\n## Change\n\nDraw a wire from the blocker to the waiting ticket.",
+      "done": ["A blocked ticket shows what it waits on, with a test that fails without the change."] },
+    { "key": "question", "title": "Show the open question", "repo": "app", "line": 2, "blockers": ["wire"],
+      "body": "Today a ticket waiting on you shows only its state.",
+      "done": ["A ticket waiting on you shows its question, with a test that fails without the change."] }
+  ],
+  "fates": [{ "outcome": "OSS-12", "fate": "keep" }]
+}
+```
+
+- **The outcome.** Title it `Parent: <what is true when it is done>`. The goal is one or two sentences.
+- **Its lines.** Each line is a short title (2 to 5 words) with the full sentence as its detail. A line only a later
+  outcome's ticket could meet belongs on that later outcome.
+- **Its tickets.** Every line has at least one ticket, and every ticket serves exactly one line (`line`, 1 is the first). One
+  ticket, one repository (`repo`, a key of `adapters.repos` in the config), one line: split anything else. Order is a
+  `blockers` entry (the key of a ticket in the plan, or the id of an open ticket), never a sentence in the text. Two tickets
+  that touch the same code are linked. A link joins two tickets of one outcome, or two outcomes: a ticket that waits on a
+  ticket of another outcome is refused, and the fault names the outcome link to use. Before filing, look for an open ticket
+  that already does the work. An outcome with a line no ticket serves starts nothing: the engine never writes an outcome's
+  first tickets, and a ticket the engine files itself never counts toward a line.
+- **Its work stream.** The tickets' repositories pick the work stream: the one whose repositories hold them all. `stream`
+  in the outcome picks one by its id instead.
+- **Into an open outcome.** To add tickets to an outcome that exists, send `"into": "<outcome id>"` in place of `outcome` and `fates`. The tickets
+  go under that outcome, in its team, by the same rules; `line` counts the outcome's Done-when lines (1 is the first), and a ticket's
+  title ends with its line's key. Small fixes go this way into the Nit fixes outcome.
+- **Fates.** Give a `fates` row only for another open outcome of that work stream that the new outcome touches: `blocks` (the
+  new outcome waits on it) or `waits` (it waits on the new outcome). Every open outcome the plan names no fate for is kept (no
+  link), and the receipt lists each one as `keep (by default: the plan names no fate)`: read that list for an outcome the plan
+  should wait on or fold in.
+- **Where it goes.** `into` names an open outcome (not a question, a work ticket, or a closed, cancelled or failed outcome).
+  `outcome.parent` names an open ticket. A blocker is an open ticket, or one that failed and still holds. Each rule is checked
+  before any write, and the fault says which rule failed.
+- **Proofs.** A line that merged code alone cannot prove gets a typed proof in `outcome.proofs`: one `{ "line": <its number>,
+  "proof": {...} }` each, never a `Proof:` row in the line's text (a row there is refused). The engine writes it on the line
+  through its one proof writer, the same one the planner and a review use. A proof is `{ target, window, trigger, source, readOn }`:
+  `target` is `"yes"` or `{ comparison, number, unit }`; `window` is `null` (one check-in meets it, the default) or
+  `{ count, unit, reason }`, and a window always gives its reason; `trigger` is an event the engine hears
+  (`{ "type": "event", "event": "pr-merged" }`, preferred) or a clock when nothing announces the change; `source` is a type with
+  each of its fields filled (a pull request's `repo` and `number`, a file's `path` and `read`, and so on); `readOn` is
+  `"anywhere"`, or a machine of the engine's settings (`filing.machines`) for a file or command source. A proof with a missing
+  field, a source whose fields are not filled, a machine the engine does not know, or a window with no reason is refused, and the
+  fault names the field.
+
+Before a reviewer reads the outcome, its text can be checked alone: `node scripts/check-filing.mjs --draft <file>` (`-` reads
+stdin). It names a line title that is too long or too short, a line with no sentence under it, a `Proof:` row in a line, each
+fault of the typed proofs in a fenced ` ```proofs ` block (the JSON list the plan's `outcome.proofs` takes, read by the same rule)
+and, for each `repo:` label the text names, a label the team lacks or a repository the engine does not run.
 
 <!-- example:outcome -->
 ```markdown
@@ -18,57 +80,49 @@ You see why a ticket is not running without opening it.
       A ticket waiting on you shows its question.
 ```
 
-- Each line is a short title (2 to 5 words) with the full sentence indented under it.
-- Every line has at least one ticket you file. A ticket the engine writes itself (`Make this true: ...`) does not count.
-- Check a draft before anyone reviews it: `node scripts/check-filing.mjs --draft <file>` (`-` reads stdin). For each `repo:`
-  label the draft names, the check asks the running engine and names a label the team lacks, a repository with no key in
-  `adapters.repos` and one in no work stream's values. It also names a Proof row with no window, and a Proof row whose source
-  names no producer. A `Team: <key>` row picks
-  the team; with none, it is the tracker's first team.
-- A Proof row's source says what produces its evidence: the ticket that must produce it, by its id, with that duty in its own
-  Done-when, or a source the engine reads itself (a pull request, CI, a metric, a page, or a file or command on a named machine,
-  such as "free space in the run log on the dev Mac"). The engine refuses a row nothing produces, such as "the report on this
-  outcome" with no ticket named to post it.
-- One `repo:` label for each repository its tickets use. The labels pick its work stream: the one whose repositories hold
-  them all. With none, or with labels that span work streams, it goes to the catch-all work stream, where nothing starts.
-- A parent in a work stream. The engine cannot stop a ticket written straight into the tracker without one; it names it in an
-  alarm half an hour later, because nothing would ever run it.
+## 2. Run the command
 
-## Ticket
-
-Set the outcome as its parent. Give it exactly one `repo:<key>` label, a key from `adapters.repos` in the config.
-
-<!-- example:ticket -->
-```markdown
-Today a blocked ticket looks like any queued one.
-
-## Change
-
-Draw a wire from the blocker to the waiting ticket.
-
-## Done when
-
-- A blocked ticket shows what it waits on, with a test that fails without the change.
+```bash
+outcome-factory file plan.json
 ```
 
-- One ticket, one repository, one outcome line. Split anything else.
-- Order is a "blocked by" link, never a sentence in the text. Two tickets that touch the same code are linked.
-- File it in the To Do status so it starts. Backlog parks it.
-- In this repository a Claude Code hook (`.claude/settings.json`) checks a session's tracker save of a new ticket under an
-  outcome: one `repo:` label, the state Todo or In Progress, and its line's key in the title, such as `[waits-are-visible]`.
-  A save that misses one is not saved, and the hook names the field.
-- A work ticket that reaches the engine with no repository is parked: it starts no run until it has one.
-- Before filing, look for an open ticket that already does the work.
+Where `outcome-factory` is not on the command path, run the command the refusal names: the engine's own Node and CLI by their
+full paths, with `file <plan file>`.
 
-## After filing
+A plan that fails the check writes nothing: the command prints each fault and exits 1. Fix the plan and run it again. The
+same plan sent again files nothing twice, so a run that a tracker error stopped part way is finished by running it again.
 
-1. Tie each ticket to its line (1 is the first). The tracker cannot hold this; the engine does:
-   `PUT /api/tickets/<id>/line` with `{"line": 1}`.
-2. A new top-level outcome needs no listing: the engine reads it on its next pull. Give it a `stream:<work stream id>` label to
-   put it in that stream instead of the one its `repo:` label picks. With neither, the engine asks which stream runs it.
-3. Check: `node scripts/check-filing.mjs <outcome id>`. It prints what the engine's check returns (`GET /api/filing/check/<id>`):
-   a line with no ticket, a ticket with no line or two, a ticket with no `repo:` label or two, a repository with no key in the
-   config or no label on the team, and a ticket that cannot run (in no work stream, or in Backlog or another state the engine
-   never runs). A blocker or a stop sign is no fault. A work stream that is off is a note, not a fault. Fix every fault line.
-   Never report the work filed until it passes. `--board` checks the whole board: every open outcome with tickets, and every
-   open work ticket outside one.
+## 3. Read the receipt
+
+```text
+done  outcome OSS-40  Parent: you see why a ticket is not running
+done  ticket OSS-41  line 1  app  Draw the wait wire
+done  ticket OSS-42  line 2  app  Show the open question  (waits on OSS-41)
+done  fate OSS-12 keep
+done  fate OSS-15 keep (by default: the plan names no fate)
+first ticket OSS-41 waits on nothing
+```
+
+Say the work is filed only from a receipt with every row `done`. A row `not done` is not filed: run the same plan again.
+
+## Direct tracker writes are refused
+
+A session's direct tracker write of a new outcome, or of a new ticket under an outcome, is refused, and the refusal names
+`outcome-factory file <plan file>` as a command that runs on this Mac (the engine's Node and CLI by full path). An edit of
+an existing ticket is not refused, but a link it writes between tickets of two outcomes is, and the refusal names the outcome link to use. The refusal is a Claude Code hook
+(`src/filing-hook.mjs`). The engine installs it in each repository of `adapters.repos`, in that clone's
+`.claude/settings.local.json`, when it starts and when the repository list changes. A repository it cannot install in is named
+in one line of the engine log and in an alarm.
+
+## Fix tickets the engine files
+
+The engine files some fix tickets by itself: an engine fault that stopped a step, a proof reading that failed, late proof lines
+with no reading, and the owner's Fix it on a watch finding. Each kind is one entry of the fix index in `src/fixes.mjs`: what files
+it, its title and text, the ticket it goes under, the line it serves and the causes it fixes. One writer builds every one of them
+and files it through the ticket door (`fileChild`). While a fix ticket for the same cause is open, a new finding joins it and files
+no copy. To add a fix kind, add an entry to the index.
+
+Every ticket the engine files by itself (a review's fix, a proof or watch fix, a revert, an alarm's fix) carries the `engine`
+role, kept by the engine and shown in the tracker, and names the Done-when line it serves. The filing check counts only the
+tickets a session filed, so an engine ticket never fills an empty line. A review files its fix tickets only on an outcome that
+passes the filing check.

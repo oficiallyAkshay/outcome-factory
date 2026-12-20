@@ -12,6 +12,7 @@ import { reopenForPicks, findingsOf, pickQuestion } from '../src/picks.mjs';
 import { runJob } from '../src/runner.mjs';
 import { settle } from './fixtures/conductor-review.mjs';
 import { withKey } from '../src/stage.mjs';
+import { filed, isSession } from './fixtures/filed.mjs';
 const bare = t => withKey(t); // a filed title carries its line's key; these asserts read the words
 
 const REVIEW = { id: 'review', steps: [
@@ -26,7 +27,7 @@ const FINDINGS = 'Audit done. Two findings for the owner to pick: (1) a-first: t
 test('a child the tracker shows as Done but that still has an open question holds its outcome', () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- all audits picked' });
-  db.upsertTicket({ id: 'C', source: 's', parent: 'G', job: 'build', intent: 'closed' }); // the tracker echo says Done
+  db.upsertTicket({ id: 'C', source: 's', parent: 'G', job: 'build', intent: 'closed', line: 1 }); // the tracker echo says Done
   assert.equal(isReady(db, db.ticket('G')), true, 'with no question the outcome may start its review');
   db.addEntry({ ticket: 'C', kind: 'question', round: 1, key: 'q:C:1', body: { text: 'Which?', choices: [], suggestion: 'a', evidence: 'e', class: 'other' } });
   assert.equal(db.ticket('C').stage, 'done', 'the stage still says done: the tracker owns the intent');
@@ -97,6 +98,7 @@ test('an answer to the outcome review\'s own question starts the review again', 
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 4, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- it is done' });
+  filed(db, 'G');
   eventLoop(db, c);
   await c.tick();
   await until(() => db.openQuestion('G'));
@@ -120,8 +122,9 @@ test('a "more" verdict with no ticket files one ticket for each line that is not
   code.report = () => 'r';
   const c = createController(db, { lanes: LANES, slots: 4, runbooks: { review: REVIEW, build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] } }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- first\n- second\n- third' });
+  filed(db, 'G');
   await c.tick(); await c.settle();
-  const kids = db.children('G');
+  const kids = db.children('G').filter(k => !isSession(k));
   assert.equal(kids.length, 2, 'one ticket for each unmet line');
   assert.deepEqual(kids.map(k => k.line).sort(), [2, 3]);
   assert.match(kids.map(k => k.title).join('|'), /second/);
@@ -137,6 +140,7 @@ test('a "more" verdict with every line met and no ticket asks the owner instead 
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 4, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- first' });
+  filed(db, 'G');
   await c.tick(); await c.settle();
   assert.ok(db.openQuestion('G'), 'the owner is asked');
   assert.match(db.openQuestion('G').body.body, /cannot say what/);

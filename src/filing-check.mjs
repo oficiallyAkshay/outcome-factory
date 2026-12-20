@@ -1,6 +1,7 @@
 // The filing check: is an outcome fully filed, so the engine runs every line of it with no question? One function holds the
 // rules, with no agent. `GET /api/filing/check/:outcome` answers it and `scripts/check-filing.mjs <outcome id>` prints that answer.
-// Each fault is data: { ticket, rule, text, line? }. A work stream that is off is no fault: it is a note.
+// Each fault is data: { ticket, rule, text, line? }. A work stream that is off is no fault: it is a note. Each Done-when line also
+// carries the reason nothing of it runs (`lines`), and a failing outcome says "Not fully filed" with the lines at fault.
 import { doneWhenDetail } from './stage.mjs';
 
 // The ticket the engine files itself for a Done-when line its review found not met (src/steps.mjs): it serves no line of the filing.
@@ -21,47 +22,155 @@ export function lineTitleFaults(lines) {
   return out;
 }
 
+// The role the engine marks every ticket it files by itself with (src/child.mjs fileChild).
+export const ENGINE_ROLE = 'engine';
+// A ticket the engine filed by itself: its mark, or (filed before the mark) the title of its own line ticket.
+export const isEngineTicket = c => (c.roles ?? []).includes(ENGINE_ROLE) || (c.labels ?? []).includes(`role:${ENGINE_ROLE}`) || ENGINE_LINE_TICKET.test(c.title ?? '');
+
+// The Done-when line an engine ticket serves when its path names none: the first line of its outcome not yet met, else line 1.
+// An outcome with no lines: null.
+export function engineLine(db, outcome) {
+  const lines = outcome ? db.lines(outcome) : [];
+  return (lines.find(l => l.state !== 'met') ?? lines[0])?.line ?? null;
+}
+
+// A session ticket serves its line; an engine ticket never does, so a line only engine tickets serve is not filed. A cancelled
+// ticket and a gate serve no line.
+const sessionTickets = tickets => tickets.filter(c => c.intent !== 'cancelled' && c.kind !== 'gate' && !isEngineTicket(c));
+
+// The numbers of the Done-when lines no session ticket serves. lines: [{ line, state? }]; a line already met needs no ticket.
+// The router holds an outcome with any (src/router.mjs holdReason): the engine never writes an outcome's first tickets.
+export function unservedLines(lines, tickets) {
+  const served = new Set(sessionTickets(tickets).flatMap(linesOf));
+  return lines.filter(l => l.state !== 'met' && !served.has(l.line)).map(l => l.line);
+}
+
+// The rules of one ticket under an outcome, read from the ticket alone: it serves one of the outcome's lines, has one repository with a
+// key in adapters.repos, and has its own "Done when" list. lines: the outcome's line count (0: not known). repos: the repository keys
+// (null: not known). stated: only what the ticket states is judged (a line it names, a repository it names), which is how fileChild
+// (src/child.mjs) runs them on every ticket the engine files.
+export function ticketFaults(c, { repos = null, lines = 0, stated = false } = {}) {
+  const out = [], fault = (rule, text) => out.push({ ticket: c.id, rule, text });
+  const served = linesOf(c), repo = c.labels ? repoLabels(c).map(l => l.slice('repo:'.length)) : [c.repo].filter(Boolean);
+  if (served.length !== 1 && !(stated && !served.length)) fault('serves', `must serve one line, serves ${served.length}`);
+  else if (served.length === 1 && lines && served[0] > lines) fault('serves', `serves line ${served[0]}, the outcome has ${lines} line${lines === 1 ? '' : 's'}`);
+  if (repo.length !== 1) { if (!stated || repo.length > 1) fault('repository', `needs one repo: label, has ${repo.length}`); }
+  else if (repos && !repos.includes(repo[0])) fault('repo-key', `repository ${repo[0]} has no key in adapters.repos of the engine config`);
+  if (!stated && !doneWhenDetail(c.body).length) fault('done-when', 'no "Done when" list');
+  return out;
+}
+
 // outcome: the outcome ticket ({ id, title, body }); tickets: its child tickets ({ id, title, body, labels, line, intent, kind }).
 // ctx: what the engine reads for them.
 //  - streamOf(t): the work stream that runs t ({ id, mode }), or null when it is in none (unplaced, the catch-all, or no lane takes it).
 //  - repos: the repository keys of adapters.repos.
 //  - labels: the tracker's label names on the team, or null when the tracker keeps none (no label rule then).
 //  - team: the team the labels were read for, named in the fault.
-export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null } = {}) {
+//  - beside: the other open outcomes in the outcome's work stream ({ id, title }); each needs a fate in the filing.
+//  - childrenOf(id): the tickets under an outcome, for a fold-in.
+//  - crossing(waiter, blocker): the outcome link to use in place of a link between tickets of two outcomes, or null (src/ring.mjs crossingOf).
+export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null, beside = [], childrenOf = () => [], crossing = () => null } = {}) {
   const faults = [], notes = [];
   const fault = (ticket, rule, text, line) => faults.push({ ticket, rule, text, ...(line ? { line } : {}) });
   const off = new Set();
   const stream = t => {
     const s = streamOf(t);
-    if (s && s.mode === 'off' && !off.has(s.id)) { off.add(s.id); notes.push({ ticket: t.id, rule: 'stream-off', text: `work stream ${s.id} is off: nothing in it starts until it is live again` }); }
+    if (s && s.mode === 'off' && !off.has(s.id)) { off.add(s.id); notes.push({ ticket: t.id, rule: 'stream-off', stream: s.id, text: `work stream ${s.id} is off: nothing in it starts until it is live again` }); }
     return s;
   };
   const lines = doneWhenDetail(outcome.body);
   if (!HEAD.test(outcome.title ?? '')) fault(outcome.id, 'title', 'title does not start with "Parent:"');
   if (!lines.length) fault(outcome.id, 'done-when', 'no "Done when" list');
-  if (!stream(outcome)) fault(outcome.id, 'stream', 'in no work stream');
+  const home = stream(outcome);
+  if (!home) fault(outcome.id, 'stream', 'in no work stream');
   for (const f of lineTitleFaults(lines)) fault(outcome.id, 'line-title', f.text, f.line);
   const live = tickets.filter(c => c.intent !== 'cancelled' && c.kind !== 'gate');
-  // A session ticket serves its line; the engine's own line ticket does not, so a line only it serves is not filed.
-  const session = live.filter(c => !ENGINE_LINE_TICKET.test(c.title ?? ''));
-  lines.forEach((l, i) => {
-    if (!session.some(c => linesOf(c).includes(i + 1))) fault(outcome.id, 'line-ticket', `line ${i + 1} "${l.text}" has no session ticket`, i + 1);
-  });
+  // A link between tickets of two outcomes is a fault: only the link, which goes on the two outcomes (named in the fault).
+  for (const c of [outcome, ...live]) for (const b of c.blockers ?? []) {
+    const link = crossing(c.id, b);
+    if (link) fault(c.id, 'crossing', `waits on ${b}, which sits under another outcome: link the outcomes instead, ${link.waiter} waits on ${link.blocker}`);
+  }
+  const session = sessionTickets(tickets);
+  for (const n of unservedLines(lines.map((l, i) => ({ line: i + 1 })), tickets)) fault(outcome.id, 'line-ticket', `line ${n} "${lines[n - 1].text}" has no session ticket`, n);
   for (const c of session.filter(c => ['open', 'held'].includes(c.intent ?? 'open') && !HEAD.test(c.title ?? ''))) {
-    const served = linesOf(c), repo = repoLabels(c);
-    if (served.length !== 1) fault(c.id, 'serves', `must serve one line, serves ${served.length}`);
-    if (repo.length !== 1) fault(c.id, 'repository', `needs one repo: label, has ${repo.length}`);
-    else {
-      const key = repo[0].slice('repo:'.length);
-      if (!repos.includes(key)) fault(c.id, 'repo-key', `repository ${key} has no key in adapters.repos of the engine config`);
-      if (labels && !labels.some(l => l.toLowerCase() === repo[0].toLowerCase())) fault(c.id, 'repo-label', `label ${repo[0]} is missing on team ${team ?? c.team ?? '?'}`);
-    }
+    const own = ticketFaults(c, { repos, lines: lines.length }), repo = repoLabels(c);
+    faults.push(...own.filter(f => f.rule !== 'done-when'));
+    if (repo.length === 1 && labels && !labels.some(l => l.toLowerCase() === repo[0].toLowerCase())) fault(c.id, 'repo-label', `label ${repo[0]} is missing on team ${team ?? c.team ?? '?'}`);
     // A ticket in a tracker state the engine never runs (Backlog, Triage, an unmapped one) is held: it never starts.
     if (c.intent === 'held') fault(c.id, 'held', `is held${c.unmapped ? ` in "${c.unmapped}"` : ''}, a state the engine never runs: move it to Todo`);
     if (!stream(c)) fault(c.id, 'stream', 'in no work stream: nothing would ever start it');
-    if (!doneWhenDetail(c.body).length) fault(c.id, 'done-when', 'no "Done when" list');
+    faults.push(...own.filter(f => f.rule === 'done-when'));
   }
-  return { outcome: outcome.id, ok: !faults.length, faults, notes };
+  fateFaults(outcome, tickets, beside, childrenOf, fault);
+  const ok = !faults.length;
+  return { outcome: outcome.id, ok, ...(ok ? {} : { text: NOT_FILED, atFault: faultLines(faults, session) }), faults, notes, lines: lineReasons(lines, faults, session, home, streamOf) };
+}
+
+export const NOT_FILED = 'Not fully filed';
+
+// The lines a fault sits on: its own line, or each line the faulted ticket serves.
+function faultLines(faults, session) {
+  const at = new Set();
+  for (const f of faults) {
+    if (f.line) at.add(f.line);
+    for (const n of linesOf(session.find(c => c.id === f.ticket) ?? {})) at.add(n);
+  }
+  return [...at].sort((a, b) => a - b);
+}
+
+// Why nothing of a line runs, or null: `not-filed` (no session ticket serves it), else `stream-off` with the work stream's id (the
+// outcome's work stream is off, or every open ticket of the line sits in one that is off).
+function lineReasons(lines, faults, session, home, streamOf) {
+  return lines.map((l, i) => {
+    const line = i + 1;
+    if (faults.some(f => f.rule === 'line-ticket' && f.line === line)) return { line, reason: { code: 'not-filed', text: 'no session ticket serves this line' } };
+    const off = home?.mode === 'off' ? home : (() => {
+      const ss = session.filter(c => (c.intent ?? 'open') === 'open' && linesOf(c).includes(line)).map(c => streamOf(c));
+      return ss.length && ss.every(s => s?.mode === 'off') ? ss[0] : null;
+    })();
+    return { line, reason: off ? { code: 'stream-off', stream: off.id, text: `work stream ${off.id} is off: it starts nothing` } : null };
+  });
+}
+
+// The fate of every other open outcome in the work stream, one row each under an "Other outcomes" heading:
+// `- OSS-12: keep`, `- OSS-13: fold in`, `- OSS-14: replace`, `- OSS-15: cancel`, or `- every other: keep` for the rest. A fold-in row
+// may also name tickets by id (`- OSS-13: fold in OSS-20, OSS-21`). The check never judges whether two outcomes mean the same thing:
+// it refuses only silence (2026-12-20: a filing made a new outcome for work an open one in its stream already held).
+export const FATES = ['keep', 'fold in', 'replace', 'cancel'];
+const FATE_ROW = /^\s*[-*]\s*(?:\[.\]\s*)?(every other|[A-Za-z][A-Za-z0-9]*-\d+)\s*:\s*(.*)$/i;
+const IDS = /\b[A-Za-z][A-Za-z0-9]*-\d+\b/g;
+export function fatesOf(body) {
+  const rows = new Map();
+  let inside = false;
+  for (const l of String(body ?? '').split('\n')) {
+    if (/^\s*#+\s/.test(l)) { inside = /^\s*#+\s*other outcomes\s*$/i.test(l); continue; }
+    const m = inside && l.match(FATE_ROW);
+    if (!m) continue;
+    const fate = FATES.find(f => m[2].toLowerCase().replace(/\s+/g, ' ').startsWith(f)) ?? null;
+    rows.set(/^every other$/i.test(m[1]) ? '*' : m[1].toUpperCase(), { fate, tickets: fate ? (m[2].slice(fate.length).match(IDS) ?? []).map(i => i.toUpperCase()) : [] });
+  }
+  return rows;
+}
+
+function fateFaults(outcome, tickets, beside, childrenOf, fault) {
+  const rows = fatesOf(outcome.body);
+  for (const [id, r] of rows) if (!r.fate) fault(outcome.id, 'fate', `${id === '*' ? 'every other' : id}: no fate (one of ${FATES.join(', ')})`);
+  const onLine = new Set(tickets.filter(c => linesOf(c).length).map(c => c.id.toUpperCase()));
+  const folded = new Set();
+  const fold = (id, r) => {
+    for (const k of [...childrenOf(id).filter(c => c.intent !== 'cancelled' && c.kind !== 'gate').map(c => c.id), ...r.tickets]) {
+      if (onLine.has(k.toUpperCase()) || folded.has(k)) continue;
+      folded.add(k);
+      fault(outcome.id, 'fold-in', `${k}, folded in from ${id}, is not under this outcome on a line`);
+    }
+  };
+  for (const [id, r] of rows) if (id !== '*' && r.fate === 'fold in') fold(id, r);
+  for (const o of beside) {
+    const r = rows.get(o.id.toUpperCase()) ?? rows.get('*');
+    if (!r) { fault(outcome.id, 'fate', `${o.id} "${o.title ?? ''}" is open in this work stream and has no fate: keep, fold in, replace or cancel`); continue; }
+    if (!rows.has(o.id.toUpperCase()) && r.fate === 'fold in') fold(o.id, { tickets: [] });
+    if (r.fate === 'replace' || r.fate === 'cancel') fault(outcome.id, 'fate-close', `${o.id} is to ${r.fate === 'replace' ? 'be replaced' : 'be cancelled'} by this filing but is still open: close it`);
+  }
 }
 
 // A work ticket outside any checked outcome still needs a repository the engine runs: with none it waits as a question.

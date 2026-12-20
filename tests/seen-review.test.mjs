@@ -9,6 +9,7 @@ import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { mockOf, seenLineFaults } from '../src/seen-review.mjs';
+import { filed, isSession } from './fixtures/filed.mjs';
 
 const BODY = '## Done when\n- [ ] The card shows each run state [card-states]\n  Mock: docs/design/card.png; states: idle, checking, failed\n- [ ] The log is clean [log-clean]';
 
@@ -16,6 +17,7 @@ function world() {
   const db = open(':memory:'), dir = mkdtempSync(join(tmpdir(), 'seen-review-'));
   for (const f of ['idle.png', 'checking.png', 'failed.png']) writeFileSync(join(dir, f), Buffer.from(`picture ${f}`));
   db.upsertTicket({ id: 'G', source: 'local', job: 'review', body: BODY });
+  filed(db, 'G'); // a review files its fixes only on a fully filed outcome
   const apply = builtins({ tracker: local({ db }), agent: { dir: async () => dir } }).code['outcome.apply'];
   return { db, run: review => apply({ db, run: 'G#1', ticket: db.ticket('G'), outputs: { review }, step: {} }) };
 }
@@ -44,7 +46,7 @@ test('a difference listed files a fix ticket under the line, and the line stays 
   assert.equal(line1.state, 'not met', 'the line stays open');
   assert.equal(line2.state, 'met');
   assert.match(line1.evidence, /Screens: idle \(live, idle\.png\), checking \(live, checking\.png\), failed \(seeded, failed\.png\)/);
-  const fix = db.children('G').filter(k => k.kind !== 'gate');
+  const fix = db.children('G').filter(k => k.kind !== 'gate' && !isSession(k));
   assert.equal(fix.length, 1);
   assert.equal([fix[0].line].flat()[0], 1, 'the fix ticket serves the line');
   assert.match(fix[0].body, /checking: the spinner is grey, the mock shows amber/);

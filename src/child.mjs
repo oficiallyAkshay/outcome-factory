@@ -1,11 +1,13 @@
 // One way to file a child ticket, for a review that wants more work and for a workflow that files tickets.
 import { privateWords, screenText } from './screen.mjs';
 import { cleared } from './questions.mjs';
-import { ringOf, ringText } from './ring.mjs';
+import { ringOf, ringText, crossingOf, crossingText } from './ring.mjs';
 import { asksOwner } from './roles.mjs';
 import { approvedPlan, followsLine } from './documents.mjs';
-import { titleKeys, withKey } from './stage.mjs';
+import { titleKeys, withKey, doneWhenDetail } from './stage.mjs';
 import { streamOf } from './lanes.mjs';
+import { ticketFaults, ENGINE_LINE_TICKET, ENGINE_ROLE, engineLine } from './filing-check.mjs';
+import { childRefusal } from './board-facts.mjs';
 
 // A stop raises its question on the parent.
 // A child ticket goes to the tracker, which is private: with screen.tracker false (the owner's tracker) its words are not screened.
@@ -34,13 +36,20 @@ export function streamAbove(db, id) {
 }
 
 // A `key` already recorded on the parent returns its id and files nothing. The caller screens the text first.
+// session: true for a filing a session or the owner shaped (the one ticket door, a plan tree, the owner's picks). Every other filing
+// is the engine's own (a review's fix, a proof or watch fix, a revert, a workflow's filing): it carries the engine mark, a role the
+// engine keeps and the tracker shows (src/roles.mjs), which the filing check never counts as serving a line (src/filing-check.mjs).
 export async function fileChild(db, adapters, parent, spec) {
   // under: where the ticket sits in the tracker when that is not `parent` (a filed outcome placed beside its source has the source's
   // parent, or none). The 'made' record and the team still come from `parent`.
-  const { key, under, ...t } = spec;
+  // closed: why this child may go under a closed ticket that is no outcome (a revert undoes a fix where the fix sits).
+  const { key, under, closed: closedOk, session = false, ...t } = spec;
   const place = under === undefined ? parent : under;
   const had = key && db.entries(parent, 'made').find(e => e.key === key);
   if (had) return had.body.id;
+  // A child goes under an outcome or an open ticket (src/board-facts.mjs childRefusal): refused before any write, with the reason.
+  const no = childRefusal(db, place, { kind: t.kind, parentJob: adapters.tracker?.parentJob ?? 'review', closedOk });
+  if (no) throw Object.assign(new Error(`the filing check refuses "${t.title}": ${no}`), { kind: 'refused', faults: [{ text: no.split(', so ')[0] }] });
   // A ticket filed after the owner approved a plan names the plan's version and links its file (src/documents.mjs).
   const plan = t.kind === 'gate' ? null : approvedPlan(db, parent);
   if (plan && !String(t.body ?? '').includes(followsLine(plan))) t.body = `${followsLine(plan)}\n\n${t.body ?? ''}`.trim();
@@ -54,22 +63,46 @@ export async function fileChild(db, adapters, parent, spec) {
   // (src/router.mjs places an outcome by it). A gate has none.
   const stream = t.kind === 'gate' ? null : t.stream ?? streamAbove(db, parent);
   const reviewed = asksOwner(t) || db.ticket(parent)?.roles?.includes('owner-review');
-  const roles = t.roles?.length ? t.roles : reviewed && t.kind !== 'gate' ? ['owner-review'] : [];
+  const own = t.roles?.length ? t.roles : reviewed && t.kind !== 'gate' ? ['owner-review'] : [];
+  const engine = !session && t.kind !== 'gate';
+  const roles = engine && !own.includes(ENGINE_ROLE) ? [...own, ENGINE_ROLE] : own;
   // line: the parent's Done-when line the child serves. Its key goes in the title, which is where the tie lives (a rebuilt
-  // database reads it back); the line is also stored here, so it holds before the parent's lines have keys.
-  const line = Number.isInteger(t.line) && t.line >= 1 ? t.line : null;
+  // database reads it back); the line is also stored here, so it holds before the parent's lines have keys. An engine ticket under
+  // an outcome always names one: its path's own, else engineLine.
+  const line = Number.isInteger(t.line) && t.line >= 1 ? t.line : engine && under === undefined ? engineLine(db, parent) : null;
   const lineKey = line && !titleKeys(t.title).length ? db.lines(parent).find(l => l.line === line)?.key : null;
   if (lineKey) t.title = withKey(t.title, lineKey);
+  // The filing check's own rules of one ticket (src/filing-check.mjs ticketFaults), on what this ticket states: a line its outcome
+  // lacks, or a repository with no key in adapters.repos, is refused before any write. A gate, an outcome head and the engine's own
+  // line ticket are not work of a line. Under another outcome (under), the line is that outcome's, read there.
+  const work = t.kind !== 'gate' && t.job !== (adapters.tracker?.parentJob ?? 'review') && !ENGINE_LINE_TICKET.test(t.title ?? '');
+  const holder = under === undefined && parent ? db.ticket(parent) : null;
+  if (work) {
+    const count = holder ? db.lines(parent).length || doneWhenDetail(holder.body).length : 0;
+    const bad = ticketFaults({ id: t.title, line, repo }, { lines: count, repos: Array.isArray(adapters.repos) ? adapters.repos : null, stated: true });
+    if (bad.length) throw Object.assign(new Error(`the filing check refuses "${t.title}": ${bad.map(f => f.text).join('; ')}`), { kind: 'refused', faults: bad });
+  }
   // A link that would make outcomes wait on each other is left out, and the new ticket says why (src/ring.mjs ringOf).
-  const rings = [];
+  // A link to a ticket under another outcome is not made card to card: the link goes on the two outcomes (src/ring.mjs crossingOf),
+  // the ticket is still filed, and says so. A lifted link onto an outcome above it is written after the ticket is.
+  const rings = [], lifts = [];
   if (t.blockers?.length) {
-    let all = [...db.tickets(), { id: '\0new', parent: place, blockers: [], stage: 'new' }];
+    const head = x => x.id === '\0new' && t.job === (adapters.tracker?.parentJob ?? 'review');
+    let all = [...db.tickets(), { id: '\0new', parent: place, title: t.title, blockers: [], stage: 'new' }];
     t.blockers = t.blockers.filter(b => {
       const ring = ringOf(all, '\0new', b);
       if (ring) rings.push(`not linked to wait on ${b}: ${ringText(ring).replaceAll('\0new', 'this ticket')}`);
       else all = all.map(x => (x.id === '\0new' ? { ...x, blockers: [...x.blockers, b] } : x));
       return !ring;
     });
+    t.blockers = [...new Set(t.blockers.flatMap(b => {
+      const link = crossingOf(all, '\0new', b, head);
+      if (!link) return [b];
+      rings.push(`${crossingText('this ticket', b, link).replaceAll('\0new', 'this ticket')}: the engine puts that link on`);
+      if (link.waiter === '\0new') return [link.blocker];
+      lifts.push(link);
+      return [];
+    }))];
   }
   // The tracker's read of the new ticket may carry its stage (Linear: To Do reads as ready): the stage is derived, never stored.
   const { refused: _r, unmapped: _u, stage: _s, ...made } = await adapters.tracker.create({ ...t, ...(repo ? { repo } : {}), ...(stream ? { stream } : {}), ...(roles.length ? { roles } : {}), parent: place, ...(under === undefined ? {} : { teamFrom: parent }), key });
@@ -77,10 +110,19 @@ export async function fileChild(db, adapters, parent, spec) {
   // The ticket row and the 'made' record go in together, so a retry finds the record or finds neither.
   db.tx(() => {
     const stored = db.ticket(made.id);
-    if (!stored) db.upsertTicket({ title: t.title, body: t.body ?? null, parent: place, blockers: t.blockers ?? [], job: t.job ?? null, ...made, line, source: adapters.tracker.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' });
-    else if (line !== null && stored.line == null) db.upsertTicket({ id: stored.id, source: stored.source, line });
+    if (!stored) db.upsertTicket({ title: t.title, body: t.body ?? null, parent: place, blockers: t.blockers ?? [], job: t.job ?? null, ...made, line, ...(roles.length ? { roles: [...new Set([...(made.roles ?? []), ...roles])] } : {}), source: adapters.tracker.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' });
+    else if ((line !== null && stored.line == null) || (engine && !(stored.roles ?? []).includes(ENGINE_ROLE)))
+      db.upsertTicket({ id: stored.id, source: stored.source, ...(line !== null && stored.line == null ? { line } : {}), ...(engine ? { roles: [...new Set([...(stored.roles ?? []), ENGINE_ROLE])] } : {}) });
     for (const error of rings) db.addEntry({ ticket: made.id, kind: 'finding', key: `ring:${made.id}:${error}`, body: { error } });
-    if (key && !db.entries(parent, 'made').some(e => e.key === key)) db.addEntry({ ticket: parent, kind: 'made', key, body: { id: made.id } });
+    if (key && parent && !db.entries(parent, 'made').some(e => e.key === key)) db.addEntry({ ticket: parent, kind: 'made', key, body: { id: made.id } });
   });
+  for (const l of lifts) {
+    const cur = db.ticket(l.waiter);
+    if (!cur || (cur.blockers ?? []).includes(l.blocker)) continue;
+    const ring = ringOf(db.tickets(), l.waiter, l.blocker);
+    if (ring) { db.addEntry({ ticket: made.id, kind: 'finding', key: `ring:${made.id}:${l.waiter}:${l.blocker}`, body: { error: `${l.waiter} not linked to wait on ${l.blocker}: ${ringText(ring)}` } }); continue; }
+    await adapters.tracker.block?.(l.blocker, l.waiter);
+    db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] });
+  }
   return made.id;
 }

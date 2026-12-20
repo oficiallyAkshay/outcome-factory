@@ -130,7 +130,8 @@ const producerKey = id => `${PRODUCERS_KEY}:${id}`;
 // asked about it (live, 2026-12-19: a met ruling line was asked about).
 export function producerless(db, id, { machines } = {}) {
   const ticketOf = x => db.ticket(x);
-  return db.lines(id).filter(l => l.proof && !l.proof.reason && l.state !== 'met').map(l => ({ line: l.line, text: l.text, source: l.proof.source, unit: l.proof.unit, why: producerFault(l.proof, { ticketOf, machines }) })).filter(l => l.why);
+  // A typed proof (src/proof-write.mjs) was checked by its one writer, source and machine included: it is never asked about here.
+  return db.lines(id).filter(l => l.proof && !l.typed && !l.proof.reason && l.state !== 'met').map(l => ({ line: l.line, text: l.text, source: l.proof.source, unit: l.proof.unit, why: producerFault(l.proof, { ticketOf, machines }) })).filter(l => l.why);
 }
 
 // The outcome's own open child whose Done-when has the duty of producing a line's evidence (OSS-3017 asked 32 times in 3 days what

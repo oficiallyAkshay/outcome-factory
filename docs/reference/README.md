@@ -6,6 +6,7 @@ One page per command of the `outcome-factory` CLI.
 | --- | --- |
 | [init](init.md) | Writes a starting config folder: the config file, runbooks, a workflow and index files, copied from `template/`. The board is local unless Linear is asked for. |
 | [goal](goal.md) | Types a goal onto the local board. It becomes a ticket that runs the outcome review. |
+| [file](file.md) | Files a whole outcome from one filing plan through the engine's door, and prints the receipt. |
 | [install](install.md) | Sets up a config repository you already have: clones it (or uses the folder), checks each link and tool it needs, writes the service file, then runs `doctor`. |
 | [doctor](doctor.md) | Checks the config, the links and the tools, one line each. |
 | [tick](tick.md) | Pulls the tracker once, starts the work that is ready, and waits for it to settle. |
@@ -22,6 +23,7 @@ One page per command of the `outcome-factory` CLI.
 | [report](report.md) | Writes the done report of one closed outcome again; lists and backfills the closed outcomes with no report. |
 | [learn](learn.md) | Runs one learning pass now: reads the runs finished since the last pass and proposes lessons. |
 | [screen](screen.md) | Names each commit of a repository that holds a private word, before the repository goes public. |
+| [browser](browser.md) | Prints the signed-in Chrome's debugging address, or why a session may not attach. |
 | [claude](claude.md) | Finds Claude Code and checks that it is signed in, on any setup; `claude login` signs in, `--check` proves it with one real call. |
 | [webhooks](webhooks.md) | Registers the Linear and GitHub webhooks that make the tracker pull a slow fallback. |
 | [update](update.md) | Checks for a newer release and installs it; `version` prints the installed one. |

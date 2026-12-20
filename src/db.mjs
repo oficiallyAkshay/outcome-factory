@@ -158,7 +158,8 @@ function lineKeys(db) {
   if (!has('lines', 'waits')) db.exec('ALTER TABLE lines ADD COLUMN waits TEXT');
   // A line's Proof and After rows, read from its text like its date (src/proof.mjs; JSON, null when the line has none), and its proof
   // mark: the state the engine last gave its proof, with when counting began and the reading the count restarted after (src/proof-watch.mjs).
-  for (const c of ['proof', 'after', 'mark']) if (!has('lines', c)) db.exec(`ALTER TABLE lines ADD COLUMN ${c} TEXT`);
+  // Its typed proof (src/proof-typed.mjs), written by the one proof writer (src/proof-write.mjs), never read from the text: a read keeps it.
+  for (const c of ['proof', 'after', 'mark', 'typed']) if (!has('lines', c)) db.exec(`ALTER TABLE lines ADD COLUMN ${c} TEXT`);
 }
 const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT,
@@ -190,9 +191,6 @@ const MIGRATIONS = [
   addExtras,
   watchLines,
   lineKeys,
-  // A line's typed proof (src/proof-typed.mjs; JSON, null with none), written by the one proof writer (src/proof-write.mjs), never
-  // read from the outcome's text: a read of the text keeps it.
-  db => { if (!db.prepare('PRAGMA table_info(lines)').all().some(x => x.name === 'typed')) db.exec('ALTER TABLE lines ADD COLUMN typed TEXT'); },
 ];
 const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits, proof, after, mark, typed';
 const JSON_COLS = ['waits', 'proof', 'after', 'mark', 'typed'];
@@ -655,6 +653,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     topChange: table => st(`SELECT max(change) m FROM ${table}`).get().m ?? 0,
     countAfter: (table, after) => st(`SELECT count(*) n FROM ${table} WHERE change > ?`).get(after).n,
     stageCounts: () => Object.fromEntries(st('SELECT stage, count(*) n FROM tickets GROUP BY stage ORDER BY stage').all().map(r => [r.stage, r.n])),
+    // Open tickets per repository: a reload may not drop a repository that still has one (src/config.mjs droppedRepos).
+    openRepos: () => Object.fromEntries(st(`SELECT repo, count(*) n FROM tickets WHERE repo IS NOT NULL AND stage NOT IN ('done','stopped') GROUP BY repo`).all().map(r => [r.repo, r.n])),
     stoppedIds: () => st(`SELECT id FROM tickets WHERE stage='stopped' ORDER BY updated DESC, id`).all().map(r => r.id),
     // The one writer of the stage cache: it derives the stage and stores it when it differs, with a stage entry the tracker push reads.
     refreshStage(id, facts = stageFacts(reads, [id]).get(id)) {

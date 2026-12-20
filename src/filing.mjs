@@ -10,9 +10,11 @@
 //    is not on that list, is closed or unknown, or is the source's own ancestor is refused and the node is filed new.
 //  - An invalid plan goes back to the same review step once (a re-ask); after that the deterministic fallback files the request.
 import { validate } from './schema.mjs';
-import { isGate, settled } from './router.mjs';
-import { doneWhenDetail } from './stage.mjs';
-import { readProof, producerFault, cadenceFault } from './proof.mjs';
+import { isGate } from './router.mjs';
+import { ended, hasReview } from './board-facts.mjs';
+import { doneWhenDetail, deriveKey, titleKeys } from './stage.mjs';
+import { readProof, producerFault, cadenceFault, readAfter, afterFault } from './proof.mjs';
+import { proofsFaults } from './proof-write.mjs';
 
 export const AUDIT_PREFERENCE = {
   source: 'audit-pick', shape: 'per-repo',
@@ -61,7 +63,7 @@ export function preferencesFor(rules, db, ticket, kinds = ['review']) {
 
 // ---- Reuse candidates --------------------------------------------------------------------------------------------------
 const isHead = (db, t, parentJob) => !isGate(t) && (t.job === parentJob || db.children(t.id).some(c => !isGate(c)));
-const open = t => !!t && !settled(t) && t.intent !== 'closed' && t.stage !== 'done';
+const open = t => !ended(t);
 
 // The open outcome heads a new outcome under `parent` might extend: the parent's subtree first, then the rest of its tree, then
 // the heads that share its lane. Ranked by how many words their title, goal and Done-when lines share with the request, and by the
@@ -107,7 +109,7 @@ export function reuseRefusal(db, id, { allowed, skip = [] } = {}) {
 export const LINE_WORDS = 8;
 const CODE = /`|https?:\/\/|\b(?:curl|grep|npx|shasum|jq)\b|\s--?[a-z][\w-]*\b|(?:^|\s)(?:[\w.-]+\/)+[\w.-]+/i;
 export function lineFault(l) {
-  const [title = '', ...rest] = String(l ?? '').split('\n'), t = title.trim(), detail = rest.join(' ').trim();
+  const [title = '', ...rest] = String(l ?? '').split('\n'), t = title.replace(/\s*\[[a-z0-9][a-z0-9-]*\]\s*$/, '').trim(), detail = rest.join(' ').trim(); // a line's own [key] is no word
   const words = t.split(/\s+/).filter(Boolean).length;
   if (words > LINE_WORDS) return `the line title "${t.slice(0, 60)}" has ${words} words; give a short plain title of at most ${LINE_WORDS} words (2 to 5 is best), then a line break and one sentence of detail`;
   if (CODE.test(t) || CODE.test(detail)) return `the line "${t.slice(0, 60)}" holds a command, path, URL or file name; say in plain words what the owner sees, and put the check in a ticket's \`done\``;
@@ -141,10 +143,31 @@ export function planErrors(plan, { root = true, ticketOf, machines } = {}) {
       const slow = cadenceFault(proof);
       if (slow) errors.push(`${at}.lines[${i}]: the Proof row ${slow}`);
     }
+    // A head's typed proofs ({ line: the 1-based number in its lines, proof }) meet the one proof writer's check (src/proof-write.mjs),
+    // so a filing with a bad one stops before any write and names the fault.
+    if (node.proofs?.length) {
+      if (!node.children?.length) errors.push(`${at}: proofs are given on an outcome head (a node with children), never on a ticket`);
+      else for (const f of proofsFaults(node.proofs, (node.lines ?? []).length || 1, { machines })) errors.push(`${at}.${f}`);
+    }
+    // A new head's After rows name its own lines by key, with no ring (an added line on a reused outcome may name a line it already has).
+    if (node.children?.length && !node.reuse) for (const f of afterFaults(node.lines ?? [])) errors.push(`${at}.lines[${f.i}]: the After row cannot stand: ${f.why}`);
   };
   if (root && !plan.children?.length) errors.push('$: the plan has no children');
   walk(plan, 1, '$');
   return errors;
+}
+
+// The After rows of a head's plan lines that cannot stand: { i, why }. Each line's key is its own `[key]`, else the one the engine
+// will stamp from its first words (src/stage.mjs stampKeys), so a row may name either.
+export function afterFaults(lines) {
+  const own = lines.map(l => titleKeys(String(l ?? '').split('\n')[0]).at(-1) ?? null), taken = new Set(own.filter(Boolean));
+  const keyed = lines.map((l, i) => {
+    const key = own[i] ?? deriveKey(String(l ?? '').split('\n')[0].replace(/\s*\[[^\]]*\]\s*$/, ''), taken);
+    taken.add(key);
+    const a = readAfter(String(l ?? ''));
+    return { line: i + 1, key, after: a.reason ? null : a.after.length ? a.after : null, reason: a.reason };
+  });
+  return keyed.flatMap((l, i) => (l.reason ? [{ i, why: l.reason }] : l.after ? [afterFault(keyed.map(x => (x.line === l.line ? { ...x, after: null } : x)), l.line, l.after)].filter(Boolean).map(why => ({ i, why })) : []));
 }
 
 export const planLeaves = node => (node.children?.length ? node.children.flatMap(planLeaves) : [node]);
@@ -259,6 +282,20 @@ export function picksTarget(rules, db, source, picks = []) {
   // Any other outcome takes its review's findings as tickets under itself, on the line they serve (null: the caller gives its fix
   // line), and a done one opens again: never a new "Fix the findings of ..." outcome (two were folded back by hand, 2026-12-12).
   return { into: null, beside: false, under: source, line: pickLine(db, source, picks, { closed: true }), reopen: !open(src) };
+}
+
+// The ticket that takes the picks when they go under the holder of the audit: the holder when it is an open outcome, or a done one,
+// which opens again (owner, 2026-12-12); else the nearest open outcome above it (moved: the holder's lines are not its lines). A
+// holder that is no outcome, or a stopped one, never takes them: a child under a closed work ticket sat in a group with no head and
+// held back every new filing of its work stream. No open outcome above: { refused: why }.
+export function picksHolder(db, holder, { parentJob = 'review' } = {}) {
+  const t = db.ticket(holder), outcome = x => hasReview(x, parentJob);
+  if (outcome(t) && open(t)) return { id: holder };
+  if (outcome(t) && t.stage === 'done') return { id: holder, reopen: true };
+  const up = ancestorsOf(db, holder).find(id => outcome(db.ticket(id)) && open(db.ticket(id)));
+  if (up) return { id: up, moved: true };
+  const what = !t ? 'is unknown' : outcome(t) ? 'is a stopped outcome' : `is no outcome${open(t) ? '' : ' and is closed'}`;
+  return { refused: `the picks were not filed: ${holder}, which holds the audit, ${what}, and no open outcome is above it` };
 }
 
 // The Done-when line of the holder the picks serve: the first pick whose recorded line (its finding's line, else the audit's own)

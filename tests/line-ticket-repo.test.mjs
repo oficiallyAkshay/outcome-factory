@@ -28,9 +28,10 @@ function world() {
   const { code, waits } = builtins(adapters, { repos: ['engine', 'app'] });
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 4 }], slots: 4, runbooks: { review: REVIEW, build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] } }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- first\n- second' });
-  // Line 1 was served in two repositories, the app last; line 2 never had a ticket with a repository.
+  // Line 1 was served in two repositories, the app last; line 2's session ticket had no repository.
   db.upsertTicket({ id: 'K1', source: 's', parent: 'G', job: 'build', intent: 'closed', repo: 'engine', line: 1 });
   db.upsertTicket({ id: 'K2', source: 's', parent: 'G', job: 'build', intent: 'closed', repo: 'app', line: 1 });
+  db.upsertTicket({ id: 'K9', source: 's', parent: 'G', job: 'build', intent: 'closed', line: 2 });
   return { db, c, reviews: () => reviews };
 }
 
@@ -39,7 +40,7 @@ test('a line ticket the engine files takes the repository its line used last, an
   await c.tick(); await c.settle();
   const said = db.entries('G', 'instruction').map(e => e.body.text).join('\n');
   assert.doesNotMatch(said, /names no repository|needs "repo"/, 'no send-back for tickets the engine wrote');
-  const made = db.children('G').filter(k => !['K1', 'K2'].includes(k.id)).slice(0, 2);
+  const made = db.children('G').filter(k => !['K1', 'K2', 'K9'].includes(k.id)).slice(0, 2);
   assert.deepEqual(made.map(k => [[k.line].flat()[0], k.repo ?? null]), [[1, 'app'], [2, null]]);
   assert.equal(reviews(), 1, 'one review run filed both');
 });
@@ -48,7 +49,7 @@ test('a review that files nothing gives no second ticket to a line whose ticket 
   const { db, c } = world();
   db.upsertTicket({ id: 'K3', source: 's', parent: 'G', job: 'build', intent: 'open', repo: 'engine', line: 2 });
   await c.tick(); await c.settle();
-  const made = db.children('G').filter(k => !['K1', 'K2', 'K3'].includes(k.id));
+  const made = db.children('G').filter(k => !['K1', 'K2', 'K3', 'K9'].includes(k.id));
   assert.deepEqual(made.map(k => [k.line].flat()[0]), [1], 'line 2 waits for K3');
 });
 
@@ -62,8 +63,9 @@ test('a ticket the review files with no repository, for a line served in two rep
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- first\n- second' });
   db.upsertTicket({ id: 'K0', source: 's', parent: 'G', job: 'build', intent: 'closed', repo: 'engine', line: 1 });
   db.upsertTicket({ id: 'K1', source: 's', parent: 'G', job: 'build', intent: 'closed', repo: 'app', line: 1 });
+  db.upsertTicket({ id: 'K9', source: 's', parent: 'G', job: 'build', intent: 'closed', repo: 'app', line: 2 });
   await c.tick(); await c.settle();
   assert.doesNotMatch(db.entries('G', 'instruction').map(e => e.body.text).join('\n'), /names no repository/);
-  const made = db.children('G').filter(k => !['K0', 'K1'].includes(k.id));
+  const made = db.children('G').filter(k => !['K0', 'K1', 'K9'].includes(k.id));
   assert.deepEqual(made.map(k => [k.title, k.repo]), [['Land the fix [first]', 'app']]);
 });

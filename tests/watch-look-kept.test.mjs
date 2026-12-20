@@ -126,6 +126,7 @@ test('a due Clock look of an outcome starts beside the full slots, and a reorder
   const proof = 'Proof: Reach >= 3 readings; 3 days; the desk readings endpoint; Clock every 1 hours';
   db.upsertTicket({ id: 'G', source: 'test', job: 'review', repo: 'x', outcome: 'G', body: `## Done when\n- Metrics views\n  ${proof}\n- Post editor\n` });
   db.upsertTicket({ id: 'g1', source: 'test', job: 'build', repo: 'x', parent: 'G', line: 2 });
+  db.upsertTicket({ id: 'G-s1', source: 'test', job: 'build', repo: 'x', parent: 'G', line: 1, intent: 'closed', title: 'Build line 1' }); // line 1 is filed
   db.placeOutcome('G', { order: 0 });
   const next = t + HOUR;
   db.judgeLines('G', 'G#1', [{ line: 1, state: 'wait', next, value: '1', method: 'readings' }]); // the last finished look

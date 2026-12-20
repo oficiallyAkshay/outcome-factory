@@ -1,0 +1,124 @@
+// One writer puts a typed proof on its line in the engine (src/proof-write.mjs): the planner's goal, the ticket door, a review that
+// adds a proof and the draft check all read the same rule, no proof text goes into the outcome's description, and each refusal
+// names its fault.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { createApi } from '../src/api.mjs';
+import { createController } from '../src/controller.mjs';
+import { plan } from '../src/planner.mjs';
+import { doneSection, fileOutcome } from '../src/outcome-file.mjs';
+import { planErrors } from '../src/filing.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+import { proofsFaults, writeProofs, PROOF_ROW } from '../src/proof-write.mjs';
+import { PROOF_ASK, proofFaults } from '../src/proof-typed.mjs';
+import { checkPlan } from '../src/filing-door.mjs';
+import { draftProblems } from '../scripts/check-filing.mjs';
+import { shapeFaults } from '../src/watch.mjs';
+
+const MERGED = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 12 }, readOn: 'anywhere' };
+const FREE = { target: { comparison: '>=', number: 10, unit: 'percent' }, window: { count: 1, unit: 'days', reason: 'a nightly job fills the disk' },
+  trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'command', command: 'df -h /', read: 'free percent' }, readOn: 'dev Mac' };
+const machines = ['dev Mac'];
+
+async function serve(db, opts) {
+  const srv = createApi(db, opts).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  return { srv, base: `http://127.0.0.1:${srv.address().port}` };
+}
+
+test('a proof the planner gives lands on its line as a typed record, and the description holds no proof text', async () => {
+  const agent = { complete: async () => JSON.stringify({ reply: 'Here.', title: 'Dark mode ships',
+    lines: ['Dark mode is merged\nProof: Happen >= 1 x; GitHub; Event pr.merged', 'The toggle is shown'], proofs: [{ line: 1, proof: MERGED }] }) };
+  const r = await plan(agent, { message: 'Ship dark mode' }, { jobs: ['build'] });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.lines, ['Dark mode is merged', 'The toggle is shown'], 'a Proof row the model wrote in a line is taken off');
+  assert.deepEqual(r.body.proofs, [{ line: 1, proof: MERGED }]);
+  // Filed as a goal: the proof goes through the API's check and the controller's one writer.
+  const db = open();
+  const { srv, base } = await serve(db, { rules: { filing: { machines } } });
+  try {
+    const text = `${r.body.title}\n\n${doneSection(r.body.lines)}`;
+    const res = await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text, proofs: r.body.proofs }) });
+    assert.equal(res.status, 201);
+    const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }], slots: 1, paused: true });
+    await c.tick(); await c.settle();
+    const { id } = await res.json();
+    assert.doesNotMatch(db.ticket(id).body, PROOF_ROW);
+    const [one, two] = db.lines(id);
+    assert.deepEqual(one.typed, MERGED);
+    assert.equal(one.proof.kind, 'Happen', 'the watcher reads it as a proof line');
+    assert.equal(two.typed ?? null, null);
+    // A Proof row in a goal's text, or a bad proof, is refused before anything is written.
+    const row = await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text: `${text}      Proof: Happen >= 1 x; GitHub; Event pr.merged\n` }) });
+    assert.equal(row.status, 400);
+    assert.match((await row.json()).error, /holds a Proof row/);
+  } finally { srv.close(); }
+});
+
+test('the typed proof stays on its line when the outcome text is read again', () => {
+  const db = open();
+  db.upsertTicket({ id: 'O', source: 'local', job: 'review', intent: 'open', body: '## Done when\n- Dark mode is merged\n- The toggle is shown' });
+  assert.equal(writeProofs(db, 'O', [{ line: 1, proof: MERGED }]), 1);
+  db.upsertTicket({ id: 'O', source: 'local', body: '## Done when\n- Dark mode is merged\n- The toggle is shown\n- A third line' });
+  assert.deepEqual(db.lines('O')[0].typed, MERGED);
+  assert.doesNotMatch(db.ticket('O').body, PROOF_ROW);
+});
+
+test('each refusal names its fault: a missing field, an unfilled source, an unknown machine, a window with no reason', () => {
+  const { trigger: _t, ...noTrigger } = MERGED;
+  const cases = [
+    [noTrigger, /trigger: missing/],
+    [{ ...MERGED, source: { type: 'pull-request', repo: 'web' } }, /source\.number: missing/],
+    [{ ...FREE, readOn: 'production Mac' }, /readOn: "production Mac" is not a machine of the engine's settings: dev Mac/],
+    [{ ...FREE, window: { count: 1, unit: 'days' } }, /window\.reason: missing: a window always gives its reason/],
+  ];
+  const db = open();
+  db.upsertTicket({ id: 'O', source: 'local', job: 'review', intent: 'open', body: '## Done when\n- Disk stays free' });
+  for (const [proof, want] of cases) {
+    assert.match(proofsFaults([{ line: 1, proof }], 1, { machines }).join(), want);
+    // The writer writes nothing and throws the same fault.
+    assert.throws(() => writeProofs(db, 'O', [{ line: 1, proof }], { machines }), want);
+    assert.equal(db.lines('O')[0].typed ?? null, null);
+    // The ticket door refuses it before any write.
+    const c = checkPlan(db, { outcome: { title: 'Disk', goal: 'g', lines: ['Disk stays free'], proofs: [{ line: 1, proof }] }, tickets: [{ title: 'Free it', body: 'b', line: 1, repo: 'r' }] }, { machines });
+    assert.ok(c.faults.some(f => f.rule === 'proof' && want.test(f.text)), JSON.stringify(c.faults));
+    // The draft check names it with the same words.
+    const draft = `Disk.\n\n## Done when\n\n- Disk stays free\n      The disk keeps free space.\n\n\`\`\`proofs\n${JSON.stringify([{ line: 1, proof }])}\n\`\`\`\n`;
+    assert.match(draftProblems(draft, { labels: null, repos: [], key: 'repo', streams: [], machines }).join(), want);
+    // A review's filing plan is refused with it.
+    assert.match(planErrors({ title: 't', lines: ['Disk stays free'], proofs: [{ line: 1, proof }], children: [{ key: 'a', title: 'A', body: 'b', done: ['d'] }] }, { machines }).join(), want);
+    // The review's addProof is sent back with it.
+    assert.match(shapeFaults({ lines: [{ line: 1, result: 'wait', next: 60, addProof: proof }] }, 1, new Set(), [], { machines }).join(), want);
+  }
+  assert.deepEqual(proofsFaults([{ line: 1, proof: noTrigger }], 1), ['proofs[0]: line 1 proof is refused: trigger: missing']);
+  assert.deepEqual(proofsFaults([{ line: 1, proof: FREE }], 1, { machines }), []);
+  assert.match(proofsFaults([{ line: 3, proof: MERGED }], 1).join(), /line 3 is not a Done-when line/);
+});
+
+test('the ticket door writes a typed proof on the line and refuses a Proof row in a line', () => {
+  const db = open();
+  const doorPlan = proof => ({ outcome: { title: 'Disk', goal: 'g', lines: [proof === null ? 'Disk stays free\nProof: Hold >= 10 % free; 1 days; df on the dev Mac; Clock every 6 hours' : 'Disk stays free'], ...(proof ? { proofs: [{ line: 1, proof }] } : {}) },
+    tickets: [{ title: 'Free it', body: 'b', line: 1, repo: 'r' }] });
+  assert.ok(!checkPlan(db, doorPlan(FREE), { machines }).faults.some(f => f.rule === 'proof'));
+  assert.match(checkPlan(db, doorPlan(null), { machines }).faults.find(f => f.rule === 'proof').text, /line 1 holds a Proof row: give its proof in outcome\.proofs/);
+});
+
+test('the one prompt text asks for a typed proof, with one check-in by default and no long window in its example', () => {
+  assert.match(PROOF_ASK, /One check-in meets it by default/);
+  assert.match(PROOF_ASK, /Prefer an event trigger when the engine hears the change/);
+  assert.match(PROOF_ASK, /only when nothing announces it/);
+  const example = JSON.parse(/For example (\{.*\})\. A proof/.exec(PROOF_ASK)[1]);
+  assert.equal(example.window, null);
+  assert.deepEqual(proofFaults(example), []);
+  assert.doesNotMatch(PROOF_ASK, /3 days|every 6 hours/);
+});
+
+test('an outcome a review files gets its typed proofs on its lines through the one writer', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'C-1', source: 'test', title: 'Keep it safe', body: 'Goal.\n\n## Done when\n- Every hole is closed\n', job: 'review', intent: 'open' });
+  const r = await fileOutcome(db, { tracker: local({ db }) }, { filing: { machines } }, { key: 'k1', parent: 'C-1', title: 'Free the disk', why: 'The disk keeps free space.',
+    lines: ['Disk stays free', 'The job is merged'], proofs: [{ line: 1, proof: FREE }, { line: 2, proof: MERGED }], children: [{ key: 'a', title: 'Free it', body: 'b', done: ['d'], line: 1 }], line: 1 });
+  assert.doesNotMatch(db.ticket(r.head).body, PROOF_ROW);
+  assert.deepEqual(db.lines(r.head).map(l => l.typed), [FREE, MERGED]);
+});

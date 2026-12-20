@@ -10,6 +10,7 @@ import { layoutOf } from '../src/lanes.mjs';
 import { dueOf, watchHold, lookKey, WATCH_MORE, WATCH_STOP } from '../src/watch.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
 import { answer } from '../src/questions.mjs';
+import { filed, isSession } from './fixtures/filed.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -41,6 +42,7 @@ function install(answers, { lines = ['Outcome G-7 meets all its lines'] } = {}) 
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: BODY(lines) });
+  filed(db, 'G');
   const reviews = () => db.runsOf('G').length;
   const pass = async (n = 4) => { for (let i = 0; i < n; i++) { await c.tick(); await c.settle(); } };
   return { db, clock, c, tracker, seen, reviews, pass };
@@ -55,7 +57,7 @@ test('a review answering wait files no work, ends its run and leaves the outcome
   const run = db.runsOf('G')[0];
   assert.equal(run.state, 'done', 'the run ended');
   assert.deepEqual(tracker.made, [], 'a wait files no work, not even fallback work');
-  assert.deepEqual(db.children('G'), []);
+  assert.deepEqual(db.children('G').filter(k => !isSession(k)), []);
   assert.equal(db.lines('G')[0].state, 'wait');
   assert.equal(db.lines('G')[0].method, 'sqlite3 read-only: lines of G-7 by state');
   assert.equal(db.lines('G')[0].next, T0 + 240 * MIN);
@@ -208,6 +210,7 @@ test('more with a line at wait files work only for the line not met', async () =
   const tracker = fakeTracker();
   const { code } = builtins({ tracker });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY(['a', 'b']) });
+  filed(db, 'G'); // a review files its fixes only on a fully filed outcome
   const review = { verdict: 'more', lines: [{ line: 1, result: 'wait', next: 60, value: 'v', method: 'm' }, { line: 2, result: 'not met' }],
     tickets: [{ title: 'Push a', line: 1 }] };
   const out = await code['outcome.apply']({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review } });
@@ -221,6 +224,7 @@ test('a line whose engine-made ticket already closed gets no second one: the run
   const { code } = builtins({ tracker });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY(['a', 'b']) });
   db.upsertTicket({ id: 'G-1', source: 's', parent: 'G', line: 2, title: 'Make this true: b', job: 'build', intent: 'closed' });
+  filed(db, 'G'); // a review files its fixes only on a fully filed outcome
   assert.equal(db.ticket('G-1').stage, 'done');
   db.addEntry({ ticket: 'G', kind: 'instruction', key: 'redo:G#2:review/apply:1', body: { text: 'sent back once' } }); // the review was sent back once already
   const review = { verdict: 'more', lines: [{ line: 1, result: 'not met' }, { line: 2, result: 'not met' }] };

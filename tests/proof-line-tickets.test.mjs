@@ -6,6 +6,7 @@ import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { shortOfTarget } from '../src/proof.mjs';
+import { filed } from './fixtures/filed.mjs';
 
 const T0 = Date.UTC(2026, 11, 1, 9), iso = ms => new Date(ms).toISOString();
 const BODY = '## Done when\n- No stale job is left [stale]\n  Proof: Hold = 0; 3 days; daily report; Clock daily 09:00\n- The page is shown';
@@ -15,6 +16,7 @@ function world() {
   const base = local({ db }), seen = [];
   const tracker = { ...base, create: t => { seen.push(t); return base.create(t); } };
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: BODY });
+  filed(db, 'G'); // a review files its fixes only on a fully filed outcome
   return { db, seen, apply: builtins({ tracker }).code['outcome.apply'] };
 }
 

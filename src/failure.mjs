@@ -67,7 +67,7 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
     db.addEntry({ ticket, kind: 'note', key: `joins:${run}:${sid}:${made.joins.ticket}:${made.joins.round}`, body: { text: `The same fault stopped ${made.joins.ticket}. This ticket waits on question ${made.joins.round} there and takes its answer.` } });
     return { state: 'waiting', step: sid, joins: made.joins };
   }
-  await post(db, ticket, made.round, adapters, { base: rules.base });
+  await post(db, ticket, made.round, adapters, { base: rules.base, classes: rules.classes });
   return { state: 'waiting', step: sid, asked: made.round };
 }
 

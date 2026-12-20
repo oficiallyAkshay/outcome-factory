@@ -5,6 +5,8 @@
 import { layoutOf, modeOf, streamOf } from './lanes.mjs';
 import { watchHold, holdsWork, fixHold, fixOutcomes, clockLooks, clockLookDue } from './watch.mjs';
 import { signOf } from './sign.mjs';
+import { unservedLines } from './filing-check.mjs';
+import { isGate } from './board-facts.mjs';
 
 export { signOf };
 
@@ -48,13 +50,18 @@ export function behind(get, id, memo = new Map()) {
 // repository lifts, or child tickets (it is an outcome then, and runs its review). It starts no run, so it is never sent back.
 export const NO_REPO = id => `norepo:${id}:`;
 export const NO_REPO_TEXT = 'held: it has no repo: label. Add one, or answer which repository';
+export const NOT_FILED = 'Not fully filed';
+// A work ticket with two repo: labels (a hand edit in the tracker after the filing check) is refused a job by the tracker adapter:
+// it is held with one reason naming both labels, starts no run, and is never split (the session that files it splits it).
+export const repoLabels = t => (t.labels ?? []).filter(n => String(n).startsWith('repo:'));
+export const TWO_REPOS_TEXT = names => `held: it has ${names.length} repo labels (${names.join(', ')}). Keep one, or file one ticket per repository`;
 export function holdReason(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return { code: 'stage', text: `stage is ${t.stage}` };
   const sign = signOf(t, id => (ctx ? ctx.byId.get(id) : db.ticket(id)), id => (ctx ? ctx.kids.get(id) ?? [] : db.children(id)), ctx?.signs);
   if (sign) return { code: 'signed', text: sign === t.id ? 'held: a stop sign is on it' : `held: the stop sign on ${sign}`, sign };
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
-  if (!t.job) return { code: 'nojob', text: 'no job is set' };
+  if (!t.job) return repoLabels(t).length > 1 ? { code: 'tworepos', text: TWO_REPOS_TEXT(repoLabels(t)) } : { code: 'nojob', text: 'no job is set' };
   if (!t.repo && (ctx?.noRepo ? ctx.noRepo.has(t.id) : db.keyed(NO_REPO(t.id)).length) && !(ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id)).length) return { code: 'norepo', text: NO_REPO_TEXT };
   // The blocker walk reads tickets only, so for a board ticket it is kept on the board view until a ticket changes: the start plan
   // and the withdraw plan of one tick, and the ticks after it while only runs and steps change, judge each ticket's links once.
@@ -64,6 +71,10 @@ export function holdReason(db, t, ctx) {
   const blocked = keep ? ctx.blocks.get(t.id) : blockHold(db, t, ctx);
   if (blocked) return blocked;
   const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
+  // An outcome with a Done-when line that no session ticket serves is not fully filed: it starts nothing, and the engine never
+  // writes its first tickets (a review that sees only the outcome text loses what the shaping session knew). The session files them.
+  const unfiled = t.job === 'review' ? unservedLines(db.lines(t.id), kids) : []; // the view keeps each outcome's lines until a line is written
+  if (unfiled.length) return { code: 'unfiled', text: `${NOT_FILED}: line${unfiled.length > 1 ? 's' : ''} ${unfiled.join(', ')} ${unfiled.length > 1 ? 'have' : 'has'} no session ticket`, lines: unfiled };
   // A child that reads Done but has an open question is open work: the tracker showing back a Done the engine pushed before it took
   // the ticket back for the owner's pick never lets its outcome review before he has answered. His own close settles the question
   // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
@@ -110,6 +121,33 @@ function blockHold(db, t, ctx) {
     if (up.length) return { code: 'blocked', text: `its outcome ${a.id} is blocked by ${named(up)}`, open: up, outcome: a.id };
     p = a.parent;
   }
+  // A link between tickets of two outcomes, such as one added by hand in the tracker, is read as a link between those outcomes: the
+  // engine cannot stop such a link, so it starts nothing early on one. Everything under the waiting outcome holds until that blocker is done.
+  const top = id => { let x = get(id); for (let n = 0; x?.parent && get(x.parent) && n < 50; n++) x = get(x.parent); return x?.id ?? id; };
+  const root = top(t.id), memo2 = ctx ? (ctx.cross ??= new Map()) : new Map();
+  if (!memo2.has(root)) memo2.set(root, crossHold(db, root, get, top, ctx, memo, named));
+  return memo2.get(root);
+}
+
+// The first open ticket under outcome `root` linked to an open ticket of another outcome, as a hold reason, or null.
+// A finished or cancelled ticket's link holds nothing new; so does a link to a cancelled ticket, to a lone ticket or to one not on
+// the board.
+function crossHold(db, root, get, top, ctx, memo, named) {
+  const kidsOf = id => (ctx ? ctx.kids.get(id) ?? [] : db.children(id));
+  const seen = new Set([root]);
+  for (const q = [...kidsOf(root)]; q.length;) {
+    const x = q.shift();
+    for (const k of kidsOf(x.id)) if (!seen.has(k.id)) { seen.add(k.id); q.push(k); }
+    if (settled(x)) continue;
+    for (const b of x.blockers ?? []) {
+      const bt = get(b);
+      // Only a ticket of another outcome: one the board knows that sits under an outcome. A lone ticket or one the board never read
+      // holds only the ticket linked to it, as before.
+      if (!bt?.parent || cancelled(bt) || top(b) === root) continue;
+      const open = (bt?.stage === 'done' ? behind(get, b, memo) : [b]).filter(w => top(w) !== root);
+      if (open.length) return { code: 'blocked', text: `${x.id} is blocked by ${b}, a ticket of another outcome: the link is read as an outcome link, so ${root} waits on ${named(open)}`, open, outcome: root };
+    }
+  }
   return null;
 }
 
@@ -133,11 +171,12 @@ export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.
 }
 
 // A review that filed nothing because the tree changed while it ran (a `stale:<run>` note) does not wait for the open children
-// when a Done-when line it left unmet has no ticket: it runs again on the next tick and files that line's work.
+// when a Done-when line it left unmet has no open ticket: it runs again on the next tick and files that line's fix. This is the
+// after-build path only: an outcome reaches a review once a session ticket serves every line (holdReason's unfiled hold).
 function staleLeft(db, t, kids) {
   const last = db.runsOf(t.id).findLast(r => r.state === 'done');
   if (!last || !db.entries(t.id, 'note').some(e => e.key === `stale:${last.id}`)) return false;
-  const served = new Set(kids.filter(k => !isGate(k) && k.stage !== 'stopped').map(k => k.line));
+  const served = new Set(kids.filter(k => !isGate(k) && !['done', 'stopped'].includes(k.stage)).flatMap(k => [k.line].flat()));
   return db.lines(t.id).some(l => l.state === 'not met' && !served.has(l.line));
 }
 
@@ -173,7 +212,7 @@ export const settled = t => ['done', 'stopped'].includes(t.stage);
 export const cancelled = t => !!t && t.stage === 'stopped' && t.intent === 'cancelled';
 // The blockers of a ticket the tracker cancelled: they no longer hold it, and its why says so.
 const droppedBlockers = (db, t) => (t.blockers ?? []).filter(b => cancelled(db.ticket(b)));
-export const isGate = t => t?.kind === 'gate';
+export { isGate }; // the one test of a gate (src/board-facts.mjs)
 // Urgent: the tracker's priority 1. It goes before every other ready ticket, whatever its lane, outcome or rank.
 const isUrgent = t => t.priority === 1;
 
@@ -363,7 +402,7 @@ export function holdContext(db, all = db.tickets()) {
   const view = db.board && all === db.tickets() ? db.board() : null; // the board view of this change, when the list is the board's
   const ctx = { byId: view?.byId ?? new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), fixes: fixOutcomes(db),
     // The stop-sign and finished-blocker memos read tickets only, so the board view keeps them until a ticket changes.
-    signs: view ? (view.signs ??= new Map()) : new Map(), ...(view && { behind: (view.behind ??= new Map()), blocks: (view.blocks ??= new Map()) }) };
+    signs: view ? (view.signs ??= new Map()) : new Map(), ...(view && { behind: (view.behind ??= new Map()), blocks: (view.blocks ??= new Map()), cross: (view.cross ??= new Map()) }) };
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
   ctx.noRepo = new Set(db.keyed('norepo:').map(e => e.ticket));

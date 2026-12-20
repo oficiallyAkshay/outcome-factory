@@ -1,20 +1,20 @@
 // Checks filed outcomes against docs/filing.md, as the running engine reads them: node scripts/check-filing.mjs <id>...
-// Draft mode checks an unfiled outcome's text, from a file or stdin (-): node scripts/check-filing.mjs --draft <file>. A draft that
+// Draft mode checks an unfiled outcome's text, from a file or stdin (-): node scripts/check-filing.mjs --draft <file>. Its typed
+// proofs (a ```proofs block) meet the one proof writer's rule. A draft that
 // names a repo: label is also checked against the running engine: the team's labels, adapters.repos and the work streams.
 // Board mode checks every open outcome that has a Done-when list, and every open work ticket outside one: node scripts/check-filing.mjs --board
-// Save mode is a Claude Code PreToolUse hook (.claude/settings.json): a tracker save of a new ticket under an outcome that misses a
-// field exits 2 and names it, so the save never happens: node scripts/check-filing.mjs --save, the tool call on stdin.
+// A session files new work only through `outcome-factory file <plan file>`; src/filing-hook.mjs refuses a direct tracker write.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { doneWhenDetail, tieOf } from '../src/stage.mjs';
-import { statusKey } from '../adapters/tracker/core.mjs';
-import { readProof, producerFault, cadenceFault, TICKET_ID } from '../src/proof.mjs';
+import { doneWhenDetail } from '../src/stage.mjs';
+import { TICKET_ID } from '../src/proof.mjs';
+import { proofsFaults, PROOF_ROW } from '../src/proof-write.mjs';
 import { lineTitleFaults, looseFaults } from '../src/filing-check.mjs';
+import { crossingOf, crossingText } from '../src/ring.mjs';
 
 const OPEN = ['open', 'held'];
-const labelsOf = t => (t.labels ?? []).filter(l => l.startsWith('repo:'));
 const lineProblems = (lines, say) => lineTitleFaults(lines).forEach(f => say(f.text));
 
 // A line only a later outcome's ticket could meet: it names another ticket by its id, or waits for another outcome. Its step belongs
@@ -24,7 +24,15 @@ const LATER = /\b(?:another|a later|the later|other|a second|the next) outcome\b
 // The repo: labels a draft names, and its team from a `Team: <key>` row (none: the tracker's first team).
 export const draftRepos = text => [...new Set([...String(text ?? '').matchAll(/\brepo:([a-z0-9][\w.-]*[a-z0-9]|[a-z0-9])/gi)].map(m => m[1]))];
 export const draftTeam = text => /^[ \t]*(?:[-*][ \t]+)?Team:[ \t]*([A-Za-z0-9]+)[ \t]*$/m.exec(String(text ?? ''))?.[1];
-const WINDOW = /^\d+\s+(?:minute|hour|day|week)s?$/i;
+// A draft's typed proofs: one fenced block "```proofs" holding the JSON list [{ "line": <its 1-based number>, "proof": {...} }], the
+// same records the ticket door takes in outcome.proofs. { proofs, rest: the text without the block, fault }.
+const PROOFS_BLOCK = /^```proofs[ \t]*\n([\s\S]*?)^```[ \t]*$/m;
+export function draftProofs(text) {
+  const m = PROOFS_BLOCK.exec(String(text ?? ''));
+  if (!m) return { proofs: undefined, rest: String(text ?? '') };
+  const rest = String(text).replace(m[0], '');
+  try { return { proofs: JSON.parse(m[1]), rest }; } catch (e) { return { proofs: undefined, rest, fault: `the proofs block is not JSON: ${e.message}` }; }
+}
 
 // The filing rules a draft can meet before anything is filed. live: what the engine read for it (GET /api/filing: team, labels,
 // repos, key, streams, machines), null when the draft names no repository. Each prerequisite the engine needs is named at once, so a filing
@@ -37,19 +45,14 @@ export function draftProblems(text, live = null) {
     if (!live.repos.includes(repo)) say(`repository ${repo} has no key in adapters.repos of the engine config`);
     else if (live.key === 'repo' && !live.streams.some(s => s.values.includes(repo))) say(`repository ${repo} is in no work stream's values: add it to one`);
   }
+  // A proof is a typed record (src/proof-typed.mjs), checked by the one proof writer's rule (src/proof-write.mjs proofsFaults), with
+  // the machines GET /api/filing gives; a Proof row of text in a line is refused, as the ticket door refuses it.
+  const { proofs, rest, fault } = draftProofs(text);
+  text = rest;
+  if (fault) say(fault);
   const rowed = doneWhenDetail(text, { rows: true });
-  rowed.forEach((l, i) => {
-    const { reason, proof } = readProof(l.rows);
-    // A Proof row names what produces its evidence (src/proof.mjs producerFault): nothing would meet one that names no producer.
-    const none = proof && producerFault(proof, { machines: live?.machines });
-    if (none) say(`line ${i + 1} Proof row has no producer: ${none}`);
-    // A long window or a sparse check is refused unless the row gives its reason (owner, 2026-12-19).
-    const slow = cadenceFault(proof);
-    if (slow) say(`line ${i + 1} Proof row: ${slow}`);
-    if (!reason) return;
-    const parts = /^[ \t]*(?:[-*][ \t]+)?Proof:(.*)$/im.exec(l.rows)?.[1].split(';').map(p => p.trim()) ?? [];
-    say(parts.length && !parts.some(p => WINDOW.test(p)) ? `line ${i + 1} Proof row has no window: give "<N> <minutes|hours|days|weeks>" as its second part` : `line ${i + 1} Proof row: ${reason}`);
-  });
+  rowed.forEach((l, i) => { if (PROOF_ROW.test(l.rows)) say(`line ${i + 1} holds a Proof row: give its proof as a typed record in a \`\`\`proofs block, never as text`); });
+  for (const f of proofsFaults(proofs, rowed.length, { machines: live?.machines })) say(f);
   const lines = doneWhenDetail(text);
   if (!lines.length) say('no "Done when" list');
   lineProblems(lines, say);
@@ -62,50 +65,59 @@ export function draftProblems(text, live = null) {
   return out;
 }
 
-// The tracker states the engine runs with Linear's default map (adapters/tracker/linear.mjs): Todo and In Progress. Backlog, Triage
-// and a state given by no name park a ticket, where it never starts.
-const RUN_STATES = ['todo', 'inprogress'];
-
-// The rules a new ticket under an outcome meets when it is saved, as the checks above apply them once it is filed: one repo: label,
-// a start state the engine runs, and a title that ties it to one Done-when line. save: the tracker tool's input ({ id, parentId,
-// title, state, labels }); lines: the outcome's Done-when lines ({ line, key }), null when they could not be read (no line rule then).
-// An edit (an id) and an outcome of its own are not checked. A new ticket under no outcome is refused: no work stream holds it,
-// so it never runs (live, 2026-12-18). Each problem is { field, text }.
-export function saveProblems(save, lines = null) {
-  if (!save || save.id || /^\s*parent:/i.test(save.title ?? '')) return [];
-  const parent = save.parentId ?? save.parent?.id;
-  if (!parent) return [{ field: 'outcome', text: 'no parent: a ticket under no outcome is in no work stream and never runs: give the outcome as its parent' }];
-  const out = [];
-  const repos = labelsOf({ labels: (save.labels ?? []).map(l => String(l?.name ?? l)) });
-  if (repos.length !== 1) out.push({ field: 'repository', text: `needs one repo: label, has ${repos.length}` });
-  if (!RUN_STATES.includes(statusKey(save.state?.type === 'unstarted' || save.state?.type === 'started' ? 'Todo' : save.state))) out.push({ field: 'state', text: `${save.state ? `"${save.state}" is` : 'no state given is'} a state the engine never runs: give state "Todo"` });
-  const tie = tieOf(save.title, lines ?? []);
-  if (tie.flag) out.push({ field: 'line', text: `the title ${{ none: 'names no', unknown: 'names an unknown', several: 'names more than one' }[tie.flag]} Done-when line key of ${parent}: end it with one of ${lines.filter(l => l.key).map(l => `[${l.key}]`).join(', ')}` });
-  return out;
+// The links a save writes, as [waiter, blocker] (this ticket is `self`): save_issue's blockedBy and blocks, and the relationships
+// (CreateIssue) or issueRelations (UpdateIssue) entries isBlockedBy and isBlocking.
+export function saveLinks(save, self) {
+  const ids = v => (Array.isArray(v) ? v : []).map(x => String(x?.id ?? x)).filter(Boolean);
+  const rel = [...(save?.relationships ?? []), ...(save?.issueRelations ?? [])];
+  return [...ids(save?.blockedBy).map(b => [self, b]), ...ids(save?.blocks).map(w => [w, self]),
+    ...rel.filter(r => r?.isBlockedBy).map(r => [self, String(r.isBlockedBy)]), ...rel.filter(r => r?.isBlocking).map(r => [String(r.isBlocking), self])];
 }
+
+// A link the save writes between tickets of two outcomes, refused with the outcome link to use. tickets: the engine's rows of each
+// end and the tickets above them; a link to a ticket the engine does not know is not judged.
+export function linkProblems(save, tickets = []) {
+  const self = save?.id ?? save?.issue?.id ?? '\0new', parent = save?.parentId ?? save?.parent?.id;
+  const known = tickets.filter(t => t.id !== self), mine = tickets.find(t => t.id === self);
+  const all = [...known, { ...mine, id: self, title: save?.title ?? mine?.title, parent: parent ?? mine?.parent ?? null }];
+  return saveLinks(save, self).flatMap(([w, b]) => {
+    const link = crossingOf(all, w, b);
+    return link ? [{ field: 'link', text: crossingText(w, b, link).replaceAll('\0new', 'this ticket') }] : [];
+  });
+}
+
+// The link rule a tracker save meets (src/filing-hook.mjs). A new outcome or ticket never reaches it: the hook refuses that write
+// and names the ticket door, which checks the whole plan. tickets: the engine's rows of each end and the tickets above them.
+export const saveProblems = (save, lines = null, tickets = null) => (tickets ? linkProblems(save, tickets) : []);
 
 const engine = () => JSON.parse(readFileSync(join(homedir(), '.outcome-factory/engine.json'), 'utf8'));
 
-// The hook: a save that misses a field exits 2 with each field on stderr, which Claude Code shows the session in place of the save.
-// The outcome's lines come from the engine; with no engine to read, the other rules still apply.
-async function checkSave() {
-  const { tool_name: tool, tool_input: save } = JSON.parse(readFileSync(0, 'utf8') || '{}');
-  if (!/(save_issue|create_issue|CreateIssue)$/.test(tool ?? '')) return;
-  let lines = null;
+// The problems of a tracker save's links, read from the running engine; none when there is no engine to read.
+export async function linkCheck(save) {
+  let tickets = null;
   const parent = save?.parentId ?? save?.parent?.id;
-  if (parent) try {
+  try {
     const { url, token } = engine();
-    const r = await fetch(new URL(`/api/tickets/${encodeURIComponent(parent)}`, url), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
-    if (r.ok) lines = doneWhenDetail((await r.json()).body).map((l, i) => ({ ...l, line: i + 1 }));
-  } catch { /* no engine: no line rule */ }
-  const found = saveProblems(save, lines);
-  if (!found.length) return;
-  console.error(`Not saved: this ticket misses what the engine needs to run it (docs/filing.md).\n${found.map(p => `${p.field}: ${p.text}`).join('\n')}`);
-  process.exitCode = 2;
+    const read = async id => {
+      const r = await fetch(new URL(`/api/tickets/${encodeURIComponent(id)}`, url), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
+      return r.ok ? r.json() : null;
+    };
+    // Each end of a link the save writes, and the tickets above it, for the crossing rule.
+    const ends = saveLinks(save, save?.id ?? save?.issue?.id ?? null).flat().filter(Boolean);
+    if (ends.length) {
+      tickets = [];
+      for (let q = [...ends, parent].filter(Boolean), n = 0; q.length && n < 40; n++) {
+        const id = q.shift();
+        if (tickets.some(t => t.id === id)) continue;
+        const t = await read(id);
+        if (t) { tickets.push(t); if (t.parent) q.push(t.parent); }
+      }
+    }
+  } catch { /* no engine: no link rule */ }
+  return saveProblems(save, null, tickets);
 }
 
 async function main(ids) {
-  if (ids[0] === '--save') return checkSave();
   if (ids[0] === '--draft') {
     if (!ids[1]) throw new Error('give a draft file, or - for stdin');
     const text = readFileSync(ids[1] === '-' ? 0 : ids[1], 'utf8');

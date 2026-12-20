@@ -97,7 +97,7 @@ test('a retired verdict line is rewritten to the current shipped form, also in a
 
 test('a copy in a read-only index folder that lacks a current or new shipped line is listed for one alarm, never thrown', () => {
   const old = '- Reach >= 15 merged PRs; 30 days.';
-  const now = '- `proofRow`: a line with no `proof` is checked by hand.';
+  const now = '- `addProof`: a line with no `proof` is checked by hand.';
   const ship = `# Review\n\n- One line each.\n${now}\n- A new rule.\n`;
   const first = `# Review\n\n- One line each.\n${old}\n`;
   const s = setup({ copy: first, shipped: first });

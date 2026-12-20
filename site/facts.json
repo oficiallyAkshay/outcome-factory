@@ -1,54 +1,54 @@
 {
  "date": "2026-12-20",
- "lines": 17164,
- "files": 89,
+ "lines": 18801,
+ "files": 99,
  "dependencies": 0,
  "node": "22.13",
  "license": "MIT",
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 1258
+   "lines": 1260
   },
   {
    "file": "src/api.mjs",
-   "lines": 884
+   "lines": 922
   },
   {
    "file": "src/runner.mjs",
-   "lines": 838
+   "lines": 849
   },
   {
    "file": "src/controller.mjs",
-   "lines": 792
+   "lines": 839
   },
   {
    "file": "src/steps.mjs",
-   "lines": 754
+   "lines": 781
   },
   {
    "file": "src/questions.mjs",
-   "lines": 735
+   "lines": 743
   },
   {
    "file": "src/watch.mjs",
-   "lines": 715
+   "lines": 730
   },
   {
    "file": "adapters/github.mjs",
-   "lines": 513
-  },
-  {
-   "file": "bin/of.mjs",
-   "lines": 489
+   "lines": 547
   },
   {
    "file": "src/router.mjs",
-   "lines": 485
+   "lines": 536
+  },
+  {
+   "file": "bin/of.mjs",
+   "lines": 520
   },
   {
    "file": "src/filing.mjs",
-   "lines": 387
+   "lines": 417
   },
   {
    "file": "src/picks.mjs",
@@ -56,19 +56,19 @@
   },
   {
    "file": "src/unstick.mjs",
-   "lines": 357
+   "lines": 353
+  },
+  {
+   "file": "src/proof.mjs",
+   "lines": 350
   },
   {
    "file": "adapters/tracker/core.mjs",
    "lines": 345
   },
   {
-   "file": "src/proof.mjs",
-   "lines": 329
-  },
-  {
    "file": "src/config.mjs",
-   "lines": 317
+   "lines": 326
   },
   {
    "file": "src/report.mjs",
@@ -80,43 +80,47 @@
   },
   {
    "file": "src/engine.mjs",
-   "lines": 249
+   "lines": 251
+  },
+  {
+   "file": "src/proof-watch.mjs",
+   "lines": 246
+  },
+  {
+   "file": "adapters/agent/cli.mjs",
+   "lines": 245
   },
   {
    "file": "adapters/tracker/linear.mjs",
    "lines": 245
   },
   {
-   "file": "adapters/agent/cli.mjs",
-   "lines": 233
-  },
-  {
    "file": "src/proof-audit.mjs",
    "lines": 229
+  },
+  {
+   "file": "src/intake.mjs",
+   "lines": 225
   },
   {
    "file": "src/posthog-watch.mjs",
    "lines": 225
   },
   {
-   "file": "src/intake.mjs",
-   "lines": 224
-  },
-  {
-   "file": "src/proof-watch.mjs",
-   "lines": 220
+   "file": "src/stage.mjs",
+   "lines": 213
   },
   {
    "file": "src/outcome-file.mjs",
-   "lines": 210
-  },
-  {
-   "file": "src/stage.mjs",
-   "lines": 210
+   "lines": 212
   },
   {
    "file": "adapters/platform/index.mjs",
    "lines": 200
+  },
+  {
+   "file": "src/filing-door.mjs",
+   "lines": 193
   },
   {
    "file": "src/meters.mjs",
@@ -139,6 +143,14 @@
    "lines": 175
   },
   {
+   "file": "src/filing-check.mjs",
+   "lines": 170
+  },
+  {
+   "file": "src/proof-typed.mjs",
+   "lines": 168
+  },
+  {
    "file": "src/pictures.mjs",
    "lines": 167
   },
@@ -152,22 +164,34 @@
   },
   {
    "file": "src/outcomes.mjs",
-   "lines": 152
+   "lines": 158
   },
   {
    "file": "src/planner.mjs",
-   "lines": 151
+   "lines": 155
   },
   {
    "file": "src/setup.mjs",
-   "lines": 145
+   "lines": 147
+  },
+  {
+   "file": "src/memory.mjs",
+   "lines": 137
   },
   {
    "file": "src/choice-rules.mjs",
    "lines": 136
   },
   {
+   "file": "src/child.mjs",
+   "lines": 121
+  },
+  {
    "file": "src/faults.mjs",
+   "lines": 120
+  },
+  {
+   "file": "src/proof-look.mjs",
    "lines": 120
   },
   {
@@ -176,11 +200,19 @@
   },
   {
    "file": "src/chat.mjs",
-   "lines": 115
+   "lines": 118
   },
   {
    "file": "src/failure.mjs",
    "lines": 114
+  },
+  {
+   "file": "src/old-links.mjs",
+   "lines": 111
+  },
+  {
+   "file": "src/fixes.mjs",
+   "lines": 109
   },
   {
    "file": "src/claim.mjs",
@@ -207,10 +239,6 @@
    "lines": 89
   },
   {
-   "file": "src/child.mjs",
-   "lines": 86
-  },
-  {
    "file": "src/instructions.mjs",
    "lines": 86
   },
@@ -228,11 +256,23 @@
   },
   {
    "file": "src/diagnose.mjs",
-   "lines": 76
+   "lines": 74
+  },
+  {
+   "file": "src/filing-hook.mjs",
+   "lines": 74
+  },
+  {
+   "file": "src/ring.mjs",
+   "lines": 72
   },
   {
    "file": "src/integrations.mjs",
    "lines": 71
+  },
+  {
+   "file": "src/signed-in-browser.mjs",
+   "lines": 68
   },
   {
    "file": "adapters/exec.mjs",
@@ -283,8 +323,8 @@
    "lines": 45
   },
   {
-   "file": "src/ring.mjs",
-   "lines": 43
+   "file": "src/board-facts.mjs",
+   "lines": 44
   },
   {
    "file": "src/seen-build.mjs",

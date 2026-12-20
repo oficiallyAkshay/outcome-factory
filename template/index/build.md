@@ -25,7 +25,7 @@ A ticket whose result is research or a plan does not change the repository. Writ
 
 ## Asking the owner
 
-When this ticket must wait for other tickets to finish first (the owner said to wait, or the work needs theirs), end with `RESULT: {"status":"waiting","result":"<why, in one line>","waitsOn":["<id>"]}`. The engine links them as blockers, ends the run and starts the ticket again once they are done. Never ask the owner whether to wait, and never report a wait as a question.
+When this ticket must wait for other tickets to finish first (the owner said to wait, or the work needs theirs), end with `RESULT: {"status":"waiting","result":"<why, in one line>","waitsOn":["<id>"]}`. The engine links them as blockers, ends the run and starts the ticket again once they are done. A ticket under another outcome links the two outcomes instead, so this whole outcome waits; your branch is kept. Never ask the owner whether to wait, and never report a wait as a question.
 
 When the work belongs in another repository than the one you run in (the ticket names its routes, files or screens there, or the part in this repository is already done and the rest is there), commit nothing and end with `RESULT: {"status":"moved","result":"<why, in one line>","repo":"<repository name>"}`. The engine gives the ticket that repository's label and starts it again there. Never ask the owner which repository, never change the label yourself, and never report a wrong repository as a failure or a question.
 
@@ -41,3 +41,5 @@ A run can be stopped at any moment (a hot Mac, an update) and started again in t
 ## Nothing appears on the owner's screen (owner, 2026-12-19)
 
 A Mac or simulator app you launch for a check runs offscreen: activation policy accessory or prohibited, never activated, its window off every display, pictures taken from the view itself, keys and clicks sent inside the app's own process. No `screencapture`, no System Events, no system-wide input. A check that cannot run this way is named in the result, not run on screen.
+
+A screen task behind a sign-in (an app that asks for a Google sign-in, a private app of the owner's): never type a password, never ask for a token, never use a review side door. When the environment has `OF_BROWSER_CDP`, attach your browser tool to that address over the Chrome debugging protocol (for example Playwright `chromium.connectOverCDP`): it is a Chrome the owner signed in to once, so the app opens signed in. Open a new tab for your work, click through every task the Done-when line names (reading the first page alone is not a check), and close your tab when done. A write you make while checking goes to a local copy of the app, never to the live app: do not post, send, publish or delete on the live app. When the page shows a sign-in page anyway, or `OF_BROWSER_ERROR` is set instead (it says why there is no browser), the check is not made: ask the owner with that reason, and do not call the line met.

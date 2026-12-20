@@ -1,0 +1,50 @@
+# file
+
+```bash
+outcome-factory file <plan file> [--json]
+```
+
+Files a whole outcome from one filing plan, in one command. The command sends the plan to the serving engine
+(`POST /api/filing`, see the [API](../api.md)) and prints the receipt. `-` reads the plan from stdin. `--json` prints the answer as it came.
+
+The plan is JSON:
+
+```json
+{
+  "key": "waits-visible",
+  "outcome": {
+    "title": "Parent: you see why a ticket is not running",
+    "goal": "You see why a ticket is not running without opening it.",
+    "lines": [{ "title": "Waits are visible", "detail": "A ticket held by a blocker shows what it waits on." }]
+  },
+  "tickets": [
+    { "key": "wire", "title": "Draw the wait wire", "body": "Today a blocked ticket looks like any queued one.",
+      "done": ["A blocked ticket shows what it waits on, with a test that fails without the change."], "repo": "app", "line": 1 }
+  ],
+  "fates": [{ "outcome": "OF-12", "fate": "keep" }]
+}
+```
+
+- The engine checks the plan first, as it would be filed: every line has a ticket, every ticket serves one line and has one
+  repository the engine runs, the outcome is in a work stream, every blocker exists, and every fate is `keep`, `blocks` or `waits`
+  and names an open outcome; another open outcome of the work stream that the plan names no fate for is kept, and the receipt
+  says so. A ticket that waits on a ticket of another outcome is a fault that names the
+  outcome link to use. A plan that fails writes nothing; the command prints each fault and exits 1.
+- A plan with `"into": "<outcome id>"` in place of `outcome` adds its tickets to that open outcome, in the outcome's own team, with no
+  new outcome and no fates.
+- A plan that passes is filed whole: the outcome, each ticket on its line in blocker order, and the fates.
+- The same plan sent again files nothing twice. When the tracker fails part way, the receipt shows what is done and what is
+  not; send the same plan again to finish it, with no copy.
+
+The receipt has one row for each part of the plan, as done or not done, with each ticket's id, then what the first ticket waits on:
+
+```text
+done  outcome OF-40  Parent: you see why a ticket is not running
+done  ticket OF-41  line 1  app  Draw the wait wire
+done  fate OF-12 keep
+first ticket OF-41 waits on nothing
+```
+
+Needs a serving engine (`outcome-factory serve`). See [filing](../filing.md) for how to write the outcome and its tickets.
+
+Back to the [README](../../README.md) · [all commands](./)
