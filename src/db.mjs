@@ -498,6 +498,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           const old = api.ticket(from);
           st('UPDATE tickets SET line=coalesce(line,?), tie=coalesce(tie,?), lane=coalesce(lane,?) WHERE id=?').run(old.line == null ? null : lineStore(old.line), old.tie ?? null, old.lane ?? null, to);
           st('DELETE FROM tickets WHERE id=?').run(from);
+          api.bumpChange(); // a delete fires no change trigger, and the ticket list is keyed on the change number
           for (const t of ['lines', 'reports', 'watch_findings']) if (st(`SELECT 1 FROM ${t} WHERE outcome=?`).get(from)) st(`DELETE FROM ${t} WHERE outcome=?`).run(to);
           st('DELETE FROM question_views WHERE ticket=? AND round IN (SELECT round FROM question_views WHERE ticket=?)').run(to, from);
           st('DELETE FROM outcomes WHERE id=? AND EXISTS (SELECT 1 FROM outcomes WHERE id=?)').run(to, from);
@@ -534,7 +535,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // Every ticket, read once per board change: the tick and the API ask for this list many times between writes, and reading and
     // parsing every row each time kept the engine at a full core (live, 2026-12-19). The rows are frozen, as callers share them.
     tickets: () => {
-      const k = st(`SELECT (SELECT value FROM meta WHERE key='change') || ':' || (SELECT count(*) FROM tickets) k`).get().k;
+      const k = api.meta('change');
       if (ticketsCache?.k !== k) ticketsCache = { k, list: Object.freeze(st('SELECT * FROM tickets ORDER BY rank DESC, id').all().map(r => deepFreeze(row(r)))) };
       return ticketsCache.list;
     },
