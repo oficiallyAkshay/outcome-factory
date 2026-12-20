@@ -177,6 +177,20 @@ const unsaid = (r, want) => {
   return (want.orders ?? []).filter(o => !listed.has(o.text));
 };
 
+// The building time of the header: how long the outcome's runs and its child tickets' runs worked, from each start to its end,
+// overlaps counted once (runs side by side are one stretch of building), so it never exceeds the time the outcome took. A run not
+// ended counts to now. The report's own runs are left out.
+export function buildingMs(db, t) {
+  const spans = [t, ...db.children(t.id)].flatMap(x => db.runsOf(x.id)).filter(r => r.job !== REPORT_JOB && r.started != null)
+    .map(r => [r.started, r.ended ?? db.now()]).sort((a, b) => a[0] - b[0]);
+  let total = 0, end = -Infinity;
+  for (const [s, e] of spans) { if (e > end) { total += e - Math.max(s, end); end = e; } }
+  return total;
+}
+
+// What the engine reads from the board into a report, on save and each time it opens: the Work counts and the building time.
+export const boardFacts = (db, t, r) => ({ work: workCounts(db, t, r), buildingMs: buildingMs(db, t) });
+
 export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
   const want = outputs.data ?? {};
   const sid = key.slice(run.length + 1);
@@ -194,7 +208,7 @@ export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
       mendTexts(r);
       // An order still left out after the send-back is listed as not checked, so the section never drops one.
       if (unsaid(r, want).length) r.constraints = [...(Array.isArray(r.constraints) ? r.constraints : []), ...unsaid(r, want).map(o => ({ text: o.text, result: NOT_CHECKED }))];
-      r.work = workCounts(db, db.ticket(ticket.id) ?? ticket, r);
+      Object.assign(r, boardFacts(db, db.ticket(ticket.id) ?? ticket, r));
       db.saveReport(r);
       db.clearAlarm(`report:${ticket.id}`);
       return { saved: true, kind: r.kind };

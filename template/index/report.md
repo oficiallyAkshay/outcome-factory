@@ -20,7 +20,7 @@ Check what you write. Read each pull request you list (`gh pr view <number> -R <
 
 - `achieved`: what is true now that was not true before, in one or two plain sentences.
 - `missed`: what the goal asked and did not get, each `{"text", "line"}` with its line key in `line`. Empty when nothing was missed.
-- `changed`: what changed, as lists of objects, never of plain strings: `pullRequests` `{"repo", "number", "title", "url", "merged"}`, `releases` `{"package", "version", "url", "at"}`, the main `files` `{"repo", "path", "what"}` and `settings` `{"name", "what"}`. Each needs the fields shown first (a file needs `path` and `what`, a release `package` and `version`); give no other field.
+- `changed`: what changed, as lists of objects, never of plain strings: `pullRequests` `{"repo", "number", "title", "url", "merged"}`, `releases` `{"package", "version", "url", "at"}`, the main `files` `{"repo", "path", "what"}` and `settings` `{"name", "what"}`. Each needs the fields shown first (a file needs `path` and `what`, a release `package` and `version`); give no other field. List in `releases` each version the outcome published (a package on npm, a tagged release on GitHub), the main one first: read it, with its date between the outcome's `started` and `ended` (`npm view <package> time --json`, `gh release list -R <owner>/<repo>`). The report's header shows the first one as "Released <package> <version>". An outcome that published nothing gives an empty list.
 - `lines`: every "Done when" line, `{"line", "text", "state", "evidence"}`, numbered from 1, with its final `state` (met, not met, wait, open or dropped) and its `evidence`.
 - `impact`: at least one measure. Pick the measures that fit this outcome: what it changed for the people who use the work (downloads, pull requests merged, runs done, child tickets done). Each measure has a `label`, a `value`, a `unit` and a `source`. The engine reads every source again each time the report opens, so a source must be one it can read. Only these kinds and metrics are allowed; the engine refuses any other and tells you why:
 
@@ -48,7 +48,7 @@ Check what you write. Read each pull request you list (`gh pr view <number> -R <
 - No `impact`: a short report has none, and one that gives it is refused.
 
 Both kinds may add `title`, `started`, `ended`, `changed`, `lines`, `repos`, `timeline`, `fixes`, `learnings`, `plans` and `answers`, in the shape of `schemas/report.json`: `repos` `{"name", "what"}`, `timeline` `{"at", "text"}`, `constraints` `{"text", "result"}`, and `fixes`, `learnings`, `plans` and `answers` `{"text", "group", "where", "at", "ref"}` (only `text` is required). Every list holds objects, never plain strings, and no object carries a field not named here. Every time is ISO 8601 with its zone (`2026-12-07T21:11:00Z`).
-Leave out `work`: the engine counts it from the board when it saves the report.
+Leave out `work` and `buildingMs`: the engine reads them from the board when it saves the report.
 
 `constraints` lists what the owner set as a limit on this work, each with `result`: whether it held, and why, in one line (for example "Held: no pull request added a package."). Give every item of `orders` as one constraint, its `text` copied word for word. Add a limit the owner set in the words of an answer the same way. A report that leaves out an order is sent back once; after that the engine lists it as not checked. With no orders and no such answers, leave out `constraints`.
 

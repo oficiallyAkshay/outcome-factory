@@ -24,7 +24,7 @@ import { isDocument, DOCUMENT_TYPE, withReplaced } from './documents.mjs';
 import { MODEL_MS } from './policy.mjs';
 import { createMeters } from './meters.mjs';
 import { readImpact, liveReaders } from './impact.mjs';
-import { workCounts } from './report.mjs';
+import { boardFacts } from './report.mjs';
 import { chat } from './chat.mjs';
 import { lineRow } from './db.mjs';
 import { lineTree, lineProofs } from './proof.mjs';
@@ -304,12 +304,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       json(res, 200, { ...placed([t])[0], lines: lineProofs(db.lines(t.id), l => db.samples(t.id, l.line), db.now()), entries: db.entries(params.id), runs: db.runsOf(params.id) });
     } },
     // An outcome's done report, its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache),
-    // and its Work counts read from the board, so a report saved before the six counts shows them too.
+    // and its Work counts and building time read from the board, so a report saved before them shows them too.
     { method: 'GET', path: '/api/reports/:outcome', handler: async ({ params, res }) => {
       const r = db.report(params.outcome);
       if (!r) throw httpError(404, 'no report');
       const t = db.ticket(params.outcome);
-      json(res, 200, await readImpact(t ? { ...r, work: workCounts(db, t, r) } : r, { readers: impactReaders ?? liveReaders({ db }) }));
+      json(res, 200, await readImpact(t ? { ...r, ...boardFacts(db, t, r) } : r, { readers: impactReaders ?? liveReaders({ db }) }));
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
