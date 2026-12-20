@@ -6,6 +6,7 @@
 // Stored per line (kv): its next look, the method note of its last good reading, and the record of its last look (the heal ticket's
 // brief reads it, src/proof-watch.mjs).
 import { nextClock } from './proof.mjs';
+import { lockOf } from './proof-typed.mjs';
 
 export const LOOK_TRIES = 3; // the first answer and two sends back
 export const LOOK_RETRY_MS = 10 * 60_000; // a look that brought no reading tries again this soon, at the latest on its next slot
@@ -14,6 +15,8 @@ const NEXT = 'prooflook:next:', METHOD = 'prooflook:method:', LAST = 'prooflook:
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
 const MS = { minute: 60_000, hour: 3_600_000, day: 86_400_000 };
 export const FAULT = 'prooffault:';
+// The keys of the records that name a line's repair tickets (src/proof-watch.mjs): its heal ticket, and a gap's fix ticket.
+export const HEAL = 'proofheal:', FIXGAP = 'prooflatefix:';
 
 // A fault of the Proof row (row) clears once the row reads; one of a review's readings (read), once a reading reads. Here and not in
 // src/proof-watch.mjs (which imports this file) so the two do not import each other.
@@ -28,18 +31,26 @@ export function waitsOn(l, lines) {
   return l.after.map(k => lines.find(x => x.key === k)).filter(p => p && p.state !== 'met' && p.mark?.state !== 'met').map(p => p.line);
 }
 
+// The lock of a line's proof (src/proof-typed.mjs lockOf): { locked, waitsFor }, locked while a build ticket under the line is open.
+// A heal ticket, which finds why no reading came, is a repair of the proof and never locks it: it closes only on a reading.
+export function lockOn(db, outcome, l) {
+  const repair = new Set(db.entries(outcome, 'made').filter(e => e.key.startsWith(HEAL) || e.key.startsWith(FIXGAP)).map(e => e.body?.id));
+  return lockOf(db.children(outcome), l.line, repair);
+}
+
 // The record of a line's last proof look: { at, result, refusals, error? }, or null before the first.
 export function lastLook(db, outcome, l) { try { return JSON.parse(db.kv(LAST + lid(outcome, l))); } catch { return null; } }
 export const lookMethod = (db, outcome, l) => db.kv(METHOD + lid(outcome, l));
 
 // The Clock proof lines due a look now, as [{ outcome, l }]: a watched open outcome's line with a Proof row that reads, a date, not
-// met and not waiting for its After lines, whose next look has come (a line never looked at is due at once).
+// met, not waiting for its After lines and not locked by an open build ticket, whose next look has come (a line never looked at, or
+// just unlocked, is due at once).
 export function dueLooks(db, now = db.now()) {
   const out = [];
   for (const [id, lines] of db.watched()) {
     if (db.ticket(id)?.intent !== 'open') continue;
     for (const l of lines) {
-      if (!clocked(l) || waitsOn(l, lines).length) continue;
+      if (!clocked(l) || waitsOn(l, lines).length || lockOn(db, id, l).locked) continue;
       if (Number(db.kv(NEXT + lid(id, l)) ?? -Infinity) <= now) out.push({ outcome: id, l });
     }
   }
@@ -52,7 +63,7 @@ export function lookDue(db, now = db.now()) {
   const at = [];
   for (const [id, lines] of db.watched()) {
     if (db.ticket(id)?.intent !== 'open') continue;
-    for (const l of lines) if (clocked(l)) { const t = Number(db.kv(NEXT + lid(id, l)) ?? -Infinity); if (t > now) at.push(t); }
+    for (const l of lines) if (clocked(l) && !lockOn(db, id, l).locked) { const t = Number(db.kv(NEXT + lid(id, l)) ?? -Infinity); if (t > now) at.push(t); }
   }
   return at.length ? Math.min(...at) : null;
 }
@@ -109,7 +120,8 @@ export async function lookLine(db, agent, outcome, l, { signal } = {}) {
   const read = got?.readings.some(x => x.unread !== true);
   const sched = l.proof.trigger.schedule, slot = nextClock(sched, now);
   db.tx(() => {
-    if (got) { db.addCheckIns(outcome, l.line, got.readings.map(x => ({ ...x, source: l.proof.source }))); if (read) clearFaults(db, outcome, l, 'read'); }
+    // A line locked while its look ran takes no check-in.
+    if (got && !lockOn(db, outcome, l).locked) { db.addCheckIns(outcome, l.line, got.readings.map(x => ({ ...x, source: l.proof.source }))); if (read) clearFaults(db, outcome, l, 'read'); }
     if (read && got.method) db.kv(METHOD + key, got.method);
     db.kv(NEXT + key, String(read ? slot : Math.min(slot, now + Math.min(LOOK_RETRY_MS, sched.every * MS[sched.unit]))));
   });

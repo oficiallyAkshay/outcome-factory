@@ -139,19 +139,23 @@ The filing review does the same on a new head's lines; `planErrors` refuses a ro
 and a row that names an unknown key, its own line or a ring sends the review back once with the reason. An `afterRow` on a line that
 already has an After row is left out.
 A proof line is measured, never judged: the look gives its `readings` and `next` and may leave out `result`, and a result of met on it
-is sent back. A look that finds a line with no Proof row that merged code alone cannot prove gives that line `proofRow` (the text after
-`Proof:`); the engine writes it under the line in the outcome's text. Once after this change, the engine audits every open outcome
+is sent back. A look that finds a line with no proof that merged code alone cannot prove gives that line `addProof`, a typed proof
+(src/proof-typed.mjs); the engine writes it on the line through its one proof writer (src/proof-write.mjs), never into the outcome's
+text, and a refused one, or a `proofRow` of text, sends the review back once with its fault. The planner (`POST /api/planner`, its
+`proofs`), a goal (`POST /api/goals`, `proofs`), the ticket door (`POST /api/filing`, `outcome.proofs`) and a filing plan (`proofs` on
+a head) write through the same writer, and each refuses a proof with a missing field, a source whose fields are not filled, a
+`readOn` machine not in `filing.machines`, or a window with no reason, naming the fault. A line's typed proof is its `typed` field. Once after this change, the engine audits every open outcome
 (src/proof-audit.mjs): one model call per outcome decides for each line proof, code or unsure, writes each Proof row, and posts one
 comment on the outcome that lists each line and the call made.
 Each Proof row names what produces its evidence (src/proof.mjs `producerFault`): a ticket that must produce it, by its id, or a
 source the engine reads itself (a pull request, CI, a metric, a page, or a file or command, or a command's run, output, status or reply,
-on a named machine). A row nothing produces (a report on the outcome that no ticket posts) is refused in a filing plan, in a `proofRow`
-and in the audit. Once the audit is done, the engine lists the live Proof rows with no producer, leaving out met lines, and asks one
+on a named machine). A row nothing produces (a report on the outcome that no ticket posts) is refused in a filing plan's
+Proof row and in the audit. Once the audit is done, the engine lists the live Proof rows with no producer, leaving out met lines, and asks one
 question per outcome that names each one. That question holds no work (question `producers: true`, as a missed-look alarm): the
 outcome's stage stays as it was and its Clock looks go on, and any newer question replaces it, after which the pass asks it again.
 A proof closes as soon as its evidence exists (src/proof.mjs `cadenceFault`, owner, 2026-12-19): a Happen or Reach row has no deadline
 (`measure; source; trigger`), a Hold or Match window is at most 3 days, and a Clock check runs at least every 6 hours, unless the row
-gives its reason as a last part `; Why: <reason>`; a filing plan, a `proofRow` and the audit refuse a row without one. Once, the engine
+gives its reason as a last part `; Why: <reason>`; a filing plan's Proof row and the audit refuse a row without one. Once, the engine
 rewrites the live Proof rows of every open outcome by these rules (src/proof-audit.mjs `cadencePassStep`) and lists each change in one
 comment on its outcome. A Clock proof line is looked at on its own schedule, with no floor and no daily cap.
 
@@ -162,13 +166,22 @@ count, needed, reason, gap? }` counted now from the spec and the samples as the 
 `checking`, `met`, `failed` or `late`, and failed (a reading missed the target) is never merged with late (no reading came in time, counted from
 the last look that returned one, not from when its proof was made; or the source could not be read); null with no proof), `nextCheck` (ms: a Clock line's next scheduled time, not that time plus its grace, else the next
 look of a line at wait; null for a met line, an Event line, which is checked when its event comes, and a line with no look due) and
-`parents` (the numbers of the lines its After row names; `[]` for none). A line with no proof gives the same fields, empty.
+`parents` (the numbers of the lines its After row names; `[]` for none), `locked` and `waitsFor`. A line with no proof gives the same fields, empty.
 Each line of an outcome also carries `reason`, why nothing of it runs (src/filing-check.mjs), or null: `{ code: "not-filed", text }`
 when no session ticket serves the line, or `{ code: "stream-off", stream, text }` when the outcome's work stream is off (every line
 then carries it), or every open ticket of the line sits in a work stream that is off; `stream` is that work stream's id. An outcome
 that fails the filing check also carries `filing`: `{ text: "Not fully filed", lines }`, `lines` being the numbers of the lines at
 fault; null when it passes. A ticket that is not an outcome has neither field.
-`GET /api/tickets` keeps the plain line records, without `samples`, `proofState`, `nextCheck` and `parents`.
+`GET /api/tickets` keeps the plain line records, without `samples`, `proofState`, `nextCheck`, `parents`, `locked`, `waitsFor` and `reason`.
+
+A proof is locked while a build ticket under its line is open (src/proof-typed.mjs `lockOf`, src/proof-look.mjs `lockOn`). Tickets are
+children of the line, never of the proof. A build ticket has a job other than `review`, `posthog-watch`, `report` and `filing`, and is
+not a gate; it is open until its stage is done or stopped, or its intent closed or cancelled. The line's heal and late-fix tickets
+repair the proof and never lock it. A locked proof is never due a look, never turns late and takes no check-in; its mark carries
+`lock` (the count of open build tickets) and its record gives `locked: true` and `waitsFor` (that count), `nextCheck` null and the
+state `needs proof`. When the last one is done, the proof unlocks: its count starts from that moment and check-ins made before never
+count. A build ticket filed under the line later (by a red check, a review or by hand) locks it again until it is done. A line with no
+build tickets under it is unlocked at once.
 
 The store reads and writes a line's check-ins with `checkIns(outcome, line)` and `addCheckIns(outcome, line, checkIns)` (they were
 `samples` and `addSamples`); stored rows keep their entry kind `sample`, so every row written before still reads.

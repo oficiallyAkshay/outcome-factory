@@ -6,7 +6,8 @@ import { ruling, raise, titleBody } from './questions.mjs';
 import { dueOf as dateOf } from './due.mjs';
 import { fileChild } from './child.mjs';
 import { writeFix, rawBelow } from './fixes.mjs';
-import { nextClock, readRow, producerFault, cadenceFault, afterFault } from './proof.mjs';
+import { nextClock, afterFault } from './proof.mjs';
+import { proofFaults, faultText } from './proof-typed.mjs';
 import { holdsNoWork } from './stage.mjs';
 
 const DAY = 86_400_000;
@@ -28,17 +29,19 @@ const wakeOk = w => !!w && typeof w === 'object' && !Array.isArray(w) && Array.i
 // A line not met may give "waits": the other lines of the outcome it waits on (count: how many it has), or "owner". A line's
 // "readings" are checked apart (src/proof-watch.mjs proofFaults): a second miss there marks the fault and does not fail the review.
 // A proof line (`proofs`: the numbers of the lines with a Proof row) is measured, never judged: it gives its readings and its next
-// look, and no result of met; the engine decides it from the readings (src/proof.mjs lineState). A "proofRow" must read as a Proof row.
+// look, and no result of met; the engine decides it from the readings (src/proof.mjs lineState). An "addProof" is a typed proof the one writer takes
+// (src/proof-typed.mjs proofFaults; machines: the engine's filing.machines).
 // An "afterRow" (the keys of the lines it depends on) must name other lines of the outcome (`lines`: its stored lines) and close no ring;
 // one on a line that already has an After row is left out, never sent back.
-export function shapeFaults(r, count = Infinity, proofs = new Set(), lines = []) {
+export function shapeFaults(r, count = Infinity, proofs = new Set(), lines = [], { machines } = {}) {
   const out = [];
   for (const [i, l] of (r.lines ?? []).entries()) {
     const at = `line entry ${i + 1}${Number.isInteger(l?.line) ? ` (line ${l.line})` : ''}`;
     const other = n => Number.isInteger(n) && n >= 1 && n <= count && n !== l?.line;
     if (l?.waits !== undefined && l.waits !== 'owner' && !(Array.isArray(l.waits) && l.waits.length && l.waits.every(other)))
       out.push(`${at} has "waits" ${JSON.stringify(l.waits)}: give the numbers of the other lines it waits on, or "owner"`);
-    if (l?.proofRow !== undefined) { const p = typeof l.proofRow === 'string' ? readRow(l.proofRow) : { reason: 'it is not text' }; if (p.reason || !p.proof) out.push(`${at} has a "proofRow" that cannot be read: ${p.reason ?? 'it is empty'}`); else if (producerFault(p.proof)) out.push(`${at} has a "proofRow" with no producer: ${producerFault(p.proof)}`); else if (cadenceFault(p.proof)) out.push(`${at} has a "proofRow" whose ${cadenceFault(p.proof)}`); }
+    if (l?.proofRow !== undefined) out.push(`${at} has a "proofRow": a proof is a typed record, never a row of text: give it in "addProof"`);
+    if (l?.addProof !== undefined) { const f = proofFaults(l.addProof, { machines: machines?.length ? machines : undefined }); if (f.length) out.push(`${at} has an "addProof" that is refused: ${faultText(f)}`); }
     if (l?.afterRow !== undefined && !lines.find(x => x.line === l?.line)?.after) { const why = typeof l.afterRow === 'string' || Array.isArray(l.afterRow) ? afterFault(lines, l.line, l.afterRow) : 'it is not text'; if (why) out.push(`${at} has an "afterRow" that cannot be written: ${why}`); }
     if (proofs.has(l?.line)) {
       if (l.result === 'met') out.push(`${at} has a Proof row: give its "readings" and "next", never "result": "met"; the engine decides it from the readings`);

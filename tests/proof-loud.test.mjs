@@ -39,6 +39,8 @@ test('a failed reading files one fix ticket under its line and restarts the coun
   assert.deepEqual(db.lines('G')[0].mark, { state: 'needs proof', count: 0, needed: 3, reason: '0 of 3 readings in a row', since: T0 + DAY + 5 * MIN, from: T0 + DAY });
   await proveLines(db, 'G', adapters);
   assert.equal(fixes(db).length, 1, 'the same failure files nothing more');
+  assert.equal(db.lines('G')[0].mark.lock, 1, 'the fix ticket under the line locks its proof until it is done');
+  closeFix(db, fix.id);
   db.addCheckIns('G', 1, [{ value: 0, made: T0 + 2 * DAY }]);
   clock.now = T0 + 2 * DAY + 5 * MIN;
   await proveLines(db, 'G', adapters);

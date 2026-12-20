@@ -6,8 +6,8 @@ import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
 import { plan, intake } from '../src/planner.mjs';
 import { readProof } from '../src/proof.mjs';
-import { doneSection } from '../src/outcome-file.mjs';
-import { doneWhenDetail, withProofRow } from '../src/stage.mjs';
+import { PROOF_ASK } from '../src/proof-typed.mjs';
+import { withProofRow } from '../src/stage.mjs';
 import { shapeFaults, judgedRows } from '../src/watch.mjs';
 import { proofAuditStep, auditReport, DONE_KEY } from '../src/proof-audit.mjs';
 import { createController } from '../src/controller.mjs';
@@ -18,31 +18,30 @@ import { filed } from './fixtures/filed.mjs';
 const ROW = 'Reach >= 15 merged PRs; GitHub state of the README pull requests; Event pr.merged';
 const T0 = Date.UTC(2026, 11, 1, 9);
 
-test('the planner asks for a Proof row, and its line for a watched count holds a row the parser reads', async () => {
+test('the planner asks for a typed proof, and its line for a watched count carries one the writer takes', async () => {
   const prompts = [];
-  const watched = `15 README pull requests are merged\nProof: ${ROW}`;
-  const agent = { complete: async p => { prompts.push(p); return JSON.stringify({ reply: 'Here is the plan.', lines: [watched, 'The draft page is shown'] }); } };
+  const proof = { target: { comparison: '>=', number: 15, unit: 'count' }, window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'github-query', repo: 'readme', query: 'merged pull requests' }, readOn: 'anywhere' };
+  const agent = { complete: async p => { prompts.push(p); return JSON.stringify({ reply: 'Here is the plan.', lines: ['15 README pull requests are merged', 'The draft page is shown'], proofs: [{ line: 1, proof }] }); } };
   const r = await plan(agent, { message: 'Get 15 README pull requests merged' }, { jobs: ['build'] });
   assert.equal(r.status, 200);
-  assert.match(prompts[0], /merged code alone cannot prove/);
-  assert.match(prompts[0], /Proof: <Happen\|Reach> <comparison> <number>/);
-  assert.equal(r.body.lines[0], watched);
-  assert.equal(readProof(r.body.lines[0]).proof.number, 15);
-  assert.equal(readProof(r.body.lines[1]).proof, null, 'a line code proves carries no row');
-  // Filed, the row keeps its own row under the line, and the engine reads it from the outcome's text.
-  const [line] = doneWhenDetail(doneSection(r.body.lines), { rows: true });
-  assert.equal(line.text, '15 README pull requests are merged');
-  assert.deepEqual(readProof(line.rows).proof.kind, 'Reach');
-  const chunks = await intake({ complete: async p => { prompts.push(p); return JSON.stringify({ reply: 'ok', propose: { title: 't', lines: [watched] } }); } }, { messages: [{ role: 'user', parts: [{ type: 'text', text: 'x' }] }] });
-  assert.match(prompts[1], /merged code alone cannot prove/, 'the intake asks for the row too');
-  assert.equal(readProof(chunks.find(c => c.toolName === 'proposeOutcome').input.lines[0]).proof.source, 'GitHub state of the README pull requests');
+  assert.ok(prompts[0].includes(PROOF_ASK), 'the one prompt text');
+  assert.deepEqual(r.body.proofs, [{ line: 1, proof }]);
+  assert.equal(readProof(r.body.lines[0]).proof, null, 'no proof text in a line');
+  // A refused proof is dropped and named, so the person sees why.
+  const bad = await plan({ complete: async () => JSON.stringify({ reply: 'x', lines: ['15 merged'], proofs: [{ line: 1, proof: { ...proof, window: { count: 3, unit: 'days' } } }] }) }, { message: 'x' }, { jobs: ['build'] });
+  assert.equal(bad.body.proofs, undefined);
+  assert.match(bad.body.refused.join(), /window\.reason: missing/);
+  const chunks = await intake({ complete: async p => { prompts.push(p); return JSON.stringify({ reply: 'ok', propose: { title: 't', lines: ['15 merged'], proofs: [{ line: 1, proof }] } }); } }, { messages: [{ role: 'user', parts: [{ type: 'text', text: 'x' }] }] });
+  assert.ok(prompts[1].includes(PROOF_ASK), 'the intake asks with the same text');
+  assert.deepEqual(chunks.find(c => c.toolName === 'proposeOutcome').input.proofs, [{ line: 1, proof }]);
 });
 
 test('the review prompt asks a proof line for readings and never a result of met', () => {
   const md = readFileSync(new URL('../template/index/review.md', import.meta.url), 'utf8');
   const part = md.slice(md.indexOf('## Proof lines'), md.indexOf('## Filing'));
   assert.match(part, /gives `readings` and `next`, and no `result`: never "met"/);
-  assert.match(part, /`proofRow`/);
+  assert.match(part, /`addProof`/);
+  assert.ok(part.includes(PROOF_ASK), 'the review asks with the one prompt text');
   // The answer the prompt asks for passes; a met on a proof line goes back.
   const proofs = new Set([1]);
   const reading = { line: 1, readings: [{ value: 9, made: '2026-12-01T09:00:00Z', source: 'GitHub' }], next: 1440 };
@@ -50,7 +49,7 @@ test('the review prompt asks a proof line for readings and never a result of met
   assert.match(shapeFaults({ verdict: 'met', lines: [{ ...reading, result: 'met' }] }, 2, proofs)[0], /never "result": "met"/);
   assert.match(shapeFaults({ lines: [{ line: 1, readings: [] }] }, 2, proofs)[0], /no "next"/);
   assert.match(shapeFaults({ lines: [{ line: 2, result: 'met' }] }, 2, new Set())[0] ?? 'none', /none/);
-  assert.match(shapeFaults({ lines: [{ line: 2, result: 'met', proofRow: 'Grow > 1; 1 days; x; Clock daily 09:00' }] })[0], /proofRow.*cannot be read/);
+  assert.match(shapeFaults({ lines: [{ line: 2, result: 'met', proofRow: 'Grow > 1; 1 days; x; Clock daily 09:00' }] })[0], /"proofRow": a proof is a typed record/);
   // The line is held at wait with the newest reading, not judged.
   const [row] = judgedRows({ lines: [{ ...reading, readings: [{ value: 9, made: T0 + 1 }, { value: 4, made: T0 }] }] }, [{ line: 1, proof: {}, due: T0 + 9e9 }], T0);
   assert.deepEqual([row.state, row.value], ['wait', '9']);
@@ -61,18 +60,20 @@ const REVIEW = { id: 'review', steps: [
   { id: 'review', kind: 'agent', index: '/review.md' },
   { id: 'apply', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
 
-test('a review that finds a proof line with no Proof row writes one under the line', async () => {
+test('a review that finds a proof line with none writes its typed proof on the line, never in the text', async () => {
   const db = open(':memory:');
   const seen = [];
+  const proof = { target: { comparison: '>=', number: 15, unit: 'count' }, window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'github-query', repo: 'readme', query: 'merged pull requests' }, readOn: 'anywhere' };
   const answer = { status: 'done', result: 'line 1 needs a proof', verdict: 'wait',
-    lines: [{ line: 1, result: 'wait', next: 1440, value: '9 merged', method: 'gh pr list', proofRow: ROW }, { line: 2, result: 'met', value: 'merged', evidence: 'e' }] };
+    lines: [{ line: 1, result: 'wait', next: 1440, value: '9 merged', method: 'gh pr list', addProof: proof }, { line: 2, result: 'met', value: 'merged', evidence: 'e' }] };
   const adapters = { tracker: local({ db }), agent: { run: ctx => { seen.push(ctx); return answer; } } };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 2 }], slots: 2, runbooks: { review: REVIEW }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- 15 README PRs are merged [fifteen]\n      Checked once a day.\n- The page is shown' });
   filed(db, 'G');
   await c.tick(); await c.settle();
-  assert.equal(db.ticket('G').body, `## Done when\n- 15 README PRs are merged [fifteen]\n      Checked once a day.\n      Proof: ${ROW}\n- The page is shown [the-page-is]`);
+  assert.doesNotMatch(db.ticket('G').body, /Proof:/);
+  assert.deepEqual(db.lines('G')[0].typed, proof);
   assert.equal(db.lines('G')[0].proof.kind, 'Reach');
   assert.equal(db.lines('G')[1].proof, null);
 });

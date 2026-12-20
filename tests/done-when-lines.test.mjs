@@ -163,7 +163,7 @@ test('the ticket routes return the line records', async () => {
     assert.deepEqual(one.lines.map(l => l.reason?.code), ['not-filed', 'not-filed', 'not-filed']);
     const all = await (await fetch(`${base}/api/tickets`)).json();
     // The list gives the plain line records; only the one-ticket route adds each line's proof fields and reason.
-    const plain = one.lines.map(({ samples, proofState, nextCheck, parents, reason, ...l }) => l);
+    const plain = one.lines.map(({ samples, proofState, nextCheck, parents, locked, waitsFor, reason, ...l }) => l);
     assert.deepEqual(all.find(t => t.id === 'G').lines, plain);
   } finally { srv.close(); }
 });

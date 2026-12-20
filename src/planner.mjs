@@ -1,13 +1,25 @@
 // The planner behind POST /api/planner: one model call per message. Whatever the model sends is checked and trimmed
 // here; nothing from it is trusted as it comes.
-import { PROOF_FORM, NEEDS_PROOF, AFTER_FORM } from './proof.mjs';
+import { AFTER_FORM } from './proof.mjs';
+import { PROOF_ASK } from './proof-typed.mjs';
+import { proofsFaults, PROOF_ROW } from './proof-write.mjs';
 
 const MAX = { reply: 1200, suggestion: 200, line: 600, step: 300, lesson: 300, title: 120, est: 40, suggestions: 3, lines: 5, plan: 8, lessons: 3, history: 20 };
 
 const text = (v, n) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
 const list = (v, n, each) => [...new Set((Array.isArray(v) ? v : []).map(x => text(typeof x === 'object' && x ? x.text : x, each)).filter(Boolean))].slice(0, n);
 
-const PROOF_RULE = `- ${NEEDS_PROOF} Write that line's Proof row after a line break in the same line string ("<line>\\nProof: ..."). ${PROOF_FORM}`;
+const PROOF_RULE = `- ${PROOF_ASK} Give each proof in "proofs", one {"line":<its 1-based number in "lines">,"proof":{...}} each.`;
+// The proofs of a reply: each { line, proof } whose line is one of the lines kept (renumbered by `to`, the 1-based number in the
+// reply's lines to the number in the kept ones) and that the one writer would take (src/proof-write.mjs); a refused one is dropped
+// and named in `refused`, so the person sees why.
+function cleanProofs(raw, to, count) {
+  const proofs = (Array.isArray(raw) ? raw : []).map(p => ({ line: to(p?.line), proof: p?.proof })).filter(p => p.line);
+  const refused = proofs.map((p, i) => proofsFaults([p], count).map(f => f.replace('proofs[0]', `proofs[${i}]`))).flat();
+  return { proofs: proofs.filter(p => !proofsFaults([p], count).length), refused };
+}
+// A line's own text, with any Proof row taken off: a proof is a typed record, never text in the outcome's description.
+const lineText = l => l.split('\n').filter(r => !PROOF_ROW.test(r)).join('\n').trim();
 // The card nests a line under the lines it depends on (src/proof.mjs lineTree): a line names them in its After row.
 const AFTER_RULE = `- ${AFTER_FORM} Give a new line that another line names a key: end its first row with " [key]" (lowercase words and dashes). Write the After row after a line break in the same line string ("<line>\\nAfter: <key>").`;
 
@@ -31,7 +43,7 @@ function plannerPrompt({ outcome = {}, message = '', history = [] }, jobs = []) 
     '- Add a lesson only when the person states a rule for how work should always be done.',
     '- Use plain English: short sentences, active voice.',
     'Reply with JSON only, no other text:',
-    '{"reply":"<what you say to the person>","suggestions":["<short follow-up question>"],"title":"<better title, optional>","lines":["<new done-when line>"],"plan":[{"text":"","after":[],"job":"","est":""}],"lessons":["<rule>"]}',
+    '{"reply":"<what you say to the person>","suggestions":["<short follow-up question>"],"title":"<better title, optional>","lines":["<new done-when line>"],"proofs":[{"line":1,"proof":{}}],"plan":[{"text":"","after":[],"job":"","est":""}],"lessons":["<rule>"]}',
   ].join('\n');
 }
 
@@ -51,12 +63,18 @@ export function cleanPlan(raw, { outcome = {}, jobs = [] } = {}) {
   const kept = (Array.isArray(raw.plan) ? raw.plan : []).slice(0, MAX.plan).map(s => !!text(s?.text, 1));
   const map = []; let n = 0; kept.forEach((k, i) => { map[i + 1] = k ? ++n : null; });
   plan.forEach((s, i) => { s.after = [...new Set(s.after.map(a => map[a]).filter(a => a && a <= i))]; });
+  // The lines as sent, each without a Proof row; a proof's line number follows its line to where it is kept.
+  const sent = (Array.isArray(raw.lines) ? raw.lines : []).slice(0, MAX.lines).map(l => lineText(text(typeof l === 'object' && l ? l.text : l, MAX.line)));
+  const lines = [...new Set(sent.filter(Boolean))].filter(l => !have.has(l.toLowerCase()));
+  const { proofs, refused } = cleanProofs(raw.proofs, n => (Number.isInteger(n) && sent[n - 1] ? lines.indexOf(sent[n - 1]) + 1 : 0), lines.length);
   const out = {
     reply,
     suggestions: list(raw.suggestions, MAX.suggestions, MAX.suggestion),
-    lines: list(raw.lines, MAX.lines, MAX.line).filter(l => !have.has(l.toLowerCase())),
+    lines,
     plan,
     lessons: list(raw.lessons, MAX.lessons, MAX.lesson),
+    ...(proofs.length ? { proofs } : {}),
+    ...(refused.length ? { refused } : {}),
   };
   const title = text(raw.title, MAX.title);
   if (title) out.title = title;
@@ -114,7 +132,7 @@ function intakePrompt({ outcome = {}, history = [] }, jobs = []) {
     'Reply with JSON only, no other text. Either:',
     '{"reply":"<short>","ask":{"question":"<one question>","choices":["<choice>"]}}',
     'or:',
-    '{"reply":"<short>","propose":{"title":"","lines":[""],"plan":[{"text":"","after":[],"job":""}]}}',
+    '{"reply":"<short>","propose":{"title":"","lines":[""],"proofs":[{"line":1,"proof":{}}],"plan":[{"text":"","after":[],"job":""}]}}',
   ].join('\n');
 }
 
@@ -126,9 +144,9 @@ export function cleanIntake(raw, { jobs = [] } = {}) {
   const q = text(raw.ask?.question, IMAX.question);
   if (q) out.ask = { question: q, choices: list(raw.ask.choices, IMAX.choices, IMAX.choice) };
   else if (raw.propose && typeof raw.propose === 'object') {
-    const p = cleanPlan({ reply, plan: raw.propose.plan, lines: raw.propose.lines }, { jobs });
+    const p = cleanPlan({ reply, plan: raw.propose.plan, lines: raw.propose.lines, proofs: raw.propose.proofs }, { jobs });
     const title = text(raw.propose.title, MAX.title);
-    if (title || p.lines.length || p.plan.length) out.propose = { title, lines: p.lines, plan: p.plan.map(({ text, after, job }) => ({ text, after, job })) };
+    if (title || p.lines.length || p.plan.length) out.propose = { title, lines: p.lines, ...(p.proofs ? { proofs: p.proofs } : {}), ...(p.refused ? { refused: p.refused } : {}), plan: p.plan.map(({ text, after, job }) => ({ text, after, job })) };
   }
   return out;
 }

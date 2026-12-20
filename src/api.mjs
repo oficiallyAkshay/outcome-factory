@@ -20,7 +20,8 @@ import { settings, saveSettings, saveLanes, setLaneMode, setLaneSlots, saveState
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
-import { tracked } from './stage.mjs';
+import { tracked, doneWhenDetail } from './stage.mjs';
+import { proofsFaults, PROOF_ROW } from './proof-write.mjs';
 import { isDocument, DOCUMENT_TYPE, withReplaced } from './documents.mjs';
 import { MODEL_MS } from './policy.mjs';
 import { createMeters } from './meters.mjs';
@@ -29,6 +30,7 @@ import { boardFacts } from './report.mjs';
 import { chat } from './chat.mjs';
 import { lineRow } from './db.mjs';
 import { lineTree, lineProofs } from './proof.mjs';
+import { lockOn } from './proof-look.mjs';
 import { checkFiling } from './filing-check.mjs';
 import { fileFiling } from './filing-door.mjs';
 
@@ -43,7 +45,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.21';
+const API_VERSION = '0.9.22';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -324,7 +326,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // own done mark: an open outcome whose children are all done (its review is next) is still open, and a closed head with an open
     // child must reach the door for its note.
     const inStream = stream => [...B.place.values()].filter(p => p.lane === stream).map(p => p.id);
-    return fileFiling(db, { tracker, repos: keys }, plan, { streamsFor, inStream, parentJob, repos: keys, labels: read.labels, team: read.team, screen: rules.screen });
+    return fileFiling(db, { tracker, repos: keys }, plan, { streamsFor, inStream, parentJob, repos: keys, labels: read.labels, team: read.team, screen: rules.screen, machines: rules.filing?.machines });
   };
   const routes = [
     { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
@@ -378,7 +380,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      const lines = lineProofs(db.lines(t.id), l => db.checkIns(t.id, l.line), db.now());
+      const lines = lineProofs(db.lines(t.id), l => db.checkIns(t.id, l.line), db.now(), l => lockOn(db, t.id, l));
       // An outcome's lines each carry why nothing of them runs (src/filing-check.mjs); one that fails the check says "Not fully filed".
       const check = lines.length && placeCtx().isHead(t) ? filingOf(t) : null, why = new Map((check?.lines ?? []).map(l => [l.line, l.reason]));
       const filing = check && !check.ok ? { text: check.text, lines: check.atFault } : null;
@@ -690,10 +692,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const ck = typeof b.key === 'string' && b.key ? b.key : typeof hk === 'string' && hk ? hk : null;
       const evKey = ck ? `goal:key:${ck}` : null;
       const g = planGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos });
+      // A goal's proofs are typed records on its lines (src/proof-write.mjs), checked here so a bad one is refused with its fault.
+      if (PROOF_ROW.test(g.body)) throw httpError(400, 'the text holds a Proof row: give each proof in proofs, as { line, proof }, never in the text');
+      const faults = proofsFaults(b.proofs, doneWhenDetail(g.body).length, { machines: rules.filing?.machines });
+      if (faults.length) throw httpError(400, faults.join('; '));
       const view = id => placed([db.ticket(id) ?? { id, source: 'local', title: g.title, body: g.body, repo: g.repo, kind: 'work', job: outcomeJob || REVIEW_JOB, parent: null, lane: null, rank: 0, blockers: [], stage: 'ready' }])[0];
       const seen = evKey ? db.event(evKey) : null;
       if (seen?.ticket) return json(res, 200, view(seen.ticket));
-      db.addEvent({ key: evKey ?? `goal:${g.id}`, source: 'ui', type: 'goal', ticket: g.id, payload: { text: g.body, repo: g.repo } });
+      db.addEvent({ key: evKey ?? `goal:${g.id}`, source: 'ui', type: 'goal', ticket: g.id, payload: { text: g.body, repo: g.repo, ...(b.proofs?.length ? { proofs: b.proofs } : {}) } });
       json(res, 201, view(g.id));
     } },
     { method: 'POST', path: '/api/planner', handler: async ({ req, res, signal }) => {
