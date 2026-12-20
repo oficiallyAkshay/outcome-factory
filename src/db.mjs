@@ -347,6 +347,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     migrate(db, path !== ':memory:' ? path : null);
     verdictResults(db);
   } catch (e) { try { db.close(); } catch {} throw e; }
+  let ticketsCache = null;
+  const deepFreeze = t => { for (const v of Object.values(t)) if (v && typeof v === 'object') Object.freeze(v); return Object.freeze(t); };
   const cache = new Map();
   const st = sql => {
     let p = cache.get(sql);
@@ -513,7 +515,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       changed('outcome');
       return api.outcome(id);
     },
-    tickets: () => st('SELECT * FROM tickets ORDER BY rank DESC, id').all().map(row),
+    // Every ticket, read once per board change: the tick and the API ask for this list many times between writes, and reading and
+    // parsing every row each time kept the engine at a full core (live, 2026-12-19). The rows are frozen, as callers share them.
+    tickets: () => {
+      const k = st(`SELECT (SELECT value FROM meta WHERE key='change') || ':' || (SELECT count(*) FROM tickets) k`).get().k;
+      if (ticketsCache?.k !== k) ticketsCache = { k, list: Object.freeze(st('SELECT * FROM tickets ORDER BY rank DESC, id').all().map(r => deepFreeze(row(r)))) };
+      return ticketsCache.list;
+    },
     children: id => st('SELECT * FROM tickets WHERE parent=? ORDER BY rank DESC, id').all(id).map(row),
     parentIds: () => new Set(st('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent)),
     page(table, { limit, offset }) {

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { plan, ideal, billingHold, board, outcomeKey, workingRuns } from '../src/router.mjs';
+import { plan, ideal, billingHold, board, outcomeKey, workingRuns, UNPLACED_WHY, NO_LANE_WHY } from '../src/router.mjs';
 import { layoutOf, checkLanes } from '../src/lanes.mjs';
 import { isReady, explain } from './fixtures/router-view.mjs';
 import { ask } from '../src/questions.mjs';
@@ -51,10 +51,10 @@ test('an outcome no lane names runs in the catch-all lane; with no catch-all, no
   goal(db, 'ABC-1', { repo: 'docs' }); kid(db, 'ABC-2', 'ABC-1'); kid(db, 'ABC-3', 'ABC-1');
   // Owner ruling 2026-12-09 (old rule: it ran in the catch-all lane): where lanes place work, the catch-all lane holds unplaced work, which never starts.
   assert.deepEqual(ids(plan(db, L())), []);
-  assert.equal(explain(db, 'ABC-3', L()), 'Unplaced: place it under an outcome to run');
+  assert.equal(explain(db, 'ABC-3', L()), UNPLACED_WHY);
   const noCatch = layoutOf([{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }], 0, []);
   assert.deepEqual(plan(db, noCatch), []);
-  assert.equal(explain(db, 'ABC-2', noCatch), 'no lane accepts it');
+  assert.equal(explain(db, 'ABC-2', noCatch), NO_LANE_WHY);
 });
 
 test('config refuses a value in two lanes, mixed key kinds, and two catch-alls', () => {
@@ -267,7 +267,7 @@ test('random boards keep the router invariants', () => {
       const t = db.ticket(id);
       const why = explain(db, id, lay);
       assert.ok(typeof why === 'string' && why.length > 0, ctx);
-      if (B.unplaced(t) && !['done', 'stopped'].includes(t.stage) && !picked.has(id)) { if (isReady(db, t) && B.route(t)) assert.match(why, /^Unplaced/, ctx); }
+      if (B.unplaced(t) && !['done', 'stopped'].includes(t.stage) && !picked.has(id)) { if (isReady(db, t) && B.route(t)) assert.equal(why, UNPLACED_WHY, ctx); }
       else if (picked.has(id)) assert.match(why, /^starts next in /, ctx);
       else if (isReady(db, t) && B.route(t)) {
         assert.ok((used[B.route(t)] ?? 0) >= lay[lay.lanes.some(l => l.id === B.route(t)) ? 'lanes' : 'pools'].find(x => x.id === B.route(t)).slots, `${ctx}: ${id} left out of a free slot`);

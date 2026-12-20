@@ -163,7 +163,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (before === e.head && !db.entrySeq(key)) {
             await (adapters.githubFor?.(ticket) ?? adapters.github).rerunFailed(e.pr);
             db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { rerun: e.pr, before, after: e.head } });
-            db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null);
+            db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : null);
             return { state: 'waiting', step: sid };
           }
         }
@@ -178,7 +178,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         return failStep(db, run, sid, e, rules.classes);
       }
-      if (!met) { db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null); return { state: 'waiting', step: sid }; }
+      // What the wait last read (ctx.said: its pull request and what it waits for) stays on the step for the explainer.
+      if (!met) { db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : null); return { state: 'waiting', step: sid }; }
       db.setStep(run, sid, 'done', true); outputs[step.id] = true; continue;
     }
     // A step that ended with findings waits for the owner's picks: the answer files them, then the step ends with its own output.
