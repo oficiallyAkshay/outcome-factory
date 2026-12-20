@@ -1,9 +1,10 @@
 // A replay of the live board with one job running: the engine is idle at least 90 percent of 10 seconds. The board is the size of
 // the live one (600 tickets, 22 waiting runs, 120 open questions). Three of the waiting runs wait on a failure question the owner's
 // tracker move closed with no answer, as on the live Mac (2026-12-20): the engine relaunched each one about every 1.3 s, and each
-// job only read that no answer had come. One run is running: its job (this process, on its own database connection, as a job
-// process does) writes what its agent does every 1.5 s and a step every 5 s, and the app polls the ticket list, the work streams
-// and the stats every second with the change stream open. The engine runs in a child process, so its CPU time is its own.
+// job only read that no answer had come. One run, or three, is running: each job (this process, on its own database connection, as
+// a job process does) writes what its agent does every few seconds and a step now and then, and the app reads the board. The engine
+// runs in a child process, so its CPU time is its own. Besides the idle bar, the live load has a budget that does not depend on the
+// machine: an act write never builds the ticket list again (live 0.47.1 with 3 jobs: built again by most reads, 15 percent busy).
 // Raise the bar by environment variable to see the test fail: OF_REPLAY_IDLE_MIN=1 node --test tests/serve-idle-replay.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -27,6 +28,12 @@ const RUNNING = 'K-0-0#1';
 const RUNNERS = [RUNNING, 'K-0-1#1', 'K-0-2#1'];
 const JOB_ENGINE = fileURLToPath(new URL('./fixtures/replay-engine.mjs', import.meta.url));
 
+// Each ticket's text and Done-when lines are the size of a live one: the live list of 3,200 tickets is about 12.5 MB, 2.7 KB of text
+// and about two lines a ticket of 0.8 KB each (2026-12-20), so each whole-board read sends that many bytes and builds that many line rows.
+const BODY = 'The ticket text of a live board, as long as the mean one with its lines. '.repeat(36);
+const DETAIL = 'How the line is measured, where its reading comes from and what counts as met, as a live line says it. '.repeat(7);
+const LINES = ['The engine stays idle at least 90 percent of ten seconds while three jobs run, measured on the', 'The app shows what each running agent does now, within two seconds of the act, on the card of'];
+
 // 30 outcomes with 19 tickets under each: 600 tickets. 19 runs wait a day on their retry time; three wait on a failure question
 // that was closed with no answer: two done-report runs of a cancelled outcome and one build of a ticket closed in the tracker.
 // The board was written an hour ago, as the live questions were, so each wait's recheck time has passed.
@@ -38,7 +45,8 @@ function board(path, outcomes = 30, jobs = 1) {
       db.upsertTicket({ id: `G-${g}`, source: 'test', title: `outcome ${g}`, job: 'review', intent: g < 2 ? 'cancelled' : 'open', blockers: g % 3 ? [`G-${g - 1}`] : [] });
       for (let k = 0; k < 19; k++) {
         const id = `K-${g}-${k}`;
-        db.upsertTicket({ id, source: 'test', title: `ticket ${g}.${k}`, job: 'build', parent: `G-${g}`, outcome: `G-${g}`, intent: id === 'K-29-0' ? 'closed' : 'open', rank: g * 100 + k });
+        db.upsertTicket({ id, source: 'test', title: `ticket ${g}.${k}`, body: BODY, job: 'build', parent: `G-${g}`, outcome: `G-${g}`, intent: id === 'K-29-0' ? 'closed' : 'open', rank: g * 100 + k });
+        db.readLines(id, LINES.map(l => ({ text: `${l} ${id}`, detail: DETAIL })));
         tickets.push(id);
       }
     }
@@ -83,13 +91,18 @@ async function engine(path) {
   process.on('message', async m => {
     if (m.measure) {
       const prof = process.env.OF_REPLAY_PROFILE && await profiler(process.env.OF_REPLAY_PROFILE);
-      globalThis.__c = {}; const c0 = process.cpuUsage(), t0 = performance.now();
+      const c0 = process.cpuUsage(), t0 = performance.now();
       let n = 0;
       ctl.tick = (...a) => (n++, tick(...a));
+      // A build of the whole ticket list reads every Done-when line once (src/api.mjs placedAll): count the builds in the window.
+      const lines = db.allLines;
+      let builds = 0;
+      db.allLines = (...a) => (builds++, lines(...a));
       await new Promise(r => setTimeout(r, m.measure));
       const c = process.cpuUsage(c0), wall = performance.now() - t0;
       await prof?.();
-      console.log('memo', JSON.stringify(globalThis.__c)); process.send({ busy: (c.user + c.system) / 1000 / wall, ticks: n });
+      db.allLines = lines;
+      process.send({ busy: (c.user + c.system) / 1000 / wall, ticks: n, builds });
     }
     if (m.stop) { clearTimeout(timer); api.closeAllConnections?.(); api.close(); await ctl.shutdown({ grace: 10 }); db.close(); process.exit(0); }
   });
@@ -123,24 +136,25 @@ async function replay(load, outcomes, jobs = 1) {
     // Settle: the first ticks write the stages and sweep marks; the window measures the steady state.
     await new Promise(r => setTimeout(r, 2000));
     stop = load(`http://127.0.0.1:${port}`);
-    // The one running job (this process, on its own database connection, as a job process does): it writes what its agent does
-    // every 1.5 s, the most its act watcher sends, and a step every 5 s.
-    let n = 0;
-    // An agent calls a tool every few seconds, not on every beat of its watcher: each job writes what its agent does after a gap of
-    // 2 to 8 s (a fixed sequence, so each run of the test is the same), and the jobs do not keep step with each other.
+    // The running jobs (this process, on its own database connection, as a job process does). An agent calls a tool every few
+    // seconds, not on every beat of its act watcher: each job writes what its agent does after a gap of 2 to 8 s (a fixed sequence,
+    // so each run of the test is the same), and the jobs do not keep step with each other. The live jobs wrote a step for every four
+    // to five acts (2026-12-20: 21 step writes and 88 act writes in the wake file); here each job writes one every 30 s, the jobs
+    // 10 s apart, so each window holds one step write.
+    let n = 0, steps = 0;
     RUNNERS.slice(0, jobs).forEach((id, j) => {
       let k = j;
       const next = () => timers.push(setTimeout(() => { job.noteAct(id, `Running step ${n++}`); next(); }, 2000 + ((k++ * 2654435761) % 6001)));
       next();
-      timers.push(setInterval(() => job.setStep(id, 'build/merged', 'running', { act: `step ${n}` }), 5000));
+      const step = () => { job.setStep(id, 'build/merged', 'running', { act: `step ${n}` }); steps++; };
+      timers.push(setTimeout(() => { step(); timers.push(setInterval(step, 30_000)); }, 3000 + j * 10_000));
     });
     // An engine too busy to answer within 5 s of the window's end counts as busy the whole window.
-    const measured = Promise.race([reply(), new Promise(ok => setTimeout(ok, WINDOW_MS + 5000, { busy: 1, ticks: 'unknown' }))]);
+    const measured = Promise.race([reply(), new Promise(ok => setTimeout(ok, WINDOW_MS + 5000, { busy: 1, ticks: 'unknown', builds: Infinity }))]);
     child.send({ measure: WINDOW_MS });
-    const { busy, ticks } = await measured;
+    const { busy, ticks, builds } = await measured;
     const waiting = job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='waiting'`).get().n + job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='running'`).get().n - jobs;
-    if (process.env.OF_REPLAY_DEBUG) console.log(job.raw.prepare(`SELECT id, state, owner, epoch FROM runs WHERE state NOT IN ('waiting')`).all());
-    return { idle: 1 - busy, busy, ticks, waiting };
+    return { idle: 1 - busy, busy, ticks, waiting, builds, steps };
   } finally {
     for (const t of timers) { clearInterval(t); clearTimeout(t); }
     stop();
@@ -217,9 +231,12 @@ for (const jobs of [1, 3]) test(`the live client load (18 connections, 3 change 
   let pages = [];
   const r = await replay(base => { pages = [page(base), page(base), page(base)]; return () => { for (const p of pages) p.stop(); }; }, LIVE_OUTCOMES, jobs);
   const reads = pages.reduce((n, p) => n + p.reads(), 0);
-  report(r, `${jobs} job(s), 3 pages, ${reads} whole-board reads`);
+  report(r, `${jobs} job(s), 3 pages, ${reads} whole-board reads, ${r.builds} list builds, ${r.steps} step writes`);
   assert.equal(r.waiting, 22, 'the 22 runs still wait');
   assert.ok(reads >= 3, `each page read the board (${reads} reads)`);
+  // The budget that does not depend on the machine: an act write changes no reason, lane or order, so only a step write (and the
+  // first read) builds the ticket list again; the acts of all the jobs reuse it (live 2026-12-20: built again by most reads).
+  assert.ok(r.builds <= r.steps + 1, `the ticket list was built ${r.builds} times for ${r.steps} step writes in the window: an act write built it again`);
   assert.ok(r.idle >= IDLE_MIN, `the engine was busy ${(r.busy * 100).toFixed(1)} percent of the window (${r.ticks} ticks, ${reads} whole-board reads): idle under ${IDLE_MIN * 100} percent`);
 });
 

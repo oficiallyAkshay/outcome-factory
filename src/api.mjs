@@ -212,30 +212,35 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // outcome head (a goal, or a parent with no parent) also carries its order, its position from 0 inside its lane.
   // The shared state of a batch is built once and passed to every row.
   // One read of every ticket serves the board and every reason. The pages of one list (and the polls of several windows) reuse it
-  // while nothing in the database has changed, for at most 2 s: rebuilding it per page kept the engine busy enough to starve its tick.
+  // while nothing in the database has changed: rebuilding it per page kept the engine busy enough to starve its tick.
   // The memo is keyed on the database's change number (the tick's own key for its ticket list), the pause and the layout, and lives at
-  // most 2 s more for the reasons that count time. The whole placed list is built once per memo, so the list pages and the lane and
-  // stats polls read no ticket between two board changes.
+  // most MEMO_MS more for the reasons that count time (a watch's next look, the days a ticket waits). That life counts from the memo's
+  // build, so it is long enough to cover the reads of several act writes: at 2 s, most whole-board reads after an act built the board
+  // again (live 2026-12-20, 3 jobs: 4 of 7 reads, each about 50 ms on a board of 3,200 tickets). The whole placed list is built once
+  // per memo, so the list pages and the lane and stats polls read no ticket between two board changes.
   // The memo also outlives the writes that changed only what a running agent does now (a run's act, written up to every 1.5 s by each
   // agent, and each one sends every window a board read): no reason, lane or order reads it, so only `now` and the rows that show it
   // are made again. A write to any other table, or to any other field of a run, builds the memo again.
   let placeMemo = null;
+  const MEMO_MS = 30_000;
   const ACT_ONLY = new Set(['act', 'act_at', 'change', 'claim_until']);
   const runSig = r => JSON.stringify(Object.entries(r).filter(([k]) => !ACT_ONLY.has(k)));
   const actsOnly = (m, change) => db.topChange('runs') === Number(change) && ['tickets', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'].every(t => db.topChange(t) <= m.change)
     && db.changesAfter('runs', m.change).every(r => m.runs.get(r.id) === runSig(r));
   const placeCtx = () => {
     const change = db.meta('change'), paused = isPaused(), at = Date.now();
-    if (placeMemo && placeMemo.paused === paused && placeMemo.L === L && at - placeMemo.at < 2000) {
-      if (placeMemo.change === change) { globalThis.__c=(globalThis.__c??{}); __c.hit=(__c.hit??0)+1; return placeMemo.ctx; }
+    if (placeMemo && placeMemo.paused === paused && placeMemo.L === L && at - placeMemo.at < MEMO_MS) {
+      if (placeMemo.change === change) return placeMemo.ctx;
       if (actsOnly(placeMemo, change)) {
         const { list, pages, ...was } = placeMemo.ctx, now = nowOf(db, labelOf), same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-        const ctx = { ...was, now, ...(list && { list: list.map(r => (same(r.now, now.get(r.id)) ? r : { ...r, now: now.get(r.id) ?? null })) }) };
-        placeMemo = { ...placeMemo, change, ctx }; globalThis.__c=(globalThis.__c??{}); __c.act=(__c.act??0)+1;
+        // A page of the list keeps its bytes when no row on it shows a new act: one act changes one page, not the seven of the board.
+        const moved = [], rows = list?.map((r, i) => (same(r.now, now.get(r.id)) ? r : (moved.push(i), { ...r, now: now.get(r.id) ?? null })));
+        const kept = pages && new Map([...pages].filter(([k]) => { const [o, n] = k.split(':').map(Number); return !moved.some(i => i >= o && i < o + n); }));
+        const ctx = { ...was, now, ...(list && { list: rows }), ...(kept && { pages: kept }) };
+        placeMemo = { ...placeMemo, change, ctx };
         return ctx;
       }
     }
-    globalThis.__c=(globalThis.__c??{}); const why0 = !placeMemo ? 'none' : Date.now() - placeMemo.at >= 2000 ? 'age' : placeMemo.paused !== isPaused() ? 'pause' : 'write'; __c[why0]=(__c[why0]??0)+1;
     const all = db.tickets();
     const ctx = { all, B: board(db, L, all), isHead: headTest(), why: explainer(db, L, { paused, all }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
     placeMemo = { change, paused, L, at, ctx, runs: new Map(db.openRuns().map(r => [r.id, runSig(r)])) };
@@ -249,7 +254,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const listPage = (offset, limit) => {
     const ctx = placeCtx(), list = placedAll(), key = `${offset}:${limit}`;
     const pages = (ctx.pages ??= new Map());
-    if (!pages.has(key)) pages.set(key, JSON.stringify(list.slice(offset, offset + limit)));
+    if (!pages.has(key)) pages.set(key, Buffer.from(JSON.stringify(list.slice(offset, offset + limit)))); // bytes, so a send encodes nothing
     return { total: list.length, body: pages.get(key) };
   };
   // A sign holds work when nothing before it is still open: no card that links into the signed outcome (a blocker of it or of a
