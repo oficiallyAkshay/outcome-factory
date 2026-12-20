@@ -83,3 +83,11 @@ Draw a wire from the blocker to the waiting ticket.
    cancelled outcome still open. A blocker or a stop sign is no fault. A work stream that is off is a note, not a fault. Fix every fault line.
    Never report the work filed until it passes. `--board` checks the whole board: every open outcome with tickets, and every
    open work ticket outside one.
+
+## Fix tickets the engine files
+
+The engine files some fix tickets by itself: an engine fault that stopped a step, a proof reading that failed, late proof lines
+with no reading, and the owner's Fix it on a watch finding. Each kind is one entry of the fix index in `src/fixes.mjs`: what files
+it, its title and text, the ticket it goes under, the line it serves and the causes it fixes. One writer builds every one of them
+and files it through the ticket door (`fileChild`). While a fix ticket for the same cause is open, a new finding joins it and files
+no copy. To add a fix kind, add an entry to the index.
