@@ -14,7 +14,7 @@ import { ENGINE_LINE_TICKET } from './filing-check.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
-import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf } from './filing.mjs';
+import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
@@ -438,9 +438,16 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     } };
     const target = picksTarget(rules, db, ticket.id, pending);
     if (target.under) {
-      if (target.reopen) db.reopenDone(ticket.id, adapters.tracker?.name);
-      const line = target.line ?? (pending.length ? await fixLineOf(db, adapters, ticket.id) : null);
-      return (await raiseAsks(), filePicksHere({ db, adapters, rules, ticket, run, plans, pending, missing, owedSet, line, seen }));
+      // Only an open outcome takes them (src/filing.mjs picksHolder): the holder, a done holder outcome opened again, or the nearest
+      // open outcome above. None: the picks are marked refused with the reason on the holder and the audit, so no run tries again.
+      const at = picksHolder(db, ticket.id, { parentJob: adapters.tracker?.parentJob ?? 'review' });
+      if (at.refused) return refusePicks(db, adapters, ticket.id, pending, at.refused);
+      if (at.reopen) db.reopenDone(at.id, adapters.tracker?.name);
+      // Moved up: the lines the picks name are the holder's, so they serve the fix line of the outcome that takes them.
+      const picksAt = at.moved ? pending.map(({ line: _l, ...p }) => ({ ...p, findings: p.findings.map(({ line: _f, ...f }) => f) })) : pending;
+      const line = at.moved ? await fixLineOf(db, adapters, at.id) : target.line ?? (pending.length ? await fixLineOf(db, adapters, ticket.id) : null);
+      if (at.moved) db.addEntry({ ticket: ticket.id, kind: 'note', key: `picks-up:${run}`, body: { text: `The picks are filed under ${at.id}, the nearest open outcome: ${ticket.id} is no open outcome.` } });
+      return (await raiseAsks(), filePicksHere({ db, adapters, rules, ticket: db.ticket(at.id), run, plans, pending: picksAt, missing, owedSet, line, seen }));
     }
     const picksOpts = { beside: target.beside, approved: true };
     const fixLine = target.inside && !target.into && pending.length ? await fixLineOf(db, adapters, ticket.id) : null;
@@ -686,6 +693,20 @@ async function filePicksHere({ db, adapters, rules, ticket, run, plans, pending,
     db.addEntry({ ticket: p.ticket, kind: 'need', key, body: { ...body, source: p.ticket, answer: p.answer ?? null } });
   }
   return { verdict: 'files', filed: [...filed.map(x => x.head), ...ids], made: [...filed.flatMap(x => x.all), ...ids], keepOpen: true, ...(refused.length ? { refused } : {}) };
+}
+
+// Picks no open outcome can take: each is marked filed with the reason (its need record holds the refusal as its plan, so no filing
+// run starts again), and the reason is written on the holder and on the audit, and said on the holder in the tracker.
+async function refusePicks(db, adapters, holder, pending, why) {
+  for (const p of pending) {
+    if (pickFiled(db, p.ticket, p.round)) continue;
+    const first = pickNeedKey(p.ticket, p.round), key = db.entries(p.ticket, 'need').some(n => n.key === first) ? `${first}:again` : first;
+    db.addEntry({ ticket: p.ticket, kind: 'need', key, body: { kind: 'refused', title: db.ticket(holder)?.title ?? holder, why, source: p.ticket, outcome: holder, answer: p.answer ?? null, plan: { refused: why } } });
+    db.addEntry({ ticket: p.ticket, kind: 'note', key: `picks-refused:${p.ticket}:${p.round}`, body: { text: why } });
+  }
+  db.addEntry({ ticket: holder, kind: 'note', key: `picks-refused:${holder}:${pending.map(p => `${p.ticket}:${p.round}`).join(',')}`, body: { text: why } });
+  try { await adapters.tracker?.comment?.(holder, why, `picks-refused:${holder}`); } catch { /* the notes on the holder and the audit still say it */ }
+  return { verdict: 'files', filed: [], made: [], keepOpen: true, refused: [{ id: holder, why }] };
 }
 
 // The repository a line's own tickets used last: the one an engine-made ticket for that line takes (its agent may move it).

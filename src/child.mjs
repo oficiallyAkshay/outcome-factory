@@ -27,6 +27,8 @@ export function repoFrom(t, parent, beside, repos = null) {
   return known(said) ?? known(parent?.repo) ?? (t.line != null ? one(work.filter(k => k.line === t.line)) : null) ?? one(work);
 }
 
+const closedTicket = t => ['done', 'stopped'].includes(t.stage) || ['closed', 'cancelled'].includes(t.intent);
+
 // The stream:<id> label of a ticket or the nearest ticket above it that has one, or null.
 export function streamAbove(db, id) {
   const seen = new Set();
@@ -38,10 +40,16 @@ export function streamAbove(db, id) {
 export async function fileChild(db, adapters, parent, spec) {
   // under: where the ticket sits in the tracker when that is not `parent` (a filed outcome placed beside its source has the source's
   // parent, or none). The 'made' record and the team still come from `parent`.
-  const { key, under, ...t } = spec;
+  // closed: why this child may go under a closed ticket that is no outcome (a revert undoes a fix where the fix sits).
+  const { key, under, closed: closedOk, ...t } = spec;
   const place = under === undefined ? parent : under;
   const had = key && db.entries(parent, 'made').find(e => e.key === key);
   if (had) return had.body.id;
+  // A child goes under an outcome or an open ticket. Under a closed ticket that is no outcome it sits in a group with no head and holds
+  // back every new filing of its work stream: refused before any write, with the reason. A gate (a question) is not work.
+  const at = place ? db.ticket(place) : null;
+  if (at && t.kind !== 'gate' && !closedOk && at.job !== (adapters.tracker?.parentJob ?? 'review') && closedTicket(at))
+    throw Object.assign(new Error(`the filing check refuses "${t.title}": ${place} is closed and is no outcome, so a child under it has no open outcome above it`), { kind: 'refused', faults: [{ text: `${place} is closed and is no outcome` }] });
   // A ticket filed after the owner approved a plan names the plan's version and links its file (src/documents.mjs).
   const plan = t.kind === 'gate' ? null : approvedPlan(db, parent);
   if (plan && !String(t.body ?? '').includes(followsLine(plan))) t.body = `${followsLine(plan)}\n\n${t.body ?? ''}`.trim();
