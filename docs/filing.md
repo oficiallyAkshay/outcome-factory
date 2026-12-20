@@ -29,6 +29,11 @@ You see why a ticket is not running without opening it.
   Done-when, or a source the engine reads itself (a pull request, CI, a metric, a page, or a file or command on a named machine,
   such as "free space in the run log on the dev Mac"). The engine refuses a row nothing produces, such as "the report on this
   outcome" with no ticket named to post it.
+- A fate for every other open outcome in its work stream, one row each under an `## Other outcomes` heading: `- OSS-12: keep`,
+  `- OSS-13: fold in`, `- OSS-14: replace` or `- OSS-15: cancel`. One row `- every other: keep` covers the rest. The check names
+  each open outcome left out; it never judges whether two outcomes mean the same thing. A fold-in moves the folded outcome's
+  tickets, done or open, under the new outcome, each on a line (a fold-in row may also name tickets: `- OSS-13: fold in OSS-20`).
+  A replaced or cancelled outcome is closed by the filing.
 - One `repo:` label for each repository its tickets use. The labels pick its work stream: the one whose repositories hold
   them all. With none, or with labels that span work streams, it goes to the catch-all work stream, where nothing starts.
 - A parent in a work stream. The engine cannot stop a ticket written straight into the tracker without one; it names it in an
@@ -69,6 +74,7 @@ Draw a wire from the blocker to the waiting ticket.
 3. Check: `node scripts/check-filing.mjs <outcome id>`. It prints what the engine's check returns (`GET /api/filing/check/<id>`):
    a line with no ticket, a ticket with no line or two, a ticket with no `repo:` label or two, a repository with no key in the
    config or no label on the team, and a ticket that cannot run (in no work stream, or in Backlog or another state the engine
-   never runs). A blocker or a stop sign is no fault. A work stream that is off is a note, not a fault. Fix every fault line.
+   never runs), an open outcome in its work stream with no fate, a folded-in ticket not under it on a line, and a replaced or
+   cancelled outcome still open. A blocker or a stop sign is no fault. A work stream that is off is a note, not a fault. Fix every fault line.
    Never report the work filed until it passes. `--board` checks the whole board: every open outcome with tickets, and every
    open work ticket outside one.
