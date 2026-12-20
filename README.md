@@ -70,7 +70,7 @@ Outcome Factory takes the goals you rank and works each one to done, on your own
 - 🔄 **Live Linear sync.** Link changes arrive within 10 seconds and everything else within 15 minutes. Linear's default statuses work with no settings, and each status the engine writes is read back so the tracker wins.
 - 🔁 **It picks up where it stopped.** A finished step never runs again, through sleep, crashes, restarts and spent accounts. A failed run asks you "Try again" or "Drop it".
 - 🧰 **Bring your own tools.** Your tracker, your code host, your coding agents, your chat, on your machine.
-- 📖 **Small enough to read.** About 16,300 lines in 85 files, no dependencies.
+- 📖 **Small enough to read.** About 17,200 lines in 89 files, no dependencies.
 
 <p align="center"><img alt="The graph: demo goals in three work streams (games, apps, everything else), each card with its Done when lines and a badge for each open question" src="assets/readme/graph.png" width="900"></p>
 
