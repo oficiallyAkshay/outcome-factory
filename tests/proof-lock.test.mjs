@@ -1,0 +1,117 @@
+// The lock (src/proof-typed.mjs lockOf, src/proof-look.mjs lockOn): a proof is locked while any build ticket under its line is open.
+// A locked proof is never due and takes no check-in; it unlocks when the last ticket under the line is done, and its count starts
+// from that moment; a ticket filed under the line later locks it again. The line's record carries the lock and the count.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { proveLines, proofDue } from '../src/proof-watch.mjs';
+import { dueLooks, lookLine, lockOn } from '../src/proof-look.mjs';
+import { lockOf } from '../src/proof-typed.mjs';
+import { lineProofs } from '../src/proof.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+
+const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15);
+const BODY = '## Done when\n- Post 20 has 3 readings [post-reads]\n  Proof: Reach >= 3; desk GET /api/proof/readings; Clock every 1 hours\n- Ship the editor';
+
+function world() {
+  const clock = { now: T0 };
+  const db = open(':memory:', { now: () => clock.now });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Desk goal', body: BODY });
+  db.judgeLines('G', 'r0', [{ line: 1, state: 'wait', next: T0, value: '0', method: 'desk' }]);
+  return { db, clock, adapters: { tracker: local({ db }) } };
+}
+const build = (db, id, line = 1) => db.upsertTicket({ id, source: 's', parent: 'G', job: 'build', intent: 'open', title: `Build ${id}`, line });
+const finish = (db, id) => db.upsertTicket({ id, source: 's', intent: 'closed' });
+const line1 = db => db.lines('G')[0];
+const record = db => lineProofs(db.lines('G'), l => db.checkIns('G', l.line), db.now(), l => lockOn(db, 'G', l))[0];
+const look = value => ({ look: async () => ({ text: JSON.stringify({ readings: [{ value }], method: 'desk' }), session: null }) });
+
+test('lockOf counts the open build tickets under the line, never closed ones, other lines, non-build tickets or the excepted ids', () => {
+  const k = (id, line, stage, intent, more = {}) => ({ id, line, stage, intent, job: 'build', ...more });
+  const kids = [k('A', [1], 'todo', 'open'), k('B', [1, 2], 'doing', 'open'), k('C', [1], 'done', 'closed'), k('D', [2], 'todo', 'open'),
+    k('E', 1, 'todo', 'cancelled'), k('F', null, 'todo', 'open'), k('S', 1, 'done', 'open'),
+    k('W', [1], 'todo', 'open', { job: null }), k('O', [1], 'todo', 'open', { job: 'review' }), k('Q', [1], 'todo', 'open', { kind: 'gate' })];
+  assert.deepEqual(lockOf(kids, 1), { locked: true, waitsFor: 2 }, 'A and B: a watcher with no job, an outcome and a gate never lock');
+  assert.deepEqual(lockOf(kids, 1, new Set(['A', 'B'])), { locked: false, waitsFor: 0 });
+  assert.deepEqual(lockOf(kids, 3), { locked: false, waitsFor: 0 });
+  assert.deepEqual(lockOf([], 1), { locked: false, waitsFor: 0 });
+});
+
+test('a line with no build tickets under it is unlocked at once', async () => {
+  const { db, adapters } = world();
+  build(db, 'X', 2);
+  assert.deepEqual(lockOn(db, 'G', line1(db)), { locked: false, waitsFor: 0 }, 'a ticket under another line does not lock it');
+  assert.equal(dueLooks(db).length, 1, 'its look is due');
+  await proveLines(db, 'G', adapters);
+  assert.equal(line1(db).mark.lock, undefined);
+  assert.equal(record(db).locked, false);
+  assert.equal(record(db).waitsFor, 0);
+});
+
+test('a proof is locked while a build ticket under its line is open: never due, and it takes no check-in', async () => {
+  const { db, clock, adapters } = world();
+  build(db, 'B1'); build(db, 'B2');
+  await proveLines(db, 'G', adapters);
+  const m = line1(db).mark;
+  assert.equal(m.lock, 2, 'the mark carries the count of tickets it waits for');
+  assert.equal(m.state, 'needs proof');
+  assert.match(m.reason, /waits for 2 build tickets under it to be done/);
+  assert.equal(dueLooks(db).length, 0, 'a locked proof is never due a look');
+  assert.equal(proofDue(db), null, 'nor late on the timer');
+  const r = record(db);
+  assert.equal(r.locked, true, 'the line record gives the lock');
+  assert.equal(r.waitsFor, 2, 'and the count');
+  assert.equal(r.nextCheck, null);
+  assert.equal(r.proofState.state, 'needs proof');
+  await lookLine(db, look(5), 'G', line1(db));
+  assert.equal(db.checkIns('G', 1).length, 0, 'a look that ran while locked stores no check-in');
+  clock.now = T0 + 5 * HOUR;
+  await proveLines(db, 'G', adapters);
+  assert.notEqual(line1(db).mark.state, 'late', 'a locked line never turns late');
+  assert.equal(db.children('G').filter(c => /^Fix:/.test(c.title)).length, 0, 'and files no repair ticket');
+});
+
+test('the proof unlocks when the last build ticket is done, and its count starts from that moment', async () => {
+  const { db, clock, adapters } = world();
+  build(db, 'B1'); build(db, 'B2');
+  await proveLines(db, 'G', adapters);
+  db.addCheckIns('G', 1, [{ value: 9, made: T0 + MIN }]);
+  clock.now = T0 + HOUR;
+  finish(db, 'B1');
+  await proveLines(db, 'G', adapters);
+  assert.equal(line1(db).mark.lock, 1, 'one ticket still open: still locked');
+  clock.now = T0 + 2 * HOUR;
+  finish(db, 'B2');
+  await proveLines(db, 'G', adapters);
+  const m = line1(db).mark;
+  assert.equal(m.lock, undefined, 'unlocked');
+  assert.equal(m.since, T0 + 2 * HOUR, 'its trigger starts from the moment it unlocked');
+  assert.equal(m.from, T0 + MIN, 'a check-in made while locked never counts');
+  assert.equal(m.count, 0);
+  assert.equal(dueLooks(db).length, 1, 'its look is due at once');
+  assert.deepEqual([record(db).locked, record(db).waitsFor], [false, 0]);
+});
+
+test('a build ticket filed under the line later locks the proof again until it is done', async () => {
+  const { db, clock, adapters } = world();
+  await proveLines(db, 'G', adapters);
+  assert.equal(line1(db).mark.lock, undefined);
+  clock.now = T0 + HOUR;
+  build(db, 'LATE');
+  await proveLines(db, 'G', adapters);
+  assert.equal(line1(db).mark.lock, 1, 'locked again');
+  assert.equal(dueLooks(db).length, 0);
+  assert.deepEqual([record(db).locked, record(db).waitsFor], [true, 1]);
+  clock.now = T0 + 3 * HOUR;
+  finish(db, 'LATE');
+  await proveLines(db, 'G', adapters);
+  assert.equal(line1(db).mark.lock, undefined, 'unlocked when it is done');
+  assert.equal(line1(db).mark.since, T0 + 3 * HOUR);
+});
+
+test('a heal ticket, a repair of the proof, never locks it', () => {
+  const { db } = world();
+  build(db, 'H');
+  db.addEntry({ ticket: 'G', kind: 'made', key: 'proofheal:G:post-reads:desk', body: { id: 'H' } });
+  assert.deepEqual(lockOn(db, 'G', line1(db)), { locked: false, waitsFor: 0 });
+});

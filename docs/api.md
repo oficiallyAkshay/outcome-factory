@@ -166,13 +166,22 @@ count, needed, reason, gap? }` counted now from the spec and the samples as the 
 `checking`, `met`, `failed` or `late`, and failed (a reading missed the target) is never merged with late (no reading came in time, counted from
 the last look that returned one, not from when its proof was made; or the source could not be read); null with no proof), `nextCheck` (ms: a Clock line's next scheduled time, not that time plus its grace, else the next
 look of a line at wait; null for a met line, an Event line, which is checked when its event comes, and a line with no look due) and
-`parents` (the numbers of the lines its After row names; `[]` for none). A line with no proof gives the same fields, empty.
+`parents` (the numbers of the lines its After row names; `[]` for none), `locked` and `waitsFor`. A line with no proof gives the same fields, empty.
 Each line of an outcome also carries `reason`, why nothing of it runs (src/filing-check.mjs), or null: `{ code: "not-filed", text }`
 when no session ticket serves the line, or `{ code: "stream-off", stream, text }` when the outcome's work stream is off (every line
 then carries it), or every open ticket of the line sits in a work stream that is off; `stream` is that work stream's id. An outcome
 that fails the filing check also carries `filing`: `{ text: "Not fully filed", lines }`, `lines` being the numbers of the lines at
 fault; null when it passes. A ticket that is not an outcome has neither field.
-`GET /api/tickets` keeps the plain line records, without `samples`, `proofState`, `nextCheck` and `parents`.
+`GET /api/tickets` keeps the plain line records, without `samples`, `proofState`, `nextCheck`, `parents`, `locked`, `waitsFor` and `reason`.
+
+A proof is locked while a build ticket under its line is open (src/proof-typed.mjs `lockOf`, src/proof-look.mjs `lockOn`). Tickets are
+children of the line, never of the proof. A build ticket has a job other than `review`, `posthog-watch`, `report` and `filing`, and is
+not a gate; it is open until its stage is done or stopped, or its intent closed or cancelled. The line's heal and late-fix tickets
+repair the proof and never lock it. A locked proof is never due a look, never turns late and takes no check-in; its mark carries
+`lock` (the count of open build tickets) and its record gives `locked: true` and `waitsFor` (that count), `nextCheck` null and the
+state `needs proof`. When the last one is done, the proof unlocks: its count starts from that moment and check-ins made before never
+count. A build ticket filed under the line later (by a red check, a review or by hand) locks it again until it is done. A line with no
+build tickets under it is unlocked at once.
 
 The store reads and writes a line's check-ins with `checkIns(outcome, line)` and `addCheckIns(outcome, line, checkIns)` (they were
 `samples` and `addSamples`); stored rows keep their entry kind `sample`, so every row written before still reads.

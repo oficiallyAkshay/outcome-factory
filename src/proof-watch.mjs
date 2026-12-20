@@ -6,13 +6,15 @@
 //   unreadable (a Proof row, or the readings a review gives): the review is sent back once with the reason (src/steps.mjs), then one
 //   alarm shows the fault, and the line's mark is left as it was.
 // The mark is stored on the line (db.markLine): { state, count, needed, reason, since (when counting began), from (the reading the
-// count restarted after, when one failed) }.
+// count restarted after, when one failed), waits (the After lines it waits for), lock (the count of open build tickets under the line,
+// while its proof is locked: src/proof-look.mjs lockOn) }. A waiting or locked line is never due, fails or turns late; once neither,
+// its count starts from that moment, and check-ins made before it never count.
 import { lineState, lateAt } from './proof.mjs';
 import { raise, titleBody } from './questions.mjs';
 import { writeFix, fixEnded, engineRecord } from './fixes.mjs';
 import { faultOf } from './stage.mjs';
-import { lastLook, clearFaults, waitsOn, FAULT } from './proof-look.mjs';
-export { clearFaults, waitsOn };
+import { lastLook, clearFaults, waitsOn, lockOn, FAULT, HEAL, FIXGAP } from './proof-look.mjs';
+export { clearFaults, waitsOn, lockOn };
 import { WATCH_KEEP, WATCH_STOP, lookKey } from './watch.mjs';
 
 const lineId = l => l.key ?? `#${l.line}`;
@@ -21,7 +23,7 @@ const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' U
 // stopped waiting for its After lines counts from then).
 const clockFrom = (from, since) => (from == null ? since : since == null ? from : Math.max(from, since));
 const madeOk = m => Number.isFinite(typeof m === 'string' ? Date.parse(m) : m);
-const LATE = 'prooflate:', GAPFIX = 'proofgapfix:', FIXGAP = 'prooflatefix:', FIXENDED = 'proofgapended:', CAUSE = 'proofcause:';
+const LATE = 'prooflate:', GAPFIX = 'proofgapfix:', FIXENDED = 'proofgapended:', CAUSE = 'proofcause:';
 const faultKey = (outcome, l, kind, text) => `${FAULT}${outcome}:${lineId(l)}:${kind}:${faultOf(text)}`;
 
 // The proof faults of a review's answer and of the outcome's lines, one { line, key, text } each: a Proof row that cannot be read, and
@@ -52,8 +54,8 @@ export function lineStates(db, outcome, now = db.now()) {
   const out = new Map(), all = db.lines(outcome);
   for (const l of all) {
     if (!l.proof || l.proof.reason) continue;
-    const waits = waitsOn(l, all);
-    if (waits.length) { out.set(l.line, { state: 'needs proof', count: 0, needed: lineState(l.proof, [], now).needed, reason: `waits for line${waits.length > 1 ? 's' : ''} ${waits.join(', ')} to be done`, waits }); continue; }
+    const waits = waitsOn(l, all), lock = lockOn(db, outcome, l);
+    if (waits.length || lock.locked) { out.set(l.line, waitMark(l, waits, lock, now)); continue; }
     const from = l.mark?.from ?? null;
     out.set(l.line, lineState(l.proof, db.checkIns(outcome, l.line).filter(x => from == null || x.made > from), now, { since: clockFrom(from, l.mark?.since ?? now) }));
   }
@@ -70,10 +72,10 @@ export async function proveLines(db, outcome, adapters = {}, rules = {}, { skip 
     looked.push(`${LATE}${outcome}:${lineId(l)}:`);
     clearFaults(db, outcome, l, 'row');
     // Marks as they stand now: a line met earlier in this pass is done.
-    const waits = waitsOn(l, db.lines(outcome));
-    if (waits.length) { markWaiting(db, outcome, l, waits, now); continue; }
-    // The line's count begins when its last After line is done: readings made while it waited never count.
-    const since = l.mark?.waits ? now : l.mark?.since ?? now;
+    const waits = waitsOn(l, db.lines(outcome)), lock = lockOn(db, outcome, l);
+    if (waits.length || lock.locked) { markWaiting(db, outcome, l, waits, lock, now); continue; }
+    // The line's count begins when its last After line is done and its last build ticket is done: readings made before never count.
+    const since = l.mark?.waits || l.mark?.lock ? now : l.mark?.since ?? now;
     let from = l.mark?.from ?? null;
     const counted = () => db.checkIns(outcome, l.line).filter(x => from == null || x.made > from);
     // A met line is never looked at again (src/watch.mjs clockLooks), so it never turns late (live, 2026-12-19: a line
@@ -115,7 +117,7 @@ export async function proveLines(db, outcome, adapters = {}, rules = {}, { skip 
 // (the last proof look, its result and refusals, the method note, the last review run, the open owner question). A heal ticket that
 // ended while the gap is still open, and a look since brought no reading, opens again, at most HEAL_REOPENS times for one gap; then
 // the owner is asked once (askLate).
-const HEAL = 'proofheal:', HEAL_OPEN = 'proofhealopen:', HEAL_REOPENS = 2;
+const HEAL_OPEN = 'proofhealopen:', HEAL_REOPENS = 2;
 const healKey = (outcome, l) => `${HEAL}${outcome}:${lineId(l)}:${l.proof.source}`;
 const healEnded = fixEnded;
 // The line's heal ticket: its own record, else the last gap ticket of its source in this outcome (filed before heal tickets).
@@ -215,11 +217,18 @@ async function askLate(db, outcome, l, s, key, adapters, rules, fix) {
   db.addEntry({ ticket: outcome, kind: 'note', round, key, body: { text: `Line ${l.line} is late: ${s.reason}.` } });
 }
 
-function markWaiting(db, outcome, l, waits, now) {
+// The mark of a line that waits for its After lines (waits) or is locked by open build tickets under it (lock).
+function waitMark(l, waits, lock, now) {
+  const why = [waits.length ? `line${waits.length > 1 ? 's' : ''} ${waits.join(', ')}` : null,
+    lock.locked ? `${lock.waitsFor} build ticket${lock.waitsFor > 1 ? 's' : ''} under it` : null].filter(Boolean).join(' and ');
+  return { state: 'needs proof', count: 0, needed: lineState(l.proof, [], now).needed, reason: `waits for ${why} to be done`,
+    ...(waits.length ? { waits } : {}), ...(lock.locked ? { lock: lock.waitsFor } : {}) };
+}
+
+function markWaiting(db, outcome, l, waits, lock, now) {
   const made = db.checkIns(outcome, l.line).map(x => x.made).filter(Number.isFinite);
   const from = made.length ? Math.max(...made, l.mark?.from ?? -Infinity) : l.mark?.from ?? null;
-  const mark = { state: 'needs proof', count: 0, needed: lineState(l.proof, [], now).needed,
-    reason: `waits for line${waits.length > 1 ? 's' : ''} ${waits.join(', ')} to be done`, since: l.mark?.since ?? now, waits, ...(from != null ? { from } : {}) };
+  const mark = { ...waitMark(l, waits, lock, now), since: l.mark?.since ?? now, ...(from != null ? { from } : {}) };
   if (JSON.stringify(mark) !== JSON.stringify(l.mark)) db.markLine(outcome, l.line, mark);
 }
 
@@ -236,7 +245,7 @@ export function proofDue(db, now = db.now(), resumed = 0) {
   for (const [id, lines] of db.watched()) {
     if (!proven(db, id, lines)) continue;
     for (const l of lines) {
-      if (!l.proof || l.proof.reason || !l.mark || l.mark.waits || l.mark.state === 'late' || l.mark.state === 'met' || l.state === 'met') continue;
+      if (!l.proof || l.proof.reason || !l.mark || l.mark.waits || l.mark.lock || l.mark.state === 'late' || l.mark.state === 'met' || l.state === 'met') continue;
       const from = l.mark.from ?? null;
       const t = lateAt(l.proof, db.checkIns(id, l.line).filter(x => from == null || x.made > from), { since: clockFrom(from, l.mark.since), resumed });
       if (t != null && t > now) due.push(t);

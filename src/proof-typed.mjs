@@ -8,6 +8,7 @@
 //   readOn:   'anywhere', or a machine from the engine's settings; a file or command source needs a machine
 //   check-in: { value: true | false | <number>, made } | { skipped: <reason>, made } | { unread: <reason>, made }
 //   state:    locked, waiting, met or not met                          (STATES)
+//   lock:     { locked, waitsFor }: locked while any build ticket under the proof's line is open (lockOf); a proof holds no tickets
 export const COMPARISONS = ['=', '!=', '<', '<=', '>', '>='];
 export const UNITS = ['count', 'percent', 'seconds', 'minutes', 'hours', 'days', 'bytes', 'dollars'];
 export const SPANS = ['minutes', 'hours', 'days'];
@@ -144,6 +145,20 @@ export function meets(target, value) {
 }
 
 export const windowMs = w => (w ? w.count * MS[w.unit] : 0);
+
+// The lock of line `line`'s proof from its outcome's child tickets: { locked, waitsFor (the count of open tickets under the line) }.
+// Tickets are children of the line (a ticket's `line` is its number or a list of them), never of the proof. A build ticket runs a job
+// that builds: not a gate, not a ticket with no job (a standing watcher that serves the line for as long as it watches), and not a
+// job of NOT_BUILD (an outcome's review, a metrics watch, a report, a filing). It is open until its stage is done or stopped, or
+// its intent closed or cancelled. `except`: ids that never lock (the proof's own repair tickets). A line with no open build ticket
+// under it is unlocked; one filed under it later locks it again until it is done.
+export const NOT_BUILD = ['review', 'posthog-watch', 'report', 'filing'];
+export function lockOf(children, line, except = new Set()) {
+  const open = (children ?? []).filter(t => t && !except.has(t.id) && isBuild(t) && [t.line].flat().includes(line) && !shut(t));
+  return { locked: open.length > 0, waitsFor: open.length };
+}
+const isBuild = t => typeof t.job === 'string' && t.job !== '' && !NOT_BUILD.includes(t.job) && t.kind !== 'gate';
+const shut = t => ['done', 'stopped'].includes(t.stage) || ['closed', 'cancelled'].includes(t.intent);
 
 // The proof's state from its check-ins and the time now. Pure. Options: locked (the build tickets under the line are not done) and
 // due (ms, the line's due date). Returns { state, reason, at? }: at is the check-in that met it, or that started the run that holds.
