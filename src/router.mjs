@@ -165,8 +165,13 @@ export const isGate = t => t?.kind === 'gate';
 // Urgent: the tracker's priority 1. It goes before every other ready ticket, whatever its lane, outcome or rank.
 const isUrgent = t => t.priority === 1;
 
-// Returns { place: Map(key -> { id, lane, order, home, done, tickets }), route(t) }; all: every ticket.
+// Returns { place: Map(key -> { id, lane, order, home, done, tickets }), route(t) }; all: every ticket. Built from the tickets and
+// outcomes tables alone, so for the board's own list it is kept in the read view until one of them changes: a tick asks for it five
+// times. Shared: read only.
 export function board(db, L, all = db.tickets()) {
+  return db.viewMemo && all === db.tickets() ? db.viewMemo(`board:${JSON.stringify(L)}`, ['tickets', 'outcomes'], () => placeAll(db, L, all)) : placeAll(db, L, all);
+}
+function placeAll(db, L, all) {
   const byKey = new Map();
   for (const t of all) { const k = outcomeKey(t); if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(t); }
   const rows = new Map(db.outcomes().map(o => [o.id, o]));
@@ -344,7 +349,9 @@ export function ideal(db, L) {
 // and walks the stop-sign links from scratch, which on a full board keeps the engine busy enough to starve its tick.
 export function holdContext(db, all = db.tickets()) {
   const view = db.board && all === db.tickets() ? db.board() : null; // the board view of this change, when the list is the board's
-  const ctx = { byId: view?.byId ?? new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), fixes: fixOutcomes(db), signs: new Map() };
+  const ctx = { byId: view?.byId ?? new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), fixes: fixOutcomes(db),
+    // The stop-sign and finished-blocker memos read tickets only, so the board view keeps them until a ticket changes.
+    signs: view ? (view.signs ??= new Map()) : new Map(), ...(view && { behind: (view.behind ??= new Map()) }) };
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
   ctx.noRepo = new Set(db.keyed('norepo:').map(e => e.ticket));

@@ -3,6 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { StatementSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 
@@ -88,6 +91,35 @@ test('a write from another connection or a rolled-back write is never answered f
   assert.equal(db.ticket('A').title, 'a', 'the rolled-back title is gone');
   db.raw.prepare(`UPDATE tickets SET title='c' WHERE id='A'`).run();
   assert.equal(db.ticket('A').title, 'c', 'a write past the api is seen');
+});
+
+test('a job writing a step and a run keeps the ticket and question reads in the view; a ticket write reads tickets again', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-view-'));
+  const path = join(dir, 'work.db'), db = open(path, { now: () => 1, log: () => {} });
+  try {
+    for (const id of ['A', 'B']) db.upsertTicket({ id, source: 'test', title: id.toLowerCase(), job: 'build', intent: 'open' });
+    db.addEntry({ ticket: 'A', kind: 'question', round: 1, key: 'q:A:1', body: { text: 'Which one?' } });
+    for (const id of ['A', 'B']) db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'm', ttl: 60_000, owner: 'me' });
+    const look = () => [db.tickets().map(t => t.title), db.openQuestion('A')?.round, db.entries('A', 'question').length];
+    look();
+    const job = open(path, { now: () => 2, log: () => {} }); // a job's own process
+    try {
+      job.setStep('A#1', 'build/work', 'running', { act: 'reading' });
+      job.noteAct('B#1', 'reading the code'); // the run row a running job writes
+      db.setStep('A#1', 'build/more', 'running', {}); // and one from this connection
+      let seen;
+      const counts = await reads(() => { seen = look(); });
+      assert.deepEqual(seen, [['a', 'b'], 1, 1]);
+      assert.equal(counts.tickets ?? 0, 0, `tickets read ${counts.tickets} times after a step and a run write`);
+      assert.equal(counts.entries ?? 0, 0, `entries read ${counts.entries} times after a step and a run write`);
+      assert.equal(db.run('B#1').act, 'reading the code', 'a read of the runs table sees the job\'s write');
+      job.upsertTicket({ id: 'B', source: 'test', title: 'renamed' });
+      const again = await reads(() => { seen = look(); });
+      assert.deepEqual(seen[0], ['a', 'renamed'], 'a ticket write is seen at once');
+      assert.equal(again.tickets, 1, 'the tickets table is read again once');
+      assert.equal(again.entries ?? 0, 0, 'the questions stay in the view');
+    } finally { job.close(); }
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('no zero-delay timer starts a new tick while nothing is due: a skipped event past its retry time is no deadline', async () => {

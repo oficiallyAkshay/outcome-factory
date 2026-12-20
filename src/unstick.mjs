@@ -25,12 +25,9 @@ const open = t => !!t && !settled(t) && !['closed', 'cancelled'].includes(t.inte
 export function unstick(db, L, adapters = {}, rules = {}) {
   const todo = [];
   const moving = applyAnswers(db, L, adapters, rules, todo);
-  const all = db.tickets();
-  const byId = new Map(all.map(t => [t.id, t]));
-  const kids = new Map();
-  for (const t of all) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
+  const all = db.tickets(), { byId, kids } = db.board(); // the board view of this ticket list: shared, read only
   const B = board(db, L, all);
-  settleRepoAsks(db, kids);
+  settleRepoAsks(db, byId, kids);
   if (rules.repos?.length) repoRule(db, L, B, { byId, kids, all, moving }, adapters, rules, todo);
   streamRule(db, L, B, { byId, kids }, adapters, rules, todo);
   parkedRule(db, L, B, { byId, kids, all }, adapters, rules, todo);
@@ -137,9 +134,9 @@ export const namedRepos = (t, repos) => {
 
 // An open "which repository" question on a ticket that now has a repository, or child tickets (an outcome, whose children carry the
 // repositories), closes with a note saying why: its cause is gone.
-function settleRepoAsks(db, kids) {
+function settleRepoAsks(db, byId, kids) {
   for (const id of db.openQuestionIds()) {
-    const t = db.ticket(id), n = kids.get(id)?.length ?? 0, q = t?.repo || n ? db.openQuestion(id) : null;
+    const t = byId.get(id), n = kids.get(id)?.length ?? 0, q = t?.repo || n ? db.openQuestion(id) : null;
     if (!q || !db.keyed(`unstick:${id}:${q.round}:repo`).length) continue;
     const why = t.repo ? `the ticket now has the repo:${t.repo} label` : `it now has ${n} child ticket${n === 1 ? '' : 's'}, so it is an outcome and its children name the repositories`;
     db.tx(() => {
@@ -233,7 +230,10 @@ const under = (id, top, idx) => { for (let t = idx.byId.get(id), hops = 0; t && 
 // Every listed, live outcome whose open work is all parked tickets under it asks once for that set, whether or not other work waits on it.
 // An outcome inside one that is itself all parked is left to the outer one: one question for the whole tree.
 function parkedRule(db, L, B, idx, adapters, rules, todo) {
-  const memo = new Map();
+  // Each ticket's leaves read tickets only, so the board view keeps them until a ticket changes (a tick on a live-size board spent a
+  // sixth of its time walking them again).
+  const view = db.board?.();
+  const memo = view?.byId === idx.byId ? (view.leaves ??= new Map()) : new Map();
   const stuck = new Map();
   for (const { id } of db.outcomes()) {
     const x = idx.byId.get(id);
@@ -269,7 +269,7 @@ function blockerRule(db, idx, adapters, rules, todo) {
     db.refreshStage(e.ticket);
   }
   for (const t of idx.all) {
-    if (!['new', 'ready'].includes(t.stage) || !open(t) || t.intent === 'held' || db.openQuestion(t.id)) continue;
+    if (!t.blockers?.length || !['new', 'ready'].includes(t.stage) || !open(t) || t.intent === 'held' || db.openQuestion(t.id)) continue;
     const b = (t.blockers ?? []).find(id => stuckOn(idx.byId.get(id)) && !db.keyed(`unstick:${t.id}:`).some(e => e.key.endsWith(':blocker') && setOf(e) === id));
     if (!b) continue;
     const x = idx.byId.get(b);

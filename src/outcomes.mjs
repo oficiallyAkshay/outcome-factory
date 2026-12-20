@@ -56,13 +56,15 @@ export function keyLines(db, { parentJob = REVIEW_JOB } = {}) {
     const body = stampKeys(t.body);
     if (body !== t.body) db.rebody(t.id, body);
   }
+  let v = db.board(); // the shared rows as of the last write, read again after each write here: read only
   for (const { id } of all) {
-    const t = db.ticket(id);
+    const t = v.byId.get(id);
     if (t.tie !== 'none' || !Number.isInteger(t.line) || db.kv(`keyed:${id}`) !== null) continue;
     const key = db.lines(t.outcome ?? t.parent).find(l => l.line === t.line)?.key;
     if (!key) continue;
     db.retitle(id, withKey(t.title, key));
     db.kv(`keyed:${id}`, '1');
+    v = db.board();
   }
 }
 
