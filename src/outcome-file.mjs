@@ -12,6 +12,7 @@
 // A repeat of the same key files nothing more: the head is recorded as made on the parent, each child on the head.
 import { fileChild, screenChildren } from './child.mjs';
 import { isGate } from './router.mjs';
+import { ended } from './board-facts.mjs';
 import { doneWhenDetail, stampKeys } from './stage.mjs';
 import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable, rootOf, filedKeys, isFiled, pathsOf } from './filing.mjs';
 
@@ -53,6 +54,8 @@ const isHeadNode = n => Array.isArray(n.children) && n.children.length > 0;
 // list a node serves (1 is the first). key: the idempotency key of the whole filing. candidates: the ids a reuse may name (the ones
 // the agent was shown); with none given, the engine lists them itself. Returns { head, children: [ids under the head], reused,
 // all: [every id filed], refused: [{ id, why }] }.
+// A plan tree is a session filing (src/child.mjs fileChild `session`): a review's agent session or the owner's pick shaped it, so its
+// tickets serve their lines, and the outcome it files is fully filed. Only the engine's own fixes carry the engine mark.
 export async function fileTree(db, adapters, rules, { key, parent, plan, source = null, answer = null, line = null, candidates = null, need = true, screened = false, beside = false, into = null, approved = false }) {
   if (!key || !parent || !text(plan?.title)) throw new Error('an outcome needs a key, a parent and a title');
   if (!isHeadNode(plan)) throw new Error('an outcome needs at least one child ticket');
@@ -110,7 +113,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     if (!head) {
       const repos = [...new Set(planLeaves(n).map(c => c.repo).filter(Boolean))];
       head = await fileChild(db, adapters, parentId, { key: headKey, title: text(n.title), body: headBody(n.goal ?? n.why, lines), job: adapters.tracker?.parentJob ?? 'review',
-        repo: n.repo ?? (repos.length === 1 ? repos[0] : null), ...(!n.repo && repos.length > 1 ? { noRepo: true } : {}) /* leaves in several repos: the head belongs to none, never to its parent's */, line: Number.isInteger(serve) && serve >= 1 ? serve : null, ...(after.length ? { blockers: after } : {}), ...(top && beside ? { under } : {}) });
+        repo: n.repo ?? (repos.length === 1 ? repos[0] : null), ...(!n.repo && repos.length > 1 ? { noRepo: true } : {}) /* leaves in several repos: the head belongs to none, never to its parent's */, line: Number.isInteger(serve) && serve >= 1 ? serve : null, ...(after.length ? { blockers: after } : {}), ...(top && beside ? { under } : {}), session: true });
     }
     all.push(head);
     // The head's own Done-when lines are the ones a child can serve; a reused head may hold the same line at another number.
@@ -128,7 +131,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
       if (isHeadNode(c)) ids[ck] = (await fileHead(c, head, line, false, reusedHeads.has(head))).head;
       else {
         ids[ck] = await fileChild(db, adapters, head, { key: c.K, title: text(c.title), body: `${text(c.body)}\n\n${doneSection(c.done)}`, repo: c.repo ?? null, line,
-          blockers, job: c.job ?? adapters.tracker?.defaultJob ?? 'build', ...(c.roles?.length ? { roles: c.roles } : {}) });
+          blockers, job: c.job ?? adapters.tracker?.defaultJob ?? 'build', ...(c.roles?.length ? { roles: c.roles } : {}), session: true });
         all.push(ids[ck]);
         if (c.covers?.length) db.addEntry({ ticket: ids[ck], kind: 'covers', key: `covers:${ids[ck]}`, body: { keys: c.covers, source } }); // "these 3 picks became 1 ticket"
       }
@@ -139,7 +142,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
 
   function afterOf(ids) {
     const no = new Set(skip);
-    return [...new Set((Array.isArray(ids) ? ids : []).map(text).filter(Boolean))].filter(id => { const t = db.ticket(id); return t && !no.has(id) && !isGate(t) && !['done', 'stopped'].includes(t.stage) && !['done', 'cancelled', 'closed'].includes(t.intent); });
+    return [...new Set((Array.isArray(ids) ? ids : []).map(text).filter(Boolean))].filter(id => { const t = db.ticket(id); return t && !no.has(id) && !isGate(t) && !ended(t); });
   }
   const done = await fileHead(tree, parent, line, true);
   // A new outcome at the top of a work stream sits behind the last outcome it waits on.
@@ -161,7 +164,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
 export async function filePicksUnder(db, adapters, rules, holder, leaves, { key, picks, line = null, screened = false }) {
   if (!screened) screenChildren(db, rules?.screen, holder, leaves.map(c => ({ title: text(c.title), body: `${text(c.body)}\n\n${doneSection(c.done)}` })));
   const from = new Map(picks.flatMap(p => (p.findings ?? []).map(f => [f.key, p]))), own = new Map(picks.flatMap(p => (p.findings ?? []).map(f => [f.key, f.line])));
-  const live = id => { const t = db.ticket(id); return !!t && !isGate(t) && !['done', 'stopped'].includes(t.stage) && !['done', 'cancelled', 'closed'].includes(t.intent); };
+  const live = id => { const t = db.ticket(id); return !isGate(t) && !ended(t); };
   const filed = filedKeys(db, holder);
   const fixes = [...new Set(filed.map(f => f.id))].filter(live).map(id => ({ id, repo: db.ticket(id).repo ?? null, paths: pathsOf(db.ticket(id).body) }));
   const n = db.lines(holder).length || doneWhenDetail(db.ticket(holder)?.body).length;
@@ -175,7 +178,7 @@ export async function filePicksUnder(db, adapters, rules, holder, leaves, { key,
     const audits = [...new Set(keys.map(k => from.get(k)?.ticket).filter(Boolean))].filter(live);
     const same = fixes.filter(f => f.repo === repo && paths.some(x => f.paths.includes(x))).map(f => f.id);
     const id = await fileChild(db, adapters, holder, { key: `${key}:${keyOf(c, i)}`, title: readable(c.title), body: `${text(c.body)}\n\n${doneSection(c.done)}`, ...(repo ? { repo } : {}), line: serve,
-      blockers: [...new Set([...audits, ...same])], job: c.job ?? adapters.tracker?.defaultJob ?? 'build', ...(c.roles?.length ? { roles: c.roles } : {}) });
+      blockers: [...new Set([...audits, ...same])], job: c.job ?? adapters.tracker?.defaultJob ?? 'build', ...(c.roles?.length ? { roles: c.roles } : {}), session: true });
     if (keys.length && !db.entries(id, 'covers').length) db.addEntry({ ticket: id, kind: 'covers', key: `covers:${id}`, body: { keys, source: audit ?? holder } });
     filed.push(...keys.map(k => ({ key: k, source: audit ?? holder, id })));
     fixes.push({ id, repo, paths });

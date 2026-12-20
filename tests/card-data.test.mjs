@@ -9,6 +9,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { assertValid } from '../src/schema.mjs';
+import { filed } from './fixtures/filed.mjs';
 
 const root = new URL('../', import.meta.url);
 async function serve(db, opts = {}) {
@@ -22,6 +23,7 @@ test('a ticket the review writes stores the Done-when line it serves, and the ch
   for (const tracker of ['local', 'fake']) { // every engine has a tracker: the local one when the config names none
     const db = open();
     goal(db);
+    filed(db, 'G-1'); // a review files its fixes only on a fully filed outcome
     let n = 0;
     const adapters = tracker === 'local' ? { tracker: local({ db }) }
       : tracker === 'fake' ? { tracker: { name: 'fake', create: async t => ({ id: `N-${++n}`, title: t.title, parent: t.parent, outcome: t.parent, job: 'build' }) } } : {};
@@ -29,9 +31,10 @@ test('a ticket the review writes stores the Done-when line it serves, and the ch
     const review = { verdict: 'more', result: 'r', lines: [{ line: 1, result: 'not met' }, { line: 2, result: 'not met' }],
       tickets: [{ title: 'Do one', body: 'b', line: 1 }, { title: 'Do two', body: 'b', line: 2, blockedBy: ['#1'] }, { title: 'Chore', body: 'b' }] };
     const out = await code['outcome.apply']({ db, run: 'G-1#1', ticket: db.ticket('G-1'), step: {}, outputs: { review } });
-    assert.deepEqual(out.made.map(id => db.ticket(id).line), [1, 2, null], `tracker ${tracker}`);
+    // A ticket the review names no line for is the engine's, and names the first line not met (src/child.mjs fileChild).
+    assert.deepEqual(out.made.map(id => db.ticket(id).line), [1, 2, 1], `tracker ${tracker}`);
     const kids = code['outcome.children']({ db, ticket: db.ticket('G-1') });
-    assert.deepEqual(kids.filter(k => k.kind !== 'lines').map(k => k.line).sort(), [1, 2, null].sort(), 'the review reads each child\'s line');
+    assert.deepEqual(kids.filter(k => k.kind !== 'lines' && out.made.includes(k.id)).map(k => k.line).sort(), [1, 2, 1].sort(), 'the review reads each child\'s line');
   }
 });
 

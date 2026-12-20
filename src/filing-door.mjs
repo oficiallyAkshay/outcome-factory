@@ -11,6 +11,9 @@ import { fileChild } from './child.mjs';
 import { crossingOf } from './ring.mjs';
 import { headBody, doneSection } from './outcome-file.mjs';
 import { privateWords, screenText } from './screen.mjs';
+import { ended, isGate, isOpenOutcome, holdsAsBlocker } from './board-facts.mjs';
+
+export { isOpenOutcome };
 
 // A fate says what the new outcome does with another open outcome of its work stream: keep (they do not touch), blocks (the new
 // outcome waits on it) or waits (it waits on the new outcome).
@@ -19,15 +22,9 @@ export const FATES = ['keep', 'blocks', 'waits'];
 export const PLAN_OUTCOME = 'plan:outcome';
 const planId = key => `plan:${key}`;
 const text = x => String(x ?? '').trim();
-const closed = t => !t || ['done', 'cancelled', 'closed'].includes(t.intent) || t.stage === 'done';
-const isGate = t => t?.kind === 'gate';
-
-// The one test of an open outcome, read by the work stream list (POST /api/filing) and by the fates: a real, open outcome head. Not
-// a gate, not closed, and its own outcome: a parent job, or a ticket with no parent that has children. A closed work ticket with an
-// open child is never one: its open child needs no fate, and the receipt names it in a note (checkPlan).
-export function isOpenOutcome(db, t, parentJob = 'review') {
-  return !!t && !isGate(t) && !closed(t) && (t.job === parentJob || (!t.parent && db.children(t.id).some(c => !isGate(c))));
-}
+const closed = ended;
+// The open outcome test (src/board-facts.mjs isOpenOutcome) is read by the work stream list (POST /api/filing), the fates and `into`.
+// A closed work ticket with an open child is never one: its open child needs no fate, and the receipt names it in a note (checkPlan).
 const lineText = l => (typeof l === 'string' ? text(l) : [text(l?.title), text(l?.detail)].filter(Boolean).join('\n'));
 
 // The plan's key: its own `key`, else a hash of the plan, so the same plan is the same filing.
@@ -88,13 +85,16 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
     if (!t.title) fault(planId(t.key), 'plan', 'has no title');
     for (const b of t.blockers) {
       const known = db.ticket(b);
-      if (!keys.has(b) && !p.tickets.some(x => x.key === b) && closed(known))
+      if (!keys.has(b) && !p.tickets.some(x => x.key === b) && !holdsAsBlocker(known))
         fault(planId(t.key), 'blocker', `waits on ${b}, which is no ticket of the plan and no open ticket`);
     }
   }
-  if (p.parent && !db.ticket(p.parent)) fault(PLAN_OUTCOME, 'plan', `the parent ${p.parent} is no ticket`);
+  // The parent holds the new outcome: it must be an open ticket, since nothing here opens a closed one again, and no question.
+  const above = p.parent && db.ticket(p.parent);
+  if (p.parent && !above) fault(PLAN_OUTCOME, 'plan', `the parent ${p.parent} is no ticket`);
+  else if (above && (closed(above) || isGate(above))) fault(PLAN_OUTCOME, 'plan', `the parent ${p.parent} is ${isGate(above) ? 'a question, not work' : 'closed'}: file under an open outcome, or with no parent`);
   const home = p.into && db.ticket(p.into);
-  if (p.into && closed(home)) fault(p.into, 'plan', `${p.into} is no open outcome`);
+  if (p.into && !isOpenOutcome(db, home, parentJob)) fault(p.into, 'plan', `${p.into} is no open outcome`);
   const outcome = home || { id: PLAN_OUTCOME, title: p.title, body: p.body, job: parentJob, parent: p.parent, repo: p.repo, intent: 'open',
     labels: [...(p.stream ? [`stream:${p.stream}`] : []), ...(p.repo ? [`repo:${p.repo}`] : [])] };
   const tickets = p.tickets.map(t => ({ id: planId(t.key), title: t.title, body: t.body, job: defaultJob, parent: outcome.id, outcome: outcome.id,
@@ -160,11 +160,11 @@ export async function fileFiling(db, adapters, plan, ctx = {}) {
     // The outcome. With no parent there is no ticket to hold its 'made' record, so the engine's own record holds it.
     got.outcome = p.into ?? db.kv(`${K}:outcome`) ?? await fileChild(db, adapters, p.parent, { key: `${K}:outcome`, title: p.title, body: p.body, job: tracker?.parentJob ?? 'review',
       ...(p.repo ? { repo: p.repo } : {}), ...(p.noRepo ? { noRepo: true } : {}), ...(p.stream ? { stream: p.stream } : {}),
-      blockers: p.fates.filter(f => f.fate === 'blocks').map(f => f.outcome) });
+      blockers: p.fates.filter(f => f.fate === 'blocks').map(f => f.outcome), session: true });
     db.kv(`${K}:outcome`, got.outcome);
     for (const t of c.order) {
       const blockers = t.blockers.map(b => got.tickets.get(b) ?? b);
-      got.tickets.set(t.key, await fileChild(db, adapters, got.outcome, { key: `${K}:${t.key}`, title: t.title, body: t.body, repo: t.repo, line: t.line, blockers, job: tracker?.defaultJob ?? 'build' }));
+      got.tickets.set(t.key, await fileChild(db, adapters, got.outcome, { key: `${K}:${t.key}`, title: t.title, body: t.body, repo: t.repo, line: t.line, blockers, job: tracker?.defaultJob ?? 'build', session: true }));
     }
     for (const f of p.fates) {
       if (f.fate === 'waits' && !db.ticket(f.outcome)?.blockers?.includes(got.outcome)) await tracker.block(got.outcome, f.outcome);

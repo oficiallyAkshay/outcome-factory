@@ -11,13 +11,14 @@ import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, appendLines } from './outcome-file.mjs';
 import { withKey, withProofRow, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
-import { ENGINE_LINE_TICKET } from './filing-check.mjs';
+import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
+import { ended } from './board-facts.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
 import { posthogLook } from './posthog-watch.mjs';
@@ -524,6 +525,16 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   }
   if (r.verdict === 'wait') return watchLook(db, run, ticket, judged, now, adapters, rules);
   if (r.verdict !== 'more') throw reask('the review gave no verdict: met, more, ask, files or wait', 'Your RESULT had no verdict. End with a verdict of met, more, ask, files or wait.');
+  // A review files its fix tickets only on an outcome that passes the filing check: each Done-when line not met has a session ticket.
+  // An engine ticket never fills an empty line (src/filing-check.mjs), so on a half-filed outcome the review files nothing, and the
+  // router holds the outcome until a session files the line (src/router.mjs holdReason). The owner's picks and a plan a session
+  // shaped (verdict files, above) are not the engine's fixes.
+  const empty = unservedLines(db.lines(ticket.id), db.children(ticket.id));
+  if (empty.length) {
+    const s = empty.length > 1;
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: `unfiled:${run}`, body: { text: `No ticket filed: this outcome is not fully filed. Line${s ? 's' : ''} ${empty.join(', ')} ${s ? 'have' : 'has'} no session ticket, and the engine never files ${s ? 'their' : 'its'} first work.` } });
+    return { verdict: 'more', made: [], keepOpen: true };
+  }
   // A review that wants more work and names no ticket does not fail: each line it found not met becomes one ticket, from the review's
   // own value and evidence for it, and serves that line. Its lines decide when none is not met: a line at wait is a wait, and a line
   // review whose lines are all met ticks them (its "more" was about other lines, whose open tickets are not its work). Only a whole
@@ -648,7 +659,7 @@ function laterOutcome(db, outcome, t) {
 // id, when it is an open outcome other than this one, not above it and not under it; else null.
 function laterHead(db, outcome, id) {
   const o = id ? db.ticket(id) : null;
-  if (!o || id === outcome || ['done', 'stopped'].includes(o.stage) || !(o.job === 'review' || db.children(id).some(c => c.kind !== 'gate')) || ancestorsOf(db, outcome).includes(id) || ancestorsOf(db, id).includes(outcome)) return null;
+  if (!o || id === outcome || ended(o) || !(o.job === 'review' || db.children(id).some(c => c.kind !== 'gate')) || ancestorsOf(db, outcome).includes(id) || ancestorsOf(db, id).includes(outcome)) return null;
   return id;
 }
 // Adds Done-when line `line` of `from` to `to` (when `to` has no line that reads the same) and returns { from: the line, line: its
