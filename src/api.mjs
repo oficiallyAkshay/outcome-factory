@@ -29,6 +29,7 @@ import { boardFacts } from './report.mjs';
 import { chat } from './chat.mjs';
 import { lineRow } from './db.mjs';
 import { lineTree, lineProofs } from './proof.mjs';
+import { lockOn } from './proof-look.mjs';
 import { checkFiling } from './filing-check.mjs';
 import { fileFiling } from './filing-door.mjs';
 
@@ -378,7 +379,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      const lines = lineProofs(db.lines(t.id), l => db.checkIns(t.id, l.line), db.now());
+      const lines = lineProofs(db.lines(t.id), l => db.checkIns(t.id, l.line), db.now(), l => lockOn(db, t.id, l));
       // An outcome's lines each carry why nothing of them runs (src/filing-check.mjs); one that fails the check says "Not fully filed".
       const check = lines.length && placeCtx().isHead(t) ? filingOf(t) : null, why = new Map((check?.lines ?? []).map(l => [l.line, l.reason]));
       const filing = check && !check.ok ? { text: check.text, lines: check.atFault } : null;

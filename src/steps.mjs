@@ -21,7 +21,7 @@ import { ended } from './board-facts.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
 import { posthogLook } from './posthog-watch.mjs';
-import { proofFaults, proveLines, clearFaults, lineStates, waitsOn } from './proof-watch.mjs';
+import { proofFaults, proveLines, clearFaults, lineStates, waitsOn, lockOn } from './proof-watch.mjs';
 import { shortOfTarget, readAfterRow } from './proof.mjs';
 import { asksOwner } from './roles.mjs';
 import { shapeFaults, fillShape, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
@@ -355,8 +355,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     for (const [fp, text] of await releasedFixes(db, ticket.id, t => adapters.githubFor?.(t) ?? adapters.github, policy, now)) why.set(fp, text);
     db.tx(() => {
       // Each reading a line's look returns is one check-in, dated when its proof was made (src/db.mjs addCheckIns), stored before the
-      // lines are judged: a proof line's state is the engine's, from its readings (src/proof-watch.mjs lineStates).
-      for (const l of r.lines ?? []) if (l?.readings?.length && !unread.has(l.line)) { db.addCheckIns(ticket.id, l.line, l.readings); clearFaults(db, ticket.id, l, 'read'); }
+      // lines are judged: a proof line's state is the engine's, from its readings (src/proof-watch.mjs lineStates). A line locked by
+      // an open build ticket under it takes no check-in.
+      for (const l of r.lines ?? []) if (l?.readings?.length && !unread.has(l.line) && !lockOn(db, ticket.id, l).locked) { db.addCheckIns(ticket.id, l.line, l.readings); clearFaults(db, ticket.id, l, 'read'); }
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy, lineStates(db, ticket.id, now), db.run(run)?.started ?? now)) : db.lines(ticket.id);
       // A line the review found needing proof with no Proof row gets the row it wrote, under the line in the outcome's text
       // (sent to the tracker by the next tick): the next look measures it.

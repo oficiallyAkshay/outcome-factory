@@ -336,15 +336,18 @@ export function lateAt(spec, samples, { since = null, grace = graceOf(spec), res
 // `proofState` (lineState counted from its mark as the engine counts it: late and failed are two states), `nextCheck` (ms: a Clock
 // line's next scheduled time, not that time plus its grace (owner, 2026-12-19), else the stored next look of a line at wait; null for a met line and an Event line,
 // which is checked when its event comes) and `parents` (the numbers of the lines its After row names). A line with no proof gives
-// samples [], proofState null and parents from its After row.
-export function lineProofs(lines, samplesOf, now) {
+// samples [], proofState null and parents from its After row. `locked` and `waitsFor` (from lockOf, src/proof-look.mjs lockOn): the
+// proof is locked while waitsFor build tickets under the line are open; a locked line is never due (nextCheck null) and needs proof.
+export function lineProofs(lines, samplesOf, now, lockOf = () => ({ locked: false, waitsFor: 0 })) {
   const tree = lineTree(lines);
   return lines.map((l, i) => {
-    const from = l.mark?.from ?? null;
+    const from = l.mark?.from ?? null, { locked, waitsFor } = lockOf(l);
     const samples = l.proof ? samplesOf(l).map(({ line, ...s }) => s) : [];
-    const proofState = l.proof ? lineState(l.proof, samples.filter(x => from == null || x.made > from), now, { since: from ?? l.mark?.since ?? now, paused: l.state === 'met' }) : null;
+    const proofState = !l.proof ? null : locked && l.state !== 'met'
+      ? { state: 'needs proof', count: 0, needed: lineState(l.proof, [], now)?.needed ?? null, reason: `waits for ${waitsFor} build ticket${waitsFor > 1 ? 's' : ''} under it to be done` }
+      : lineState(l.proof, samples.filter(x => from == null || x.made > from), now, { since: from ?? l.mark?.since ?? now, paused: l.state === 'met' });
     const s = l.proof?.trigger?.type === 'Clock' ? l.proof.trigger.schedule : null;
-    const nextCheck = l.state === 'met' || l.proof?.trigger?.type === 'Event' ? null : s ? nextClock(s, now) : l.state === 'wait' ? l.next ?? null : null;
-    return { ...l, samples, proofState, nextCheck, parents: tree[i].parents };
+    const nextCheck = l.state === 'met' || locked || l.proof?.trigger?.type === 'Event' ? null : s ? nextClock(s, now) : l.state === 'wait' ? l.next ?? null : null;
+    return { ...l, samples, proofState, nextCheck, parents: tree[i].parents, locked, waitsFor };
   });
 }
