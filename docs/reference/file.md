@@ -29,6 +29,8 @@ The plan is JSON:
   repository the engine runs, the outcome is in a work stream, every blocker exists, and every other open outcome of the work
   stream has a fate (`keep`, `blocks` or `waits`). A ticket that waits on a ticket of another outcome is a fault that names the
   outcome link to use. A plan that fails writes nothing; the command prints each fault and exits 1.
+- A plan with `"into": "<outcome id>"` in place of `outcome` adds its tickets to that open outcome, in the outcome's own team, with no
+  new outcome and no fates.
 - A plan that passes is filed whole: the outcome, each ticket on its line in blocker order, and the fates.
 - The same plan sent again files nothing twice. When the tracker fails part way, the receipt shows what is done and what is
   not; send the same plan again to finish it, with no copy.

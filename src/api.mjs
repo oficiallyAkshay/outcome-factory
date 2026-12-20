@@ -309,7 +309,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const door = async plan => {
     if (!tracker?.create) throw httpError(409, 'this engine has no tracker to file in');
     let read = { team: null, labels: null };
-    try { if (tracker.labels) read = await tracker.labels(); }
+    // A plan with `into` files in that outcome's team, so the labels are read for that team (the default team's labels are not its own).
+    const homeTeam = plan?.into ? db.ticket(String(plan.into).trim())?.team ?? undefined : undefined;
+    try { if (tracker.labels) read = await tracker.labels(homeTeam); }
     catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
     const byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l])), parentJob = tracker.parentJob ?? outcomeJob ?? REVIEW_JOB;
     const all = db.tickets(), B = board(db, L, all), keys = Object.keys(repos ?? {});
