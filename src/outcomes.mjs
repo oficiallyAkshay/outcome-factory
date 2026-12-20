@@ -48,7 +48,12 @@ export function isOutcomeHead(t, runbooks = {}) {
 // Every Done-when line of an open outcome carries a key, and a child tied before its line had a key gets that key in its title,
 // once (a later hand edit that takes it off is his). src/child.mjs still files such a child: one filed with a line under an outcome
 // whose lines have no keys yet keeps the line and a title with no key. Both are stored at once and sent to the tracker by sendKeys.
-export function keyLines(db, { parentJob = REVIEW_JOB } = {}) {
+export function keyLines(db, opts = {}) {
+  // It reads tickets and lines only (and its own keyed: marks), so a pass after one that wrote nothing, with neither table written
+  // since, would write nothing too: the read view keeps that pass until one of them changes (each tick asks, a job's step writes neither).
+  return db.viewMemo ? db.viewMemo(`keyLines:${opts.parentJob ?? REVIEW_JOB}`, ['tickets', 'lines'], () => keyAll(db, opts)) : keyAll(db, opts);
+}
+function keyAll(db, { parentJob = REVIEW_JOB } = {}) {
   const all = db.tickets(), parents = new Set(all.map(t => t.parent).filter(Boolean));
   for (const t of all) {
     if (settled(t) || isGate(t) || !(parents.has(t.id) || t.job === parentJob)) continue;
@@ -66,6 +71,7 @@ export function keyLines(db, { parentJob = REVIEW_JOB } = {}) {
     db.kv(`keyed:${id}`, '1');
     v = db.board();
   }
+  return true;
 }
 
 // The titles and texts the engine changed, sent to the tracker. A ticket the tracker does not own (the app's) needs no send.
