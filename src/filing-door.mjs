@@ -19,6 +19,15 @@ export const FATES = ['keep', 'blocks', 'waits'];
 export const PLAN_OUTCOME = 'plan:outcome';
 const planId = key => `plan:${key}`;
 const text = x => String(x ?? '').trim();
+const closed = t => !t || ['done', 'cancelled', 'closed'].includes(t.intent) || t.stage === 'done';
+const isGate = t => t?.kind === 'gate';
+
+// The one test of an open outcome, read by the work stream list (POST /api/filing) and by the fates: a real, open outcome head. Not
+// a gate, not closed, and its own outcome: a parent job, or a ticket with no parent that has children. A closed work ticket with an
+// open child is never one: its open child needs no fate, and the receipt names it in a note (checkPlan).
+export function isOpenOutcome(db, t, parentJob = 'review') {
+  return !!t && !isGate(t) && !closed(t) && (t.job === parentJob || (!t.parent && db.children(t.id).some(c => !isGate(c))));
+}
 const lineText = l => (typeof l === 'string' ? text(l) : [text(l?.title), text(l?.detail)].filter(Boolean).join('\n'));
 
 // The plan's key: its own `key`, else a hash of the plan, so the same plan is the same filing.
@@ -64,10 +73,11 @@ function order(tickets, fault) {
 // (a ticket with no title, two tickets with one key, a blocker that is no plan ticket and no open ticket, a fate for each other open
 // outcome of the work stream, the private-word screen). ctx:
 //  - streamsFor(outcome, tickets): the streamOf function of the board with those tickets added (src/filing-check.mjs ctx.streamOf).
-//  - openOutcomes(stream): the ids of the open outcomes of that work stream.
+//  - inStream(stream): the ids placed in that work stream; those that pass isOpenOutcome each need a fate, and the open children of a
+//    closed one there are named in a note.
 //  - repos, labels, team: as the filing check reads them. screen: the config's screen rules.
 // Returns { key, ok, faults, notes, shaped, order }.
-export function checkPlan(db, plan, { streamsFor = () => () => null, openOutcomes = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build' } = {}) {
+export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build' } = {}) {
   const key = planKey(plan), p = shapePlan(plan), extra = [];
   const fault = (ticket, rule, text) => extra.push({ ticket, rule, text });
   if (!p.tickets.length) fault(PLAN_OUTCOME, 'plan', 'the plan has no ticket');
@@ -78,13 +88,13 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, openOutcome
     if (!t.title) fault(planId(t.key), 'plan', 'has no title');
     for (const b of t.blockers) {
       const known = db.ticket(b);
-      if (!keys.has(b) && !p.tickets.some(x => x.key === b) && !(known && !['done', 'cancelled', 'closed'].includes(known.intent) && known.stage !== 'done'))
+      if (!keys.has(b) && !p.tickets.some(x => x.key === b) && closed(known))
         fault(planId(t.key), 'blocker', `waits on ${b}, which is no ticket of the plan and no open ticket`);
     }
   }
   if (p.parent && !db.ticket(p.parent)) fault(PLAN_OUTCOME, 'plan', `the parent ${p.parent} is no ticket`);
   const home = p.into && db.ticket(p.into);
-  if (p.into && (!home || ['done', 'cancelled', 'closed'].includes(home.intent) || home.stage === 'done')) fault(p.into, 'plan', `${p.into} is no open outcome`);
+  if (p.into && closed(home)) fault(p.into, 'plan', `${p.into} is no open outcome`);
   const outcome = home || { id: PLAN_OUTCOME, title: p.title, body: p.body, job: parentJob, parent: p.parent, repo: p.repo, intent: 'open',
     labels: [...(p.stream ? [`stream:${p.stream}`] : []), ...(p.repo ? [`repo:${p.repo}`] : [])] };
   const tickets = p.tickets.map(t => ({ id: planId(t.key), title: t.title, body: t.body, job: defaultJob, parent: outcome.id, outcome: outcome.id,
@@ -101,11 +111,17 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, openOutcome
   for (const f of p.fates) {
     const t = db.ticket(f.outcome);
     if (!FATES.includes(f.fate)) fault(PLAN_OUTCOME, 'fate', `the fate of ${f.outcome || '(no outcome)'} is "${f.fate}": give one of ${FATES.join(', ')}`);
-    else if (!t || ['done', 'cancelled', 'closed'].includes(t.intent) || t.stage === 'done') fault(PLAN_OUTCOME, 'fate', `${f.outcome || '(no outcome)'} is no open outcome`);
+    else if (!isOpenOutcome(db, t, parentJob)) fault(PLAN_OUTCOME, 'fate', `${f.outcome || '(no outcome)'} is no open outcome`);
     else fated.set(f.outcome, f.fate);
   }
   const filed = db.kv(`filing:${key}:outcome`); // this plan's own outcome, from an earlier send
-  for (const id of stream ? openOutcomes(stream) : []) if (!fated.has(id) && id !== p.parent && id !== filed) fault(PLAN_OUTCOME, 'fate', `${id} is an open outcome of work stream ${stream} with no fate: keep, blocks or waits`);
+  const seen = [];
+  for (const id of stream ? inStream(stream) : []) {
+    const t = db.ticket(id);
+    if (isOpenOutcome(db, t, parentJob)) { if (!fated.has(id) && id !== p.parent && id !== filed) fault(PLAN_OUTCOME, 'fate', `${id} is an open outcome of work stream ${stream} with no fate: keep, blocks or waits`); }
+    else if (t && closed(t)) for (const c of db.children(id)) if (!isGate(c) && !closed(c))
+      seen.push({ ticket: c.id, rule: 'fate', text: `${c.id} is open under ${id}, which is closed: it needs no fate, read it` });
+  }
   const ordered = order(p.tickets, fault);
   // One screen over every text the filing writes; the owner's own tracker (screen.tracker false) is not screened.
   if (screen?.tracker !== false) {
@@ -113,7 +129,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, openOutcome
     for (const h of hits.flatMap(s => s.lines)) fault(h.path === 'outcome' ? PLAN_OUTCOME : h.path, 'screen', 'holds a word of the private word list');
   }
   const faults = [...checked.faults, ...extra];
-  return { key, ok: !faults.length, faults, notes: checked.notes, shaped: p, order: ordered };
+  return { key, ok: !faults.length, faults, notes: [...checked.notes, ...seen], shaped: p, order: ordered };
 }
 
 // The receipt: each row of the plan as done or not done, each ticket's id, and what the first ticket waits on.
@@ -136,7 +152,7 @@ function receipt(key, p, got, error = null) {
 // Returns { status: 'refused' | 'filed' | 'partial', faults, notes, receipt }.
 export async function fileFiling(db, adapters, plan, ctx = {}) {
   const tracker = adapters.tracker;
-  const c = checkPlan(db, plan, { ...ctx, parentJob: tracker?.parentJob ?? 'review', defaultJob: tracker?.defaultJob ?? 'build' });
+  const c = checkPlan(db, plan, { ...ctx, parentJob: ctx.parentJob ?? tracker?.parentJob ?? 'review', defaultJob: tracker?.defaultJob ?? 'build' });
   const got = { outcome: null, tickets: new Map(), fates: new Set() };
   if (!c.ok) return { status: 'refused', faults: c.faults, notes: c.notes, receipt: receipt(c.key, c.shaped, got) };
   const p = c.shaped, K = `filing:${c.key}`;
