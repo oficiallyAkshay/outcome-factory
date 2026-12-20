@@ -5,6 +5,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { ruling, raise, titleBody } from './questions.mjs';
 import { dueOf as dateOf } from './due.mjs';
 import { fileChild } from './child.mjs';
+import { writeFix, rawBelow } from './fixes.mjs';
 import { nextClock, readRow, producerFault, cadenceFault } from './proof.mjs';
 import { holdsNoWork } from './stage.mjs';
 
@@ -178,7 +179,6 @@ export function rootOf(fs) {
     // An unknown cause has no repair: its fix records what the next report must name.
     fix: confidence === 'unknown' ? (fix && /^record\b/i.test(fix) ? fix : RECORD) : fix };
 }
-const rawBelow = (text, reports) => [text, '', 'Raw reports:', ...reports.map(x => `- ${x}`)].join('\n');
 export function questionOf(fs) {
   const t = totalOf(fs), r = rootOf(fs), [first] = fs, kinds = new Set(fs.map(kindOf)), kind = kinds.size === 1 ? [...kinds][0] : null;
   const report = [plural(fs.length, kind ? `${kind} report` : 'report'), ...(t.impact ? [plural(t.impact.events, 'event'), plural(t.impact.installs, 'install')] : [`measure ${t.measure}`])].join(', ');
@@ -436,10 +436,10 @@ async function fileAnswers(db, adapters, owed) {
     const all = fs.length ? fs : [db.findings(watcher).find(x => x.fingerprint === es[0].body.fingerprint)].filter(Boolean);
     if (r.choice === SKIP) { const at = totalOf(all); for (const f of all) setFinding(db, watcher, f.fingerprint, { state: 'skipped', at }); }
     else if (all.length) {
-      // The fix ticket carries the four lines of the question (its cause and its fix), then the raw reports.
+      // The fix ticket carries the four lines of the question (its cause and its fix), then the raw reports, through the one fix
+      // writer (src/fixes.mjs): a finding whose fix ticket is still open joins it.
       const { name, lines, reports } = questionOf(all);
-      const body = rawBelow([...lines, r.words ? `The owner wrote: ${r.words}` : null, `Found by the watch of ${watcher}.`].filter(Boolean).join('\n'), reports);
-      const fix = await fileChild(db, adapters, outcome, { title: `Fix: ${name}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', key: `fix:${ask}` });
+      const { id: fix } = await writeFix(db, adapters, 'watcher', { watcher, outcome, ask, name, lines, reports, words: r.words, fingerprints: all.map(x => x.fingerprint) });
       for (const x of all) setFinding(db, watcher, x.fingerprint, { state: 'fixing', fix });
     }
     db.tx(() => { db.setIntent(ask, 'closed', adapters.tracker?.name); db.addEntry({ ticket: watcher, kind: 'note', key: done, body: { text: `The owner answered ${r.choice ?? 'in words'} on ${all.map(x => x.fingerprint).join(', ')}.` } }); });
