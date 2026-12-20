@@ -131,6 +131,13 @@ after itself) is stored as `after: { reason }` on each line it holds, such as
 `the After rows make a cycle: a after b after a`. `GET /api/outcomes/:id/lines` gives the tree of lines: `[{ line, key, text, parents,
 children, reason? }]`, with `parents` the numbers of the lines its After row names and `children` the lines that name it; a refused row gives no
 parents and its `reason`. 404 when the outcome is unknown.
+Three writers put After rows on an outcome's lines, each in the words of `AFTER_FORM` (src/proof.mjs). The planner (`POST /api/planner`
+and the intake) ends a line another line needs with ` [key]` and writes `After: <key>` on its own row in the dependent line's string.
+The filing review does the same on a new head's lines; `planErrors` refuses a row that names a key none of the head's lines has (its own
+`[key]`, or the one the engine stamps from its first words), its own line, or a ring. The outcome review's `lines` item carries each line's
+`key` and `after`; the review gives `afterRow` (the keys) on a line with no After row, the engine writes `After: <keys>` under that line,
+and a row that names an unknown key, its own line or a ring sends the review back once with the reason. An `afterRow` on a line that
+already has an After row is left out.
 A proof line is measured, never judged: the look gives its `readings` and `next` and may leave out `result`, and a result of met on it
 is sent back. A look that finds a line with no Proof row that merged code alone cannot prove gives that line `proofRow` (the text after
 `Proof:`); the engine writes it under the line in the outcome's text. Once after this change, the engine audits every open outcome

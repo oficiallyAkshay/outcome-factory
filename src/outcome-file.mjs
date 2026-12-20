@@ -19,7 +19,8 @@ export const FALLBACK_DONE = 'The problem described above no longer occurs, and 
 const text = x => String(x ?? '').trim();
 // A Done-when line is a short title, and may carry one sentence of detail after a line break ("Site matches main\nThe live
 // site serves the files main has."): the title is the item, the detail its indented row (src/stage.mjs reads it as the description).
-export const lineTitle = l => text(l).split('\n')[0].trim();
+// A line's own `[key]` (one another line's After row names) is no part of its title.
+export const lineTitle = l => text(l).split('\n')[0].replace(/\s*\\?\[[a-z0-9][a-z0-9-]*\\?\]\s*$/, '').trim();
 // A Proof or After row (src/proof.mjs) keeps its own row, so it still starts its line.
 const ROW = /^(Proof|After):/i;
 const lineRows = l => {
