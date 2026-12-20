@@ -23,7 +23,7 @@ import { proofAuditStep, producerPassStep, cadencePassStep, DONE_KEY } from './p
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
-import { REPORT_JOB, reportsDue, reportStarted, wantReport } from './report.mjs';
+import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT } from './error-kind.mjs';
 
@@ -664,6 +664,8 @@ export function createController(db, cfg) {
     if (!runbooks[REPORT_JOB]) return 0;
     const open = db.openRuns(), busy = new Set(open.map(r => r.ticket));
     let n = 0, working = open.filter(r => r.job === REPORT_JOB && r.state !== 'waiting').length, route;
+    const asked = askConstraints(db, { parentJob: adapters.tracker?.parentJob ?? 'review' }); // once: past reports get their Constraints
+    if (asked) log(`${asked} saved report${asked === 1 ? '' : 's'} asked for again: each leaves out a constraint of its outcome`);
     for (const id of reportsDue(db, { parentJob: adapters.tracker?.parentJob ?? 'review' })) {
       if (working >= MAX_REPORTS) break;
       if (busy.has(id)) continue;

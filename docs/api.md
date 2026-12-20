@@ -237,6 +237,16 @@ and metrics the report shape allows: a report with any other is refused when it 
 the time its value was read, and `stale`. A source that fails or gives no answer in 15 seconds keeps the saved value and
 its saved `read`, with `stale: true` and the `error`; the other measures still load.
 Nothing read is saved: no cache outlives the request. No report: `404`.
+Its `work` holds six counts, read from the board on every call and when the report is saved: `ticketsDone` (child
+tickets done), `filed` (child tickets an engine run filed while the outcome ran: a later review round, a watch or a chat
+ask, not the plan's, nor those of the first review round that filed when the outcome had no plan), `fixes` (the items of the report's `fixes` list), `reviews` (the outcome's review runs), `cancelled` (child
+tickets cancelled and not done) and `outcomesFiled` (new outcomes filed by the outcome or its child tickets).
+Its `constraints` (`{text, result}`) list the owner's orders: the rulings of the outcome's ticket text (its `## Rulings` bullets)
+and his notes on the outcome and its child tickets that the engine read as instructions, each with whether it held and why; an order the report's agent left out after one send-back has the result
+"Not checked: the report did not say whether this held.". An outcome with no order may have no `constraints`.
+Its `buildingMs`, read from the board the same way, is the time the runs of the outcome and its child tickets worked, from
+each start to its end, overlaps counted once and the report's own runs left out. The release the header shows is the first of
+`changed.releases` (`package`, `version`), which the report's agent reads from npm or GitHub.
 
 ## Notes
 
@@ -373,6 +383,12 @@ A build whose change can be seen (it says `"seen": true`, or its branch changes 
 `"images"` (screenshots of the built app, the audit's picture check) and, when the ticket or an outcome above it has a `Mock:`
 line, `"mock"` (one line per difference, or `["matches"]`). A done without them is sent back once; then the run fails as
 blocked. The screenshots go on the ticket and in the pull request body, never into the repository.
+
+An outcome review's line about something seen (a `Mock:` row under it, `"seen": true` on its entry, or a line that names a
+screen part when the outcome has a mock) gives `"screens"`: one reading for each state of the mock, `{state, image, card:
+"live"|"seeded", differences}` or `{state, notChecked}`. A met with no screenshot, with a state not read, or with a state not
+checked is sent back once. A difference sets the line not met and files a fix ticket under it. The screenshots are kept on the
+outcome and named in the line's evidence.
 
 Each document attached to a question gets a version per ticket and file name: `version` (1, 2, ...), `date` (`YYYY-MM-DD`)
 and `change` (one line on what changed, from the agent's `"change"`; `First version` for v1). The same bytes asked again keep

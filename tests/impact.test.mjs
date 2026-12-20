@@ -46,6 +46,41 @@ test('each impact measure is read from its source on every call, with a read tim
   } finally { srv.close(); }
 });
 
+test('a report saved with other work counts opens with the six counts of the design, read from the board', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'OUT-1', source: 's', title: 'Ship it', job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'K1', source: 's', parent: 'OUT-1', title: 'Cut', job: 'build', intent: 'cancelled' });
+  db.upsertTicket({ id: 'K2', source: 's', parent: 'OUT-1', title: 'Add', job: 'build', intent: 'open' });
+  db.addEntry({ ticket: 'OUT-1', kind: 'made', key: 'file:OUT-1:a', body: { id: 'K1' } }); // the plan
+  db.addEntry({ ticket: 'OUT-1', kind: 'made', key: 'made:r1:0', body: { id: 'K2' } }); // with a plan, the first round files on the way
+  db.saveReport({ ...report(), work: { tickets: 3, pullRequests: 2, runs: 7 }, fixes: [{ text: 'A fix.' }] });
+  const { srv, base } = await serve(db, { impactReaders: { npm: async () => 1, github: async () => 1, runlog: async () => 1 } });
+  try {
+    const { work } = await (await fetch(`${base}/api/reports/OUT-1`)).json();
+    assert.deepEqual(work, { ticketsDone: 0, filed: 1, fixes: 1, reviews: 0, cancelled: 1, outcomesFiled: 0 });
+  } finally { srv.close(); }
+});
+
+test('a report opens with the building time its runs worked, overlaps once and its own report run left out, and the release it published', async () => {
+  let clock = Date.parse('2026-12-10T00:00:00Z');
+  const db = open(':memory:', { now: () => clock });
+  const H = 3600e3, run = (id, ticket, job, start, end) => {
+    clock = Date.parse('2026-12-10T00:00:00Z') + start * H; db.startRun({ id, ticket, job });
+    clock = Date.parse('2026-12-10T00:00:00Z') + end * H; db.moveRun(id, ['running'], 'done');
+  };
+  db.upsertTicket({ id: 'OUT-1', source: 's', title: 'Ship it', job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'K1', source: 's', parent: 'OUT-1', title: 'Build', job: 'build', intent: 'open' });
+  db.upsertTicket({ id: 'K2', source: 's', parent: 'OUT-1', title: 'Publish', job: 'build', intent: 'open' });
+  run('b1', 'K1', 'build', 0, 2); run('b2', 'K2', 'build', 1, 3); run('v1', 'OUT-1', 'review', 10, 11); run('rp', 'OUT-1', 'report', 20, 30);
+  db.saveReport({ ...report(), changed: { releases: [{ package: 'poolshark', version: '0.1.0' }] } });
+  const { srv, base } = await serve(db, { impactReaders: { npm: async () => 1, github: async () => 1, runlog: async () => 1 } });
+  try {
+    const r = await (await fetch(`${base}/api/reports/OUT-1`)).json();
+    assert.equal(r.buildingMs, 4 * H, 'b1 and b2 overlap in hours 1 to 2: 3 h, plus the 1 h review; the report run is not building');
+    assert.deepEqual(r.changed.releases, [{ package: 'poolshark', version: '0.1.0' }]);
+  } finally { srv.close(); }
+});
+
 test('a failing source gives its saved value marked stale with the error, and the other measures still load', async () => {
   const db = open();
   db.saveReport(report());

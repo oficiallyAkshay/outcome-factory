@@ -4,13 +4,14 @@ import { exec } from '../adapters/exec.mjs';
 import { raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
-import { keep } from './pictures.mjs';
+import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, appendLines } from './outcome-file.mjs';
 import { withKey, withProofRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
-import { screenLines, mockLines } from './seen-build.mjs';
+import { screenLines, mockLines, hasMock } from './seen-build.mjs';
+import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
@@ -294,6 +295,17 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
   const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, new Set(db.lines(ticket.id).filter(l => l.proof).map(l => l.line)));
   if (faults.length) throw reask(`the review's answer has the wrong shape: ${faults.join('; ')}`, `The engine refused the shape of your answer: ${faults.join('; ')}. Each line gives "result": met, wait or not met; a wait also gives "next" (minutes until the next look), "value" and "method"; a line not met with no ticket gives "waits". Send the whole RESULT line again.`);
+  // A line about something seen is met only on screenshots of the live app beside the approved mock, one for each state of the
+  // mock (src/seen-review.mjs): a met without them goes back; a difference keeps the line open and files its fix ticket.
+  if (!only && r.lines?.length) {
+    const stored = db.lines(ticket.id), outcomeMock = hasMock(db, ticket);
+    const dir = r.lines.some(l => Array.isArray(l?.screens) && l.screens.length) ? (await adapters.agent?.dir?.({ run, ticket })) ?? null : null;
+    const seen = seenLineFaults(r, stored, { outcomeMock, kept: image => isRef(image) || !!keep(db, dir, image) });
+    if (seen.length) throw reask(`the review's seen line has no comparison with the mock: ${seen.join('; ')}`, SEEN_LINE_BACK(seen));
+    const settled = settleSeen(db, dir, r, stored, { outcomeMock, repoOf: n => lastRepoOf(db, ticket.id, n, rules.repos) });
+    r = settled.r;
+    for (const s of settled.screens) db.addEntry({ ticket: ticket.id, kind: 'note', key: `screens:${run}:${s.line}`, body: { text: `Line ${s.line} beside the approved mock: ${s.screens.length} screenshot${s.screens.length > 1 ? 's' : ''}, ${s.screens.reduce((n, x) => n + x.differences.length, 0)} difference(s).`, line: s.line, screens: s.screens } });
+  }
   // A Proof row or readings the engine cannot read go back once with the reason; after that each is one alarm, the line's readings
   // are not kept and its proof mark stays as it was (src/proof-watch.mjs). A fault already raised is not sent back again.
   const proofs = only ? [] : proofFaults(r, db.lines(ticket.id), ticket.id), raised = proofs.filter(f => !db.alarmed(f.key).count);

@@ -1,0 +1,1 @@
+A done report's Constraints now also list the rulings of the outcome's ticket text (its `## Rulings` bullets). Past reports get them too: once, the engine asks again for each saved report that leaves out a constraint of its outcome, and `report missing` lists such a report as invalid until it is written again.
