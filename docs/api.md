@@ -209,7 +209,8 @@ any other event name is not scheduled). A proof is locked while a build ticket u
 time comes, counted from the unlock. An event is due when it arrives after the proof's last check, read from the events the engine
 already stores: a ticket read as closed (`ticket-done`), `pr.merged`, `check.finished`, `release.published` (any ticket), a run that
 ended (`run-ended`), and two the engine writes: `proof.met` (a proof line turned met, once per line) and `report.landed` (a done
-report was saved). Both name the outcome as their ticket. A proof with a lock and a `proof-met` trigger waits for the later of the
+report was saved). Both name the outcome as their ticket, and both are stored as handled: no event handler reads them and
+nothing wakes for them. The scheduler reads only the lines that carry a proof, never the whole board's lines. A proof with a lock and a `proof-met` trigger waits for the later of the
 two. Each outcome has at most one pending check: a proof that falls due while it is pending adds nothing, and `checkEnded(db,
 outcome)` ends it. The engine's timer wakes for the earliest due clock of an outcome with no pending check. No webhook or public
 address is needed; webhooks only make the events come sooner.
