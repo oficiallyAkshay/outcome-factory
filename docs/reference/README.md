@@ -16,6 +16,7 @@ One page per command of the `outcome-factory` CLI.
 | [runbook](runbook.md) | Checks that every named step, wait, runbook and filed blocker exists and that there are no cycles. |
 | [workflow](workflow.md) | A dry run of a workflow: prints its tree and the tickets it would file, with the parameters filled in. |
 | [lanes](lanes.md) | Lists the lanes with their mode, slots and what each one takes. |
+| [memory](memory.md) | Prints the resident memory of serve, the app, its web view and each job's wrapper, agent and tool servers, by part. |
 | [lane](lane.md) | Sets one lane's mode in the config. |
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
 | [report](report.md) | Writes the done report of one closed outcome again; lists and backfills the closed outcomes with no report. |

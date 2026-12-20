@@ -1,0 +1,1 @@
+New `outcome-factory memory` command: it walks the process tree of serve and the app and prints the resident memory by part (serve, the app window, its web view, and for each job its wrapper, agent, tool servers, agent commands and helpers), and names the 3 biggest parts. The readings at idle, with 2 jobs and with full slots are in `docs/reports/memory.md`.
