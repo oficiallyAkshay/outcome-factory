@@ -110,6 +110,31 @@ function blockHold(db, t, ctx) {
     if (up.length) return { code: 'blocked', text: `its outcome ${a.id} is blocked by ${named(up)}`, open: up, outcome: a.id };
     p = a.parent;
   }
+  // A link between tickets of two outcomes, such as one added by hand in the tracker, is read as a link between those outcomes: the
+  // engine cannot stop such a link, so it starts nothing early on one. Everything under the waiting outcome holds until that blocker is done.
+  const top = id => { let x = get(id); for (let n = 0; x?.parent && get(x.parent) && n < 50; n++) x = get(x.parent); return x?.id ?? id; };
+  const root = top(t.id), memo2 = ctx ? (ctx.cross ??= new Map()) : new Map();
+  if (!memo2.has(root)) memo2.set(root, crossHold(db, root, get, top, ctx, memo, named));
+  return memo2.get(root);
+}
+
+// The first open ticket under outcome `root` linked to an open ticket of another outcome, as a hold reason, or null.
+// A finished or cancelled ticket's link holds nothing new; so does a link to a cancelled ticket or to one the tracker reports closed.
+function crossHold(db, root, get, top, ctx, memo, named) {
+  const kidsOf = id => (ctx ? ctx.kids.get(id) ?? [] : db.children(id));
+  const seen = new Set([root]);
+  for (const q = [...kidsOf(root)]; q.length;) {
+    const x = q.shift();
+    for (const k of kidsOf(x.id)) if (!seen.has(k.id)) { seen.add(k.id); q.push(k); }
+    if (settled(x)) continue;
+    for (const b of x.blockers ?? []) {
+      const bt = get(b);
+      if (cancelled(bt) || (!bt && (x.closedBlockers ?? []).includes(b))) continue;
+      if (top(b) === root) continue;
+      const open = (bt?.stage === 'done' ? behind(get, b, memo) : [b]).filter(w => top(w) !== root);
+      if (open.length) return { code: 'blocked', text: `${x.id} is blocked by ${b}, a ticket of another outcome: the link is read as an outcome link, so ${root} waits on ${named(open)}`, open, outcome: root };
+    }
+  }
   return null;
 }
 
@@ -363,7 +388,7 @@ export function holdContext(db, all = db.tickets()) {
   const view = db.board && all === db.tickets() ? db.board() : null; // the board view of this change, when the list is the board's
   const ctx = { byId: view?.byId ?? new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), fixes: fixOutcomes(db),
     // The stop-sign and finished-blocker memos read tickets only, so the board view keeps them until a ticket changes.
-    signs: view ? (view.signs ??= new Map()) : new Map(), ...(view && { behind: (view.behind ??= new Map()), blocks: (view.blocks ??= new Map()) }) };
+    signs: view ? (view.signs ??= new Map()) : new Map(), ...(view && { behind: (view.behind ??= new Map()), blocks: (view.blocks ??= new Map()), cross: (view.cross ??= new Map()) }) };
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
   ctx.noRepo = new Set(db.keyed('norepo:').map(e => e.ticket));

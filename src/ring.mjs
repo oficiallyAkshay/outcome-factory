@@ -13,12 +13,21 @@ export function ringOf(tickets, waiter, blocker) {
   const live = id => byId.has(id) && !settled(byId.get(id));
   const ups = id => { const out = []; for (let x = byId.get(id); x && !out.includes(x.id) && out.length < 50; x = byId.get(x.parent)) out.push(x.id); return out; };
   const under = (id, a) => ups(id).includes(a);
+  // A link between tickets of two outcomes is read as a link between the outcomes (src/router.mjs blockHold): everything under the
+  // waiting outcome waits on the blocker, so the outcome waits on each ticket of another outcome a ticket under it is linked to.
+  const top = id => ups(id).at(-1);
+  const across = new Map();
+  const crossing = r => {
+    if (!across.has(r)) across.set(r, [...new Set(tickets.filter(t => t.id !== r && live(t.id) && top(t.id) === r).flatMap(t => (t.blockers ?? []).filter(b => byId.has(b) && top(b) !== r)))]);
+    return across.get(r);
+  };
   if (!live(waiter) || !live(blocker) || under(blocker, waiter)) return null;
-  const waits = id => [...(kids.get(id) ?? []), ...ups(id).flatMap(a => (byId.get(a).blockers ?? []).filter(b => !under(b, a)))].filter(live);
+  const to = top(waiter) === top(blocker) ? waiter : top(waiter);
+  const waits = id => [...(kids.get(id) ?? []), ...ups(id).flatMap(a => (byId.get(a).blockers ?? []).filter(b => !under(b, a))), ...crossing(top(id))].filter(live);
   const prev = new Map([[blocker, null]]);
   for (const q = [blocker]; q.length;) {
     const v = q.shift();
-    if (under(v, waiter)) {
+    if (under(v, to)) {
       const path = [];
       for (let x = v; x !== null; x = prev.get(x)) path.unshift(x);
       const outcomes = [...new Set([waiter, ...path].map(id => (kids.has(id) ? id : byId.get(id).parent ?? id)))];
