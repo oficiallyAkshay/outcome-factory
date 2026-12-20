@@ -11,6 +11,7 @@
 import { faultOf } from './stage.mjs';
 import { isShapeFault } from '../adapters/agent/result.mjs';
 import { writeFix } from './fixes.mjs';
+import { ringOf, ringText, waitLink } from './ring.mjs';
 
 const UPDATE_CONFLICT = /cannot update (?:the )?(?:pr|pull request) branch due to conflicts/i;
 const SENT_BACK = /^([a-z][\w-]*):(.+)$/;
@@ -50,15 +51,25 @@ export function diagnose(db, { ticket, run, sid, error, class: cls, failed, shap
 const ended = t => !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
 
 // File one engine fix ticket for the cause through the one fix writer (src/fixes.mjs, kind engine; it reuses the open one filed for
-// the same cause) and make the ticket wait on it. Returns the fix ticket's id, or null when nothing can be filed (no tracker, or no
-// open `filing.alarms` outcome): the caller asks.
+// the same cause) and make the ticket wait on it. A fix under another outcome links the two outcomes (src/ring.mjs waitLink): the
+// ticket's whole outcome waits on the outcome that holds the fix, so a shared fix makes each outcome it serves wait. Returns the fix
+// ticket's id, or null when nothing can be filed (no tracker, or no open `filing.alarms` outcome) or the wait would close a loop
+// between outcomes: the caller asks.
 export async function fileFix(db, { ticket, run, sid, error, found }, adapters = {}, rules = {}) {
   const tracker = adapters.tracker, into = rules.filing?.alarms, head = into?.under && db.ticket(into.under);
   if (!tracker?.create || !head || ended(head)) return null;
   const { id: fix } = await writeFix(db, adapters, 'engine', { ticket, run, sid, error, found, into, fault: faultOf(error) });
-  await tracker.block?.(fix, ticket);
-  const cur = db.ticket(ticket);
-  db.upsertTicket({ id: ticket, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), fix])] });
-  db.addEntry({ ticket, kind: 'note', key: `waits-fix:${run}:${sid}:${fix}`, body: { text: `Waits for ${fix}. The step broke on a fault in the engine, not in this work. Cause: ${found.cause}` } });
+  const all = db.tickets(), l = waitLink(all, ticket, fix), cur = db.ticket(l.waiter);
+  if (!(cur.blockers ?? []).includes(l.blocker)) {
+    const ring = ringOf(all, l.waiter, l.blocker);
+    if (ring) {
+      db.addEntry({ ticket, kind: 'finding', key: `ring:${ticket}:${l.waiter}:${l.blocker}`, body: { error: `${l.waiter} not linked to wait on ${l.blocker} for the fix ${fix}: ${ringText(ring)}` } });
+      return null;
+    }
+    await tracker.block?.(l.blocker, l.waiter);
+    db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] });
+  }
+  const whole = l.waiter === ticket ? '' : ` ${fix} sits under another outcome, so the whole outcome ${l.waiter} waits on ${l.blocker}.`;
+  db.addEntry({ ticket, kind: 'note', key: `waits-fix:${run}:${sid}:${fix}`, body: { text: `Waits for ${fix}.${whole} The step broke on a fault in the engine, not in this work. Cause: ${found.cause}` } });
   return fix;
 }
