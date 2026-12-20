@@ -26,6 +26,8 @@ function world(agent) {
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 4 }], slots: 4, runbooks: { review: REVIEW, build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] } }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY });
+  // Fully filed: a finished session ticket serves each line, so the review is the one after the build ("no ticket" means no open one).
+  for (const line of [1, 2, 3]) db.upsertTicket({ id: `S${line}`, source: 's', parent: 'G', job: 'build', intent: 'closed', repo: 'r', line, title: `Build line ${line}` });
   return { db, c };
 }
 const notMet = (line, extra = {}) => ({ line, result: 'not met', value: 'none', evidence: 'no merged work', ...extra });
@@ -54,7 +56,7 @@ test('a not met line with no ticket and no reason is sent back, and filed by the
   await c.tick(); await c.settle(); // the redo
   const said = db.entries('G', 'instruction').map(e => e.body.text).join('\n');
   assert.match(said, /Line 3 is not met and has no ticket and no reason/);
-  const served = db.children('G').map(k => [k.line].flat()[0]).sort();
+  const served = db.children('G').filter(k => !/^S\d$/.test(k.id)).map(k => [k.line].flat()[0]).sort();
   assert.deepEqual(served, [1, 3], 'line 3 got a ticket; line 2 waits on line 1');
 });
 

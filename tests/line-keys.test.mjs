@@ -64,6 +64,8 @@ test('the outcome review sees the flags and heals one by naming its line: the ke
   const db = open(':memory:');
   outcome(db, KEYED, 's');
   db.upsertTicket({ id: 'C-1', source: 's', parent: 'G', title: 'Both [linear-wins] [rebuilt-ties]', job: 'build', intent: 'closed' });
+  // Fully filed: a finished session ticket serves each line, so this review is the one after the build.
+  for (const line of [1, 2]) db.upsertTicket({ id: `S${line}`, source: 's', parent: 'G', title: `Built line ${line}`, job: 'build', intent: 'closed', line });
   let seen;
   const agent = { run: async ({ outputs }) => { seen = outputs.children; return { status: 'done', result: 'healed', verdict: 'more', ties: [{ ticket: 'C-1', line: 2 }], tickets: [{ title: 'Next piece', line: 1 }] }; } };
   const tracker = local({ db });
@@ -76,7 +78,7 @@ test('the outcome review sees the flags and heals one by naming its line: the ke
   assert.equal(db.ticket('C-1').title, 'Both [rebuilt-ties]');
   assert.equal(db.ticket('C-1').line, 2);
   assert.equal(db.ticket('C-1').tie, null);
-  const next = db.children('G').find(t => t.id !== 'C-1');
+  const next = db.children('G').find(t => !['C-1', 'S1', 'S2'].includes(t.id));
   assert.equal(next.title, 'Next piece [linear-wins]', 'a ticket the review files carries its line key');
   assert.equal(next.line, 1);
 });

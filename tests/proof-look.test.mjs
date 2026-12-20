@@ -9,6 +9,7 @@ import { dueLooks, lookLine, readLook, lastLook, lookMethod, MAX_LOOKS } from '.
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { filed } from './fixtures/filed.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 20, 15);
 const LINE = (source, every = '1 hours') => `- Post 20 has 3 readings [post-reads]\n  Proof: Reach >= 3; ${source}; Clock every ${every}`;
@@ -19,6 +20,7 @@ function world(body = BODY) {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Desk goal', body });
+  filed(db, 'G');
   db.judgeLines('G', 'r0', [{ line: 1, state: 'wait', next: T0, value: '0', method: 'desk' }, { line: 2, state: 'wait', next: T0 + DAY, value: 'no', method: 'look' }]);
   return { db, clock, adapters: { tracker: local({ db }) } };
 }

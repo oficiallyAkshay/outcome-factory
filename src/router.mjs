@@ -5,6 +5,7 @@
 import { layoutOf, modeOf, streamOf } from './lanes.mjs';
 import { watchHold, holdsWork, fixHold, fixOutcomes, clockLooks, clockLookDue } from './watch.mjs';
 import { signOf } from './sign.mjs';
+import { unservedLines } from './filing-check.mjs';
 
 export { signOf };
 
@@ -48,6 +49,7 @@ export function behind(get, id, memo = new Map()) {
 // repository lifts, or child tickets (it is an outcome then, and runs its review). It starts no run, so it is never sent back.
 export const NO_REPO = id => `norepo:${id}:`;
 export const NO_REPO_TEXT = 'held: it has no repo: label. Add one, or answer which repository';
+export const NOT_FILED = 'Not fully filed';
 // A work ticket with two repo: labels (a hand edit in the tracker after the filing check) is refused a job by the tracker adapter:
 // it is held with one reason naming both labels, starts no run, and is never split (the session that files it splits it).
 export const repoLabels = t => (t.labels ?? []).filter(n => String(n).startsWith('repo:'));
@@ -68,6 +70,10 @@ export function holdReason(db, t, ctx) {
   const blocked = keep ? ctx.blocks.get(t.id) : blockHold(db, t, ctx);
   if (blocked) return blocked;
   const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
+  // An outcome with a Done-when line that no session ticket serves is not fully filed: it starts nothing, and the engine never
+  // writes its first tickets (a review that sees only the outcome text loses what the shaping session knew). The session files them.
+  const unfiled = t.job === 'review' ? unservedLines(db.lines(t.id), kids) : []; // the view keeps each outcome's lines until a line is written
+  if (unfiled.length) return { code: 'unfiled', text: `${NOT_FILED}: line${unfiled.length > 1 ? 's' : ''} ${unfiled.join(', ')} ${unfiled.length > 1 ? 'have' : 'has'} no session ticket`, lines: unfiled };
   // A child that reads Done but has an open question is open work: the tracker showing back a Done the engine pushed before it took
   // the ticket back for the owner's pick never lets its outcome review before he has answered. His own close settles the question
   // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
@@ -164,11 +170,12 @@ export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.
 }
 
 // A review that filed nothing because the tree changed while it ran (a `stale:<run>` note) does not wait for the open children
-// when a Done-when line it left unmet has no ticket: it runs again on the next tick and files that line's work.
+// when a Done-when line it left unmet has no open ticket: it runs again on the next tick and files that line's fix. This is the
+// after-build path only: an outcome reaches a review once a session ticket serves every line (holdReason's unfiled hold).
 function staleLeft(db, t, kids) {
   const last = db.runsOf(t.id).findLast(r => r.state === 'done');
   if (!last || !db.entries(t.id, 'note').some(e => e.key === `stale:${last.id}`)) return false;
-  const served = new Set(kids.filter(k => !isGate(k) && k.stage !== 'stopped').map(k => k.line));
+  const served = new Set(kids.filter(k => !isGate(k) && !['done', 'stopped'].includes(k.stage)).flatMap(k => [k.line].flat()));
   return db.lines(t.id).some(l => l.state === 'not met' && !served.has(l.line));
 }
 

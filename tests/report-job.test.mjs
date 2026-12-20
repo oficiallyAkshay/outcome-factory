@@ -13,6 +13,7 @@ import { createApi } from '../src/api.mjs';
 import { builtins } from '../src/steps.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { REPORT_RUNBOOK, REPORT_JOB, wantReport, reportsMissing, rulings } from '../src/report.mjs';
+import { filed } from './fixtures/filed.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -188,6 +189,7 @@ test('a report in a bad shape is sent back once, and the corrected one is saved'
   const { db, c, calls } = world([bad, full]);
   await c.tick();
   db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  filed(db, 'G');
   assert.ok(await drive(c, db, () => db.report('G')));
   assert.equal(calls(), 2);
   const back = db.entries('G', 'instruction').find(e => e.key.startsWith('redo:'));
@@ -212,6 +214,7 @@ test('a report that is bad twice raises an alarm and is never saved', async () =
     const { db, c, calls } = world([bad]);
     await c.tick();
     db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+    filed(db, 'G');
     assert.ok(await drive(c, db, () => db.runsOf('G').some(x => x.job === REPORT_JOB && x.state === 'done')));
     assert.equal(calls(), 2, 'one retry');
     assert.equal(db.report('G'), null, 'nothing saved');
@@ -225,6 +228,7 @@ test('the report job runs again for one outcome id through the event, the API ro
   const { db, c } = world([id => ({ ...full(id), achieved: 'First.' }), id => ({ ...full(id), achieved: 'Again.' })]);
   await c.tick();
   db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  filed(db, 'G');
   assert.ok(await drive(c, db, () => db.report('G')));
   assert.equal(db.report('G').achieved, 'First.');
   // The API refuses an open outcome and an unknown id, and queues a closed one.
