@@ -23,12 +23,14 @@ const IDLE_MIN = Number(process.env.OF_REPLAY_IDLE_MIN ?? 0.9);
 const WINDOW_MS = 10_000;
 const DAY = 86_400_000;
 const RUNNING = 'K-0-0#1';
+// The runs whose jobs run, the first `jobs` of these: three on the live Mac of 2026-12-20 09:39 UTC.
+const RUNNERS = [RUNNING, 'K-0-1#1', 'K-0-2#1'];
 const JOB_ENGINE = fileURLToPath(new URL('./fixtures/replay-engine.mjs', import.meta.url));
 
 // 30 outcomes with 19 tickets under each: 600 tickets. 19 runs wait a day on their retry time; three wait on a failure question
 // that was closed with no answer: two done-report runs of a cancelled outcome and one build of a ticket closed in the tracker.
 // The board was written an hour ago, as the live questions were, so each wait's recheck time has passed.
-function board(path, outcomes = 30) {
+function board(path, outcomes = 30, jobs = 1) {
   const db = open(path, { now: () => Date.now() - 3_600_000, log: () => {} });
   const tickets = [];
   db.tx(() => {
@@ -40,8 +42,10 @@ function board(path, outcomes = 30) {
         tickets.push(id);
       }
     }
-    db.startRun({ id: RUNNING, ticket: tickets[0], job: 'build', lane: 'm', ttl: DAY, owner: 'job' });
-    db.setStep(RUNNING, 'build/merged', 'running');
+    for (let j = 0; j < jobs; j++) {
+      db.startRun({ id: RUNNERS[j], ticket: tickets[j], job: 'build', lane: 'm', ttl: DAY, owner: 'job' });
+      db.setStep(RUNNERS[j], 'build/merged', 'running');
+    }
     for (let i = 1; i < 20; i++) {
       const id = `${tickets[i * 13]}#1`;
       db.startRun({ id, ticket: tickets[i * 13], job: 'build', lane: 'm', ttl: DAY, owner: 'me' });
@@ -65,8 +69,9 @@ function board(path, outcomes = 30) {
 // API on a free port. Each job runs in its own process, as on the live Mac. It reports its CPU time over the window the parent names.
 async function engine(path) {
   const db = open(path, { log: () => {} });
-  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, ttl: DAY, log: () => {}, runbooks, waits, code: {}, process: { db: path, engine: JOB_ENGINE } });
-  const api = createApi(db, { token: 't', lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, log: () => {} });
+  const slots = Number(process.env.OF_REPLAY_JOBS ?? 1); // a slot for each running job, so the engine stops none of them
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots }], slots, ttl: DAY, log: () => {}, runbooks, waits, code: {}, process: { db: path, engine: JOB_ENGINE } });
+  const api = createApi(db, { token: 't', lanes: [{ id: 'm', catchAll: true, slots }], slots, log: () => {} });
   await new Promise(r => api.listen(0, '127.0.0.1', r));
   const one = serial(() => {});
   let timer = null;
@@ -104,11 +109,11 @@ if (process.env.OF_REPLAY_ENGINE) await engine(process.env.OF_REPLAY_ENGINE);
 else {
 // Start the engine on the replay board, let it settle, start the load, and measure the engine's CPU over the window. `load` gets the
 // API's base address and the job's own database handle, and returns its stop function.
-async function replay(load, outcomes) {
+async function replay(load, outcomes, jobs = 1) {
   const dir = mkdtempSync(join(tmpdir(), 'of-replay-'));
   const path = join(dir, 'work.db');
-  board(path, outcomes).close();
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', fileURLToPath(import.meta.url)], { env: { ...process.env, OF_REPLAY_ENGINE: path }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+  board(path, outcomes, jobs).close();
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', fileURLToPath(import.meta.url)], { env: { ...process.env, OF_REPLAY_ENGINE: path, OF_REPLAY_JOBS: String(jobs) }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
   const reply = () => new Promise((ok, no) => { child.once('message', ok); child.once('exit', c => no(new Error(`the engine exited ${c}`))); });
   const job = open(path, { log: () => {} });
   const timers = [];
@@ -121,13 +126,16 @@ async function replay(load, outcomes) {
     // The one running job (this process, on its own database connection, as a job process does): it writes what its agent does
     // every 1.5 s, the most its act watcher sends, and a step every 5 s.
     let n = 0;
-    timers.push(setInterval(() => job.noteAct(RUNNING, `Running step ${n++}`), 1500));
-    timers.push(setInterval(() => job.setStep(RUNNING, 'build/merged', 'running', { act: `step ${n}` }), 5000));
+    for (const id of RUNNERS.slice(0, jobs)) {
+      timers.push(setInterval(() => job.noteAct(id, `Running step ${n++}`), 1500));
+      timers.push(setInterval(() => job.setStep(id, 'build/merged', 'running', { act: `step ${n}` }), 5000));
+    }
     // An engine too busy to answer within 5 s of the window's end counts as busy the whole window.
     const measured = Promise.race([reply(), new Promise(ok => setTimeout(ok, WINDOW_MS + 5000, { busy: 1, ticks: 'unknown' }))]);
     child.send({ measure: WINDOW_MS });
     const { busy, ticks } = await measured;
-    const waiting = job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='waiting'`).get().n + job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='running' AND id<>?`).get(RUNNING).n;
+    const waiting = job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='waiting'`).get().n + job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='running'`).get().n - jobs;
+    if (process.env.OF_REPLAY_DEBUG) console.log(job.raw.prepare(`SELECT id, state, owner, epoch FROM runs WHERE state NOT IN ('waiting')`).all());
     return { idle: 1 - busy, busy, ticks, waiting };
   } finally {
     for (const t of timers) clearInterval(t);
@@ -201,11 +209,11 @@ function page(base) {
   return { stop: () => { clearTimeout(calm); q.destroy(); agent.destroy(); streamAgent.destroy(); }, reads: () => reads, sockets: () => Object.values(agent.sockets).flat().length + Object.values(agent.freeSockets).flat().length + 1 };
 }
 
-test(`the live client load (18 connections, 3 change streams) with one job running leaves the engine idle at least ${IDLE_MIN * 100} percent of ${WINDOW_MS / 1000} s`, { timeout: 60_000 }, async () => {
+for (const jobs of [1, 3]) test(`the live client load (18 connections, 3 change streams) with ${jobs} job${jobs > 1 ? 's' : ''} running leaves the engine idle at least ${IDLE_MIN * 100} percent of ${WINDOW_MS / 1000} s`, { timeout: 60_000 }, async () => {
   let pages = [];
-  const r = await replay(base => { pages = [page(base), page(base), page(base)]; return () => { for (const p of pages) p.stop(); }; }, LIVE_OUTCOMES);
+  const r = await replay(base => { pages = [page(base), page(base), page(base)]; return () => { for (const p of pages) p.stop(); }; }, LIVE_OUTCOMES, jobs);
   const reads = pages.reduce((n, p) => n + p.reads(), 0);
-  report(r, `3 pages, ${reads} whole-board reads`);
+  report(r, `${jobs} job(s), 3 pages, ${reads} whole-board reads`);
   assert.equal(r.waiting, 22, 'the 22 runs still wait');
   assert.ok(reads >= 3, `each page read the board (${reads} reads)`);
   assert.ok(r.idle >= IDLE_MIN, `the engine was busy ${(r.busy * 100).toFixed(1)} percent of the window (${r.ticks} ticks, ${reads} whole-board reads): idle under ${IDLE_MIN * 100} percent`);
@@ -225,7 +233,8 @@ test('a run held on its own failure question goes on only when that question has
   }
   db.addEntry({ ticket: 'A', kind: 'note', round: 1, key: 'settled:A:1', body: { text: 'Question 1 is closed with no answer needed: the ticket was closed in the tracker.' } });
   t += 3_600_000; // an hour later: each wait's recheck time has passed
-  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, ttl: DAY, log: () => {}, runbooks, waits, code: {} });
+  const slots = Number(process.env.OF_REPLAY_JOBS ?? 1); // a slot for each running job, so the engine stops none of them
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots }], slots, ttl: DAY, log: () => {}, runbooks, waits, code: {} });
   try {
     await ctl.tick(); await ctl.settle();
     assert.equal(db.run('A#1').epoch, 0, 'the run of the closed question starts no job');
