@@ -98,14 +98,17 @@ test('every board state, every filing, placing and starting path: each judges X 
       const fateRefused = (r.faults ?? []).some(f => f.rule === 'fate' && f.text === 'X is no open outcome');
       assert.equal(fateRefused, !isOpenOutcome(db, X), `${at}: fate of X refused ${fateRefused}`);
 
-      // The work stream list: a plan in stream s with no fates names X when X is an open outcome placed in s, and names the open
-      // child of a closed X placed there in a note.
+      // The work stream list: a plan in stream s with no fates keeps X by default and lists that fate in the receipt when X is an
+      // open outcome placed in s, never refuses for it, and names the open child of a closed X placed there in a note.
       if (mode !== 'missing') {
         const B = board(db, layoutOf(lanes), db.tickets());
         const placed = [...B.place.values()].some(p => p.id === 'X' && p.lane === 's');
+        const openX = placed && isOpenOutcome(db, X);
         r = await send(plan('stream', { outcome: { stream: 's' } }));
         const asked = (r.faults ?? []).some(f => f.rule === 'fate' && /^X is an open outcome of work stream s/.test(f.text));
-        assert.equal(asked, placed && isOpenOutcome(db, X), `${at}: fate asked for X ${asked}`);
+        assert.equal(asked, false, `${at}: no fate asked for X`);
+        const kept = (r.receipt?.rows ?? []).some(x => x.row === 'fate' && x.outcome === 'X' && x.fate === 'keep' && x.defaulted);
+        assert.equal(kept, openX, `${at}: X kept by default in the receipt ${kept}: ${JSON.stringify(r.faults ?? r.receipt?.error)}`);
         const openKid = placed && X && ended(X) && db.children('X').some(c => !isGate(c) && !ended(c));
         assert.equal((r.notes ?? []).some(x => /is open under X, which is closed/.test(x.text)), !!openKid, `${at}: note on the open child of a closed X`);
       }
@@ -166,11 +169,12 @@ test('a plan sent twice files once, in every work stream mode', async () => {
 
 // The faults the combinations found, one named test each.
 
-test('the work stream list asks a fate for an open outcome whose children are all done', async () => {
+test('the work stream list keeps an open outcome whose children are all done, and lists it in the receipt', async () => {
   const { send, srv } = await world('open outcome, every child done', 'live');
   try {
     const r = await send(plan('stream', { outcome: { stream: 's' } }));
-    assert.ok(r.faults.some(f => /^X is an open outcome of work stream s with no fate/.test(f.text)), JSON.stringify(r.faults));
+    assert.equal(r.status, 'filed', JSON.stringify(r.faults));
+    assert.ok(r.receipt.rows.some(x => x.row === 'fate' && x.outcome === 'X' && x.fate === 'keep' && x.defaulted), JSON.stringify(r.receipt.rows));
   } finally { srv.close(); }
 });
 
