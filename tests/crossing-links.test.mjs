@@ -101,3 +101,14 @@ test('the one ticket door refuses a plan ticket that waits on a ticket of anothe
   assert.match(crossing[0].text, /link the outcomes instead, plan:outcome waits on O-1/);
   assert.deepEqual(checkPlan(db, plan([])).faults.filter(f => f.rule === 'crossing'), [], 'no link, no crossing fault');
 });
+
+test('an audit fix filed under one outcome, from an audit under another, links the outcomes and not the tickets', async () => {
+  const { filePicksUnder } = await import('../src/outcome-file.mjs');
+  const db = board();
+  const picks = [{ ticket: 'B-1', findings: [{ key: 'f1' }, { key: 'f2' }] }];
+  const [id] = await filePicksUnder(db, { tracker: local({ db }) }, {}, 'O-1', [{ key: 'f1', title: 'Fix one', body: 'b', done: ['d'] }], { key: 'picks', picks, screened: true });
+  assert.deepEqual(db.ticket(id).blockers, [], 'no ticket link to the audit of another outcome');
+  assert.deepEqual(db.ticket('O-1').blockers, ['O-2'], 'the outcome that holds the fix waits on the one that holds the audit');
+  const [inside] = await filePicksUnder(db, { tracker: local({ db }) }, {}, 'O-2', [{ key: 'f2', title: 'Fix two', body: 'b', done: ['d'] }], { key: 'picks2', picks, screened: true });
+  assert.deepEqual(db.ticket(inside).blockers, ['B-1'], 'inside one outcome the fix waits on its audit as before');
+});

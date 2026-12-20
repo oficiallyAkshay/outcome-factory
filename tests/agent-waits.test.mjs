@@ -6,7 +6,7 @@ import { open } from '../src/db.mjs';
 import { runJob, executeRun } from '../src/runner.mjs';
 import { holdReason } from '../src/router.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { parseResult } from '../adapters/agent/result.mjs';
+import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
 
 const MAKE = { id: 'make', kind: 'agent', index: '/b.md' };
 const waits = (on, reason = 'the owner said to wait behind them') => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on, reason } }); };
@@ -86,4 +86,45 @@ test('a wait that would make two outcomes wait on each other is refused, and no 
   await runJob(db, { run: 'r', runbook: { id: 'build', steps: [MAKE] }, ticket: db.ticket('T-1'), code: {}, waits: {}, adapters: { tracker: local({ db }), agent } });
   assert.match(told.at(-1), /would wait on each other/);
   assert.deepEqual(db.ticket('T-1').blockers ?? [], []);
+});
+
+// A ticket it needs under another outcome links the two outcomes, not the two tickets (owner, 2026-12-20).
+function outcomes() {
+  const { db, told } = world(() => waits(['B-1']));
+  for (const [id, parent] of [['A', null], ['B', null], ['A-2', 'A'], ['B-1', 'B']]) db.upsertTicket({ id, parent, source: 'local', title: id, job: parent ? 'build' : 'review', intent: 'open' });
+  db.upsertTicket({ id: 'T-1', source: 'local', parent: 'A' });
+  return { db, told };
+}
+
+test('a wait on a ticket under another outcome makes the whole outcome wait, and links no ticket', async () => {
+  const { db } = outcomes();
+  const res = await runJob(db, { run: 'r', runbook: { id: 'build', steps: [MAKE] }, ticket: db.ticket('T-1'), code: {}, waits: {}, adapters: { tracker: local({ db }), agent: { run: async () => waits(['B-1']) } } });
+  assert.equal(res.state, 'withdrawn');
+  assert.deepEqual(db.ticket('T-1').blockers ?? [], [], 'no ticket link');
+  assert.deepEqual(db.ticket('A').blockers, ['B'], 'the outcome link');
+  assert.match(db.entries('T-1', 'note').at(-1).body.text, /the whole outcome waits: A waits on B/);
+  assert.equal(holdReason(db, db.ticket('A-2'))?.code, 'blocked', 'everything under the outcome waits');
+});
+
+test('a wait inside one outcome links the ticket as before', async () => {
+  const { db } = outcomes();
+  const res = await runJob(db, { run: 'r', runbook: { id: 'build', steps: [MAKE] }, ticket: db.ticket('T-1'), code: {}, waits: {}, adapters: { tracker: local({ db }), agent: { run: async () => waits(['A-2']) } } });
+  assert.equal(res.state, 'withdrawn');
+  assert.deepEqual(db.ticket('T-1').blockers, ['A-2']);
+  assert.deepEqual(db.ticket('A').blockers ?? [], []);
+});
+
+test('an outcome wait that would close a loop between outcomes is refused, and no link is written', async () => {
+  const { db, told } = outcomes();
+  db.upsertTicket({ id: 'B', source: 'local', blockers: ['A'] });
+  let calls = 0;
+  const agent = { run: async ({ instructions }) => { told.push(instructions.join('\n')); return ++calls > 1 ? { status: 'done', result: 'left to the later outcome' } : waits(['B-1']); } };
+  await runJob(db, { run: 'r', runbook: { id: 'build', steps: [MAKE] }, ticket: db.ticket('T-1'), code: {}, waits: {}, adapters: { tracker: local({ db }), agent } });
+  assert.match(told.at(-1), /would wait on each other/);
+  assert.deepEqual(db.ticket('T-1').blockers ?? [], []);
+  assert.deepEqual(db.ticket('A').blockers ?? [], []);
+});
+
+test('a build is told before it waits that a ticket under another outcome makes its whole outcome wait', () => {
+  assert.match(CONTRACT, /A ticket under another outcome links the two outcomes instead, so this whole outcome waits; your branch is kept\./);
 });
