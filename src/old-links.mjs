@@ -9,7 +9,8 @@ const settled = t => !t || ['done', 'stopped'].includes(t.stage);
 // { conversions: [{ waiter, blocker, links: [{ waiter, blocker }], newlyWait }], skipped: [{ waiter, blocker, links, why }] }.
 // Each conversion is one outcome link (`waiter` waits on `blocker`) and the ticket links it replaces. A link to or from finished or
 // cancelled work is left alone; a conversion whose outcome link would make outcomes wait in a loop is skipped and listed.
-// `had` marks an outcome link that was already there. newlyWait lists the open tickets under the waiting outcome that had no link of their own to the other outcome.
+// `had` marks an outcome link that was already there. newlyWait lists the open tickets under the waiting outcome that had no link of
+// their own to the other outcome; none when the outcome link was already there, since they waited already.
 export function planCrossingFix(tickets) {
   const byId = new Map(tickets.map(t => [t.id, t]));
   const groups = new Map();
@@ -33,7 +34,7 @@ export function planCrossingFix(tickets) {
     if (ring) { skipped.push({ ...g, why: ringText(ring) }); continue; }
     all = without.map(t => (t.id === g.waiter && !has ? { ...t, blockers: [...t.blockers, g.blocker] } : t));
     const linked = new Set(g.links.map(l => l.waiter));
-    const newlyWait = under(g.waiter).filter(t => !settled(t) && !linked.has(t.id)).map(t => t.id);
+    const newlyWait = has ? [] : under(g.waiter).filter(t => !settled(t) && !linked.has(t.id)).map(t => t.id);
     conversions.push({ ...g, ...(has && { had: true }), newlyWait });
   }
   return { conversions, skipped };

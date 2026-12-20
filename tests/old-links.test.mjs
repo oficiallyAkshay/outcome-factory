@@ -48,7 +48,8 @@ test('an outcome link that is already there is kept and only the ticket link com
   const tickets = board([['O-1', 'O-2'], ['A-1', 'B-1']]);
   const plan = planCrossingFix(tickets);
   assert.equal(plan.conversions[0].had, true);
-  assert.equal(crossingReport(plan).outcomeLinks, 0);
+  assert.deepEqual(plan.conversions[0].newlyWait, [], 'the outcome already waited, so no ticket newly waits');
+  assert.deepEqual([crossingReport(plan).outcomeLinks, crossingReport(plan).newlyWait], [0, 0]);
   const { calls, put } = route(tickets);
   await applyCrossingFix(plan, put);
   assert.deepEqual(calls, [['A-1', { add: [], remove: ['B-1'] }]]);
