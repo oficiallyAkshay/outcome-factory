@@ -10,6 +10,7 @@ The earlier step output `data` holds the outcome's board data:
 - `lines`: each "Done when" line with its key, `state`, measured `value`, `method` and `evidence`, as the last review left them.
 - `children`: each child ticket with its stage, the line it served, its repository, its pull requests (`pulls`: number, kind) and its alarms.
 - `runs`, `alarms`, `reviews` (each outcome review's verdict, result and lines), `questions` and `answers` (the owner's).
+- `orders`: the owner's orders on the outcome and its child tickets (`ticket`, `at`, `text`, and his own `words`).
 - `report`: the report saved before, or null. A new report replaces it.
 - `database`: the engine's database, read-only (`sqlite3 "<database>"`). Never write to it.
 
@@ -48,6 +49,8 @@ Check what you write. Read each pull request you list (`gh pr view <number> -R <
 
 Both kinds may add `title`, `started`, `ended`, `changed`, `lines`, `repos`, `timeline`, `fixes`, `learnings`, `plans` and `answers`, in the shape of `schemas/report.json`: `repos` `{"name", "what"}`, `timeline` `{"at", "text"}`, `constraints` `{"text", "result"}`, and `fixes`, `learnings`, `plans` and `answers` `{"text", "group", "where", "at", "ref"}` (only `text` is required). Every list holds objects, never plain strings, and no object carries a field not named here. Every time is ISO 8601 with its zone (`2026-12-07T21:11:00Z`).
 Leave out `work`: the engine counts it from the board when it saves the report.
+
+`constraints` lists what the owner set as a limit on this work, each with `result`: whether it held, and why, in one line (for example "Held: no pull request added a package."). Give every item of `orders` as one constraint, its `text` copied word for word. Add a limit the owner set in the words of an answer the same way. A report that leaves out an order is sent back once; after that the engine lists it as not checked. With no orders and no such answers, leave out `constraints`.
 
 End with one line:
 RESULT: {"status":"done","result":"<one line>","report":{"outcome":"<this outcome id>","kind":"full"|"short","at":"<now, ISO 8601>", ...}}

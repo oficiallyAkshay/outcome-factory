@@ -91,6 +91,39 @@ test('the saved report\'s work block holds the six counts of the design, read fr
   assert.deepEqual(db.report('G').work, { ticketsDone: 2, filed: 1, fixes: 2, reviews, cancelled: 1, outcomesFiled: 1 });
 });
 
+test('an owner order on the outcome or a child ticket is a constraint of the saved report, with whether it held, and the API returns it', async () => {
+  // The fake agent says each order it was given held (it runs after `seen` holds the data it was given).
+  const held = id => ({ ...full(id), constraints: (seen.at(-1).orders ?? []).map(o => ({ text: o.text, result: `Held: ${o.ticket} kept to it.` })) });
+  const { db, c, seen } = world([held]);
+  await c.tick();
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'C1', source: 's', parent: 'G', title: 'Publish [package-out]', job: 'build', intent: 'open', line: 1 });
+  db.addEntry({ ticket: 'G', kind: 'instruction', key: 'n:G:1', body: { text: 'Keep the old command working.', note: 'keep the old cmd pls' } });
+  db.addEntry({ ticket: 'C1', kind: 'instruction', key: 'n:C1:2', body: { text: 'Add no new package.', note: 'no new deps' } });
+  db.addEntry({ ticket: 'G', kind: 'instruction', key: 'redo:r:s:1', body: { text: 'An engine send-back, not an order.' } });
+  assert.ok(await drive(c, db, () => db.report('G')), 'a report is saved');
+  assert.deepEqual(seen.at(-1).orders.map(o => [o.ticket, o.text]), [['G', 'Keep the old command working.'], ['C1', 'Add no new package.']]);
+  const want = [{ text: 'Keep the old command working.', result: 'Held: G kept to it.' }, { text: 'Add no new package.', result: 'Held: C1 kept to it.' }];
+  assert.deepEqual(db.report('G').constraints, want);
+  const srv = createApi(db, { impactReaders: { npm: async () => 12, github: async () => 1, runlog: async () => 1 } }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  try {
+    const got = await (await fetch(`http://127.0.0.1:${srv.address().port}/api/reports/G`)).json();
+    assert.deepEqual(got.constraints, want);
+  } finally { srv.close(); }
+});
+
+test('an owner order the report leaves out is sent back once, then saved as a constraint the report did not check', async () => {
+  const { db, c } = world([full]);
+  await c.tick();
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'C1', source: 's', parent: 'G', title: 'Publish [package-out]', job: 'build', intent: 'open', line: 1 });
+  db.addEntry({ ticket: 'G', kind: 'instruction', key: 'n:G:1', body: { text: 'Keep the old command working.', note: 'keep the old cmd pls' } });
+  assert.ok(await drive(c, db, () => db.report('G')), 'a report is saved');
+  assert.ok(db.entries('G', 'instruction').some(e => e.key.startsWith('redo:') && /Keep the old command working/.test(e.body.text)), 'the agent is told the order it left out');
+  assert.deepEqual(db.report('G').constraints, [{ text: 'Keep the old command working.', result: 'Not checked: the report did not say whether this held.' }]);
+});
+
 test('a cancelled outcome gets a saved short report with no impact', async () => {
   const { db, c, seen } = world([short]);
   await c.tick();
