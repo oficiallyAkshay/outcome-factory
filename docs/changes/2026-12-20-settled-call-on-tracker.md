@@ -1,0 +1,1 @@
+A question the engine settles by itself now shows on the tracker ticket: one comment gives the question, the choice the engine took and why, in place of the question. A comment that fails is sent again at the next tick, once. The same check now runs before a question about a failing step is posted.
