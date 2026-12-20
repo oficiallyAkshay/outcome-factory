@@ -574,7 +574,9 @@ such ticket, 502 when the tracker does not answer. `node scripts/check-filing.mj
 stream?, parent? }, tickets: [{ key?, title, body, done, repo, line, blockers? }], fates: [{ outcome, fate, why? }] }`. A line is a
 string (the short title, a line break, its sentence) or `{ title, detail }`. A blocker is the key of a plan ticket or the id of an
 open ticket. Each other open outcome of the work stream needs a fate: `keep` (no link), `blocks` (the new outcome waits on it) or
-`waits` (it waits on the new outcome).
+`waits` (it waits on the new outcome). A plan with `into` (an open outcome's id) in place of `outcome` adds its tickets to that
+outcome, with no fates: each ticket meets the same rules, and only the faults of the plan's tickets count. The Chat tab of an
+outcome (`POST /api/outcomes/:id/chat`) files through this door: a refusal comes back in the chat as a tool error that names each fault.
 
 - The filing check above runs on the plan as it would be filed, before any write, with four rules of the plan itself: `plan`
   (no ticket, no title, two tickets with one key, an unknown parent), `blocker` (a blocker that is no plan ticket and no open
