@@ -4,7 +4,8 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey } from './router.mjs';
-import { ringOf, ringText, crossingOf, crossingText } from './ring.mjs';
+import { crossingOf } from './ring.mjs';
+import { setBlockers } from './old-links.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
 import { readLayout, writeItem } from './layout.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
@@ -446,30 +447,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'PUT', path: '/api/tickets/:id/blockers', handler: async ({ params, req, res }) => {
       const b = await body(req), add = b.add ?? [], remove = b.remove ?? [];
       if (![add, remove].every(l => Array.isArray(l) && l.every(x => typeof x === 'string'))) throw httpError(400, 'add and remove are lists of ticket ids');
-      const t = db.ticket(params.id);
-      if (!t) throw httpError(404, 'no ticket');
+      if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       if (!tracker) throw httpError(501, 'this engine has no tracker to write blocks to');
-      const reaches = (from, to, seen = new Set()) => from === to || (!seen.has(from) && (seen.add(from), (db.ticket(from)?.blockers ?? []).some(x => reaches(x, to, seen))));
-      for (const x of add) {
-        if (!db.ticket(x)) throw httpError(400, `no ticket ${x}`, { code: 'no_blocker' });
-        if (x === t.id || reaches(x, t.id)) throw httpError(400, `${x} already waits on ${t.id}: that would make a loop`, { code: 'cycle' });
-      }
-      // A link that makes outcomes wait on each other through their tickets is refused too, each added link counted with the ones before it.
-      let all = db.tickets().map(x => (x.id === t.id ? { ...x, blockers: (x.blockers ?? []).filter(b => !remove.includes(b)) } : x));
-      for (const x of add) {
-        const ring = ringOf(all, t.id, x);
-        if (ring) throw httpError(400, `${t.id} cannot wait on ${x}: ${ringText(ring)}`, { code: 'cycle' });
-        // A link between tickets of two outcomes is refused: the outcomes link instead (src/ring.mjs crossingOf).
-        const link = crossingOf(all, t.id, x);
-        if (link) throw httpError(400, crossingText(t.id, x, link), { code: 'crossing', details: { link } });
-        all = all.map(y => (y.id === t.id ? { ...y, blockers: [...y.blockers, x] } : y));
-      }
-      try { for (const x of add) await tracker.block?.(x, t.id); for (const x of remove) await tracker.unblock?.(x, t.id); }
-      catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
-      const cur = db.ticket(t.id);
-      db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), ...add])].filter(x => !remove.includes(x)) });
+      const t = await setBlockers(db, tracker, params.id, { add, remove });
       db.wake();
-      json(res, 200, placed([db.ticket(t.id)])[0]);
+      json(res, 200, placed([t])[0]);
     } },
     // Take back a finished ticket whose audit findings never went to the owner: it opens its pick question and waits for the answer.
     // The findings are read from the ticket's last run; a repeat changes nothing. 200 { added, round?, run?, findings? | reason }.
