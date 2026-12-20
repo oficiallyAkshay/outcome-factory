@@ -153,3 +153,16 @@ test('at most MAX_LOOKS looks run at once, a paused work stream starts none, a l
   await c.settle();
   assert.equal(c.nextDue(), HOUR, 'the timer wakes at the next look');
 });
+
+test('a Hold look asks for the newest value, not the worst of its window, and its first look starts from the method of the review readings', async () => {
+  const body = '## Done when\n- The watcher looks every 4 hours [looks]\n  Proof: Hold <= 4 hours between looks; 3 days; watcher run log; Clock every 4 hours\n- Ship the editor';
+  const { db } = world(body);
+  db.judgeLines('G', 'r1', [{ line: 1, state: 'wait', next: T0, value: '3.97', method: 'hours between start times of consecutive watcher runs' }]);
+  const prompts = [];
+  await lookLine(db, { look: async p => { prompts.push(p); return { text: '{"readings":[{"value":3.97}],"method":"runs table"}' }; } }, 'G', db.lines('G')[0]);
+  assert.match(prompts[0], /newest data point/, 'one reading is the newest value');
+  assert.match(prompts[0], /Never give the worst, the sum or the average over the 3 days/, 'the window is not a span to take the worst of');
+  assert.match(prompts[0], /repeat it.*hours between start times of consecutive watcher runs/, 'the first look repeats the review readings\' method');
+  await lookLine(db, { look: async p => { prompts.push(p); return { text: '{"readings":[{"value":3.97}],"method":"runs table"}' }; } }, 'G', db.lines('G')[0]);
+  assert.match(prompts[1], /repeat it.*runs table/, 'a later look repeats its own last good method');
+});

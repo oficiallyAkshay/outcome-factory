@@ -66,6 +66,9 @@ export function lookPrompt(outcome, title, l, method) {
     `Its Proof row: ${rowOf(l.proof)}`,
     `The source to read: ${l.proof.source}`,
     method ? `How the last good reading was taken (repeat it; if it fails, find another way): ${method}` : 'No reading was taken before: find a way to read the source (a URL, a command, a file).',
+    // One reading is the newest value, never the worst of the window (live, 2026-12-20: a first look took the longest gap of 3 days,
+    // one from before the fix that the count had already passed, and failed a line whose newest gaps all held).
+    `One reading is the value at the source's newest data point (for a time between events: the newest such time), and "made" is the time of that data point. Never give the worst, the sum or the average over ${l.proof.window ? `the ${l.proof.window.count} ${l.proof.window.unit}s` : 'a period'}: ${l.proof.window ? 'that window is how long the readings must hold, and ' : ''}the engine counts the readings itself.`,
     'Read the source now. Change nothing. Reply with JSON only, no other text:',
     '{"readings":[{"value":<a number>,"made":"<the ISO time the proof was made>"}],"method":"<how you read it: the URL or command, so the next look can repeat it>"}',
     'If you cannot read the source: {"readings":[{"unread":true,"reason":"<why>"}],"method":"<what you tried>"}'].join('\n');
@@ -90,12 +93,12 @@ export function readLook(text, now) {
 }
 
 // One look of one line: the reading is stored as a sample, the method note kept when the reading read, and the look recorded.
-// Returns the record.
+// Before its first good look, the method is the one the line's last review reading named. Returns the record.
 export async function lookLine(db, agent, outcome, l, { signal } = {}) {
   const now = db.now(), key = lid(outcome, l), refusals = [];
   let session = null, got = null, error = null;
   try {
-    let said = await agent.look(lookPrompt(outcome, db.ticket(outcome)?.title, l, lookMethod(db, outcome, l)), { signal });
+    let said = await agent.look(lookPrompt(outcome, db.ticket(outcome)?.title, l, lookMethod(db, outcome, l) ?? l.method ?? null), { signal });
     for (let i = 1; ; i++) {
       session = said?.session ?? session;
       try { got = readLook(said?.text, db.now()); break; } catch (e) { refusals.push(e.message); }
