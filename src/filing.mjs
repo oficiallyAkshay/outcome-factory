@@ -276,6 +276,20 @@ export function picksTarget(rules, db, source, picks = []) {
   return { into: null, beside: false, under: source, line: pickLine(db, source, picks, { closed: true }), reopen: !open(src) };
 }
 
+// The ticket that takes the picks when they go under the holder of the audit: the holder when it is an open outcome, or a done one,
+// which opens again (owner, 2026-12-12); else the nearest open outcome above it (moved: the holder's lines are not its lines). A
+// holder that is no outcome, or a stopped one, never takes them: a child under a closed work ticket sat in a group with no head and
+// held back every new filing of its work stream. No open outcome above: { refused: why }.
+export function picksHolder(db, holder, { parentJob = 'review' } = {}) {
+  const t = db.ticket(holder), outcome = x => !!x && !isGate(x) && x.job === parentJob;
+  if (outcome(t) && open(t)) return { id: holder };
+  if (outcome(t) && t.stage === 'done') return { id: holder, reopen: true };
+  const up = ancestorsOf(db, holder).find(id => outcome(db.ticket(id)) && open(db.ticket(id)));
+  if (up) return { id: up, moved: true };
+  const what = !t ? 'is unknown' : outcome(t) ? 'is a stopped outcome' : `is no outcome${open(t) ? '' : ' and is closed'}`;
+  return { refused: `the picks were not filed: ${holder}, which holds the audit, ${what}, and no open outcome is above it` };
+}
+
 // The Done-when line of the holder the picks serve: the first pick whose recorded line (its finding's line, else the audit's own)
 // is on the open holder (closed: a done one too, which the filing opens again). None: no outcome serves the picks.
 export function pickLine(db, holder, picks, { closed = false } = {}) {
