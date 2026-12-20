@@ -80,6 +80,7 @@ test('a look with 3 reports of one cause raises one question that lists them wit
   assert.deepEqual(asked.choices.map(x => x.label), [FIX_IT, SKIP]);
   for (const fn of ['render', 'layout', 'scroll']) assert.ok(asked.reports.some(r => r.includes(`Finding: ${slowFp(fn)}`)), `it lists ${fn} in the raw reports`);
   assert.equal(asked.text, 'Fix "The app freezes for 5 seconds or more", or skip it?', 'the title says what the user feels');
+  assert.equal(asked.class, 'owner', 'a pick of findings is his by its kind, so the settle step leaves it to him');
   assert.deepEqual(asked.body.split('\n'), ['Report: 3 slow reports, 12 events, 6 installs', 'You feel: the menu bar app stops responding',
     'Cause (likely): The board view redraws every card on each tick', 'Fix: redraw only the cards that changed'], 'four lines, the raw reports apart');
   assert.deepEqual(db.findings('W').map(f => [f.state, f.grp]), [['asked', 'mac-app-slow'], ['asked', 'mac-app-slow'], ['asked', 'mac-app-slow']]);
