@@ -369,6 +369,11 @@ agent, and one with fewer than 2 described choices is sent back once. The agent 
 with it. An agent whose ticket says no repository change ends its RESULT with `"noChange": true`: no push and no pull
 request follow, and a branch that holds commits is never pushed.
 
+A build whose change can be seen (it says `"seen": true`, or its branch changes a page, view or style file) ends a done with
+`"images"` (screenshots of the built app, the audit's picture check) and, when the ticket or an outcome above it has a `Mock:`
+line, `"mock"` (one line per difference, or `["matches"]`). A done without them is sent back once; then the run fails as
+blocked. The screenshots go on the ticket and in the pull request body, never into the repository.
+
 Each document attached to a question gets a version per ticket and file name: `version` (1, 2, ...), `date` (`YYYY-MM-DD`)
 and `change` (one line on what changed, from the agent's `"change"`; `First version` for v1). The same bytes asked again keep
 their version. The question text and its approve choices (a label such as Approve, Build or Apply) name it as `<name> v<n>`.
