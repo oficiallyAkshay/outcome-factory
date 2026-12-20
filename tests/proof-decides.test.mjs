@@ -15,7 +15,7 @@ const iso = ms => new Date(ms).toISOString();
 test('a review that says met on a proof line whose readings miss its rule leaves the line not met', () => {
   const db = open(':memory:', { now: () => T0 + 2 * DAY });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- The cache stays clean [clean]\n  Proof: Hold = 0; 3 days; daily report; Clock daily 09:00\n- The page is shown' });
-  db.addSamples('G', 1, [{ value: 0, made: T0 }, { value: 2, made: T0 + DAY }]);
+  db.addCheckIns('G', 1, [{ value: 0, made: T0 }, { value: 2, made: T0 + DAY }]);
   const r = { lines: [{ line: 1, result: 'met', value: '2 errors', method: 'read the report' }, { line: 2, result: 'wait', next: 60, value: 'not yet', method: 'look' }] };
   const [one, two] = judgedRows(r, db.lines('G'), T0 + 2 * DAY, undefined, lineStates(db, 'G'));
   assert.notEqual(one.state, 'met', 'the readings decide, not the review');

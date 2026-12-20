@@ -26,7 +26,7 @@ const fixes = db => db.children('G').filter(c => /^Fix:/.test(c.title));
 
 test('a failed reading files one fix ticket under its line and restarts the count', async () => {
   const { db, clock, adapters } = world();
-  db.addSamples('G', 1, [{ value: 0, made: T0 }, { value: 2, made: T0 + DAY }]);
+  db.addCheckIns('G', 1, [{ value: 0, made: T0 }, { value: 2, made: T0 + DAY }]);
   clock.now = T0 + DAY + 5 * MIN;
   await proveLines(db, 'G', adapters);
   const [fix] = fixes(db);
@@ -37,12 +37,12 @@ test('a failed reading files one fix ticket under its line and restarts the coun
   assert.deepEqual(db.lines('G')[0].mark, { state: 'needs proof', count: 0, needed: 3, reason: '0 of 3 readings in a row', since: T0 + DAY + 5 * MIN, from: T0 + DAY });
   await proveLines(db, 'G', adapters);
   assert.equal(fixes(db).length, 1, 'the same failure files nothing more');
-  db.addSamples('G', 1, [{ value: 0, made: T0 + 2 * DAY }]);
+  db.addCheckIns('G', 1, [{ value: 0, made: T0 + 2 * DAY }]);
   clock.now = T0 + 2 * DAY + 5 * MIN;
   await proveLines(db, 'G', adapters);
   assert.equal(db.lines('G')[0].mark.count, 1, 'the count starts again after the reading that failed');
   assert.equal(db.lines('G')[0].mark.state, 'needs proof');
-  db.addSamples('G', 1, [{ value: 3, made: T0 + 3 * DAY }]);
+  db.addCheckIns('G', 1, [{ value: 3, made: T0 + 3 * DAY }]);
   clock.now = T0 + 3 * DAY + 5 * MIN;
   await proveLines(db, 'G', adapters);
   assert.equal(fixes(db).length, 2, 'a new failure files a new fix ticket');
@@ -87,7 +87,7 @@ test('late lines that share a source file one fix ticket', async () => {
   await proofLooks(db, adapters);
   // The other source read once more at noon, so its gap begins 12 hours later: another cause.
   clock.now = T0 + DAY / 2;
-  db.addSamples('G', 3, [{ value: 0, made: T0 + DAY / 2 }]);
+  db.addCheckIns('G', 3, [{ value: 0, made: T0 + DAY / 2 }]);
   clock.now = T0 + DAY + 31 * MIN;
   await proofLooks(db, adapters);
   assert.equal(fixes(db).length, 1, 'the two lines of one source share one ticket');
@@ -167,7 +167,7 @@ test('a heal ticket that ended, then a look with still no reading, opens again t
   assert.equal(fixes(db).length, 1, 'and files no second ticket');
   assert.equal(db.ticket('G').stage, 'ready', 'the late question holds no look');
   // A reading ends the gap: the question closes by itself, and the next gap opens the same heal ticket again.
-  db.addSamples('G', 1, [{ value: 0, made: T0 + 5 * DAY }]);
+  db.addCheckIns('G', 1, [{ value: 0, made: T0 + 5 * DAY }]);
   await proofLooks(db, adapters);
   assert.equal(db.openQuestion('G'), null, 'the reading closed the question');
   assert.equal(db.lines('G')[0].mark.state, 'needs proof');
@@ -231,7 +231,7 @@ test('an unreadable Proof row goes back once, then raises one fault, and leaves 
 
 test('readings the engine cannot read go back once, then raise one fault; no sample is kept and the mark stays', async () => {
   const { db, said, pass } = engine(undefined, [{ value: 'zero', made: T0 }]);
-  db.addSamples('G', 1, [{ value: 0, made: T0 - 60 * MIN }]);
+  db.addCheckIns('G', 1, [{ value: 0, made: T0 - 60 * MIN }]);
   await proveLines(db, 'G', {});
   const mark = db.lines('G')[0].mark;
   assert.equal(mark.count, 1);
@@ -239,7 +239,7 @@ test('readings the engine cannot read go back once, then raise one fault; no sam
   assert.equal(said.length, 2);
   assert.equal(db.alarms('G').length, 1);
   assert.match(db.alarms('G')[0].text, /reading 1 is not \{"value":<a number>/);
-  assert.equal(db.samples('G', 1).length, 1, 'no reading of the answer is kept');
+  assert.equal(db.checkIns('G', 1).length, 1, 'no reading of the answer is kept');
   assert.deepEqual(db.lines('G')[0].mark, mark, 'the line state is unchanged');
 });
 
@@ -249,7 +249,7 @@ test('a proof line answered with a result and no readings goes back once, then r
   assert.equal(said.length, 2, 'the review ran, was sent back once, and ran again');
   assert.equal(db.alarms('G').length, 1);
   assert.match(db.alarms('G')[0].text, /line 1 has a Proof row but gives no "readings"/);
-  assert.equal(db.samples('G', 1).length, 0);
+  assert.equal(db.checkIns('G', 1).length, 0);
 });
 
 test('the shape faults of readings', () => {
@@ -271,7 +271,7 @@ test('a line waits for its After lines: no fix ticket and no late until they are
   const two = '## Done when\n- Site and app shown [site-and-app]\n  Proof: Happen >= 1 mockup set; 14 days; board ticket; Event shown\n'
     + '- Site and app ship [site-and-app-2]\n  Proof: Hold = 1 new brand live; 3 days; live home page; Clock daily 09:00\n  After: site-and-app';
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Brand goal', body: two });
-  db.addSamples('G', 2, [{ value: 0, made: T0 }, { value: 1, made: T0 + DAY }, { value: 0, made: T0 + 2 * DAY }]);
+  db.addCheckIns('G', 2, [{ value: 0, made: T0 }, { value: 1, made: T0 + DAY }, { value: 0, made: T0 + 2 * DAY }]);
   clock.now = T0 + 5 * DAY;
   await proveLines(db, 'G', adapters);
   assert.equal(fixes(db).length, 0, 'a line that waits files no fix ticket');
@@ -280,7 +280,7 @@ test('a line waits for its After lines: no fix ticket and no late until they are
   assert.deepEqual(m.waits, [1]);
   assert.match(m.reason, /waits for line 1 to be done/);
   assert.equal(proofDue(db), null, 'a waiting line sets no late timer');
-  db.addSamples('G', 1, [{ value: 1, made: T0 + 5 * DAY }]);
+  db.addCheckIns('G', 1, [{ value: 1, made: T0 + 5 * DAY }]);
   await proveLines(db, 'G', adapters);
   assert.equal(db.lines('G')[0].mark.state, 'met');
   const after = db.lines('G')[1].mark;
