@@ -16,6 +16,7 @@ import { ringOf, ringText } from './ring.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
+import { diagnose, fileFix } from './diagnose.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -649,6 +650,23 @@ function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head,
   return { state: 'waiting', step: sid, redo: to };
 }
 
+// The engine acts on a diagnosed cause: a known fix (a conflicting branch is rebased by the build, once a run) sends the run back to
+// its build with the cause named; an engine cause, and a known fix that did not hold, files a fix ticket that the ticket waits on.
+// Null when it cannot act (an owner's cause, no tracker or no outcome to file in): the caller asks him.
+async function actOn(db, { ticket, run, sid, error, runbook, found }, adapters, rules) {
+  if (found.where === 'owner') return null;
+  if (found.where === 'rebase') {
+    const step = runbook.steps.find(s => `${runbook.id}/${s.id}` === sid);
+    const to = step && (step.onConflict ?? runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent')?.id);
+    const back = to && redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, owner: `diagnosed:${run}:${sid}:${found.kind}`,
+      text: `The step "${step.id}" broke. Cause: ${found.cause}. Fetch origin, rebase this branch on origin/main and resolve the conflicts. Then run the repository's full test command and fix what fails before you commit.` });
+    if (back) return back;
+    found = { ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };
+  }
+  const fix = await fileFix(db, { ticket, run, sid, error, found }, adapters, rules);
+  return fix ? { state: 'withdrawn', step: sid, on: [fix] } : null;
+}
+
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction. Only a cancel ends as cancelled:
 // any other move applies to a running run in the same statement, so a cancel that lands after the last check is never turned back.
 export function finishRun(db, id, state) {
@@ -712,7 +730,12 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
     if (res.state === 'failed' && !res.dropped && !cancelled && !lost) {
       sid = res.step ?? db.runSteps(runId).filter(s => ['failed', 'running'].includes(s.state)).at(-1)?.id ?? `${runbook.id}/${runbook.steps[0]?.id}`;
       const adapters = engine.adapters?.tracker ? { ...engine.adapters, tracker: engine.adapters.tracker.forDb?.(db) ?? engine.adapters.tracker } : engine.adapters;
-      res = await askFailure(db, { ticket: ticket.id, run: runId, sid, error: res.error, kind: res.kind, class: res.class, failed: res.failed, shape: res.shape }, adapters, engine.rules);
+      // The break is diagnosed from the run's record first (src/diagnose.mjs): an engine cause files a fix and waits on it, a known
+      // fix runs, and only a cause in his classes, or none found, asks him; his question names the cause.
+      const at = { ticket: ticket.id, run: runId, sid, error: res.error, kind: res.kind, class: res.class, failed: res.failed, shape: res.shape };
+      const found = diagnose(db, at);
+      res = (found && await actOn(db, { ...at, runbook, found }, adapters, engine.rules))
+        ?? await askFailure(db, { ...at, cause: found?.cause }, adapters, engine.rules);
     }
   } catch (e) {
     if (isLocalFault(e)) { try { raw.interruptSteps(runId); } catch {} throw e; }
