@@ -241,8 +241,8 @@ Its `work` holds six counts, read from the board on every call and when the repo
 tickets done), `filed` (child tickets an engine run filed while the outcome ran: a later review round, a watch or a chat
 ask, not the plan's, nor those of the first review round that filed when the outcome had no plan), `fixes` (the items of the report's `fixes` list), `reviews` (the outcome's review runs), `cancelled` (child
 tickets cancelled and not done) and `outcomesFiled` (new outcomes filed by the outcome or its child tickets).
-Its `constraints` (`{text, result}`) list the owner's orders on the outcome and its child tickets (his notes the engine read
-as instructions), each with whether it held and why; an order the report's agent left out after one send-back has the result
+Its `constraints` (`{text, result}`) list the owner's orders: the rulings of the outcome's ticket text (its `## Rulings` bullets)
+and his notes on the outcome and its child tickets that the engine read as instructions, each with whether it held and why; an order the report's agent left out after one send-back has the result
 "Not checked: the report did not say whether this held.". An outcome with no order may have no `constraints`.
 Its `buildingMs`, read from the board the same way, is the time the runs of the outcome and its child tickets worked, from
 each start to its end, overlaps counted once and the report's own runs left out. The release the header shows is the first of

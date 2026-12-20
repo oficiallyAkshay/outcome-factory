@@ -12,7 +12,7 @@ import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { builtins } from '../src/steps.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { REPORT_RUNBOOK, REPORT_JOB, wantReport, reportsMissing } from '../src/report.mjs';
+import { REPORT_RUNBOOK, REPORT_JOB, wantReport, reportsMissing, rulings } from '../src/report.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -122,6 +122,33 @@ test('an owner order the report leaves out is sent back once, then saved as a co
   assert.ok(await drive(c, db, () => db.report('G')), 'a report is saved');
   assert.ok(db.entries('G', 'instruction').some(e => e.key.startsWith('redo:') && /Keep the old command working/.test(e.body.text)), 'the agent is told the order it left out');
   assert.deepEqual(db.report('G').constraints, [{ text: 'Keep the old command working.', result: 'Not checked: the report did not say whether this held.' }]);
+});
+
+const RULED = `${BODY}\n\n## Rulings (owner, 2026-12-11)\n\n* Reports are saved in the engine's database.\n* The Chat tab uses [the AI SDK](<https://example.com/x>) parts:\n  * not built from scratch.\n\n## Design\n\n* Not a ruling.`;
+
+test('the rulings of the outcome\'s ticket text are its constraints, in plain words, with nested bullets joined', () => {
+  assert.deepEqual(rulings(RULED), ["Reports are saved in the engine's database.", 'The Chat tab uses the AI SDK parts: not built from scratch.']);
+  assert.deepEqual(rulings('## Rulings\n- Keep \\[it\\] **here**.\nSummary line.\n- Not a bullet of the section.'), ['Keep [it] here.']);
+  assert.deepEqual(rulings(BODY), []);
+});
+
+test('a saved report that leaves out a constraint is asked for again once, and its new report lists each constraint with whether it held', async () => {
+  // Live, 0 of 164 saved reports had constraints: each was written before the writer listed them (pull request 410).
+  const held = id => ({ ...full(id), constraints: (seen.at(-1).orders ?? []).map(o => ({ text: o.text, result: 'Held.' })) });
+  const { db, c, seen } = world([held]);
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: RULED, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'G', source: 's', intent: 'closed' });
+  db.upsertTicket({ id: 'H', source: 's', title: 'No rulings', body: BODY, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'H', source: 's', intent: 'closed' });
+  db.saveReport(full('G')); db.saveReport(full('H'));
+  assert.deepEqual(reportsMissing(db).map(m => [m.id, m.invalid]), [['G', ["$.constraints: leaves out 2 of the outcome's constraints"]]]);
+  assert.ok(await drive(c, db, () => db.report('G').constraints), 'the report is written again');
+  assert.deepEqual(db.report('G').constraints.map(x => x.text), rulings(RULED));
+  assert.equal(db.report('H').constraints, undefined, 'a report with nothing left out is not written again');
+  assert.deepEqual(reportsMissing(db), []);
+  db.saveReport(full('G')); // a later report that leaves them out again is not asked for again by itself
+  await c.tick(); await c.settle();
+  assert.equal(db.runsOf('G').filter(x => x.job === REPORT_JOB).length, 1);
 });
 
 test('the saved report holds the building time of its runs, read from the board, and the release the agent found', async () => {

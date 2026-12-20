@@ -15,7 +15,7 @@ export const REPORT_RUNBOOK = { id: REPORT_JOB, description: 'Write the done rep
     { id: 'report', label: 'Writing the done report', kind: 'agent', index: REPORT_INDEX, retries: 1 },
     { id: 'save', label: 'Checking and saving the report', kind: 'code', run: 'report.save', onFail: 'report', maxRedo: 1 }] };
 
-const SINCE = 'report:since', WANT = 'report:want:', SEEN = 'report:seen:';
+const SINCE = 'report:since', WANT = 'report:want:', SEEN = 'report:seen:', ASKED = 'report:constraints-asked';
 const iso = ms => (ms == null ? null : new Date(ms).toISOString());
 const cut = (s, n) => (s == null ? null : String(s).slice(0, n));
 
@@ -62,12 +62,27 @@ export function reportsMissing(db, { since = 0, teams = null, parentJob = 'revie
   const asked = new Set(db.pendingEvents().filter(e => e.type === 'report').map(e => e.ticket));
   return db.tickets()
     .filter(t => isOutcome(t, parentJob) && settled(t) && (!teams || teams.includes(t.team ?? t.source)))
-    .map(t => { const r = db.report(t.id); return { t, errors: r ? validate('report', r) : null, close: lastClose(db, t.id) }; })
+    .map(t => { const r = db.report(t.id); return { t, errors: r ? [...validate('report', r), ...leftOut(db, t, r)] : null, close: lastClose(db, t.id) }; })
     .filter(({ errors, close }) => (!errors || errors.length) && close && close.at >= since)
     .sort((a, b) => a.close.at - b.close.at)
     .map(({ t, errors, close }) => ({ id: t.id, kind: kindOf(t), stage: t.stage, intent: t.intent, closed: iso(close.at),
       ...(errors && { invalid: errors.slice(0, 3).map(e => `${e.path}: ${e.message}`) }),
       queued: writing.has(t.id) || asked.has(t.id) || db.kv(`${WANT}${t.id}`) !== null }));
+}
+
+// A saved report that leaves out an order of the outcome (a report saved before it listed constraints) fails the backfill's check.
+const leftOut = (db, t, r) => {
+  const n = unsaid(r, { orders: ownerOrders(db, t) }).length;
+  return n ? [{ path: '$.constraints', message: `leaves out ${n} of the outcome's constraints` }] : [];
+};
+
+// Once: ask again for each saved report that leaves out a constraint of its outcome, so past reports get their Constraints.
+export function askConstraints(db, opts) {
+  if (db.kv(ASKED)) return 0;
+  const due = reportsMissing(db, opts).filter(m => !m.queued && m.invalid?.some(x => x.startsWith('$.constraints:')));
+  for (const m of due) wantReport(db, m.id);
+  db.kv(ASKED, String(due.length));
+  return due.length;
 }
 
 // A report run started for this outcome: this close is taken, and an ask by id is spent.
@@ -110,12 +125,30 @@ export function reportData(db, ticket) {
   };
 }
 
-// The owner's orders on the outcome and its child tickets: each note of his the engine read as an instruction (src/questions.mjs,
-// takeNote), oldest first. `text` is the order in plain words, `words` his own note. Each is a constraint of the done report.
+// The owner's orders on the outcome and its child tickets: each ruling of the outcome's ticket text (its "## Rulings" bullets),
+// then each note of his the engine read as an instruction (src/questions.mjs, takeNote), oldest first. `text` is the order in
+// plain words, `words` his own note. Each is a constraint of the done report.
 export function ownerOrders(db, t) {
-  return [t, ...db.children(t.id)].flatMap(x => db.entries(x.id, 'instruction')
+  const notes = [t, ...db.children(t.id)].flatMap(x => db.entries(x.id, 'instruction')
     .filter(e => e.key.startsWith(`n:${x.id}:`) && e.body?.text)
     .map(e => ({ ticket: x.id, at: iso(e.at), text: cut(e.body.text, 500), words: cut(e.body.note, 1500) })));
+  const all = [...rulings(t.body).map(text => ({ ticket: t.id, at: null, text: cut(text, 500), words: null })), ...notes];
+  return all.filter((o, i) => all.findIndex(x => x.text === o.text) === i);
+}
+
+// The bullets of a ticket text's "## Rulings" sections, in plain words: a nested bullet joins its parent, a link keeps its text.
+export function rulings(body) {
+  const out = [];
+  let on = false;
+  for (const line of String(body ?? '').split('\n')) {
+    if (/^#{1,6}\s/.test(line)) { on = /^##\s+Rulings\b/i.test(line); continue; }
+    if (!on || !line.trim()) continue;
+    const top = /^[*-]\s+(.*)/.exec(line);
+    if (top) out.push(top[1]);
+    else if (/^\s+\S/.test(line) && out.length) out[out.length - 1] += ` ${line.trim().replace(/^[*-]\s+/, '')}`;
+    else on = false;
+  }
+  return out.map(x => x.replace(/\[([^\]]*)\]\(<?[^)>]*>?\)/g, '$1').replace(/\\([[\]_*`])/g, '$1').replace(/\*\*/g, '').trim()).filter(Boolean);
 }
 
 // Check the agent's report and save it. A bad one goes back to the agent with each reason while a redo is left (the step's
