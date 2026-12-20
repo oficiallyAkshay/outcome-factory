@@ -37,6 +37,19 @@ test('with nothing to go by, he is asked which repository, once, and the answer 
   assert.ok(schedule(db, L).some(p => p.ticket.id === 'O-1'));
 });
 
+test('a revert filed with no repository takes the one of the fix it reverts, and its open repository question closes', async () => {
+  const db = board(['O', null, { job: 'review' }], ['O-1', 'O', { repo: 'api', intent: 'closed' }], ['O-2', 'O', { repo: 'web' }], ['O-3', 'O', { roles: ['revert'] }]);
+  // Before its filing record is read (an engine from before this rule), the siblings disagree and he is asked which repository.
+  await unstick(db, L, {}, rules);
+  assert.ok(db.openQuestion('O-3'));
+  db.addEntry({ ticket: 'O', kind: 'made', key: 'revert:O-1', body: { id: 'O-3' } });
+  await unstick(db, L, {}, rules);
+  assert.equal(db.ticket('O-3').repo, 'api');
+  await unstick(db, L, {}, rules); // the next pass closes a question whose cause is gone
+  assert.equal(db.openQuestion('O-3'), null);
+  assert.ok(schedule(db, L).some(p => p.ticket.id === 'O-3'), 'it starts the revert');
+});
+
 const parked = () => board(['O', null, { job: 'review', repo: 'web' }], ['O-1', 'O', { repo: 'web', intent: 'held' }], ['O-2', 'O', { repo: 'web', blockers: ['O-1'] }],
   ['P', null, { job: 'review', repo: 'web', blockers: ['O'] }], ['P-1', 'P', { repo: 'web' }]);
 

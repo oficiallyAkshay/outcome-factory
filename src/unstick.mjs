@@ -17,6 +17,7 @@ import { board, holdReason, mayMove, isGate, settled, cancelled, NO_REPO, NO_REP
 import { modeOf, streamOf, withStream } from './lanes.mjs';
 import { raise, titleBody } from './questions.mjs';
 import { repoFrom, fileChild } from './child.mjs';
+import { revertRepo } from './watch.mjs';
 
 const DROP = 'Drop it', NOW = 'Do them now', DROP_ALL = 'Drop them', KEEP = 'Leave them parked', UNBLOCK = 'Drop the blocker', WAIT = 'Keep waiting';
 const open = t => !!t && !settled(t) && !['closed', 'cancelled'].includes(t.intent);
@@ -174,10 +175,11 @@ function repoRule(db, L, B, idx, adapters, rules, todo) {
     }
     // An outcome (a head: children, or the parent job) never gets a guessed repository: with no repo label it sits in the catch-all lane.
     if (!t.job) continue;
-    const found = guessRepo(t, idx, rules.repos);
+    // A revert runs where the pull request it reverts was merged; a revert filed with none (before src/watch.mjs gave it one) takes it here.
+    const reverts = revertRepo(db, t), found = reverts ?? guessRepo(t, idx, rules.repos);
     if (found) {
       db.upsertTicket({ id: t.id, source: t.source, repo: found });
-      db.addEntry({ ticket: t.id, kind: 'note', key: `repo-guess:${t.id}`, body: { text: `No repo label: taken as ${found}, from its text, its parent or the tickets beside it.` } });
+      db.addEntry({ ticket: t.id, kind: 'note', key: `repo-guess:${t.id}`, body: { text: reverts ? `No repo label: taken as ${found}, the repository of the pull request it reverts.` : `No repo label: taken as ${found}, from its text, its parent or the tickets beside it.` } });
       continue;
     }
     // Parked by one flag at once, before the question (src/router.mjs holdReason reads it): an owed tracker write ahead of the ask
