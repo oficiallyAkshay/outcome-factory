@@ -156,6 +156,11 @@ count, needed, reason, gap? }` counted now from the spec and the samples as the 
 the last look that returned one, not from when its proof was made; or the source could not be read); null with no proof), `nextCheck` (ms: a Clock line's next scheduled time, not that time plus its grace, else the next
 look of a line at wait; null for a met line, an Event line, which is checked when its event comes, and a line with no look due) and
 `parents` (the numbers of the lines its After row names; `[]` for none). A line with no proof gives the same fields, empty.
+Each line of an outcome also carries `reason`, why nothing of it runs (src/filing-check.mjs), or null: `{ code: "not-filed", text }`
+when no session ticket serves the line, or `{ code: "stream-off", stream, text }` when the outcome's work stream is off (every line
+then carries it), or every open ticket of the line sits in a work stream that is off; `stream` is that work stream's id. An outcome
+that fails the filing check also carries `filing`: `{ text: "Not fully filed", lines }`, `lines` being the numbers of the lines at
+fault; null when it passes. A ticket that is not an outcome has neither field.
 `GET /api/tickets` keeps the plain line records, without `samples`, `proofState`, `nextCheck` and `parents`.
 
 The store reads and writes a line's check-ins with `checkIns(outcome, line)` and `addCheckIns(outcome, line, checkIns)` (they were
@@ -555,10 +560,33 @@ nothing until it has a slot again.
 the keys of `adapters.repos`, and `streams` each work stream's `values`. With no `team`, it is the tracker's first team. 502 when
 the tracker does not answer. `node scripts/check-filing.mjs --draft` reads it.
 
-`GET /api/filing/check/:outcome` answers whether an outcome is fully filed: `{ outcome, ok, faults, notes }`. Each fault is
+`GET /api/filing/check/:outcome` answers whether an outcome is fully filed: `{ outcome, ok, text?, atFault?, faults, notes, lines }`. Each fault is
 `{ ticket, rule, text, line? }`; `rule` is one of `title`, `done-when`, `stream`, `line-title`, `line-ticket`, `serves`,
-`repository`, `repo-key`, `repo-label` and `held`. A work stream that is off is a note (`stream-off`), not a fault. 404 for no
+`repository`, `repo-key`, `repo-label`, `held`, `fate` (an open outcome in its work stream with no fate under `## Other
+outcomes`), `fold-in` (a folded-in ticket not under it on a line) and `fate-close` (a replaced or cancelled outcome still open). A
+work stream that is off is a note (`stream-off`, with its `stream` id), not a fault. `lines` gives each Done-when line
+`{ line, reason }`, the same `reason` as `GET /api/tickets/:id`; an outcome that fails also gives `text` ("Not fully filed") and
+`atFault`, the numbers of the lines at fault. 404 for no
 such ticket, 502 when the tracker does not answer. `node scripts/check-filing.mjs <outcome id>` prints it.
+
+`POST /api/filing` is the one ticket door: it files a whole outcome from one filing plan and answers with a receipt.
+`outcome-factory file <plan file>` sends it (see [file](reference/file.md)). The plan is `{ key?, outcome: { title, goal, lines,
+stream?, parent? }, tickets: [{ key?, title, body, done, repo, line, blockers? }], fates: [{ outcome, fate, why? }] }`. A line is a
+string (the short title, a line break, its sentence) or `{ title, detail }`. A blocker is the key of a plan ticket or the id of an
+open ticket. Each other open outcome of the work stream needs a fate: `keep` (no link), `blocks` (the new outcome waits on it) or
+`waits` (it waits on the new outcome).
+
+- The filing check above runs on the plan as it would be filed, before any write, with four rules of the plan itself: `plan`
+  (no ticket, no title, two tickets with one key, an unknown parent), `blocker` (a blocker that is no plan ticket and no open
+  ticket, or a ring), `fate` (an open outcome with no fate, a fate that names no open outcome) and `screen` (a word of the private
+  word list). A fault names `plan:outcome` or `plan:<ticket key>`. 422 with the faults: nothing is written.
+- A plan that passes is filed through `fileChild`: the outcome, then each ticket after the plan tickets it waits on, then the
+  fates. `fileChild` itself refuses a ticket that names a line its outcome lacks or a repository with no key in `adapters.repos`.
+- Each write has a key made from the plan's key (with no `key`, a hash of the plan). The same plan sent twice files once.
+- The answer is `{ ok, status, faults, notes, receipt }`, `status` one of `filed`, `refused` and `partial`. The receipt has each
+  row of the plan (`outcome`, each `ticket` with its `id`, line and `waitsOn`, each `fate`) as done or not done, and `first`: the
+  first ticket of the plan and what it waits on. 502 when the tracker fails part way, with the receipt so far and `error`: send
+  the same plan again and it files the rest with no copy. 409 when the engine has no tracker.
 
 ## Lessons
 

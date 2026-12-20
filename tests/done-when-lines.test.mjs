@@ -159,9 +159,11 @@ test('the ticket routes return the line records', async () => {
     const one = await (await fetch(`${base}/api/tickets/G`)).json();
     assert.deepEqual(one.lines.map(l => [l.line, l.state, l.value, l.evidence, l.run]),
       [[1, 'open', null, null, null], [2, 'met', '12', 'the sign-up count', 'r1'], [3, 'open', null, null, null]]);
+    // An outcome with no session ticket: each line carries why nothing of it runs.
+    assert.deepEqual(one.lines.map(l => l.reason?.code), ['not-filed', 'not-filed', 'not-filed']);
     const all = await (await fetch(`${base}/api/tickets`)).json();
-    // The list gives the plain line records; only the one-ticket route adds each line's proof fields.
-    const plain = one.lines.map(({ samples, proofState, nextCheck, parents, ...l }) => l);
+    // The list gives the plain line records; only the one-ticket route adds each line's proof fields and reason.
+    const plain = one.lines.map(({ samples, proofState, nextCheck, parents, reason, ...l }) => l);
     assert.deepEqual(all.find(t => t.id === 'G').lines, plain);
   } finally { srv.close(); }
 });

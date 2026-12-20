@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.18",
+    "version": "0.9.19",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -19,6 +19,7 @@
       }
     },
     "schemas": {
+      "FilingAnswer": {"type": "object", "required": ["ok", "status", "faults", "notes", "receipt"], "properties": {"ok": {"type": "boolean"}, "status": {"type": "string", "enum": ["filed", "refused", "partial"]}, "faults": {"type": "array", "items": {"type": "object", "required": ["ticket", "rule", "text"], "properties": {"ticket": {"type": "string", "description": "plan:outcome, or plan:<ticket key>."}, "rule": {"type": "string", "description": "A rule of GET /api/filing/check/{outcome}, or plan, blocker, fate or screen."}, "text": {"type": "string"}, "line": {"type": "integer"}}}}, "notes": {"type": "array", "items": {"type": "object"}}, "receipt": {"type": "object", "required": ["key", "outcome", "ok", "rows", "first"], "properties": {"key": {"type": "string"}, "outcome": {"type": ["string", "null"]}, "ok": {"type": "boolean"}, "error": {"type": "string"}, "rows": {"type": "array", "items": {"type": "object", "required": ["row", "done"], "properties": {"row": {"type": "string", "enum": ["outcome", "ticket", "fate"]}, "done": {"type": "boolean"}, "id": {"type": ["string", "null"]}, "key": {"type": "string"}, "title": {"type": "string"}, "line": {"type": ["integer", "null"]}, "repo": {"type": ["string", "null"]}, "waitsOn": {"type": "array", "items": {"type": "string"}}, "outcome": {"type": "string"}, "fate": {"type": "string"}}}}, "first": {"type": ["object", "null"], "properties": {"key": {"type": "string"}, "id": {"type": ["string", "null"]}, "waitsOn": {"type": "array", "items": {"type": "string"}}}}}}}},
       "Layout": {
         "type": "object",
         "description": "A work stream graph's display layout. Each map is keyed by item id.",
@@ -80,7 +81,7 @@
       "ProofSpec": {"type": "object", "description": "A Done-when line's Proof row: `Proof: <Happen|Reach> <comparison> <number> [unit]; <source>; <trigger>` (no deadline: met the first time a reading shows it), or `Proof: <Hold|Match> <comparison> <number> [unit]; <N> <minutes|hours|days|weeks>; <source>; <trigger>`, each with an optional last part `; Why: <reason>`. A Happen or Reach row written with a window still reads, with no window.", "required": ["kind", "comparison", "number", "unit", "window", "source", "trigger"], "properties": {"kind": {"type": "string", "enum": ["Hold", "Reach", "Match", "Happen"]}, "comparison": {"type": "string", "enum": ["=", "!=", "<", "<=", ">", ">="]}, "number": {"type": "number"}, "unit": {"type": ["string", "null"]}, "window": {"type": ["object", "null"], "description": "How long a Hold or Match line must hold. Null for a Happen or Reach line, which has no deadline.", "required": ["count", "unit", "ms"], "properties": {"count": {"type": "integer"}, "unit": {"type": "string", "enum": ["minute", "hour", "day", "week"]}, "ms": {"type": "integer"}}}, "why": {"type": "string", "description": "The reason the row gives for a window over 3 days or a check less often than every 6 hours; absent with none."}, "source": {"type": "string", "description": "Where each reading comes from."}, "trigger": {"type": "object", "required": ["type"], "description": "Clock: a schedule { every, unit, at, day }; Event: the event name that starts a look.", "properties": {"type": {"type": "string", "enum": ["Clock", "Event"]}, "schedule": {"type": "object"}, "event": {"type": "string"}}}}},
       "Sample": {"type": "object", "description": "One reading of a proof line, kept once for each time its proof was made.", "required": ["value", "made", "source"], "properties": {"value": {"type": ["number", "null"], "description": "The reading; null when the source could not be read."}, "made": {"type": "integer", "description": "When the proof was made (ms since the epoch)."}, "source": {"type": ["string", "null"]}, "got": {"type": "integer", "description": "The last time a look returned this reading (ms since the epoch); a Clock line's late clock counts from it."}, "unread": {"type": "boolean", "description": "True when the source could not be read: it counts toward late, never toward failed."}, "reason": {"type": ["string", "null"], "description": "Why an unread reading could not be read."}}},
       "ProofState": {"type": "object", "description": "The line's proof state, counted now from its spec and samples as the engine counts it (src/proof.mjs lineState).", "required": ["state", "count", "needed", "reason"], "properties": {"state": {"type": "string", "enum": ["needs proof", "checking", "met", "failed", "late"], "description": "failed: a reading missed the target. late: no reading came in time, or the source could not be read. The two are never merged."}, "count": {"type": "integer", "description": "Readings in a row that meet the target."}, "needed": {"type": ["integer", "null"], "description": "Readings in a row the line needs; null for a Hold or Match line on an Event trigger, which counts its window in time."}, "reason": {"type": "string"}, "gap": {"type": "integer", "description": "A late line: when its gap began (ms since the epoch)."}}},
-      "LineProof": {"description": "A Done-when line as GET /api/tickets/{id} gives it: the Line fields and its proof in one shape. A line with no proof gives proof null, samples [], proofState null and parents from its After row.", "allOf": [{"$ref": "#/components/schemas/Line"}, {"type": "object", "required": ["proof", "samples", "proofState", "nextCheck", "parents"], "properties": {"samples": {"type": "array", "items": {"$ref": "#/components/schemas/Sample"}, "description": "The line's readings, oldest proof first; [] for a line with no proof."}, "proofState": {"anyOf": [{"type": "null"}, {"$ref": "#/components/schemas/ProofState"}], "description": "Null for a line with no proof."}, "nextCheck": {"type": ["integer", "null"], "description": "When the line is next checked (ms since the epoch): a Clock line's next scheduled time (not that time plus its grace), else the next look of a line at wait. Null for a met line, an Event line (checked when its event comes) and a line with no look due."}, "parents": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the lines its After row names; [] for none or a refused row."}}}]},
+      "LineProof": {"description": "A Done-when line as GET /api/tickets/{id} gives it: the Line fields and its proof in one shape. A line with no proof gives proof null, samples [], proofState null and parents from its After row.", "allOf": [{"$ref": "#/components/schemas/Line"}, {"type": "object", "required": ["proof", "samples", "proofState", "nextCheck", "parents"], "properties": {"samples": {"type": "array", "items": {"$ref": "#/components/schemas/Sample"}, "description": "The line's readings, oldest proof first; [] for a line with no proof."}, "proofState": {"anyOf": [{"type": "null"}, {"$ref": "#/components/schemas/ProofState"}], "description": "Null for a line with no proof."}, "nextCheck": {"type": ["integer", "null"], "description": "When the line is next checked (ms since the epoch): a Clock line's next scheduled time (not that time plus its grace), else the next look of a line at wait. Null for a met line, an Event line (checked when its event comes) and a line with no look due."}, "parents": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the lines its After row names; [] for none or a refused row."}, "reason": { "anyOf": [{ "type": "null" }, { "type": "object", "required": ["code", "text"], "properties": { "code": { "type": "string", "enum": ["not-filed", "stream-off"] }, "stream": { "type": "string", "description": "The id of the work stream that is off (stream-off only)." }, "text": { "type": "string" } } }], "description": "Why nothing of the line runs (src/filing-check.mjs): not-filed when no session ticket serves it; stream-off when the outcome's work stream is off (every line then carries it) or every open ticket of the line sits in a work stream that is off. Null when neither holds." }}}]},
       "Ticket": {
         "type": "object",
         "required": [
@@ -1212,7 +1213,8 @@
                     {
                       "type": "object",
                       "properties": {
-                        "lines": { "type": "array", "description": "The Done-when lines, each with its proof in one shape.", "items": { "$ref": "#/components/schemas/LineProof" } },
+                        "lines": { "type": "array", "description": "The Done-when lines, each with its proof in one shape. A line of an outcome also carries reason.", "items": { "$ref": "#/components/schemas/LineProof" } },
+                        "filing": { "description": "An outcome only: null when it passes the filing check, else the text Not fully filed and the numbers of the lines at fault.", "anyOf": [{ "type": "null" }, { "type": "object", "required": ["text", "lines"], "properties": { "text": { "type": "string", "enum": ["Not fully filed"] }, "lines": { "type": "array", "items": { "type": "integer" } } } }] },
                         "entries": {
                           "type": "array",
                           "items": {
@@ -2699,6 +2701,41 @@
           "401": { "description": "No token or a wrong one.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "502": { "description": "The tracker did not answer.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
+      },
+      "post": {
+        "summary": "The one ticket door (src/filing-door.mjs, sent by outcome-factory file <plan file>): files a whole outcome from one filing plan. The filing check runs on the plan as it would be filed before any write; a plan that fails writes nothing and returns each fault. A plan that passes is filed through fileChild: the outcome, every ticket on its line with its repository and blockers, and the fate of each other open outcome of its work stream. Each write has a key made from the plan's key, so the same plan sent twice files once, and a plan stopped part way by a tracker error is finished, with no copy, by sending it again.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["outcome", "tickets"], "properties": {
+          "key": { "type": "string", "description": "The filing's key. With none, a hash of the plan." },
+          "outcome": { "type": "object", "required": ["title", "lines"], "properties": {
+            "title": { "type": "string", "description": "Starts with Parent:." },
+            "goal": { "type": "string" },
+            "lines": { "type": "array", "items": { "oneOf": [{ "type": "string", "description": "The short title, a line break, then its sentence." }, { "type": "object", "required": ["title"], "properties": { "title": { "type": "string" }, "detail": { "type": "string" } } }] } },
+            "stream": { "type": "string", "description": "The work stream id, given as its stream: label. With none, its repositories pick it." },
+            "parent": { "type": "string", "description": "An outcome to file it under. With none, it is a top-level outcome." }
+          } },
+          "tickets": { "type": "array", "items": { "type": "object", "required": ["title", "repo", "line", "done"], "properties": {
+            "key": { "type": "string", "description": "Its key in the plan, which blockers name. Default t1, t2, ..." },
+            "title": { "type": "string" },
+            "body": { "type": "string" },
+            "done": { "type": "array", "items": { "type": "string" }, "description": "Its own Done-when lines." },
+            "repo": { "type": "string", "description": "A key of adapters.repos." },
+            "line": { "type": "integer", "minimum": 1, "description": "The outcome line it serves; 1 is the first." },
+            "blockers": { "type": "array", "items": { "type": "string" }, "description": "Keys of plan tickets, or ids of open tickets, it waits on." }
+          } } },
+          "fates": { "type": "array", "items": { "type": "object", "required": ["outcome", "fate"], "properties": {
+            "outcome": { "type": "string", "description": "An open outcome of the same work stream. Each one needs a fate." },
+            "fate": { "type": "string", "enum": ["keep", "blocks", "waits"], "description": "keep: no link; blocks: the new outcome waits on it; waits: it waits on the new outcome." },
+            "why": { "type": "string" }
+          } } }
+        } } } } },
+        "responses": {
+          "200": { "description": "Filed, or already filed by an earlier send of the same plan.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FilingAnswer" } } } },
+          "400": { "description": "The body is not a JSON object.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "No token or a wrong one.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "This engine has no tracker to file in.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "422": { "description": "The plan fails the check: faults, and nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FilingAnswer" } } } },
+          "502": { "description": "The tracker did not answer, before any write or part way: the receipt names what is done; send the same plan again.", "content": { "application/json": { "schema": { "oneOf": [{ "$ref": "#/components/schemas/FilingAnswer" }, { "$ref": "#/components/schemas/Error" }] } } } }
+        }
       }
     },
     "/api/filing/check/{outcome}": {
@@ -2706,11 +2743,14 @@
         "summary": "Whether an outcome is fully filed (src/filing-check.mjs, printed by scripts/check-filing.mjs <outcome id>): every Done-when line has a session ticket, every open ticket serves one line, has one repository with a config key and a team label, and can run (in a work stream, in a state the engine runs). A work stream that is off is a note, not a fault.",
         "parameters": [{ "name": "outcome", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The outcome id." }],
         "responses": {
-          "200": { "description": "The faults and notes.", "content": { "application/json": { "schema": { "type": "object", "required": ["outcome", "ok", "faults", "notes"], "properties": {
+          "200": { "description": "The faults and notes.", "content": { "application/json": { "schema": { "type": "object", "required": ["outcome", "ok", "faults", "notes", "lines"], "properties": {
             "outcome": { "type": "string" },
             "ok": { "type": "boolean" },
-            "faults": { "type": "array", "items": { "type": "object", "required": ["ticket", "rule", "text"], "properties": { "ticket": { "type": "string" }, "rule": { "type": "string", "enum": ["title", "done-when", "stream", "line-title", "line-ticket", "serves", "repository", "repo-key", "repo-label", "held"] }, "text": { "type": "string" }, "line": { "type": "integer" } } } },
-            "notes": { "type": "array", "items": { "type": "object", "required": ["ticket", "rule", "text"], "properties": { "ticket": { "type": "string" }, "rule": { "type": "string", "enum": ["stream-off"] }, "text": { "type": "string" } } } }
+            "text": { "type": "string", "enum": ["Not fully filed"], "description": "Only when ok is false." },
+            "atFault": { "type": "array", "items": { "type": "integer" }, "description": "Only when ok is false: the numbers of the lines at fault." },
+            "lines": { "type": "array", "items": { "type": "object", "required": ["line", "reason"], "properties": { "line": { "type": "integer" }, "reason": { "anyOf": [{ "type": "null" }, { "type": "object", "required": ["code", "text"], "properties": { "code": { "type": "string", "enum": ["not-filed", "stream-off"] }, "stream": { "type": "string", "description": "The id of the work stream that is off (stream-off only)." }, "text": { "type": "string" } } }], "description": "Why nothing of the line runs (src/filing-check.mjs): not-filed when no session ticket serves it; stream-off when the outcome's work stream is off (every line then carries it) or every open ticket of the line sits in a work stream that is off. Null when neither holds." } } } },
+            "faults": { "type": "array", "items": { "type": "object", "required": ["ticket", "rule", "text"], "properties": { "ticket": { "type": "string" }, "rule": { "type": "string", "enum": ["title", "done-when", "stream", "line-title", "line-ticket", "serves", "repository", "repo-key", "repo-label", "held", "fate", "fold-in", "fate-close"] }, "text": { "type": "string" }, "line": { "type": "integer" } } } },
+            "notes": { "type": "array", "items": { "type": "object", "required": ["ticket", "rule", "text"], "properties": { "ticket": { "type": "string" }, "rule": { "type": "string", "enum": ["stream-off"] }, "stream": { "type": "string" }, "text": { "type": "string" } } } }
           } } } } },
           "401": { "description": "No token or a wrong one.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No ticket with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },

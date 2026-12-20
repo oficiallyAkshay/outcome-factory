@@ -4,8 +4,9 @@ import { cleared } from './questions.mjs';
 import { ringOf, ringText } from './ring.mjs';
 import { asksOwner } from './roles.mjs';
 import { approvedPlan, followsLine } from './documents.mjs';
-import { titleKeys, withKey } from './stage.mjs';
+import { titleKeys, withKey, doneWhenDetail } from './stage.mjs';
 import { streamOf } from './lanes.mjs';
+import { ticketFaults, ENGINE_LINE_TICKET } from './filing-check.mjs';
 
 // A stop raises its question on the parent.
 // A child ticket goes to the tracker, which is private: with screen.tracker false (the owner's tracker) its words are not screened.
@@ -60,6 +61,16 @@ export async function fileChild(db, adapters, parent, spec) {
   const line = Number.isInteger(t.line) && t.line >= 1 ? t.line : null;
   const lineKey = line && !titleKeys(t.title).length ? db.lines(parent).find(l => l.line === line)?.key : null;
   if (lineKey) t.title = withKey(t.title, lineKey);
+  // The filing check's own rules of one ticket (src/filing-check.mjs ticketFaults), on what this ticket states: a line its outcome
+  // lacks, or a repository with no key in adapters.repos, is refused before any write. A gate, an outcome head and the engine's own
+  // line ticket are not work of a line. Under another outcome (under), the line is that outcome's, read there.
+  const work = t.kind !== 'gate' && t.job !== (adapters.tracker?.parentJob ?? 'review') && !ENGINE_LINE_TICKET.test(t.title ?? '');
+  const holder = under === undefined && parent ? db.ticket(parent) : null;
+  if (work) {
+    const count = holder ? db.lines(parent).length || doneWhenDetail(holder.body).length : 0;
+    const bad = ticketFaults({ id: t.title, line, repo }, { lines: count, repos: Array.isArray(adapters.repos) ? adapters.repos : null, stated: true });
+    if (bad.length) throw Object.assign(new Error(`the filing check refuses "${t.title}": ${bad.map(f => f.text).join('; ')}`), { kind: 'refused', faults: bad });
+  }
   // A link that would make outcomes wait on each other is left out, and the new ticket says why (src/ring.mjs ringOf).
   const rings = [];
   if (t.blockers?.length) {
@@ -80,7 +91,7 @@ export async function fileChild(db, adapters, parent, spec) {
     if (!stored) db.upsertTicket({ title: t.title, body: t.body ?? null, parent: place, blockers: t.blockers ?? [], job: t.job ?? null, ...made, line, source: adapters.tracker.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' });
     else if (line !== null && stored.line == null) db.upsertTicket({ id: stored.id, source: stored.source, line });
     for (const error of rings) db.addEntry({ ticket: made.id, kind: 'finding', key: `ring:${made.id}:${error}`, body: { error } });
-    if (key && !db.entries(parent, 'made').some(e => e.key === key)) db.addEntry({ ticket: parent, kind: 'made', key, body: { id: made.id } });
+    if (key && parent && !db.entries(parent, 'made').some(e => e.key === key)) db.addEntry({ ticket: parent, kind: 'made', key, body: { id: made.id } });
   });
   return made.id;
 }
