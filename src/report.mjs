@@ -104,9 +104,18 @@ export function reportData(db, ticket) {
     alarms: db.alarms(t.id).map(a => ({ text: cut(a.text, 500), count: a.count })),
     reviews: reviews.slice(-20),
     questions: said('question').slice(-20), answers: said('answer').slice(-20),
+    orders: ownerOrders(db, t),
     report: db.report(t.id),
     database: db.file ? `file:${db.file}?mode=ro` : null,
   };
+}
+
+// The owner's orders on the outcome and its child tickets: each note of his the engine read as an instruction (src/questions.mjs,
+// takeNote), oldest first. `text` is the order in plain words, `words` his own note. Each is a constraint of the done report.
+export function ownerOrders(db, t) {
+  return [t, ...db.children(t.id)].flatMap(x => db.entries(x.id, 'instruction')
+    .filter(e => e.key.startsWith(`n:${x.id}:`) && e.body?.text)
+    .map(e => ({ ticket: x.id, at: iso(e.at), text: cut(e.body.text, 500), words: cut(e.body.note, 1500) })));
 }
 
 // Check the agent's report and save it. A bad one goes back to the agent with each reason while a redo is left (the step's
@@ -161,17 +170,30 @@ export function workCounts(db, t, r) {
   };
 }
 
+const NOT_CHECKED = 'Not checked: the report did not say whether this held.';
+// The orders the report's constraints leave out, matched on the order's text.
+const unsaid = (r, want) => {
+  const listed = new Set((Array.isArray(r.constraints) ? r.constraints : []).map(c => c?.text));
+  return (want.orders ?? []).filter(o => !listed.has(o.text));
+};
+
 export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
   const want = outputs.data ?? {};
+  const sid = key.slice(run.length + 1);
+  const used = () => db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).length;
   const r = outputs[step.from ?? 'report']?.report;
   let errors;
   if (!r || typeof r !== 'object' || Array.isArray(r)) errors = ['$.report: missing; give the report as the "report" object of your RESULT line'];
   else if (r.outcome !== ticket.id) errors = [`$.report.outcome: must be ${ticket.id}`];
   else if (want.kind && r.kind !== want.kind) errors = [`$.report.kind: must be ${want.kind} (the outcome is ${want.stage})`];
   else if (r.kind === 'full' && !(r.impact?.length > 0)) errors = ['$.report.impact: a full report gives at least one impact measure'];
+  else if (unsaid(r, want).length && used() < (step.maxRedo ?? 1))
+    errors = unsaid(r, want).map(o => `$.report.constraints: the owner's order "${o.text}" is not listed; give it as {"text":"${o.text}","result":"<whether it held, and why, in one line>"}`);
   else {
     try {
       mendTexts(r);
+      // An order still left out after the send-back is listed as not checked, so the section never drops one.
+      if (unsaid(r, want).length) r.constraints = [...(Array.isArray(r.constraints) ? r.constraints : []), ...unsaid(r, want).map(o => ({ text: o.text, result: NOT_CHECKED }))];
       r.work = workCounts(db, db.ticket(ticket.id) ?? ticket, r);
       db.saveReport(r);
       db.clearAlarm(`report:${ticket.id}`);
@@ -181,9 +203,7 @@ export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
       errors = e.errors.map(x => (typeof x === 'string' ? x : `${x.path}: ${x.message}`));
     }
   }
-  const sid = key.slice(run.length + 1);
-  const used = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).length;
-  if (used >= (step.maxRedo ?? 1)) {
+  if (used() >= (step.maxRedo ?? 1)) {
     db.alarm({ key: `report:${ticket.id}`, ticket: ticket.id, text: `The done report of ${ticket.id} was refused twice and is not saved: ${errors.join('; ').slice(0, 800)}. Run \`outcome-factory report ${ticket.id}\` to write it again.` });
     return { saved: false, errors };
   }
