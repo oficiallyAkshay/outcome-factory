@@ -19,7 +19,8 @@ import { settings, saveSettings, saveLanes, setLaneMode, setLaneSlots, saveState
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
-import { tracked } from './stage.mjs';
+import { tracked, doneWhenDetail } from './stage.mjs';
+import { proofsFaults, PROOF_ROW } from './proof-write.mjs';
 import { isDocument, DOCUMENT_TYPE, withReplaced } from './documents.mjs';
 import { MODEL_MS } from './policy.mjs';
 import { createMeters } from './meters.mjs';
@@ -663,10 +664,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const ck = typeof b.key === 'string' && b.key ? b.key : typeof hk === 'string' && hk ? hk : null;
       const evKey = ck ? `goal:key:${ck}` : null;
       const g = planGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos });
+      // A goal's proofs are typed records on its lines (src/proof-write.mjs), checked here so a bad one is refused with its fault.
+      if (PROOF_ROW.test(g.body)) throw httpError(400, 'the text holds a Proof row: give each proof in proofs, as { line, proof }, never in the text');
+      const faults = proofsFaults(b.proofs, doneWhenDetail(g.body).length, { machines: rules.filing?.machines });
+      if (faults.length) throw httpError(400, faults.join('; '));
       const view = id => placed([db.ticket(id) ?? { id, source: 'local', title: g.title, body: g.body, repo: g.repo, kind: 'work', job: outcomeJob || REVIEW_JOB, parent: null, lane: null, rank: 0, blockers: [], stage: 'ready' }])[0];
       const seen = evKey ? db.event(evKey) : null;
       if (seen?.ticket) return json(res, 200, view(seen.ticket));
-      db.addEvent({ key: evKey ?? `goal:${g.id}`, source: 'ui', type: 'goal', ticket: g.id, payload: { text: g.body, repo: g.repo } });
+      db.addEvent({ key: evKey ?? `goal:${g.id}`, source: 'ui', type: 'goal', ticket: g.id, payload: { text: g.body, repo: g.repo, ...(b.proofs?.length ? { proofs: b.proofs } : {}) } });
       json(res, 201, view(g.id));
     } },
     { method: 'POST', path: '/api/planner', handler: async ({ req, res, signal }) => {
