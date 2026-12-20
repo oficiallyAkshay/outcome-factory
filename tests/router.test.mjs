@@ -113,8 +113,12 @@ test('a ticket on a blocker or a question holds no slot; blockers cross lanes', 
   goal(db, 'XYZ-1', { repo: 'api-svc' }); kid(db, 'XYZ-2', 'XYZ-1');
   goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1', { blockers: ['XYZ-2'] }); kid(db, 'ABC-3', 'ABC-1'); kid(db, 'ABC-4', 'ABC-1'); kid(db, 'ABC-5', 'ABC-1');
   ask(db, 'ABC-3', { suggestion: 'yes', evidence: 'a test', text: 'which?' });
-  assert.deepEqual(ids(plan(db, L())), ['XYZ-2@api', 'ABC-4@web', 'ABC-5@web']);
+  // ABC-2's link to a ticket of another outcome is read as an outcome link: the rest of ABC-1 waits on XYZ-2 too.
+  assert.deepEqual(ids(plan(db, L())), ['XYZ-2@api']);
   assert.equal(explain(db, 'ABC-2', L()), 'Blocked by XYZ-2');
+  assert.match(explain(db, 'ABC-4', L()), /read as an outcome link, so ABC-1 waits on XYZ-2/);
+  db.setIntent('XYZ-2', 'closed');
+  assert.ok(['ABC-2@web', 'ABC-4@web'].every(x => ids(plan(db, L())).includes(x)));
   assert.equal(explain(db, 'ABC-3', L()), 'Waits for your answer');
 });
 
