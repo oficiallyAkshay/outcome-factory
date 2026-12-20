@@ -22,7 +22,7 @@ import { posthogLook } from './posthog-watch.mjs';
 import { proofFaults, proveLines, clearFaults, lineStates, waitsOn } from './proof-watch.mjs';
 import { shortOfTarget } from './proof.mjs';
 import { asksOwner } from './roles.mjs';
-import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { shapeFaults, fillShape, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -293,6 +293,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   let r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
   // A filing-only run (the job `filing`, started when an audit's picks wait) files the picks and never judges lines or closes the outcome.
   const only = outputs.filing?.only === true;
+  if (!only) r = fillShape(r, db.lines(ticket.id), db.now(), rules.policy ?? DEFAULT_POLICY);
   // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
   const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, new Set(db.lines(ticket.id).filter(l => l.proof).map(l => l.line)));
   if (faults.length) throw reask(`the review's answer has the wrong shape: ${faults.join('; ')}`, `The engine refused the shape of your answer: ${faults.join('; ')}. Each line gives "result": met, wait or not met; a wait also gives "next" (minutes until the next look), "value" and "method"; a line not met with no ticket gives "waits". Send the whole RESULT line again.`);
