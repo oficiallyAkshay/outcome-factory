@@ -21,7 +21,7 @@ const ctx = (o = {}) => ({ streamOf: () => LIVE, repos: ['r'], labels: ['repo:r'
 const rules = r => r.faults.map(f => `${f.ticket} ${f.rule}`);
 
 test('a fully filed outcome passes', () => {
-  assert.deepEqual(checkFiling(head, [kid('A', 1), kid('B', 2)], ctx()), { outcome: 'O-1', ok: true, faults: [], notes: [] });
+  assert.deepEqual(checkFiling(head, [kid('A', 1), kid('B', 2)], ctx()), { outcome: 'O-1', ok: true, faults: [], notes: [], lines: [{ line: 1, reason: null }, { line: 2, reason: null }] });
 });
 
 test('an outcome with no ticket fails and names each line', () => {
@@ -56,7 +56,26 @@ test('a ticket in Backlog, or in no work stream, cannot run and is a fault; a bl
 test('an outcome in a work stream that is off passes, with a note', () => {
   const r = checkFiling(head, [kid('A', 1), kid('B', 2)], ctx({ streamOf: () => ({ id: 'of', mode: 'off' }) }));
   assert.equal(r.ok, true);
-  assert.deepEqual(r.notes, [{ ticket: 'O-1', rule: 'stream-off', text: 'work stream of is off: nothing in it starts until it is live again' }]);
+  assert.deepEqual(r.notes, [{ ticket: 'O-1', rule: 'stream-off', stream: 'of', text: 'work stream of is off: nothing in it starts until it is live again' }]);
+});
+
+// Each line carries the real reason nothing of it runs, so the app never falls back to "Review not reached".
+const reasons = r => r.lines.map(l => (l.reason ? `${l.line} ${l.reason.code}${l.reason.stream ? ` ${l.reason.stream}` : ''}` : `${l.line} -`));
+
+test('a line with no session ticket carries not-filed, and the outcome says Not fully filed with the lines at fault', () => {
+  const r = checkFiling(head, [kid('A', 1)], ctx());
+  assert.deepEqual(reasons(r), ['1 -', '2 not-filed']);
+  assert.equal(r.text, 'Not fully filed');
+  assert.deepEqual(r.atFault, [2]);
+  assert.deepEqual(checkFiling(head, [kid('A', 1, { labels: [] }), kid('B', 2)], ctx()).atFault, [1]);
+});
+
+test('every line of an outcome in a work stream that is off carries stream-off with its id', () => {
+  const r = checkFiling(head, [kid('A', 1), kid('B', 2)], ctx({ streamOf: () => ({ id: 'of', mode: 'off' }) }));
+  assert.deepEqual(reasons(r), ['1 stream-off of', '2 stream-off of']);
+  assert.equal(r.text, undefined);
+  const kidsOff = checkFiling(head, [kid('A', 1), kid('B', 2)], ctx({ streamOf: t => (t.id === 'B' ? { id: 'side', mode: 'off' } : LIVE) }));
+  assert.deepEqual(reasons(kidsOff), ['1 -', '2 stream-off side']);
 });
 
 // Every other open outcome in the work stream gets a fate in the filing: keep, fold in, replace or cancel. The check refuses silence.
@@ -158,6 +177,21 @@ test('the route names a work stream that is off as a note', async () => {
     const r = await (await fetch(`${base}/api/filing/check/O-1`, { headers: { authorization: 'Bearer made-up' } })).json();
     assert.deepEqual(r.notes.map(n => n.rule), ['stream-off']);
     assert.ok(!r.faults.some(f => f.rule === 'stream'));
+  } finally { srv.close(); }
+});
+
+test('GET /api/tickets/:id sends each line its reason and the outcome its filing fault', async () => {
+  const get = async (base, id) => (await fetch(`${base}/api/tickets/${id}`, { headers: { authorization: 'Bearer made-up' } })).json();
+  let { srv, base } = await engine();
+  try {
+    const t = await get(base, 'O-1');
+    assert.deepEqual(t.lines.map(l => [l.line, l.reason?.code ?? null]), [[1, null], [2, 'not-filed']]);
+    assert.deepEqual(t.filing, { text: 'Not fully filed', lines: [1, 2] });
+    assert.equal((await get(base, 'A')).filing, undefined);
+  } finally { srv.close(); }
+  ({ srv, base } = await engine({ mode: 'off' }));
+  try {
+    assert.deepEqual((await get(base, 'O-1')).lines.map(l => l.reason?.code === 'stream-off' ? l.reason.stream : l.reason?.code), ['of', 'not-filed']);
   } finally { srv.close(); }
 });
 

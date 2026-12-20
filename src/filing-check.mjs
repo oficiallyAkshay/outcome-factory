@@ -1,6 +1,7 @@
 // The filing check: is an outcome fully filed, so the engine runs every line of it with no question? One function holds the
 // rules, with no agent. `GET /api/filing/check/:outcome` answers it and `scripts/check-filing.mjs <outcome id>` prints that answer.
-// Each fault is data: { ticket, rule, text, line? }. A work stream that is off is no fault: it is a note.
+// Each fault is data: { ticket, rule, text, line? }. A work stream that is off is no fault: it is a note. Each Done-when line also
+// carries the reason nothing of it runs (`lines`), and a failing outcome says "Not fully filed" with the lines at fault.
 import { doneWhenDetail } from './stage.mjs';
 
 // The ticket the engine files itself for a Done-when line its review found not met (src/steps.mjs): it serves no line of the filing.
@@ -35,13 +36,14 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
   const off = new Set();
   const stream = t => {
     const s = streamOf(t);
-    if (s && s.mode === 'off' && !off.has(s.id)) { off.add(s.id); notes.push({ ticket: t.id, rule: 'stream-off', text: `work stream ${s.id} is off: nothing in it starts until it is live again` }); }
+    if (s && s.mode === 'off' && !off.has(s.id)) { off.add(s.id); notes.push({ ticket: t.id, rule: 'stream-off', stream: s.id, text: `work stream ${s.id} is off: nothing in it starts until it is live again` }); }
     return s;
   };
   const lines = doneWhenDetail(outcome.body);
   if (!HEAD.test(outcome.title ?? '')) fault(outcome.id, 'title', 'title does not start with "Parent:"');
   if (!lines.length) fault(outcome.id, 'done-when', 'no "Done when" list');
-  if (!stream(outcome)) fault(outcome.id, 'stream', 'in no work stream');
+  const home = stream(outcome);
+  if (!home) fault(outcome.id, 'stream', 'in no work stream');
   for (const f of lineTitleFaults(lines)) fault(outcome.id, 'line-title', f.text, f.line);
   const live = tickets.filter(c => c.intent !== 'cancelled' && c.kind !== 'gate');
   // A session ticket serves its line; the engine's own line ticket does not, so a line only it serves is not filed.
@@ -64,7 +66,34 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
     if (!doneWhenDetail(c.body).length) fault(c.id, 'done-when', 'no "Done when" list');
   }
   fateFaults(outcome, tickets, beside, childrenOf, fault);
-  return { outcome: outcome.id, ok: !faults.length, faults, notes };
+  const ok = !faults.length;
+  return { outcome: outcome.id, ok, ...(ok ? {} : { text: NOT_FILED, atFault: faultLines(faults, session) }), faults, notes, lines: lineReasons(lines, faults, session, home, streamOf) };
+}
+
+export const NOT_FILED = 'Not fully filed';
+
+// The lines a fault sits on: its own line, or each line the faulted ticket serves.
+function faultLines(faults, session) {
+  const at = new Set();
+  for (const f of faults) {
+    if (f.line) at.add(f.line);
+    for (const n of linesOf(session.find(c => c.id === f.ticket) ?? {})) at.add(n);
+  }
+  return [...at].sort((a, b) => a - b);
+}
+
+// Why nothing of a line runs, or null: `not-filed` (no session ticket serves it), else `stream-off` with the work stream's id (the
+// outcome's work stream is off, or every open ticket of the line sits in one that is off).
+function lineReasons(lines, faults, session, home, streamOf) {
+  return lines.map((l, i) => {
+    const line = i + 1;
+    if (faults.some(f => f.rule === 'line-ticket' && f.line === line)) return { line, reason: { code: 'not-filed', text: 'no session ticket serves this line' } };
+    const off = home?.mode === 'off' ? home : (() => {
+      const ss = session.filter(c => (c.intent ?? 'open') === 'open' && linesOf(c).includes(line)).map(c => streamOf(c));
+      return ss.length && ss.every(s => s?.mode === 'off') ? ss[0] : null;
+    })();
+    return { line, reason: off ? { code: 'stream-off', stream: off.id, text: `work stream ${off.id} is off: it starts nothing` } : null };
+  });
 }
 
 // The fate of every other open outcome in the work stream, one row each under an "Other outcomes" heading:
