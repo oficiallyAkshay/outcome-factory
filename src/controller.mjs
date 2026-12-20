@@ -16,7 +16,7 @@ import { proofLooks, proofDue } from './proof-watch.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs';
-import { waitsOnJoin, askFailure, holdFailure, heldFailure } from './failure.mjs';
+import { waitsOnJoin, askFailure, holdFailure, heldFailure, failureAnswer } from './failure.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { proofAuditStep, producerPassStep, cadencePassStep, DONE_KEY } from './proof-audit.mjs';
@@ -573,7 +573,7 @@ export function createController(db, cfg) {
       const out = held?.output ?? {};
       // A run that waits on the same fault's question on another ticket goes on once that question is answered or closed.
       if (waitsOnJoin(db, out)) continue;
-      const due = !!out.joins || !held || db.now() >= waitAt(held) || (!out.retryAt && (db.entries(r.ticket, 'answer').some(a => a.at >= held.at)
+      const due = onAnswer(out) ? !!failureAnswer(db, r.ticket, out) : !!out.joins || !held || db.now() >= waitAt(held) || (!out.retryAt && (db.entries(r.ticket, 'answer').some(a => a.at >= held.at)
         || (out.wake && db.eventSeen(r.ticket, held.at, out.wake))));
       if (!due || !mayGo(r, held, dead)) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
@@ -703,7 +703,11 @@ export function createController(db, cfg) {
     return false;
   }
 
-  function waitAt(held) { return !held ? db.now() : held.output?.retryAt ?? held.at + recheck; }
+  // A run held on its own failure question goes on only once that question has its answer: that answer is all its job reads (src/runner.mjs),
+  // and a question his tracker move closed with no answer never gets one. A recheck of it started a job that read no answer and waited
+  // again without a new step time, so the run was due again at once: three such runs took a new job each 1.3 s (live, 2026-12-20).
+  function onAnswer(out) { return !!out?.failure && out.asked != null && !out.joins; }
+  function waitAt(held) { return !held ? db.now() : onAnswer(held.output) ? Infinity : held.output?.retryAt ?? held.at + recheck; }
 
   // The runbook a new run keeps. One that cannot load is not kept: the job meets the same fault and the start-fail count handles it.
   function runbookOf(job) { try { return bundleOf(runbooks, job); } catch { return undefined; } }
@@ -744,7 +748,7 @@ export function createController(db, cfg) {
       if (holdsWork(db, r.ticket) || !moves(r)) continue;
       const held = db.waitingStep(r.id);
       if (waitsOnJoin(db, held?.output) || !mayGo(r, held)) continue;
-      at.push(waitAt(held));
+      if (Number.isFinite(waitAt(held))) at.push(waitAt(held));
     }
     return at.length ? Math.max(0, Math.min(...at) - now) : null;
   }
