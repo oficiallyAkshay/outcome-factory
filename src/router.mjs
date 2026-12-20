@@ -421,10 +421,11 @@ function mergeWait(db, t) {
 }
 
 export function explainer(db, L, { paused = false, all = null } = {}) {
-  let s, byId, hc;
+  let s, byId, hc, queue;
   const state = () => (s ??= planState(db, inMode(L, 'live')));
   const holds = () => (hc ??= holdContext(db, all ?? db.tickets())); // one read of the board for every ticket this explainer explains
-  return t => {
+  // The start plan it explains by: what schedule() picks when starts are not paused.
+  return Object.assign(t => {
     if (t.stage === 'done') return 'done';
     // A run sent back to an earlier step reads as running and holds no slot until it is picked again: say what it waits for.
     if (t.stage === 'running') {
@@ -448,10 +449,10 @@ export function explainer(db, L, { paused = false, all = null } = {}) {
     const gone = droppedBlockers(db, t);
     const note = gone.length ? `; it no longer waits on ${gone.join(', ')}: cancelled` : '';
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}${note}`;
-    const line = st.ready.filter(x => st.B.route(x) === at);
-    const n = line.findIndex(x => x.id === t.id) + 1;
-    return `${nth(n || line.length + 1)} in ${at}, ${plural(st.cap[at], 'slot')}${note}`;
-  };
+    // Each ready ticket's place in its lane's line, counted once for every ticket this explainer explains.
+    if (!queue) { queue = { at: new Map(), size: new Map() }; for (const x of st.ready) { const l = st.B.route(x); queue.size.set(l, (queue.size.get(l) ?? 0) + 1); queue.at.set(x.id, queue.size.get(l)); } }
+    return `${nth(queue.at.get(t.id) ?? (queue.size.get(at) ?? 0) + 1)} in ${at}, ${plural(st.cap[at], 'slot')}${note}`;
+  }, { picks: () => state().picks });
 }
 
 // An open ticket waiting to start (new or ready, intent open, no gate) that no work stream will ever run: unplaced, or no lane takes it.

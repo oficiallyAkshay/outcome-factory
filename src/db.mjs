@@ -442,6 +442,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     return { get: (...a) => copy(take('get', a)), all: (...a) => take('all', a).map(copy), run: (...a) => p.run(...a) };
   };
   const cache = new Map();
+  // Lines by outcome, in line order, for the outcomes the WHERE clause picks.
+  const linesBy = where => {
+    const out = new Map();
+    for (const { outcome, ...line } of st(`SELECT outcome, ${LINE_COLS} FROM lines ${where} ORDER BY outcome, line`).all()) (out.get(outcome) ?? out.set(outcome, []).get(outcome)).push(lineRow(line));
+    return out;
+  };
   const reads = { prepare: sql => st(sql) }; // the view, for the readers that take a database (src/stage.mjs)
   const st = sql => {
     let p = cache.get(sql);
@@ -699,15 +705,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     lines: outcome => st(`SELECT ${LINE_COLS} FROM lines WHERE outcome=? ORDER BY line`).all(outcome).map(lineRow),
     // The lines of every outcome that has a line at wait, by outcome: the router's one read for its watch holds.
-    watched() {
-      const out = new Map();
-      for (const l of st(`SELECT outcome, ${LINE_COLS} FROM lines WHERE outcome IN (SELECT outcome FROM lines WHERE state='wait') ORDER BY outcome, line`).all()) {
-        const { outcome, ...line } = l;
-        if (!out.has(outcome)) out.set(outcome, []);
-        out.get(outcome).push(lineRow(line));
-      }
-      return out;
-    },
+    watched: () => linesBy(`WHERE outcome IN (SELECT outcome FROM lines WHERE state='wait')`),
+    // The lines of every outcome, by outcome: a whole ticket list's one read of them.
+    allLines: () => linesBy(''),
     // The findings the looks of an outcome saw, and one written whole (src/watch.mjs decides its state).
     findings: outcome => st('SELECT fingerprint, title, detail, measure, seen, state, skipMeasure, fix, fixedIn, looks, impact, skipImpact, grp, cause, root, at FROM watch_findings WHERE outcome=? ORDER BY fingerprint').all(outcome)
       .map(f => ({ ...f, impact: f.impact ? JSON.parse(f.impact) : null, skipImpact: f.skipImpact ? JSON.parse(f.skipImpact) : null, root: f.root ? JSON.parse(f.root) : null })),
@@ -1116,7 +1116,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'samples', 'watched', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'samples', 'watched', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
