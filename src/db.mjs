@@ -374,6 +374,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   const stamp = db.prepare('SELECT total_changes() t, data_version d FROM pragma_data_version');
   let view = { at: null, rows: new Map(), n: 0 };
   const dropView = () => { view = { at: null, rows: new Map(), n: 0 }; };
+  const openByTicket = () => {
+    const s = stamp.get();
+    if (view.at !== `${s.t}:${s.d}` || !view.openBy) { const by = new Map(openQuestionRows(reads).map(r => [r.ticket, r])); view.openBy = by; }
+    return view.openBy;
+  };
   const inView = (sql, p) => {
     const copy = r => r && Object.assign(Object.create(null), r);
     const take = (how, a) => {
@@ -896,7 +901,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return out;
     },
     // One read of every open question answers each ticket's, until the next write.
-    openQuestion: ticket => { const r = openQuestionRows(reads).find(q => q.ticket === ticket); return r ? { ...r, body: viewed(r) } : null; },
+    // Each ticket's open question from one index per view: a tick asks for every ticket's, and copying every open question per ask
+    // took a fifth of a tick on a board of 3,000 tickets and 600 questions (live copy, 2026-12-20).
+    openQuestion: ticket => { const r = openByTicket().get(ticket); return r ? { ...r, body: viewed(r) } : null; },
     openQuestionIds: () => openQuestionRows(reads).map(r => r.ticket),
     // Open questions that hold work: a missed-look alarm and a producer question hold none (holdsNoWork). One query for the whole board.
     workQuestionIds: () => openQuestionRows(reads).filter(r => !holdsNoWork(JSON.parse(r.body))).map(r => r.ticket),
