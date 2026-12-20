@@ -158,6 +158,25 @@ look of a line at wait; null for a met line, an Event line, which is checked whe
 `parents` (the numbers of the lines its After row names; `[]` for none). A line with no proof gives the same fields, empty.
 `GET /api/tickets` keeps the plain line records, without `samples`, `proofState`, `nextCheck` and `parents`.
 
+The store reads and writes a line's check-ins with `checkIns(outcome, line)` and `addCheckIns(outcome, line, checkIns)` (they were
+`samples` and `addSamples`); stored rows keep their entry kind `sample`, so every row written before still reads.
+
+The typed proof (src/proof-typed.mjs) stands beside the Proof row; nothing live reads it yet. A proof is `{ target, window, trigger,
+source, readOn }`. `target` is `"yes"` or `{ comparison, number, unit }`, with the comparison one of =, !=, <, <=, >, >= and the unit
+one of count, percent, seconds, minutes, hours, days, bytes, dollars. `window` is null (one check-in meets the proof) or
+`{ count, unit, reason }` in minutes, hours or days, always with its reason. `trigger` is a clock (`{ type: "clock", every, unit }`,
+or `{ type: "clock", at: "HH:MM", day? }`) or an event the engine hears (`{ type: "event", event }`, the event one of `ticket-done`,
+`pr-merged`, `ci-finished`, `release-published`, `run-ended`, `report-landed`, `proof-met`; `proof-met` also names its `line`).
+`source` is `{ type, ... }` with the fields of its type: `pull-request` (repo, number), `ci-check` (repo, workflow, branch),
+`github-query` (repo, query), `web-page` (url, read), `file` (path, read), `command` (command, read), `board-query` (query), `metric`
+(provider, name) or `judged-text` (text, question). `readOn` is `anywhere` or a machine of the engine's settings; a file or command
+source needs a machine. `proofFaults(proof, { machines })` returns each missing or wrong field by name, `[{ field, reason }]`. A
+check-in is `{ value, made }` (yes, no or a number), `{ skipped: <reason>, made }` or `{ unread: <reason>, made }`; `checkInOf` also
+reads a stored sample row. `proofState(proof, checkIns, now, { locked, due })` gives `locked`, `waiting`, `met` or `not met`: with
+no window one value that meets the target meets it; with a window the values that meet it must run, with no miss between them, from
+the first to one made a window later, and a miss starts the run again. Skipped and unread check-ins never count for or against the
+target. Not met means the line's due date passed.
+
 Each Done-when line carries a key in brackets at its end in the tracker, such as `Linear wins [linear-wins]`; the record gives it as `key` and `text` has it taken off. The engine makes a key from the line's first words and writes it to the tracker when a line has none; a key stays when its line is reworded or moved. A child ticket ties to one line by that key in its title, read on every tracker read, so a ticket filed by hand ties and a rebuilt database gets every tie back. A child whose title names no key, a key no line has, or two keys carries `tie` (`none`, `unknown` or `several`); it still runs. The review heals a flag with `ties: [{ ticket, line }]`: the engine puts that line's key in the child's title. A tie stored before keys existed gets its key in the child's title once.
 
 Each ticket the review writes may give `line`: the outcome's Done-when line it serves (`tickets: [{ title, body, line, blockedBy }]`). A ticket may give `outcome`, a later outcome to file it under: the line it serves moves there with it. A ticket blocked by work of an outcome that already waits on this one is sent back once, then filed under that later outcome by the engine.
