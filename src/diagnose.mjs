@@ -12,6 +12,7 @@ import { faultOf } from './stage.mjs';
 import { isShapeFault } from '../adapters/agent/result.mjs';
 import { writeFix } from './fixes.mjs';
 import { ringOf, ringText, waitLink } from './ring.mjs';
+import { ended } from './board-facts.mjs';
 
 const UPDATE_CONFLICT = /cannot update (?:the )?(?:pr|pull request) branch due to conflicts/i;
 const SENT_BACK = /^([a-z][\w-]*):(.+)$/;
@@ -47,8 +48,6 @@ export function diagnose(db, { ticket, run, sid, error, class: cls, failed, shap
   if (UPDATE_CONFLICT.test(text)) return { where: 'rebase', kind: 'update-conflict', cause: `The pull request branch cannot be brought up to date with main because it conflicts: ${text.slice(0, 300)}` };
   return null;
 }
-
-const ended = t => !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
 
 // File one engine fix ticket for the cause through the one fix writer (src/fixes.mjs, kind engine; it reuses the open one filed for
 // the same cause) and make the ticket wait on it. A fix under another outcome links the two outcomes (src/ring.mjs waitLink): the

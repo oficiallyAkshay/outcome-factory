@@ -17,6 +17,7 @@ import { ringOf } from './ring.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
+import { ended } from './board-facts.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
 import { posthogLook } from './posthog-watch.mjs';
@@ -654,7 +655,7 @@ function laterOutcome(db, outcome, t) {
 // id, when it is an open outcome other than this one, not above it and not under it; else null.
 function laterHead(db, outcome, id) {
   const o = id ? db.ticket(id) : null;
-  if (!o || id === outcome || ['done', 'stopped'].includes(o.stage) || !(o.job === 'review' || db.children(id).some(c => c.kind !== 'gate')) || ancestorsOf(db, outcome).includes(id) || ancestorsOf(db, id).includes(outcome)) return null;
+  if (!o || id === outcome || ended(o) || !(o.job === 'review' || db.children(id).some(c => c.kind !== 'gate')) || ancestorsOf(db, outcome).includes(id) || ancestorsOf(db, id).includes(outcome)) return null;
   return id;
 }
 // Adds Done-when line `line` of `from` to `to` (when `to` has no line that reads the same) and returns { from: the line, line: its

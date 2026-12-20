@@ -12,6 +12,7 @@
 // A repeat of the same key files nothing more: the head is recorded as made on the parent, each child on the head.
 import { fileChild, screenChildren } from './child.mjs';
 import { isGate } from './router.mjs';
+import { ended } from './board-facts.mjs';
 import { doneWhenDetail, stampKeys } from './stage.mjs';
 import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable, rootOf, filedKeys, isFiled, pathsOf } from './filing.mjs';
 
@@ -141,7 +142,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
 
   function afterOf(ids) {
     const no = new Set(skip);
-    return [...new Set((Array.isArray(ids) ? ids : []).map(text).filter(Boolean))].filter(id => { const t = db.ticket(id); return t && !no.has(id) && !isGate(t) && !['done', 'stopped'].includes(t.stage) && !['done', 'cancelled', 'closed'].includes(t.intent); });
+    return [...new Set((Array.isArray(ids) ? ids : []).map(text).filter(Boolean))].filter(id => { const t = db.ticket(id); return t && !no.has(id) && !isGate(t) && !ended(t); });
   }
   const done = await fileHead(tree, parent, line, true);
   // A new outcome at the top of a work stream sits behind the last outcome it waits on.
@@ -163,7 +164,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
 export async function filePicksUnder(db, adapters, rules, holder, leaves, { key, picks, line = null, screened = false }) {
   if (!screened) screenChildren(db, rules?.screen, holder, leaves.map(c => ({ title: text(c.title), body: `${text(c.body)}\n\n${doneSection(c.done)}` })));
   const from = new Map(picks.flatMap(p => (p.findings ?? []).map(f => [f.key, p]))), own = new Map(picks.flatMap(p => (p.findings ?? []).map(f => [f.key, f.line])));
-  const live = id => { const t = db.ticket(id); return !!t && !isGate(t) && !['done', 'stopped'].includes(t.stage) && !['done', 'cancelled', 'closed'].includes(t.intent); };
+  const live = id => { const t = db.ticket(id); return !isGate(t) && !ended(t); };
   const filed = filedKeys(db, holder);
   const fixes = [...new Set(filed.map(f => f.id))].filter(live).map(id => ({ id, repo: db.ticket(id).repo ?? null, paths: pathsOf(db.ticket(id).body) }));
   const n = db.lines(holder).length || doneWhenDetail(db.ticket(holder)?.body).length;

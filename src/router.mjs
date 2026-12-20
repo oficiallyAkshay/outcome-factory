@@ -6,6 +6,7 @@ import { layoutOf, modeOf, streamOf } from './lanes.mjs';
 import { watchHold, holdsWork, fixHold, fixOutcomes, clockLooks, clockLookDue } from './watch.mjs';
 import { signOf } from './sign.mjs';
 import { unservedLines } from './filing-check.mjs';
+import { isGate } from './board-facts.mjs';
 
 export { signOf };
 
@@ -211,7 +212,7 @@ export const settled = t => ['done', 'stopped'].includes(t.stage);
 export const cancelled = t => !!t && t.stage === 'stopped' && t.intent === 'cancelled';
 // The blockers of a ticket the tracker cancelled: they no longer hold it, and its why says so.
 const droppedBlockers = (db, t) => (t.blockers ?? []).filter(b => cancelled(db.ticket(b)));
-export const isGate = t => t?.kind === 'gate';
+export { isGate }; // the one test of a gate (src/board-facts.mjs)
 // Urgent: the tracker's priority 1. It goes before every other ready ticket, whatever its lane, outcome or rank.
 const isUrgent = t => t.priority === 1;
 
