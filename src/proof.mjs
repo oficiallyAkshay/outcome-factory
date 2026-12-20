@@ -192,7 +192,7 @@ export function readAfter(text) {
   return { after: keys };
 }
 
-// A proof line's state from its spec, its samples (db.samples: { value, made, unread? }) and the time now. Pure: it reads only
+// A proof line's state from its spec, its check-ins (db.checkIns: { value, made, unread? }) and the time now. Pure: it reads only
 // these, so nothing a review answers (a line result of met included) can move it. Returns { state, count, needed, reason }, where
 // state is one of STATES; null for a line with no proof. Options: since (when counting began, such as the merge: the clock for late
 // before any reading), checking (a review reads the proof now), paused (the engine is paused: nothing is late), grace (ms after a

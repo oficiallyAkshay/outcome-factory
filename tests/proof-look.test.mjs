@@ -43,7 +43,7 @@ test('a Clock line gets its reading each period while the review fails on its an
   assert.ok(reviews >= 2, 'the review ran and was sent back');
   assert.ok(db.openQuestion('G'), 'the review failed and an owner question is open');
   for (let p = 1; p <= 2; p++) { clock.now = T0 + p * HOUR; await pass(); }
-  const got = db.samples('G', 1).filter(x => x.unread !== true);
+  const got = db.checkIns('G', 1).filter(x => x.unread !== true);
   assert.equal(got.length, 3, 'one reading in each of 3 periods');
   assert.deepEqual(got.map(x => x.made), [T0, T0 + HOUR, T0 + 2 * HOUR]);
   assert.ok(db.openQuestion('G'), 'the question is still open');
@@ -58,7 +58,7 @@ test('a proof line answer missing "next" is filled from its Clock row, with no s
   const review = { verdict: 'wait', result: 'r', lines: [{ line: 1, readings: [{ value: 1, made: new Date(T0).toISOString() }] }, { line: 2, result: 'wait', next: 60, value: 'no', method: 'look' }] };
   await apply({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review } });
   assert.equal(db.lines('G')[0].next, T0 + HOUR, 'the next look is the Clock row\'s next time');
-  assert.equal(db.samples('G', 1).length, 1, 'the reading is kept');
+  assert.equal(db.checkIns('G', 1).length, 1, 'the reading is kept');
   assert.equal(db.entries('G', 'question').length, 0, 'the owner is asked nothing');
 });
 
@@ -69,8 +69,8 @@ test('an answer the engine cannot read goes back to the same session, and a look
   const rec = await lookLine(db, { look: async (prompt, o) => { calls.push(o.session ?? null); return { text: said.shift(), session: 'sess' }; } }, 'G', l);
   assert.deepEqual(calls, [null, 'sess'], 'the correction goes to the session that answered');
   assert.equal(rec.refusals.length, 1);
-  assert.equal(db.samples('G', 1)[0].value, 2, 'a number given as text and a missing time are filled');
-  assert.equal(db.samples('G', 1)[0].made, T0);
+  assert.equal(db.checkIns('G', 1)[0].value, 2, 'a number given as text and a missing time are filled');
+  assert.equal(db.checkIns('G', 1)[0].made, T0);
   assert.equal(dueLooks(db).length, 0, 'the next look waits for its slot');
   clock.now = T0 + HOUR;
   assert.equal(dueLooks(db).length, 1);
@@ -93,7 +93,7 @@ test('a second gap of a line while its heal ticket is closed opens that ticket a
   assert.match(heal.body, /Open owner question on G: none/);
   db.upsertTicket({ id: heal.id, source: db.ticket(heal.id).source, intent: 'closed' });
   // A reading ends the gap; a later gap of the same line and source opens the closed ticket again.
-  db.addSamples('G', 1, [{ value: 1, made: T0 + 2 * HOUR }]);
+  db.addCheckIns('G', 1, [{ value: 1, made: T0 + 2 * HOUR }]);
   clock.now = T0 + 2 * HOUR;
   await proofLooks(db, adapters);
   clock.now = T0 + 3 * HOUR + 13 * MIN;

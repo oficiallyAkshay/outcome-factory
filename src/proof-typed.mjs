@@ -1,0 +1,168 @@
+// The typed proof of a Done-when line, its check-ins and its state: a leaf like proof.mjs (no engine file is imported here), and
+// pure. Nothing live reads it yet; it stands beside the Proof row of src/proof.mjs until that row is moved to this form.
+//   proof:    { target, window, trigger, source, readOn }
+//   target:   'yes', or { comparison, number, unit }                    (UNITS)
+//   window:   null (one check-in meets it), or { count, unit, reason } (minutes, hours or days)
+//   trigger:  { type: 'clock', every, unit } | { type: 'clock', at: 'HH:MM', day? } | { type: 'event', event, line? }   (EVENTS)
+//   source:   { type, ...its fields }                                  (SOURCES)
+//   readOn:   'anywhere', or a machine from the engine's settings; a file or command source needs a machine
+//   check-in: { value: true | false | <number>, made } | { skipped: <reason>, made } | { unread: <reason>, made }
+//   state:    locked, waiting, met or not met                          (STATES)
+export const COMPARISONS = ['=', '!=', '<', '<=', '>', '>='];
+export const UNITS = ['count', 'percent', 'seconds', 'minutes', 'hours', 'days', 'bytes', 'dollars'];
+export const SPANS = ['minutes', 'hours', 'days'];
+export const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+// The events the engine already hears. 'proof-met' chains proofs: it names the line whose proof it waits for.
+export const EVENTS = ['ticket-done', 'pr-merged', 'ci-finished', 'release-published', 'run-ended', 'report-landed', 'proof-met'];
+// Each source type with its own fields, all required text. `local` sources are read on a named machine.
+export const SOURCES = {
+  'pull-request': { fields: ['repo', 'number'] },
+  'ci-check': { fields: ['repo', 'workflow', 'branch'] },
+  'github-query': { fields: ['repo', 'query'] },
+  'web-page': { fields: ['url', 'read'] },
+  file: { fields: ['path', 'read'], local: true },
+  command: { fields: ['command', 'read'], local: true },
+  'board-query': { fields: ['query'] },
+  metric: { fields: ['provider', 'name'] },
+  'judged-text': { fields: ['text', 'question'] },
+};
+export const STATES = ['locked', 'waiting', 'met', 'not met'];
+const FIELDS = ['target', 'window', 'trigger', 'source', 'readOn'];
+const MS = { minutes: 60_000, hours: 3_600_000, days: 86_400_000 };
+const TEST = { '=': (a, b) => a === b, '!=': (a, b) => a !== b, '<': (a, b) => a < b, '<=': (a, b) => a <= b, '>': (a, b) => a > b, '>=': (a, b) => a >= b };
+
+const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const text = v => typeof v === 'string' && v.trim() !== '';
+const posInt = v => Number.isInteger(v) && v > 0;
+const list = a => a.join(', ');
+
+// Each missing or wrong field of a proof, by name: [{ field, reason }], empty when it is valid. machines (the engine's settings):
+// the machines a proof may be read on; with none given, any named machine is taken.
+export function proofFaults(proof, { machines } = {}) {
+  const out = [], bad = (field, reason) => out.push({ field, reason });
+  if (!isObj(proof)) return [{ field: 'proof', reason: 'a proof is an object with target, window, trigger, source and readOn' }];
+  for (const k of Object.keys(proof)) if (!FIELDS.includes(k)) bad(k, `not a proof field: the fields are ${list(FIELDS)}`);
+  for (const k of FIELDS) if (!(k in proof)) bad(k, k === 'window' ? 'missing: give null for no window' : 'missing');
+  if ('target' in proof) target(proof.target, bad);
+  if ('window' in proof) span(proof.window, bad);
+  if ('trigger' in proof) trigger(proof.trigger, bad);
+  const type = 'source' in proof ? source(proof.source, bad) : null;
+  if ('readOn' in proof) readOn(proof.readOn, type, machines, bad);
+  return out;
+}
+
+function target(t, bad) {
+  if (t === 'yes') return;
+  if (!isObj(t)) return bad('target', 'not "yes" or { comparison, number, unit }');
+  for (const k of Object.keys(t)) if (!['comparison', 'number', 'unit'].includes(k)) bad(`target.${k}`, 'not a target field');
+  if (!('comparison' in t)) bad('target.comparison', 'missing');
+  else if (!COMPARISONS.includes(t.comparison)) bad('target.comparison', `"${t.comparison}" is not one of ${list(COMPARISONS)}`);
+  if (!('number' in t)) bad('target.number', 'missing');
+  else if (typeof t.number !== 'number' || !Number.isFinite(t.number)) bad('target.number', 'not a number');
+  if (!('unit' in t)) bad('target.unit', 'missing');
+  else if (!UNITS.includes(t.unit)) bad('target.unit', `"${t.unit}" is not one of ${list(UNITS)}`);
+  else if (Number.isFinite(t.number)) {
+    if (t.unit === 'percent' && (t.number < 0 || t.number > 100)) bad('target.number', 'a percent is from 0 to 100');
+    if (['count', 'bytes'].includes(t.unit) && t.number < 0) bad('target.number', `a number of ${t.unit} is not below 0`);
+  }
+}
+
+function span(w, bad) {
+  if (w === null) return;
+  if (!isObj(w)) return bad('window', 'not null or { count, unit, reason }');
+  for (const k of Object.keys(w)) if (!['count', 'unit', 'reason'].includes(k)) bad(`window.${k}`, 'not a window field');
+  if (!posInt(w.count)) bad('window.count', 'count' in w ? 'not a whole number above 0' : 'missing');
+  if (!SPANS.includes(w.unit)) bad('window.unit', 'unit' in w ? `"${w.unit}" is not one of ${list(SPANS)}` : 'missing');
+  if (!text(w.reason)) bad('window.reason', 'missing: a window always gives its reason');
+}
+
+function trigger(t, bad) {
+  if (!isObj(t)) return bad('trigger', 'not { type: "clock", ... } or { type: "event", event }');
+  const keys = Object.keys(t);
+  if (t.type === 'clock') {
+    if ('every' in t || 'unit' in t) {
+      for (const k of keys) if (!['type', 'every', 'unit'].includes(k)) bad(`trigger.${k}`, 'not a field of an "every" clock');
+      if (!posInt(t.every)) bad('trigger.every', 'every' in t ? 'not a whole number above 0' : 'missing');
+      if (!SPANS.includes(t.unit)) bad('trigger.unit', 'unit' in t ? `"${t.unit}" is not one of ${list(SPANS)}` : 'missing');
+      return;
+    }
+    for (const k of keys) if (!['type', 'at', 'day'].includes(k)) bad(`trigger.${k}`, 'not a clock field');
+    if (!('at' in t)) bad('trigger.at', 'missing: give every and unit, or at (HH:MM) with an optional day');
+    else if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t.at ?? '')) bad('trigger.at', `"${t.at}" is not a time HH:MM`);
+    if ('day' in t && !DAYS.includes(t.day)) bad('trigger.day', `"${t.day}" is not one of ${list(DAYS)}`);
+    return;
+  }
+  if (t.type === 'event') {
+    for (const k of keys) if (!['type', 'event', 'line'].includes(k)) bad(`trigger.${k}`, 'not an event field');
+    if (!('event' in t)) bad('trigger.event', 'missing');
+    else if (!EVENTS.includes(t.event)) bad('trigger.event', `"${t.event}" is not one of ${list(EVENTS)}`);
+    if (t.event === 'proof-met' && !text(t.line)) bad('trigger.line', 'missing: name the line whose proof this one waits for');
+    if (t.event !== 'proof-met' && 'line' in t) bad('trigger.line', 'only a proof-met event names a line');
+    return;
+  }
+  bad('trigger.type', 'type' in t ? `"${t.type}" is not clock or event` : 'missing');
+}
+
+function source(s, bad) {
+  if (!isObj(s)) { bad('source', `not { type, ... } with type one of ${list(Object.keys(SOURCES))}`); return null; }
+  const spec = SOURCES[s.type];
+  if (!spec) { bad('source.type', 'type' in s ? `"${s.type}" is not one of ${list(Object.keys(SOURCES))}` : 'missing'); return null; }
+  for (const k of Object.keys(s)) if (k !== 'type' && !spec.fields.includes(k)) bad(`source.${k}`, `not a field of a ${s.type} source: its fields are ${list(spec.fields)}`);
+  for (const k of spec.fields) {
+    const v = s[k];
+    if (!(k in s)) bad(`source.${k}`, 'missing');
+    else if (k === 'number' ? !posInt(v) : !text(v)) bad(`source.${k}`, k === 'number' ? 'not a whole number above 0' : 'empty');
+  }
+  return s.type;
+}
+
+function readOn(r, type, machines, bad) {
+  if (!text(r)) return bad('readOn', 'empty: give "anywhere" or a machine');
+  const local = SOURCES[type]?.local;
+  if (r === 'anywhere') { if (local) bad('readOn', `a ${type} source is read on a named machine, not anywhere`); return; }
+  const known = (machines ?? []).filter(Boolean);
+  if (known.length && !known.includes(r)) bad('readOn', `"${r}" is not a machine of the engine's settings: ${list(known)}`);
+}
+
+// A stored row as a check-in: { kind: 'value', value, made } | { kind: 'skipped' | 'unread', reason, made }, or null when it is
+// neither. It reads the typed shape and the older sample rows of src/db.mjs ({ value, made, unread?, reason? }).
+export function checkInOf(row) {
+  if (!isObj(row) || !Number.isFinite(row.made)) return null;
+  if ('skipped' in row) return { kind: 'skipped', reason: String(row.skipped ?? ''), made: row.made };
+  if (typeof row.unread === 'string') return { kind: 'unread', reason: row.unread, made: row.made };
+  if (row.unread === true) return { kind: 'unread', reason: String(row.reason ?? ''), made: row.made };
+  const v = row.value;
+  if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) return { kind: 'value', value: v, made: row.made };
+  return null;
+}
+
+// Whether one value meets the target: true for 'yes', a number that passes the comparison for the other. A value of the wrong
+// type (a number for 'yes', a yes or no for a number) does not meet it.
+export function meets(target, value) {
+  if (target === 'yes') return value === true;
+  return typeof value === 'number' && !!TEST[target?.comparison]?.(value, target.number);
+}
+
+export const windowMs = w => (w ? w.count * MS[w.unit] : 0);
+
+// The proof's state from its check-ins and the time now. Pure. Options: locked (the build tickets under the line are not done) and
+// due (ms, the line's due date). Returns { state, reason, at? }: at is the check-in that met it, or that started the run that holds.
+//   No window: met by one value that meets the target.
+//   A window: met when values that meet the target, with no miss between them, run from the first to one made a window later.
+//     A value that misses breaks the run, and the next value that meets starts it again.
+//   Skipped and unread check-ins never count for or against the target. Not met: the due date passed and the proof is not met.
+export function proofState(proof, checkIns, now, { locked = false, due = null } = {}) {
+  if (locked) return { state: 'locked', reason: 'the build tickets under its line are not done' };
+  const values = (checkIns ?? []).map(checkInOf).filter(c => c?.kind === 'value' && c.made <= now).sort((a, b) => a.made - b.made);
+  const span = windowMs(proof.window);
+  let start = null;
+  for (const c of values) {
+    if (!meets(proof.target, c.value)) { start = null; continue; }
+    start ??= c;
+    if (c.made - start.made >= span) return { state: 'met', at: start.made, reason: span ? `held from ${iso(start.made)} to ${iso(c.made)}` : `met by the check-in made ${iso(c.made)}` };
+  }
+  if (Number.isFinite(due) && now > due) return { state: 'not met', reason: `the due date ${iso(due)} passed` };
+  if (span && start) return { state: 'waiting', at: start.made, reason: `held since ${iso(start.made)}, until ${iso(start.made + span)}` };
+  return { state: 'waiting', reason: values.length ? 'no check-in has met the target yet' : 'no check-in yet' };
+}
+const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');

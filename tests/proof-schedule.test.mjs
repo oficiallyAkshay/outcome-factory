@@ -87,8 +87,8 @@ test('a paused engine starts no look and marks nothing late, then catches up fro
   await pass();
   assert.equal(reviews(), 2, 'the look runs once the engine resumes');
   assert.equal(db.entries('G', 'question').length, 0, 'the pause counts nothing late after the resume');
-  assert.equal(db.samples('G', 1).length, 4);
-  assert.equal(lineState(spec, db.samples('G', 1), clock.now, { since: T0 }).state, 'met', 'the dated readings of the pause count');
+  assert.equal(db.checkIns('G', 1).length, 4);
+  assert.equal(lineState(spec, db.checkIns('G', 1), clock.now, { since: T0 }).state, 'met', 'the dated readings of the pause count');
 });
 
 test('the look note names the next Clock look, and an Event line alone waits for its event, never a look at 1970', async () => {
@@ -120,11 +120,11 @@ test('a Clock line served by a child that never finishes still gets a look on it
   const pass = async (n = 4) => { for (let i = 0; i < n; i++) { await c.tick(); await c.settle(); } };
   await pass();
   assert.deepEqual(judged, [[1]], 'one look, of the Clock line only');
-  assert.equal(db.samples('G', 1).length, 1, 'its reading is kept');
+  assert.equal(db.checkIns('G', 1).length, 1, 'its reading is kept');
   assert.equal(db.lines('G')[0].next, T0 + 4 * 60 * MIN);
   assert.equal(c.nextDue(), 4 * 60 * MIN - 2 * MIN, 'the timer is armed for the next look');
   clock.now = T0 + 4 * 60 * MIN - 2 * MIN;
   await pass();
   assert.deepEqual(judged, [[1], [1]], 'the next look comes on the schedule, with the child still open');
-  assert.equal(db.samples('G', 1).length, 2);
+  assert.equal(db.checkIns('G', 1).length, 2);
 });

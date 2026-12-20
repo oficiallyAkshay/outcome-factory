@@ -344,7 +344,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      json(res, 200, { ...placed([t])[0], lines: lineProofs(db.lines(t.id), l => db.samples(t.id, l.line), db.now()), entries: db.entries(params.id), runs: db.runsOf(params.id) });
+      json(res, 200, { ...placed([t])[0], lines: lineProofs(db.lines(t.id), l => db.checkIns(t.id, l.line), db.now()), entries: db.entries(params.id), runs: db.runsOf(params.id) });
     } },
     // An outcome's done report, its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache),
     // and its Work counts and building time read from the board, so a report saved before them shows them too.
