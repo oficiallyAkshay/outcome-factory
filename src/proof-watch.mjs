@@ -9,9 +9,9 @@
 // count restarted after, when one failed) }.
 import { lineState, lateAt } from './proof.mjs';
 import { raise, titleBody } from './questions.mjs';
-import { fileChild } from './child.mjs';
-import { faultOf, OWED_INTENT } from './stage.mjs';
-import { lastLook, lookMethod, clearFaults, waitsOn, FAULT } from './proof-look.mjs';
+import { writeFix, fixEnded, engineRecord } from './fixes.mjs';
+import { faultOf } from './stage.mjs';
+import { lastLook, clearFaults, waitsOn, FAULT } from './proof-look.mjs';
 export { clearFaults, waitsOn };
 import { WATCH_KEEP, WATCH_STOP, lookKey } from './watch.mjs';
 
@@ -22,7 +22,6 @@ const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' U
 const clockFrom = (from, since) => (from == null ? since : since == null ? from : Math.max(from, since));
 const madeOk = m => Number.isFinite(typeof m === 'string' ? Date.parse(m) : m);
 const LATE = 'prooflate:', GAPFIX = 'proofgapfix:', FIXGAP = 'prooflatefix:', FIXENDED = 'proofgapended:', CAUSE = 'proofcause:';
-const ended = t => !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
 const faultKey = (outcome, l, kind, text) => `${FAULT}${outcome}:${lineId(l)}:${kind}:${faultOf(text)}`;
 
 // The proof faults of a review's answer and of the outcome's lines, one { line, key, text } each: a Proof row that cannot be read, and
@@ -83,11 +82,7 @@ export async function proveLines(db, outcome, adapters = {}, rules = {}, { skip 
     let s = lineState(l.proof, counted(), now, { since: clockFrom(from, since), resumed, paused });
     if (s.state === 'failed') {
       const last = Math.max(...counted().filter(x => x.unread !== true && typeof x.value === 'number').map(x => x.made));
-      const p = l.proof;
-      const body = [`The proof of line ${l.line} ("${l.text}") failed: ${s.reason}.`,
-        `Proof: ${p.kind} ${p.comparison} ${p.number}${p.unit ? ` ${p.unit}` : ''}; ${p.window ? `${p.window.count} ${p.window.unit}s; ` : ''}${p.source}.`,
-        'Find why the reading missed its target and fix that. The count of the line starts again from the next reading.'].join('\n');
-      const id = await fileChild(db, adapters, outcome, { title: `Fix: ${l.text}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', line: l.line, key: `prooffix:${outcome}:${lineId(l)}:${last}` });
+      const { id } = await writeFix(db, adapters, 'proof', { outcome, l, last, reason: s.reason });
       db.addEntry({ ticket: outcome, kind: 'note', key: `prooffixed:${outcome}:${lineId(l)}:${last}`, body: { text: `Line ${l.line} failed (${s.reason}): ${id} fixes it, and the count starts again.` } });
       from = last;
       s = lineState(l.proof, counted(), now, { since: from, resumed, paused });
@@ -122,8 +117,7 @@ export async function proveLines(db, outcome, adapters = {}, rules = {}, { skip 
 // the owner is asked once (askLate).
 const HEAL = 'proofheal:', HEAL_OPEN = 'proofhealopen:', HEAL_REOPENS = 2;
 const healKey = (outcome, l) => `${HEAL}${outcome}:${lineId(l)}:${l.proof.source}`;
-// A ticket that ended, unless the engine opened it again and the tracker has not taken that yet.
-const healEnded = (db, id) => ended(db.ticket(id)) && db.kv(`${OWED_INTENT}${id}`) !== 'open';
+const healEnded = fixEnded;
 // The line's heal ticket: its own record, else the last gap ticket of its source in this outcome (filed before heal tickets).
 function healOf(db, outcome, l, made) {
   const own = db.keyed(healKey(outcome, l)).find(e => e.ticket === outcome)?.body.id;
@@ -163,19 +157,17 @@ async function lateGaps(db, outcome, gaps, adapters, rules) {
   for (const group of groups) {
     const gap = Math.min(...group.map(g => g.s.gap)), source = group[0].l.proof.source;
     const causes = [...new Set(group.flatMap(g => causesOf(db, outcome, g.l)))];
-    const joined = db.keyed(CAUSE).find(e => e.ticket !== outcome && causes.some(c => e.key.startsWith(`${c}:`)) && !healEnded(db, e.body.id));
     const lines = `${group.length === 1 ? `line ${group[0].l.line} is` : `lines ${group.map(g => g.l.line).join(', ')} are`} late`;
-    const id = joined?.body.id ?? await fileChild(db, adapters, outcome, { title: `Fix: no reading from ${source}`.slice(0, 200), body: healBrief(db, outcome, group, source, lines),
-      job: adapters.tracker?.defaultJob ?? 'build', line: group[0].l.line, key: `${FIXGAP}${outcome}:${source}:${gap}` });
-    if (joined) {
-      const t = db.ticket(joined.ticket);
-      await say(adapters, id, [`${outcome} ${lines} too, from the same ${joined.key.startsWith(`${CAUSE}src:`) ? 'source' : 'failing proof look'}, so its fix waits on this ticket (filed under ${joined.ticket}${t?.title ? ` "${t.title}"` : ''}):`,
+    const { id, reused, cause } = await writeFix(db, adapters, 'proof-source', { db, outcome, group, source, gap, lines, causes });
+    const under = reused ? db.ticket(id)?.parent ?? null : null;
+    if (reused) {
+      const t = under && db.ticket(under);
+      await say(adapters, id, [`${outcome} ${lines} too, from the same ${cause.startsWith(`${CAUSE}src:`) ? 'source' : 'failing proof look'}, so its fix waits on this ticket (filed under ${under}${t?.title ? ` "${t.title}"` : ''}):`,
         ...group.map(g => `- ${outcome} line ${g.l.line} ("${g.l.text}"), from ${g.l.proof.source}: ${g.s.reason}.`), ...group.flatMap(g => engineRecord(db, outcome, g.l))].join('\n'), `${CAUSE}joined:${id}:${outcome}:${gap}`);
     }
     db.tx(() => {
-      if (!joined) for (const c of causes) db.addEntry({ ticket: outcome, kind: 'made', key: `${c}:${outcome}:${gap}`, body: { id } });
       db.addEntry({ ticket: outcome, kind: 'made', key: `${FIXGAP}${outcome}:${source}:${gap}`, body: { id } });
-      linkGaps(db, outcome, id, group, joined?.ticket ?? null);
+      linkGaps(db, outcome, id, group, under);
     });
   }
 }
@@ -201,28 +193,6 @@ async function reopenHeal(db, outcome, id, group, adapters, why) {
   return true;
 }
 const say = async (adapters, id, text, key) => { try { await adapters.tracker?.comment?.(id, text, key); } catch { /* the notes on the outcome still name the ticket */ } };
-
-function healBrief(db, outcome, group, source, lines) {
-  return [`No reading came from ${source}, so ${lines}:`,
-    ...group.map(g => `- Line ${g.l.line} ("${g.l.text}"): ${g.s.reason}.`),
-    '', 'Find why no reading came and fix that. Check both sides:',
-    `- The source: read ${source} the way the line's method note says, and see whether it gives a reading.`,
-    '- The engine: its own record of each line, below. A look that failed, refused answers, or a run held by an open question can stop the reading while the source is healthy.',
-    ...group.flatMap(g => engineRecord(db, outcome, g.l)),
-    '', 'This ticket closes only when the engine stores a reading after it ends: if it ends and the next look still brings no reading, it opens again.',
-    'Late lines of other outcomes join it only when they read the same source, or their proof looks fail the same way.'].join('\n');
-}
-
-// The engine's side of a late line, one bullet each: its last proof look, its method note, the outcome's last review run, and the
-// open owner question.
-function engineRecord(db, outcome, l) {
-  const look = lastLook(db, outcome, l), method = lookMethod(db, outcome, l), q = db.openQuestion(outcome), run = db.runsOf(outcome).at(-1);
-  const broke = run && db.runSteps(run.id).filter(x => x.output?.failure?.error || x.state === 'failed').at(-1);
-  return [`- Line ${l.line}, last proof look: ${look ? `${at(look.at)}, ${look.result}${look.refusals?.length ? `; its answer was refused ${look.refusals.length} time(s): ${look.refusals.join('; ')}` : ''}` : 'none yet'}.`,
-    `- Line ${l.line}, method note: ${method ?? 'none yet'}.`,
-    `- The last review of ${outcome}: ${run ? `${run.id} is ${run.state}${broke ? `; step ${broke.id}: ${String(broke.output?.failure?.error ?? broke.state).slice(0, 300)}` : ''}` : 'none'}.`,
-    `- Open owner question on ${outcome}: ${q ? `"${String(q.body?.text ?? '').slice(0, 200)}" (round ${q.round})` : 'none'}.`];
-}
 
 // Whether a look of the outcome ran after the gap's fix ticket ended (the n-th time, after n reopens): its fix reaches the source only
 // at the next look, so it is opened again or the owner asked only when that look still brought no reading (2026-12-19: the round
