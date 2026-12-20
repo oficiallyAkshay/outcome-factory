@@ -8,6 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { Agent, request } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,11 +28,11 @@ const JOB_ENGINE = fileURLToPath(new URL('./fixtures/replay-engine.mjs', import.
 // 30 outcomes with 19 tickets under each: 600 tickets. 19 runs wait a day on their retry time; three wait on a failure question
 // that was closed with no answer: two done-report runs of a cancelled outcome and one build of a ticket closed in the tracker.
 // The board was written an hour ago, as the live questions were, so each wait's recheck time has passed.
-function board(path) {
+function board(path, outcomes = 30) {
   const db = open(path, { now: () => Date.now() - 3_600_000, log: () => {} });
   const tickets = [];
   db.tx(() => {
-    for (let g = 0; g < 30; g++) {
+    for (let g = 0; g < outcomes; g++) {
       db.upsertTicket({ id: `G-${g}`, source: 'test', title: `outcome ${g}`, job: 'review', intent: g < 2 ? 'cancelled' : 'open', blockers: g % 3 ? [`G-${g - 1}`] : [] });
       for (let k = 0; k < 19; k++) {
         const id = `K-${g}-${k}`;
@@ -76,11 +77,13 @@ async function engine(path) {
   const tick = ctl.tick;
   process.on('message', async m => {
     if (m.measure) {
+      const prof = process.env.OF_REPLAY_PROFILE && await profiler(process.env.OF_REPLAY_PROFILE);
       const c0 = process.cpuUsage(), t0 = performance.now();
       let n = 0;
       ctl.tick = (...a) => (n++, tick(...a));
       await new Promise(r => setTimeout(r, m.measure));
       const c = process.cpuUsage(c0), wall = performance.now() - t0;
+      await prof?.();
       process.send({ busy: (c.user + c.system) / 1000 / wall, ticks: n });
     }
     if (m.stop) { clearTimeout(timer); api.closeAllConnections?.(); api.close(); await ctl.shutdown({ grace: 10 }); db.close(); process.exit(0); }
@@ -88,40 +91,47 @@ async function engine(path) {
   process.send({ port: api.address().port });
 }
 
+// OF_REPLAY_PROFILE=<file.cpuprofile>: the engine also writes a CPU profile of the window, to read its top functions.
+async function profiler(file) {
+  const { Session } = await import('node:inspector/promises');
+  const { writeFileSync } = await import('node:fs');
+  const s = new Session(); s.connect();
+  await s.post('Profiler.enable'); await s.post('Profiler.start');
+  return async () => { const { profile } = await s.post('Profiler.stop'); writeFileSync(file, JSON.stringify(profile)); s.disconnect(); };
+}
+
 if (process.env.OF_REPLAY_ENGINE) await engine(process.env.OF_REPLAY_ENGINE);
 else {
-test(`a replay of the live board with one job running leaves the engine idle at least ${IDLE_MIN * 100} percent of ${WINDOW_MS / 1000} s`, { timeout: 60_000 }, async () => {
+// Start the engine on the replay board, let it settle, start the load, and measure the engine's CPU over the window. `load` gets the
+// API's base address and the job's own database handle, and returns its stop function.
+async function replay(load, outcomes) {
   const dir = mkdtempSync(join(tmpdir(), 'of-replay-'));
   const path = join(dir, 'work.db');
-  board(path).close();
+  board(path, outcomes).close();
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', fileURLToPath(import.meta.url)], { env: { ...process.env, OF_REPLAY_ENGINE: path }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
   const reply = () => new Promise((ok, no) => { child.once('message', ok); child.once('exit', c => no(new Error(`the engine exited ${c}`))); });
   const job = open(path, { log: () => {} });
   const timers = [];
-  let stream;
+  let stop = () => {};
   try {
     const { port } = await reply();
-    const base = `http://127.0.0.1:${port}`, headers = { authorization: 'Bearer t' };
     // Settle: the first ticks write the stages and sweep marks; the window measures the steady state.
     await new Promise(r => setTimeout(r, 2000));
-    stream = new AbortController();
-    fetch(`${base}/api/stream`, { headers, signal: stream.signal }).then(r => r.body.pipeTo(new WritableStream())).catch(() => {});
+    stop = load(`http://127.0.0.1:${port}`);
+    // The one running job (this process, on its own database connection, as a job process does): it writes what its agent does
+    // every 1.5 s, the most its act watcher sends, and a step every 5 s.
     let n = 0;
     timers.push(setInterval(() => job.noteAct(RUNNING, `Running step ${n++}`), 1500));
     timers.push(setInterval(() => job.setStep(RUNNING, 'build/merged', 'running', { act: `step ${n}` }), 5000));
-    const poll = async u => { try { await (await fetch(base + u, { headers })).arrayBuffer(); } catch {} };
-    timers.push(setInterval(() => { for (const u of ['/api/tickets', '/api/lanes', '/api/stats']) poll(u); }, 1000));
     // An engine too busy to answer within 5 s of the window's end counts as busy the whole window.
     const measured = Promise.race([reply(), new Promise(ok => setTimeout(ok, WINDOW_MS + 5000, { busy: 1, ticks: 'unknown' }))]);
     child.send({ measure: WINDOW_MS });
     const { busy, ticks } = await measured;
-    const idle = 1 - busy;
-    console.log(`engine idle ${(idle * 100).toFixed(1)} percent of ${WINDOW_MS / 1000} s (${(busy * WINDOW_MS / 1000).toFixed(2)} CPU s, ${ticks} ticks); bar ${IDLE_MIN * 100} percent`);
-    assert.equal(job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='waiting'`).get().n + job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='running' AND id<>?`).get(RUNNING).n, 22, 'the 22 runs still wait');
-    assert.ok(idle >= IDLE_MIN, `the engine was busy ${(busy * 100).toFixed(1)} percent of the window (${ticks} ticks): idle under ${IDLE_MIN * 100} percent`);
+    const waiting = job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='waiting'`).get().n + job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='running' AND id<>?`).get(RUNNING).n;
+    return { idle: 1 - busy, busy, ticks, waiting };
   } finally {
     for (const t of timers) clearInterval(t);
-    stream?.abort();
+    stop();
     if (child.exitCode === null) {
       const gone = new Promise(r => child.once('exit', r));
       child.send({ stop: true });
@@ -131,6 +141,74 @@ test(`a replay of the live board with one job running leaves the engine idle at 
     job.close();
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+const report = ({ idle, busy, ticks }, what) => console.log(`${what}: engine idle ${(idle * 100).toFixed(1)} percent of ${WINDOW_MS / 1000} s (${(busy * WINDOW_MS / 1000).toFixed(2)} CPU s, ${ticks} ticks); bar ${IDLE_MIN * 100} percent`);
+const headers = { authorization: 'Bearer t' };
+
+test(`a replay of the live board with one job running leaves the engine idle at least ${IDLE_MIN * 100} percent of ${WINDOW_MS / 1000} s`, { timeout: 60_000 }, async () => {
+  const r = await replay(base => {
+    const stream = new AbortController();
+    fetch(`${base}/api/stream`, { headers, signal: stream.signal }).then(r => r.body.pipeTo(new WritableStream())).catch(() => {});
+    const poll = async u => { try { await (await fetch(base + u, { headers })).arrayBuffer(); } catch {} };
+    const t = setInterval(() => { for (const u of ['/api/tickets', '/api/lanes', '/api/stats']) poll(u); }, 1000);
+    return () => { clearInterval(t); stream.abort(); };
+  });
+  report(r, 'one app polling each second');
+  assert.equal(r.waiting, 22, 'the 22 runs still wait');
+  assert.ok(r.idle >= IDLE_MIN, `the engine was busy ${(r.busy * 100).toFixed(1)} percent of the window (${r.ticks} ticks): idle under ${IDLE_MIN * 100} percent`);
+});
+
+// The live client load of 2026-12-20: 18 connections to the engine, 12 from the Mac app (two windows) and 6 from a third page of
+// the app open in another program. Each page is the app's page (outcome-factory-web, web/core/live.js and web/ctl/load.js): one
+// change stream, and five more connections for its reads; on each stream event it waits 1.5 s for the burst to end, then reads the
+// board whole: every ticket (pages of 500), the work streams, the next list, 500 runs, the stats and the open questions.
+// The live board: about 3,200 tickets (the live engine read its ticket list in 7 pages of 500).
+const LIVE_OUTCOMES = 170;
+const READS = ['/api/lanes', '/api/next', '/api/runs?limit=500', '/api/stats', '/api/questions?state=open&limit=1000'];
+const REFRESH = new Set(['ticket', 'run', 'outcome', 'line', 'board', 'config', 'step']);
+function page(base) {
+  const agent = new Agent({ keepAlive: true, maxSockets: 5 }), streamAgent = new Agent({ keepAlive: true, maxSockets: 1 });
+  const get = u => new Promise(ok => {
+    const q = request(base + u, { agent, headers }, r => { const parts = []; r.on('data', d => parts.push(d)); r.on('end', () => ok({ total: Number(r.headers['x-total-count'] ?? 0), body: Buffer.concat(parts) })); r.on('error', () => ok({})); });
+    q.on('error', () => ok({})); q.end();
+  });
+  let calm = null, reading = false, again = false, reads = 0;
+  const refresh = async () => {
+    if (reading) { again = true; return; }
+    reading = true;
+    try {
+      const tickets = (async () => { for (let off = 0; ; off += 500) { const r = await get(`/api/tickets?limit=500&offset=${off}`); if (!r.total || off + 500 >= r.total) break; } })();
+      await Promise.all([tickets, ...READS.map(get)]);
+      reads++;
+    } finally { reading = false; if (again) { again = false; refresh(); } }
+  };
+  // Five sockets open at once, as the page's parallel reads keep them.
+  Promise.all(Array.from({ length: 5 }, () => get('/api/version'))).then(refresh);
+  const q = request(`${base}/api/stream`, { agent: streamAgent, headers }, r => {
+    let buf = '';
+    r.setEncoding('utf8');
+    r.on('data', d => {
+      buf += d;
+      for (let i; (i = buf.indexOf('\n\n')) >= 0; buf = buf.slice(i + 2)) {
+        const ev = /^event: (\w+)/m.exec(buf.slice(0, i))?.[1];
+        if (REFRESH.has(ev)) { clearTimeout(calm); calm = setTimeout(refresh, 1500); }
+      }
+    });
+    r.on('error', () => {});
+  });
+  q.on('error', () => {}); q.end();
+  return { stop: () => { clearTimeout(calm); q.destroy(); agent.destroy(); streamAgent.destroy(); }, reads: () => reads, sockets: () => Object.values(agent.sockets).flat().length + Object.values(agent.freeSockets).flat().length + 1 };
+}
+
+test(`the live client load (18 connections, 3 change streams) with one job running leaves the engine idle at least ${IDLE_MIN * 100} percent of ${WINDOW_MS / 1000} s`, { timeout: 60_000 }, async () => {
+  let pages = [];
+  const r = await replay(base => { pages = [page(base), page(base), page(base)]; return () => { for (const p of pages) p.stop(); }; }, LIVE_OUTCOMES);
+  const reads = pages.reduce((n, p) => n + p.reads(), 0);
+  report(r, `3 pages, ${reads} whole-board reads`);
+  assert.equal(r.waiting, 22, 'the 22 runs still wait');
+  assert.ok(reads >= 3, `each page read the board (${reads} reads)`);
+  assert.ok(r.idle >= IDLE_MIN, `the engine was busy ${(r.busy * 100).toFixed(1)} percent of the window (${r.ticks} ticks, ${reads} whole-board reads): idle under ${IDLE_MIN * 100} percent`);
 });
 
 // The same hold, in one process: a run whose failure question closed with no answer arms no timer and starts no job; one whose

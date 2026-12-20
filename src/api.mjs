@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
-import { schedule, explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
+import { explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
 import { ringOf, ringText } from './ring.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
 import { readLayout, writeItem } from './layout.mjs';
@@ -216,16 +216,41 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // The memo is keyed on the database's change number (the tick's own key for its ticket list), the pause and the layout, and lives at
   // most 2 s more for the reasons that count time. The whole placed list is built once per memo, so the list pages and the lane and
   // stats polls read no ticket between two board changes.
+  // The memo also outlives the writes that changed only what a running agent does now (a run's act, written up to every 1.5 s by each
+  // agent, and each one sends every window a board read): no reason, lane or order reads it, so only `now` and the rows that show it
+  // are made again. A write to any other table, or to any other field of a run, builds the memo again.
   let placeMemo = null;
+  const ACT_ONLY = new Set(['act', 'act_at', 'change', 'claim_until']);
+  const runSig = r => JSON.stringify(Object.entries(r).filter(([k]) => !ACT_ONLY.has(k)));
+  const actsOnly = (m, change) => db.topChange('runs') === Number(change) && ['tickets', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'].every(t => db.topChange(t) <= m.change)
+    && db.changesAfter('runs', m.change).every(r => m.runs.get(r.id) === runSig(r));
   const placeCtx = () => {
     const change = db.meta('change'), paused = isPaused(), at = Date.now();
-    if (placeMemo && placeMemo.change === change && placeMemo.paused === paused && placeMemo.L === L && at - placeMemo.at < 2000) return placeMemo.ctx;
+    if (placeMemo && placeMemo.paused === paused && placeMemo.L === L && at - placeMemo.at < 2000) {
+      if (placeMemo.change === change) return placeMemo.ctx;
+      if (actsOnly(placeMemo, change)) {
+        const { list, pages, ...was } = placeMemo.ctx, now = nowOf(db, labelOf), same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+        const ctx = { ...was, now, ...(list && { list: list.map(r => (same(r.now, now.get(r.id)) ? r : { ...r, now: now.get(r.id) ?? null })) }) };
+        placeMemo = { ...placeMemo, change, ctx };
+        return ctx;
+      }
+    }
     const all = db.tickets();
     const ctx = { all, B: board(db, L, all), isHead: headTest(), why: explainer(db, L, { paused, all }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
-    placeMemo = { change, paused, L, at, ctx };
+    placeMemo = { change, paused, L, at, ctx, runs: new Map(db.openRuns().map(r => [r.id, runSig(r)])) };
     return ctx;
   };
-  const placedAll = () => { const ctx = placeCtx(); return (ctx.list ??= placed(ctx.all, ctx)); };
+  // The whole list reads every outcome's lines in one query, not one per ticket.
+  const placedAll = () => { const ctx = placeCtx(); return (ctx.list ??= placed(ctx.all, { ...ctx, lines: db.allLines() })); };
+  // A page of the list as sent, kept with the memo: the pages and the windows that read the board after one change send the same
+  // bytes, so the list is written to JSON once per change and page, not once per read (live 2026-12-20: three app pages each read
+  // the whole board, seven pages of 500, after each agent step).
+  const listPage = (offset, limit) => {
+    const ctx = placeCtx(), list = placedAll(), key = `${offset}:${limit}`;
+    const pages = (ctx.pages ??= new Map());
+    if (!pages.has(key)) pages.set(key, JSON.stringify(list.slice(offset, offset + limit)));
+    return { total: list.length, body: pages.get(key) };
+  };
   // A sign holds work when nothing before it is still open: no card that links into the signed outcome (a blocker of it or of a
   // ticket under it, outside it) is open, so the sign is now what work waits on. A signed outcome with nothing before it holds work at once.
   const under = id => { const all = [id]; for (let i = 0; i < all.length; i++) for (const k of db.children(all[i])) if (!all.includes(k.id)) all.push(k.id); return all; };
@@ -234,9 +259,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const inside = new Set(under(t.id));
     return ![...inside].some(id => (db.ticket(id)?.blockers ?? []).some(b => !inside.has(b) && db.ticket(b) && B.place.get(outcomeKey(db.ticket(b)))?.done === false));
   };
-  const placed = (tickets, { B, isHead, why, now, filed, stops } = placeCtx()) => tickets.map(t => {
+  const placed = (tickets, { B, isHead, why, now, filed, stops, lines = null } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));
-    const out = { ...t, roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
+    const out = { ...t, roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
     return p && isHead(t) ? { ...out, order: p.pos, holdsWork: holdsWork(t, B) } : out;
   });
   const outcomeKeyOf = (id, ctx) => {
@@ -299,8 +324,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 100);
-      const list = placedAll();
-      json(res, 200, list.slice(offset, offset + limit), { 'x-total-count': list.length });
+      const { total, body } = listPage(offset, limit);
+      res.writeHead(200, { 'content-type': 'application/json', 'x-total-count': total });
+      res.end(body);
     } },
     { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
@@ -551,6 +577,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       // The config reload brings the same to the scheduler; the answer shows it now.
       if (slots !== undefined) L = setLaneSlots(configFile, params.id, slots);
       if (mode !== undefined) [...L.lanes, ...L.pools].find(l => l.id === params.id).mode = setLaneMode(configFile, params.id, mode).mode;
+      placeMemo = null; // the mode is changed in place, so the memo's layout key does not see it
       watcher.config();
       json(res, 200, laneView());
     } },
@@ -591,7 +618,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     { method: 'GET', path: '/api/next', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 1000);
-      const all = schedule(db, L, { paused: isPaused() }).map(x => ({ ticket: x.ticket.id, lane: x.lane }));
+      // The memo's start plan, the one its reasons explain: the windows that read after one change share it (its key holds the pause).
+      const ctx = placeCtx();
+      const all = (ctx.next ??= (isPaused() ? [] : ctx.why.picks()).map(x => ({ ticket: x.ticket.id, lane: x.lane })));
       json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
     } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
