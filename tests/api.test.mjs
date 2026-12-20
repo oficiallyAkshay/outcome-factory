@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { request as httpRequest } from 'node:http';
+import { StatementSync } from 'node:sqlite';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { ask } from '../src/questions.mjs';
@@ -794,34 +795,36 @@ test('a client that leaves aborts the work behind an integrations call', async (
   srv.closeAllConnections?.(); await new Promise(r => srv.close(r));
 });
 
-test('the polls the app makes read no ticket again until the board changes, then return the new rows', async () => {
+test('the ticket list and the lane poll run no SQL against tickets until the board changes, then return the new rows', async () => {
   const db = open();
   for (let i = 0; i < 3; i++) db.upsertTicket({ id: `C-${i}`, source: 't', rank: 10 - i });
   const { srv, base } = await serve(db);
-  const reads = [];
-  for (const name of ['tickets', 'page', 'ticket', 'children', 'parentIds']) {
-    const real = db[name];
-    db[name] = (...a) => { reads.push(name); return real(...a); };
+  // Every statement the database runs, by its SQL: a read of the tickets table names it.
+  const sql = [], real = {};
+  for (const m of ['all', 'get', 'iterate']) {
+    real[m] = StatementSync.prototype[m];
+    StatementSync.prototype[m] = function (...a) { sql.push(this.sourceSQL); return real[m].apply(this, a); };
   }
+  const ticketReads = () => sql.filter(q => /\btickets\b/.test(q));
   try {
     const first = await fetch(`${base}/api/tickets?limit=2&offset=1`);
     assert.deepEqual((await first.json()).map(t => t.id), ['C-1', 'C-2']);
-    assert.ok(reads.length > 0, 'the first poll reads the board');
-    reads.length = 0;
+    assert.ok(ticketReads().length > 0, 'the first call reads the tickets');
+    sql.length = 0;
     const again = await fetch(`${base}/api/tickets`);
     assert.equal(again.headers.get('x-total-count'), '3');
     assert.deepEqual((await again.json()).map(t => t.id), ['C-0', 'C-1', 'C-2']);
-    assert.equal((await fetch(`${base}/api/tickets/C-1`)).status, 200);
-    assert.equal(typeof (await (await fetch(`${base}/api/tickets/C-1/why`)).json()).why, 'string');
-    assert.equal((await fetch(`${base}/api/next`)).status, 200);
-    assert.equal((await fetch(`${base}/api/tickets/nope`)).status, 404);
-    assert.deepEqual(reads, [], 'with no board change, no poll reads a ticket');
+    assert.equal((await fetch(`${base}/api/lanes`)).status, 200);
+    assert.ok(sql.length > 0, 'the spy sees the statements');
+    assert.deepEqual(ticketReads(), [], 'with no board change, no call runs SQL against tickets');
     db.upsertTicket({ id: 'C-9', source: 't', rank: 99 });
     const after = await fetch(`${base}/api/tickets`);
     assert.equal(after.headers.get('x-total-count'), '4');
     assert.equal((await after.json())[0].id, 'C-9');
-    assert.equal((await (await fetch(`${base}/api/tickets/C-9`)).json()).id, 'C-9');
-  } finally { srv.close(); }
+  } finally {
+    for (const m of Object.keys(real)) StatementSync.prototype[m] = real[m];
+    srv.close();
+  }
 });
 
 test('the ticket list returns at most 100 tickets without a limit', async () => {

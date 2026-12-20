@@ -516,3 +516,12 @@ test('the prompts of a run that ended more than 14 days ago are pruned; a live r
   assert.deepEqual(db.runInputs('old').map(i => i.role), ['pictures'], 'pictures a later run reads stay');
   assert.equal(String(db.blob(db.runInputs('live')[0].hash).data), 'the live prompt');
 });
+
+test('the cached ticket list drops a ticket renumbered onto a stored number, with no count of the table', () => {
+  const db = open();
+  db.upsertTicket({ id: 'R-1', source: 't' });
+  db.upsertTicket({ id: 'R-2', source: 't' });
+  assert.deepEqual(db.tickets().map(t => t.id).sort(), ['R-1', 'R-2']);
+  assert.equal(db.renumber('R-1', 'R-2'), true);
+  assert.deepEqual(db.tickets().map(t => t.id), ['R-2']);
+});

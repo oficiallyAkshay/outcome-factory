@@ -200,7 +200,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // The one pause is the controller's: the engine passes `paused`, a function that asks it. A file the watcher has not accepted is no pause.
   const isPaused = () => paused() || (capacityUntil() ? `starts wait until ${new Date(capacityUntil()).toISOString()}, capacity` : db.guardReason() || false);
   const laneView = () => {
-    const used = usage(db, L);
+    const used = usage(db, L, placeCtx().B);
     return { key: L.key, total: L.total, cap: L.cap, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
       pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0, mode: modeOf(p) })) };
   };
@@ -213,15 +213,19 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // The shared state of a batch is built once and passed to every row.
   // One read of every ticket serves the board and every reason. The pages of one list (and the polls of several windows) reuse it
   // while nothing in the database has changed, for at most 2 s: rebuilding it per page kept the engine busy enough to starve its tick.
+  // The memo is keyed on the database's change number (the tick's own key for its ticket list), the pause and the layout, and lives at
+  // most 2 s more for the reasons that count time. The whole placed list is built once per memo, so the list pages and the lane and
+  // stats polls read no ticket between two board changes.
   let placeMemo = null;
   const placeCtx = () => {
     const change = db.meta('change'), paused = isPaused(), at = Date.now();
-    if (placeMemo && placeMemo.change === change && placeMemo.paused === paused && at - placeMemo.at < 2000) return placeMemo.ctx;
+    if (placeMemo && placeMemo.change === change && placeMemo.paused === paused && placeMemo.L === L && at - placeMemo.at < 2000) return placeMemo.ctx;
     const all = db.tickets();
-    const ctx = { B: board(db, L, all), isHead: headTest(), why: explainer(db, L, { paused, all }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
-    placeMemo = { change, paused, at, ctx };
+    const ctx = { all, B: board(db, L, all), isHead: headTest(), why: explainer(db, L, { paused, all }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
+    placeMemo = { change, paused, L, at, ctx };
     return ctx;
   };
+  const placedAll = () => { const ctx = placeCtx(); return (ctx.list ??= placed(ctx.all, ctx)); };
   // A sign holds work when nothing before it is still open: no card that links into the signed outcome (a blocker of it or of a
   // ticket under it, outside it) is open, so the sign is now what work waits on. A signed outcome with nothing before it holds work at once.
   const under = id => { const all = [id]; for (let i = 0; i < all.length; i++) for (const k of db.children(all[i])) if (!all.includes(k.id)) all.push(k.id); return all; };
@@ -295,8 +299,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 100);
-      const { rows, total } = db.page('tickets', { limit, offset });
-      json(res, 200, placed(rows), { 'x-total-count': total });
+      const list = placedAll();
+      json(res, 200, list.slice(offset, offset + limit), { 'x-total-count': list.length });
     } },
     { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
@@ -746,7 +750,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   function stats() {
     const stages = db.stageCounts();
     const running = workingRuns(db);
-    const used = usage(db, L, undefined, running);
+    const used = usage(db, L, placeCtx().B, running);
     const done = db.doneRuns(10).map(r => r.ended - r.started);
     const group = ms => ({ ms, avg_ms: ms.length ? Math.round(ms.reduce((a, b) => a + b, 0) / ms.length) : null });
     return {
