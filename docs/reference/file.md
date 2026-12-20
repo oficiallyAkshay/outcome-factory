@@ -27,7 +27,8 @@ The plan is JSON:
 
 - The engine checks the plan first, as it would be filed: every line has a ticket, every ticket serves one line and has one
   repository the engine runs, the outcome is in a work stream, every blocker exists, and every other open outcome of the work
-  stream has a fate (`keep`, `blocks` or `waits`). A plan that fails writes nothing; the command prints each fault and exits 1.
+  stream has a fate (`keep`, `blocks` or `waits`). A ticket that waits on a ticket of another outcome is a fault that names the
+  outcome link to use. A plan that fails writes nothing; the command prints each fault and exits 1.
 - A plan that passes is filed whole: the outcome, each ticket on its line in blocker order, and the fates.
 - The same plan sent again files nothing twice. When the tracker fails part way, the receipt shows what is done and what is
   not; send the same plan again to finish it, with no copy.

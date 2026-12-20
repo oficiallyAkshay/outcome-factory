@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import { checkFiling } from './filing-check.mjs';
 import { fileChild } from './child.mjs';
+import { crossingOf } from './ring.mjs';
 import { headBody, doneSection } from './outcome-file.mjs';
 import { privateWords, screenText } from './screen.mjs';
 
@@ -85,7 +86,9 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, openOutcome
   const tickets = p.tickets.map(t => ({ id: planId(t.key), title: t.title, body: t.body, job: defaultJob, parent: PLAN_OUTCOME, outcome: PLAN_OUTCOME,
     repo: t.repo, labels: t.repo ? [`repo:${t.repo}`] : [], line: t.line, intent: 'open', blockers: t.blockers }));
   const streamOf = streamsFor(outcome, tickets);
-  const checked = checkFiling(outcome, tickets, { streamOf, repos, labels, team });
+  // A plan ticket that waits on an open ticket under another outcome is refused: the outcomes link instead (src/ring.mjs crossingOf).
+  const every = [...db.tickets(), outcome, ...tickets], crossing = (w, b) => crossingOf(every, w, b, x => x.id === PLAN_OUTCOME);
+  const checked = checkFiling(outcome, tickets, { streamOf, repos, labels, team, crossing });
   // The fates: every other open outcome of the work stream has one, and each names an open outcome.
   const stream = streamOf(outcome)?.id ?? null, fated = new Map();
   for (const f of p.fates) {
