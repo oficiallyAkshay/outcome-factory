@@ -68,13 +68,14 @@ test('ci-gate: the macOS leg runs for a file that reads the platform, a deleted 
   for (const f of ['src/a.mjs', 'tests/c.test.mjs', 'src/deleted.mjs', '.github/workflows/gate.yml', 'scripts/gate-legs.mjs', 'package.json']) assert.equal(macChanged(['src/b.mjs', f], read), true, f);
 });
 
-test('ci-gate: the test job runs the legs the scope job printed, each in its shard with one test file for each core', () => {
+test('ci-gate: the test job runs the legs the scope job printed, each in its shard, with node's default of one core free', () => {
   assert.match(block(gate, 'scope'), /run: node scripts\/gate-legs\.mjs >> "\$GITHUB_OUTPUT"/);
   assert.match(block(gate, 'scope'), /fetch-depth: 2/, 'the diff needs the base commit');
   const t = block(gate, 'test');
   assert.match(t, /needs: scope/);
   assert.match(t, /include: \$\{\{ fromJSON\(needs\.scope\.outputs\.legs\) \}\}/);
-  assert.match(t, /--test-shard=\$\{\{ matrix\.shard \}\} --test-concurrency=/);
+  assert.match(t, /--test-shard=\$\{\{ matrix\.shard \}\} tests\/\*\.test\.mjs/);
+  assert.doesNotMatch(t, /--test-concurrency/, 'a test file on every core fails the tick budgets measured in wall time');
   assert.equal(SHARDS, 3);
 });
 
