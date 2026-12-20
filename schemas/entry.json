@@ -13,6 +13,7 @@
   "pick":{"type":"object","required":["ticket","round","findings"],"properties":{"ticket":{"type":"string"},"round":{"type":"integer"},"answer":{"type":"string"},"repo":{"type":["string","null"]},"findings":{"type":"array"}}},
   "covers":{"type":"object","required":["keys"],"properties":{"keys":{"type":"array","items":{"type":"string"}},"source":{"type":["string","null"]}}},
   "watchfix":{"type":"object","additionalProperties":false,"required":["text","outcome"],"properties":{"text":{"type":"string"},"outcome":{"type":"string"},"fingerprint":{"type":"string"},"ask":{"type":"string"},"group":{"type":"string"}}},
+  "decision":{"type":"object","additionalProperties":false,"required":["question","choice","why"],"properties":{"question":{"type":"string"},"choice":{"type":"string"},"why":{"type":"string"}}},
   "made":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}},
   "released":{"type":"object","additionalProperties":false,"required":["blocker","ticket"],"properties":{"blocker":{"type":"string"},"ticket":{"type":"string"}}},
   "release-wait":{"type":"object","additionalProperties":false,"required":["run","tool","machine","wanted","read"],"description":"A wait for a self-updating tool's release ended (src/release-wait.mjs): read is the version the updater pass read, null when the tool left the updaters list.","properties":{"run":{"type":"string"},"tool":{"type":"string"},"machine":{"type":"string"},"wanted":{"type":"string"},"read":{"type":["string","null"]},"text":{"type":"string"}}},

@@ -179,7 +179,7 @@ async function askLate(db, outcome, l, s, key, adapters, rules, fix) {
     `Line ${l.line} of ${outcome} ("${t?.title ?? outcome}") reads "${l.text}". Its proof comes from ${l.proof.source}, and ${s.reason}. ${fix} looked for why no reading came and ended, and still no reading came. This question closes by itself when a reading comes.`),
     choices: [{ label: WATCH_KEEP, description: 'The engine keeps looking on the line\'s schedule. Nothing changes.' },
       { label: WATCH_STOP, description: `Line ${l.line} reads not met. The next review files work, or asks you.` }],
-    suggestion: WATCH_KEEP, evidence: [s.reason, `gap since ${at(s.gap)}`, `${fix} ended with no reading after it`], watch: [l.line], missed: Math.max(1, s.gap), quoted: true, class: 'other' }, adapters, rules);
+    suggestion: WATCH_KEEP, evidence: [s.reason, `gap since ${at(s.gap)}`, `${fix} ended with no reading after it`], watch: [l.line], missed: Math.max(1, s.gap), quoted: true, class: 'owner' }, adapters, rules);
   db.addEntry({ ticket: outcome, kind: 'note', round, key, body: { text: `Line ${l.line} is late: ${s.reason}.` } });
 }
 

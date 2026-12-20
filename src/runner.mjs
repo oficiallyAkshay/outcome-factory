@@ -533,7 +533,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const names = attached.map(a => a.name);
           const shown = clean.list.map(c => pictured(db, dir, c, names));
           // A plain word stays a plain word: the choice rules let a "Yes" / "No" pair go without descriptions.
-          q.choices = shown.map((c, i) => (typeof given[i] === 'string' ? given[i] : { label: c.label, ...(c.description ? { description: c.description } : {}), ...(c.image ? { image: c.image } : {}), ...(c.images ? { images: c.images } : {}) }));
+          q.choices = shown.map((c, i) => (typeof given[i] === 'string' ? given[i] : { label: c.label, ...(c.description ? { description: c.description } : {}), ...(c.undoable === true ? { undoable: true } : {}), ...(c.needsOwner === true ? { needsOwner: true } : {}), ...(c.image ? { image: c.image } : {}), ...(c.images ? { images: c.images } : {}) }));
           const attachments = [...new Map([...attached.filter(a => !gone.has(a.name)), ...shown.flatMap(c => [c.picture, ...(c.pictures ?? [])]).filter(Boolean)].map(a => [`${a.hash}:${a.name}`, a])).values()];
           // A question needs a recommendation and its evidence (ask refuses a bare one). A blocked agent without them gets
           // one retry that says what is missing; a second bare question fails the step with that reason.
