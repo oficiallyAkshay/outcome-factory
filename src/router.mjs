@@ -56,6 +56,33 @@ export function holdReason(db, t, ctx) {
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
   if (!t.job) return { code: 'nojob', text: 'no job is set' };
   if (!t.repo && (ctx?.noRepo ? ctx.noRepo.has(t.id) : db.keyed(NO_REPO(t.id)).length) && !(ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id)).length) return { code: 'norepo', text: NO_REPO_TEXT };
+  // The blocker walk reads tickets only, so for a board ticket it is kept on the board view until a ticket changes: the start plan
+  // and the withdraw plan of one tick, and the ticks after it while only runs and steps change, judge each ticket's links once.
+  const base = ctx?.blocks && ctx.byId.get(t.id);
+  const keep = base && base.blockers === t.blockers && base.closedBlockers === t.closedBlockers && base.parent === t.parent;
+  if (keep && !ctx.blocks.has(t.id)) { const b = blockHold(db, t, ctx); ctx.blocks.set(t.id, b && Object.freeze({ ...b, open: Object.freeze(b.open) })); } // shared: frozen
+  const blocked = keep ? ctx.blocks.get(t.id) : blockHold(db, t, ctx);
+  if (blocked) return blocked;
+  const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
+  // A child that reads Done but has an open question is open work: the tracker showing back a Done the engine pushed before it took
+  // the ticket back for the owner's pick never lets its outcome review before he has answered. His own close settles the question
+  // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
+  const asked = id => (ctx ? ctx.asked.has(id) : holdsWork(db, id));
+  const n = kids.filter(k => openKid(k, asked)).length;
+  if (n && !staleLeft(db, t, kids) && !finishedLines(db, t, kids, asked).length) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
+  if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
+  // The planner's list is the open questions themselves, so it needs no second query; a caller with no list asks once.
+  if (asked(t.id)) return { code: 'question', text: 'Waits for your answer' };
+  // A fix outcome stays open while the watcher that files into it watches (src/watch.mjs): its review never closes it then.
+  const fixes = !kids.some(k => openKid(k, asked)) && t.job && (ctx?.fixes ? ctx.fixes.has(t.id) : true) ? fixHold(db, t.id) : null;
+  if (fixes) return { code: 'fixes', ...fixes };
+  // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then.
+  const watch = watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
+  return watch && { code: 'watch', ...watch };
+}
+
+// Why a ticket's blockers, or its outcomes' blockers, hold it, as a hold reason, or null (holdReason's blocker part).
+function blockHold(db, t, ctx) {
   const get = id => (ctx ? ctx.byId.get(id) : db.ticket(id));
   const memo = ctx ? (ctx.behind ??= new Map()) : new Map();
   // The ticket and the outcomes above it: work behind a finished blocker never holds on these.
@@ -83,22 +110,7 @@ export function holdReason(db, t, ctx) {
     if (up.length) return { code: 'blocked', text: `its outcome ${a.id} is blocked by ${named(up)}`, open: up, outcome: a.id };
     p = a.parent;
   }
-  const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
-  // A child that reads Done but has an open question is open work: the tracker showing back a Done the engine pushed before it took
-  // the ticket back for the owner's pick never lets its outcome review before he has answered. His own close settles the question
-  // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
-  const asked = id => (ctx ? ctx.asked.has(id) : holdsWork(db, id));
-  const n = kids.filter(k => openKid(k, asked)).length;
-  if (n && !staleLeft(db, t, kids) && !finishedLines(db, t, kids, asked).length) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
-  if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
-  // The planner's list is the open questions themselves, so it needs no second query; a caller with no list asks once.
-  if (asked(t.id)) return { code: 'question', text: 'Waits for your answer' };
-  // A fix outcome stays open while the watcher that files into it watches (src/watch.mjs): its review never closes it then.
-  const fixes = !kids.some(k => openKid(k, asked)) && t.job && (ctx?.fixes ? ctx.fixes.has(t.id) : true) ? fixHold(db, t.id) : null;
-  if (fixes) return { code: 'fixes', ...fixes };
-  // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then.
-  const watch = watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
-  return watch && { code: 'watch', ...watch };
+  return null;
 }
 
 const openKid = (k, asked) => !isGate(k) && (!settled(k) || (k.stage === 'done' && asked(k.id)));
@@ -351,7 +363,7 @@ export function holdContext(db, all = db.tickets()) {
   const view = db.board && all === db.tickets() ? db.board() : null; // the board view of this change, when the list is the board's
   const ctx = { byId: view?.byId ?? new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), fixes: fixOutcomes(db),
     // The stop-sign and finished-blocker memos read tickets only, so the board view keeps them until a ticket changes.
-    signs: view ? (view.signs ??= new Map()) : new Map(), ...(view && { behind: (view.behind ??= new Map()) }) };
+    signs: view ? (view.signs ??= new Map()) : new Map(), ...(view && { behind: (view.behind ??= new Map()), blocks: (view.blocks ??= new Map()) }) };
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
   ctx.noRepo = new Set(db.keyed('norepo:').map(e => e.ticket));

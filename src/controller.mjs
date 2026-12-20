@@ -12,7 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { watchDue, holdsWork, clockLookDue, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
-import { proofLooks, proofDue } from './proof-watch.mjs';
+import { proofLooks, proofDue, proveLines } from './proof-watch.mjs';
+import { dueLooks, lookDue, lookLine, MAX_LOOKS } from './proof-look.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs';
@@ -503,6 +504,8 @@ export function createController(db, cfg) {
     try { await bound(sendDeadlines(db, adapters.tracker, { ...DEFAULT_POLICY, ...policy })); } catch (e) { log(`look deadlines not sent: ${e.message ?? e}`); }
     // A proof line with no reading past its time plus grace is marked late and asks the owner once per gap (src/proof-watch.mjs).
     try { await bound(proofLooks(db, adapters, rules, resumed)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
+    // Each due Clock proof line gets its own short look beside the tick (src/proof-look.mjs): no review, run or owner question holds it.
+    if (adapters.agent?.look) try { startProofLooks(); } catch (e) { log(`proof looks not started: ${e.message ?? e}`); }
     // Live Proof rows whose evidence nothing produces are asked about once, one question per outcome, after the proof audit is done,
     // so the rows it wrote are checked too (src/proof-audit.mjs).
     if (db.kv(DONE_KEY) !== null) try { await bound(producerPassStep(db, adapters, { parentJob: adapters.tracker?.parentJob, machines: rules.filing?.machines })); } catch (e) { log(`proof producers not checked: ${e.message ?? e}`); }
@@ -675,6 +678,23 @@ export function createController(db, cfg) {
     return n;
   }
 
+  // A due proof look (src/proof-look.mjs) runs as a chore beside the tick, at most MAX_LOOKS at once, and the line's mark is read
+  // again after it. A paused work stream starts none.
+  function startProofLooks() {
+    let paused, n = [...chores.keys()].filter(k => k.startsWith('prooflook:')).length;
+    for (const { outcome, l } of dueLooks(db)) {
+      const key = `prooflook:${outcome}:${l.line}`;
+      if (chores.has(key)) continue;
+      if (n >= MAX_LOOKS) break;
+      if ((paused ??= pausedLanes())(db.ticket(outcome))) continue;
+      n++;
+      chores.set(key, lookLine(db, adapters.agent, outcome, l)
+        .then(() => proveLines(db, outcome, adapters, rules, { resumed }))
+        .catch(e => log(`${outcome} line ${l.line} proof look: ${e.message ?? e}`))
+        .finally(() => { chores.delete(key); try { db.wake(); } catch {} }));
+    }
+  }
+
   // An outcome that closed gets its done report (src/report.mjs): one run at a time for an outcome, at most MAX_REPORTS at work at
   // once. A report run that waits on the owner does not count: two of them would stop every other report (a backfill of 80 did).
   const MAX_REPORTS = 2;
@@ -757,6 +777,8 @@ export function createController(db, cfg) {
     if (missed != null) at.push(missed);
     const proofLate = paused || idle ? null : proofDue(db, now, resumed);
     if (proofLate != null) at.push(proofLate);
+    const look = paused || idle || !adapters.agent?.look ? null : lookDue(db, now);
+    if (look != null) at.push(look);
     const moves = mover();
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
       if (holdsWork(db, r.ticket) || !moves(r)) continue;

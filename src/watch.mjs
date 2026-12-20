@@ -60,6 +60,18 @@ export function shapeFaults(r, count = Infinity, proofs = new Set()) {
   return out;
 }
 
+// What the engine fills in a review's answer itself, so the fault never goes back or to the owner (owner, 2026-12-20): a proof line
+// that gives readings or waits with no "next" takes the minutes until its Clock row's next time (an Event line: the floor).
+export function fillShape(r, lines, now, policy = DEFAULT_POLICY) {
+  if (!Array.isArray(r?.lines)) return r;
+  return { ...r, lines: r.lines.map(l => {
+    const p = lines.find(x => x.line === l?.line)?.proof;
+    if (!p || p.reason || (typeof l.next === 'number' && l.next > 0) || !(l.result === undefined || l.result === 'wait')) return l;
+    const at = p.trigger?.type === 'Clock' ? nextClock(p.trigger.schedule, now) : now + policy.watchFloor;
+    return { ...l, next: Math.max(1, Math.ceil((at - now) / 60_000)) };
+  }) };
+}
+
 // The findings of a look (`seen`: { fingerprint, measure, title, detail, state, impact? }, where state is the version or state it was
 // seen on and impact the real { installs, events } so far).
 // Each is kept per outcome by its fingerprint, the stable id a look gives the same finding each time (the model is the hidden marker

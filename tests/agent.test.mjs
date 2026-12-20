@@ -527,3 +527,31 @@ test('a list of texts given as one text is read as a list of one', () => {
   assert.deepEqual(r.commands, []);
   assert.throws(() => parseResult('RESULT: {"status":"done","lessons":7}'), /lessons/);
 });
+
+test('a proof look runs on the cheap look model in its own folder, and a correction resumes the session that answered', async () => {
+  const seen = [];
+  const run = async (cmd, args, opts) => { seen.push({ args, cwd: opts.cwd }); return sample; };
+  const arg = (a, flag) => { const i = a.indexOf(flag); return i < 0 ? null : a[i + 1]; };
+  const scratch = mkdtempSync(join(tmpdir(), 'of-look-'));
+  const agent = cliAgent({ run }, { scratch });
+  const first = await agent.look('read it');
+  assert.equal(first.session, '5f0c2a9e-1b7d-4c1e-9a53-2f6e8d1c0b44', 'the session of the answer comes back');
+  await agent.look('again', { session: first.session });
+  assert.deepEqual(seen.map(s => arg(s.args, '--model')), ['haiku', 'haiku']);
+  assert.equal(arg(seen[0].args, '--resume'), null);
+  assert.equal(arg(seen[1].args, '--resume'), first.session);
+  assert.equal(seen[0].cwd, join(scratch, 'proof-looks'));
+  seen.length = 0;
+  await cliAgent({ run, models: { look: 'my-look' } }).look('p');
+  assert.equal(arg(seen[0].args, '--model'), 'my-look');
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+test('the engine\'s agent runs a proof look in the no-repository folder', async () => {
+  const { routedAgent } = await import('../src/engine.mjs');
+  const seen = [], dir = mkdtempSync(join(tmpdir(), 'of-look-'));
+  const agent = routedAgent({}, { run: async (cmd, args, opts) => { seen.push(opts.cwd); return sample; }, worktrees: dir });
+  await agent.look('p');
+  assert.equal(seen[0], join(dir, 'of-no-repo', 'proof-looks'));
+  rmSync(dir, { recursive: true, force: true });
+});
