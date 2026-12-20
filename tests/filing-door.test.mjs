@@ -122,3 +122,23 @@ test('the receipt text names each fault, note, fate and a stop', async () => {
     'fault plan:a: has no title', 'note plan:outcome: work stream of is off', 'not done  outcome -  Parent: x', 'not done  fate O-2 blocks',
     'first ticket a waits on O-2', 'stopped: tracker down. Send the same plan again to finish it.'].join('\n'));
 });
+
+test('a closed work ticket with an open child needs no fate and the plan passes; a fate for it is refused; the receipt notes the open child', async () => {
+  const head = { source: 't', body: '## Done when\n\n- Other work done\n      It is done.\n', intent: 'open', labels: ['stream:of'], repo: 'r' };
+  const { srv, send } = await engine({ seed: db => {
+    db.upsertTicket({ ...head, id: 'O-1', title: 'Parent: other work', job: 'review' });
+    db.upsertTicket({ ...head, id: 'W-1', title: 'Closed work', body: '', job: 'build', parent: 'O-1', outcome: 'O-1', intent: 'closed' });
+    db.upsertTicket({ ...head, id: 'C-1', title: 'Open child', body: '', job: 'build', parent: 'W-1', outcome: 'W-1' }); // as the tracker reads it: a child's outcome is its parent
+  } });
+  try {
+    const fated = await send(plan({ outcome: { ...plan().outcome, stream: 'of' }, fates: [{ outcome: 'O-1', fate: 'keep' }, { outcome: 'W-1', fate: 'keep' }] }));
+    assert.equal(fated.http, 422);
+    assert.deepEqual(fated.faults.map(f => f.text), ['W-1 is no open outcome']);
+    const r = await send(plan({ outcome: { ...plan().outcome, stream: 'of' }, fates: [{ outcome: 'O-1', fate: 'keep' }] }));
+    assert.equal(r.http, 200, JSON.stringify(r.faults));
+    assert.ok(r.receipt.ok);
+    assert.deepEqual(r.notes.filter(n => n.rule === 'fate'), [{ ticket: 'C-1', rule: 'fate', text: 'C-1 is open under W-1, which is closed: it needs no fate, read it' }]);
+    const { receiptText } = await import('../src/filing-door.mjs');
+    assert.match(receiptText(r), /^note C-1: C-1 is open under W-1, which is closed: it needs no fate, read it$/m);
+  } finally { srv.close(); }
+});
