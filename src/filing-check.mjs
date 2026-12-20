@@ -32,6 +32,21 @@ export function unservedLines(lines, tickets) {
   return lines.filter(l => l.state !== 'met' && !served.has(l.line)).map(l => l.line);
 }
 
+// The rules of one ticket under an outcome, read from the ticket alone: it serves one of the outcome's lines, has one repository with a
+// key in adapters.repos, and has its own "Done when" list. lines: the outcome's line count (0: not known). repos: the repository keys
+// (null: not known). stated: only what the ticket states is judged (a line it names, a repository it names), which is how fileChild
+// (src/child.mjs) runs them on every ticket the engine files.
+export function ticketFaults(c, { repos = null, lines = 0, stated = false } = {}) {
+  const out = [], fault = (rule, text) => out.push({ ticket: c.id, rule, text });
+  const served = linesOf(c), repo = c.labels ? repoLabels(c).map(l => l.slice('repo:'.length)) : [c.repo].filter(Boolean);
+  if (served.length !== 1 && !(stated && !served.length)) fault('serves', `must serve one line, serves ${served.length}`);
+  else if (served.length === 1 && lines && served[0] > lines) fault('serves', `serves line ${served[0]}, the outcome has ${lines} line${lines === 1 ? '' : 's'}`);
+  if (repo.length !== 1) { if (!stated || repo.length > 1) fault('repository', `needs one repo: label, has ${repo.length}`); }
+  else if (repos && !repos.includes(repo[0])) fault('repo-key', `repository ${repo[0]} has no key in adapters.repos of the engine config`);
+  if (!stated && !doneWhenDetail(c.body).length) fault('done-when', 'no "Done when" list');
+  return out;
+}
+
 // outcome: the outcome ticket ({ id, title, body }); tickets: its child tickets ({ id, title, body, labels, line, intent, kind }).
 // ctx: what the engine reads for them.
 //  - streamOf(t): the work stream that runs t ({ id, mode }), or null when it is in none (unplaced, the catch-all, or no lane takes it).
@@ -57,18 +72,13 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
   const session = sessionTickets(tickets);
   for (const n of unservedLines(lines.map((l, i) => ({ line: i + 1 })), tickets)) fault(outcome.id, 'line-ticket', `line ${n} "${lines[n - 1].text}" has no session ticket`, n);
   for (const c of session.filter(c => ['open', 'held'].includes(c.intent ?? 'open') && !HEAD.test(c.title ?? ''))) {
-    const served = linesOf(c), repo = repoLabels(c);
-    if (served.length !== 1) fault(c.id, 'serves', `must serve one line, serves ${served.length}`);
-    if (repo.length !== 1) fault(c.id, 'repository', `needs one repo: label, has ${repo.length}`);
-    else {
-      const key = repo[0].slice('repo:'.length);
-      if (!repos.includes(key)) fault(c.id, 'repo-key', `repository ${key} has no key in adapters.repos of the engine config`);
-      if (labels && !labels.some(l => l.toLowerCase() === repo[0].toLowerCase())) fault(c.id, 'repo-label', `label ${repo[0]} is missing on team ${team ?? c.team ?? '?'}`);
-    }
+    const own = ticketFaults(c, { repos, lines: lines.length }), repo = repoLabels(c);
+    faults.push(...own.filter(f => f.rule !== 'done-when'));
+    if (repo.length === 1 && labels && !labels.some(l => l.toLowerCase() === repo[0].toLowerCase())) fault(c.id, 'repo-label', `label ${repo[0]} is missing on team ${team ?? c.team ?? '?'}`);
     // A ticket in a tracker state the engine never runs (Backlog, Triage, an unmapped one) is held: it never starts.
     if (c.intent === 'held') fault(c.id, 'held', `is held${c.unmapped ? ` in "${c.unmapped}"` : ''}, a state the engine never runs: move it to Todo`);
     if (!stream(c)) fault(c.id, 'stream', 'in no work stream: nothing would ever start it');
-    if (!doneWhenDetail(c.body).length) fault(c.id, 'done-when', 'no "Done when" list');
+    faults.push(...own.filter(f => f.rule === 'done-when'));
   }
   fateFaults(outcome, tickets, beside, childrenOf, fault);
   return { outcome: outcome.id, ok: !faults.length, faults, notes };

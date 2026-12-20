@@ -1,7 +1,7 @@
 {
  "date": "2026-12-20",
- "lines": 17164,
- "files": 89,
+ "lines": 18066,
+ "files": 94,
  "dependencies": 0,
  "node": "22.13",
  "license": "MIT",
@@ -12,7 +12,7 @@
   },
   {
    "file": "src/api.mjs",
-   "lines": 884
+   "lines": 914
   },
   {
    "file": "src/runner.mjs",
@@ -20,11 +20,11 @@
   },
   {
    "file": "src/controller.mjs",
-   "lines": 792
+   "lines": 826
   },
   {
    "file": "src/steps.mjs",
-   "lines": 754
+   "lines": 755
   },
   {
    "file": "src/questions.mjs",
@@ -32,19 +32,19 @@
   },
   {
    "file": "src/watch.mjs",
-   "lines": 715
+   "lines": 727
   },
   {
    "file": "adapters/github.mjs",
-   "lines": 513
+   "lines": 547
   },
   {
    "file": "bin/of.mjs",
-   "lines": 489
+   "lines": 508
   },
   {
    "file": "src/router.mjs",
-   "lines": 485
+   "lines": 497
   },
   {
    "file": "src/filing.mjs",
@@ -71,6 +71,10 @@
    "lines": 317
   },
   {
+   "file": "src/proof-watch.mjs",
+   "lines": 276
+  },
+  {
    "file": "src/report.mjs",
    "lines": 259
   },
@@ -80,7 +84,7 @@
   },
   {
    "file": "src/engine.mjs",
-   "lines": 249
+   "lines": 251
   },
   {
    "file": "adapters/tracker/linear.mjs",
@@ -88,7 +92,7 @@
   },
   {
    "file": "adapters/agent/cli.mjs",
-   "lines": 233
+   "lines": 243
   },
   {
    "file": "src/proof-audit.mjs",
@@ -101,10 +105,6 @@
   {
    "file": "src/intake.mjs",
    "lines": 224
-  },
-  {
-   "file": "src/proof-watch.mjs",
-   "lines": 220
   },
   {
    "file": "src/outcome-file.mjs",
@@ -139,6 +139,14 @@
    "lines": 175
   },
   {
+   "file": "src/proof-typed.mjs",
+   "lines": 168
+  },
+  {
+   "file": "src/filing-door.mjs",
+   "lines": 167
+  },
+  {
    "file": "src/pictures.mjs",
    "lines": 167
   },
@@ -152,7 +160,7 @@
   },
   {
    "file": "src/outcomes.mjs",
-   "lines": 152
+   "lines": 158
   },
   {
    "file": "src/planner.mjs",
@@ -163,11 +171,19 @@
    "lines": 145
   },
   {
+   "file": "src/memory.mjs",
+   "lines": 137
+  },
+  {
    "file": "src/choice-rules.mjs",
    "lines": 136
   },
   {
    "file": "src/faults.mjs",
+   "lines": 120
+  },
+  {
+   "file": "src/proof-look.mjs",
    "lines": 120
   },
   {
@@ -195,6 +211,10 @@
    "lines": 104
   },
   {
+   "file": "src/child.mjs",
+   "lines": 97
+  },
+  {
    "file": "adapters/accounts/index.mjs",
    "lines": 91
   },
@@ -207,12 +227,12 @@
    "lines": 89
   },
   {
-   "file": "src/child.mjs",
+   "file": "src/instructions.mjs",
    "lines": 86
   },
   {
-   "file": "src/instructions.mjs",
-   "lines": 86
+   "file": "src/filing-check.mjs",
+   "lines": 83
   },
   {
    "file": "src/job-process.mjs",
