@@ -39,6 +39,7 @@ import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
 import { readMemory, formatMemory } from '../src/memory.mjs';
 import { receiptText } from '../src/filing-door.mjs';
+import { auditProofs, auditLines, reachOf } from '../src/proof-check.mjs';
 import { installFilingHooks } from '../src/filing-hook.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 
@@ -128,7 +129,7 @@ async function reportBackfill(ask) {
   console.log(`${missing.length} outcome${missing.length === 1 ? '' : 's'} ${scope} with no report${invalid ? ` or an invalid one (${invalid} invalid)` : ''}${ask ? `; ${asked} asked for now` : ''}`);
 }
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -492,6 +493,14 @@ const commands = {
     const r = await checkBrowser(loadConfig(o.config).adapters.agent?.browser);
     console.log(o.json ? JSON.stringify(r) : r.ok ? r.cdpUrl : r.reason);
     if (!r.ok) process.exitCode = 1;
+  },
+  // Every proof of every open outcome, checked read only: one line per fault, the fault count last (src/proof-check.mjs).
+  async proof([sub]) {
+    if (sub !== 'audit') return console.log('usage: proof audit');
+    const cfg = loadConfig(o.config), db = open(cfg.db);
+    let faults;
+    try { faults = await auditProofs(db, { machines: cfg.filing?.machines ?? [], reach: reachOf({ repos: cfg.adapters?.repos ?? {} }), parentJob: cfg.adapters?.tracker?.parentJob }); } finally { db.close(); }
+    console.log(auditLines(faults).join('\n'));
   },
   async lane([id, mode]) {
     if (!id || !mode) return console.log('usage: lane <id> <live|off>');
