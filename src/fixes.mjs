@@ -6,11 +6,11 @@
 // Not here: the watcher's Fix-or-skip question, a revert, the owner's approved picks, and a runbook's own filing step (src/workflows.mjs).
 import { fileChild } from './child.mjs';
 import { OWED_INTENT } from './stage.mjs';
+import { ended as done } from './board-facts.mjs';
 import { lastLook, lookMethod } from './proof-look.mjs';
 
 const lineId = l => l.key ?? `#${l.line}`;
 const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
-const done = t => !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
 // A fix ticket that ended, unless the engine opened it again and the tracker has not taken that yet.
 export const fixEnded = (db, id) => done(db.ticket(id)) && db.kv(`${OWED_INTENT}${id}`) !== 'open';
 // A ticket's text with the raw reports under it.
