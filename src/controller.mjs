@@ -17,7 +17,7 @@ import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from '
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs';
 import { waitsOnJoin, askFailure, holdFailure, heldFailure, failureAnswer } from './failure.mjs';
-import { layoutOf } from './lanes.mjs';
+import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { proofAuditStep, producerPassStep, cadencePassStep, DONE_KEY } from './proof-audit.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
@@ -620,15 +620,25 @@ export function createController(db, cfg) {
   // An audit's approved picks wait for a shape: the outcome that holds the audit gets a filing-only run (src/filing.mjs), even while
   // its other children are open. One at a time for an outcome, and at most MAX_FILING at once; a run that failed waits `recheck`.
   const MAX_FILING = 2;
+  // A work stream that is off or has 0 slots is paused (owner, 2026-12-20): nothing in it starts, a look, filing or report run beside
+  // the slots included. The withdraw plan stops any run there a second later, so a look that started anyway started again on the next
+  // tick, for ever (live, 2026-12-20: 3,700 starts of one outcome's look in three hours, each a new agent session).
+  const pausedLanes = () => {
+    const L = layoutOf(lanes, slots, pools);
+    const off = new Set([...L.lanes, ...L.pools].filter(x => modeOf(x) !== 'live' || x.slots === 0).map(x => x.id));
+    const B = board(db, L);
+    return t => { const at = B.route(t) ?? t.lane ?? null; return at != null && off.has(at); };
+  };
   function startFiling() {
     if (!runbooks[FILING_JOB]) return 0;
     let n = 0, open = db.openRuns();
     const busy = new Set(open.map(r => r.ticket));
-    let working = open.filter(r => r.job === FILING_JOB).length, route;
+    let working = open.filter(r => r.job === FILING_JOB).length, route, paused;
     for (const holder of pendingByHolder(db).keys()) {
       if (working >= MAX_FILING) break;
       const t = db.ticket(holder);
       if (!t || busy.has(holder) || t.intent === 'cancelled' || behindSign(holder)) continue;
+      if ((paused ??= pausedLanes())(t)) continue;
       const last = db.runsOf(holder).filter(r => r.job === FILING_JOB).at(-1);
       if (last?.state === 'failed' && db.now() - (last.ended ?? last.started) < recheck) continue;
       route ??= board(db, layoutOf(lanes, slots, pools)).route;
@@ -651,10 +661,11 @@ export function createController(db, cfg) {
   // same way (src/watch.mjs clockLookDue).
   function startLooks() {
     const busy = new Set(db.openRuns().map(r => r.ticket));
-    let n = 0, route;
+    let n = 0, route, paused;
     for (const [id, lines] of db.watched()) {
       const t = db.ticket(id);
       if (!t || !runbooks[t.job] || !(t.job === WATCH_JOB || clockLookDue(lines, db.now())) || t.intent !== 'open' || busy.has(id) || holdReason(db, t)) continue;
+      if ((paused ??= pausedLanes())(t)) continue;
       route ??= board(db, layoutOf(lanes, slots, pools)).route;
       const runId = `${id}#${db.now()}-${++seq}`;
       if (!db.startRun({ id: runId, ticket: id, job: t.job, lane: route(t) ?? t.lane ?? null, ttl, owner, runbook: runbookOf(t.job) })) continue;
@@ -670,13 +681,14 @@ export function createController(db, cfg) {
   function startReports() {
     if (!runbooks[REPORT_JOB]) return 0;
     const open = db.openRuns(), busy = new Set(open.map(r => r.ticket));
-    let n = 0, working = open.filter(r => r.job === REPORT_JOB && r.state !== 'waiting').length, route;
+    let n = 0, working = open.filter(r => r.job === REPORT_JOB && r.state !== 'waiting').length, route, paused;
     const asked = askConstraints(db, { parentJob: adapters.tracker?.parentJob ?? 'review' }); // once: past reports get their Constraints
     if (asked) log(`${asked} saved report${asked === 1 ? '' : 's'} asked for again: each leaves out a constraint of its outcome`);
     for (const id of reportsDue(db, { parentJob: adapters.tracker?.parentJob ?? 'review' })) {
       if (working >= MAX_REPORTS) break;
       if (busy.has(id)) continue;
       const t = db.ticket(id);
+      if (t && (paused ??= pausedLanes())(t)) continue;
       route ??= board(db, layoutOf(lanes, slots, pools)).route;
       const runId = `${id}#report-${db.now()}-${++seq}`;
       const began = db.tx(() => {
