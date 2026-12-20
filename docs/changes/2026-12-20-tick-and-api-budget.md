@@ -1,0 +1,1 @@
+A test now times one engine tick and one GET /api/tickets on a board of 600 tickets and 40 open runs, and fails when either goes over its budget (60 ms and 10 ms). A tick also finds each ticket's open question from one index for each board view. Before, it copied every open question for each ticket it looked at, so one tick took 112 ms on that board and now takes about 19 ms.

@@ -4,12 +4,15 @@ import { exec } from '../adapters/exec.mjs';
 import { raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
-import { keep } from './pictures.mjs';
+import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, appendLines } from './outcome-file.mjs';
-import { withKey, withProofRow, withoutLine, stampKeys, doneWhenDetail } from './stage.mjs';
+import { withKey, withProofRow, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
+import { ENGINE_LINE_TICKET } from './filing-check.mjs';
+import { screenLines, mockLines, hasMock } from './seen-build.mjs';
+import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
@@ -17,8 +20,10 @@ import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
 import { posthogLook } from './posthog-watch.mjs';
-import { proofFaults, proveLines, clearFaults, lineStates } from './proof-watch.mjs';
-import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, SCREEN, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { proofFaults, proveLines, clearFaults, lineStates, waitsOn } from './proof-watch.mjs';
+import { shortOfTarget, readAfterRow } from './proof.mjs';
+import { asksOwner } from './roles.mjs';
+import { shapeFaults, fillShape, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -26,12 +31,13 @@ const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull requ
 const noPr = outputs => Object.values(outputs).some(v => v === NO_CHANGE || v?.noChange === true);
 
 // Work for the owner's look merges only after his yes (owner, 2026-12-09: a review ticket merged 13 page changes with no pick).
-// A pick of the pictured fixes to merge is that yes, so it is not asked a second time (pickedYes).
+// What he approved is that yes, and it is not asked a second time (owner, 2026-12-19: "anythign approved is good to merge unless
+// i ask specifically for another look").
 async function ownerYes(db, run, ticket, outputs, n, adapters) {
   // A revert of a fix a watch still sees merges without his yes (owner, 2026-12-11).
   if (ticket.roles?.includes(REVERT)) return;
-  // A watch's fix asks him only when it changes a screen the user sees (src/watch.mjs SCREEN); a file list that cannot be read asks.
-  if (isWatchFix(db, ticket.id)) { if (!(await changesScreen(adapters, ticket, n))) return; }
+  // A watch files a fix only after he ruled on it, so it merges, unless the fix ticket's own text asks him for a look.
+  if (isWatchFix(db, ticket.id)) { if (!asksOwner(ticket)) return; }
   else if (!ticket.roles?.includes('owner-review')) return;
   const approval = `merge:${ticket.id}:${n}`;
   const q = db.entries(ticket.id, 'question').findLast(e => e.body?.approval === approval);
@@ -56,13 +62,7 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
   throw Object.assign(new Error(`pull request ${n} waits for the owner's yes`), { blocked: true, question: { approval, class: 'brand',
     text: 'This change is for your look. Merge it?', body: `${ticket.title ?? ticket.id}`,
     choices: [{ label: 'Merge it', description: 'The change goes live as shown.' }, { label: 'Do not merge', description: 'With a note, the work goes back to be fixed. With no note, the run stops.' }],
-    suggestion: 'Do not merge', evidence: [`pull request ${n}`], files: dir ? make.attachments.map(f => resolvePath(dir, f)) : [], ...(kept.length ? { attachments: kept } : {}) } });
-}
-
-async function changesScreen(adapters, ticket, n) {
-  let files = null;
-  try { files = await (adapters.githubFor?.(ticket) ?? adapters.github)?.files?.(n); } catch { files = null; }
-  return !Array.isArray(files) || files.some(f => SCREEN.test(f));
+    suggestion: 'Merge it', evidence: [`pull request ${n}`], files: dir ? make.attachments.map(f => resolvePath(dir, f)) : [], ...(kept.length ? { attachments: kept } : {}) } });
 }
 
 const REPORT_ROOM = 30_000; // characters of the children's reports a review reads, in all
@@ -105,6 +105,17 @@ export function builtins(adapters, rules = {}) {
         ['Steps', out.steps && JSON.stringify(out.steps)], ['No note', out.noNote]]
         .filter(([, v]) => v).map(([k, v]) => `${k}: ${String(v).replace(/\s+/g, ' ').trim()}`) : [];
       if (note.length) pr.body += `\n\n${note.join('\n')}`;
+      // A build of something seen: its screenshots go on the ticket (the tracker's upload) and in the body, with its mock lines.
+      const shown = db.runInputs(run).filter(i => i.role === 'screens').at(-1);
+      if (shown) {
+        const { screens, mock } = JSON.parse(String(db.blob(shown.hash).data));
+        for (const s of screens) {
+          if (!adapters.tracker?.attach || !tracked(ticket, adapters.tracker.name)) break;
+          try { s.url = await adapters.tracker.attach(ticket.id, { name: s.name ?? `${s.label}.png`, type: s.type ?? 'image/png', data: db.blob(s.hash).data }) ?? null; } catch { s.url = null; }
+        }
+        const lines = [...screenLines(screens), ...mockLines(mock)];
+        if (lines.length) pr.body += `\n\n${lines.join('\n')}`;
+      }
       if (kind) pr.body += `\n\nKind: ${kind}`;
       const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
       // The run's one pull request fact: later steps and the controller read it, never an output.
@@ -138,7 +149,7 @@ export function builtins(adapters, rules = {}) {
       // them from, read-only: each look measures again the same way.
       const iso = ms => (ms == null ? null : new Date(ms).toISOString());
       // A line with a Proof row carries its `proof` (the spec, or { reason }): the review gives its readings, never a result of met.
-      const lines = db.lines(ticket.id).map(l => ({ line: l.line, text: l.text, state: l.state, value: l.value, method: l.method, next: iso(l.next), date: iso(l.due), ...(l.proof ? { proof: l.proof } : {}) }));
+      const lines = db.lines(ticket.id).map(l => ({ line: l.line, ...(l.key ? { key: l.key } : {}), ...(l.after ? { after: l.after } : {}), text: l.text, state: l.state, value: l.value, method: l.method, next: iso(l.next), date: iso(l.due), ...(l.proof ? { proof: l.proof } : {}) }));
       // A line review (other work of the outcome is still open): `judge` names the finished lines, the only ones this run judges.
       const judge = finishedLines(db, ticket);
       // The merged fixes of this watch's findings: a look says for each one it sees again whether its state holds the fix (holdsFix).
@@ -168,10 +179,14 @@ export function builtins(adapters, rules = {}) {
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
   const waits = {
-    'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], async ({ db, run, ticket, outputs }) => {
+    // While it waits, ctx.said names the pull request and what it waits for (checks that run, or the merge): the runner keeps it
+    // on the waiting step, and the explainer says it on the card in place of the bare stage.
+    'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], async ctx => {
+      const { db, run, ticket, outputs } = ctx;
       if (noPr(outputs)) return true;
       const n = pullOf(db, run);
       const { state, conflicting, behind, checks, branch, head } = await hub(ticket).pr(n);
+      ctx.said = { pr: n, on: checks.pending.length ? 'checks' : 'merge' };
       if (state === 'merged') {
         db.clearAlarm(`merge-stuck:${ticket.id}`);
         // A watch finding fixed by this ticket is fixed now, in the state that holds the merge (src/watch.mjs).
@@ -192,7 +207,7 @@ export function builtins(adapters, rules = {}) {
         db.addEntry({ ticket: ticket.id, kind: 'finding', body: { rerun: url }, key });
         again = true;
       }
-      if (again) return false;
+      if (again) { ctx.said.on = 'checks'; return false; }
       if (!checks.pending.length && !db.entrySeq(`ci:${run}:${head}`)) await noteCi(db, run, ticket, hub(ticket), n);
       if (checks.failing.length && !checks.pending.length) {
         await hub(ticket).checks(n);
@@ -210,6 +225,7 @@ export function builtins(adapters, rules = {}) {
         if (done >= (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) throw Object.assign(new Error(`pull request ${n} fell behind its base ${done} times: it is not updated again`), { kind: 'fatal' });
         db.alarm({ key: `behind:${run}` });
         await hub(ticket).updateBranch?.(n);
+        ctx.said.on = 'checks'; // the update starts the checks again
         return false;
       }
       if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket).armMerge(n);
@@ -278,9 +294,21 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   let r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
   // A filing-only run (the job `filing`, started when an audit's picks wait) files the picks and never judges lines or closes the outcome.
   const only = outputs.filing?.only === true;
+  if (!only) r = fillShape(r, db.lines(ticket.id), db.now(), rules.policy ?? DEFAULT_POLICY);
   // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
-  const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, new Set(db.lines(ticket.id).filter(l => l.proof).map(l => l.line)));
+  const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, new Set(db.lines(ticket.id).filter(l => l.proof).map(l => l.line)), db.lines(ticket.id));
   if (faults.length) throw reask(`the review's answer has the wrong shape: ${faults.join('; ')}`, `The engine refused the shape of your answer: ${faults.join('; ')}. Each line gives "result": met, wait or not met; a wait also gives "next" (minutes until the next look), "value" and "method"; a line not met with no ticket gives "waits". Send the whole RESULT line again.`);
+  // A line about something seen is met only on screenshots of the live app beside the approved mock, one for each state of the
+  // mock (src/seen-review.mjs): a met without them goes back; a difference keeps the line open and files its fix ticket.
+  if (!only && r.lines?.length) {
+    const stored = db.lines(ticket.id), outcomeMock = hasMock(db, ticket);
+    const dir = r.lines.some(l => Array.isArray(l?.screens) && l.screens.length) ? (await adapters.agent?.dir?.({ run, ticket })) ?? null : null;
+    const seen = seenLineFaults(r, stored, { outcomeMock, kept: image => isRef(image) || !!keep(db, dir, image) });
+    if (seen.length) throw reask(`the review's seen line has no comparison with the mock: ${seen.join('; ')}`, SEEN_LINE_BACK(seen));
+    const settled = settleSeen(db, dir, r, stored, { outcomeMock, repoOf: n => lastRepoOf(db, ticket.id, n, rules.repos) });
+    r = settled.r;
+    for (const s of settled.screens) db.addEntry({ ticket: ticket.id, kind: 'note', key: `screens:${run}:${s.line}`, body: { text: `Line ${s.line} beside the approved mock: ${s.screens.length} screenshot${s.screens.length > 1 ? 's' : ''}, ${s.screens.reduce((n, x) => n + x.differences.length, 0)} difference(s).`, line: s.line, screens: s.screens } });
+  }
   // A Proof row or readings the engine cannot read go back once with the reason; after that each is one alarm, the line's readings
   // are not kept and its proof mark stays as it was (src/proof-watch.mjs). A fault already raised is not sent back again.
   const proofs = only ? [] : proofFaults(r, db.lines(ticket.id), ticket.id), raised = proofs.filter(f => !db.alarmed(f.key).count);
@@ -325,9 +353,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // a merged fix in no release starts one, and one still in none after a day is asked again with what failed (src/watch.mjs).
     for (const [fp, text] of await releasedFixes(db, ticket.id, t => adapters.githubFor?.(t) ?? adapters.github, policy, now)) why.set(fp, text);
     db.tx(() => {
-      // Each reading a line's look returns is one sample, dated when its proof was made (src/db.mjs addSamples), stored before the
+      // Each reading a line's look returns is one check-in, dated when its proof was made (src/db.mjs addCheckIns), stored before the
       // lines are judged: a proof line's state is the engine's, from its readings (src/proof-watch.mjs lineStates).
-      for (const l of r.lines ?? []) if (l?.readings?.length && !unread.has(l.line)) { db.addSamples(ticket.id, l.line, l.readings); clearFaults(db, ticket.id, l, 'read'); }
+      for (const l of r.lines ?? []) if (l?.readings?.length && !unread.has(l.line)) { db.addCheckIns(ticket.id, l.line, l.readings); clearFaults(db, ticket.id, l, 'read'); }
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy, lineStates(db, ticket.id, now), db.run(run)?.started ?? now)) : db.lines(ticket.id);
       // A line the review found needing proof with no Proof row gets the row it wrote, under the line in the outcome's text
       // (sent to the tracker by the next tick): the next look measures it.
@@ -335,6 +363,10 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
         const at = typeof l?.proofRow === 'string' && db.lines(ticket.id).find(x => x.line === l.line && !x.proof);
         const body = at && withProofRow(db.ticket(ticket.id).body, at.line, at.text, l.proofRow);
         if (body) db.rebody(ticket.id, body);
+        // The same for an After row: the line then sits under the lines it names on the card (src/proof.mjs lineTree).
+        const parent = l?.afterRow !== undefined && db.lines(ticket.id).find(x => x.line === l.line && !x.after);
+        const withAfter = parent && withAfterRow(db.ticket(ticket.id).body, parent.line, parent.text, readAfterRow(l.afterRow).after ?? []);
+        if (withAfter) db.rebody(ticket.id, withAfter);
       }
       if (r.fixOutcome) nameFixOutcome(db, ticket.id, r.fixOutcome.trim());
       if (Array.isArray(r.seen) && r.seen.length) due = recordFindings(db, ticket.id, r.seen, { reverts });
@@ -354,7 +386,11 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     await proveLines(db, ticket.id, adapters, rules, { skip: unread });
   }
   // The line states decide between met, more and wait: a line not met files work, and only for lines not at wait; ask and files stay.
-  const waiting = judged.filter(l => l.state === 'wait'), atWait = new Set(waiting.map(l => l.line));
+  // A proof line at wait whose latest reading misses its rule (or has none) still takes the review's tickets: the readings show its
+  // work is missing. A line that waits for a date, a merge, the owner or another line drops them.
+  const all = db.lines(ticket.id);
+  const short = l => { const s = all.find(x => x.line === l.line); return !!s?.proof && !s.proof.reason && !l.waits && !waitsOn(s, all).length && shortOfTarget(s.proof, db.checkIns(ticket.id, l.line)); };
+  const waiting = judged.filter(l => l.state === 'wait'), atWait = new Set(waiting.filter(l => !short(l)).map(l => l.line));
   const onWait = t => { const ls = [t.line].flat().filter(Number.isInteger); return ls.length > 0 && ls.every(n => atWait.has(n)); };
   if (waiting.length && ['met', 'more', 'wait'].includes(r.verdict)) {
     const tickets = (r.tickets ?? []).filter(t => !onWait(t));
@@ -377,7 +413,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (r.verdict === 'files' && !items.length && !pending.length && !only) throw reask('the review gave verdict files with no files', 'Your verdict was files, but `files` was empty. Give at least one plan (a title, a goal, Done-when lines and children), or another verdict.');
     const plans = [];
     for (const [i, f] of items.entries()) {
-      const errors = f?.children?.length ? planErrors(f, { ticketOf: id => db.ticket(id) }) : [];
+      const errors = f?.children?.length ? planErrors(f, { ticketOf: id => db.ticket(id), machines: rules.filing?.machines }) : [];
       if (errors.length && !asked) throw reask(`the filing plan is invalid: ${errors.join('; ')}`, `The engine refused your filing plan: ${errors.join('; ')}. Send the whole RESULT line again with a valid plan (schemas/plan.json: title, goal, lines, line, repo, reuse, children; a leaf has title, body, done, repo, line, needs).`);
       plans.push({ plan: f?.children?.length && !errors.length ? f : itemPlan(f), line: f?.line, answer: f?.answer ?? null, i, ok: !errors.length });
     }
@@ -661,8 +697,7 @@ function lastRepoOf(db, outcome, line, repos) {
 // A line the engine already filed its own ticket for, and that ticket closed with the line still not met, gets no second one: that
 // ticket had nothing it could do (OSS-2402 filed "Make this true: One question per finding" three times in 20 minutes while the line
 // waited on findings that only another line can bring, 2026-12-12). The review must name the work or the wait itself.
-const LINE_TICKET = /^Make this true: /;
-export const engineTried = (db, outcome, line) => db.children(outcome).some(k => k.stage === 'done' && LINE_TICKET.test(k.title ?? '') && [k.line].flat().includes(line));
+export const engineTried = (db, outcome, line) => db.children(outcome).some(k => k.stage === 'done' && ENGINE_LINE_TICKET.test(k.title ?? '') && [k.line].flat().includes(line));
 function untried(db, outcome, run, lines) {
   const tried = lines.filter(l => engineTried(db, outcome, l.line));
   if (tried.length) db.addEntry({ ticket: outcome, kind: 'note', key: `tried:${run}`, body: { text: `No new ticket for line${tried.length > 1 ? 's' : ''} ${tried.map(l => l.line).join(', ')}: the engine's own ticket for ${tried.length > 1 ? 'them' : 'it'} already closed and the line is still not met. The next review names the work or what it waits on.` } });
@@ -684,7 +719,7 @@ async function watchLook(db, run, ticket, judged, now, adapters, rules) {
     await raise(db, ticket.id, { ...titleBody(`Done-when line${s} ${n.join(', ')} ${late.length > 1 ? 'have' : 'has'} reached ${late.length > 1 ? 'their' : 'its'} date and ${late.length > 1 ? 'are' : 'is'} still not there. Watch 30 more days, or stop watching?`, 'Watch the late Done-when lines 30 more days, or stop watching?'),
       choices: [{ label: WATCH_MORE, description: `The date of line${s} ${n.join(', ')} moves 30 days out. The engine looks again by itself and files no work.` },
         { label: WATCH_STOP, description: `Line${s} ${n.join(', ')} read not met. The next review files work for ${late.length > 1 ? 'them' : 'it'}, or asks you.` }],
-      suggestion: WATCH_MORE, evidence: late.map(l => `line ${l.line} "${l.text}": now ${l.value ?? 'no value'}, measured by ${l.method ?? 'no method'}`), watch: n, class: 'other' }, adapters, rules);
+      suggestion: WATCH_MORE, evidence: late.map(l => `line ${l.line} "${l.text}": now ${l.value ?? 'no value'}, measured by ${l.method ?? 'no method'}`), watch: n, class: 'owner' }, adapters, rules);
     return { verdict: 'ask', watch: n, keepOpen: true };
   }
   if (!waiting.length) return { verdict: 'lines', keepOpen: true }; // a line review whose judged lines do not wait

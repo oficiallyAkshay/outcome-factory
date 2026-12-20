@@ -9,7 +9,7 @@ import { isShapeFault } from '../adapters/agent/result.mjs';
 
 export const TRY = 'Try again', DROP = 'Drop it';
 
-export function failureQuestion({ error, failed }) {
+export function failureQuestion({ error, failed, cause }) {
   if (failed) return {
     quoted: true,
     ...titleBody(`The agent could not finish this: ${failed.reason || error}`, 'The agent could not finish this step. Try again, or drop it?'),
@@ -22,13 +22,13 @@ export function failureQuestion({ error, failed }) {
   };
   return {
     quoted: true,
-    ...titleBody(`This keeps breaking: ${String(error).slice(0, 500)}`, 'This step keeps breaking. Try again, or drop it?'),
+    ...titleBody(`This keeps breaking: ${String(error).slice(0, 500)}`, 'This step keeps breaking. Try again, or drop it?', cause ? `Cause: ${cause}` : ''),
     choices: [
       { label: TRY, description: 'The ticket runs this step again from the start with your note. Its work continues.' },
       { label: DROP, description: 'The ticket closes as Canceled. Its work stops, and you must reopen it to continue.' },
     ],
     suggestion: `${TRY} once the cause is fixed`,
-    evidence: [String(error).slice(0, 2000)],
+    evidence: [...(cause ? [`Cause: ${cause}`] : []), String(error).slice(0, 2000)],
   };
 }
 
@@ -48,8 +48,8 @@ function sameBreak(db, ticket, fault) {
 // Ask about the failure of step `sid`: the step waits on the question, or on the open question of the same break on another
 // ticket. Returns the waiting result. The check for that question and the new question are one transaction, so three runs
 // that break at once make one question.
-export async function askFailure(db, { ticket, run, sid, error, kind, class: cls, failed, shape }, adapters = {}, rules = {}) {
-  const failure = { error: String(error ?? ''), kind: kind ?? null, class: cls ?? null, ...(failed ? { failed } : { fault: faultOf(error) }), ...(shape ? { shape: true } : {}) };
+export async function askFailure(db, { ticket, run, sid, error, kind, class: cls, failed, shape, cause }, adapters = {}, rules = {}) {
+  const failure = { error: String(error ?? ''), kind: kind ?? null, class: cls ?? null, ...(failed ? { failed } : { fault: faultOf(error) }), ...(shape ? { shape: true } : {}), ...(cause ? { cause } : {}) };
   const made = db.tx(() => {
     // An answer of the wrong shape (a RESULT line, a question, a review) is this agent's own slip, already sent back to it: it never
     // waits on another ticket's question.
@@ -67,7 +67,7 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
     db.addEntry({ ticket, kind: 'note', key: `joins:${run}:${sid}:${made.joins.ticket}:${made.joins.round}`, body: { text: `The same fault stopped ${made.joins.ticket}. This ticket waits on question ${made.joins.round} there and takes its answer.` } });
     return { state: 'waiting', step: sid, joins: made.joins };
   }
-  await post(db, ticket, made.round, adapters, { base: rules.base });
+  await post(db, ticket, made.round, adapters, { base: rules.base, classes: rules.classes });
   return { state: 'waiting', step: sid, asked: made.round };
 }
 

@@ -13,12 +13,21 @@ export function ringOf(tickets, waiter, blocker) {
   const live = id => byId.has(id) && !settled(byId.get(id));
   const ups = id => { const out = []; for (let x = byId.get(id); x && !out.includes(x.id) && out.length < 50; x = byId.get(x.parent)) out.push(x.id); return out; };
   const under = (id, a) => ups(id).includes(a);
+  // A link between tickets of two outcomes is read as a link between the outcomes (src/router.mjs blockHold): everything under the
+  // waiting outcome waits on the blocker, so the outcome waits on each ticket of another outcome a ticket under it is linked to.
+  const top = id => ups(id).at(-1);
+  const across = new Map();
+  const crossing = r => {
+    if (!across.has(r)) across.set(r, [...new Set(tickets.filter(t => t.id !== r && live(t.id) && top(t.id) === r).flatMap(t => (t.blockers ?? []).filter(b => byId.get(b)?.parent && top(b) !== r)))]);
+    return across.get(r);
+  };
   if (!live(waiter) || !live(blocker) || under(blocker, waiter)) return null;
-  const waits = id => [...(kids.get(id) ?? []), ...ups(id).flatMap(a => (byId.get(a).blockers ?? []).filter(b => !under(b, a)))].filter(live);
+  const to = top(waiter) === top(blocker) ? waiter : top(waiter);
+  const waits = id => [...(kids.get(id) ?? []), ...ups(id).flatMap(a => (byId.get(a).blockers ?? []).filter(b => !under(b, a))), ...crossing(top(id))].filter(live);
   const prev = new Map([[blocker, null]]);
   for (const q = [blocker]; q.length;) {
     const v = q.shift();
-    if (under(v, waiter)) {
+    if (under(v, to)) {
       const path = [];
       for (let x = v; x !== null; x = prev.get(x)) path.unshift(x);
       const outcomes = [...new Set([waiter, ...path].map(id => (kids.has(id) ? id : byId.get(id).parent ?? id)))];
@@ -41,3 +50,23 @@ export function firstRing(tickets) {
   }
   return null;
 }
+
+// A link whose two tickets sit under different outcomes (owner, 2026-12-20): the graph draws it card to card, as if the whole outcome
+// waited. Returns the outcome link to use in its place, as { waiter, blocker }: the nearest two tickets above the two ends that share
+// a parent. null when the link may stand: the two share a parent (one outcome, or both under none), both are outcomes (an outcome
+// link), one end sits under no outcome, or one end is inside the other (the loop checks judge that). An outcome is a ticket with
+// tickets under it, or one isOutcome names (a new head has none yet).
+export function crossingOf(tickets, waiter, blocker, isOutcome = () => false) {
+  const byId = new Map(tickets.map(t => [t.id, t])), kids = new Set(tickets.map(t => t.parent).filter(Boolean));
+  const head = t => kids.has(t.id) || /^\s*parent:/i.test(t.title ?? '') || isOutcome(t);
+  const up = id => { const out = []; for (let x = byId.get(id); x && !out.includes(x) && out.length < 50; x = byId.get(x.parent)) out.push(x); return out; };
+  const w = up(waiter), b = up(blocker), [wt, bt] = [w[0], b[0]];
+  if (!wt || !bt || (wt.parent ?? null) === (bt.parent ?? null) || (head(wt) && head(bt))) return null;
+  if ((!wt.parent && !head(wt)) || (!bt.parent && !head(bt)) || w.includes(bt) || b.includes(wt)) return null;
+  for (const a of w) { const m = b.find(x => (x.parent ?? null) === (a.parent ?? null)); if (m) return { waiter: a.id, blocker: m.id }; }
+  return null;
+}
+export const crossingText = (waiter, blocker, link) => `${waiter} and ${blocker} sit under different outcomes: link the outcomes instead, ${link.waiter} waits on ${link.blocker}`;
+// The link a writer of the engine puts on when `waiter` needs `blocker` (owner, 2026-12-20): inside one outcome the ticket link, as
+// { waiter, blocker }; when the two sit under different outcomes, the outcome link crossingOf names, so the whole outcome waits.
+export const waitLink = (tickets, waiter, blocker) => crossingOf(tickets, waiter, blocker) ?? { waiter, blocker };

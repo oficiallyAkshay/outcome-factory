@@ -99,15 +99,15 @@ test('a draft naming a repository fails when the engine cannot be read', async (
 test('GET /api/filing answers the team labels, the repository keys and the work streams', async () => {
   const tracker = { async labels(team = 'WEB') { return { team, labels: ['repo:web'] }; } };
   const lanes = [{ id: 'site', key: 'repo', values: ['web'], slots: 1 }, { id: 'rest', catchAll: true, slots: 1 }];
-  const srv = createApi(open(), { tracker, lanes, repos: { web: {}, api: {} } }).listen(0, '127.0.0.1');
+  const srv = createApi(open(), { tracker, lanes, repos: { web: {}, api: {} }, rules: { filing: { machines: ['dev Mac'] } } }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
   assert.deepEqual(await (await fetch(`${base}/api/filing?team=OPS`)).json(),
-    { team: 'OPS', labels: ['repo:web'], repos: ['web', 'api'], key: 'repo', streams: [{ id: 'site', values: ['web'] }] });
+    { team: 'OPS', labels: ['repo:web'], repos: ['web', 'api'], key: 'repo', streams: [{ id: 'site', values: ['web'] }], machines: ['dev Mac'] });
   srv.close();
   const plain = createApi(open(), {}).listen(0, '127.0.0.1');
   await new Promise(r => plain.once('listening', r));
-  assert.deepEqual(await (await fetch(`http://127.0.0.1:${plain.address().port}/api/filing`)).json(), { team: null, labels: null, repos: [], key: 'repo', streams: [] });
+  assert.deepEqual(await (await fetch(`http://127.0.0.1:${plain.address().port}/api/filing`)).json(), { team: null, labels: null, repos: [], key: 'repo', streams: [], machines: [] });
   plain.close();
   const down = createApi(open(), { tracker: { async labels() { throw new Error('offline'); } }, log: () => {} }).listen(0, '127.0.0.1');
   await new Promise(r => down.once('listening', r));

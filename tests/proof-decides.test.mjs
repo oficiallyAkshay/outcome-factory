@@ -8,6 +8,7 @@ import { judgedRows } from '../src/watch.mjs';
 import { lineStates } from '../src/proof-watch.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
+import { filed } from './fixtures/filed.mjs';
 
 const DAY = 86_400_000, T0 = Date.UTC(2026, 11, 1, 9);
 const iso = ms => new Date(ms).toISOString();
@@ -15,7 +16,7 @@ const iso = ms => new Date(ms).toISOString();
 test('a review that says met on a proof line whose readings miss its rule leaves the line not met', () => {
   const db = open(':memory:', { now: () => T0 + 2 * DAY });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- The cache stays clean [clean]\n  Proof: Hold = 0; 3 days; daily report; Clock daily 09:00\n- The page is shown' });
-  db.addSamples('G', 1, [{ value: 0, made: T0 }, { value: 2, made: T0 + DAY }]);
+  db.addCheckIns('G', 1, [{ value: 0, made: T0 }, { value: 2, made: T0 + DAY }]);
   const r = { lines: [{ line: 1, result: 'met', value: '2 errors', method: 'read the report' }, { line: 2, result: 'wait', next: 60, value: 'not yet', method: 'look' }] };
   const [one, two] = judgedRows(r, db.lines('G'), T0 + 2 * DAY, undefined, lineStates(db, 'G'));
   assert.notEqual(one.state, 'met', 'the readings decide, not the review');
@@ -55,6 +56,7 @@ test('a review that says wait on a proof line whose readings meet its rule leave
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 2 }], slots: 2, runbooks: { review: REVIEW }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- 15 README PRs are merged [fifteen]\n  Proof: Reach >= 15 merged PRs; 30 days; GitHub; Clock daily 09:00\n- The page is shown\n- The count is read' });
+  filed(db, 'G');
   for (let i = 0; i < 4; i++) { await c.tick(); await c.settle(); }
   const lines = db.lines('G');
   assert.deepEqual(lines.map(l => l.state), ['met', 'met', 'wait']);

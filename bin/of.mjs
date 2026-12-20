@@ -14,7 +14,7 @@ import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, r
 import { moveStreamLists } from '../src/unstick.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
-import { schedule } from '../src/router.mjs';
+import { schedule, noLineStatus } from '../src/router.mjs';
 import { modeOf, layoutOf } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
@@ -30,11 +30,16 @@ import { reportsMissing } from '../src/report.mjs';
 import { syncInstructions, flagText } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
+import { checkBrowser } from '../src/signed-in-browser.mjs';
 import { settleStrays } from '../src/strays.mjs';
+import { checkReleases, RELEASE_READ_MINUTES } from '../src/release-wait.mjs';
 import { createFaults } from '../src/faults.mjs';
 import { restartEngine, stopEngine } from '../src/restart.mjs';
 import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
+import { readMemory, formatMemory } from '../src/memory.mjs';
+import { receiptText } from '../src/filing-door.mjs';
+import { installFilingHooks } from '../src/filing-hook.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 
 const platform = createPlatform();
@@ -123,7 +128,7 @@ async function reportBackfill(ask) {
   console.log(`${missing.length} outcome${missing.length === 1 ? '' : 's'} ${scope} with no report${invalid ? ` or an invalid one (${invalid} invalid)` : ''}${ask ? `; ${asked} asked for now` : ''}`);
 }
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -169,6 +174,19 @@ const commands = {
       }
       console.log(`goal ${t.id} added: ${t.title}${t.repo ? ` (repo ${t.repo})` : ''}. outcome-factory serve runs it.`);
     } catch (e) { console.error(e.message); process.exitCode = 1; }
+  },
+  // One filing plan to the serving engine's door (POST /api/filing): the check first, then the whole outcome, and its receipt.
+  async file([path]) {
+    if (!path) { console.error('usage: outcome-factory file <plan file> [--json]'); process.exitCode = 1; return; }
+    let plan;
+    try { plan = JSON.parse(readFileSync(path === '-' ? 0 : path, 'utf8')); } catch (e) { console.error(`${path}: ${e.message}`); process.exitCode = 1; return; }
+    const engine = await running();
+    if (!engine) { console.error('no engine serves here: start it with outcome-factory serve, then file the plan again'); process.exitCode = 1; return; }
+    const r = await fetch(`${engine.url}/api/filing`, { method: 'POST', headers: { 'content-type': 'application/json', ...(engine.token && { authorization: `Bearer ${engine.token}` }) }, body: JSON.stringify(plan) });
+    const answer = await r.json().catch(() => ({}));
+    if (!answer.receipt) { console.error(answer.error ?? `the engine answered ${r.status}`); process.exitCode = 1; return; }
+    console.log(o.json ? JSON.stringify(answer, null, 2) : receiptText(answer));
+    if (!answer.ok) process.exitCode = 1;
   },
   async install([src]) {
     if (!src) return console.log('usage: outcome-factory install <git url or folder> [--dir <where to clone>] [--no-service]');
@@ -230,10 +248,6 @@ const commands = {
     let why = await standDown({ except });
     // The last engine is still stopping: wait for it, a little past its own 60 s limit.
     for (const end = Date.now() + 70_000; why && isStopping() && Date.now() < end; why = await standDown({ except })) await new Promise(ok => setTimeout(ok, 500));
-    // Under a supervisor (the Mac app, the service) an end it did not ask for is a crash: the app reported each stand-down as
-    // the engine dying. So a supervised start waits beside the other engine instead, and takes over once that one is gone.
-    if (why && process.env.OF_SUPERVISED === '1') console.log(`${why}; waiting for it to end`);
-    while (why && process.env.OF_SUPERVISED === '1') { await new Promise(ok => setTimeout(ok, 2000)); why = await standDown({ except }); }
     if (why) return console.log(why);
     process.once('exit', () => release());
     // Engine faults to PostHog (src/faults.mjs), only with usage sharing on: a hard exit leaves a crash marker, sent at the next start.
@@ -246,11 +260,15 @@ const commands = {
     faults.lastCrash();
     prunePins(o.config, [b.proc.config]); // only the serving engine prunes old pinned copies, never its own
     try { // the board's copies of the shipped instructions take a release's new lines, or flag an edited copy (src/instructions.mjs)
-      const { added, flagged, replaced } = syncInstructions({ base: b.cfg.base, state: join(dirname(b.cfg.db), 'instructions.json') });
+      const { added, flagged, replaced, unwritable } = syncInstructions({ base: b.cfg.base, state: join(dirname(b.cfg.db), 'instructions.json') });
       for (const r of replaced) console.log(new Date().toISOString(), `instructions: ${r.file} had ${r.lines.length} retired line(s) rewritten to the current form`);
       for (const a of added) console.log(new Date().toISOString(), `instructions: ${a.file} took ${a.lines.length} new shipped line(s)`);
-      if (flagged.length) fault(b.db, 'instructions', flagText(flagged)); else healed(b.db, 'instructions');
+      if (flagged.length || unwritable.length) fault(b.db, 'instructions', flagText(flagged, unwritable)); else healed(b.db, 'instructions');
     } catch (e) { console.error(`instructions: ${e.message}`); }
+    // A session in any repository the engine runs files only through the ticket door: each clone gets the hook that refuses a direct
+    // tracker write (src/filing-hook.mjs), again when the repository list changes. One it cannot go into is one line and an alarm.
+    const filingHooks = repos => { const cannot = installFilingHooks(repos); for (const l of cannot) console.log(new Date().toISOString(), l); if (cannot.length) fault(b.db, 'filing-hook', cannot.join('; ')); else healed(b.db, 'filing-hook'); };
+    filingHooks(b.repos ?? b.cfg.adapters.repos);
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const api = createApi(b.db, { token, meters: b.cfg.meters, guard: b.cfg.guard, lanes: b.cfg.lanes, slots: b.cfg.machineSlots ?? b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
@@ -335,6 +353,8 @@ const commands = {
     // Stray pull requests (an open one on the engine's branches with no live run): closed with a comment, or adopted
     // with "github": { "strays": "adopt" }; once an hour ("strays": { "everyHours": n } changes it), never inside the tick.
     const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix, limit: b.cfg.policy.startFails }));
+    // Tools that update themselves ("updaters"): every few minutes the waited versions are read back (src/release-wait.mjs).
+    const releasesOne = serial(e => console.error(`release wait: ${e.message}`))(() => checkReleases(b.db, b.cfg.updaters));
     const screensOne = serial(e => console.error(`screen status: ${e.message}`))(() => b.adapters.screenOpen?.());
     const due = periodic({
       update: { hours: () => updateHours(b.cfg.update), first: 60_000, run: work.track('update', check) },
@@ -342,6 +362,7 @@ const commands = {
       strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
       // screen.status on open pull requests the engine did not push: every 10 minutes, the first a minute after start.
       screens: { hours: () => (b.adapters.screenOpen ? 1 / 6 : 0), first: 60_000, run: work.track('screens', screensOne) },
+      releases: { hours: () => RELEASE_READ_MINUTES / 60, first: 60_000, run: work.track('releases', releasesOne) },
     }, { paused: () => b.cfg.paused, db: b.db });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
     // The hourly copy runs paused too, and counts from the last copy kept in the database: a start more than an hour after it takes one now.
@@ -355,7 +376,7 @@ const commands = {
     sched.interval(() => { try { faults.watch(b.db, b.cfg).catch(() => {}); } catch (e) { console.error(`fault watch: ${e.message}`); } }, 60_000).unref(); // loop, stuck run, idle engine
     sched.own(watchConfig(o.config, next => { // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
       const follow = !restartKeys(b.pinned, next, ['boot']).length;
-      if (follow) { b.proc.config = pinConfig(o.config, next.text).path; b.pinned = next; b.setRepos?.(next.adapters?.repos); b.adapters.tracker?.setStates?.(next.adapters?.tracker?.states); } // the repository list is live: the controller takes it with the pin
+      if (follow) { b.proc.config = pinConfig(o.config, next.text).path; b.pinned = next; if (b.setRepos?.(next.adapters?.repos)) filingHooks(next.adapters.repos); b.adapters.tracker?.setStates?.(next.adapters?.tracker?.states); } // the repository list is live: the controller takes it with the pin
       const cfg = b.cfg = bootView(b.pinned, next);
       restartNeeded(b.db, restartKeys(b.booted, next)); // the board shows each key that waits for a restart
       prunePins(o.config, [b.proc.config]); b.ctl.configure(cfg); api.configure(cfg); moveLists(b.db, next); }, m => console.log(new Date().toISOString(), m), { validate: next => checkConfig(next, { code: b.code, waits: b.waits }), settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));
@@ -374,12 +395,13 @@ const commands = {
     mkdirSync(dirname(cfg.db), { recursive: true });
     const db = open(cfg.db);
     const by = db.stageCounts(), total = Object.values(by).reduce((a, b) => a + b, 0);
-    const next = schedule(db, layoutOf(cfg.lanes, cfg.slots, cfg.pools)).map(p => `${p.ticket.id}@${p.lane}`);
+    const L = layoutOf(cfg.lanes, cfg.slots, cfg.pools);
+    const next = schedule(db, L).map(p => `${p.ticket.id}@${p.lane}`), noLine = noLineStatus(db, L);
     const tracker = trackerHealth(db);
     const failing = Object.entries(tracker ?? {}).filter(([, v]) => v.error).map(([c, v]) => `tracker ${c} failing x${v.failures}: ${v.error} (last ok ${v.ok ? new Date(v.ok).toISOString() : 'never'})`);
     const faults = engineFaults(cfg.db), age = tickAge(db);
     const line = engine ? `engine ${engine.url} pid ${engine.pid} version ${engine.version} since ${engine.startedAt}` : 'engine not running';
-    console.log(o.json ? JSON.stringify({ engine, paused: cfg.paused, stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, ...(tracker && { tracker }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${total} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...(cfg.paused ? ['paused: no job starts until the pause is lifted'] : []), ...failing, ...faults.map(f => `fault: ${f}`)].join('\n'));
+    console.log(o.json ? JSON.stringify({ engine, paused: cfg.paused, stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, noLine, ...(tracker && { tracker }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${total} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...(cfg.paused ? ['paused: no job starts until the pause is lifted'] : []), ...failing, ...faults.map(f => `fault: ${f}`), ...noLine].join('\n'));
   },
   schema([sub, ...files]) {
     if (sub !== 'check' || !files.length) return console.log('outcome-factory schema check <file...> [--schema config|runbook|workflow|lane|ticket|entry|event]');
@@ -439,6 +461,10 @@ const commands = {
     } finally { db.close(); }
     console.log(`the report of ${id} is queued`);
   },
+  async memory() {
+    const g = readMemory({ serve: (await running())?.pid });
+    console.log(o.json ? JSON.stringify(g, null, 2) : formatMemory(g));
+  },
   lanes() {
     const { lanes, pools, laneKey } = loadConfig(o.config);
     const rows = [...lanes.map(l => ({ id: l.id, kind: 'lane', mode: modeOf(l), slots: l.slots, of: l.catchAll ? 'everything else' : `${laneKey} ${l.values.join(', ')}` })),
@@ -460,6 +486,12 @@ const commands = {
     for (const h of hits) console.log(`${h.commit}: a private word in the ${h.where.join(', ')}`);
     console.log(hits.length ? `${hits.length} commits hold a private word` : 'history clean');
     if (hits.length) process.exitCode = 1;
+  },
+  // The signed-in Chrome of adapters.agent.browser: prints its debugging address, or why a session may not attach (exit 1).
+  async browser() {
+    const r = await checkBrowser(loadConfig(o.config).adapters.agent?.browser);
+    console.log(o.json ? JSON.stringify(r) : r.ok ? r.cdpUrl : r.reason);
+    if (!r.ok) process.exitCode = 1;
   },
   async lane([id, mode]) {
     if (!id || !mode) return console.log('usage: lane <id> <live|off>');

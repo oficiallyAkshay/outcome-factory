@@ -11,6 +11,7 @@ import { layoutOf } from '../src/lanes.mjs';
 import { FIX_IT, SKIP, WATCH_STOP } from '../src/watch.mjs';
 import { answer } from '../src/questions.mjs';
 import { OWED_INTENT } from '../src/stage.mjs';
+import { filed, isSession } from './fixtures/filed.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -47,10 +48,11 @@ async function install() {
   const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters });
   db.upsertTicket({ id: 'W', source: 's', job: 'review', intent: 'open', title: 'Watch the errors', body: BODY(['No crash is seen for 30 days']) });
   db.upsertTicket({ id: 'F', source: 's', job: 'review', intent: 'open', title: 'Fix the watched crashes', body: BODY(['Each crash the owner picks is fixed']) });
+  filed(db, 'W'); filed(db, 'F');
   await code['outcome.apply']({ db, run: 'W#1', ticket: db.ticket('W'), step: {}, outputs: { review: LOOK } });
   const pass = async (k = 4) => { for (let i = 0; i < k; i++) { await c.tick(); await c.settle(); } };
   const asks = () => db.children('F').filter(t => t.kind === 'gate');
-  const fixes = () => db.children('F').filter(t => t.kind !== 'gate');
+  const fixes = () => db.children('F').filter(t => t.kind !== 'gate' && !isSession(t));
   return { db, clock, made, looks, pass, asks, fixes };
 }
 
@@ -90,7 +92,7 @@ test('the watcher keeps its next look and is not blocked by the fix tickets', as
   assert.equal(db.lines('W')[0].next, T0 + 240 * MIN, 'the next look is kept');
   assert.equal(holdReason(db, db.ticket('W'))?.code, 'watch', 'it waits for its look, not for the fix tickets');
   assert.deepEqual(db.ticket('W').blockers ?? [], []);
-  assert.deepEqual(db.children('W'), []);
+  assert.deepEqual(db.children('W').filter(t => !isSession(t)), []);
   clock.now = T0 + 240 * MIN;
   await pass(2);
   assert.equal(looks.length, 1, 'the next look runs on time');

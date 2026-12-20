@@ -16,7 +16,22 @@ function longest(ids, next) {
   return ids.reduce((m, id) => Math.max(m, walk(id)), 0);
 }
 
+// The counts of the tables an agent's act or step never writes are kept until one of them is written (db.viewMemo): each app page
+// reads the stats after every agent step, and counting the whole board each time was a fifth of the engine's busy time with 3 jobs
+// (2026-12-20). The run counts are read each time: a run's act is a write to runs.
 export function totals(db, workstreams) {
+  const board = db.viewMemo ? db.viewMemo('totals', ['tickets', 'lines', 'entries', 'alarms'], () => boardTotals(db)) : boardTotals(db);
+  const runs = Object.fromEntries(db.raw.prepare('SELECT state k, count(*) n FROM runs GROUP BY state').all().map(r => [r.k, r.n]));
+  const { tickets, outcomes, done_when_lines, graph, questions, errors, alarms } = board;
+  return {
+    tickets, outcomes, done_when_lines, graph, workstreams, questions,
+    runs: { total: Object.values(runs).reduce((a, b) => a + b, 0), done: runs.done ?? 0, failed: runs.failed ?? 0, cancelled: runs.cancelled ?? 0 },
+    errors: { ...errors },
+    alarms,
+  };
+}
+
+function boardTotals(db) {
   const rows = sql => db.raw.prepare(sql).all();
   const by = (sql, word = k => k) => Object.fromEntries(rows(sql).map(r => [word(r.k), r.n]));
   const count = sql => rows(sql)[0].n;
@@ -24,7 +39,6 @@ export function totals(db, workstreams) {
   const known = new Map(tickets.map(t => [t.id, t]));
   const heads = new Set([...tickets.map(t => t.parent), ...rows('SELECT DISTINCT outcome k FROM lines').map(r => r.k)].filter(id => known.has(id)));
   const lines = by('SELECT state k, count(*) n FROM lines GROUP BY state', k => k.replace(' ', '_'));
-  const runs = by('SELECT state k, count(*) n FROM runs GROUP BY state');
   const errors = {};
   for (const r of rows(`SELECT body FROM entries WHERE kind='finding'`)) {
     const { kind } = JSON.parse(r.body);
@@ -39,12 +53,10 @@ export function totals(db, workstreams) {
       depth: longest(ids, id => (known.has(known.get(id).parent) ? [known.get(id).parent] : [])),
       blocker_chain: longest(ids, id => JSON.parse(known.get(id).blockers).filter(b => known.has(b))),
     },
-    workstreams,
     questions: {
       asked: count(`SELECT count(*) n FROM entries WHERE kind='question'`),
       answered: count(`SELECT count(*) n FROM (SELECT DISTINCT ticket, round FROM entries WHERE kind='answer')`),
     },
-    runs: { total: Object.values(runs).reduce((a, b) => a + b, 0), done: runs.done ?? 0, failed: runs.failed ?? 0, cancelled: runs.cancelled ?? 0 },
     errors,
     alarms: count(`SELECT count(*) n FROM alarms WHERE count>0 AND text<>''`),
   };

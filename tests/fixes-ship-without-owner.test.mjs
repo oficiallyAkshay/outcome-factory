@@ -1,5 +1,5 @@
 // Picked fixes ship without the owner and the watcher confirms the fault stopped on the new version. A watch's fix ticket merges
-// after the required checks with no owner yes, unless its pull request changes a screen the user sees (the standing look ruling).
+// after the required checks with no second ask (owner, 2026-12-19), unless its own text asks him for a look.
 // A merged fix that no release holds starts a release at the next look, so it is in a release within 24 hours; one still in no
 // release 24 hours after its merge, or a fault still seen on the fixed version, comes back to the owner as one question that says
 // what failed. A fault not seen on the fixed version for the stop window is confirmed stopped.
@@ -9,8 +9,9 @@ import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { answer } from '../src/questions.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { FIX_IT, SCREEN, answerFindings } from '../src/watch.mjs';
+import { FIX_IT, answerFindings } from '../src/watch.mjs';
 import { findingsOf } from '../src/posthog-watch.mjs';
+import { github } from '../adapters/github.mjs';
 
 const HOUR = 3_600_000;
 const BODY = line => `Goal\n\n## Done when\n- ${line}`;
@@ -60,27 +61,14 @@ test('a fix that changes no screen merges with no owner yes, also under an outco
   assert.equal(s.db.openQuestion(s.fix), null);
 });
 
-test('a fix that changes a screen the user sees waits for the owner\'s yes', async () => {
-  const s = await install({ files: ['src/engine.mjs', 'mac/Pane.swift'] });
-  await assert.rejects(s.arm, e => e.blocked && e.question.approval === `merge:${s.fix}:12` && e.question.text === 'This change is for your look. Merge it?');
-  // A file list that cannot be read is asked about: a screen change never merges unseen.
-  const u = await install({ files: new Error('HTTP 502') });
-  await assert.rejects(u.arm, e => e.blocked);
-  for (const f of ['site/index.html', 'web/src/App.tsx', 'mac/Sources/Pane.swift', 'app/styles.css']) assert.ok(SCREEN.test(f), f);
-  for (const f of ['src/watch.mjs', 'adapters/github.mjs', 'docs/changelog.md', 'tests/x.test.mjs']) assert.ok(!SCREEN.test(f), f);
-});
-
-test('a fix to app logic that draws nothing merges with no owner yes; a view, a page or a style in the app still asks', async () => {
-  // The app faults the watcher asks about sit mostly in logic files: a fix there changes no screen the user sees.
-  const logic = ['mac/core.swift', 'mac/updater.swift', 'mac/runtime.swift', 'web/model/tickets.js', 'web/logic.js', 'web/tests/logic.test.js', 'mac/docs/notes.md'];
-  for (const f of logic) assert.ok(!SCREEN.test(f), f);
-  const s = await install({ files: ['mac/core.swift', 'web/model/tickets.js', 'web/tests/logic.test.js'] });
+test('an approved fix merges with no second ask, screen or not; only its own words asking for a look hold it', async () => {
+  const s = await install({ files: ['src/engine.mjs', 'mac/Pane.swift', 'web/card.js'] });
   assert.equal(await s.arm(), 'armed 12');
   assert.equal(s.db.openQuestion(s.fix), null);
-  // A view, a page or a style is a screen, also under a logic folder or with a logic word in its name.
-  for (const f of ['mac/statusitem.swift', 'mac/page.swift', 'mac/onboarding.swift', 'web/card.js', 'web/app.js', 'web/model/badge.css', 'mac/onboarding/index.html', 'mac/coreview.swift']) assert.ok(SCREEN.test(f), f);
-  const v = await install({ files: ['mac/core.swift', 'mac/statusitem.swift'] });
-  await assert.rejects(v.arm, e => e.blocked);
+  const u = await install({ files: ['mac/Pane.swift'] });
+  const was = u.db.ticket(u.fix);
+  u.db.upsertTicket({ id: was.id, source: was.source, job: was.job, intent: was.intent, title: was.title, body: `${was.body}\nOwner review: yes`, parent: was.parent, roles: was.roles });
+  await assert.rejects(u.arm, e => e.blocked && e.question.approval === `merge:${u.fix}:12` && e.question.suggestion === 'Merge it');
 });
 
 test('a merged fix that no release holds starts a release at the next look, within 24 hours of its merge, once', async () => {
@@ -145,4 +133,46 @@ test('a test event on a newer version does not make a real fault show on that ve
   const row = (app_version, is_test) => ({ event: 'app_fault', at: '2026-12-12 10:00:00', install: 'i', is_test, kind: 'onboarding', file: 'mac/Setup.swift', function: 'next', app_version });
   assert.equal(findingsOf([row('1.4.0', false), row('1.5.0', true)], [])[0].state, '1.4.0');
   assert.equal(findingsOf([row('1.5.0', true)], [])[0].state, '1.5.0', 'a finding of test events only keeps their version');
+});
+
+// The Mac app's fixes merge in a repository with no tags (repos.<name>.releaseWorkflow app.yml): each change on main becomes an
+// app build, and its run log prints the app version its fault reports carry. Builds 54 and 55 share 0.44.8.
+function appHub(holds) {
+  const runs = { 3: ['d3', '0.44.8', '55'], 2: ['d2', '0.44.8', '54'], 1: ['d1', '0.42.2', '53'] };
+  const calls = [];
+  const run = async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    calls.push(line);
+    if (line.includes('/actions/workflows/app.yml/runs?')) return JSON.stringify({ workflow_runs: Object.entries(runs).reverse().map(([id, [head_sha]]) => ({ id: Number(id), head_sha })) });
+    if (line.includes('/compare/')) return JSON.stringify({ status: holds.includes(line.split('...').at(-1)) ? 'ahead' : 'behind' });
+    if (line.includes('/logs')) { const [, v, b] = runs[Number(/jobs\/1(\d+)\/logs/.exec(line)[1])]; return `{"version": "${v}", "build": "${b}"}`; }
+    if (line.includes('/jobs')) return JSON.stringify({ jobs: [{ id: 100 + Number(/runs\/(\d+)\/jobs/.exec(line)[1]) }] });
+    return '';
+  };
+  const hub = github({ repo: 'o/web', releaseWorkflow: 'app.yml', base: 'main', run, guard: { before: async () => {}, exhausted() {} } });
+  return { releaseOf: hub.releaseOf, startRelease: hub.startRelease, calls };
+}
+
+test('a merged app fix that an app build holds names that app version and stays fixed after 24 hours', async () => {
+  const s = await install(appHub(['d3', 'd2']));
+  await s.merge();
+  assert.equal(s.finding().fixedIn, SHA);
+  s.later(4);
+  await s.apply(look('0.42.2'));
+  assert.deepEqual([s.finding().state, s.finding().fixedIn], ['fixed', '0.44.8']);
+  s.later(25);
+  await s.apply(look(null, false));
+  assert.deepEqual([s.finding().state, s.finding().fixedIn], ['fixed', '0.44.8'], 'not handed back as unreleased');
+  assert.equal(s.db.keyed('fixunreleased:').length, 0);
+  assert.equal(s.open().length, 0);
+});
+
+test('a merged app fix that no app build holds yet starts the app workflow, not release.yml', async () => {
+  const hub = appHub([]);
+  const s = await install(hub);
+  await s.merge();
+  s.later(4);
+  await s.apply(look('0.42.2'));
+  assert.equal(s.finding().fixedIn, SHA);
+  assert.deepEqual(hub.calls.filter(c => c.startsWith('gh workflow run')), ['gh workflow run app.yml --ref main --repo o/web']);
 });

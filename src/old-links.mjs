@@ -1,0 +1,111 @@
+// Turn each open link between tickets of two outcomes into one link between the outcomes (owner, 2026-12-20): such links were made
+// before the doors refused them (src/ring.mjs crossingOf), or made by a tracker move to another parent (fixCrossings, run by the
+// controller after such a move). A second run finds nothing to do.
+// planCrossingFix reads a ticket list and says what to change; applyCrossingFix makes those changes through the engine's own blockers
+// route, so the tracker and the board are written together and the route's loop checks run again.
+import { crossingOf, crossingText, ringOf, ringText } from './ring.mjs';
+import { httpError } from './http-error.mjs';
+
+const settled = t => !t || ['done', 'stopped'].includes(t.stage);
+
+// { conversions: [{ waiter, blocker, links: [{ waiter, blocker }], newlyWait }], skipped: [{ waiter, blocker, links, why }] }.
+// Each conversion is one outcome link (`waiter` waits on `blocker`) and the ticket links it replaces. A link to or from finished or
+// cancelled work is left alone; a conversion whose outcome link would make outcomes wait in a loop is skipped and listed.
+// `had` marks an outcome link that was already there. newlyWait lists the open tickets under the waiting outcome that had no link of
+// their own to the other outcome; none when the outcome link was already there, since they waited already.
+export function planCrossingFix(tickets) {
+  const byId = new Map(tickets.map(t => [t.id, t]));
+  const groups = new Map();
+  for (const t of tickets) for (const b of settled(t) ? [] : t.blockers ?? []) {
+    const link = settled(byId.get(b)) ? null : crossingOf(tickets, t.id, b);
+    if (!link || settled(byId.get(link.waiter)) || settled(byId.get(link.blocker))) continue;
+    const k = `${link.waiter}\0${link.blocker}`;
+    if (!groups.has(k)) groups.set(k, { ...link, links: [] });
+    groups.get(k).links.push({ waiter: t.id, blocker: b });
+  }
+  const kids = new Map();
+  for (const t of tickets) if (t.parent) kids.set(t.parent, [...(kids.get(t.parent) ?? []), t]);
+  const under = id => (kids.get(id) ?? []).flatMap(k => [k, ...under(k.id)]);
+  let all = tickets;
+  const conversions = [], skipped = [];
+  for (const g of groups.values()) {
+    const gone = new Set(g.links.map(l => `${l.waiter}\0${l.blocker}`));
+    const without = all.map(t => ({ ...t, blockers: (t.blockers ?? []).filter(b => !gone.has(`${t.id}\0${b}`)) }));
+    const has = (without.find(t => t.id === g.waiter).blockers ?? []).includes(g.blocker);
+    const ring = has ? null : ringOf(without, g.waiter, g.blocker);
+    if (ring) { skipped.push({ ...g, why: ringText(ring) }); continue; }
+    all = without.map(t => (t.id === g.waiter && !has ? { ...t, blockers: [...t.blockers, g.blocker] } : t));
+    const linked = new Set(g.links.map(l => l.waiter));
+    const newlyWait = has ? [] : under(g.waiter).filter(t => !settled(t) && !linked.has(t.id)).map(t => t.id);
+    conversions.push({ ...g, ...(has && { had: true }), newlyWait });
+  }
+  return { conversions, skipped };
+}
+
+// Counts and ids only, for the report: links converted, outcome links made, tickets that newly wait, and the skipped loops.
+export function crossingReport({ conversions, skipped }) {
+  const waits = [...new Set(conversions.flatMap(c => c.newlyWait))];
+  return {
+    linksConverted: conversions.reduce((n, c) => n + c.links.length, 0),
+    outcomeLinks: conversions.filter(c => !c.had).length,
+    newlyWait: waits.length,
+    skipped: skipped.length,
+    lines: [
+      ...conversions.map(c => `${c.waiter} waits on ${c.blocker}: replaces ${c.links.map(l => `${l.waiter}->${l.blocker}`).join(', ')}; newly wait: ${c.newlyWait.length}`),
+      ...skipped.map(s => `skipped ${s.waiter} waits on ${s.blocker} (${s.links.map(l => `${l.waiter}->${l.blocker}`).join(', ')}): ${s.why}`),
+    ],
+  };
+}
+
+// Make the changes through `put(id, { add, remove })`, the engine's PUT /api/tickets/:id/blockers. The outcome link goes on first and
+// the ticket links come off only once it holds, so a refused outcome link leaves the board as it was. Returns the conversions that
+// failed, each with the route's answer.
+export async function applyCrossingFix({ conversions }, put) {
+  const failed = [];
+  for (const c of conversions) {
+    try {
+      if (!c.had) await put(c.waiter, { add: [c.blocker] });
+      for (const l of c.links) await put(l.waiter, { remove: [l.blocker] });
+    } catch (e) { failed.push({ waiter: c.waiter, blocker: c.blocker, error: String(e.message ?? e) }); }
+  }
+  return failed;
+}
+
+// The blockers route (PUT /api/tickets/:id/blockers) and the engine's own conversion after a move write through this: { add, remove }
+// on one ticket. The tracker that owns the ticket writes the relation (a repeat changes nothing); a link that makes a loop, of tickets
+// or of outcomes, or that crosses two outcomes, is refused before anything is written.
+export async function setBlockers(db, tracker, id, { add = [], remove = [] }) {
+  const t = db.ticket(id);
+  if (!t) throw httpError(404, 'no ticket');
+  const reaches = (from, to, seen = new Set()) => from === to || (!seen.has(from) && (seen.add(from), (db.ticket(from)?.blockers ?? []).some(x => reaches(x, to, seen))));
+  for (const x of add) {
+    if (!db.ticket(x)) throw httpError(400, `no ticket ${x}`, { code: 'no_blocker' });
+    if (x === t.id || reaches(x, t.id)) throw httpError(400, `${x} already waits on ${t.id}: that would make a loop`, { code: 'cycle' });
+  }
+  // A link that makes outcomes wait on each other through their tickets is refused too, each added link counted with the ones before it.
+  let all = db.tickets().map(x => (x.id === t.id ? { ...x, blockers: (x.blockers ?? []).filter(b => !remove.includes(b)) } : x));
+  for (const x of add) {
+    const ring = ringOf(all, t.id, x);
+    if (ring) throw httpError(400, `${t.id} cannot wait on ${x}: ${ringText(ring)}`, { code: 'cycle' });
+    // A link between tickets of two outcomes is refused: the outcomes link instead (src/ring.mjs crossingOf).
+    const link = crossingOf(all, t.id, x);
+    if (link) throw httpError(400, crossingText(t.id, x, link), { code: 'crossing', details: { link } });
+    all = all.map(y => (y.id === t.id ? { ...y, blockers: [...y.blockers, x] } : y));
+  }
+  try { for (const x of add) await tracker?.block?.(x, t.id); for (const x of remove) await tracker?.unblock?.(x, t.id); }
+  catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
+  const cur = db.ticket(t.id);
+  db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), ...add])].filter(x => !remove.includes(x)) });
+  return db.ticket(t.id);
+}
+
+// After a tracker read moves a ticket to another parent, its open links that now cross two outcomes become outcome links, through
+// setBlockers. A conversion that would loop is not applied: the ticket link stays (blockHold still holds the whole outcome) and a
+// finding on the waiting ticket's card names the loop. Returns { converted, skipped, failed } counts.
+export async function fixCrossings(db, tracker) {
+  const plan = planCrossingFix(db.tickets());
+  for (const s of plan.skipped) for (const l of s.links)
+    db.addEntry({ ticket: l.waiter, kind: 'finding', key: `crossing-ring:${l.waiter}:${l.blocker}`, body: { error: `${l.waiter} waits on ${l.blocker}, which now sit under different outcomes, and the link stays: making it ${s.waiter} waits on ${s.blocker} would loop, ${s.why}.` } });
+  const failed = await applyCrossingFix(plan, (id, body) => setBlockers(db, tracker, id, body));
+  return { converted: plan.conversions.length - failed.length, skipped: plan.skipped.length, failed };
+}

@@ -1,0 +1,1 @@
+What a running agent does now no longer wakes an engine tick. A job writes it on its run at each tool call, up to once in 1.5 seconds, and each write woke a full tick (about 110 ms on the live board), though the tick plans nothing from it. With three jobs running the engine was 40 to 60 percent busy. The app still gets the run change on its stream and shows the text as before.

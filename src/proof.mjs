@@ -30,6 +30,7 @@ export const PROOF_FORM = 'A Proof row is one row under its line. Happen and Rea
 // the engine reads itself: a pull request, CI, a metric, a page, or a file or command on a named machine. A report or comment someone
 // posts on the outcome, with no ticket named to post it, is produced by nothing.
 export const TICKET_ID = /\b(?!(?:UTF|SHA|ISO|RFC|ES|MD|CVE|TLS|HTTP)-)[A-Z][A-Z0-9]{1,9}-\d+\b/; // a standard's number is no ticket
+const PRODUCED_BY = new RegExp(`\\bproduced by (${TICKET_ID.source})`, 'g');
 // Evidence someone posts on the outcome itself: only a named ticket produces it.
 const POSTED = /\b(?:on|to|in|under)\s+(?:this|the)\s+(?:outcome|ticket|issue|card|line)\b|\bcomments?\b/i;
 // Sources the engine reads by itself, and the local ones among them, which also name the machine they are read on.
@@ -39,10 +40,13 @@ const LOCAL = /\b(?:files?|logs?|history|commands?|scripts?|database|tables?|que
 // production Mac" was asked about as produced by nothing).
 const RUN_ON = /\b(?:runs?|outputs?|status|repl(?:y|ies))\s+on\s+(?:the\s+|a\s+)?[\w.-]+/i;
 const MACHINE = /\bon\s+(?:the\s+|a\s+)?[\w.-]+/i;
-// Why a read proof ({ source }) has no producer, or null when it names one. ticketOf (optional): the engine's ticket by id, so a named
-// ticket the engine does not know, or one that ended, is refused too.
-export function producerFault(proof, { ticketOf } = {}) {
-  const source = String(proof?.source ?? '').trim(), id = source.match(TICKET_ID)?.[0];
+// Why a read proof ({ source }) has no producer, or null when it names one: the one rule the filing check, the review's filing and the
+// proof audit all read a source by. ticketOf (optional): the engine's ticket by id, so a named ticket the engine does not know, or one
+// that ended, is refused too. machines (optional, the config's filing.machines): the machines the engine reads, so a file or command
+// read on any other machine is refused with its fix (none set: every named machine is read).
+export function producerFault(proof, { ticketOf, machines } = {}) {
+  // A row the producer pass filled names its producer last (", produced by <id>"): that id is the one read, not the first the source names.
+  const source = String(proof?.source ?? '').trim(), id = [...source.matchAll(PRODUCED_BY)].at(-1)?.[1] ?? source.match(TICKET_ID)?.[0];
   if (id) {
     const t = ticketOf ? ticketOf(id) : undefined;
     if (ticketOf && !t) return `the source names ${id}, a ticket the engine does not know: name the open ticket that produces this evidence`;
@@ -51,14 +55,29 @@ export function producerFault(proof, { ticketOf } = {}) {
   }
   const add = 'name the ticket that must produce it (its id, with that duty in its own Done-when), or a source the engine reads itself (a pull request, CI, a metric, or a file or command on a named machine)';
   if (POSTED.test(source)) return `the source "${source}" is posted on the outcome, and no ticket is named to post it: ${add}`;
-  if (REMOTE.test(source) || RUN_ON.test(source)) return null;
-  if (LOCAL.test(source)) return MACHINE.test(source) ? null : `the source "${source}" names a file or command but not the machine it is read on: say where, such as "on the dev Mac"`;
+  if (REMOTE.test(source)) return null;
+  if (RUN_ON.test(source) || (LOCAL.test(source) && MACHINE.test(source))) return unread(source, machines);
+  if (LOCAL.test(source)) return `the source "${source}" names a file or command but not the machine it is read on: say where, such as "on the dev Mac"`;
   return `the source "${source}" names nothing that produces its evidence: ${add}`;
+}
+// A source read on a machine not in machines: the machine it names (the words after its last "on"), and the fix.
+function unread(source, machines) {
+  const known = (machines ?? []).filter(Boolean), low = source.toLowerCase();
+  if (!known.length || known.some(m => low.includes(m.toLowerCase()))) return null;
+  const at = /^.*\bon\s+(.+)$/is.exec(source)?.[1].trim() ?? source;
+  return `the source "${source}" is read on ${at}, a machine the engine cannot read: read it on the ${known[0]}, or name the ticket that copies it there`;
 }
 // When a line needs one, in the same words for each prompt.
 export const NEEDS_PROOF = 'A line needs a Proof row when merged code alone cannot prove it: a count that grows, a value read from a live system, '
   + 'a thing a person or time must do, or a state that must keep holding after the merge. A line a merged change shows by itself (a test, a file, a screen it adds) needs none. '
   + 'A proof closes as soon as its evidence exists: Happen and Reach have no deadline, Hold and Match hold at most 3 days, and the check runs as often as the evidence can change.';
+// How a prompt asks for an After row (the planner, the filing review, the review, the after audit): one text, so each writes what readAfter reads.
+export const AFTER_FORM = 'A line that can only become true once other lines of the same outcome are true names them in an After row, one row under it: '
+  + '`After: <key>[, <key> ...]`, where each key is the one in square brackets at the end of the line it names. Name only the lines it directly '
+  + 'depends on, never itself, and never in a ring (a after b after a). A line that can become true on its own gets no After row. '
+  + 'Example: the line "Card shows proof [card-shows-proof]" that needs "One shape in the API [one-shape-in]" gets `After: one-shape-in`.';
+// An After row's text after `After:` read alone.
+export const readAfterRow = row => readAfter(`After: ${Array.isArray(row) ? row.join(', ') : row ?? ''}`);
 // A Proof row's text after `Proof:` read alone.
 export const readRow = row => readProof(`Proof: ${row ?? ''}`);
 const MS = { minute: 60_000, hour: 3_600_000, day: 86_400_000, week: 604_800_000 };
@@ -180,7 +199,7 @@ export function readAfter(text) {
   return { after: keys };
 }
 
-// A proof line's state from its spec, its samples (db.samples: { value, made, unread? }) and the time now. Pure: it reads only
+// A proof line's state from its spec, its check-ins (db.checkIns: { value, made, unread? }) and the time now. Pure: it reads only
 // these, so nothing a review answers (a line result of met included) can move it. Returns { state, count, needed, reason }, where
 // state is one of STATES; null for a line with no proof. Options: since (when counting began, such as the merge: the clock for late
 // before any reading), checking (a review reads the proof now), paused (the engine is paused: nothing is late), grace (ms after a
@@ -234,6 +253,13 @@ export function lineState(spec, samples, now, { since = null, checking = false, 
   return { state: 'needs proof', count, needed, reason: runs ? `${of(count)} readings in a row` : 'no reading has met the target yet' };
 }
 const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+// A proof line whose latest read sample does not meet its rule, or that has none: its work is missing, so a review may file a ticket
+// for it while the line is at wait (OSS-3123's review wrote 4 such tickets and none was filed, 2026-12-20).
+export function shortOfTarget(spec, samples) {
+  if (!spec || spec.reason || !TEST[spec.comparison]) return false;
+  const last = (samples ?? []).filter(x => Number.isFinite(x?.made) && x.unread !== true && typeof x.value === 'number' && Number.isFinite(x.value)).sort((a, b) => a.made - b.made).at(-1);
+  return !last || !TEST[spec.comparison](last.value, spec.number);
+}
 // When a read sample last came: the last look that returned it (`got`, src/db.mjs samples), never before its proof was made.
 const heard = x => Math.max(x.made, Number.isFinite(x.got) ? x.got : -Infinity);
 
@@ -269,6 +295,20 @@ export function checkAfter(lines) {
   };
   const loops = lines.map(l => (l.key && Array.isArray(l.after) ? loop(l.key) : null));
   return lines.map((l, i) => (loops[i] ? { ...l, after: { reason: `the After rows make a cycle: ${loops[i].join(' after ')}` } } : l));
+}
+
+// Why an After row `row` (the text after `After:`, or its keys) cannot go under line `line` of `lines` ({ line, key, after }), or
+// null when it can: it must read, name only other lines of the outcome by their keys, and close no ring with the rows already there.
+export function afterFault(lines, line, row) {
+  const a = readAfterRow(row), me = lines.find(l => l.line === line);
+  if (a.reason) return a.reason;
+  if (!a.after.length) return 'the After row names no line';
+  if (!me?.key) return `line ${line} has no key yet`;
+  const keys = new Set(lines.map(l => l.key).filter(Boolean));
+  const bad = a.after.find(k => k === me.key || !keys.has(k));
+  if (bad) return bad === me.key ? 'the After row names its own line' : `"${bad}" is not the key of a line of this outcome`;
+  const ring = checkAfter(lines.map(l => (l.line === line ? { ...l, after: a.after } : l))).find(l => l.line === line)?.after?.reason;
+  return ring ?? null;
 }
 
 // The tree of an outcome's lines: each line with the line numbers of its parents (its After keys that name a line) and of its

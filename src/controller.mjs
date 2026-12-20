@@ -2,28 +2,30 @@
 // A tick never waits on a job. Each job runs in its own process when `process` is set (in this process otherwise),
 // renews its claim with a heartbeat, and writes its own end state. A run whose job died resumes at its first
 // unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
-import { unstick } from './unstick.mjs';
+import { unstick, unfiledPass } from './unstick.mjs';
 import { reapJob } from './proc-start.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { statfsSync, existsSync, statSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone } from './router.mjs';
+import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
-import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
-import { proofLooks, proofDue } from './proof-watch.mjs';
+import { fixCrossings } from './old-links.mjs';
+import { watchDue, holdsWork, clockLookDue, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
+import { proofLooks, proofDue, proveLines } from './proof-watch.mjs';
+import { dueLooks, lookDue, lookLine, MAX_LOOKS } from './proof-look.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs';
-import { waitsOnJoin, askFailure, holdFailure, heldFailure } from './failure.mjs';
-import { layoutOf } from './lanes.mjs';
+import { waitsOnJoin, askFailure, holdFailure, heldFailure, failureAnswer } from './failure.mjs';
+import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { proofAuditStep, producerPassStep, cadencePassStep, DONE_KEY } from './proof-audit.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
-import { REPORT_JOB, reportsDue, reportStarted, wantReport } from './report.mjs';
+import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT } from './error-kind.mjs';
 
@@ -47,7 +49,7 @@ const VERDICT_FRESH = 30_000;
 // After a hot cut, the total rises by 1 only once cool has held this long since the cap last moved. A rise on every cool
 // verdict refilled all slots within a minute, the Mac heated again, and the next cut withdrew the new runs: live, 2026-12-19,
 // 18 runs withdrawn in three cuts within 7 minutes.
-export const HEAT_RISE_MS = 120_000;
+export const HEAT_RISE_MS = 30_000;
 
 // Virama's live verdict for the Mac, { verdict: 'hot' | 'cool', stamp: the write's mtime }, or null when the file is unset,
 // missing, unreadable, stale or says something else.
@@ -87,7 +89,7 @@ export function createController(db, cfg) {
   const clockJump = pol('clockJump');
   let lastWall = null, lastMono = null, graceUntil = 0;
   // When the engine last came out of a pause: a look that fell due during the pause is not late (src/watch.mjs lookLate).
-  let wasPaused = paused, resumed = 0, ringsRead = false;
+  let wasPaused = paused, resumed = 0, ringsRead = false, moved = false;
   const pausedUntil = () => db.capacityUntil() ?? 0;
   const gate = cfg.onGate ?? (() => {});
   db.on('change', k => { if (k === 'gate') gate(); });
@@ -101,7 +103,9 @@ export function createController(db, cfg) {
       // (a whole ticket row) states its intent by a stage that differs from the stored one.
       // A ticket the adapter refuses (such as two repo labels) is kept with no job; the reason is a finding, once.
       const { stage, refused, unmapped, ...rest } = p;
-      const { stage: before } = db.ticket(p.id) ?? {};
+      const { stage: before, parent: was } = db.ticket(p.id) ?? {};
+      // A move to another parent can make the ticket's links, and those of the tickets under it, cross two outcomes (fixCrossings).
+      if (before !== undefined && p.parent !== undefined && (p.parent ?? null) !== (was ?? null)) moved = true;
       const said = stage !== undefined && (p.intent === undefined || stage !== before);
       const t = { ...rest, ...(said ? { intent: intentOfStage(stage) } : {}), source: ev.source };
       // A link new from the tracker that would make outcomes wait on each other is reported on the ticket, not applied.
@@ -337,7 +341,11 @@ export function createController(db, cfg) {
     return r => { const t = db.ticket(r.ticket); return !!t && (r.job === REPORT_JOB || mayMove(t, B, L, { merging: merging(r) }) || (t.stage === 'done' && (r.state === 'waiting' || db.pr(r.id) !== null))); };
   };
   // Behind a stop sign nothing is read or asked: a note there stays unread until the sign is off.
-  const behindSign = id => { const t = id && db.ticket(id); return !!t && !!signOf(t, x => db.ticket(x), x => db.children(x)); };
+  // Read from the tick's board view (db.board), one per board change; its stop-sign memo is shared until the board changes.
+  const behindSign = id => {
+    const v = db.board(), t = id && v.byId.get(id);
+    return !!t && !!signOf(t, x => v.byId.get(x), x => v.kids.get(x) ?? [], (v.signs ??= new Map()));
+  };
 
   // Running work matches the owner's order at once: a build a fresh plan does not pick (its outcome must now wait on a
   // blocker, or work placed higher takes its slot) is withdrawn. Its worktree keeps its commits, its ticket is ready again,
@@ -355,7 +363,7 @@ export function createController(db, cfg) {
     for (const r of db.runsIn('running', 'interrupted')) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null) || keep.has(t.id)) continue;
-      const own = r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
+      const own = r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || clockLookDue(db.lines(t.id), db.now()) || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
       if (moves(r) && (db.pr(r.id) !== null || own || agentDone(db, r))) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
@@ -454,8 +462,9 @@ export function createController(db, cfg) {
   // the engine shows the tracker's truth while it starts no work. A note stays unread (reading one may resume a run) until unpause.
   const COMMANDS = new Set(['cancel', 'restart', 'answer', 'goal', 'report']), DATA = 'ticket.upsert';
   const pausedReads = ev => ev.type === DATA || (COMMANDS.has(ev.type) && ev.source !== adapters.tracker?.name);
+  let eventsReadAt = -Infinity; // the time the last tick read its pending events at (nextDue)
   function readEvents(only = null) {
-    for (const ev of db.pendingEvents()) {
+    for (const ev of db.pendingEvents(eventsReadAt = db.now())) {
       if (chores.has(ev.key) || (only && !only(ev)) || (ev.type === 'note' && behindSign(ev.ticket))) continue;
       let reading;
       try { reading = handle(ev); } catch (e) { failed(ev, e); continue; }
@@ -472,6 +481,7 @@ export function createController(db, cfg) {
     if (!paused) disarmedHold.clear();
     if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
+    db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();
     holdAdopted();
     checkHeat(); // before the withdraw plan: a hot reading stops the runs over the cap on this same tick
@@ -488,6 +498,14 @@ export function createController(db, cfg) {
     await disarmArmed(['cancelled'], 'cancelled');
     await bound(repost(db, adapters, { ...rules, skip: behindSign })).catch(e => log(`questions not reposted: ${e.message ?? e}`));
     try { keyLines(db, { parentJob: adapters.tracker?.parentJob }); await bound(sendKeys(db, adapters.tracker)); } catch (e) { log(`line keys not written: ${e.message ?? e}`); }
+    if (moved) {
+      moved = false;
+      try {
+        const r = await bound(fixCrossings(db, adapters.tracker));
+        if (r.converted || r.skipped) log(`a move made links cross two outcomes: ${r.converted} turned into outcome links, ${r.skipped} kept (a loop)`);
+        for (const f of r.failed) log(`${f.waiter} waits on ${f.blocker} not linked: ${f.error}`);
+      } catch (e) { log(`crossing links not converted: ${e.message ?? e}`); }
+    }
     if (stopping) return 0;
     if (db.now() < pausedUntil()) return 0;
     // A watcher whose look is missed, also while the engine was down (the first tick is at start), asks the owner once per gap.
@@ -497,14 +515,18 @@ export function createController(db, cfg) {
     try { await bound(sendDeadlines(db, adapters.tracker, { ...DEFAULT_POLICY, ...policy })); } catch (e) { log(`look deadlines not sent: ${e.message ?? e}`); }
     // A proof line with no reading past its time plus grace is marked late and asks the owner once per gap (src/proof-watch.mjs).
     try { await bound(proofLooks(db, adapters, rules, resumed)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
+    // Each due Clock proof line gets its own short look beside the tick (src/proof-look.mjs): no review, run or owner question holds it.
+    if (adapters.agent?.look) try { startProofLooks(); } catch (e) { log(`proof looks not started: ${e.message ?? e}`); }
     // Live Proof rows whose evidence nothing produces are asked about once, one question per outcome, after the proof audit is done,
     // so the rows it wrote are checked too (src/proof-audit.mjs).
-    if (db.kv(DONE_KEY) !== null) try { await bound(producerPassStep(db, adapters, { parentJob: adapters.tracker?.parentJob })); } catch (e) { log(`proof producers not checked: ${e.message ?? e}`); }
+    if (db.kv(DONE_KEY) !== null) try { await bound(producerPassStep(db, adapters, { parentJob: adapters.tracker?.parentJob, machines: rules.filing?.machines })); } catch (e) { log(`proof producers not checked: ${e.message ?? e}`); }
+    // Once, the open outcomes not fully filed when the engine stopped writing first tickets are named in one question (src/unstick.mjs).
+    try { await bound(unfiledPass(db, adapters, rules)); } catch (e) { log(`unfiled outcomes not named: ${e.message ?? e}`); }
     // Once, the live Proof rows of every open outcome are rewritten by the short-check rules, each change listed on its outcome.
     try { await bound(cadencePassStep(db, adapters, { parentJob: adapters.tracker?.parentJob })); } catch (e) { log(`proof rows not shortened: ${e.message ?? e}`); }
     // The proof audit runs beside the tick, one outcome at a time, until every open outcome is audited once (src/proof-audit.mjs).
     if (!chores.has(DONE_KEY) && adapters.agent?.complete && db.kv(DONE_KEY) === null) {
-      chores.set(DONE_KEY, proofAuditStep(db, adapters, { parentJob: adapters.tracker?.parentJob })
+      chores.set(DONE_KEY, proofAuditStep(db, adapters, { parentJob: adapters.tracker?.parentJob, machines: rules.filing?.machines })
         .then(o => o && db.wake(), e => log(`proof audit not run: ${e.message ?? e}`)).finally(() => chores.delete(DONE_KEY)));
     }
     db.setCapacityUntil(null);
@@ -567,7 +589,8 @@ export function createController(db, cfg) {
       const out = held?.output ?? {};
       // A run that waits on the same fault's question on another ticket goes on once that question is answered or closed.
       if (waitsOnJoin(db, out)) continue;
-      const due = !!out.joins || !held || db.now() >= waitAt(held) || (!out.retryAt && (db.entries(r.ticket, 'answer').some(a => a.at >= held.at)
+      // A question the engine decided (src/questions.mjs, settleChoice) was answered before its step began to wait on it.
+      const due = onAnswer(out) ? !!failureAnswer(db, r.ticket, out) : !!out.joins || !held || db.now() >= waitAt(held) || (out.asked != null && db.entrySeq(`decided:${r.ticket}:${out.asked}`) > 0) || (!out.retryAt && (db.entries(r.ticket, 'answer').some(a => a.at >= held.at)
         || (out.wake && db.eventSeen(r.ticket, held.at, out.wake))));
       if (!due || !mayGo(r, held, dead)) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
@@ -589,6 +612,8 @@ export function createController(db, cfg) {
       const owed = unstick(db, layoutOf(lanes, slots, pools), adapters, rules);
       if (owed) await bound(owed);
     } catch (e) { log(`stuck work not checked: ${e.message ?? e}`); }
+    // When each ticket no work stream runs began to wait: the status lists one held more than a day (src/router.mjs noLineStatus).
+    try { markNoLine(db, layoutOf(lanes, slots, pools)); } catch (e) { log(`no-line holds not marked: ${e.message ?? e}`); }
     // The owner's answers on watch findings file their fix tickets before the picks (src/watch.mjs).
     try { const filing = answerFindings(db, adapters); if (filing) await bound(filing); } catch (e) { log(`watch findings not filed: ${e.message ?? e}`); }
     if (!room) started += startLooks();
@@ -611,15 +636,25 @@ export function createController(db, cfg) {
   // An audit's approved picks wait for a shape: the outcome that holds the audit gets a filing-only run (src/filing.mjs), even while
   // its other children are open. One at a time for an outcome, and at most MAX_FILING at once; a run that failed waits `recheck`.
   const MAX_FILING = 2;
+  // A work stream that is off or has 0 slots is paused (owner, 2026-12-20): nothing in it starts, a look, filing or report run beside
+  // the slots included. The withdraw plan stops any run there a second later, so a look that started anyway started again on the next
+  // tick, for ever (live, 2026-12-20: 3,700 starts of one outcome's look in three hours, each a new agent session).
+  const pausedLanes = () => {
+    const L = layoutOf(lanes, slots, pools);
+    const off = new Set([...L.lanes, ...L.pools].filter(x => modeOf(x) !== 'live' || x.slots === 0).map(x => x.id));
+    const B = board(db, L);
+    return t => { const at = B.route(t) ?? t.lane ?? null; return at != null && off.has(at); };
+  };
   function startFiling() {
     if (!runbooks[FILING_JOB]) return 0;
     let n = 0, open = db.openRuns();
     const busy = new Set(open.map(r => r.ticket));
-    let working = open.filter(r => r.job === FILING_JOB).length, route;
+    let working = open.filter(r => r.job === FILING_JOB).length, route, paused;
     for (const holder of pendingByHolder(db).keys()) {
       if (working >= MAX_FILING) break;
       const t = db.ticket(holder);
       if (!t || busy.has(holder) || t.intent === 'cancelled' || behindSign(holder)) continue;
+      if ((paused ??= pausedLanes())(t)) continue;
       const last = db.runsOf(holder).filter(r => r.job === FILING_JOB).at(-1);
       if (last?.state === 'failed' && db.now() - (last.ended ?? last.started) < recheck) continue;
       route ??= board(db, layoutOf(lanes, slots, pools)).route;
@@ -638,21 +673,39 @@ export function createController(db, cfg) {
   // A watcher's look that is due (src/watch.mjs: its next look, set by the last look that judged its line) starts at once, beside the
   // slots, like a filing or report run: a short code run, which a full queue must not push past its next look. A look withdrawn or
   // cancelled before its apply judged the line keeps the earlier next look, so the next one starts on this tick. Only a watcher that
-  // has looked once: its first look takes a slot like any start.
+  // has looked once: its first look takes a slot like any start. An outcome's review whose Clock proof line look is due starts the
+  // same way (src/watch.mjs clockLookDue).
   function startLooks() {
-    if (!runbooks[WATCH_JOB]) return 0;
     const busy = new Set(db.openRuns().map(r => r.ticket));
-    let n = 0, route;
-    for (const id of db.watched().keys()) {
+    let n = 0, route, paused;
+    for (const [id, lines] of db.watched()) {
       const t = db.ticket(id);
-      if (!t || t.job !== WATCH_JOB || t.intent !== 'open' || busy.has(id) || holdReason(db, t)) continue;
+      if (!t || !runbooks[t.job] || !(t.job === WATCH_JOB || clockLookDue(lines, db.now())) || t.intent !== 'open' || busy.has(id) || holdReason(db, t)) continue;
+      if ((paused ??= pausedLanes())(t)) continue;
       route ??= board(db, layoutOf(lanes, slots, pools)).route;
       const runId = `${id}#${db.now()}-${++seq}`;
-      if (!db.startRun({ id: runId, ticket: id, job: WATCH_JOB, lane: route(t) ?? t.lane ?? null, ttl, owner, runbook: runbookOf(WATCH_JOB) })) continue;
+      if (!db.startRun({ id: runId, ticket: id, job: t.job, lane: route(t) ?? t.lane ?? null, ttl, owner, runbook: runbookOf(t.job) })) continue;
       log(`${id} look ${runId}: its next look is due`);
       launch(runId); n++;
     }
     return n;
+  }
+
+  // A due proof look (src/proof-look.mjs) runs as a chore beside the tick, at most MAX_LOOKS at once, and the line's mark is read
+  // again after it. A paused work stream starts none.
+  function startProofLooks() {
+    let paused, n = [...chores.keys()].filter(k => k.startsWith('prooflook:')).length;
+    for (const { outcome, l } of dueLooks(db)) {
+      const key = `prooflook:${outcome}:${l.line}`;
+      if (chores.has(key)) continue;
+      if (n >= MAX_LOOKS) break;
+      if ((paused ??= pausedLanes())(db.ticket(outcome))) continue;
+      n++;
+      chores.set(key, lookLine(db, adapters.agent, outcome, l)
+        .then(() => proveLines(db, outcome, adapters, rules, { resumed }))
+        .catch(e => log(`${outcome} line ${l.line} proof look: ${e.message ?? e}`))
+        .finally(() => { chores.delete(key); try { db.wake(); } catch {} }));
+    }
   }
 
   // An outcome that closed gets its done report (src/report.mjs): one run at a time for an outcome, at most MAX_REPORTS at work at
@@ -661,11 +714,14 @@ export function createController(db, cfg) {
   function startReports() {
     if (!runbooks[REPORT_JOB]) return 0;
     const open = db.openRuns(), busy = new Set(open.map(r => r.ticket));
-    let n = 0, working = open.filter(r => r.job === REPORT_JOB && r.state !== 'waiting').length, route;
+    let n = 0, working = open.filter(r => r.job === REPORT_JOB && r.state !== 'waiting').length, route, paused;
+    const asked = askConstraints(db, { parentJob: adapters.tracker?.parentJob ?? 'review' }); // once: past reports get their Constraints
+    if (asked) log(`${asked} saved report${asked === 1 ? '' : 's'} asked for again: each leaves out a constraint of its outcome`);
     for (const id of reportsDue(db, { parentJob: adapters.tracker?.parentJob ?? 'review' })) {
       if (working >= MAX_REPORTS) break;
       if (busy.has(id)) continue;
       const t = db.ticket(id);
+      if (t && (paused ??= pausedLanes())(t)) continue;
       route ??= board(db, layoutOf(lanes, slots, pools)).route;
       const runId = `${id}#report-${db.now()}-${++seq}`;
       const began = db.tx(() => {
@@ -689,11 +745,16 @@ export function createController(db, cfg) {
     const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
     if (!why) return fits(db, heated(inMode('live')), r.ticket);
     if (held || db.children(r.ticket).length > 0) return true;
-    if (why.code === 'nojob' || why.code === 'gate') dead?.set(r.id, [r.ticket, why.text]);
+    if (why.code === 'nojob' || why.code === 'tworepos' || why.code === 'gate') dead?.set(r.id, [r.ticket, why.text]);
     return false;
   }
 
-  function waitAt(held) { return !held ? db.now() : held.output?.retryAt ?? held.at + recheck; }
+  // A run held on its own failure question goes on only once that question has its answer: that answer is all its job reads (src/runner.mjs),
+  // and a question his tracker move closed with no answer never gets one. A recheck of it started a job that read no answer and waited
+  // again without a new step time, so the run was due again at once: three such runs took a new job each 1.3 s (live, 2026-12-20).
+  function onAnswer(out) { return !!out?.failure && out.asked != null && !out.joins; }
+  // A run that waits for a self-updating tool's release goes on only once the updater pass read it (src/release-wait.mjs).
+  function waitAt(held) { return !held ? db.now() : onAnswer(held.output) || (held.output?.release && held.output.release.read === undefined) ? Infinity : held.output?.retryAt ?? held.at + recheck; }
 
   // The runbook a new run keeps. One that cannot load is not kept: the job meets the same fault and the start-fail count handles it.
   function runbookOf(job) { try { return bundleOf(runbooks, job); } catch { return undefined; } }
@@ -706,7 +767,9 @@ export function createController(db, cfg) {
     const held = pausedUntil();
     if (!paused && held > now && held !== Infinity) at.push(held); // a paused tick settles neither a capacity pause nor a wait
     // A paused tick reads no event and retakes no claim, so a failed event's retry stays in the past: not listed while paused.
-    const retry = paused ? null : db.nextEventRetry();
+    // A retry the last tick's read already reached is an event it skipped (a note behind a stop sign, one an agent still reads): what
+    // frees it wakes the loop itself, so listing it armed a timer that ticked once a second while nothing was due.
+    const retry = paused ? null : db.nextEventRetry(eventsReadAt);
     if (retry != null) at.push(retry);
     // While a pause, a capacity pause or a stop holds, tick returns before it retakes a claim or resumes a wait: listing those
     // deadlines (also under the clock-jump grace) would arm a 0 ms timer for the whole pause.
@@ -727,12 +790,14 @@ export function createController(db, cfg) {
     if (missed != null) at.push(missed);
     const proofLate = paused || idle ? null : proofDue(db, now, resumed);
     if (proofLate != null) at.push(proofLate);
+    const look = paused || idle || !adapters.agent?.look ? null : lookDue(db, now);
+    if (look != null) at.push(look);
     const moves = mover();
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
       if (holdsWork(db, r.ticket) || !moves(r)) continue;
       const held = db.waitingStep(r.id);
       if (waitsOnJoin(db, held?.output) || !mayGo(r, held)) continue;
-      at.push(waitAt(held));
+      if (Number.isFinite(waitAt(held))) at.push(waitAt(held));
     }
     return at.length ? Math.max(0, Math.min(...at) - now) : null;
   }

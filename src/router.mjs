@@ -3,8 +3,9 @@
 // that a pool runs, which runs in that pool. Inside a lane, free slots go by outcome order; one outcome waits on
 // another only through a blocker between their tickets. A ticket waiting on a blocker or an answer holds no slot.
 import { layoutOf, modeOf, streamOf } from './lanes.mjs';
-import { watchHold, holdsWork, fixHold, fixOutcomes, clockLooks } from './watch.mjs';
+import { watchHold, holdsWork, fixHold, fixOutcomes, clockLooks, clockLookDue } from './watch.mjs';
 import { signOf } from './sign.mjs';
+import { unservedLines } from './filing-check.mjs';
 
 export { signOf };
 
@@ -48,14 +49,50 @@ export function behind(get, id, memo = new Map()) {
 // repository lifts, or child tickets (it is an outcome then, and runs its review). It starts no run, so it is never sent back.
 export const NO_REPO = id => `norepo:${id}:`;
 export const NO_REPO_TEXT = 'held: it has no repo: label. Add one, or answer which repository';
+export const NOT_FILED = 'Not fully filed';
+// A work ticket with two repo: labels (a hand edit in the tracker after the filing check) is refused a job by the tracker adapter:
+// it is held with one reason naming both labels, starts no run, and is never split (the session that files it splits it).
+export const repoLabels = t => (t.labels ?? []).filter(n => String(n).startsWith('repo:'));
+export const TWO_REPOS_TEXT = names => `held: it has ${names.length} repo labels (${names.join(', ')}). Keep one, or file one ticket per repository`;
 export function holdReason(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return { code: 'stage', text: `stage is ${t.stage}` };
   const sign = signOf(t, id => (ctx ? ctx.byId.get(id) : db.ticket(id)), id => (ctx ? ctx.kids.get(id) ?? [] : db.children(id)), ctx?.signs);
   if (sign) return { code: 'signed', text: sign === t.id ? 'held: a stop sign is on it' : `held: the stop sign on ${sign}`, sign };
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
-  if (!t.job) return { code: 'nojob', text: 'no job is set' };
+  if (!t.job) return repoLabels(t).length > 1 ? { code: 'tworepos', text: TWO_REPOS_TEXT(repoLabels(t)) } : { code: 'nojob', text: 'no job is set' };
   if (!t.repo && (ctx?.noRepo ? ctx.noRepo.has(t.id) : db.keyed(NO_REPO(t.id)).length) && !(ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id)).length) return { code: 'norepo', text: NO_REPO_TEXT };
+  // The blocker walk reads tickets only, so for a board ticket it is kept on the board view until a ticket changes: the start plan
+  // and the withdraw plan of one tick, and the ticks after it while only runs and steps change, judge each ticket's links once.
+  const base = ctx?.blocks && ctx.byId.get(t.id);
+  const keep = base && base.blockers === t.blockers && base.closedBlockers === t.closedBlockers && base.parent === t.parent;
+  if (keep && !ctx.blocks.has(t.id)) { const b = blockHold(db, t, ctx); ctx.blocks.set(t.id, b && Object.freeze({ ...b, open: Object.freeze(b.open) })); } // shared: frozen
+  const blocked = keep ? ctx.blocks.get(t.id) : blockHold(db, t, ctx);
+  if (blocked) return blocked;
+  const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
+  // An outcome with a Done-when line that no session ticket serves is not fully filed: it starts nothing, and the engine never
+  // writes its first tickets (a review that sees only the outcome text loses what the shaping session knew). The session files them.
+  const unfiled = t.job === 'review' ? unservedLines(db.lines(t.id), kids) : []; // the view keeps each outcome's lines until a line is written
+  if (unfiled.length) return { code: 'unfiled', text: `${NOT_FILED}: line${unfiled.length > 1 ? 's' : ''} ${unfiled.join(', ')} ${unfiled.length > 1 ? 'have' : 'has'} no session ticket`, lines: unfiled };
+  // A child that reads Done but has an open question is open work: the tracker showing back a Done the engine pushed before it took
+  // the ticket back for the owner's pick never lets its outcome review before he has answered. His own close settles the question
+  // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
+  const asked = id => (ctx ? ctx.asked.has(id) : holdsWork(db, id));
+  const n = kids.filter(k => openKid(k, asked)).length;
+  if (n && !staleLeft(db, t, kids) && !finishedLines(db, t, kids, asked).length) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
+  if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
+  // The planner's list is the open questions themselves, so it needs no second query; a caller with no list asks once.
+  if (asked(t.id)) return { code: 'question', text: 'Waits for your answer' };
+  // A fix outcome stays open while the watcher that files into it watches (src/watch.mjs): its review never closes it then.
+  const fixes = !kids.some(k => openKid(k, asked)) && t.job && (ctx?.fixes ? ctx.fixes.has(t.id) : true) ? fixHold(db, t.id) : null;
+  if (fixes) return { code: 'fixes', ...fixes };
+  // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then.
+  const watch = watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
+  return watch && { code: 'watch', ...watch };
+}
+
+// Why a ticket's blockers, or its outcomes' blockers, hold it, as a hold reason, or null (holdReason's blocker part).
+function blockHold(db, t, ctx) {
   const get = id => (ctx ? ctx.byId.get(id) : db.ticket(id));
   const memo = ctx ? (ctx.behind ??= new Map()) : new Map();
   // The ticket and the outcomes above it: work behind a finished blocker never holds on these.
@@ -83,22 +120,34 @@ export function holdReason(db, t, ctx) {
     if (up.length) return { code: 'blocked', text: `its outcome ${a.id} is blocked by ${named(up)}`, open: up, outcome: a.id };
     p = a.parent;
   }
-  const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
-  // A child that reads Done but has an open question is open work: the tracker showing back a Done the engine pushed before it took
-  // the ticket back for the owner's pick never lets its outcome review before he has answered. His own close settles the question
-  // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
-  const asked = id => (ctx ? ctx.asked.has(id) : holdsWork(db, id));
-  const n = kids.filter(k => openKid(k, asked)).length;
-  if (n && !staleLeft(db, t, kids) && !finishedLines(db, t, kids, asked).length) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
-  if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
-  // The planner's list is the open questions themselves, so it needs no second query; a caller with no list asks once.
-  if (asked(t.id)) return { code: 'question', text: 'Waits for your answer' };
-  // A fix outcome stays open while the watcher that files into it watches (src/watch.mjs): its review never closes it then.
-  const fixes = !kids.some(k => openKid(k, asked)) && t.job && (ctx?.fixes ? ctx.fixes.has(t.id) : true) ? fixHold(db, t.id) : null;
-  if (fixes) return { code: 'fixes', ...fixes };
-  // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then.
-  const watch = watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
-  return watch && { code: 'watch', ...watch };
+  // A link between tickets of two outcomes, such as one added by hand in the tracker, is read as a link between those outcomes: the
+  // engine cannot stop such a link, so it starts nothing early on one. Everything under the waiting outcome holds until that blocker is done.
+  const top = id => { let x = get(id); for (let n = 0; x?.parent && get(x.parent) && n < 50; n++) x = get(x.parent); return x?.id ?? id; };
+  const root = top(t.id), memo2 = ctx ? (ctx.cross ??= new Map()) : new Map();
+  if (!memo2.has(root)) memo2.set(root, crossHold(db, root, get, top, ctx, memo, named));
+  return memo2.get(root);
+}
+
+// The first open ticket under outcome `root` linked to an open ticket of another outcome, as a hold reason, or null.
+// A finished or cancelled ticket's link holds nothing new; so does a link to a cancelled ticket, to a lone ticket or to one not on
+// the board.
+function crossHold(db, root, get, top, ctx, memo, named) {
+  const kidsOf = id => (ctx ? ctx.kids.get(id) ?? [] : db.children(id));
+  const seen = new Set([root]);
+  for (const q = [...kidsOf(root)]; q.length;) {
+    const x = q.shift();
+    for (const k of kidsOf(x.id)) if (!seen.has(k.id)) { seen.add(k.id); q.push(k); }
+    if (settled(x)) continue;
+    for (const b of x.blockers ?? []) {
+      const bt = get(b);
+      // Only a ticket of another outcome: one the board knows that sits under an outcome. A lone ticket or one the board never read
+      // holds only the ticket linked to it, as before.
+      if (!bt?.parent || cancelled(bt) || top(b) === root) continue;
+      const open = (bt?.stage === 'done' ? behind(get, b, memo) : [b]).filter(w => top(w) !== root);
+      if (open.length) return { code: 'blocked', text: `${x.id} is blocked by ${b}, a ticket of another outcome: the link is read as an outcome link, so ${root} waits on ${named(open)}`, open, outcome: root };
+    }
+  }
+  return null;
 }
 
 const openKid = (k, asked) => !isGate(k) && (!settled(k) || (k.stage === 'done' && asked(k.id)));
@@ -121,11 +170,12 @@ export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.
 }
 
 // A review that filed nothing because the tree changed while it ran (a `stale:<run>` note) does not wait for the open children
-// when a Done-when line it left unmet has no ticket: it runs again on the next tick and files that line's work.
+// when a Done-when line it left unmet has no open ticket: it runs again on the next tick and files that line's fix. This is the
+// after-build path only: an outcome reaches a review once a session ticket serves every line (holdReason's unfiled hold).
 function staleLeft(db, t, kids) {
   const last = db.runsOf(t.id).findLast(r => r.state === 'done');
   if (!last || !db.entries(t.id, 'note').some(e => e.key === `stale:${last.id}`)) return false;
-  const served = new Set(kids.filter(k => !isGate(k) && k.stage !== 'stopped').map(k => k.line));
+  const served = new Set(kids.filter(k => !isGate(k) && !['done', 'stopped'].includes(k.stage)).flatMap(k => [k.line].flat()));
   return db.lines(t.id).some(l => l.state === 'not met' && !served.has(l.line));
 }
 
@@ -151,7 +201,10 @@ function cycleOf(byId, id) {
 }
 
 export const UNPLACED_TITLE = /^\s*(parent:\s*)?unplaced work\b/i;
-export const UNPLACED_WHY = 'Unplaced: place it under an outcome to run';
+// No line (work stream) will run it: the board says so before any other reason, so an outcome with open children never reads as moving.
+export const NO_LINE = 'Not running: no line';
+export const UNPLACED_WHY = `${NO_LINE}. Put its outcome in a work stream (a stream:<id> label) to run it`;
+export const NO_LANE_WHY = `${NO_LINE}. No work stream takes its job`;
 export const outcomeKey = t => t.outcome ?? t.parent ?? t.id;
 export const settled = t => ['done', 'stopped'].includes(t.stage);
 // A stopped ticket the tracker cancelled, not one that failed or gave up.
@@ -162,8 +215,13 @@ export const isGate = t => t?.kind === 'gate';
 // Urgent: the tracker's priority 1. It goes before every other ready ticket, whatever its lane, outcome or rank.
 const isUrgent = t => t.priority === 1;
 
-// Returns { place: Map(key -> { id, lane, order, home, done, tickets }), route(t) }; all: every ticket.
+// Returns { place: Map(key -> { id, lane, order, home, done, tickets }), route(t) }; all: every ticket. Built from the tickets and
+// outcomes tables alone, so for the board's own list it is kept in the read view until one of them changes: a tick asks for it five
+// times. Shared: read only.
 export function board(db, L, all = db.tickets()) {
+  return db.viewMemo && all === db.tickets() ? db.viewMemo(`board:${JSON.stringify(L)}`, ['tickets', 'outcomes'], () => placeAll(db, L, all)) : placeAll(db, L, all);
+}
+function placeAll(db, L, all) {
   const byKey = new Map();
   for (const t of all) { const k = outcomeKey(t); if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(t); }
   const rows = new Map(db.outcomes().map(o => [o.id, o]));
@@ -340,12 +398,15 @@ export function ideal(db, L) {
 // watches, fix outcomes, billed repositories and a stop-sign memo. Without it each ticket's reason queries the database again
 // and walks the stop-sign links from scratch, which on a full board keeps the engine busy enough to starve its tick.
 export function holdContext(db, all = db.tickets()) {
-  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), fixes: fixOutcomes(db), signs: new Map() };
+  const view = db.board && all === db.tickets() ? db.board() : null; // the board view of this change, when the list is the board's
+  const ctx = { byId: view?.byId ?? new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), fixes: fixOutcomes(db),
+    // The stop-sign and finished-blocker memos read tickets only, so the board view keeps them until a ticket changes.
+    signs: view ? (view.signs ??= new Map()) : new Map(), ...(view && { behind: (view.behind ??= new Map()), blocks: (view.blocks ??= new Map()), cross: (view.cross ??= new Map()) }) };
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
   ctx.noRepo = new Set(db.keyed('norepo:').map(e => e.ticket));
-  ctx.kids = new Map();
-  for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
+  ctx.kids = view?.kids ?? new Map();
+  if (!view) for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
   return ctx;
 }
 
@@ -357,7 +418,8 @@ function planState(db, L, { fresh = false, resuming = new Set() } = {}) {
   // A withdrawn run holds its slot in the start plan until its job has ended (cancelling): its slot given at once ran two jobs in a
   // one-slot lane (live, 2026-12-12).
   const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done' && db.pr(r.id) !== null) : [...working, ...db.runsIn('cancelling')];
-  const inc = fresh ? new Set([...working.filter(r => !SIDE_JOBS.has(r.job)), ...db.runsIn('interrupted')].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage))) : resuming;
+  // A due Clock look started beside the slots (src/controller.mjs startLooks) is side work too: it never takes a build's planned slot.
+  const inc = fresh ? new Set([...working.filter(r => !SIDE_JOBS.has(r.job) && !clockLookDue(db.lines(r.ticket), db.now())),...db.runsIn('interrupted')].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage))) : resuming;
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
   const ctx = holdContext(db, all);
@@ -395,11 +457,26 @@ function planState(db, L, { fresh = false, resuming = new Set() } = {}) {
 const nth = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
+// A run waiting at the merged step names its pull request and what it waits for, read from the waiting step: its wake list says it
+// waits on a merge, and what the wait last read says checks still run or they passed (live 2026-12-19: two such cards read
+// "stage is waiting"). A step written before the wait recorded its reading names the merge.
+function mergeWait(db, t) {
+  for (const r of db.runsOf(t.id).filter(x => x.state === 'waiting')) {
+    const o = db.waitingStep(r.id)?.output;
+    if (!o?.wake?.includes('pr.merged')) continue;
+    const n = o.said?.pr ?? db.pr(r.id);
+    if (!n) continue;
+    return o.said?.on === 'checks' ? `waits for checks on pull request ${n}` : `waits for pull request ${n} to merge`;
+  }
+  return null;
+}
+
 export function explainer(db, L, { paused = false, all = null } = {}) {
-  let s, byId, hc;
+  let s, byId, hc, queue;
   const state = () => (s ??= planState(db, inMode(L, 'live')));
   const holds = () => (hc ??= holdContext(db, all ?? db.tickets())); // one read of the board for every ticket this explainer explains
-  return t => {
+  // The start plan it explains by: what schedule() picks when starts are not paused.
+  return Object.assign(t => {
     if (t.stage === 'done') return 'done';
     // A run sent back to an earlier step reads as running and holds no slot until it is picked again: say what it waits for.
     if (t.stage === 'running') {
@@ -407,23 +484,52 @@ export function explainer(db, L, { paused = false, all = null } = {}) {
       return back ? `not running: ${holdReason(db, { ...t, stage: 'ready' }, holds())?.text ?? 'waits for a free slot to go on'}` : 'running now';
     }
     if (holdsWork(db, t.id)) return 'Waits for your answer';
+    if (t.stage === 'waiting') { const w = mergeWait(db, t); if (w) return w; }
     const hold = holdReason(db, t, holds());
+    // The owner's own hold (a stop sign) names itself; past that, no line comes first: the ticket never runs even once the rest clears.
+    if (hold?.code !== 'signed' && untiedNow(state().B, t)) return state().B.unplaced(t) ? UNPLACED_WHY : NO_LANE_WHY;
     if (hold && hold.code !== 'blocked') return hold.text;
     const cycle = cycleOf(byId ??= new Map(db.tickets().map(x => [x.id, x])), t.id);
     if (cycle) return `blocker cycle: ${cycle.join(' → ')}`;
     if (hold) return hold.text;
     const st = state();
-    if (st.B.unplaced(t)) return UNPLACED_WHY;
     const at = st.B.route(t);
-    if (!at) return 'no lane accepts it';
     const mode = modeOf([...L.lanes, ...L.pools].find(x => x.id === at) ?? {});
     if (mode !== 'live') return `${at} is ${mode}: it starts nothing`;
     if (paused) return typeof paused === 'string' ? paused : 'starts are paused';
     const gone = droppedBlockers(db, t);
     const note = gone.length ? `; it no longer waits on ${gone.join(', ')}: cancelled` : '';
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}${note}`;
-    const line = st.ready.filter(x => st.B.route(x) === at);
-    const n = line.findIndex(x => x.id === t.id) + 1;
-    return `${nth(n || line.length + 1)} in ${at}, ${plural(st.cap[at], 'slot')}${note}`;
-  };
+    // Each ready ticket's place in its lane's line, counted once for every ticket this explainer explains.
+    if (!queue) { queue = { at: new Map(), size: new Map() }; for (const x of st.ready) { const l = st.B.route(x); queue.size.set(l, (queue.size.get(l) ?? 0) + 1); queue.at.set(x.id, queue.size.get(l)); } }
+    return `${nth(queue.at.get(t.id) ?? (queue.size.get(at) ?? 0) + 1)} in ${at}, ${plural(st.cap[at], 'slot')}${note}`;
+  }, { picks: () => state().picks });
+}
+
+// An open ticket waiting to start (new or ready, intent open, no gate) that no work stream will ever run: unplaced, or no lane takes it.
+const untiedNow = (B, t) => ['new', 'ready'].includes(t.stage) && (t.intent ?? 'open') === 'open' && !isGate(t) && (B.unplaced(t) || !B.route(t));
+
+// The no-line hold's record: `noline:<ticket>` holds the time the hold started. Written by the tick when the hold starts, cleared when
+// it ends (the ticket placed, started, held or closed), so the status can tell how long a ticket has waited with no line to run it.
+export const NOLINE_KEY = 'noline:';
+export function markNoLine(db, L, all = db.tickets()) {
+  const B = board(db, L, all);
+  const now = new Set(all.filter(t => untiedNow(B, t)).map(t => t.id));
+  for (const id of now) if (db.kv(NOLINE_KEY + id) === null) db.kv(NOLINE_KEY + id, db.now());
+  for (const k of db.kvKeys(NOLINE_KEY)) if (!now.has(k.slice(NOLINE_KEY.length))) db.kvDelete(k);
+}
+
+// The owner's status lines for the no-line hold: each To Do ticket under an outcome no work stream runs, held more than `after` ms,
+// once, with the step that ties it to a line. Read only: a ticket the tick has not marked yet is not listed.
+export function noLineStatus(db, L, { after = 24 * 3600_000 } = {}) {
+  const all = db.tickets(), B = board(db, L, all), byId = new Map(all.map(t => [t.id, t]));
+  const streams = L.lanes.filter(l => !l.catchAll && modeOf(l) === 'live').map(l => `stream:${l.id}`);
+  const tie = streams.length ? `add one of the labels ${streams.join(', ')}` : 'add a work stream for it';
+  const out = [];
+  for (const k of db.kvKeys(NOLINE_KEY)) {
+    const t = byId.get(k.slice(NOLINE_KEY.length)), since = Number(db.kv(k));
+    if (!t || outcomeKey(t) === t.id || !untiedNow(B, t) || !(db.now() - since > after)) continue;
+    out.push(`no line: ${t.id} waits in To Do ${Math.floor((db.now() - since) / (24 * 3600_000))} d under ${outcomeKey(t)}, which no work stream runs. To tie it to a line, on ${outcomeKey(t)} ${tie}`);
+  }
+  return out;
 }

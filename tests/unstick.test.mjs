@@ -5,7 +5,7 @@ import { open } from '../src/db.mjs';
 import { unstick, namedRepos } from '../src/unstick.mjs';
 import { answer } from '../src/questions.mjs';
 import { layoutOf } from '../src/lanes.mjs';
-import { schedule, explainer } from '../src/router.mjs';
+import { schedule, explainer, holdReason } from '../src/router.mjs';
 import { OWED_INTENT } from '../src/stage.mjs';
 
 const L = layoutOf([{ id: 'oss', slots: 3, mode: 'live' }], 3, []);
@@ -35,6 +35,19 @@ test('with nothing to go by, he is asked which repository, once, and the answer 
   await unstick(db, L, {}, rules);
   assert.equal(db.ticket('O-1').repo, 'api');
   assert.ok(schedule(db, L).some(p => p.ticket.id === 'O-1'));
+});
+
+test('a revert filed with no repository takes the one of the fix it reverts, and its open repository question closes', async () => {
+  const db = board(['O', null, { job: 'review' }], ['O-1', 'O', { repo: 'api', intent: 'closed' }], ['O-2', 'O', { repo: 'web' }], ['O-3', 'O', { roles: ['revert'] }]);
+  // Before its filing record is read (an engine from before this rule), the siblings disagree and he is asked which repository.
+  await unstick(db, L, {}, rules);
+  assert.ok(db.openQuestion('O-3'));
+  db.addEntry({ ticket: 'O', kind: 'made', key: 'revert:O-1', body: { id: 'O-3' } });
+  await unstick(db, L, {}, rules);
+  assert.equal(db.ticket('O-3').repo, 'api');
+  await unstick(db, L, {}, rules); // the next pass closes a question whose cause is gone
+  assert.equal(db.openQuestion('O-3'), null);
+  assert.ok(schedule(db, L).some(p => p.ticket.id === 'O-3'), 'it starts the revert');
 });
 
 const parked = () => board(['O', null, { job: 'review', repo: 'web' }], ['O-1', 'O', { repo: 'web', intent: 'held' }], ['O-2', 'O', { repo: 'web', blockers: ['O-1'] }],
@@ -274,38 +287,49 @@ test('a ticket with no repository at intake gets one flag that names the field, 
   assert.ok(schedule(db, L).some(p => p.ticket.id === 'O-1'), 'a repository lifts the flag');
 });
 
-// A top ticket with no children is an outcome filed as one ticket: spanning repositories, it is split, never asked for one.
+// The engine never splits a ticket by repository: the session that files it does (the filing check refuses two repo: labels).
 import { local } from '../adapters/tracker/local.mjs';
+import { ticketParts } from '../adapters/tracker/core.mjs';
 
-test('a top ticket that names two repositories gets one child per repository and is never asked for one', async () => {
-  const db = board(['S', null, { body: 'Change web and api together.' }]);
+test('a ticket with two repo: labels is held with one reason naming both, starts no run, and gets no split children', async () => {
+  // As the tracker adapter reads a hand edit that gave a filed ticket a second repo: label: no job, no repository.
+  const parts = ticketParts({ title: 'S', body: '', labels: ['repo:web', 'repo:api'], kids: false, parent: null, state: null, rules: { isGate: () => false, skipped: () => false, jobOf: () => 'build' }, map: { stageOf: () => 'ready', unmapped: () => false, intentOf: () => 'open' }, repos: rules.repos, parentJob: 'review' });
+  assert.equal(parts.job, null);
+  const two = { job: parts.job, repo: parts.repo ?? null, labels: ['stream:oss', 'repo:web', 'repo:api'] };
+  const db = board(['S', null, two], ['O', null, { job: 'review', repo: 'web' }], ['O-1', 'O', { ...two, labels: two.labels.slice(1) }]);
   const tracker = local({ db });
   await unstick(db, L, { tracker }, rules);
   await unstick(db, L, { tracker }, rules);
-  const kids = db.children('S');
-  assert.deepEqual(kids.map(k => k.repo).sort(), ['api', 'web']);
-  assert.equal(db.ticket('S').job, 'review', 'it is their outcome now');
-  assert.equal(db.openQuestionIds().length, 0);
-  assert.ok(!schedule(db, L).some(p => p.ticket.id === 'S'), 'the outcome waits for its tickets');
-  assert.ok(schedule(db, L).some(p => p.ticket.id === kids[0].id), 'its tickets build');
+  const why = 'held: it has 2 repo labels (repo:web, repo:api). Keep one, or file one ticket per repository';
+  for (const id of ['S', 'O-1']) {
+    assert.equal(db.children(id).length, 0, `${id}: no child per repository`);
+    assert.equal(db.ticket(id).repo, null, `${id}: no repository guessed`);
+    assert.ok(!schedule(db, L).some(p => p.ticket.id === id), `${id}: it starts no run`);
+    assert.deepEqual(holdReason(db, db.ticket(id)), { code: 'tworepos', text: why });
+  }
+  assert.equal(db.keyed('split:').length, 0);
+  assert.equal(db.openQuestionIds().length, 0, 'not asked which repository');
+  assert.equal(explainer(db, L)(db.ticket('O-1')), why, 'the one reason he reads');
 });
 
-test('two repo: labels on a top ticket split it the same way', async () => {
-  const db = board(['S', null, { job: null, labels: ['stream:oss', 'repo:web', 'repo:api'] }]);
+test('a top ticket whose text names two repositories is never split', async () => {
+  const db = board(['S', null, { body: 'Change web and api together.' }]);
   await unstick(db, L, { tracker: local({ db }) }, rules);
-  assert.deepEqual(db.children('S').map(k => k.repo).sort(), ['api', 'web']);
+  await unstick(db, L, { tracker: local({ db }) }, rules);
+  assert.equal(db.children('S').length, 0);
+  assert.equal(db.keyed('split:').length, 0);
 });
 
-test('a top ticket that names no repository asks which repositories; two picked file one child each', async () => {
+test('a top ticket that names no repository asks for one repository; an answer naming two sets the first', async () => {
   const db = board(['S', null]);
   const tracker = local({ db });
   await unstick(db, L, { tracker }, rules);
-  assert.match(db.openQuestion('S').body.text, /Which repositories/);
-  assert.equal(db.openQuestion('S').body.multi, true);
-  answer(db, 'S', { round: 1, text: 'web, api' });
+  assert.match(db.openQuestion('S').body.text, /Which repository is/);
+  assert.notEqual(db.openQuestion('S').body.multi, true);
+  answer(db, 'S', { round: 1, text: 'api, web' });
   await unstick(db, L, { tracker }, rules);
-  assert.deepEqual(db.children('S').map(k => k.repo).sort(), ['api', 'web']);
-  assert.equal(db.ticket('S').repo, null);
+  assert.equal(db.children('S').length, 0);
+  assert.equal(db.ticket('S').repo, 'api');
 });
 
 test('children added by hand close an open "which repository" question with a note, and lift its hold', async () => {

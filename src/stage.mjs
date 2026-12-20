@@ -182,11 +182,12 @@ export function withoutLine(body, line, text) {
 
 // The text with each Done-when line's Proof row passed through `change` (the row after `Proof:` in, its new row or null out), and
 // the changes made, { body, changes: [{ line, text, was, now }] }. Nothing else in the text changes.
+// change(row, line, text) gets each Proof row with its Done-when line number (from 1) and text.
 export function changeProofRows(body, change) {
   const rows = String(body ?? '').split('\n'), changes = [];
   for (const [n, it] of items(rows).entries()) {
     for (let i = it.i + 1; i < rows.length && /^\s+\S/.test(rows[i]) && !/^\s*[-*]\s/.test(rows[i]); i++) {
-      const m = /^(\s*Proof:\s*)(.*?)\s*$/i.exec(rows[i]), now = m && change(m[2]);
+      const m = /^(\s*Proof:\s*)(.*?)\s*$/i.exec(rows[i]), now = m && change(m[2], n + 1, it.text);
       if (!now) continue;
       rows[i] = `${m[1]}${now}`;
       changes.push({ line: n + 1, text: it.text, was: m[2], now });
@@ -195,15 +196,18 @@ export function changeProofRows(body, change) {
   return { body: rows.join('\n'), changes };
 }
 
-// The text with `Proof: <row>` written under Done-when line `line` (from 1), after its own rows and at their indent (six spaces
-// when it has none), when that line still reads `text` and has no Proof row; else null. Nothing else in the text changes.
-export function withProofRow(body, line, text, row) {
+// The text with `<label>: <row>` written under Done-when line `line` (from 1), after its own rows and at their indent (six spaces
+// when it has none), when that line still reads `text` and has no row of that label; else null. Nothing else in the text changes.
+function withRow(body, line, text, label, row) {
   const rows = String(body ?? '').split('\n');
   const it = items(rows)[line - 1];
-  if (!it || it.text !== text || it.rows.some(r => /^Proof:/i.test(r))) return null;
+  if (!it || it.text !== text || it.rows.some(r => new RegExp(`^${label}:`, 'i').test(r))) return null;
   let end = it.i + 1;
   while (end < rows.length && /^\s+\S/.test(rows[end]) && !/^\s*[-*]\s/.test(rows[end]) && !/^\s*\d+[.)]\s/.test(rows[end])) end++;
   const indent = end > it.i + 1 ? rows[end - 1].match(/^\s*/)[0] : '      ';
-  rows.splice(end, 0, `${indent}Proof: ${String(row).trim()}`);
+  rows.splice(end, 0, `${indent}${label}: ${String(row).trim()}`);
   return rows.join('\n');
 }
+export const withProofRow = (body, line, text, row) => withRow(body, line, text, 'Proof', row);
+// The same for an After row: `keys` (the keys of the lines it depends on) written as `After: a, b`.
+export const withAfterRow = (body, line, text, keys) => withRow(body, line, text, 'After', [keys].flat().join(', '));

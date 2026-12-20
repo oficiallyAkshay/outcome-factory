@@ -11,6 +11,7 @@ import { shapeFaults, clockLooks } from '../src/watch.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { filed } from './fixtures/filed.mjs';
 
 const DAY = 86_400_000, T0 = Date.UTC(2026, 11, 1, 9);
 const PROOF = 'Proof: Hold = 0; 3 days; Sambandh daily report; Clock daily 09:00';
@@ -59,56 +60,56 @@ test('three readings a look returns out of order are stored with the time each p
   const { db, clock } = world();
   clock.now = T0 + 5 * DAY;
   const made = [T0 + 2 * DAY, T0, T0 + DAY];
-  assert.equal(db.addSamples('G', 1, [
+  assert.equal(db.addCheckIns('G', 1, [
     { value: 0, made: made[0] }, { value: 1, made: new Date(made[1]).toISOString() }, { value: 0, made: made[2], source: 'report of day 2' }]), 3);
-  assert.deepEqual(db.samples('G', 1), [
+  assert.deepEqual(db.checkIns('G', 1), [
     { line: 'cache-matches', value: 1, source: 'Sambandh daily report', made: T0, got: clock.now },
     { line: 'cache-matches', value: 0, source: 'report of day 2', made: T0 + DAY, got: clock.now },
     { line: 'cache-matches', value: 0, source: 'Sambandh daily report', made: T0 + 2 * DAY, got: clock.now }]);
-  assert.ok(db.samples('G', 1).every(s => s.made !== clock.now), 'no sample takes the time it was read');
-  assert.deepEqual(db.samples('G', 2), [], 'the other line has none');
+  assert.ok(db.checkIns('G', 1).every(s => s.made !== clock.now), 'no sample takes the time it was read');
+  assert.deepEqual(db.checkIns('G', 2), [], 'the other line has none');
 });
 
 test('a look after a 2-day gap stores both missed readings, and a reading returned again is stored once', () => {
   const { db, clock } = world();
   clock.now = T0;
-  assert.equal(db.addSamples('G', 1, [{ value: 0, made: T0 }]), 1);
+  assert.equal(db.addCheckIns('G', 1, [{ value: 0, made: T0 }]), 1);
   clock.now = T0 + 3 * DAY; // the engine was down for two daily proofs
-  assert.equal(db.addSamples('G', 1, [{ value: 0, made: T0 }, { value: 0, made: T0 + DAY }, { value: 0, made: T0 + 2 * DAY }]), 2);
-  assert.deepEqual(db.samples('G', 1).map(s => s.made), [T0, T0 + DAY, T0 + 2 * DAY]);
+  assert.equal(db.addCheckIns('G', 1, [{ value: 0, made: T0 }, { value: 0, made: T0 + DAY }, { value: 0, made: T0 + 2 * DAY }]), 2);
+  assert.deepEqual(db.checkIns('G', 1).map(s => s.made), [T0, T0 + DAY, T0 + 2 * DAY]);
 });
 
 test('a reading a later look returns again counts once and is seen at that look', () => {
   const { db, clock } = world();
   clock.now = T0 + DAY;
-  assert.equal(db.addSamples('G', 1, [{ value: 1, made: T0 }]), 1);
+  assert.equal(db.addCheckIns('G', 1, [{ value: 1, made: T0 }]), 1);
   clock.now = T0 + 7 * DAY; // the daily look reads the same proof, made a week ago
-  assert.equal(db.addSamples('G', 1, [{ value: 1, made: T0 }]), 0, 'nothing new is counted');
-  assert.deepEqual(db.samples('G', 1).map(s => [s.made, s.got]), [[T0, T0 + 7 * DAY]], 'one sample, seen at the last look');
+  assert.equal(db.addCheckIns('G', 1, [{ value: 1, made: T0 }]), 0, 'nothing new is counted');
+  assert.deepEqual(db.checkIns('G', 1).map(s => [s.made, s.got]), [[T0, T0 + 7 * DAY]], 'one sample, seen at the last look');
   clock.now = T0 + 8 * DAY;
-  db.addSamples('G', 1, [{ unread: true, reason: 'gone' }]);
-  assert.equal(db.samples('G', 1)[0].got, T0 + 7 * DAY, 'an unread look does not move when a reading came');
+  db.addCheckIns('G', 1, [{ unread: true, reason: 'gone' }]);
+  assert.equal(db.checkIns('G', 1)[0].got, T0 + 7 * DAY, 'an unread look does not move when a reading came');
 });
 
 test('a source that cannot be read stores an unread sample', () => {
   const { db, clock } = world();
   clock.now = T0 + DAY;
-  assert.equal(db.addSamples('G', 1, [{ unread: true, reason: 'the report folder is empty' }]), 1);
-  assert.deepEqual(db.samples('G', 1), [{ line: 'cache-matches', value: null, source: 'Sambandh daily report', made: T0 + DAY, unread: true, reason: 'the report folder is empty', got: T0 + DAY }]);
-  assert.throws(() => db.addSamples('G', 1, [{ value: 3 }]), /no time its proof was made/);
-  assert.throws(() => db.addSamples('G', 9, [{ value: 3, made: T0 }]), /no Done-when line 9/);
+  assert.equal(db.addCheckIns('G', 1, [{ unread: true, reason: 'the report folder is empty' }]), 1);
+  assert.deepEqual(db.checkIns('G', 1), [{ line: 'cache-matches', value: null, source: 'Sambandh daily report', made: T0 + DAY, unread: true, reason: 'the report folder is empty', got: T0 + DAY }]);
+  assert.throws(() => db.addCheckIns('G', 1, [{ value: 3 }]), /no time its proof was made/);
+  assert.throws(() => db.addCheckIns('G', 9, [{ value: 3, made: T0 }]), /no Done-when line 9/);
 });
 
 test('a changed Proof row clears the count; the same row synced again keeps it', () => {
   const { db } = world();
-  db.addSamples('G', 1, [{ value: 0, made: T0 }, { value: 0, made: T0 + DAY }]);
+  db.addCheckIns('G', 1, [{ value: 0, made: T0 }, { value: 0, made: T0 + DAY }]);
   db.upsertTicket({ id: 'G', source: 's', body: `${body()}\n- A third line` });
-  assert.equal(db.samples('G', 1).length, 2, 'an unchanged Proof row keeps its samples');
+  assert.equal(db.checkIns('G', 1).length, 2, 'an unchanged Proof row keeps its samples');
   db.upsertTicket({ id: 'G', source: 's', body: body(PROOF.replace('3 days', '2 days')) });
-  assert.equal(db.samples('G', 1).length, 2, 'a new window keeps the readings: they count against the same measure');
+  assert.equal(db.checkIns('G', 1).length, 2, 'a new window keeps the readings: they count against the same measure');
   assert.equal(db.lines('G')[0].proof.window.count, 2);
   db.upsertTicket({ id: 'G', source: 's', body: body(PROOF.replace('3 days', '2 days').replace('Sambandh daily report', 'Sambandh hourly report')) });
-  assert.deepEqual(db.samples('G', 1), [], 'a new source restarts the count');
+  assert.deepEqual(db.checkIns('G', 1), [], 'a new source restarts the count');
 });
 
 test('a changed Proof row clears the stored next look, so the next look follows the new trigger at once', () => {
@@ -143,7 +144,8 @@ test('a look that returns readings for a line stores each one as a sample', asyn
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 2 }], slots: 2, runbooks: { review: REVIEW }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: body() });
+  filed(db, 'G');
   await c.tick(); await c.settle();
-  assert.deepEqual(db.samples('G', 1).map(s => [s.made, s.value, s.unread ?? false]), [[T0, 0, false], [T0 + DAY, 0, false], [T0 + 2 * DAY, null, true]]);
-  assert.deepEqual(db.samples('G', 2), []);
+  assert.deepEqual(db.checkIns('G', 1).map(s => [s.made, s.value, s.unread ?? false]), [[T0, 0, false], [T0 + DAY, 0, false], [T0 + 2 * DAY, null, true]]);
+  assert.deepEqual(db.checkIns('G', 2), []);
 });

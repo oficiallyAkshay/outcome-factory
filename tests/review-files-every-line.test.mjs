@@ -22,9 +22,11 @@ function world(agent, tracker) {
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 4, runbooks: { review: REVIEW, build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] } }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY });
+  // Fully filed: a finished session ticket serves each line, so this is the review after the build (the engine writes no first tickets).
+  for (const line of [1, 2, 3]) db.upsertTicket({ id: `S${line}`, source: 's', parent: 'G', job: 'build', intent: 'closed', repo: 'r', line, title: `Build line ${line}` });
   return { db, c };
 }
-const served = db => db.children('G').map(k => k.line).filter(Boolean).sort();
+const served = db => db.children('G').filter(k => /^Make line/.test(k.title ?? '')).map(k => k.line).sort();
 
 test('a tracker that reads a new ticket back with its stage still files a ticket for every line', async () => {
   // Like Linear: create stores nothing itself and reads a ticket filed in To Do back as stage ready, a field the engine derives.

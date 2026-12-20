@@ -85,6 +85,21 @@ test('a finding seen on a state that holds the merged fix files a revert that me
   assert.equal(finding().state, 'asked');
 });
 
+test('a revert takes the repository of the fix pull request it reverts, and asks no repository question', async () => {
+  const { db, apply, fix } = await install();
+  // The fix outcome F has no repository and its children are in two; the fix and its merged pull request are in outcome-factory-engine.
+  db.upsertTicket({ id: fix, source: 's', repo: 'outcome-factory-engine' });
+  db.upsertTicket({ id: 'F-web', parent: 'F', source: 's', job: 'build', intent: 'open', title: 'Fix the site crash', repo: 'outcome-factory-web' });
+  db.startRun({ id: `${fix}#1`, ticket: fix, job: 'build' });
+  db.setPr(`${fix}#1`, 41);
+  db.moveRun(`${fix}#1`, ['running'], 'done');
+  await apply(look({ state: '1.4.0' }));
+  await apply(look({ state: '1.5.0', holdsFix: true }));
+  const revert = db.children('F').find(t => t.title.startsWith('Revert:'));
+  assert.equal(db.ticket(revert.id).repo, 'outcome-factory-engine');
+  assert.equal(db.openQuestion(revert.id), null);
+});
+
 test('a finding seen on a state from before the fix causes no revert', async () => {
   const { db, apply, asks, finding, fix } = await install();
   db.startRun({ id: `${fix}#1`, ticket: fix, job: 'build' });

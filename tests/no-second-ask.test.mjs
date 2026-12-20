@@ -14,6 +14,7 @@ import { missedLooks, WATCH_MORE, WATCH_KEEP } from '../src/watch.mjs';
 import { producerPassStep } from '../src/proof-audit.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { kinds } from './fixtures/question-kinds.mjs';
+import { filed } from './fixtures/filed.mjs';
 
 
 const pic = 'data:image/png;base64,AA';
@@ -111,6 +112,7 @@ const CASES = {
     const { code, waits } = builtins({ agent, tracker: filer() });
     const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters: { agent, tracker: filer() } });
     db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: 'Goal\n\n## Done when\n- A within 2 days' });
+    filed(db, 'G');
     await drive(c);
     clock.now = T0 + 2 * DAY;
     await drive(c);
@@ -130,6 +132,7 @@ const CASES = {
     const { code, waits } = builtins({ agent, tracker });
     const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW }, code, waits, adapters: { agent, tracker } });
     db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: 'Goal\n\n## Done when\n- Outcome G-7 meets all its lines' });
+    filed(db, 'G');
     await drive(c);
     clock.now = T0 + 121 * MIN;
     assert.equal(await missedLooks(db), 1, 'the missed look asks');

@@ -16,6 +16,7 @@ import { homedir } from 'node:os';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
+import { browserEnv } from '../../src/signed-in-browser.mjs';
 
 export { PRESETS };
 
@@ -81,6 +82,8 @@ export const settingsEnv = (vars, base, home = homedir()) => Object.fromEntries(
 // The typed api_error names of a lost login: "no_credential", "token_revoked", "authentication_error". Not "max_tokens".
 const LOST_API_ERROR = /credential|auth|login|(^|_)token(_|$)/i;
 
+// A proof look's model and turns (src/proof-look.mjs): a cheap model, a few tool calls to read one source.
+export const LOOK_MODEL = 'haiku', LOOK_TURNS = 12;
 // scratch: where a run with no repository gets its folder. The engine sets it; it is no config option.
 // secretReader: how a step's 1Password items are read; tests pass a fake.
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree }) } = {}) {
@@ -117,7 +120,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     // A key the engine read from the user's shell joins only when Claude is signed out (sideKeys); an account's own login never takes it.
     const inherited = childEnv(spec, process.env);
     const keys = spec.cmd === 'claude' && !account ? await sideKeys({ env: inherited, run }) : {};
-    const go = () => run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...inherited, ...keys, ...settingsEnv(cfg.environment, inherited), ...vars }, bare: true, input: prompt, signal, ...(onAct && spec.output === 'stream-json' && { onStdout: actWatcher(onAct) }) });
+    const browser = await browserEnv(cfg.browser);
+    const go = () => run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...inherited, ...keys, ...settingsEnv(cfg.environment, inherited), ...browser, ...vars }, bare: true, input: prompt, signal, ...(onAct && spec.output === 'stream-json' && { onStdout: actWatcher(onAct) }) });
     const once = async () => {
       try { return await go(); }
       catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) return e.out; throw e; }
@@ -216,6 +220,14 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const prompt = `A person asked a question on ticket ${ticket.id}: ${ticket.title ?? ''}.\n` +
         `Open question to them: ${JSON.stringify(question && { ...question, choices: wordsOf(question.choices), picks: wordsOf(question.picks)?.map(({ picture, ...p }) => p) })}.\nTheir question: ${JSON.stringify(text)}\nAnswer it in a few plain lines.`;
       return env(async (vars, account) => (await call(prompt, { vars, account, purpose: 'interpret', step: { timeout: policy.pushTimeout / 1000 } })).text.trim());
+    },
+    // A proof look (src/proof-look.mjs): a short session on a cheap model (models.look, else LOOK_MODEL for Claude) in a folder of its own, that
+    // reads one proof source. `session` sends a correction to the session that gave the answer.
+    async look(prompt, { signal, session } = {}) {
+      const dir = scratch ? join(scratch, 'proof-looks') : undefined;
+      if (dir) mkdirSync(dir, { recursive: true });
+      const r = await env((vars, account) => call(prompt, { dir, vars, account, signal, purpose: 'look', ...(session && spec.resume ? { resume: session } : {}), step: { model: cfg.models?.look ?? (spec.cmd === 'claude' ? LOOK_MODEL : undefined), maxTurns: LOOK_TURNS, timeout: completeTimeout } }));
+      return { text: String(r.text ?? '').trim(), session: r.stream?.sessionId ?? null };
     },
     async complete(prompt, { signal } = {}) {
       return (await env((vars, account) => call(prompt, { vars, account, signal, purpose: 'plan', step: { maxTurns: 1, timeout: completeTimeout } }))).text.trim();

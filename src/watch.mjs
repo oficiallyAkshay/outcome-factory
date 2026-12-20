@@ -5,7 +5,8 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { ruling, raise, titleBody } from './questions.mjs';
 import { dueOf as dateOf } from './due.mjs';
 import { fileChild } from './child.mjs';
-import { nextClock, readRow, producerFault, cadenceFault } from './proof.mjs';
+import { writeFix, rawBelow } from './fixes.mjs';
+import { nextClock, readRow, producerFault, cadenceFault, afterFault } from './proof.mjs';
 import { holdsNoWork } from './stage.mjs';
 
 const DAY = 86_400_000;
@@ -28,7 +29,9 @@ const wakeOk = w => !!w && typeof w === 'object' && !Array.isArray(w) && Array.i
 // "readings" are checked apart (src/proof-watch.mjs proofFaults): a second miss there marks the fault and does not fail the review.
 // A proof line (`proofs`: the numbers of the lines with a Proof row) is measured, never judged: it gives its readings and its next
 // look, and no result of met; the engine decides it from the readings (src/proof.mjs lineState). A "proofRow" must read as a Proof row.
-export function shapeFaults(r, count = Infinity, proofs = new Set()) {
+// An "afterRow" (the keys of the lines it depends on) must name other lines of the outcome (`lines`: its stored lines) and close no ring;
+// one on a line that already has an After row is left out, never sent back.
+export function shapeFaults(r, count = Infinity, proofs = new Set(), lines = []) {
   const out = [];
   for (const [i, l] of (r.lines ?? []).entries()) {
     const at = `line entry ${i + 1}${Number.isInteger(l?.line) ? ` (line ${l.line})` : ''}`;
@@ -36,6 +39,7 @@ export function shapeFaults(r, count = Infinity, proofs = new Set()) {
     if (l?.waits !== undefined && l.waits !== 'owner' && !(Array.isArray(l.waits) && l.waits.length && l.waits.every(other)))
       out.push(`${at} has "waits" ${JSON.stringify(l.waits)}: give the numbers of the other lines it waits on, or "owner"`);
     if (l?.proofRow !== undefined) { const p = typeof l.proofRow === 'string' ? readRow(l.proofRow) : { reason: 'it is not text' }; if (p.reason || !p.proof) out.push(`${at} has a "proofRow" that cannot be read: ${p.reason ?? 'it is empty'}`); else if (producerFault(p.proof)) out.push(`${at} has a "proofRow" with no producer: ${producerFault(p.proof)}`); else if (cadenceFault(p.proof)) out.push(`${at} has a "proofRow" whose ${cadenceFault(p.proof)}`); }
+    if (l?.afterRow !== undefined && !lines.find(x => x.line === l?.line)?.after) { const why = typeof l.afterRow === 'string' || Array.isArray(l.afterRow) ? afterFault(lines, l.line, l.afterRow) : 'it is not text'; if (why) out.push(`${at} has an "afterRow" that cannot be written: ${why}`); }
     if (proofs.has(l?.line)) {
       if (l.result === 'met') out.push(`${at} has a Proof row: give its "readings" and "next", never "result": "met"; the engine decides it from the readings`);
       else if (l.result === undefined && !(typeof l.next === 'number' && l.next > 0)) out.push(`${at} gives readings with no "next": the minutes until the next look`);
@@ -58,6 +62,18 @@ export function shapeFaults(r, count = Infinity, proofs = new Set()) {
   }
   if (r.fixOutcome !== undefined && (typeof r.fixOutcome !== 'string' || !r.fixOutcome.trim())) out.push('"fixOutcome" is not the id of an outcome');
   return out;
+}
+
+// What the engine fills in a review's answer itself, so the fault never goes back or to the owner (owner, 2026-12-20): a proof line
+// that gives readings or waits with no "next" takes the minutes until its Clock row's next time (an Event line: the floor).
+export function fillShape(r, lines, now, policy = DEFAULT_POLICY) {
+  if (!Array.isArray(r?.lines)) return r;
+  return { ...r, lines: r.lines.map(l => {
+    const p = lines.find(x => x.line === l?.line)?.proof;
+    if (!p || p.reason || (typeof l.next === 'number' && l.next > 0) || !(l.result === undefined || l.result === 'wait')) return l;
+    const at = p.trigger?.type === 'Clock' ? nextClock(p.trigger.schedule, now) : now + policy.watchFloor;
+    return { ...l, next: Math.max(1, Math.ceil((at - now) / 60_000)) };
+  }) };
 }
 
 // The findings of a look (`seen`: { fingerprint, measure, title, detail, state, impact? }, where state is the version or state it was
@@ -166,7 +182,6 @@ export function rootOf(fs) {
     // An unknown cause has no repair: its fix records what the next report must name.
     fix: confidence === 'unknown' ? (fix && /^record\b/i.test(fix) ? fix : RECORD) : fix };
 }
-const rawBelow = (text, reports) => [text, '', 'Raw reports:', ...reports.map(x => `- ${x}`)].join('\n');
 export function questionOf(fs) {
   const t = totalOf(fs), r = rootOf(fs), [first] = fs, kinds = new Set(fs.map(kindOf)), kind = kinds.size === 1 ? [...kinds][0] : null;
   const report = [plural(fs.length, kind ? `${kind} report` : 'report'), ...(t.impact ? [plural(t.impact.events, 'event'), plural(t.impact.installs, 'install')] : [`measure ${t.measure}`])].join(', ');
@@ -250,7 +265,7 @@ export async function askFindings(db, watcher, due, adapters, rules, why = new M
     if (q && fps.some(fp => !on.includes(fp)) && on.length) db.addEntry({ ticket: id, kind: 'note', round: q.round, key: `settled:${id}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: more reports of the same root problem joined it.` } });
     const realNone = t.impact && t.impact.installs === 0 && t.impact.events === 0;
     const size = t.impact ? `the installs (${t.impact.installs}) or the events (${t.impact.events})` : 'the measure';
-    await raise(db, id, { ...titleBody(`Fix "${name}", or skip it?`, 'Fix this finding of the watch, or skip it?', body), reports, quoted: true, class: 'other', suggestion: FIX_IT,
+    await raise(db, id, { ...titleBody(`Fix "${name}", or skip it?`, 'Fix this finding of the watch, or skip it?', body), reports, quoted: true, class: 'owner', suggestion: FIX_IT,
       evidence: one ? [`${watcher} saw ${one.fingerprint} on ${one.looks} look${one.looks > 1 ? 's' : ''}, measure ${one.measure}`] : members.map(f => `${watcher} saw ${f.fingerprint} on ${f.looks} look${f.looks > 1 ? 's' : ''}, measure ${f.measure}`),
       choices: [{ label: FIX_IT, description: `One fix ticket${one ? '' : ` for all ${members.length} reports`} is filed under ${into}. ${watcher} keeps watching.` },
         { label: SKIP, description: realNone ? 'No ticket. You are asked again only when a real report comes.' : `No ticket. You are asked again only when ${size}${one ? '' : ' of the group'} ${t.impact ? 'double' : 'doubles'}.` }] }, adapters, rules);
@@ -376,8 +391,16 @@ function stopReason(db, id) {
   return String(dropped ?? step ?? (db.ticket(id)?.intent === 'cancelled' ? 'it was cancelled' : 'its run failed')).replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 
+// The repository of the fix pull request a revert ticket reverts (its filing record, the 'made' entry revert:<fix> on its parent), or null.
+export function revertRepo(db, t) {
+  if (!t.roles?.includes(REVERT) || !t.parent) return null;
+  const fix = db.entries(t.parent, 'made').find(e => e.key?.startsWith('revert:') && e.body?.id === t.id)?.key.slice('revert:'.length);
+  return (fix && db.ticket(fix)?.repo) || null;
+}
+
 // A fix after which a look still sees its finding is reverted: one revert ticket under the fix outcome, a build that reverts the fix's
-// pull request. It has the revert role, so it merges without the owner's yes (owner, 2026-12-11). Returns { fingerprint, fix, id } for each.
+// pull request. It has the revert role, so it merges without the owner's yes (owner, 2026-12-11), and the repository of that pull
+// request, its fix ticket's: never one asked of the owner. Returns { fingerprint, fix, id } for each.
 export async function revertFixes(db, watcher, reverts, adapters) {
   const made = [];
   for (const { fingerprint: fp, fix, fixedIn: merged, state } of reverts) {
@@ -385,7 +408,7 @@ export async function revertFixes(db, watcher, reverts, adapters) {
     if (!t?.parent || !n) continue;
     const body = [`Revert pull request ${n}${merged && merged !== `pull request ${n}` ? ` (merge commit ${merged})` : ''}, the fix of ${fix}: the watch of ${watcher} still sees ${fp}${state ? ` on ${state}` : ''}, a state that holds the fix.`,
       'Make the revert with git revert of that merge, and nothing else. It merges without the owner\'s yes.', `Finding: ${fp}`].join('\n');
-    const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], key: `revert:${fix}` });
+    const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], key: `revert:${fix}`, ...(t.repo ? { repo: t.repo } : {}) });
     db.addEntry({ ticket: watcher, kind: 'note', key: `reverted:${fix}`, body: { text: `${fp} is seen on a state that holds the fix ${fix}: ${id} reverts pull request ${n}, and ${fp} is asked again.` } });
     made.push({ fingerprint: fp, fix, id, state });
   }
@@ -416,10 +439,10 @@ async function fileAnswers(db, adapters, owed) {
     const all = fs.length ? fs : [db.findings(watcher).find(x => x.fingerprint === es[0].body.fingerprint)].filter(Boolean);
     if (r.choice === SKIP) { const at = totalOf(all); for (const f of all) setFinding(db, watcher, f.fingerprint, { state: 'skipped', at }); }
     else if (all.length) {
-      // The fix ticket carries the four lines of the question (its cause and its fix), then the raw reports.
+      // The fix ticket carries the four lines of the question (its cause and its fix), then the raw reports, through the one fix
+      // writer (src/fixes.mjs): a finding whose fix ticket is still open joins it.
       const { name, lines, reports } = questionOf(all);
-      const body = rawBelow([...lines, r.words ? `The owner wrote: ${r.words}` : null, `Found by the watch of ${watcher}.`].filter(Boolean).join('\n'), reports);
-      const fix = await fileChild(db, adapters, outcome, { title: `Fix: ${name}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', key: `fix:${ask}` });
+      const { id: fix } = await writeFix(db, adapters, 'watcher', { watcher, outcome, ask, name, lines, reports, words: r.words, fingerprints: all.map(x => x.fingerprint) });
       for (const x of all) setFinding(db, watcher, x.fingerprint, { state: 'fixing', fix });
     }
     db.tx(() => { db.setIntent(ask, 'closed', adapters.tracker?.name); db.addEntry({ ticket: watcher, kind: 'note', key: done, body: { text: `The owner answered ${r.choice ?? 'in words'} on ${all.map(x => x.fingerprint).join(', ')}.` } }); });
@@ -428,14 +451,7 @@ async function fileAnswers(db, adapters, owed) {
 
 // The findings whose fix is the ticket `fix`, as [watcher, finding] (each watcher that asked about a finding has an ASKED entry).
 const fixedBy = (db, fix) => [...new Set(db.keyed(ASKED).map(e => e.ticket))].flatMap(w => db.findings(w).filter(f => f.fix === fix).map(f => [w, f]));
-// A watch's fix ticket merges after the required checks with no owner yes, unless its pull request changes a screen the user sees:
-// then the standing look ruling holds and he sees it first (owner, 2026-12-12). A screen is a page, a view or a style of the web
-// site, the web app or the Mac app. A markup or style file is always one. In the app, a test, a doc, a model and a logic file named
-// below draw nothing, so a fix there ships like an engine fix: most app faults the watcher finds sit in such files (2026-12-18).
-const MARKUP = /\.(html?|css|scss|jsx|tsx|vue|svelte|xib|storyboard)$/i;
-const APP = /(^|\/)(site|web|mac|app|ui|pages|components|views|screens)\/|\.swift$/i;
-const DRAWS_NOTHING = /(^|\/)(tests?|docs|model|models)\/|\.test\.[cm]?[jt]s$|\.md$|(^|\/)(core|logic|runtime|monitor|update|updater|permissions|metrics|usage|telemetry)\.(swift|[cm]?[jt]s)$/i;
-export const SCREEN = { test: path => MARKUP.test(path) || (APP.test(path) && !DRAWS_NOTHING.test(path)) };
+// Is this ticket the fix of a watch's finding?
 export const isWatchFix = (db, id) => fixedBy(db, id).length > 0;
 const isVersion = s => version(s) !== null;
 
@@ -594,6 +610,12 @@ export function clockLooks(lines, policy = DEFAULT_POLICY) {
   return out;
 }
 
+// Whether an outcome's review is a Clock proof line's timed look that is due now: a line that has looked once and whose next look
+// has come. That review starts beside the slots and no reorder withdraws it, as a watcher's look (src/controller.mjs startLooks):
+// a full queue must not push it past its next look (live, 2026-12-20: on a hot Mac with one slot, an hourly look waited 27 minutes
+// behind builds and its line turned late). Its first look takes a slot like any start.
+export const clockLookDue = (lines, now, policy = DEFAULT_POLICY) => [...clockLooks(lines, policy).values()].some(at => at > -Infinity && at <= now);
+
 // The earliest time a held watch or a Clock line's look falls due, for the controller's timer; null when nothing is watched.
 export function watchDue(db, now = db.now()) {
   const at = [];
@@ -667,7 +689,7 @@ export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAUL
       choices: [{ label: WATCH_KEEP, description: 'The engine keeps looking on its timer. Nothing changes.' },
         { label: WATCH_STOP, description: `Line${waiting.length > 1 ? 's' : ''} ${waiting.join(', ')} read not met. The next review files work, or asks you.` }],
       suggestion: WATCH_KEEP, evidence: [`last good look: ${at(d.last)}`, `next look due: ${at(d.next)}`, failing ? 'looks started since then and failed' : 'no look started since then'],
-      watch: waiting, missed: d.last, quoted: true, class: 'other' }, adapters, rules);
+      watch: waiting, missed: d.last, quoted: true, class: 'owner' }, adapters, rules);
     db.addEntry({ ticket: id, kind: 'note', round, key: missedKey(id, d.last), body: { text: `Watcher ${id} missed its look: no good look since ${at(d.last)}.` } });
     raised++;
   }

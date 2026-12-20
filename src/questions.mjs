@@ -7,7 +7,9 @@ import { OPEN_RUN, stageFacts, stageOf, holdsNoWork, producerAsk, PRODUCERS_KEY 
 import { choiceFaults } from './choice-rules.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
 
-const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
+// The owner's classes: only a question of one of these reaches him ('other' is settled by the engine, settleChoice below).
+// 'owner' is a call that is his by its kind: a pick of findings, a plan or report approval, keep or stop a late watch, a hand step.
+const CLASSES = ['money', 'client data', 'brand', 'security', 'accounts', 'deletion', 'release', 'owner', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
 
 // A question is read by a person, so its text is kept readable (owner, 2026-12-09): no run of spaces, at most 24 lines and 4000
@@ -157,16 +159,53 @@ function followsOf(db, ticket) {
   return pictures.length ? { round: prev.round, asked: prev.body.text, said: said.slice(0, QUESTION_CHARS), pictures } : null;
 }
 
+// Only his calls reach him (owner ticket, 2026-12-20). A question of class 'other' is not posted: the engine takes the choice that
+// needs nothing from the owner and can be undone (marked `undoable`, and not `needsOwner`): the suggestion when it is both, else the
+// first choice that is. A question with no such choice, a command for him to run, a report or plan, or one of the engine's own checks
+// (a pick, screen, approval, round cap, watch, status) still goes to him. Returns { choice, why }, or null when he is asked.
+export function settleChoice(q = {}, classes) {
+  if (classOf(q.class, classes) !== 'other') return null;
+  if (q.picks || q.screen || q.approval || q.cap || q.watch || q.missed || q.producers || q.status || commandsOf(q).length || documentsOf(q).length) return null;
+  const ok = (q.choices ?? []).filter(c => c && typeof c === 'object' && c.label && c.undoable === true && c.needsOwner !== true);
+  if (!ok.length) return null;
+  const said = String(q.suggestion ?? '').trim();
+  const named = ok.find(c => c.label.toLowerCase() === said.toLowerCase());
+  return named ? { choice: named.label, why: 'It is the suggestion, it needs nothing from the owner, and it can be undone.' }
+    : { choice: ok[0].label, why: `The suggestion${said ? ` (${said.slice(0, 200)})` : ''} needs the owner or cannot be undone; this is the first choice that needs nothing from the owner and can be undone.` };
+}
+
+// The engine's decision closes the question it just stored, unposted, the way his answer would: the run that waits on it goes on.
+// The call and its reason go on the tracker ticket as a record, owed like an answer (repost sends it again until it lands).
+const DECIDED = 'decided by the engine';
+function decide(db, ticket, round, { choice, why }) {
+  const done = db.tx(() => {
+    const q = db.openQuestion(ticket);
+    if (q?.round !== round || !db.addEntry({ ticket, kind: 'decision', round, key: `decided:${ticket}:${round}`, body: { question: q.body.text, choice, why } })) return false;
+    db.addEntry({ ticket, kind: 'answer', round, body: { choice, text: '', note: DECIDED }, key: `a:${ticket}:${round}` });
+    db.kv(`${ANSWER_OWED}${ticket}:${round}`, '1');
+    db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: `You asked: ${[q.body.text, q.body.body].filter(Boolean).join('\n')}\nThe engine decided: ${choice}. ${why}` } });
+    db.refreshStage(ticket);
+    return true;
+  });
+  if (done) db.wake();
+  return done;
+}
+
 export async function raise(db, ticket, q, adapters = {}, { base = '', classes } = {}) {
+  const before = db.entries(ticket, 'question').length;
   const round = ask(db, ticket, { classes, ...q });
-  await post(db, ticket, round, adapters, { base });
+  if (round > before) await post(db, ticket, round, adapters, { base, classes });
   return round;
 }
 
 // Post a question that was just asked to the tracker and the chat, once, while it is open: an ask that returned a round it did not
 // write (the open one, or the answered one it repeats) posts nothing. A failed post is owed, and repost sends it again.
-export async function post(db, ticket, round, { tracker, chat } = {}, { base = '' } = {}) {
+// The one check before every post: a question outside the owner's classes that the engine can settle (settleChoice) is not posted;
+// only the call and its reason go to the tracker ticket.
+export async function post(db, ticket, round, { tracker, chat } = {}, { base = '', classes } = {}) {
   const q = db.openQuestion(ticket);
+  const pick = q?.round === round ? settleChoice(q.body, classes) : null;
+  if (pick && decide(db, ticket, round, pick)) { if (tracker?.comment) await answerToTracker(db, `${ANSWER_OWED}${ticket}:${round}`, tracker); return; }
   if (q?.round !== round || !db.addEntry({ ticket, kind: 'note', round, key: `qp:${ticket}:${round}`, body: { posted: 'asked' } })) return;
   const text = questionText(ticket, round, q.body, base);
   await Promise.allSettled([
@@ -212,8 +251,11 @@ async function answerToTracker(db, owed, tracker) {
   const a = db.keyed(`a:${ticket}:${round}`).find(e => e.key === `a:${ticket}:${round}`);
   if (!a) { db.kvDelete(owed); return; }
   const said = (b => [b.choice, b.text].filter(Boolean).join(': '))(a.body ?? {});
+  const d = a.body?.note === DECIDED && db.keyed(`decided:${ticket}:${round}`).find(e => e.key === `decided:${ticket}:${round}`)?.body;
+  const text = d ? `The engine settled question ${round} on ${ticket} without asking you: ${d.question}\nIt took: ${d.choice}. ${d.why}`
+    : `Answer to question ${round} on ${ticket}: ${said || '(no words)'}`;
   try {
-    await tracker.comment(ticket, `Answer to question ${round} on ${ticket}: ${said || '(no words)'}`, `a:${ticket}:${round}`);
+    await tracker.comment(ticket, text, `a:${ticket}:${round}`);
     db.kvDelete(owed);
     db.clearAlarm(`answer:${ticket}:${round}`); db.clearAlarm(`af:${ticket}:${round}`);
   } catch (e) {
@@ -338,8 +380,17 @@ function overAsk(db, t, q) {
   if (stageOf(t, { ...stageFacts(db.raw, [t.id]).get(t.id), asked: false }) === 'done') return 'the ticket is done'; // its stage without this question
   return runs.some(r => r.job === asker.job && r.state === 'done' && r.started >= asker.started) ? 'a newer run of this step finished' : null;
 }
+// The tickets with a run that ended, kept in the read view until a run changes.
+const endedRunTickets = db => {
+  const read = () => new Set(db.runs().filter(r => !OPEN_RUN.includes(r.state)).map(r => r.ticket));
+  return db.viewMemo ? db.viewMemo('endedRunTickets', ['runs'], read) : read();
+};
 export function settleClosedAsk(db, ticket) {
-  const t = db.ticket(ticket), q = t ? db.openQuestion(ticket) : null;
+  const t = db.board().byId.get(ticket);
+  // Only a tracker move or a run that ended can close it: a ticket with neither keeps its question without reading it (a tick asks
+  // this for every open question).
+  if (!t || (!MOVED[t.intent] && !endedRunTickets(db).has(ticket))) return false;
+  const q = db.openQuestion(ticket); // the shared row: read only here
   if (!q || (q.body?.status && t.intent === 'held')) return false; // a status question asks about the hold itself (src/controller.mjs)
   const why = MOVED[t.intent] && !(SHOWN[t.intent] && ownEnd(db, ticket, t.intent, q)) ? `the ticket was ${MOVED[t.intent]} in the tracker` : overAsk(db, t, q);
   if (!why) return false;
@@ -392,7 +443,7 @@ export function pickedYes(db, run, ticket) {
   if (body.approval || body.screen || body.cap || body.picks || q.at < started || !asksMerge(body.text) || wordsOf(body, a.body)) return null;
   const { found } = takeLabels(body, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
   const picked = (body.choices ?? []).filter(c => found.includes(c?.label ?? c));
-  if (!picked.length || picked.some(c => !(c.image || c.picture || c.images?.length))) return null;
+  if (!picked.length) return null;
   const key = `answer:${ticket}:${q.round}`;
   if (!db.entries(ticket, 'instruction').some(e => e.body.given === key && e.body.run === run)) return null;
   if (['note', 'instruction'].some(k => db.entries(ticket, k).some(e => e.key.startsWith(`n:${ticket}:`) && e.at >= a.at))) return null;
@@ -418,9 +469,10 @@ export function reviewYes(db, id) {
     if (q.approval) { if (choiceOf(q, a.body) !== 'Merge it') held = null; continue; }
     const shown = { ...q, ...(db.questionView?.(ticket, a.round) ?? {}) };
     const { found } = takeLabels(shown, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
-    const picked = (shown.choices ?? []).filter(c => found.includes(c?.label ?? c) && (c.image || c.picture || c.images?.length));
     const words = wordsOf(shown, a.body);
     const fixes = (shown.multi || q.picks || shown.choices?.length >= 3) && [q, shown].some(x => asksWhichFixes({ ...shown, text: x.text }) || asksMerge(x.text));
+    // A pick among fixes is a yes in words alone; a pick of a look needs the look shown.
+    const picked = (shown.choices ?? []).filter(c => found.includes(c?.label ?? c) && (fixes || c.image || c.picture || c.images?.length));
     // His pick between pictured looks is his yes to the look too (owner, 2026-12-12: "always asks me again to merge it or not
     // despite approval"). A later question that only refines that look, answered with a choice and no words, settles words he
     // gave with the pick; words there hold it again.

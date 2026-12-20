@@ -1,118 +1,254 @@
 {
- "date": "2026-12-09",
- "lines": 6851,
- "files": 49,
+ "date": "2026-12-20",
+ "lines": 18066,
+ "files": 94,
  "dependencies": 0,
  "node": "22.13",
  "license": "MIT",
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 745
+   "lines": 1258
   },
   {
    "file": "src/api.mjs",
-   "lines": 628
-  },
-  {
-   "file": "src/controller.mjs",
-   "lines": 493
-  },
-  {
-   "file": "bin/of.mjs",
-   "lines": 354
+   "lines": 914
   },
   {
    "file": "src/runner.mjs",
-   "lines": 333
+   "lines": 838
   },
   {
-   "file": "adapters/github.mjs",
-   "lines": 331
+   "file": "src/controller.mjs",
+   "lines": 826
   },
   {
-   "file": "adapters/tracker/linear.mjs",
-   "lines": 307
-  },
-  {
-   "file": "src/router.mjs",
-   "lines": 231
-  },
-  {
-   "file": "src/config.mjs",
-   "lines": 225
+   "file": "src/steps.mjs",
+   "lines": 755
   },
   {
    "file": "src/questions.mjs",
-   "lines": 221
+   "lines": 735
+  },
+  {
+   "file": "src/watch.mjs",
+   "lines": 727
+  },
+  {
+   "file": "adapters/github.mjs",
+   "lines": 547
+  },
+  {
+   "file": "bin/of.mjs",
+   "lines": 508
+  },
+  {
+   "file": "src/router.mjs",
+   "lines": 497
+  },
+  {
+   "file": "src/filing.mjs",
+   "lines": 387
+  },
+  {
+   "file": "src/picks.mjs",
+   "lines": 384
+  },
+  {
+   "file": "src/unstick.mjs",
+   "lines": 357
+  },
+  {
+   "file": "adapters/tracker/core.mjs",
+   "lines": 345
+  },
+  {
+   "file": "src/proof.mjs",
+   "lines": 329
+  },
+  {
+   "file": "src/config.mjs",
+   "lines": 317
+  },
+  {
+   "file": "src/proof-watch.mjs",
+   "lines": 276
+  },
+  {
+   "file": "src/report.mjs",
+   "lines": 259
+  },
+  {
+   "file": "adapters/agent/claude-env.mjs",
+   "lines": 252
+  },
+  {
+   "file": "src/engine.mjs",
+   "lines": 251
+  },
+  {
+   "file": "adapters/tracker/linear.mjs",
+   "lines": 245
+  },
+  {
+   "file": "adapters/agent/cli.mjs",
+   "lines": 243
+  },
+  {
+   "file": "src/proof-audit.mjs",
+   "lines": 229
+  },
+  {
+   "file": "src/posthog-watch.mjs",
+   "lines": 225
+  },
+  {
+   "file": "src/intake.mjs",
+   "lines": 224
+  },
+  {
+   "file": "src/outcome-file.mjs",
+   "lines": 210
+  },
+  {
+   "file": "src/stage.mjs",
+   "lines": 210
   },
   {
    "file": "adapters/platform/index.mjs",
-   "lines": 195
+   "lines": 200
+  },
+  {
+   "file": "src/meters.mjs",
+   "lines": 193
+  },
+  {
+   "file": "adapters/agent/worktree.mjs",
+   "lines": 187
   },
   {
    "file": "src/workflows.mjs",
    "lines": 187
   },
   {
-   "file": "adapters/agent/worktree.mjs",
+   "file": "adapters/tracker/github-issues.mjs",
+   "lines": 177
+  },
+  {
+   "file": "adapters/tracker/jira.mjs",
+   "lines": 175
+  },
+  {
+   "file": "src/proof-typed.mjs",
+   "lines": 168
+  },
+  {
+   "file": "src/filing-door.mjs",
    "lines": 167
   },
   {
-   "file": "src/steps.mjs",
+   "file": "src/pictures.mjs",
    "lines": 167
   },
   {
-   "file": "src/engine.mjs",
-   "lines": 146
+   "file": "src/screen.mjs",
+   "lines": 167
+  },
+  {
+   "file": "src/update.mjs",
+   "lines": 165
+  },
+  {
+   "file": "src/outcomes.mjs",
+   "lines": 158
   },
   {
    "file": "src/planner.mjs",
-   "lines": 146
-  },
-  {
-   "file": "adapters/agent/cli.mjs",
-   "lines": 144
+   "lines": 151
   },
   {
    "file": "src/setup.mjs",
-   "lines": 135
+   "lines": 145
   },
   {
-   "file": "src/intake.mjs",
-   "lines": 134
+   "file": "src/memory.mjs",
+   "lines": 137
+  },
+  {
+   "file": "src/choice-rules.mjs",
+   "lines": 136
+  },
+  {
+   "file": "src/faults.mjs",
+   "lines": 120
+  },
+  {
+   "file": "src/proof-look.mjs",
+   "lines": 120
   },
   {
    "file": "src/schema.mjs",
    "lines": 120
   },
   {
-   "file": "src/update.mjs",
-   "lines": 119
+   "file": "src/chat.mjs",
+   "lines": 115
   },
   {
-   "file": "src/screen.mjs",
-   "lines": 117
-  },
-  {
-   "file": "src/stage.mjs",
-   "lines": 101
-  },
-  {
-   "file": "src/outcomes.mjs",
-   "lines": 95
+   "file": "src/failure.mjs",
+   "lines": 114
   },
   {
    "file": "src/claim.mjs",
-   "lines": 91
+   "lines": 104
+  },
+  {
+   "file": "src/documents.mjs",
+   "lines": 104
+  },
+  {
+   "file": "src/impact.mjs",
+   "lines": 104
+  },
+  {
+   "file": "src/child.mjs",
+   "lines": 97
   },
   {
    "file": "adapters/accounts/index.mjs",
-   "lines": 88
+   "lines": 91
+  },
+  {
+   "file": "src/telemetry.mjs",
+   "lines": 91
+  },
+  {
+   "file": "src/layout.mjs",
+   "lines": 89
+  },
+  {
+   "file": "src/instructions.mjs",
+   "lines": 86
+  },
+  {
+   "file": "src/filing-check.mjs",
+   "lines": 83
   },
   {
    "file": "src/job-process.mjs",
-   "lines": 80
+   "lines": 82
+  },
+  {
+   "file": "src/seen-review.mjs",
+   "lines": 81
+  },
+  {
+   "file": "src/secrets.mjs",
+   "lines": 77
+  },
+  {
+   "file": "src/diagnose.mjs",
+   "lines": 76
   },
   {
    "file": "src/integrations.mjs",
@@ -123,28 +259,56 @@
    "lines": 65
   },
   {
+   "file": "adapters/tracker/local.mjs",
+   "lines": 64
+  },
+  {
+   "file": "src/release-wait.mjs",
+   "lines": 64
+  },
+  {
    "file": "adapters/agent/stream.mjs",
-   "lines": 62
+   "lines": 63
+  },
+  {
+   "file": "src/totals.mjs",
+   "lines": 63
   },
   {
    "file": "src/error-kind.mjs",
-   "lines": 54
+   "lines": 61
+  },
+  {
+   "file": "src/lanes.mjs",
+   "lines": 53
+  },
+  {
+   "file": "src/policy.mjs",
+   "lines": 53
+  },
+  {
+   "file": "src/roles.mjs",
+   "lines": 53
   },
   {
    "file": "src/restart.mjs",
    "lines": 51
   },
   {
-   "file": "adapters/tracker/local.mjs",
-   "lines": 48
+   "file": "adapters/agent/result.mjs",
+   "lines": 50
   },
   {
-   "file": "src/lanes.mjs",
-   "lines": 47
+   "file": "src/attachment-files.mjs",
+   "lines": 45
   },
   {
-   "file": "src/policy.mjs",
-   "lines": 46
+   "file": "src/ring.mjs",
+   "lines": 43
+  },
+  {
+   "file": "src/seen-build.mjs",
+   "lines": 43
   },
   {
    "file": "src/lessons.mjs",
@@ -155,16 +319,36 @@
    "lines": 40
   },
   {
+   "file": "src/agent-push.mjs",
+   "lines": 39
+  },
+  {
+   "file": "adapters/accounts/cswap.mjs",
+   "lines": 38
+  },
+  {
+   "file": "adapters/agent/presets.mjs",
+   "lines": 38
+  },
+  {
+   "file": "adapters/agent/push-guard.mjs",
+   "lines": 30
+  },
+  {
    "file": "src/webhooks.mjs",
    "lines": 29
   },
   {
-   "file": "src/child.mjs",
+   "file": "src/scheduler.mjs",
    "lines": 27
   },
   {
-   "file": "src/scheduler.mjs",
+   "file": "src/sign.mjs",
    "lines": 26
+  },
+  {
+   "file": "src/attachments.mjs",
+   "lines": 25
   },
   {
    "file": "src/strays.mjs",
@@ -175,18 +359,6 @@
    "lines": 24
   },
   {
-   "file": "adapters/agent/presets.mjs",
-   "lines": 20
-  },
-  {
-   "file": "adapters/agent/result.mjs",
-   "lines": 20
-  },
-  {
-   "file": "adapters/accounts/cswap.mjs",
-   "lines": 15
-  },
-  {
    "file": "src/drain.mjs",
    "lines": 15
   },
@@ -195,7 +367,15 @@
    "lines": 14
   },
   {
+   "file": "src/due.mjs",
+   "lines": 13
+  },
+  {
    "file": "adapters/hooks.mjs",
+   "lines": 7
+  },
+  {
+   "file": "src/quiet-sqlite.mjs",
    "lines": 7
   },
   {

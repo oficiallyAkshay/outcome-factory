@@ -15,7 +15,7 @@ export const REPORT_RUNBOOK = { id: REPORT_JOB, description: 'Write the done rep
     { id: 'report', label: 'Writing the done report', kind: 'agent', index: REPORT_INDEX, retries: 1 },
     { id: 'save', label: 'Checking and saving the report', kind: 'code', run: 'report.save', onFail: 'report', maxRedo: 1 }] };
 
-const SINCE = 'report:since', WANT = 'report:want:', SEEN = 'report:seen:';
+const SINCE = 'report:since', WANT = 'report:want:', SEEN = 'report:seen:', ASKED = 'report:constraints-asked';
 const iso = ms => (ms == null ? null : new Date(ms).toISOString());
 const cut = (s, n) => (s == null ? null : String(s).slice(0, n));
 
@@ -62,12 +62,27 @@ export function reportsMissing(db, { since = 0, teams = null, parentJob = 'revie
   const asked = new Set(db.pendingEvents().filter(e => e.type === 'report').map(e => e.ticket));
   return db.tickets()
     .filter(t => isOutcome(t, parentJob) && settled(t) && (!teams || teams.includes(t.team ?? t.source)))
-    .map(t => { const r = db.report(t.id); return { t, errors: r ? validate('report', r) : null, close: lastClose(db, t.id) }; })
+    .map(t => { const r = db.report(t.id); return { t, errors: r ? [...validate('report', r), ...leftOut(db, t, r)] : null, close: lastClose(db, t.id) }; })
     .filter(({ errors, close }) => (!errors || errors.length) && close && close.at >= since)
     .sort((a, b) => a.close.at - b.close.at)
     .map(({ t, errors, close }) => ({ id: t.id, kind: kindOf(t), stage: t.stage, intent: t.intent, closed: iso(close.at),
       ...(errors && { invalid: errors.slice(0, 3).map(e => `${e.path}: ${e.message}`) }),
       queued: writing.has(t.id) || asked.has(t.id) || db.kv(`${WANT}${t.id}`) !== null }));
+}
+
+// A saved report that leaves out an order of the outcome (a report saved before it listed constraints) fails the backfill's check.
+const leftOut = (db, t, r) => {
+  const n = unsaid(r, { orders: ownerOrders(db, t) }).length;
+  return n ? [{ path: '$.constraints', message: `leaves out ${n} of the outcome's constraints` }] : [];
+};
+
+// Once: ask again for each saved report that leaves out a constraint of its outcome, so past reports get their Constraints.
+export function askConstraints(db, opts) {
+  if (db.kv(ASKED)) return 0;
+  const due = reportsMissing(db, opts).filter(m => !m.queued && m.invalid?.some(x => x.startsWith('$.constraints:')));
+  for (const m of due) wantReport(db, m.id);
+  db.kv(ASKED, String(due.length));
+  return due.length;
 }
 
 // A report run started for this outcome: this close is taken, and an ask by id is spent.
@@ -104,9 +119,36 @@ export function reportData(db, ticket) {
     alarms: db.alarms(t.id).map(a => ({ text: cut(a.text, 500), count: a.count })),
     reviews: reviews.slice(-20),
     questions: said('question').slice(-20), answers: said('answer').slice(-20),
+    orders: ownerOrders(db, t),
     report: db.report(t.id),
     database: db.file ? `file:${db.file}?mode=ro` : null,
   };
+}
+
+// The owner's orders on the outcome and its child tickets: each ruling of the outcome's ticket text (its "## Rulings" bullets),
+// then each note of his the engine read as an instruction (src/questions.mjs, takeNote), oldest first. `text` is the order in
+// plain words, `words` his own note. Each is a constraint of the done report.
+export function ownerOrders(db, t) {
+  const notes = [t, ...db.children(t.id)].flatMap(x => db.entries(x.id, 'instruction')
+    .filter(e => e.key.startsWith(`n:${x.id}:`) && e.body?.text)
+    .map(e => ({ ticket: x.id, at: iso(e.at), text: cut(e.body.text, 500), words: cut(e.body.note, 1500) })));
+  const all = [...rulings(t.body).map(text => ({ ticket: t.id, at: null, text: cut(text, 500), words: null })), ...notes];
+  return all.filter((o, i) => all.findIndex(x => x.text === o.text) === i);
+}
+
+// The bullets of a ticket text's "## Rulings" sections, in plain words: a nested bullet joins its parent, a link keeps its text.
+export function rulings(body) {
+  const out = [];
+  let on = false;
+  for (const line of String(body ?? '').split('\n')) {
+    if (/^#{1,6}\s/.test(line)) { on = /^##\s+Rulings\b/i.test(line); continue; }
+    if (!on || !line.trim()) continue;
+    const top = /^[*-]\s+(.*)/.exec(line);
+    if (top) out.push(top[1]);
+    else if (/^\s+\S/.test(line) && out.length) out[out.length - 1] += ` ${line.trim().replace(/^[*-]\s+/, '')}`;
+    else on = false;
+  }
+  return out.map(x => x.replace(/\[([^\]]*)\]\(<?[^)>]*>?\)/g, '$1').replace(/\\([[\]_*`])/g, '$1').replace(/\*\*/g, '').trim()).filter(Boolean);
 }
 
 // Check the agent's report and save it. A bad one goes back to the agent with each reason while a redo is left (the step's
@@ -139,17 +181,67 @@ export function mendTexts(r) {
   return r;
 }
 
+// The Work block's six counts, in the design's order, read from the board when the report is saved (the agent's own counts are
+// replaced: one report showed Tickets, Pull requests and Runs). Filed on the way: a child an engine run filed while the outcome ran
+// (a later review round, a proof or finding watch, a chat ask), not one of the plan's: those filed by `outcome:` and `file:` keys, or,
+// with none, by the first review round that filed (an outcome with no plan gets its first tickets there). Factory fixes: the report's
+// own fixes list, so the count matches its tab. New outcomes filed: by the outcome or any of its child tickets.
+export function workCounts(db, t, r) {
+  const kids = db.children(t.id).filter(k => !isGate(k)), ids = new Set(kids.map(k => k.id));
+  const made = db.entries(t.id, 'made').filter(e => ids.has(e.body?.id) && !e.key.endsWith(':outcome'));
+  const runOf = e => /^made:(.+):\d+$/.exec(e.key)?.[1];
+  const first = made.some(e => /^(outcome|file):/.test(e.key)) ? null : made.map(runOf).find(Boolean);
+  const filed = new Set(made.filter(e => !/^(outcome|file):/.test(e.key) && (!first || runOf(e) !== first)).map(e => e.body.id));
+  const outcomes = db.filedOutcomes();
+  return {
+    ticketsDone: kids.filter(k => k.stage === 'done').length,
+    filed: filed.size,
+    fixes: Array.isArray(r.fixes) ? r.fixes.length : 0,
+    reviews: db.runsOf(t.id).filter(x => x.job === t.job && x.job !== REPORT_JOB).length,
+    cancelled: kids.filter(k => k.intent === 'cancelled' && k.stage !== 'done').length,
+    outcomesFiled: new Set([t.id, ...ids].flatMap(id => (outcomes.get(id) ?? []).map(o => o.id))).size,
+  };
+}
+
+const NOT_CHECKED = 'Not checked: the report did not say whether this held.';
+// The orders the report's constraints leave out, matched on the order's text.
+const unsaid = (r, want) => {
+  const listed = new Set((Array.isArray(r.constraints) ? r.constraints : []).map(c => c?.text));
+  return (want.orders ?? []).filter(o => !listed.has(o.text));
+};
+
+// The building time of the header: how long the outcome's runs and its child tickets' runs worked, from each start to its end,
+// overlaps counted once (runs side by side are one stretch of building), so it never exceeds the time the outcome took. A run not
+// ended counts to now. The report's own runs are left out.
+export function buildingMs(db, t) {
+  const spans = [t, ...db.children(t.id)].flatMap(x => db.runsOf(x.id)).filter(r => r.job !== REPORT_JOB && r.started != null)
+    .map(r => [r.started, r.ended ?? db.now()]).sort((a, b) => a[0] - b[0]);
+  let total = 0, end = -Infinity;
+  for (const [s, e] of spans) { if (e > end) { total += e - Math.max(s, end); end = e; } }
+  return total;
+}
+
+// What the engine reads from the board into a report, on save and each time it opens: the Work counts and the building time.
+export const boardFacts = (db, t, r) => ({ work: workCounts(db, t, r), buildingMs: buildingMs(db, t) });
+
 export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
   const want = outputs.data ?? {};
+  const sid = key.slice(run.length + 1);
+  const used = () => db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).length;
   const r = outputs[step.from ?? 'report']?.report;
   let errors;
   if (!r || typeof r !== 'object' || Array.isArray(r)) errors = ['$.report: missing; give the report as the "report" object of your RESULT line'];
   else if (r.outcome !== ticket.id) errors = [`$.report.outcome: must be ${ticket.id}`];
   else if (want.kind && r.kind !== want.kind) errors = [`$.report.kind: must be ${want.kind} (the outcome is ${want.stage})`];
   else if (r.kind === 'full' && !(r.impact?.length > 0)) errors = ['$.report.impact: a full report gives at least one impact measure'];
+  else if (unsaid(r, want).length && used() < (step.maxRedo ?? 1))
+    errors = unsaid(r, want).map(o => `$.report.constraints: the owner's order "${o.text}" is not listed; give it as {"text":"${o.text}","result":"<whether it held, and why, in one line>"}`);
   else {
     try {
       mendTexts(r);
+      // An order still left out after the send-back is listed as not checked, so the section never drops one.
+      if (unsaid(r, want).length) r.constraints = [...(Array.isArray(r.constraints) ? r.constraints : []), ...unsaid(r, want).map(o => ({ text: o.text, result: NOT_CHECKED }))];
+      Object.assign(r, boardFacts(db, db.ticket(ticket.id) ?? ticket, r));
       db.saveReport(r);
       db.clearAlarm(`report:${ticket.id}`);
       return { saved: true, kind: r.kind };
@@ -158,9 +250,7 @@ export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
       errors = e.errors.map(x => (typeof x === 'string' ? x : `${x.path}: ${x.message}`));
     }
   }
-  const sid = key.slice(run.length + 1);
-  const used = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).length;
-  if (used >= (step.maxRedo ?? 1)) {
+  if (used() >= (step.maxRedo ?? 1)) {
     db.alarm({ key: `report:${ticket.id}`, ticket: ticket.id, text: `The done report of ${ticket.id} was refused twice and is not saved: ${errors.join('; ').slice(0, 800)}. Run \`outcome-factory report ${ticket.id}\` to write it again.` });
     return { saved: false, errors };
   }

@@ -1,0 +1,1 @@
+What you approved now merges without a second question. A fix you ruled on merges once its checks pass, also when it changes a screen, and a pick of fixes counts as your yes with or without pictures. You are asked again only when you wrote words that ask for changes, or the ticket itself asks for your look; that question now suggests "Merge it".

@@ -12,9 +12,12 @@ import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFault
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
-import { ringOf, ringText } from './ring.mjs';
+import { ringOf, ringText, waitLink } from './ring.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
+import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
+import { diagnose, fileFix } from './diagnose.mjs';
+import { releaseAsk, releaseCame } from './release-wait.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -162,7 +165,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (before === e.head && !db.entrySeq(key)) {
             await (adapters.githubFor?.(ticket) ?? adapters.github).rerunFailed(e.pr);
             db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { rerun: e.pr, before, after: e.head } });
-            db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null);
+            db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : null);
             return { state: 'waiting', step: sid };
           }
         }
@@ -177,7 +180,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         return failStep(db, run, sid, e, rules.classes);
       }
-      if (!met) { db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null); return { state: 'waiting', step: sid }; }
+      // What the wait last read (ctx.said: its pull request and what it waits for) stays on the step for the explainer.
+      if (!met) { db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : null); return { state: 'waiting', step: sid }; }
       db.setStep(run, sid, 'done', true); outputs[step.id] = true; continue;
     }
     // A step that ended with findings waits for the owner's picks: the answer files them, then the step ends with its own output.
@@ -255,6 +259,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       const a = db.entries(ticket.id, 'answer').find(x => x.round === prior.output.asked);
       if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${prior.output.asked}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text) } });
     }
+    // A step that waited for a self-updating tool's release (src/release-wait.mjs) is told what the updater pass read, and asks no second wait.
+    const released = prior?.state === 'waiting' && prior.output?.release?.read !== undefined ? prior.output.release : null;
+    if (released) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `release:${run}:${sid}`, body: { text: releaseCame(released) } });
     let tries = 0;
     const dirOf = async () => adapters.agent?.dir?.({ run, ticket });
     // Findings held while the agent was asked for their pictures: a second pass that fails or reports none never loses them.
@@ -341,6 +348,24 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             const text = `pull request ${open.join(', ')} is not merged, and this ticket's job is to take it to merge`;
             if (refuse(`not-merged:${run}:${sid}`, `You ended "done", but ${text}. The ticket is done only once it is merged. Take it to merge; if it waits on a check, a review or the owner, end "waiting" or "blocked" with why, never "done".`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(text), { kind: 'fatal' }), rules.classes);
+          }
+        }
+        // A build of something the owner sees ends with screenshots of the built app, and a mock comparison when the outcome has an
+        // approved mock (src/seen-build.mjs): a done without them goes back once, then the run ends blocked. A redo in the same run
+        // (a fix for a failed check) keeps the screenshots the step already gave: they are given once.
+        const gave = db.runInputs(run).some(i => i.step === step.id && i.role === 'screens');
+        const pushAt = step.kind === 'agent' && out?.status === 'done' && out.noChange !== true && !Array.isArray(out.findings) ? runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push') : null;
+        if (pushAt) {
+          const live = db.ticket(ticket.id) ?? ticket;
+          // A file list that cannot be read (no repository, git fails) sends nothing back: only the build's own "seen" counts then.
+          const files = out.seen === true ? null : await (async () => (adapters.githubFor?.(live) ?? adapters.github)?.changedFiles?.({ branch: pushAt.branch ?? out.branch ?? branchFor(ticket.id, adapters.agent?.branchPrefix), base: pushAt.base, cwd: pushAt.cwd }))().catch(() => null);
+          if (seenChange(out, files)) {
+            const { lacks, screens } = seenFaults(db, await dirOf(), out, hasMock(db, live));
+            if (lacks.length && !gave) {
+              if (refuse(`seen-build:${run}:${sid}`, SEEN_BACK(lacks))) continue;
+              return failStep(db, run, sid, Object.assign(new Error(`blocked: the build changes something the owner sees and ended without ${lacks.join(' and ')} after it was sent back once`), { kind: 'fatal', shape: true }), rules.classes);
+            }
+            if (!lacks.length) db.recordInputs(run, step.id, { screens: JSON.stringify({ screens, mock: out.mock ?? [] }) });
           }
         }
         // The findings are read before the output is cut to its cap: the question holds their full text.
@@ -443,22 +468,33 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (refuse(`wait-stream:${run}:${sid}`, `${loose.join(', ')} is in no work stream, so nothing would ever run it and this wait would never end. In the tracker, set its parent to ${under}, then send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${loose.join(', ')}, which no work stream runs`), { kind: 'fatal', shape: true }), rules.classes);
           }
-          // Nor a wait that would make outcomes wait on each other (live, 2026-12-19: a run's wait closed a ring across outcomes).
+          // A ticket it needs under another outcome links the two outcomes, so the whole outcome waits (src/ring.mjs waitLink); inside
+          // one outcome the ticket waits on it. Nor a wait that would make outcomes wait on each other (live, 2026-12-19: a run's wait
+          // closed a ring across outcomes).
           let held = db.tickets();
+          const links = [];
           for (const b of on) {
-            const ring = ringOf(held, ticket.id, b);
+            const l = waitLink(held, ticket.id, b);
+            if ((held.find(x => x.id === l.waiter)?.blockers ?? []).includes(l.blocker)) { links.push(l); continue; }
+            const ring = ringOf(held, l.waiter, l.blocker);
             if (ring) {
               if (refuse(`wait-ring:${run}:${sid}`, `This ticket cannot wait on ${b}: ${ringText(ring)}, so neither could finish. The step that needs ${b} belongs under the later outcome: end with another status and say so, then send the whole RESULT line again.`)) { held = null; break; }
               return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${b}, and ${ringText(ring)}`), { kind: 'fatal', shape: true }), rules.classes);
             }
-            held = held.map(x => (x.id === ticket.id ? { ...x, blockers: [...(x.blockers ?? []), b] } : x));
+            links.push(l);
+            held = held.map(x => (x.id === l.waiter ? { ...x, blockers: [...(x.blockers ?? []), l.blocker] } : x));
           }
           if (!held) continue;
-          for (const b of on) await adapters?.tracker?.block?.(b, ticket.id);
-          const cur = db.ticket(ticket.id);
-          db.upsertTicket({ id: ticket.id, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), ...on])] });
-          db.addEntry({ ticket: ticket.id, kind: 'note', key: `waits:${run}:${sid}`, body: { text: `Waits for ${on.join(', ')}${e.waiting.reason ? `: ${String(e.waiting.reason).slice(0, 500)}` : ''}` } });
-          db.setStep(run, sid, 'done', { waitsOn: on });
+          for (const l of links) {
+            const cur = db.ticket(l.waiter);
+            if ((cur.blockers ?? []).includes(l.blocker)) continue;
+            await adapters?.tracker?.block?.(l.blocker, l.waiter);
+            db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] });
+          }
+          const whole = links.filter(l => l.waiter !== ticket.id).map(l => `${l.waiter} waits on ${l.blocker}`);
+          const outcomeNote = whole.length ? `. A ticket it needs sits under another outcome, so the whole outcome waits: ${[...new Set(whole)].join(', ')}` : '';
+          db.addEntry({ ticket: ticket.id, kind: 'note', key: `waits:${run}:${sid}`, body: { text: `Waits for ${on.join(', ')}${e.waiting.reason ? `: ${String(e.waiting.reason).slice(0, 500)}` : ''}${outcomeNote}` } });
+          db.setStep(run, sid, 'done', { waitsOn: on, ...(whole.length ? { links } : {}) });
           return { state: 'withdrawn', step: sid, on };
         }
         // The work belongs in another repository: the ticket takes that repo label (here and in the tracker) and the run is withdrawn,
@@ -478,6 +514,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `moved:${run}:${sid}`, body: { text: `Moved from ${ticket.repo ?? 'no repository'} to ${to}${e.moved.reason ? `: ${String(e.moved.reason).slice(0, 500)}` : ''}` } });
           db.setStep(run, sid, 'done', { movedTo: to });
           return { state: 'withdrawn', step: sid, moved: to };
+        }
+        // A question of how a version of a self-updating tool reaches its machine is no question: the step waits for the next
+        // updater pass (src/release-wait.mjs), which reads the version back and resumes it. Nothing is posted.
+        const release = e?.blocked && step.kind === 'agent' && !released ? releaseAsk(e.question, rules.updaters) : null;
+        if (release) {
+          db.addEntry({ ticket: ticket.id, kind: 'note', key: `waits-release:${run}:${sid}`, body: { text: `Waits for ${release.tool} ${release.version} on ${release.machine}: its updater brings it, so nothing is asked. ${String(e.question.text).slice(0, 300)}` } });
+          db.setStep(run, sid, 'waiting', { release, question: e.question.text });
+          return { state: 'waiting', step: sid, release };
         }
         if (e?.blocked && e.question?.text) {
           const { files = [], attachments: kept = [], lost = [], ...q } = e.question;
@@ -500,7 +544,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const names = attached.map(a => a.name);
           const shown = clean.list.map(c => pictured(db, dir, c, names));
           // A plain word stays a plain word: the choice rules let a "Yes" / "No" pair go without descriptions.
-          q.choices = shown.map((c, i) => (typeof given[i] === 'string' ? given[i] : { label: c.label, ...(c.description ? { description: c.description } : {}), ...(c.image ? { image: c.image } : {}), ...(c.images ? { images: c.images } : {}) }));
+          q.choices = shown.map((c, i) => (typeof given[i] === 'string' ? given[i] : { label: c.label, ...(c.description ? { description: c.description } : {}), ...(c.undoable === true ? { undoable: true } : {}), ...(c.needsOwner === true ? { needsOwner: true } : {}), ...(c.image ? { image: c.image } : {}), ...(c.images ? { images: c.images } : {}) }));
           const attachments = [...new Map([...attached.filter(a => !gone.has(a.name)), ...shown.flatMap(c => [c.picture, ...(c.pictures ?? [])]).filter(Boolean)].map(a => [`${a.hash}:${a.name}`, a])).values()];
           // A question needs a recommendation and its evidence (ask refuses a bare one). A blocked agent without them gets
           // one retry that says what is missing; a second bare question fails the step with that reason.
@@ -629,6 +673,23 @@ function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head,
   return { state: 'waiting', step: sid, redo: to };
 }
 
+// The engine acts on a diagnosed cause: a known fix (a conflicting branch is rebased by the build, once a run) sends the run back to
+// its build with the cause named; an engine cause, and a known fix that did not hold, files a fix ticket that the ticket waits on.
+// Null when it cannot act (an owner's cause, no tracker or no outcome to file in): the caller asks him.
+async function actOn(db, { ticket, run, sid, error, runbook, found }, adapters, rules) {
+  if (found.where === 'owner') return null;
+  if (found.where === 'rebase') {
+    const step = runbook.steps.find(s => `${runbook.id}/${s.id}` === sid);
+    const to = step && (step.onConflict ?? runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent')?.id);
+    const back = to && redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, owner: `diagnosed:${run}:${sid}:${found.kind}`,
+      text: `The step "${step.id}" broke. Cause: ${found.cause}. Fetch origin, rebase this branch on origin/main and resolve the conflicts. Then run the repository's full test command and fix what fails before you commit.` });
+    if (back) return back;
+    found = { ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };
+  }
+  const fix = await fileFix(db, { ticket, run, sid, error, found }, adapters, rules);
+  return fix ? { state: 'withdrawn', step: sid, on: [fix] } : null;
+}
+
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction. Only a cancel ends as cancelled:
 // any other move applies to a running run in the same statement, so a cancel that lands after the last check is never turned back.
 export function finishRun(db, id, state) {
@@ -692,7 +753,12 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
     if (res.state === 'failed' && !res.dropped && !cancelled && !lost) {
       sid = res.step ?? db.runSteps(runId).filter(s => ['failed', 'running'].includes(s.state)).at(-1)?.id ?? `${runbook.id}/${runbook.steps[0]?.id}`;
       const adapters = engine.adapters?.tracker ? { ...engine.adapters, tracker: engine.adapters.tracker.forDb?.(db) ?? engine.adapters.tracker } : engine.adapters;
-      res = await askFailure(db, { ticket: ticket.id, run: runId, sid, error: res.error, kind: res.kind, class: res.class, failed: res.failed, shape: res.shape }, adapters, engine.rules);
+      // The break is diagnosed from the run's record first (src/diagnose.mjs): an engine cause files a fix and waits on it, a known
+      // fix runs, and only a cause in his classes, or none found, asks him; his question names the cause.
+      const at = { ticket: ticket.id, run: runId, sid, error: res.error, kind: res.kind, class: res.class, failed: res.failed, shape: res.shape };
+      const found = diagnose(db, at);
+      res = (found && await actOn(db, { ...at, runbook, found }, adapters, engine.rules))
+        ?? await askFailure(db, { ...at, cause: found?.cause }, adapters, engine.rules);
     }
   } catch (e) {
     if (isLocalFault(e)) { try { raw.interruptSteps(runId); } catch {} throw e; }

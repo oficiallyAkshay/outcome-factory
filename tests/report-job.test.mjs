@@ -12,7 +12,8 @@ import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { builtins } from '../src/steps.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { REPORT_RUNBOOK, REPORT_JOB, wantReport, reportsMissing } from '../src/report.mjs';
+import { REPORT_RUNBOOK, REPORT_JOB, wantReport, reportsMissing, rulings } from '../src/report.mjs';
+import { filed } from './fixtures/filed.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -73,6 +74,100 @@ test('an outcome that closes as met gets a saved full report with at least one i
   assert.equal(db.runsOf('G').filter(x => x.job === REPORT_JOB).length, 1);
 });
 
+test('the saved report\'s work block holds the six counts of the design, read from the board, never the agent\'s own counts', async () => {
+  const fixes = [{ text: 'The engine reads the list once.' }, { text: 'A copy raises an alarm.' }];
+  const { db, c } = world([id => ({ ...full(id), work: { tickets: 9, pullRequests: 9, runs: 9 }, fixes })]);
+  await c.tick();
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'C1', source: 's', parent: 'G', title: 'Publish [package-out]', job: 'build', intent: 'open', line: 1 });
+  db.upsertTicket({ id: 'C2', source: 's', parent: 'G', title: 'Drop the old page', job: 'build', intent: 'cancelled' });
+  db.upsertTicket({ id: 'C3', source: 's', parent: 'G', title: 'Fix the readme', job: 'build', intent: 'open', line: 1 });
+  db.addEntry({ ticket: 'G', kind: 'made', key: 'made:r1:0', body: { id: 'C1' } }); // the first review round files the start plan
+  db.addEntry({ ticket: 'G', kind: 'made', key: 'made:r2:0', body: { id: 'C3' } }); // a later round files on the way
+  db.upsertTicket({ id: 'N', source: 's', title: 'A new outcome', body: BODY, job: 'review', intent: 'held' });
+  db.addEntry({ ticket: 'C1', kind: 'made', key: 'outcome:C1:outcome', body: { id: 'N' } }); // a new outcome a child filed
+  assert.ok(await drive(c, db, () => db.report('G')), 'a report is saved');
+  const reviews = db.runsOf('G').filter(r => r.job === 'review').length;
+  assert.ok(reviews >= 1);
+  assert.deepEqual(db.report('G').work, { ticketsDone: 2, filed: 1, fixes: 2, reviews, cancelled: 1, outcomesFiled: 1 });
+});
+
+test('an owner order on the outcome or a child ticket is a constraint of the saved report, with whether it held, and the API returns it', async () => {
+  // The fake agent says each order it was given held (it runs after `seen` holds the data it was given).
+  const held = id => ({ ...full(id), constraints: (seen.at(-1).orders ?? []).map(o => ({ text: o.text, result: `Held: ${o.ticket} kept to it.` })) });
+  const { db, c, seen } = world([held]);
+  await c.tick();
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'C1', source: 's', parent: 'G', title: 'Publish [package-out]', job: 'build', intent: 'open', line: 1 });
+  db.addEntry({ ticket: 'G', kind: 'instruction', key: 'n:G:1', body: { text: 'Keep the old command working.', note: 'keep the old cmd pls' } });
+  db.addEntry({ ticket: 'C1', kind: 'instruction', key: 'n:C1:2', body: { text: 'Add no new package.', note: 'no new deps' } });
+  db.addEntry({ ticket: 'G', kind: 'instruction', key: 'redo:r:s:1', body: { text: 'An engine send-back, not an order.' } });
+  assert.ok(await drive(c, db, () => db.report('G')), 'a report is saved');
+  assert.deepEqual(seen.at(-1).orders.map(o => [o.ticket, o.text]), [['G', 'Keep the old command working.'], ['C1', 'Add no new package.']]);
+  const want = [{ text: 'Keep the old command working.', result: 'Held: G kept to it.' }, { text: 'Add no new package.', result: 'Held: C1 kept to it.' }];
+  assert.deepEqual(db.report('G').constraints, want);
+  const srv = createApi(db, { impactReaders: { npm: async () => 12, github: async () => 1, runlog: async () => 1 } }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  try {
+    const got = await (await fetch(`http://127.0.0.1:${srv.address().port}/api/reports/G`)).json();
+    assert.deepEqual(got.constraints, want);
+  } finally { srv.close(); }
+});
+
+test('an owner order the report leaves out is sent back once, then saved as a constraint the report did not check', async () => {
+  const { db, c } = world([full]);
+  await c.tick();
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'C1', source: 's', parent: 'G', title: 'Publish [package-out]', job: 'build', intent: 'open', line: 1 });
+  db.addEntry({ ticket: 'G', kind: 'instruction', key: 'n:G:1', body: { text: 'Keep the old command working.', note: 'keep the old cmd pls' } });
+  assert.ok(await drive(c, db, () => db.report('G')), 'a report is saved');
+  assert.ok(db.entries('G', 'instruction').some(e => e.key.startsWith('redo:') && /Keep the old command working/.test(e.body.text)), 'the agent is told the order it left out');
+  assert.deepEqual(db.report('G').constraints, [{ text: 'Keep the old command working.', result: 'Not checked: the report did not say whether this held.' }]);
+});
+
+const RULED = `${BODY}\n\n## Rulings (owner, 2026-12-11)\n\n* Reports are saved in the engine's database.\n* The Chat tab uses [the AI SDK](<https://example.com/x>) parts:\n  * not built from scratch.\n\n## Design\n\n* Not a ruling.`;
+
+test('the rulings of the outcome\'s ticket text are its constraints, in plain words, with nested bullets joined', () => {
+  assert.deepEqual(rulings(RULED), ["Reports are saved in the engine's database.", 'The Chat tab uses the AI SDK parts: not built from scratch.']);
+  assert.deepEqual(rulings('## Rulings\n- Keep \\[it\\] **here**.\nSummary line.\n- Not a bullet of the section.'), ['Keep [it] here.']);
+  assert.deepEqual(rulings(BODY), []);
+});
+
+test('a saved report that leaves out a constraint is asked for again once, and its new report lists each constraint with whether it held', async () => {
+  // Live, 0 of 164 saved reports had constraints: each was written before the writer listed them (pull request 410).
+  const held = id => ({ ...full(id), constraints: (seen.at(-1).orders ?? []).map(o => ({ text: o.text, result: 'Held.' })) });
+  const { db, c, seen } = world([held]);
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: RULED, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'G', source: 's', intent: 'closed' });
+  db.upsertTicket({ id: 'H', source: 's', title: 'No rulings', body: BODY, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'H', source: 's', intent: 'closed' });
+  db.saveReport(full('G')); db.saveReport(full('H'));
+  assert.deepEqual(reportsMissing(db).map(m => [m.id, m.invalid]), [['G', ["$.constraints: leaves out 2 of the outcome's constraints"]]]);
+  assert.ok(await drive(c, db, () => db.report('G').constraints), 'the report is written again');
+  assert.deepEqual(db.report('G').constraints.map(x => x.text), rulings(RULED));
+  assert.equal(db.report('H').constraints, undefined, 'a report with nothing left out is not written again');
+  assert.deepEqual(reportsMissing(db), []);
+  db.saveReport(full('G')); // a later report that leaves them out again is not asked for again by itself
+  await c.tick(); await c.settle();
+  assert.equal(db.runsOf('G').filter(x => x.job === REPORT_JOB).length, 1);
+});
+
+test('the saved report holds the building time of its runs, read from the board, and the release the agent found', async () => {
+  const rel = [{ package: 'pkg', version: '0.1.0' }];
+  const { db, c } = world([id => ({ ...full(id), buildingMs: 1, changed: { ...full(id).changed, releases: rel } })]);
+  await c.tick();
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'C1', source: 's', parent: 'G', title: 'Publish [package-out]', job: 'build', intent: 'open', line: 1 });
+  assert.ok(await drive(c, db, () => db.report('G')), 'a report is saved');
+  const runs = ['G', 'C1'].flatMap(id => db.runsOf(id)).filter(r => r.job !== REPORT_JOB);
+  assert.ok(runs.length >= 2 && runs.every(r => r.ended != null));
+  const r = db.report('G');
+  assert.equal(typeof r.buildingMs, 'number');
+  assert.ok(r.buildingMs !== 1, 'the agent\'s own value is replaced by the board\'s');
+  assert.ok(r.buildingMs <= Math.max(...runs.map(x => x.ended)) - Math.min(...runs.map(x => x.started)));
+  assert.deepEqual(r.changed.releases, rel);
+});
+
 test('a cancelled outcome gets a saved short report with no impact', async () => {
   const { db, c, seen } = world([short]);
   await c.tick();
@@ -94,6 +189,7 @@ test('a report in a bad shape is sent back once, and the corrected one is saved'
   const { db, c, calls } = world([bad, full]);
   await c.tick();
   db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  filed(db, 'G');
   assert.ok(await drive(c, db, () => db.report('G')));
   assert.equal(calls(), 2);
   const back = db.entries('G', 'instruction').find(e => e.key.startsWith('redo:'));
@@ -118,6 +214,7 @@ test('a report that is bad twice raises an alarm and is never saved', async () =
     const { db, c, calls } = world([bad]);
     await c.tick();
     db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+    filed(db, 'G');
     assert.ok(await drive(c, db, () => db.runsOf('G').some(x => x.job === REPORT_JOB && x.state === 'done')));
     assert.equal(calls(), 2, 'one retry');
     assert.equal(db.report('G'), null, 'nothing saved');
@@ -131,6 +228,7 @@ test('the report job runs again for one outcome id through the event, the API ro
   const { db, c } = world([id => ({ ...full(id), achieved: 'First.' }), id => ({ ...full(id), achieved: 'Again.' })]);
   await c.tick();
   db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  filed(db, 'G');
   assert.ok(await drive(c, db, () => db.report('G')));
   assert.equal(db.report('G').achieved, 'First.');
   // The API refuses an open outcome and an unknown id, and queues a closed one.

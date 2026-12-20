@@ -11,8 +11,8 @@
 //  - An invalid plan goes back to the same review step once (a re-ask); after that the deterministic fallback files the request.
 import { validate } from './schema.mjs';
 import { isGate, settled } from './router.mjs';
-import { doneWhenDetail } from './stage.mjs';
-import { readProof, producerFault, cadenceFault } from './proof.mjs';
+import { doneWhenDetail, deriveKey, titleKeys } from './stage.mjs';
+import { readProof, producerFault, cadenceFault, readAfter, afterFault } from './proof.mjs';
 
 export const AUDIT_PREFERENCE = {
   source: 'audit-pick', shape: 'per-repo',
@@ -107,7 +107,7 @@ export function reuseRefusal(db, id, { allowed, skip = [] } = {}) {
 export const LINE_WORDS = 8;
 const CODE = /`|https?:\/\/|\b(?:curl|grep|npx|shasum|jq)\b|\s--?[a-z][\w-]*\b|(?:^|\s)(?:[\w.-]+\/)+[\w.-]+/i;
 export function lineFault(l) {
-  const [title = '', ...rest] = String(l ?? '').split('\n'), t = title.trim(), detail = rest.join(' ').trim();
+  const [title = '', ...rest] = String(l ?? '').split('\n'), t = title.replace(/\s*\[[a-z0-9][a-z0-9-]*\]\s*$/, '').trim(), detail = rest.join(' ').trim(); // a line's own [key] is no word
   const words = t.split(/\s+/).filter(Boolean).length;
   if (words > LINE_WORDS) return `the line title "${t.slice(0, 60)}" has ${words} words; give a short plain title of at most ${LINE_WORDS} words (2 to 5 is best), then a line break and one sentence of detail`;
   if (CODE.test(t) || CODE.test(detail)) return `the line "${t.slice(0, 60)}" holds a command, path, URL or file name; say in plain words what the owner sees, and put the check in a ticket's \`done\``;
@@ -115,7 +115,8 @@ export function lineFault(l) {
 }
 
 // ticketOf (optional): the engine's ticket by id, so a Proof row that names a producing ticket names one the engine knows and is open.
-export function planErrors(plan, { root = true, ticketOf } = {}) {
+// machines (optional, the config's filing.machines): the machines the engine reads a source on (src/proof.mjs producerFault).
+export function planErrors(plan, { root = true, ticketOf, machines } = {}) {
   const errors = validate('plan', plan).map(e => `${e.path}: ${e.message}`);
   if (errors.length) return errors;
   let n = 0;
@@ -134,16 +135,31 @@ export function planErrors(plan, { root = true, ticketOf } = {}) {
     if (node.children?.length) for (const [i, l] of (node.lines ?? []).entries()) { const why = lineFault(l); if (why) errors.push(`${at}.lines[${i}]: ${why}`); }
     // A proof nothing would produce is refused at filing (owner, 2026-12-19): its line could only pass if someone happened to post.
     for (const [i, l] of (node.lines ?? []).entries()) {
-      const { proof } = readProof(String(l ?? '')), none = proof && producerFault(proof, { ticketOf });
+      const { proof } = readProof(String(l ?? '')), none = proof && producerFault(proof, { ticketOf, machines });
       if (none) errors.push(`${at}.lines[${i}]: the Proof row has no producer: ${none}`);
       // A long window or a sparse check is refused unless the row gives its reason (owner, 2026-12-19).
       const slow = cadenceFault(proof);
       if (slow) errors.push(`${at}.lines[${i}]: the Proof row ${slow}`);
     }
+    // A new head's After rows name its own lines by key, with no ring (an added line on a reused outcome may name a line it already has).
+    if (node.children?.length && !node.reuse) for (const f of afterFaults(node.lines ?? [])) errors.push(`${at}.lines[${f.i}]: the After row cannot stand: ${f.why}`);
   };
   if (root && !plan.children?.length) errors.push('$: the plan has no children');
   walk(plan, 1, '$');
   return errors;
+}
+
+// The After rows of a head's plan lines that cannot stand: { i, why }. Each line's key is its own `[key]`, else the one the engine
+// will stamp from its first words (src/stage.mjs stampKeys), so a row may name either.
+export function afterFaults(lines) {
+  const own = lines.map(l => titleKeys(String(l ?? '').split('\n')[0]).at(-1) ?? null), taken = new Set(own.filter(Boolean));
+  const keyed = lines.map((l, i) => {
+    const key = own[i] ?? deriveKey(String(l ?? '').split('\n')[0].replace(/\s*\[[^\]]*\]\s*$/, ''), taken);
+    taken.add(key);
+    const a = readAfter(String(l ?? ''));
+    return { line: i + 1, key, after: a.reason ? null : a.after.length ? a.after : null, reason: a.reason };
+  });
+  return keyed.flatMap((l, i) => (l.reason ? [{ i, why: l.reason }] : l.after ? [afterFault(keyed.map(x => (x.line === l.line ? { ...x, after: null } : x)), l.line, l.after)].filter(Boolean).map(why => ({ i, why })) : []));
 }
 
 export const planLeaves = node => (node.children?.length ? node.children.flatMap(planLeaves) : [node]);
