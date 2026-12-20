@@ -1,7 +1,8 @@
 // The proof scheduler: plain code on the engine's tick that decides when a proof is due, and lists the outcomes with due proofs.
 // Starting the session that checks them is not done here; a check that ends calls checkEnded.
-//   - Only unlocked proofs of open outcomes count. A proof is locked while a build ticket under its line is not done; it unlocks
-//     when the last one is, and the unlock time is kept (a ticket filed under the line later locks it again).
+//   - Only unlocked proofs of open outcomes count. A proof is locked while a build ticket under its line is open (the engine's one
+//     lock rule, src/proof-look.mjs lockOn); it unlocks when the last one is done, and the unlock time is kept (a ticket filed under
+//     the line later locks it again).
 //   - Clock: due when its clock time comes, counted from the unlock ("every 2 hours" is due 2, 4, 6 hours after the unlock).
 //   - Event: due when its typed event (src/proof-typed.mjs EVENTS) arrives after the proof's last check. The events are what the
 //     engine already stores: the tracker's pull (ticket done), GitHub (pull request merged, CI finished, release published), its own
@@ -12,6 +13,7 @@
 // Event whose name is a typed event (`Event pr-merged`, `Event proof-met:<line key>`). Any other event name is not scheduled here.
 import { EVENTS } from './proof-typed.mjs';
 import { nextClock } from './proof.mjs';
+import { lockOn } from './proof-look.mjs';
 
 export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
 const PENDING = 'proofsched:pending:', UNLOCK = 'proofsched:unlock:', LAST = 'proofsched:last:';
@@ -55,14 +57,12 @@ export function clockAt(s, unlock, after = null) {
 
 const met = l => l.state === 'met' || l.mark?.state === 'met';
 const open = (db, id) => { const t = db.ticket(id); return t?.intent === 'open' && t.stage !== 'done'; };
-const servesLine = (c, n) => [c.line].flat().includes(n);
-const locks = c => c.stage !== 'done' && !['closed', 'cancelled'].includes(c.intent);
 const num = v => (v == null ? null : Number(v));
 
 // The unlock time of each scheduled line of an open outcome (null while locked), kept in the store.
-function unlockOf(db, outcome, l, kids, now) {
+function unlockOf(db, outcome, l, now) {
   const key = UNLOCK + lid(outcome, l);
-  if (kids.some(c => servesLine(c, l.line) && locks(c))) { if (db.kv(key) !== null) db.kvDelete(key); return null; }
+  if (lockOn(db, outcome, l).locked) { if (db.kv(key) !== null) db.kvDelete(key); return null; }
   if (db.kv(key) === null) db.kv(key, String(now));
   return num(db.kv(key));
 }
@@ -90,7 +90,7 @@ export function scheduleProofs(db, now = db.now()) {
     for (const l of lines) {
       const t = triggerOf(l);
       if (!t || met(l)) continue;
-      const unlock = unlockOf(db, outcome, l, kids, now);
+      const unlock = unlockOf(db, outcome, l, now);
       if (unlock == null) continue;
       const last = num(db.kv(LAST + lid(outcome, l)));
       if (t.clock ? clockAt(t.clock, unlock, last) <= now : heard(db, outcome, ids, t, last ?? -Infinity)) due.push(l);
