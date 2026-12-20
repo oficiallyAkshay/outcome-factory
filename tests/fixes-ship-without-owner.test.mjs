@@ -56,7 +56,7 @@ async function install({ files = ['src/engine.mjs'], releaseOf = async () => nul
 
 test('a fix that changes no screen merges with no owner yes, also under an outcome for his look', async () => {
   const s = await install({ files: ['src/engine.mjs', 'tests/engine.test.mjs'] });
-  assert.deepEqual(s.db.ticket(s.fix).roles, ['owner-review'], 'the fix inherits the look role of its outcome');
+  assert.deepEqual(s.db.ticket(s.fix).roles, ['owner-review', 'engine'], 'the fix inherits the look role of its outcome and carries the engine mark');
   assert.equal(await s.arm(), 'armed 12');
   assert.equal(s.db.openQuestion(s.fix), null);
 });

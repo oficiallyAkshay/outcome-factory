@@ -106,7 +106,7 @@ test('a new report of an open group updates its question; after Fix it one fix t
   const [fix] = fixes();
   assert.deepEqual(db.findings('W').map(f => [f.state, f.fix]), [['fixing', fix.id], ['fixing', fix.id], ['fixing', fix.id]]);
   for (const fn of ['render', 'layout', 'scroll']) assert.ok(fix.body.includes(`Finding: ${slowFp(fn)}`));
-  assert.equal(fix.title, 'Fix: The app freezes for 5 seconds or more');
+  assert.equal(fix.title, 'Fix: The app freezes for 5 seconds or more [each-picked-finding]', 'the fix names the line of its outcome it serves');
   assert.match(fix.body, /^Cause \(likely\): The board view redraws every card on each tick$/m, 'the fix ticket carries the cause');
   assert.match(fix.body, /^Fix: redraw only the cards that changed$/m, 'and the fix');
   assert.equal(openAsks().length, 0);
