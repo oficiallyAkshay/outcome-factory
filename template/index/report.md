@@ -10,7 +10,7 @@ The earlier step output `data` holds the outcome's board data:
 - `lines`: each "Done when" line with its key, `state`, measured `value`, `method` and `evidence`, as the last review left them.
 - `children`: each child ticket with its stage, the line it served, its repository, its pull requests (`pulls`: number, kind) and its alarms.
 - `runs`, `alarms`, `reviews` (each outcome review's verdict, result and lines), `questions` and `answers` (the owner's).
-- `orders`: the owner's orders on the outcome and its child tickets (`ticket`, `at`, `text`, and his own `words`).
+- `orders`: the owner's orders: each ruling of the outcome's ticket text (its `## Rulings` bullets), then his notes on the outcome and its child tickets (`ticket`, `at`, `text`, and his own `words`).
 - `report`: the report saved before, or null. A new report replaces it.
 - `database`: the engine's database, read-only (`sqlite3 "<database>"`). Never write to it.
 
