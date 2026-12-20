@@ -52,13 +52,21 @@ for each part ([file](reference/file.md)).
 - **Where it goes.** `into` names an open outcome (not a question, a work ticket, or a closed, cancelled or failed outcome).
   `outcome.parent` names an open ticket. A blocker is an open ticket, or one that failed and still holds. Each rule is checked
   before any write, and the fault says which rule failed.
-- **Proof rows.** A Proof row in a line's detail says what produces its evidence: the ticket that must produce it, by its id,
-  with that duty in its own Done-when, or a source the engine reads itself (a pull request, CI, a metric, a page, or a file or
-  command on a named machine). A row nothing produces is refused.
+- **Proofs.** A line that merged code alone cannot prove gets a typed proof in `outcome.proofs`: one `{ "line": <its number>,
+  "proof": {...} }` each, never a `Proof:` row in the line's text (a row there is refused). The engine writes it on the line
+  through its one proof writer, the same one the planner and a review use. A proof is `{ target, window, trigger, source, readOn }`:
+  `target` is `"yes"` or `{ comparison, number, unit }`; `window` is `null` (one check-in meets it, the default) or
+  `{ count, unit, reason }`, and a window always gives its reason; `trigger` is an event the engine hears
+  (`{ "type": "event", "event": "pr-merged" }`, preferred) or a clock when nothing announces the change; `source` is a type with
+  each of its fields filled (a pull request's `repo` and `number`, a file's `path` and `read`, and so on); `readOn` is
+  `"anywhere"`, or a machine of the engine's settings (`filing.machines`) for a file or command source. A proof with a missing
+  field, a source whose fields are not filled, a machine the engine does not know, or a window with no reason is refused, and the
+  fault names the field.
 
 Before a reviewer reads the outcome, its text can be checked alone: `node scripts/check-filing.mjs --draft <file>` (`-` reads
-stdin). It names a line title that is too long or too short, a line with no sentence under it, a Proof row with no window or
-no producer and, for each `repo:` label the text names, a label the team lacks or a repository the engine does not run.
+stdin). It names a line title that is too long or too short, a line with no sentence under it, a `Proof:` row in a line, each
+fault of the typed proofs in a fenced ` ```proofs ` block (the JSON list the plan's `outcome.proofs` takes, read by the same rule)
+and, for each `repo:` label the text names, a label the team lacks or a repository the engine does not run.
 
 <!-- example:outcome -->
 ```markdown

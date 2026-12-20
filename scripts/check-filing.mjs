@@ -1,5 +1,6 @@
 // Checks filed outcomes against docs/filing.md, as the running engine reads them: node scripts/check-filing.mjs <id>...
-// Draft mode checks an unfiled outcome's text, from a file or stdin (-): node scripts/check-filing.mjs --draft <file>. A draft that
+// Draft mode checks an unfiled outcome's text, from a file or stdin (-): node scripts/check-filing.mjs --draft <file>. Its typed
+// proofs (a ```proofs block) meet the one proof writer's rule. A draft that
 // names a repo: label is also checked against the running engine: the team's labels, adapters.repos and the work streams.
 // Board mode checks every open outcome that has a Done-when list, and every open work ticket outside one: node scripts/check-filing.mjs --board
 // A session files new work only through `outcome-factory file <plan file>`; src/filing-hook.mjs refuses a direct tracker write.
@@ -8,7 +9,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { doneWhenDetail } from '../src/stage.mjs';
-import { readProof, producerFault, cadenceFault, TICKET_ID } from '../src/proof.mjs';
+import { TICKET_ID } from '../src/proof.mjs';
+import { proofsFaults, PROOF_ROW } from '../src/proof-write.mjs';
 import { lineTitleFaults, looseFaults } from '../src/filing-check.mjs';
 import { crossingOf, crossingText } from '../src/ring.mjs';
 
@@ -22,7 +24,15 @@ const LATER = /\b(?:another|a later|the later|other|a second|the next) outcome\b
 // The repo: labels a draft names, and its team from a `Team: <key>` row (none: the tracker's first team).
 export const draftRepos = text => [...new Set([...String(text ?? '').matchAll(/\brepo:([a-z0-9][\w.-]*[a-z0-9]|[a-z0-9])/gi)].map(m => m[1]))];
 export const draftTeam = text => /^[ \t]*(?:[-*][ \t]+)?Team:[ \t]*([A-Za-z0-9]+)[ \t]*$/m.exec(String(text ?? ''))?.[1];
-const WINDOW = /^\d+\s+(?:minute|hour|day|week)s?$/i;
+// A draft's typed proofs: one fenced block "```proofs" holding the JSON list [{ "line": <its 1-based number>, "proof": {...} }], the
+// same records the ticket door takes in outcome.proofs. { proofs, rest: the text without the block, fault }.
+const PROOFS_BLOCK = /^```proofs[ \t]*\n([\s\S]*?)^```[ \t]*$/m;
+export function draftProofs(text) {
+  const m = PROOFS_BLOCK.exec(String(text ?? ''));
+  if (!m) return { proofs: undefined, rest: String(text ?? '') };
+  const rest = String(text).replace(m[0], '');
+  try { return { proofs: JSON.parse(m[1]), rest }; } catch (e) { return { proofs: undefined, rest, fault: `the proofs block is not JSON: ${e.message}` }; }
+}
 
 // The filing rules a draft can meet before anything is filed. live: what the engine read for it (GET /api/filing: team, labels,
 // repos, key, streams, machines), null when the draft names no repository. Each prerequisite the engine needs is named at once, so a filing
@@ -35,19 +45,14 @@ export function draftProblems(text, live = null) {
     if (!live.repos.includes(repo)) say(`repository ${repo} has no key in adapters.repos of the engine config`);
     else if (live.key === 'repo' && !live.streams.some(s => s.values.includes(repo))) say(`repository ${repo} is in no work stream's values: add it to one`);
   }
+  // A proof is a typed record (src/proof-typed.mjs), checked by the one proof writer's rule (src/proof-write.mjs proofsFaults), with
+  // the machines GET /api/filing gives; a Proof row of text in a line is refused, as the ticket door refuses it.
+  const { proofs, rest, fault } = draftProofs(text);
+  text = rest;
+  if (fault) say(fault);
   const rowed = doneWhenDetail(text, { rows: true });
-  rowed.forEach((l, i) => {
-    const { reason, proof } = readProof(l.rows);
-    // A Proof row names what produces its evidence (src/proof.mjs producerFault): nothing would meet one that names no producer.
-    const none = proof && producerFault(proof, { machines: live?.machines });
-    if (none) say(`line ${i + 1} Proof row has no producer: ${none}`);
-    // A long window or a sparse check is refused unless the row gives its reason (owner, 2026-12-19).
-    const slow = cadenceFault(proof);
-    if (slow) say(`line ${i + 1} Proof row: ${slow}`);
-    if (!reason) return;
-    const parts = /^[ \t]*(?:[-*][ \t]+)?Proof:(.*)$/im.exec(l.rows)?.[1].split(';').map(p => p.trim()) ?? [];
-    say(parts.length && !parts.some(p => WINDOW.test(p)) ? `line ${i + 1} Proof row has no window: give "<N> <minutes|hours|days|weeks>" as its second part` : `line ${i + 1} Proof row: ${reason}`);
-  });
+  rowed.forEach((l, i) => { if (PROOF_ROW.test(l.rows)) say(`line ${i + 1} holds a Proof row: give its proof as a typed record in a \`\`\`proofs block, never as text`); });
+  for (const f of proofsFaults(proofs, rowed.length, { machines: live?.machines })) say(f);
   const lines = doneWhenDetail(text);
   if (!lines.length) say('no "Done when" list');
   lineProblems(lines, say);

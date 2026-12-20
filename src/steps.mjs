@@ -9,7 +9,7 @@ import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs'
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, appendLines } from './outcome-file.mjs';
-import { withKey, withProofRow, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
+import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
@@ -23,6 +23,7 @@ import { reportData, saveAgentReport } from './report.mjs';
 import { posthogLook } from './posthog-watch.mjs';
 import { proofFaults, proveLines, clearFaults, lineStates, waitsOn, lockOn } from './proof-watch.mjs';
 import { shortOfTarget, readAfterRow } from './proof.mjs';
+import { writeProofs } from './proof-write.mjs';
 import { asksOwner } from './roles.mjs';
 import { shapeFaults, fillShape, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
@@ -297,7 +298,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   const only = outputs.filing?.only === true;
   if (!only) r = fillShape(r, db.lines(ticket.id), db.now(), rules.policy ?? DEFAULT_POLICY);
   // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
-  const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, new Set(db.lines(ticket.id).filter(l => l.proof).map(l => l.line)), db.lines(ticket.id));
+  const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, new Set(db.lines(ticket.id).filter(l => l.proof).map(l => l.line)), db.lines(ticket.id), { machines: rules.filing?.machines });
   if (faults.length) throw reask(`the review's answer has the wrong shape: ${faults.join('; ')}`, `The engine refused the shape of your answer: ${faults.join('; ')}. Each line gives "result": met, wait or not met; a wait also gives "next" (minutes until the next look), "value" and "method"; a line not met with no ticket gives "waits". Send the whole RESULT line again.`);
   // A line about something seen is met only on screenshots of the live app beside the approved mock, one for each state of the
   // mock (src/seen-review.mjs): a met without them goes back; a difference keeps the line open and files its fix ticket.
@@ -359,12 +360,11 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       // an open build ticket under it takes no check-in.
       for (const l of r.lines ?? []) if (l?.readings?.length && !unread.has(l.line) && !lockOn(db, ticket.id, l).locked) { db.addCheckIns(ticket.id, l.line, l.readings); clearFaults(db, ticket.id, l, 'read'); }
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy, lineStates(db, ticket.id, now), db.run(run)?.started ?? now)) : db.lines(ticket.id);
-      // A line the review found needing proof with no Proof row gets the row it wrote, under the line in the outcome's text
-      // (sent to the tracker by the next tick): the next look measures it.
+      // A line the review found needing proof with none gets the typed proof it gave ("addProof"), written on the engine's line by the
+      // one proof writer (src/proof-write.mjs), never as text in the outcome: the next look measures it.
+      const adds = (r.lines ?? []).filter(l => l?.addProof !== undefined && db.lines(ticket.id).some(x => x.line === l.line && !x.proof)).map(l => ({ line: l.line, proof: l.addProof }));
+      writeProofs(db, ticket.id, adds, { machines: rules.filing?.machines });
       for (const l of r.lines ?? []) {
-        const at = typeof l?.proofRow === 'string' && db.lines(ticket.id).find(x => x.line === l.line && !x.proof);
-        const body = at && withProofRow(db.ticket(ticket.id).body, at.line, at.text, l.proofRow);
-        if (body) db.rebody(ticket.id, body);
         // The same for an After row: the line then sits under the lines it names on the card (src/proof.mjs lineTree).
         const parent = l?.afterRow !== undefined && db.lines(ticket.id).find(x => x.line === l.line && !x.after);
         const withAfter = parent && withAfterRow(db.ticket(ticket.id).body, parent.line, parent.text, readAfterRow(l.afterRow).after ?? []);

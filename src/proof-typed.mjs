@@ -1,5 +1,5 @@
 // The typed proof of a Done-when line, its check-ins and its state: a leaf like proof.mjs (no engine file is imported here), and
-// pure. Nothing live reads it yet; it stands beside the Proof row of src/proof.mjs until that row is moved to this form.
+// pure. One writer stores it on the engine's line (src/proof-write.mjs); the watcher reads it through legacyOf until it reads this form.
 //   proof:    { target, window, trigger, source, readOn }
 //   target:   'yes', or { comparison, number, unit }                    (UNITS)
 //   window:   null (one check-in meets it), or { count, unit, reason } (minutes, hours or days)
@@ -181,3 +181,38 @@ export function proofState(proof, checkIns, now, { locked = false, due = null } 
   return { state: 'waiting', reason: values.length ? 'no check-in has met the target yet' : 'no check-in yet' };
 }
 const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+
+// How a prompt asks an agent for a proof (the planner, the review): one text, so each writes what proofFaults reads. It sets no
+// window in its example: one check-in is the default, and a window is given only with its reason.
+export const PROOF_ASK = 'A line needs a proof when merged code alone cannot prove it: a count that grows, a value read from a live system, '
+  + 'a thing a person or time must do, or a state that must keep holding after the merge. A line a merged change shows by itself (a test, a file, a screen it adds) needs none. '
+  + 'A proof is a JSON record, never text in a line: '
+  + '{"target":"yes" or {"comparison":"=|!=|<|<=|>|>=","number":<n>,"unit":"<count|percent|seconds|minutes|hours|days|bytes|dollars>"},'
+  + '"window":null,"trigger":{...},"source":{"type":"<type>",...its fields},"readOn":"anywhere" or "<machine>"}. '
+  + 'One check-in meets it by default: give "window":null. Give a window, {"count":<n>,"unit":"<minutes|hours|days>","reason":"<why it must hold that long>"}, '
+  + 'only when the claim must keep holding, and always with its reason. '
+  + 'Prefer an event trigger when the engine hears the change, {"type":"event","event":"<ticket-done|pr-merged|ci-finished|release-published|run-ended|report-landed>"} '
+  + '(or {"type":"event","event":"proof-met","line":"<line key>"} to wait for another line\'s proof); '
+  + 'use a clock, {"type":"clock","every":<n>,"unit":"<minutes|hours|days>"} or {"type":"clock","at":"HH:MM","day":"<weekday, optional>"}, only when nothing announces it. '
+  + 'The source types and their fields: pull-request (repo, number), ci-check (repo, workflow, branch), github-query (repo, query), web-page (url, read), '
+  + 'file (path, read), command (command, read), board-query (query), metric (provider, name), judged-text (text, question). '
+  + 'A file or command source is read on a named machine of the engine\'s settings; every other source is read "anywhere". '
+  + 'For example {"target":"yes","window":null,"trigger":{"type":"event","event":"pr-merged"},"source":{"type":"pull-request","repo":"web","number":12},"readOn":"anywhere"}. '
+  + 'A proof with a missing field, a source whose fields are not filled, a machine the engine does not know, or a window with no reason is refused.';
+
+// The faults of proofFaults as one sentence: "window.reason: missing: a window always gives its reason; readOn: ...".
+export const faultText = faults => faults.map(f => `${f.field}: ${f.reason}`).join('; ');
+
+// A typed proof in the Proof-row shape the live watcher reads (src/proof.mjs readProof), until the watcher reads the typed form:
+// a "yes" target is Happen >= 1, a number with no window Reach, any target with a window Hold, the window's reason its why.
+const ONE = { minutes: 'minute', hours: 'hour', days: 'day' };
+export function legacyOf(p) {
+  const yes = p.target === 'yes', t = p.trigger, w = p.window;
+  const trigger = t.type === 'event' ? { type: 'Event', event: t.event }
+    : t.every ? { type: 'Clock', schedule: { every: t.every, unit: ONE[t.unit], at: null, day: null } }
+      : { type: 'Clock', schedule: { every: t.day ? 7 : 1, unit: 'day', at: t.at, day: t.day ?? null } };
+  const fields = SOURCES[p.source.type].fields.map(k => p.source[k]).join(' ');
+  return { kind: w ? 'Hold' : yes ? 'Happen' : 'Reach', comparison: yes ? '>=' : p.target.comparison, number: yes ? 1 : p.target.number,
+    unit: yes ? null : p.target.unit, window: w ? { count: w.count, unit: ONE[w.unit], ms: windowMs(w) } : null,
+    source: `${p.source.type} ${fields}${p.readOn === 'anywhere' ? '' : ` on ${p.readOn}`}`, trigger, ...(w ? { why: w.reason } : {}) };
+}

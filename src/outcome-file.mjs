@@ -14,6 +14,7 @@ import { fileChild, screenChildren } from './child.mjs';
 import { isGate } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { doneWhenDetail, stampKeys } from './stage.mjs';
+import { writeProofs } from './proof-write.mjs';
 import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable, rootOf, filedKeys, isFiled, pathsOf } from './filing.mjs';
 
 export const FALLBACK_DONE = 'The problem described above no longer occurs, and a check proves it';
@@ -60,6 +61,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
   if (!key || !parent || !text(plan?.title)) throw new Error('an outcome needs a key, a parent and a title');
   if (!isHeadNode(plan)) throw new Error('an outcome needs at least one child ticket');
   const hint = { title: planLeaves(plan).map(n => n.title).concat(plan.title).join(' '), goal: plan.goal ?? plan.why, lines: plan.lines, repo: plan.repo };
+  const machines = rules?.filing?.machines;
   const allowed = new Set((candidates ?? candidatesFor(db, parent, hint, { parentJob: adapters.tracker?.parentJob ?? 'review' }).map(c => c.id)));
   // beside: the top head sits next to its source (parent = the source's parent, none when the source is top level), never under it, and
   // does not block it. into: the head an earlier filing from this source made; this filing extends it. approved: the owner's pick is
@@ -118,6 +120,11 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     all.push(head);
     // The head's own Done-when lines are the ones a child can serve; a reused head may hold the same line at another number.
     const mine = db.lines(head).map(l => norm(l.text)), count = mine.length || doneWhenDetail(db.ticket(head)?.body).length;
+    // Its typed proofs go on its lines through the one proof writer (src/proof-write.mjs), never into its text; a line that has a
+    // proof keeps it (a repeat of the filing writes nothing new).
+    const typed = (n.proofs ?? []).map(p => ({ line: mine.indexOf(norm(lineTitle(lines[p.line - 1]))) + 1, proof: p.proof }))
+      .filter(p => p.line >= 1 && !db.lines(head).find(l => l.line === p.line)?.proof);
+    if (typed.length) writeProofs(db, head, typed, { machines });
     const lineOf = (c, i) => {
       const want = Number.isInteger(c.line) && c.line >= 1 ? c.line : n.lines?.length ? (count === 1 ? 1 : null) : 1;
       if (want === null) return null;
@@ -187,14 +194,14 @@ export async function filePicksUnder(db, adapters, rules, holder, leaves, { key,
   return out;
 }
 
-// The one-level form: spec: { key, parent, title, why, lines: [text], children: [{ key, title, body, done: [text], repo, line (1-based, into lines), needs: [child keys], job }],
+// The one-level form: spec: { key, parent, title, why, lines: [text], proofs: [{ line, proof }], children: [{ key, title, body, done: [text], repo, line (1-based, into lines), needs: [child keys], job }],
 //         source (a ticket id), answer (the owner's words), line (the parent's Done-when line the head serves), reuse (an open outcome id to extend), candidates }
 export async function fileOutcome(db, adapters, rules, spec) {
   const { key, parent, title, why = '', children = [], source = null, answer = null } = spec;
   if (!key || !parent || !text(title)) throw new Error('an outcome needs a key, a parent and a title');
   if (!children.length) throw new Error('an outcome needs at least one child ticket');
   const lines = spec.lines?.length ? spec.lines.map(text).filter(Boolean) : null;
-  const plan = { title: text(title), goal: text(why), ...(lines ? { lines } : {}), ...(spec.reuse ? { reuse: spec.reuse } : {}), ...(spec.repo ? { repo: spec.repo } : {}),
+  const plan = { title: text(title), goal: text(why), ...(lines ? { lines } : {}), ...(spec.reuse ? { reuse: spec.reuse } : {}), ...(spec.repo ? { repo: spec.repo } : {}), ...(spec.proofs ? { proofs: spec.proofs } : {}),
     children: children.map((c, i) => ({ ...c, key: c.key ?? `c${i}`, line: c.line ?? (lines ? undefined : 1) })) };
   return fileTree(db, adapters, rules, { key, parent, plan, source, answer, line: spec.line, candidates: spec.candidates });
 }

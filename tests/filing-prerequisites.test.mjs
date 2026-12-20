@@ -1,5 +1,5 @@
 // The draft check names every prerequisite the engine needs before anything is filed: a repo: label the team lacks, a
-// repository with no key in adapters.repos, one in no work stream's values, and a Proof row with no window.
+// repository with no key in adapters.repos, one in no work stream's values, and a typed proof whose window gives no reason.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -14,7 +14,9 @@ import { draftProblems, draftRepos, draftTeam } from '../scripts/check-filing.mj
 
 const script = fileURLToPath(new URL('../scripts/check-filing.mjs', import.meta.url));
 
-const draft = ({ repo = 'web', window = '3 days; ' } = {}) => `Readers find the page.
+const proof = (reason = 'readers come back over a weekend') => ({ target: { comparison: '>=', number: 10, unit: 'count' }, window: { count: 3, unit: 'days', reason },
+  trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'metric', provider: 'posthog', name: 'daily readers' }, readOn: 'anywhere' });
+const draft = ({ repo = 'web', reason, p = proof(reason) } = {}) => `Readers find the page.
 
 Team: WEB
 Repositories: repo:${repo}
@@ -25,15 +27,18 @@ Repositories: repo:${repo}
       The page answers on its address.
 - Readers keep coming
       Daily readers stay above ten.
-      Proof: Hold >= 10 readers; ${window}the site's analytics; Clock every 6 hours
+
+\`\`\`proofs
+${JSON.stringify([{ line: 2, proof: p }])}
+\`\`\`
 `;
 const live = { team: 'WEB', labels: ['repo:web', 'bug'], repos: ['web', 'api'], key: 'repo', streams: [{ id: 'site', values: ['web'] }] };
 
-test('a draft with a missing label, a missing repository key and a Proof row with no window names all three', () => {
-  const found = draftProblems(draft({ repo: 'ghost', window: '' }), live).join('\n');
+test('a draft with a missing label, a missing repository key and a window with no reason names all three', () => {
+  const found = draftProblems(draft({ repo: 'ghost', reason: '' }), live).join('\n');
   assert.match(found, /label repo:ghost is missing on team WEB/);
   assert.match(found, /repository ghost has no key in adapters\.repos/);
-  assert.match(found, /line 2 Proof row has no window/);
+  assert.match(found, /line 2 proof is refused: window\.reason: missing: a window always gives its reason/);
 });
 
 test('a repository with a key in no work stream is named', () => {
@@ -41,8 +46,12 @@ test('a repository with a key in no work stream is named', () => {
     ["draft: repository api is in no work stream's values: add it to one"]);
 });
 
-test('a Proof row that has its window but another fault is named with that fault', () => {
-  assert.deepEqual(draftProblems(draft().replace('Hold', 'Keep'), live), ['draft: line 2 Proof row: the kind "Keep" is not one of Hold, Reach, Match, Happen']);
+test('a typed proof with another fault is named with that fault, and a Proof row of text is refused', () => {
+  const { name: _n, ...source } = proof().source;
+  assert.deepEqual(draftProblems(draft({ p: { ...proof(), source } }), live), ['draft: proofs[0]: line 2 proof is refused: source.name: missing']);
+  const rows = draft().replace('Daily readers stay above ten.', 'Daily readers stay above ten.\n      Proof: Hold >= 10 readers; 3 days; the site\'s analytics; Clock every 6 hours');
+  assert.deepEqual(draftProblems(rows, live), ['draft: line 2 holds a Proof row: give its proof as a typed record in a ```proofs block, never as text']);
+  assert.match(draftProblems(draft().replace('"line":2', '"line":2,'), live).join(), /the proofs block is not JSON/);
 });
 
 test('a complete draft passes, and the team and repositories are read from it', () => {
@@ -74,9 +83,9 @@ async function runDraft(text, answer = live, code = 200) {
 }
 
 test('the script fails before any write and names each missing item, and passes a complete draft', async () => {
-  const bad = await runDraft(draft({ repo: 'ghost', window: '' }));
+  const bad = await runDraft(draft({ repo: 'ghost', reason: '' }));
   assert.equal(bad.status, 1);
-  for (const want of ['label repo:ghost is missing', 'ghost has no key in adapters.repos', 'line 2 Proof row has no window']) assert.ok(bad.out.includes(want), want);
+  for (const want of ['label repo:ghost is missing', 'ghost has no key in adapters.repos', 'window.reason: missing']) assert.ok(bad.out.includes(want), want);
   assert.deepEqual(bad.asked, [{ url: '/api/filing?team=WEB', auth: 'Bearer made-up' }]);
   const good = await runDraft(draft());
   assert.equal(good.status, 0, good.out);

@@ -6,6 +6,7 @@ import { ruling } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { nextId } from '../adapters/tracker/local.mjs';
 import { stampKeys, withKey } from './stage.mjs';
+import { writeProofs } from './proof-write.mjs';
 
 export const REVIEW_JOB = 'review';
 export const REVIEW_ROUNDS = DEFAULT_POLICY.reviewRounds; // the policy default, not a second literal
@@ -28,10 +29,13 @@ export function planGoal(db, { text, repo = null } = {}, { repos = null } = {}) 
 
 // The controller's step on a goal event (id: the id that event holds). The id is read and written in one transaction
 // (BEGIN IMMEDIATE takes the write lock first), so two processes on one database cannot pick the same G-n.
-export function addGoal(db, input, { repos = null, job = undefined, id = undefined } = {}) {
+// input.proofs: the goal's typed proofs ([{ line, proof }]), written on its lines by the one proof writer (src/proof-write.mjs).
+export function addGoal(db, input, { repos = null, job = undefined, id = undefined, machines } = {}) {
   return db.tx(() => {
     const g = planGoal(db, input, { repos });
-    return createOutcome(db, { id: id ?? g.id, source: 'local', title: g.title, body: g.body, blockers: [], repo: g.repo }, { job });
+    const t = createOutcome(db, { id: id ?? g.id, source: 'local', title: g.title, body: g.body, blockers: [], repo: g.repo }, { job });
+    if (writeProofs(db, t.id, input.proofs, { machines })) return db.ticket(t.id);
+    return t;
   });
 }
 

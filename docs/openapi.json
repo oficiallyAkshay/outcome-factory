@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.21",
+    "version": "0.9.22",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -75,6 +75,7 @@
           "due": { "type": ["integer", "null"], "description": "The line's date (ms since the epoch): from its text, else 30 days after it was stored. Null once the owner stopped watching it." },
           "proof": {"anyOf": [{"type": "null"}, {"$ref": "#/components/schemas/ProofSpec"}, {"type": "object", "required": ["reason"], "properties": {"reason": {"type": "string"}}}], "description": "The line's Proof row read as a spec, `{ reason }` when the row cannot be read, or null when the line has none."},
           "after": {"anyOf": [{"type": "null"}, {"type": "array", "items": {"type": "string"}}, {"type": "object", "required": ["reason"], "properties": {"reason": {"type": "string"}}}], "description": "The keys of the lines its After row names, `{ reason }` when the row is refused (it closes a cycle), or null when it has none."},
+          "typed": {"type": ["object", "null"], "description": "The typed proof the one proof writer put on the line (src/proof-write.mjs): target, window, trigger, source and readOn. Null when the line has none, or only a Proof row of text from before."},
           "mark": {"type": ["object", "null"], "description": "The proof state the engine last gave the line and acts on: { state, count, needed, reason, since, from }. Null until the engine first marks a proof line."}
         }
       },
@@ -2712,7 +2713,8 @@
             "goal": { "type": "string" },
             "lines": { "type": "array", "items": { "oneOf": [{ "type": "string", "description": "The short title, a line break, then its sentence." }, { "type": "object", "required": ["title"], "properties": { "title": { "type": "string" }, "detail": { "type": "string" } } }] } },
             "stream": { "type": "string", "description": "The work stream id, given as its stream: label. With none, its repositories pick it." },
-            "parent": { "type": "string", "description": "An outcome to file it under. With none, it is a top-level outcome." }
+            "parent": { "type": "string", "description": "An outcome to file it under. With none, it is a top-level outcome." },
+            "proofs": { "type": "array", "items": { "type": "object", "required": ["line", "proof"], "properties": { "line": { "type": "integer", "minimum": 1, "description": "The Done-when line it proves; 1 is the first." }, "proof": { "type": "object", "description": "The typed proof (src/proof-typed.mjs): target, window (null, or count, unit and reason), trigger, source and readOn." } } }, "description": "The typed proofs of its lines, written on the lines by the one proof writer, never into the text. A bad one, or a Proof row in a line, is refused and named." }
           } },
           "tickets": { "type": "array", "items": { "type": "object", "required": ["title", "repo", "line", "done"], "properties": {
             "key": { "type": "string", "description": "Its key in the plan, which blockers name. Default t1, t2, ..." },
@@ -3496,6 +3498,7 @@
                     "type": "string",
                     "description": "A repo name from adapters.repos. Needed only when the config has more than one."
                   },
+                  "proofs": { "type": "array", "items": { "type": "object", "required": ["line", "proof"], "properties": { "line": { "type": "integer", "minimum": 1, "description": "The Done-when line it proves; 1 is the first." }, "proof": { "type": "object", "description": "The typed proof (src/proof-typed.mjs): target, window (null, or count, unit and reason), trigger, source and readOn." } } }, "description": "The typed proofs of its Done-when lines (as the planner gives them), written on the lines by the one proof writer. A bad one, or a Proof row in the text, is refused with 400 and named." },
                   "key": {
                     "type": "string",
                     "description": "A client key (or the Idempotency-Key header). A repeat with the same key returns the goal already made."
@@ -3621,6 +3624,8 @@
                         "type": "string"
                       }
                     },
+                    "proofs": { "type": "array", "items": { "type": "object", "required": ["line", "proof"], "properties": { "line": { "type": "integer", "minimum": 1, "description": "The Done-when line it proves; 1 is the first." }, "proof": { "type": "object", "description": "The typed proof (src/proof-typed.mjs): target, window (null, or count, unit and reason), trigger, source and readOn." } } }, "description": "The typed proofs the one writer takes, by their number in lines." },
+                    "refused": { "type": "array", "items": { "type": "string" }, "description": "Each proof the model gave that was refused, with its fault." },
                     "plan": {
                       "type": "array",
                       "items": {
