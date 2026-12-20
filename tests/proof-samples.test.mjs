@@ -11,6 +11,7 @@ import { shapeFaults, clockLooks } from '../src/watch.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { filed } from './fixtures/filed.mjs';
 
 const DAY = 86_400_000, T0 = Date.UTC(2026, 11, 1, 9);
 const PROOF = 'Proof: Hold = 0; 3 days; Sambandh daily report; Clock daily 09:00';
@@ -143,6 +144,7 @@ test('a look that returns readings for a line stores each one as a sample', asyn
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 2 }], slots: 2, runbooks: { review: REVIEW }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: body() });
+  filed(db, 'G');
   await c.tick(); await c.settle();
   assert.deepEqual(db.checkIns('G', 1).map(s => [s.made, s.value, s.unread ?? false]), [[T0, 0, false], [T0 + DAY, 0, false], [T0 + 2 * DAY, null, true]]);
   assert.deepEqual(db.checkIns('G', 2), []);

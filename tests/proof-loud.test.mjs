@@ -10,6 +10,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { lookLine } from '../src/proof-look.mjs';
+import { filed } from './fixtures/filed.mjs';
 
 const DAY = 86_400_000, MIN = 60_000, T0 = Date.UTC(2026, 11, 1, 9);
 const PROOF = 'Proof: Hold = 0; 3 days; Sambandh daily report; Clock daily 09:00; Why: the report is made once a day';
@@ -19,6 +20,7 @@ function world(proof) {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Cache goal', body: body(proof) });
+  filed(db, 'G');
   const adapters = { tracker: local({ db }) };
   return { db, clock, adapters };
 }
