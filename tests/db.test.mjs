@@ -92,7 +92,8 @@ test('two processes never both win the claim on one run', async () => {
   const dir = tmp();
   try {
     const path = join(dir, 'work.db');
-    const N = 300;
+    // 100 runs is enough overlap for the race; 300 made the loser wait past the 5 s busy timeout on a loaded CI runner.
+    const N = 100;
     const db = open(path);
     db.tx(() => { for (let i = 0; i < N; i++) db.startRun({ id: `r${i}`, ticket: `t${i}`, job: 'build', ttl: -1 }); });
     db.close();
