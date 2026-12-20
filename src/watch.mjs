@@ -595,6 +595,12 @@ export function clockLooks(lines, policy = DEFAULT_POLICY) {
   return out;
 }
 
+// Whether an outcome's review is a Clock proof line's timed look that is due now: a line that has looked once and whose next look
+// has come. That review starts beside the slots and no reorder withdraws it, as a watcher's look (src/controller.mjs startLooks):
+// a full queue must not push it past its next look (live, 2026-12-20: on a hot Mac with one slot, an hourly look waited 27 minutes
+// behind builds and its line turned late). Its first look takes a slot like any start.
+export const clockLookDue = (lines, now, policy = DEFAULT_POLICY) => [...clockLooks(lines, policy).values()].some(at => at > -Infinity && at <= now);
+
 // The earliest time a held watch or a Clock line's look falls due, for the controller's timer; null when nothing is watched.
 export function watchDue(db, now = db.now()) {
   const at = [];
