@@ -12,7 +12,7 @@ import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFault
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
-import { ringOf, ringText } from './ring.mjs';
+import { ringOf, ringText, waitLink } from './ring.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
@@ -468,22 +468,33 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (refuse(`wait-stream:${run}:${sid}`, `${loose.join(', ')} is in no work stream, so nothing would ever run it and this wait would never end. In the tracker, set its parent to ${under}, then send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${loose.join(', ')}, which no work stream runs`), { kind: 'fatal', shape: true }), rules.classes);
           }
-          // Nor a wait that would make outcomes wait on each other (live, 2026-12-19: a run's wait closed a ring across outcomes).
+          // A ticket it needs under another outcome links the two outcomes, so the whole outcome waits (src/ring.mjs waitLink); inside
+          // one outcome the ticket waits on it. Nor a wait that would make outcomes wait on each other (live, 2026-12-19: a run's wait
+          // closed a ring across outcomes).
           let held = db.tickets();
+          const links = [];
           for (const b of on) {
-            const ring = ringOf(held, ticket.id, b);
+            const l = waitLink(held, ticket.id, b);
+            if ((held.find(x => x.id === l.waiter)?.blockers ?? []).includes(l.blocker)) { links.push(l); continue; }
+            const ring = ringOf(held, l.waiter, l.blocker);
             if (ring) {
               if (refuse(`wait-ring:${run}:${sid}`, `This ticket cannot wait on ${b}: ${ringText(ring)}, so neither could finish. The step that needs ${b} belongs under the later outcome: end with another status and say so, then send the whole RESULT line again.`)) { held = null; break; }
               return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${b}, and ${ringText(ring)}`), { kind: 'fatal', shape: true }), rules.classes);
             }
-            held = held.map(x => (x.id === ticket.id ? { ...x, blockers: [...(x.blockers ?? []), b] } : x));
+            links.push(l);
+            held = held.map(x => (x.id === l.waiter ? { ...x, blockers: [...(x.blockers ?? []), l.blocker] } : x));
           }
           if (!held) continue;
-          for (const b of on) await adapters?.tracker?.block?.(b, ticket.id);
-          const cur = db.ticket(ticket.id);
-          db.upsertTicket({ id: ticket.id, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), ...on])] });
-          db.addEntry({ ticket: ticket.id, kind: 'note', key: `waits:${run}:${sid}`, body: { text: `Waits for ${on.join(', ')}${e.waiting.reason ? `: ${String(e.waiting.reason).slice(0, 500)}` : ''}` } });
-          db.setStep(run, sid, 'done', { waitsOn: on });
+          for (const l of links) {
+            const cur = db.ticket(l.waiter);
+            if ((cur.blockers ?? []).includes(l.blocker)) continue;
+            await adapters?.tracker?.block?.(l.blocker, l.waiter);
+            db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] });
+          }
+          const whole = links.filter(l => l.waiter !== ticket.id).map(l => `${l.waiter} waits on ${l.blocker}`);
+          const outcomeNote = whole.length ? `. A ticket it needs sits under another outcome, so the whole outcome waits: ${[...new Set(whole)].join(', ')}` : '';
+          db.addEntry({ ticket: ticket.id, kind: 'note', key: `waits:${run}:${sid}`, body: { text: `Waits for ${on.join(', ')}${e.waiting.reason ? `: ${String(e.waiting.reason).slice(0, 500)}` : ''}${outcomeNote}` } });
+          db.setStep(run, sid, 'done', { waitsOn: on, ...(whole.length ? { links } : {}) });
           return { state: 'withdrawn', step: sid, on };
         }
         // The work belongs in another repository: the ticket takes that repo label (here and in the tracker) and the run is withdrawn,

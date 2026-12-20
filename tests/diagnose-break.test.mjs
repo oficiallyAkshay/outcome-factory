@@ -12,10 +12,11 @@ function board() {
   const db = open(':memory:');
   db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
   db.upsertTicket({ id: 'O-1', source: 'local', title: 'An outcome', job: 'review' });
+  db.upsertTicket({ id: 'O-2', source: 'local', title: 'Another outcome', job: 'review' });
   return db;
 }
-function start(db, id) {
-  db.upsertTicket({ id, source: 'local', title: id, job: 'build', parent: 'O-1', outcome: 'O-1' });
+function start(db, id, parent = 'O-1') {
+  db.upsertTicket({ id, source: 'local', title: id, job: 'build', parent, outcome: parent });
   const run = `${id}#1`;
   assert.ok(db.startRun({ id: run, ticket: id, job: 'build', runbook: bundleOf({ build }, 'build') }));
   return run;
@@ -46,18 +47,46 @@ test('a run record like OSS-3042 files one engine fix ticket, the ticket waits o
   assert.match(fix.body, /seen-build send-back is given once/);
   assert.match(fix.body, /gave its screenshots 1 time earlier in this run/);
   assert.equal(fix.repo, 'engine');
-  assert.deepEqual(db.ticket('S-1').blockers, [fix.id], 'the ticket waits on the fix');
+  // The fix sits under another outcome: the two outcomes are linked, not the two tickets (owner, 2026-12-20).
+  assert.deepEqual(db.ticket('S-1').blockers, [], 'no link from the ticket to a fix of another outcome');
+  assert.deepEqual(db.ticket('O-1').blockers, ['FIXES'], 'its whole outcome waits on the outcome that holds the fix');
+  assert.match(db.entries('S-1', 'note').at(-1).body.text, /the whole outcome O-1 waits on FIXES/);
   assert.equal(res.state, 'cancelled', JSON.stringify(res));
   assert.equal(db.run(run).end_reason, 'withdrawn', 'a withdrawal, not a stop');
   assert.notEqual(db.ticket('S-1').stage, 'stopped');
 
-  // The same cause on another ticket waits on the same fix ticket.
-  const run2 = start(db, 'S-2');
+  // The same cause on a ticket of another outcome reuses the fix ticket, and that outcome waits on the one that holds it too.
+  const run2 = start(db, 'S-2', 'O-2');
   like3042(db, run2);
   await executeRun(db, run2, engine);
   assert.equal(fixesOf(db).length, 1, 'the open fix ticket is reused');
-  assert.deepEqual(db.ticket('S-2').blockers, [fix.id]);
+  assert.deepEqual(db.ticket('S-2').blockers, []);
+  assert.deepEqual(db.ticket('O-2').blockers, ['FIXES'], 'each outcome the shared fix serves waits');
   assert.equal(db.openQuestion('S-2'), null);
+});
+
+test('a ticket inside the outcome that holds the fixes waits on the fix ticket itself', async () => {
+  const db = board();
+  const engine = { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent: { run: async () => { throw lacks(); } } } };
+  const run = start(db, 'S-1', 'FIXES');
+  like3042(db, run);
+  await executeRun(db, run, engine);
+  const fix = fixesOf(db).find(t => t.id !== 'S-1');
+  assert.deepEqual(db.ticket('S-1').blockers, [fix.id]);
+  assert.deepEqual(db.ticket('FIXES').blockers ?? [], []);
+});
+
+test('a fix whose outcome link would close a loop between outcomes links nothing and asks', async () => {
+  const db = board();
+  db.upsertTicket({ id: 'FIXES', source: 'local', blockers: ['O-1'] });
+  const engine = { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent: { run: async () => { throw lacks(); } } } };
+  const run = start(db, 'S-1');
+  like3042(db, run);
+  await executeRun(db, run, engine);
+  assert.deepEqual(db.ticket('O-1').blockers ?? [], []);
+  assert.deepEqual(db.ticket('S-1').blockers, []);
+  assert.ok(db.entries('S-1', 'finding').some(f => /would wait on each other/.test(f.body.error)));
+  assert.notEqual(db.openQuestion('S-1'), null, 'the owner is asked');
 });
 
 test('the same fault with no redo after its send-back is no engine cause: it asks as before', async () => {
@@ -97,7 +126,8 @@ test('a branch that cannot update for conflicts goes back to the build to rebase
   assert.equal(db.openQuestion('C-1'), null, 'no question');
   const [fix] = fixesOf(db);
   assert.match(fix.body, /sent back once to rebase, and the branch still conflicts/);
-  assert.deepEqual(db.ticket('C-1').blockers, [fix.id]);
+  assert.deepEqual(db.ticket('C-1').blockers, [], 'the fix sits under another outcome');
+  assert.deepEqual(db.ticket('O-1').blockers, ['FIXES']);
 });
 
 test('with no outcome to file engine fixes in, an engine cause asks, with the cause named', async () => {
