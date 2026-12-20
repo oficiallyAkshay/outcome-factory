@@ -109,7 +109,7 @@ export async function lookLine(db, agent, outcome, l, { signal } = {}) {
   const read = got?.readings.some(x => x.unread !== true);
   const sched = l.proof.trigger.schedule, slot = nextClock(sched, now);
   db.tx(() => {
-    if (got) { db.addSamples(outcome, l.line, got.readings.map(x => ({ ...x, source: l.proof.source }))); if (read) clearFaults(db, outcome, l, 'read'); }
+    if (got) { db.addCheckIns(outcome, l.line, got.readings.map(x => ({ ...x, source: l.proof.source }))); if (read) clearFaults(db, outcome, l, 'read'); }
     if (read && got.method) db.kv(METHOD + key, got.method);
     db.kv(NEXT + key, String(read ? slot : Math.min(slot, now + Math.min(LOOK_RETRY_MS, sched.every * MS[sched.unit]))));
   });

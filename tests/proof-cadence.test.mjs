@@ -71,7 +71,7 @@ test('the pass rewrites the live rows of every open outcome once, lists each cha
   out('P', '## Done when\n- Disk stays free [disk]\n      Proof: Hold >= 10 % free; 7 days; free space the df command reports on the dev Mac; Clock daily 04:00\n- Report posted [report]\n      Proof: Happen >= 1 report; 14 days; the report P-1 posts on this outcome; Clock daily 04:00\n- Code line');
   out('Q', '## Done when\n- Kept [kept]\n      Proof: Hold >= 1; 3 days; uptime on the dev Mac; Clock every 6 hours');
   out('D', '## Done when\n- Closed [closed]\n      Proof: Hold >= 1; 7 days; uptime on the dev Mac; Clock daily 04:00', { intent: 'closed' });
-  db.addSamples('P', 1, [{ value: 40, made: T0 - HOUR }]);
+  db.addCheckIns('P', 1, [{ value: 40, made: T0 - HOUR }]);
   const posted = [];
   const done = await cadencePassStep(db, { tracker: { comment: async (id, text, key) => posted.push({ id, text, key }) } });
   assert.deepEqual(done.map(o => [o.id, o.changes.map(c => c.line)]), [['P', [1, 2]]]);
@@ -79,7 +79,7 @@ test('the pass rewrites the live rows of every open outcome once, lists each cha
   assert.match(db.ticket('P').body, /Proof: Happen >= 1 report; the report P-1 posts on this outcome; Clock every 5 minutes\n- Code line/);
   assert.match(db.ticket('D').body, /7 days/, 'a closed outcome is left alone');
   assert.deepEqual(db.lines('P').map(l => l.proof?.window?.count ?? null), [3, null, null]);
-  assert.equal(db.samples('P', 1).length, 1, 'a new window and check keep the readings');
+  assert.equal(db.checkIns('P', 1).length, 1, 'a new window and check keep the readings');
   assert.equal(db.lines('P')[0].next, null, 'the next look follows the new check');
   assert.deepEqual(posted.map(p => [p.id, p.key]), [['P', `${CADENCE_KEY}:P`]]);
   assert.match(posted[0].text, /\| 1 \| Disk stays free \| `Proof: Hold >= 10 % free; 7 days; .*` \| `Proof: Hold >= 10 % free; 3 days; .*Clock every 6 hours` \|/);
@@ -92,10 +92,10 @@ test('a changed measure or source still clears the readings', () => {
   const body = src => `## Done when\n- Disk stays free [disk]\n      Proof: Hold >= 10 % free; 3 days; ${src}; Clock every 6 hours`;
   db.upsertTicket({ id: 'P', source: 'local', job: 'review', intent: 'open', title: 'P', body: body('free space the df command reports on the dev Mac') });
   db.lines('P');
-  db.addSamples('P', 1, [{ value: 40, made: T0 - HOUR }]);
+  db.addCheckIns('P', 1, [{ value: 40, made: T0 - HOUR }]);
   db.upsertTicket({ id: 'P', source: 'local', body: body('free disk space on the build Mac') });
   db.lines('P');
-  assert.equal(db.samples('P', 1).length, 0);
+  assert.equal(db.checkIns('P', 1).length, 0);
 });
 
 test('the engine tick runs the pass once', async () => {
