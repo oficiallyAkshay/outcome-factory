@@ -7,6 +7,7 @@ import { approvedPlan, followsLine } from './documents.mjs';
 import { titleKeys, withKey, doneWhenDetail } from './stage.mjs';
 import { streamOf } from './lanes.mjs';
 import { ticketFaults, ENGINE_LINE_TICKET, ENGINE_ROLE, engineLine } from './filing-check.mjs';
+import { childRefusal } from './board-facts.mjs';
 
 // A stop raises its question on the parent.
 // A child ticket goes to the tracker, which is private: with screen.tracker false (the owner's tracker) its words are not screened.
@@ -27,8 +28,6 @@ export function repoFrom(t, parent, beside, repos = null) {
   return known(said) ?? known(parent?.repo) ?? (t.line != null ? one(work.filter(k => k.line === t.line)) : null) ?? one(work);
 }
 
-const closedTicket = t => ['done', 'stopped'].includes(t.stage) || ['closed', 'cancelled'].includes(t.intent);
-
 // The stream:<id> label of a ticket or the nearest ticket above it that has one, or null.
 export function streamAbove(db, id) {
   const seen = new Set();
@@ -48,11 +47,9 @@ export async function fileChild(db, adapters, parent, spec) {
   const place = under === undefined ? parent : under;
   const had = key && db.entries(parent, 'made').find(e => e.key === key);
   if (had) return had.body.id;
-  // A child goes under an outcome or an open ticket. Under a closed ticket that is no outcome it sits in a group with no head and holds
-  // back every new filing of its work stream: refused before any write, with the reason. A gate (a question) is not work.
-  const at = place ? db.ticket(place) : null;
-  if (at && t.kind !== 'gate' && !closedOk && at.job !== (adapters.tracker?.parentJob ?? 'review') && closedTicket(at))
-    throw Object.assign(new Error(`the filing check refuses "${t.title}": ${place} is closed and is no outcome, so a child under it has no open outcome above it`), { kind: 'refused', faults: [{ text: `${place} is closed and is no outcome` }] });
+  // A child goes under an outcome or an open ticket (src/board-facts.mjs childRefusal): refused before any write, with the reason.
+  const no = childRefusal(db, place, { kind: t.kind, parentJob: adapters.tracker?.parentJob ?? 'review', closedOk });
+  if (no) throw Object.assign(new Error(`the filing check refuses "${t.title}": ${no}`), { kind: 'refused', faults: [{ text: no.split(', so ')[0] }] });
   // A ticket filed after the owner approved a plan names the plan's version and links its file (src/documents.mjs).
   const plan = t.kind === 'gate' ? null : approvedPlan(db, parent);
   if (plan && !String(t.body ?? '').includes(followsLine(plan))) t.body = `${followsLine(plan)}\n\n${t.body ?? ''}`.trim();

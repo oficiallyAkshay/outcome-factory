@@ -47,6 +47,9 @@ for each part ([file](reference/file.md)).
   title ends with its line's key. Small fixes go this way into the Nit fixes outcome.
 - **Fates.** Every other open outcome of that work stream gets one `fates` row: `keep` (they do not touch), `blocks` (the new
   outcome waits on it) or `waits` (it waits on the new outcome).
+- **Where it goes.** `into` names an open outcome (not a question, a work ticket, or a closed, cancelled or failed outcome).
+  `outcome.parent` names an open ticket. A blocker is an open ticket, or one that failed and still holds. Each rule is checked
+  before any write, and the fault says which rule failed.
 - **Proof rows.** A Proof row in a line's detail says what produces its evidence: the ticket that must produce it, by its id,
   with that duty in its own Done-when, or a source the engine reads itself (a pull request, CI, a metric, a page, or a file or
   command on a named machine). A row nothing produces is refused.

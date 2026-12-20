@@ -7,6 +7,7 @@ import { hookSources } from '../adapters/hooks.mjs';
 import { SCHEMAS } from './schema.mjs';
 import { backoff } from './runner.mjs';
 import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
+import { ended } from './board-facts.mjs';
 
 const LIMIT = 1 << 20; // 1 MiB of body at most
 
@@ -80,7 +81,7 @@ function recovered(db, key) {
   const name = `${RECOVER}${key}`, r = recoveries(db, name);
   if (!r.ticket) db.kv(name, JSON.stringify({ at: [...r.at, db.now()], ticket: null }));
 }
-const ended = t => !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
+
 // Run once per tick, where the tracker is at hand. Returns the ids of the fix tickets it filed.
 // into: { under, repo }, the outcome (config `filing.alarms`) that holds these fix tickets. On a board with work streams a
 // ticket with no parent is in none and never runs, so without an open one nothing is filed and an alarm says so.

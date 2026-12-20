@@ -10,7 +10,8 @@
 //    is not on that list, is closed or unknown, or is the source's own ancestor is refused and the node is filed new.
 //  - An invalid plan goes back to the same review step once (a re-ask); after that the deterministic fallback files the request.
 import { validate } from './schema.mjs';
-import { isGate, settled } from './router.mjs';
+import { isGate } from './router.mjs';
+import { ended, hasReview } from './board-facts.mjs';
 import { doneWhenDetail, deriveKey, titleKeys } from './stage.mjs';
 import { readProof, producerFault, cadenceFault, readAfter, afterFault } from './proof.mjs';
 
@@ -61,7 +62,7 @@ export function preferencesFor(rules, db, ticket, kinds = ['review']) {
 
 // ---- Reuse candidates --------------------------------------------------------------------------------------------------
 const isHead = (db, t, parentJob) => !isGate(t) && (t.job === parentJob || db.children(t.id).some(c => !isGate(c)));
-const open = t => !!t && !settled(t) && t.intent !== 'closed' && t.stage !== 'done';
+const open = t => !ended(t);
 
 // The open outcome heads a new outcome under `parent` might extend: the parent's subtree first, then the rest of its tree, then
 // the heads that share its lane. Ranked by how many words their title, goal and Done-when lines share with the request, and by the
@@ -281,7 +282,7 @@ export function picksTarget(rules, db, source, picks = []) {
 // holder that is no outcome, or a stopped one, never takes them: a child under a closed work ticket sat in a group with no head and
 // held back every new filing of its work stream. No open outcome above: { refused: why }.
 export function picksHolder(db, holder, { parentJob = 'review' } = {}) {
-  const t = db.ticket(holder), outcome = x => !!x && !isGate(x) && x.job === parentJob;
+  const t = db.ticket(holder), outcome = x => hasReview(x, parentJob);
   if (outcome(t) && open(t)) return { id: holder };
   if (outcome(t) && t.stage === 'done') return { id: holder, reopen: true };
   const up = ancestorsOf(db, holder).find(id => outcome(db.ticket(id)) && open(db.ticket(id)));
