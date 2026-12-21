@@ -1,7 +1,7 @@
 // A breaking step is diagnosed from its own run record before the owner is asked "Try again, or drop it?" (owner: breaks are
 // diagnosed first). The cause decides who acts:
 //  - engine: the fault is in the engine or a runbook (a once-only send-back used up by an earlier round of the same run, a RESULT
-//    line of the wrong shape after its resends). One fix ticket is filed under the config's `filing.alarms` outcome, and the ticket
+//    line of the wrong shape after its resends). One fix ticket is filed under the outcome of the ticket that broke, and the ticket
 //    waits on it. No question.
 //  - rebase: the pull request branch cannot be brought up to date, or still conflicts after its resolve rounds. The fix is known: the build is sent back
 //    once with the rebase and the cause named. A repeat is an engine cause.
@@ -13,8 +13,9 @@
 import { faultOf } from './stage.mjs';
 import { isShapeFault } from '../adapters/agent/result.mjs';
 import { writeFix } from './fixes.mjs';
-import { ringOf, ringText, waitLink } from './ring.mjs';
-import { ended } from './board-facts.mjs';
+import { planWait, applyMove } from './wait-link.mjs';
+import { inNoStream } from './router.mjs';
+import { ended, isOpenOutcome } from './board-facts.mjs';
 
 // A branch the host cannot bring up to date, or a pull request that still conflicts after its resolve rounds (src/runner.mjs CONFLICT_ROUNDS).
 const UPDATE_CONFLICT = /cannot update (?:the )?(?:pr|pull request) branch due to conflicts|^merge conflict on pull request \d+/i;
@@ -58,26 +59,36 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
   return null;
 }
 
-// File one engine fix ticket for the cause through the one fix writer (src/fixes.mjs, kind engine; it reuses the open one filed for
-// the same cause) and make the ticket wait on it. A fix under another outcome links the two outcomes (src/ring.mjs waitLink): the
-// ticket's whole outcome waits on the outcome that holds the fix, so a shared fix makes each outcome it serves wait. Returns the fix
-// ticket's id, or null when nothing can be filed (no tracker, or no open `filing.alarms` outcome) or the wait would close a loop
-// between outcomes: the caller asks.
+// File one engine fix ticket for the cause through the one fix writer (src/fixes.mjs, kind engine) and make the ticket wait on it. The
+// fix goes under the outcome of the ticket that broke (its nearest open outcome above, or the ticket itself when it is the outcome),
+// on that ticket's own line, and the ticket waits on it with a plain ticket link. An open fix of the same cause in that outcome is
+// reused; another outcome files its own. Only a ticket under no open outcome files under the config's `filing.alarms` outcome.
+// An engine with no `filing.alarms` outcome files no engine fix: its board holds the user's own project, not the engine's work.
+// Returns the fix ticket's id, or null when nothing can be filed (no tracker, no `filing.alarms`, no open outcome to file under, a fix that no work stream
+// runs) or the wait would close a loop between outcomes: the caller asks.
 export async function fileFix(db, { ticket, run, sid, error, found }, adapters = {}, rules = {}) {
-  const tracker = adapters.tracker, into = rules.filing?.alarms, head = into?.under && db.ticket(into.under);
-  if (!tracker?.create || !head || ended(head)) return null;
-  const { id: fix } = await writeFix(db, adapters, 'engine', { ticket, run, sid, error, found, into, fault: faultOf(error) });
-  const all = db.tickets(), l = waitLink(all, ticket, fix), cur = db.ticket(l.waiter);
+  const tracker = adapters.tracker, into = rules.filing?.alarms, home = into?.under ?? null, parentJob = tracker?.parentJob ?? 'review';
+  if (!tracker?.create || !home) return null;
+  const broke = db.ticket(ticket);
+  let own = null;
+  for (let x = broke, n = 0; x && !own && n < 50; x = x.parent ? db.ticket(x.parent) : null, n++) if (isOpenOutcome(db, x, parentJob)) own = x.id;
+  const at = db.ticket(home), fallback = at && !ended(at) ? home : null, under = own ?? fallback;
+  if (!under) return null;
+  const { id: fix } = await writeFix(db, adapters, 'engine', { ticket, run, sid, error, found, into, under, line: own && own !== ticket ? broke.line ?? null : null, fault: faultOf(error) });
+  if (inNoStream(db, rules.lanes, db.ticket(fix))) {
+    db.addEntry({ ticket, kind: 'finding', key: `fix-no-stream:${ticket}:${fix}`, body: { error: `${fix} is filed under ${under}, which no work stream runs, so ${ticket} would wait for it for ever` } });
+    return null;
+  }
+  const p = planWait(db, db.tickets(), home, ticket, fix, { parentJob, plain: !!own }), l = p.link, cur = db.ticket(l.waiter);
   if (!(cur.blockers ?? []).includes(l.blocker)) {
-    const ring = ringOf(all, l.waiter, l.blocker);
-    if (ring) {
-      db.addEntry({ ticket, kind: 'finding', key: `ring:${ticket}:${l.waiter}:${l.blocker}`, body: { error: `${l.waiter} not linked to wait on ${l.blocker} for the fix ${fix}: ${ringText(ring)}` } });
+    if (p.problem) {
+      db.addEntry({ ticket, kind: 'finding', key: `ring:${ticket}:${l.waiter}:${l.blocker}`, body: { error: `${l.waiter} not linked to wait on ${l.blocker} for the fix ${fix}: ${p.problem}` } });
       return null;
     }
+    if (p.move) await applyMove(db, tracker, p.move, `the fix ${fix} waits for it`);
     await tracker.block?.(l.blocker, l.waiter);
     db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] });
   }
-  const whole = l.waiter === ticket ? '' : ` ${fix} sits under another outcome, so the whole outcome ${l.waiter} waits on ${l.blocker}.`;
-  db.addEntry({ ticket, kind: 'note', key: `waits-fix:${run}:${sid}:${fix}`, body: { text: `Waits for ${fix}.${whole} The step broke on a fault in the engine, not in this work. Cause: ${found.cause}` } });
+  db.addEntry({ ticket, kind: 'note', key: `waits-fix:${run}:${sid}:${fix}`, body: { text: `Waits for ${fix}. The step broke on a fault in the engine, not in this work. Cause: ${found.cause}` } });
   return fix;
 }

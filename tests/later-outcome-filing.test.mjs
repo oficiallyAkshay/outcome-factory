@@ -16,9 +16,9 @@ const REVIEW = { id: 'review', steps: [
   { id: 'review', kind: 'agent', index: '/review.md' },
   { id: 'apply', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
 
-function world(agent) {
+function world(agent, home = null) {
   const db = open(':memory:');
-  const adapters = { tracker: local({ db }), agent: { run: a => agent(db, a) } };
+  const adapters = { tracker: local({ db }), agent: { run: a => agent(db, a) }, ...(home ? { home } : {}) };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 4 }], slots: 4, runbooks: { review: REVIEW, build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] } }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- Site ships the new page\n      Only the later delivery makes it true.\n- Old page stays\n      Nothing breaks.' });
@@ -95,4 +95,17 @@ test('a review ticket that needs a ticket of another outcome, with no loop, is f
   assert.ok(t, 'filed under this outcome');
   assert.deepEqual(t.blockers, [], 'no ticket link across outcomes');
   assert.deepEqual(db.ticket('G').blockers, ['H'], 'the whole outcome waits on the other');
+});
+
+test('a review ticket that needs a nit of the fix outcome moves the nit here, and no outcome link is made', async () => {
+  const { db, c } = world((db, { ticket }) => (ticket.id === 'G' ? review({ blockedBy: ['H-1'] }) : hold), 'H');
+  db.upsertTicket({ id: 'H', source: 's', job: 'review', intent: 'open', body: '## Done when\n- Nits are fixed\n      Small fixes.' });
+  db.upsertTicket({ id: 'H-1', source: 's', job: 'build', parent: 'H', intent: 'open', line: 1 });
+  await c.tick(); await c.settle();
+  const [t] = db.children('G').filter(k => k.kind !== 'gate' && k.id !== 'H-1' && !k.id.startsWith('G-S'));
+  assert.ok(t, 'filed under this outcome');
+  assert.deepEqual(t.blockers, ['H-1'], 'a plain ticket link');
+  assert.equal(db.ticket('H-1').parent, 'G', 'the nit moved here');
+  assert.deepEqual(db.ticket('G').blockers ?? [], [], 'no outcome link to the fix outcome');
+  assert.deepEqual(db.ticket('H').blockers ?? [], []);
 });

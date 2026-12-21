@@ -37,7 +37,8 @@ for each part ([file](reference/file.md)).
   ticket, one repository (`repo`, a key of `adapters.repos` in the config), one line: split anything else. Order is a
   `blockers` entry (the key of a ticket in the plan, or the id of an open ticket), never a sentence in the text. Two tickets
   that touch the same code are linked. A link joins two tickets of one outcome, or two outcomes: a ticket that waits on a
-  ticket of another outcome is refused, and the fault names the outcome link to use. Before filing, look for an open ticket
+  ticket of another outcome is refused, and the fault names the outcome link to use. The fix outcome (`filing.alarms.under`) never
+  takes an outcome link, and the fault says to put the ticket in the outcome that needs it. Before filing, look for an open ticket
   that already does the work. An outcome with a line no ticket serves starts nothing: the engine never writes an outcome's
   first tickets, and a ticket the engine files itself never counts toward a line.
 - **Its work stream.** The tickets' repositories pick the work stream: the one whose repositories hold them all. `stream`
@@ -121,6 +122,16 @@ or broke (or the same unread reason twice; at most one open under a line), and t
 it, its title and text, the ticket it goes under, the line it serves and the causes it fixes. One writer builds every one of them
 and files it through the ticket door (`fileChild`). While a fix ticket for the same cause is open, a new finding joins it and files
 no copy. To add a fix kind, add an entry to the index.
+
+An engine fault is filed under the outcome of the ticket that broke (its nearest open outcome, or the ticket itself when it is the
+outcome), on that ticket's own line, in the repository of `filing.alarms.repo`. The ticket waits on it with a plain ticket link, so no
+outcome waits on another. Each outcome files its own fix, so two outcomes with the same fault file two tickets; inside one outcome an
+open fix is reused. The outcome `filing.alarms.under` holds a fix only for a ticket under no open outcome; with none configured, the engine files no such fix and asks.
+
+That outcome holds small fixes and never takes an outcome link. When a wait the engine writes would cross two outcomes and one end
+sits under it, the ticket under it moves to the other end's outcome: its parent, its Done-when line and the line key in its title
+change, the open tickets beside it that it is linked to move with it, a note on each says so, and the wait is a ticket link there. The blockers route and the filing door's `blocks` and
+`waits` fates refuse an outcome link with that outcome at either end.
 
 A build whose done report names part of its Done when as not built ("Not built:", "Not done in this run:", "Left out:",
 "Still open:", or its `leftOut` list) is sent back once to carry on. A part it still names is then filed under the build's parent,

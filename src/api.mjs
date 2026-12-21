@@ -294,7 +294,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const own = streamOf(t)?.id;
     const beside = own ? all.filter(x => x.id !== t.id && ['open', 'held'].includes(x.intent) && isHead(x) && /^\s*parent:/i.test(x.title ?? '') && streamOf(x)?.id === own).map(x => ({ id: x.id, title: x.title })) : [];
     const every = db.tickets(), crossing = (w, b) => crossingOf(every, w, b);
-    return checkFiling(t, db.children(t.id), { streamOf, repos: Object.keys(repos ?? {}), labels: read.labels, team: read.team, beside, childrenOf: db.children, crossing });
+    return checkFiling(t, db.children(t.id), { streamOf, repos: Object.keys(repos ?? {}), labels: read.labels, team: read.team, beside, childrenOf: db.children, crossing, home: rules.filing?.alarms?.under ?? null });
   };
   const outcomeKeyOf = (id, ctx) => {
     if (ctx.B.place.has(id) && db.outcome(id)) return id;
@@ -331,7 +331,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // own done mark: an open outcome whose children are all done (its review is next) is still open, and a closed head with an open
     // child must reach the door for its note.
     const inStream = stream => [...B.place.values()].filter(p => p.lane === stream).map(p => p.id);
-    return fileFiling(db, { tracker, repos: keys }, plan, { streamsFor, inStream, parentJob, repos: keys, labels: read.labels, team: read.team, screen: rules.screen, machines: rules.filing?.machines });
+    return fileFiling(db, { tracker, repos: keys, home: rules.filing?.alarms?.under ?? null }, plan, { streamsFor, inStream, parentJob, home: rules.filing?.alarms?.under ?? null, repos: keys, labels: read.labels, team: read.team, screen: rules.screen, machines: rules.filing?.machines });
   };
   // The ticket and Done-when line a proof route names (its number or key); 404 when either is missing.
   const lineOf = ({ id, line }) => {
@@ -501,7 +501,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (![add, remove].every(l => Array.isArray(l) && l.every(x => typeof x === 'string'))) throw httpError(400, 'add and remove are lists of ticket ids');
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       if (!tracker) throw httpError(501, 'this engine has no tracker to write blocks to');
-      const t = await setBlockers(db, tracker, params.id, { add, remove });
+      const t = await setBlockers(db, tracker, params.id, { add, remove }, rules.filing?.alarms?.under ?? null);
       db.wake();
       json(res, 200, placed([t])[0]);
     } },

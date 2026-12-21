@@ -29,7 +29,7 @@ The plan is JSON:
   repository the engine runs, the outcome is in a work stream, every blocker exists, and every fate is `keep`, `blocks` or `waits`
   and names an open outcome; another open outcome of the work stream that the plan names no fate for is kept, and the receipt
   says so. A ticket that waits on a ticket of another outcome is a fault that names the
-  outcome link to use. A plan that fails writes nothing; the command prints each fault and exits 1.
+  outcome link to use; with the fix outcome (`filing.alarms.under`) at an end, the fault says to put the ticket in the outcome that needs it, and a `blocks` or `waits` fate on that outcome is a fault. A plan that fails writes nothing; the command prints each fault and exits 1.
 - A line that merged code alone cannot prove gets a typed proof in `outcome.proofs`, one `{ "line": <its number>, "proof": {...} }`
   each; nothing in the line's text is read as a proof. The engine writes it on the line through its one proof writer. One check-in meets
   it by default, and a window gives its reason. A proof with a missing field, a source whose fields are not filled, a `readOn`

@@ -1598,7 +1598,7 @@
             }
           },
           "400": {
-            "description": "A list is wrong, a blocker is unknown (code no_blocker), the block would make a loop, of tickets or of outcomes through their tickets (code cycle), or it links tickets of two outcomes (code crossing; details.link is the outcome link to use, { waiter, blocker }).",
+            "description": "A list is wrong, a blocker is unknown (code no_blocker), the block would make a loop, of tickets or of outcomes through their tickets (code cycle), or it links tickets of two outcomes (code crossing; details.link is the outcome link to use, { waiter, blocker }), or it is an outcome link with the fix outcome (config filing.alarms.under) at either end (code crossing; the error says to put the ticket in the outcome that needs it).",
             "content": {
               "application/json": {
                 "schema": {

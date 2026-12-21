@@ -3,6 +3,7 @@
 // Each fault is data: { ticket, rule, text, line? }. A work stream that is off is no fault: it is a note. Each Done-when line also
 // carries the reason nothing of it runs (`lines`), and a failing outcome says "Not fully filed" with the lines at fault.
 import { doneWhenDetail } from './stage.mjs';
+import { crossingAdvice } from './ring.mjs';
 
 // The ticket the engine files itself for a Done-when line its review found not met (src/steps.mjs): it serves no line of the filing.
 export const ENGINE_LINE_TICKET = /^Make this true: /;
@@ -69,7 +70,8 @@ export function ticketFaults(c, { repos = null, lines = 0, stated = false } = {}
 //  - beside: the other open outcomes in the outcome's work stream ({ id, title }); each needs a fate in the filing.
 //  - childrenOf(id): the tickets under an outcome, for a fold-in.
 //  - crossing(waiter, blocker): the outcome link to use in place of a link between tickets of two outcomes, or null (src/ring.mjs crossingOf).
-export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null, beside = [], childrenOf = () => [], crossing = () => null } = {}) {
+//  - home: the fix outcome (config filing.alarms.under), which never takes an outcome link: a fault with it at an end says so.
+export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null, beside = [], childrenOf = () => [], crossing = () => null, home: fixHome = null } = {}) {
   const faults = [], notes = [];
   const fault = (ticket, rule, text, line) => faults.push({ ticket, rule, text, ...(line ? { line } : {}) });
   const off = new Set();
@@ -88,7 +90,7 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
   // A link between tickets of two outcomes is a fault: only the link, which goes on the two outcomes (named in the fault).
   for (const c of [outcome, ...live]) for (const b of c.blockers ?? []) {
     const link = crossing(c.id, b);
-    if (link) fault(c.id, 'crossing', `waits on ${b}, which sits under another outcome: link the outcomes instead, ${link.waiter} waits on ${link.blocker}`);
+    if (link) fault(c.id, 'crossing', `waits on ${b}, which sits under another outcome: ${crossingAdvice(link, fixHome)}`);
   }
   const session = sessionTickets(tickets);
   for (const n of unservedLines(lines.map((l, i) => ({ line: i + 1 })), tickets)) fault(outcome.id, 'line-ticket', `line ${n} "${lines[n - 1].text}" has no session ticket`, n);

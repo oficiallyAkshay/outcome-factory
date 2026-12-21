@@ -66,7 +66,25 @@ export function crossingOf(tickets, waiter, blocker, isOutcome = () => false) {
   for (const a of w) { const m = b.find(x => (x.parent ?? null) === (a.parent ?? null)); if (m) return { waiter: a.id, blocker: m.id }; }
   return null;
 }
-export const crossingText = (waiter, blocker, link) => `${waiter} and ${blocker} sit under different outcomes: link the outcomes instead, ${link.waiter} waits on ${link.blocker}`;
+// What a refusal tells the writer of a crossing link. The fix outcome (`home`, config filing.alarms.under) never takes an outcome link
+// (owner, 2026-12-21): a ticket that needs a nit of another outcome has the nit put in its own outcome.
+export const crossingAdvice = (link, home = null) => (home && (link.waiter === home || link.blocker === home)
+  ? `${home} holds the small fixes and never takes an outcome link: put the ticket in the outcome that needs it`
+  : `link the outcomes instead, ${link.waiter} waits on ${link.blocker}`);
+export const crossingText = (waiter, blocker, link, home = null) => `${waiter} and ${blocker} sit under different outcomes: ${crossingAdvice(link, home)}`;
+// An outcome link that has `home` at an end, as { waiter, blocker }, or null: the crossing link crossingOf names when it has `home`
+// at an end, or a link between `home` itself and an outcome, or a ticket of one, that is not under it.
+export function homeLink(tickets, waiter, blocker, home) {
+  if (!home) return null;
+  const link = crossingOf(tickets, waiter, blocker);
+  if (link) return link.waiter === home || link.blocker === home ? link : null;
+  if (waiter !== home && blocker !== home) return null;
+  const byId = new Map(tickets.map(t => [t.id, t])), other = byId.get(waiter === home ? blocker : waiter);
+  for (let x = other, n = 0; x && n < 50; x = byId.get(x.parent), n++) if (x.id === home) return null;
+  const head = other && (other.parent || other.job === 'review' || tickets.some(t => t.parent === other.id));
+  return head ? { waiter, blocker } : null;
+}
 // The link a writer of the engine puts on when `waiter` needs `blocker` (owner, 2026-12-20): inside one outcome the ticket link, as
 // { waiter, blocker }; when the two sit under different outcomes, the outcome link crossingOf names, so the whole outcome waits.
+// src/wait-link.mjs planWait is the writers' one door: it moves a nit out of the fix outcome first.
 export const waitLink = (tickets, waiter, blocker) => crossingOf(tickets, waiter, blocker) ?? { waiter, blocker };
