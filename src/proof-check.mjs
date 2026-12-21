@@ -69,7 +69,8 @@ export function auditLines(faults) {
   return [...faults.map(f => `${f.outcome}\t${f.line == null ? 'description' : `line ${f.line}`}\t${f.fault}\tfix: ${f.fix}`), String(faults.length)];
 }
 
-// The reach of a proof's source from this machine, read only: a web page answers below 400, a file exists, a command is on PATH (it
+// The reach of a proof's source from this machine, read only: a web page's host answers below 500 (a 4xx such as a 404 on a package not
+// published yet is the page's 'no' reading, not an unreachable source; a host that does not answer, a DNS failure or a 5xx is), a file exists, a command is on PATH (it
 // is never run), a repository answers `gh api repos/<owner/name>`, a github-query's owner scope `gh api users/<owner>` (a user or an organisation). A board query, a metric and judged text have no address to reach.
 // repos: the config's adapters.repos ({ name: { github } }). The OS calls are arguments, so tests pass fakes.
 export function reachOf({ repos = {}, fetch = globalThis.fetch, exists = existsSync, gh = ghRead, path = process.env.PATH ?? '', home = homedir() } = {}) {
@@ -79,7 +80,7 @@ export function reachOf({ repos = {}, fetch = globalThis.fetch, exists = existsS
     try {
       if (s.type === 'web-page') {
         const r = await fetch(s.url, { signal: AbortSignal.timeout(15_000) });
-        return r.status >= 400 ? `${s.url} answered ${r.status}` : null;
+        return r.status >= 500 ? `${s.url} answered ${r.status}` : null;
       }
       if (s.type === 'file') return exists(local(s.path)) ? null : `no file at ${s.path}`;
       if (s.type === 'command') {
