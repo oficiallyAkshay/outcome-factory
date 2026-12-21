@@ -35,7 +35,7 @@ import { lineTree } from './after.mjs';
 import { nextCheckOf, listReads } from './proof-schedule.mjs';
 import { lockOn } from './proof-look.mjs';
 import { checkFiling } from './filing-check.mjs';
-import { fileFiling } from './filing-door.mjs';
+import { fileFiling, planTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
@@ -326,12 +326,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // it would be filed, before any write.
   const door = async plan => {
     if (!tracker?.create) throw httpError(409, 'this engine has no tracker to file in');
-    // The labels of the team the plan files in (its outcome's parent, or the outcome it goes into), so a repo: label that team
-    // lacks is a fault of the first answer, beside every other one.
-    const team = db.ticket(String(plan?.into || plan?.outcome?.parent || '').trim())?.team ?? undefined;
-    let read = { team: team ?? null, labels: null };
-    try { if (tracker.labels) read = await tracker.labels(team); }
-    catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
     const byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l])), parentJob = tracker.parentJob ?? outcomeJob ?? REVIEW_JOB;
     const all = db.tickets(), B = board(db, L, all), keys = Object.keys(repos ?? {});
     const streamsFor = (o, ts) => {
@@ -342,7 +336,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // own done mark: an open outcome whose children are all done (its review is next) is still open, and a closed head with an open
     // child must reach the door for its note.
     const inStream = stream => [...B.place.values()].filter(p => p.lane === stream).map(p => p.id);
-    return fileFiling(db, { tracker, repos: keys, home: rules.filing?.alarms?.under ?? null }, plan, { streamsFor, inStream, parentJob, home: rules.filing?.alarms?.under ?? null, repos: keys, labels: read.labels, team: read.team, screen: rules.screen, machines: withEngine(rules.filing?.machines) });
+    // The team the plan files in (src/filing-door.mjs planTeam): the team of `into` or the parent, else the team that holds most of
+    // the work stream's outcomes. Its labels are read before any write, so a repo: label that team lacks is a fault of the first
+    // answer, beside every other one. No team (a stream with no outcome yet): the tracker's first team, for the read and the write.
+    const team = planTeam(db, plan, { streamsFor, inStream, parentJob }) ?? undefined;
+    let read = { team: team ?? null, labels: null };
+    try { if (tracker.labels) read = await tracker.labels(team); }
+    catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
+    return fileFiling(db, { tracker, repos: keys, home: rules.filing?.alarms?.under ?? null }, plan, { streamsFor, inStream, parentJob, home: rules.filing?.alarms?.under ?? null, repos: keys, labels: read.labels, team: read.team, teamFrom: team, screen: rules.screen, machines: withEngine(rules.filing?.machines) });
   };
   // The ticket and Done-when line a proof route names (its number or key); 404 when either is missing.
   const lineOf = ({ id, line }) => {
