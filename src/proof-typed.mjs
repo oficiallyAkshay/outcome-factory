@@ -216,3 +216,42 @@ export function legacyOf(p) {
     unit: yes ? null : p.target.unit, window: w ? { count: w.count, unit: ONE[w.unit], ms: windowMs(w) } : null,
     source: `${p.source.type} ${fields}${p.readOn === 'anywhere' ? '' : ` on ${p.readOn}`}`, trigger, ...(w ? { why: w.reason } : {}) };
 }
+
+// What an edit of a typed proof changed: [{ field, from, to }] for each top field whose value differs (from: null for a new proof).
+export function proofChanges(was, now) {
+  return FIELDS.filter(k => JSON.stringify(was?.[k] ?? null) !== JSON.stringify(now?.[k] ?? null)).map(k => ({ field: k, from: was?.[k] ?? null, to: now?.[k] ?? null }));
+}
+
+// Each way an edit loosens a proof, one sentence each; empty when it only tightens or changes nothing a bar holds (owner, 2026-12-20:
+// only the owner loosens). A lower bar on the target: a value meets the new target and not the old one (a "yes" turned into a number,
+// or a new unit, counts as lower: the old bar cannot be compared). A shorter window, or a window taken off.
+export function loosenings(was, now) {
+  const out = [];
+  if (!was) return out;
+  const a = was.target, b = now.target;
+  if (JSON.stringify(a) !== JSON.stringify(b)) {
+    if (a === 'yes' || b === 'yes' || a.unit !== b.unit) out.push('the target changes kind or unit, so its bar cannot be compared');
+    else {
+      const lo = Math.min(a.number, b.number), hi = Math.max(a.number, b.number), d = hi > lo ? (hi - lo) / 2 : 1;
+      const easier = [lo - d, lo, lo + d, hi, hi + d].find(v => meets(b, v) && !meets(a, v));
+      if (easier !== undefined) out.push(`the target ${b.comparison} ${b.number} is met by ${easier}, which ${a.comparison} ${a.number} is not`);
+    }
+  }
+  if (was.window && !now.window) out.push('the window is taken off');
+  else if (was.window && windowMs(now.window) < windowMs(was.window)) out.push(`the window is shorter: ${now.window.count} ${now.window.unit}, was ${was.window.count} ${was.window.unit}`);
+  return out;
+}
+
+// A line's typed proof as the API gives it (GET /api/tickets/:id), from a line of src/proof.mjs lineProofs (its live count in
+// proofState, its lock and its samples): { proof, state, reason, lock: { locked, waitsFor }, checkIns, edits }, or null with no typed
+// proof. The state is one of STATES, read from the engine's live count: locked while a build ticket under the line is open, met when
+// the count or a review met it, not met when its due date passed, else waiting. Each check-in is checkInOf of a stored row with its
+// source and `counts`: false for one made at or before the count restarted (a new source, or a reading that failed).
+export function typedView(l, now) {
+  if (!l.typed) return null;
+  const s = l.proofState, from = l.mark?.from ?? null;
+  const state = l.locked && l.state !== 'met' ? 'locked' : l.state === 'met' || s?.state === 'met' ? 'met' : Number.isFinite(l.due) && now > l.due ? 'not met' : 'waiting';
+  const checkIns = (l.samples ?? []).map(r => ({ row: r, c: checkInOf(r) })).filter(x => x.c)
+    .map(({ row, c }) => ({ ...c, ...(row.source != null ? { source: row.source } : {}), counts: from == null || c.made > from }));
+  return { proof: l.typed, state, reason: s?.reason ?? null, lock: { locked: !!l.locked, waitsFor: l.waitsFor ?? 0 }, checkIns, edits: l.edits ?? [] };
+}
