@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
-import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey } from './router.mjs';
+import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf } from './router.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
@@ -257,7 +257,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       }
     }
     const all = db.tickets();
-    const ctx = { all, B: board(db, L, all), isHead: headTest(), why: explainer(db, L, { paused, all }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
+    const ctx = { all, byId: new Map(all.map(t => [t.id, t])), B: board(db, L, all), isHead: headTest(), why: explainer(db, L, { paused, all }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
     placeMemo = { change, paused, L, at, ctx, runs: new Map(db.openRuns().map(r => [r.id, runSig(r)])), steps: stepSig() };
     return ctx;
   };
@@ -280,9 +280,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const inside = new Set(under(t.id));
     return ![...inside].some(id => (db.ticket(id)?.blockers ?? []).some(b => !inside.has(b) && db.ticket(b) && B.place.get(outcomeKey(db.ticket(b)))?.done === false));
   };
-  const placed = (tickets, { B, isHead, why, now, filed, stops, lines = null } = placeCtx()) => tickets.map(t => {
+  const placed = (tickets, { B, isHead, why, now, filed, stops, lines = null, byId = null } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));
-    const out = { ...t, roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
+    const out = { ...t, heldBy: holdersOf(db, t, B, byId), roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
     return p && isHead(t) ? { ...out, order: p.pos, holdsWork: holdsWork(t, B) } : out;
   });
   // The filing check of an outcome on the board as the scheduler places it now (labels: the tracker's read, none for no label rule).

@@ -269,6 +269,19 @@
           "explain": {
             "type": "string",
             "description": "In lists: one plain line on why the ticket is not starting, or that it starts next."
+          },
+          "heldBy": {
+            "type": "array",
+            "description": "In lists: the tickets that hold this one, each with the work stream it sits in, so a graph draws a holder from another stream: its open blockers (by blocker) and the ticket whose question a waiting run of it joined (by question).",
+            "items": {
+              "type": "object",
+              "required": ["id", "lane", "by"],
+              "properties": {
+                "id": { "type": "string" },
+                "lane": { "type": ["string", "null"] },
+                "by": { "type": "string", "enum": ["blocker", "question"] }
+              }
+            }
           }
         }
       },

@@ -460,22 +460,46 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false }
 const nth = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
-// A run waiting at the merged step names its pull request and what it waits for, read from the waiting step: its wake list says it
-// waits on a merge, and what the wait last read says checks still run or they passed (live 2026-12-19: two such cards read
-// "stage is waiting"). A step written before the wait recorded its reading names the merge.
-function mergeWait(db, t) {
+// What a waiting ticket waits for, read from its waiting step, so the card never reads only "stage is waiting" (live 2026-12-19 and
+// 2026-12-20). A run waiting at the merged step names its pull request and whether checks still run; a run that joined another
+// ticket's question names that ticket; a fault names its words; a release wait names the tool and version.
+function waitWhy(db, t) {
   for (const r of db.runsOf(t.id).filter(x => x.state === 'waiting')) {
-    const o = db.waitingStep(r.id)?.output;
-    if (!o?.wake?.includes('pr.merged')) continue;
-    const n = o.said?.pr ?? db.pr(r.id);
-    if (!n) continue;
-    return o.said?.on === 'checks' ? `waits for checks on pull request ${n}` : `waits for pull request ${n} to merge`;
+    const step = db.waitingStep(r.id), o = step?.output ?? {};
+    if (o.wake?.includes('pr.merged')) {
+      const n = o.said?.pr ?? db.pr(r.id);
+      if (n) return o.said?.on === 'checks' ? `waits for checks on pull request ${n}` : `waits for pull request ${n} to merge`;
+    }
+    if (o.joins) return `waits on question ${o.joins.round} of ${o.joins.ticket}: the same fault stopped both`;
+    if (o.release) return `waits for ${o.release.tool} ${o.release.version} on ${o.release.machine}`;
+    if (o.kind === 'transient') return `waits out a fault, then tries again: ${String(o.error ?? 'no words').slice(0, 120)}`;
+    if (o.asked != null || o.picks) return 'Waits for your answer';
+    if (o.failure) return `waits after a failure: ${String(o.failure.error ?? 'no words').slice(0, 120)}`;
+    if (o.wake?.length) return `waits for ${o.wake.join(', ')}`;
+    if (step) return `waits at step ${step.id}`;
   }
-  return null;
+  return db.runsOf(t.id).some(x => x.state === 'waiting') ? 'waits for its run to be sent back to a step' : 'waits, but no run of it is open';
+}
+
+// The tickets that hold a ticket, each with the work stream it sits in, so the graph draws a holder from another stream as a node and
+// the hold as an edge: its open blockers, and the ticket whose question a waiting run of it joined.
+export function holdersOf(db, t, B, byId = null) {
+  const get = id => (byId ? byId.get(id) : db.ticket(id));
+  const lane = x => B.route(x) ?? null;
+  const out = [];
+  for (const b of t.blockers ?? []) { const x = get(b); if (x && !settled(x)) out.push({ id: b, lane: lane(x), by: 'blocker' }); }
+  if (t.stage === 'waiting') for (const r of db.runsOf(t.id).filter(x => x.state === 'waiting')) {
+    const j = db.waitingStep(r.id)?.output?.joins, x = j && get(j.ticket);
+    if (x && !out.some(h => h.id === x.id)) out.push({ id: x.id, lane: lane(x), by: 'question' });
+  }
+  return out;
 }
 
 export function explainer(db, L, { paused = false, all = null } = {}) {
   let s, byId, hc, queue;
+  // The heat cap lowers the machine total as the controller's start plan does (src/controller.mjs heated): the card counts the same slots.
+  const heat = db.heat(), hot = heat && heat.total < (L.total ?? Infinity);
+  if (hot) L = { ...L, total: heat.total };
   const state = () => (s ??= planState(db, inMode(L, 'live')));
   const holds = () => (hc ??= holdContext(db, all ?? db.tickets())); // one read of the board for every ticket this explainer explains
   // The start plan it explains by: what schedule() picks when starts are not paused.
@@ -487,7 +511,7 @@ export function explainer(db, L, { paused = false, all = null } = {}) {
       return back ? `not running: ${holdReason(db, { ...t, stage: 'ready' }, holds())?.text ?? 'waits for a free slot to go on'}` : 'running now';
     }
     if (holdsWork(db, t.id)) return 'Waits for your answer';
-    if (t.stage === 'waiting') { const w = mergeWait(db, t); if (w) return w; }
+    if (t.stage === 'waiting') return waitWhy(db, t);
     const hold = holdReason(db, t, holds());
     // The owner's own hold (a stop sign) names itself; past that, no line comes first: the ticket never runs even once the rest clears.
     if (hold?.code !== 'signed' && untiedNow(state().B, t)) return state().B.unplaced(t) ? UNPLACED_WHY : NO_LANE_WHY;
@@ -505,7 +529,8 @@ export function explainer(db, L, { paused = false, all = null } = {}) {
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}${note}`;
     // Each ready ticket's place in its lane's line, counted once for every ticket this explainer explains.
     if (!queue) { queue = { at: new Map(), size: new Map() }; for (const x of st.ready) { const l = st.B.route(x); queue.size.set(l, (queue.size.get(l) ?? 0) + 1); queue.at.set(x.id, queue.size.get(l)); } }
-    return `${nth(queue.at.get(t.id) ?? (queue.size.get(at) ?? 0) + 1)} in ${at}, ${plural(st.cap[at], 'slot')}${note}`;
+    const slots = Math.min(st.cap[at], L.total ?? Infinity);
+    return `${nth(queue.at.get(t.id) ?? (queue.size.get(at) ?? 0) + 1)} in ${at}, ${plural(slots, 'slot')}${hot && slots < st.cap[at] ? ' while the Mac is hot' : ''}${note}`;
   }, { picks: () => state().picks });
 }
 
