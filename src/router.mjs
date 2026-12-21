@@ -3,7 +3,7 @@
 // that a pool runs, which runs in that pool. Inside a lane, free slots go by outcome order; one outcome waits on
 // another only through a blocker between their tickets. A ticket waiting on a blocker or an answer holds no slot.
 import { layoutOf, modeOf, streamOf } from './lanes.mjs';
-import { watchHold, holdsWork, fixHold, fixOutcomes, clockLooks, clockLookDue } from './watch.mjs';
+import { watchHold, holdsWork, fixHold, fixOutcomes } from './watch.mjs';
 import { signOf } from './sign.mjs';
 import { unservedLines } from './filing-check.mjs';
 import { isGate } from './board-facts.mjs';
@@ -156,15 +156,15 @@ const openKid = (k, asked) => !isGate(k) && (!settled(k) || (k.stage === 'done' 
 // The Done-when lines a line review judges while other work of the outcome is still open: every work child that serves the line is
 // done or stopped with no open question, and the line was not judged since the last of them finished. Lines that finish together
 // share one run; with no child open, the whole review runs instead and this is empty. An outcome with one line has no line
-// review for a finished line: its one review is the whole review. A Clock proof line whose look is due is judged too, whatever its
-// children: the standing watcher is an open child of the line it is measured by, and waiting for it left the line with no reading.
+// review for a finished line: its one review is the whole review. A line with a proof is never judged by a review: the proof check
+// reads it (src/proof-read.mjs).
 export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.openQuestion(id) !== null) {
   const work = kids.filter(k => !isGate(k));
   if (!work.some(k => openKid(k, asked))) return [];
-  const all = db.lines(t.id), now = db.now(), looks = clockLooks(all);
+  const all = db.lines(t.id);
   const doneAt = k => db.entries(k.id, 'stage').filter(e => ['done', 'stopped'].includes(e.body.stage)).at(-1)?.at ?? 0;
   return all.filter(l => {
-    if (looks.get(l.line) <= now) return true;
+    if (l.proof) return false;
     const mine = work.filter(k => [k.line].flat().includes(l.line));
     return all.length > 1 && mine.length > 0 && !mine.some(k => openKid(k, asked)) && (l.at == null || l.at < Math.max(...mine.map(doneAt)));
   }).map(l => l.line);
@@ -411,7 +411,7 @@ export function holdContext(db, all = db.tickets()) {
   return ctx;
 }
 
-const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch']); // FILING_JOB, REPORT_JOB and the watcher's look (src/filing.mjs, src/report.mjs import this file; src/posthog-watch.mjs JOB)
+const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']); // FILING_JOB, REPORT_JOB, the watcher's look and the proof check (src/filing.mjs, src/report.mjs and src/proof-read.mjs import this file; src/posthog-watch.mjs JOB)
 
 // resuming: the tickets of waiting runs that ask the start plan for a free slot (fits); they compete like running work.
 function planState(db, L, { fresh = false, resuming = new Set() } = {}) {
@@ -419,8 +419,7 @@ function planState(db, L, { fresh = false, resuming = new Set() } = {}) {
   // A withdrawn run holds its slot in the start plan until its job has ended (cancelling): its slot given at once ran two jobs in a
   // one-slot lane (live, 2026-12-12).
   const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done' && db.pr(r.id) !== null) : [...working, ...db.runsIn('cancelling')];
-  // A due Clock look started beside the slots (src/controller.mjs startLooks) is side work too: it never takes a build's planned slot.
-  const inc = fresh ? new Set([...working.filter(r => !SIDE_JOBS.has(r.job) && !clockLookDue(db.lines(r.ticket), db.now())),...db.runsIn('interrupted')].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage))) : resuming;
+  const inc = fresh ? new Set([...working.filter(r => !SIDE_JOBS.has(r.job)),...db.runsIn('interrupted')].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage))) : resuming;
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
   const ctx = holdContext(db, all);

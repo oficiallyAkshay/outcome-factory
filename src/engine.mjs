@@ -233,7 +233,6 @@ export function routedAgent(repos, cfg) {
     interpret: (...x) => cliAgent(cfg).interpret?.(...x),
     reply: (...x) => cliAgent(cfg).reply?.(...x),
     complete: (...x) => cliAgent(cfg).complete?.(...x),
-    look: (...x) => forRepo(null).look?.(...x), // a proof look runs in the no-repository agent's own folder (src/proof-look.mjs)
   };
 }
 const hubs = {};

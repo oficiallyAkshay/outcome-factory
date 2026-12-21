@@ -6,7 +6,7 @@ import { ruling, raise, titleBody } from './questions.mjs';
 import { dueOf as dateOf } from './due.mjs';
 import { fileChild } from './child.mjs';
 import { writeFix, rawBelow } from './fixes.mjs';
-import { nextClock, afterFault } from './proof.mjs';
+import { afterFault } from './proof.mjs';
 import { proofFaults, faultText } from './proof-typed.mjs';
 import { holdsNoWork } from './stage.mjs';
 
@@ -26,14 +26,12 @@ const wakeOk = w => !!w && typeof w === 'object' && !Array.isArray(w) && Array.i
 
 // The faults of a review's answer shape, one plain sentence each; empty when it holds. A line answers with `result` (met, wait or
 // not met); a wait also gives the minutes to its next look, the value now and the method.
-// A line not met may give "waits": the other lines of the outcome it waits on (count: how many it has), or "owner". A line's
-// "readings" are checked apart (src/proof-watch.mjs proofFaults): a second miss there marks the fault and does not fail the review.
-// A proof line (`proofs`: the numbers of the lines with a Proof row) is measured, never judged: it gives its readings and its next
-// look, and no result of met; the engine decides it from the readings (src/proof.mjs lineState). An "addProof" is a typed proof the one writer takes
-// (src/proof-typed.mjs proofFaults; machines: the engine's filing.machines).
+// A line not met may give "waits": the other lines of the outcome it waits on (count: how many it has), or "owner". A review judges
+// work only: its entries for lines with a proof are left out before this check (src/steps.mjs applyReview), and it gives no readings.
+// An "addProof" is a typed proof the one writer takes (src/proof-typed.mjs proofFaults; machines: the engine's filing.machines).
 // An "afterRow" (the keys of the lines it depends on) must name other lines of the outcome (`lines`: its stored lines) and close no ring;
 // one on a line that already has an After row is left out, never sent back.
-export function shapeFaults(r, count = Infinity, proofs = new Set(), lines = [], { machines } = {}) {
+export function shapeFaults(r, count = Infinity, lines = [], { machines } = {}) {
   const out = [];
   for (const [i, l] of (r.lines ?? []).entries()) {
     const at = `line entry ${i + 1}${Number.isInteger(l?.line) ? ` (line ${l.line})` : ''}`;
@@ -43,11 +41,6 @@ export function shapeFaults(r, count = Infinity, proofs = new Set(), lines = [],
     if (l?.proofRow !== undefined) out.push(`${at} has a "proofRow": a proof is a typed record, never a row of text: give it in "addProof"`);
     if (l?.addProof !== undefined) { const f = proofFaults(l.addProof, { machines: machines?.length ? machines : undefined }); if (f.length) out.push(`${at} has an "addProof" that is refused: ${faultText(f)}`); }
     if (l?.afterRow !== undefined && !lines.find(x => x.line === l?.line)?.after) { const why = typeof l.afterRow === 'string' || Array.isArray(l.afterRow) ? afterFault(lines, l.line, l.afterRow) : 'it is not text'; if (why) out.push(`${at} has an "afterRow" that cannot be written: ${why}`); }
-    if (proofs.has(l?.line)) {
-      if (l.result === 'met') out.push(`${at} has a Proof row: give its "readings" and "next", never "result": "met"; the engine decides it from the readings`);
-      else if (l.result === undefined && !(typeof l.next === 'number' && l.next > 0)) out.push(`${at} gives readings with no "next": the minutes until the next look`);
-      if (l.result === undefined) continue;
-    }
     if (l?.result === undefined) { out.push(`${at} has no "result": give met, wait or not met`); continue; }
     if (!RESULTS.includes(l.result)) { out.push(`${at} has "result" ${JSON.stringify(l.result)}: give met, wait or not met`); continue; }
     if (l.result !== 'wait') continue;
@@ -56,7 +49,8 @@ export function shapeFaults(r, count = Infinity, proofs = new Set(), lines = [],
     if (typeof l.method !== 'string' || !l.method.trim()) out.push(`${at} waits with no "method": how you measured, so the next look counts the same way`);
     if (l.wakeOn !== undefined && !wakeOk(l.wakeOn)) out.push(`${at} has a "wakeOn" that is not {"events":["<event type>"],"ticket":"<id>"} (ticket optional)`);
   }
-  if (r.verdict === 'wait' && !(r.lines ?? []).some(l => l?.result === 'wait' || (proofs.has(l?.line) && l.result === undefined))) out.push('the verdict is wait, but no line has "result": "wait"');
+  // A line with a proof waits for its proof check: a wait on it alone is a wait.
+  if (r.verdict === 'wait' && !(r.lines ?? []).some(l => l?.result === 'wait') && !lines.some(l => l.proof && l.state !== 'met')) out.push('the verdict is wait, but no line has "result": "wait"');
   if (r.seen !== undefined && !Array.isArray(r.seen)) out.push('"seen" is not a list of findings');
   for (const [i, f] of (Array.isArray(r.seen) ? r.seen : []).entries()) {
     if (typeof f?.fingerprint !== 'string' || !f.fingerprint.trim()) out.push(`finding ${i + 1} has no "fingerprint": the same short id on each look that sees it`);
@@ -65,18 +59,6 @@ export function shapeFaults(r, count = Infinity, proofs = new Set(), lines = [],
   }
   if (r.fixOutcome !== undefined && (typeof r.fixOutcome !== 'string' || !r.fixOutcome.trim())) out.push('"fixOutcome" is not the id of an outcome');
   return out;
-}
-
-// What the engine fills in a review's answer itself, so the fault never goes back or to the owner (owner, 2026-12-20): a proof line
-// that gives readings or waits with no "next" takes the minutes until its Clock row's next time (an Event line: the floor).
-export function fillShape(r, lines, now, policy = DEFAULT_POLICY) {
-  if (!Array.isArray(r?.lines)) return r;
-  return { ...r, lines: r.lines.map(l => {
-    const p = lines.find(x => x.line === l?.line)?.proof;
-    if (!p || p.reason || (typeof l.next === 'number' && l.next > 0) || !(l.result === undefined || l.result === 'wait')) return l;
-    const at = p.trigger?.type === 'Clock' ? nextClock(p.trigger.schedule, now) : now + policy.watchFloor;
-    return { ...l, next: Math.max(1, Math.ceil((at - now) / 60_000)) };
-  }) };
 }
 
 // The findings of a look (`seen`: { fingerprint, measure, title, detail, state, impact? }, where state is the version or state it was
@@ -532,39 +514,27 @@ function closeFindingQuestions(db, watcher, tracker) {
 }
 
 // The rows judgeLines writes. A wait's next look is clamped to the floor and the ceiling and never set past the line's date; a line
-// with no date (the owner stopped watching it) cannot wait: it is not met. A proof line's trigger sets its next look instead
-// (src/proof.mjs): a Clock line looks at its next scheduled time plus the grace time, past the ceiling when the schedule needs it
-// (a weekly line); an Event line has no timer and wakes on its event (watchHold).
-// A proof line is decided by the engine, never by the review: `states` holds each read proof line's lineState (src/proof.mjs), taken
-// after the look's readings are stored. Met is met; needs proof, checking, failed and late are wait (the line's mark keeps them
-// apart, src/proof-watch.mjs). The review's result on that line is ignored; its value and method stay as the report.
-// A proof line that gives readings and no result is held at wait until its next look. A line whose Proof row the engine cannot read
-// (`proof.reason`) is a proof line too: the review's result is ignored and the line keeps its stored state, so its mark does not change.
-// A line never judged (open) waits, as an undecided proof line does: an open line would send each look back as unjudged.
+// with no date (the owner stopped watching it) cannot wait: it is not met.
+// A line with a proof is never judged by a review (owner, 2026-12-20): the proof check reads it (src/proof-read.mjs), and its row is
+// the engine's. `states` holds each read proof line's lineState (src/proof.mjs): met is met, anything else waits, with no next look
+// and no wake (a proof wakes its proof check, never the review). A line no longer watched, and a line whose Proof row the engine
+// cannot read (`proof.reason`), keeps its stored state (an open one waits). The review's result, value and method for it are dropped.
 // A wait's next look counts from `from`, when the look started, so the slot stays fixed whatever the look's run time; a slot
 // already past is due at once.
 export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new Map(), from = now) {
   return r.lines.map(l => {
-    const decided = states.get(l.line), kept = lines.find(x => x.line === l.line && x.proof?.reason);
-    if (kept && kept.state !== 'wait' && kept.state !== 'open') return { line: l.line, state: kept.state, value: l.value, evidence: l.evidence, method: typeof l.method === 'string' ? l.method : null, waits: kept.waits ?? null };
-    if (kept) l = { ...l, result: 'wait', next: l.next ?? policy.watchFloor / 60_000, waits: undefined };
-    if (decided || (l.result === undefined && lines.find(x => x.line === l.line)?.proof)) {
-      const ms = m => (typeof m === 'number' ? m : Date.parse(m));
-      const last = (l.readings ?? []).filter(x => x?.unread !== true).sort((a, b) => ms(a.made) - ms(b.made)).at(-1);
-      l = { ...l, result: decided?.state === 'met' ? 'met' : 'wait', value: l.value ?? (last ? String(last.value) : 'no reading yet'), method: l.method ?? 'the readings of its Proof row', next: l.next ?? policy.watchFloor / 60_000, waits: undefined };
+    const stored = lines.find(x => x.line === l.line);
+    if (stored?.proof) {
+      const decided = !stored.proof.reason && states.get(l.line);
+      const state = decided?.state === 'met' ? 'met' : stored.proof.reason || stored.due == null ? (stored.state === 'open' ? 'wait' : stored.state) : 'wait';
+      return { line: l.line, state, value: stored.value ?? null, evidence: stored.evidence ?? null, method: stored.method ?? null, waits: stored.waits ?? null, next: null, wake: null };
     }
     const state = l.result;
     const row = { line: l.line, state, value: l.value, evidence: l.evidence, method: typeof l.method === 'string' ? l.method : null, waits: l.waits ?? null };
     if (state !== 'wait') return row;
-    const stored = lines.find(x => x.line === l.line), due = stored?.due, trigger = stored?.proof?.trigger;
-    if (due == null) return { ...row, state: 'not met' };
-    if (trigger?.type === 'Event') {
-      const wake = { ...l.wakeOn, events: [...new Set([...(l.wakeOn?.events ?? []), trigger.event])] };
-      return { ...row, next: null, wake: JSON.stringify(wake) };
-    }
+    if (stored?.due == null) return { ...row, state: 'not met' };
     const minutes = Math.min(Math.max(l.next * 60_000, policy.watchFloor), policy.watchCeiling);
-    const next = trigger?.type === 'Clock' ? nextClock(trigger.schedule, now) : from + minutes;
-    return { ...row, next: Math.min(next, due), wake: l.wakeOn ? JSON.stringify(l.wakeOn) : null };
+    return { ...row, next: Math.min(from + minutes, stored.due), wake: l.wakeOn ? JSON.stringify(l.wakeOn) : null };
   });
 }
 
@@ -579,8 +549,8 @@ function looksOf(db, id, wait, now, policy) {
 
 // Why an outcome's next review waits, as { text, until } (the router's hold `watch`), or null when it is due. It waits while no line is open
 // or not met, a line is at wait and no date has come, until the earliest next look or a wake event; both also need the floor since
-// the last look and a free look under the day's cap. The look at the date needs neither, and nor does a proof line's Event (owner,
-// 2026-12-18): its review starts as soon as the event reaches the engine. A look may start `watchEarly` before its next look, and the
+// the last look and a free look under the day's cap. The look at the date needs neither. A line with a proof sets no look: its proof
+// check reads it (src/proof-read.mjs), and the review runs once the check met it. A look may start `watchEarly` before its next look, and the
 // next counts from its start: each gap is at most the interval while a start is less late than that (live, 2026-12-18: 0 to 17 s).
 export function watchHold(db, id, lines, now = null, policy = DEFAULT_POLICY) {
   const wait = lines.filter(l => l.state === 'wait');
@@ -590,43 +560,19 @@ export function watchHold(db, id, lines, now = null, policy = DEFAULT_POLICY) {
   if (now >= date) return null;
   const { last, gate, next } = looksOf(db, id, wait, now, policy);
   const seen = l => { const w = l.wake ? JSON.parse(l.wake) : null; return !!w && [id, w.ticket].filter(Boolean).some(t => db.eventSeen(t, last + 1, w.events)); };
-  if (wait.some(l => l.proof?.trigger?.type === 'Event' && seen(l))) return null;
-  // A Clock proof line is looked at on its own schedule, with no floor and no cap (owner, 2026-12-19: the check runs as often as its
-  // evidence can change).
-  const clock = Math.min(...clockLooks(wait, policy).values());
-  if (now >= clock) return null;
   const woke = wait.some(seen), early = next - policy.watchEarly;
   if (now >= gate && (now >= early || woke)) return null;
-  const until = Math.min(date, clock, woke ? gate : Math.max(gate, early));
-  return { text: `Watching until ${new Date(until).toISOString().slice(0, 16).replace('T', ' ')} UTC`, until };
+  const until = Math.min(date, woke ? gate : Math.max(gate, early));
+  return { text: Number.isFinite(until) ? `Watching until ${new Date(until).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'Watching its proofs', until };
 }
 
-// When each Clock proof line of an outcome may start its next look (its next look less `watchEarly`; at once before its first), by
-// line number. A line met, refused, or with no date (no longer watched) has none. A child that serves the line and never finishes
-// (the standing watcher) never holds this look (src/router.mjs finishedLines).
-export function clockLooks(lines, policy = DEFAULT_POLICY) {
-  const out = new Map();
-  for (const l of lines) {
-    if (l.proof?.trigger?.type !== 'Clock' || l.proof.reason || l.state === 'met' || l.due == null) continue;
-    out.set(l.line, l.next == null ? -Infinity : l.next - policy.watchEarly);
-  }
-  return out;
-}
-
-// Whether an outcome's review is a Clock proof line's timed look that is due now: a line that has looked once and whose next look
-// has come. That review starts beside the slots and no reorder withdraws it, as a watcher's look (src/controller.mjs startLooks):
-// a full queue must not push it past its next look (live, 2026-12-20: on a hot Mac with one slot, an hourly look waited 27 minutes
-// behind builds and its line turned late). Its first look takes a slot like any start.
-export const clockLookDue = (lines, now, policy = DEFAULT_POLICY) => [...clockLooks(lines, policy).values()].some(at => at > -Infinity && at <= now);
-
-// The earliest time a held watch or a Clock line's look falls due, for the controller's timer; null when nothing is watched.
+// The earliest time a held watch falls due, for the controller's timer; null when nothing is watched.
 export function watchDue(db, now = db.now()) {
   const at = [];
   for (const [id, lines] of db.watched()) {
     if (!['new', 'ready'].includes(db.ticket(id)?.stage)) continue;
     const h = watchHold(db, id, lines, now);
-    if (h) at.push(h.until);
-    for (const t of clockLooks(lines).values()) if (t > now) at.push(t);
+    if (h && Number.isFinite(h.until)) at.push(h.until);
   }
   return at.length ? Math.min(...at) : null;
 }

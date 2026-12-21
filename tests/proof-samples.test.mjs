@@ -1,5 +1,5 @@
 // A Done-when line's Proof and After rows are read into its record when its outcome's text is synced, the way its date is.
-// Each reading a look returns is kept as one sample entry with its value, its source and the time its proof was made.
+// Each check-in a proof check returns is kept as one sample entry with its value, its source and the time its proof was made.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -7,11 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { open } from '../src/db.mjs';
-import { shapeFaults, clockLooks } from '../src/watch.mjs';
-import { createController } from '../src/controller.mjs';
-import { builtins } from '../src/steps.mjs';
-import { local } from '../adapters/tracker/local.mjs';
-import { filed } from './fixtures/filed.mjs';
 
 const DAY = 86_400_000, T0 = Date.UTC(2026, 11, 1, 9);
 const PROOF = 'Proof: Hold = 0; 3 days; Sambandh daily report; Clock daily 09:00';
@@ -123,30 +118,4 @@ test('a changed Proof row clears the stored next look, so the next look follows 
   const [one] = db.lines('G');
   assert.deepEqual(one.proof.trigger.schedule, { every: 1, unit: 'hour', at: null, day: null });
   assert.equal(one.next, null, 'the old daily slot is no longer the next look');
-  assert.equal(clockLooks(db.lines('G')).get(1), -Infinity, 'the next look is due at once');
-});
-
-test('the review shape check leaves readings to the proof check, which sends them back once and then marks a fault', () => {
-  const line = readings => shapeFaults({ lines: [{ line: 1, result: 'met', readings }] });
-  assert.deepEqual(line([{ value: 0 }]), [], 'readings faults are in tests/proof-loud.test.mjs');
-  assert.deepEqual(line('0'), []);
-});
-
-test('a look that returns readings for a line stores each one as a sample', async () => {
-  const REVIEW = { id: 'review', steps: [
-    { id: 'children', kind: 'code', run: 'outcome.children' },
-    { id: 'review', kind: 'agent', index: '/review.md' },
-    { id: 'apply', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
-  const db = open(':memory:');
-  const readings = [{ value: 0, made: T0 + DAY }, { value: 0, made: T0 }, { unread: true, made: T0 + 2 * DAY, reason: 'no report' }];
-  const answer = { status: 'done', result: 'line 1 holds so far', verdict: 'wait',
-    lines: [{ line: 1, result: 'wait', next: 60, value: '0', method: 'daily report', readings }, { line: 2, result: 'met', value: 'merged', evidence: 'e' }] };
-  const adapters = { tracker: local({ db }), agent: { run: () => answer } };
-  const { code, waits } = builtins(adapters);
-  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 2 }], slots: 2, runbooks: { review: REVIEW }, code, waits, adapters });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: body() });
-  filed(db, 'G');
-  await c.tick(); await c.settle();
-  assert.deepEqual(db.checkIns('G', 1).map(s => [s.made, s.value, s.unread ?? false]), [[T0, 0, false], [T0 + DAY, 0, false], [T0 + 2 * DAY, null, true]]);
-  assert.deepEqual(db.checkIns('G', 2), []);
 });

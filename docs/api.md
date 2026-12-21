@@ -105,9 +105,10 @@ the second miss the engine files that line's ticket. `GET /api/tickets` and the 
 
 A line whose indented rows hold a `Proof:` or `After:` row (src/proof.mjs) carries `proof` (the spec: kind, comparison, number, unit,
 window (null for a Happen or Reach line, which has no deadline), source, trigger and an optional `why`, or `{ reason }` when the row cannot be read) and `after` (the keys of the lines it follows, or `{ reason }`);
-both are null with no row, and on a record written before the fields until the next read of the text. A look gives each reading of a
-proven line as `lines: [{ line, readings: [{ value, made, source }] }]`, or `{ unread: true, reason }` for a source it cannot read; each is
-kept as one `sample` entry on the outcome, dated by `made` (the time the proof was made), and a reading given again is kept once. A
+both are null with no row, and on a record written before the fields until the next read of the text. The proof check (src/proof-read.mjs,
+the job `proof-check`) is the only reader of a proof: one run for each outcome with due proofs, in its work stream, gives one check-in
+for each due proof, `{ value, made }` or `{ unread: true, reason }`; each is kept as one `sample` entry on the outcome, dated by `made`
+(the time the proof was made), and a check-in given again is kept once. A paused work stream stores `{ skipped: "stream paused" }`. A
 Proof row with a changed measure or source clears the line's samples; a new window, check or reason keeps them. Any changed Proof row
 clears the line's next look, so the next look is due at once.
 After each look and on each engine tick, a proven line carries `mark` (src/proof-watch.mjs): `{ state, count, needed, reason, since, from }`,
@@ -120,11 +121,12 @@ ticket under the line and the count starts again; a line late past its time plus
 one for each line and source, opened again for a later gap instead of filed again, and shared with another outcome only on the same source
 or the same failing proof look. Its brief holds the source and the engine's own record of the line (the last proof look, its refusals,
 the last review run, the open owner question). A heal ticket that ended while no reading came opens again, at most twice for one gap;
-then the owner is asked once (Keep watching or Stop watching; a reading closes it). Each Clock line also gets its own proof look on its
-clock: a short agent call on a cheap model (`models.look`, else Claude's small model) that reads the source by the method note of its
-last good reading and gives one reading. No review, run or open owner question holds it. A proof line's answer that gives no `next`
-takes the time of its Clock row. A Proof row or readings the engine cannot read send the review
-back once with the reason; after that one alarm shows the fault, the readings are not kept, and the mark stays as it was.
+then the owner is asked once (Keep watching or Stop watching; a reading closes it). The proof check runs on the cheapest model
+(`models.check`, else Claude's small model; a judged-text source uses `models.judge`, else the configured model), is told each proof's
+source, where it is read and the method of its last good check-in, and changes nothing. An open owner question holds only the proofs
+of the lines it names (`watch`). An answer the engine cannot read goes back to the same session with the reason, twice; then each proof
+gets an unread check-in with that reason, and the owner is never asked. A met proof closes its line (state met, the tracker's tick)
+and emits "proof met". A Proof row the engine cannot read raises one alarm, and the mark stays as it was.
 
 The After rows of an outcome are checked as a set when its text is read: a row that closes a cycle (`a` after `b` after `a`, a line
 after itself) is stored as `after: { reason }` on each line it holds, such as
@@ -138,8 +140,8 @@ The filing review does the same on a new head's lines; `planErrors` refuses a ro
 `key` and `after`; the review gives `afterRow` (the keys) on a line with no After row, the engine writes `After: <keys>` under that line,
 and a row that names an unknown key, its own line or a ring sends the review back once with the reason. An `afterRow` on a line that
 already has an After row is left out.
-A proof line is measured, never judged: the look gives its `readings` and `next` and may leave out `result`, and a result of met on it
-is sent back. A look that finds a line with no proof that merged code alone cannot prove gives that line `addProof`, a typed proof
+A review never judges a line that has a proof: its entry for such a line is dropped, and the line's row is the engine's (met when its
+proof is met, else wait). A review's answer has no `readings`. A look that finds a line with no proof that merged code alone cannot prove gives that line `addProof`, a typed proof
 (src/proof-typed.mjs); the engine writes it on the line through its one proof writer (src/proof-write.mjs), never into the outcome's
 text, and a refused one, or a `proofRow` of text, sends the review back once with its fault. The planner (`POST /api/planner`, its
 `proofs`), a goal (`POST /api/goals`, `proofs`), the ticket door (`POST /api/filing`, `outcome.proofs`) and a filing plan (`proofs` on

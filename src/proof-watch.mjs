@@ -3,8 +3,8 @@
 //   late: a missing reading is a fault too (owner, 2026-12-18): the line's heal ticket finds why, one for each line and source, opened
 //   again for a later gap and when it ended with the gap still open (lateGaps); the owner is asked once for a gap, through the one
 //   question writer (src/questions.mjs), only after it was opened again HEAL_REOPENS times and a look since still brought no reading;
-//   unreadable (a Proof row, or the readings a review gives): the review is sent back once with the reason (src/steps.mjs), then one
-//   alarm shows the fault, and the line's mark is left as it was.
+//   unreadable (a Proof row): one alarm shows the fault, and the line's mark is left as it was. An answer of the proof check the
+//   engine cannot read goes back to its session, then stores an unread check-in (src/proof-read.mjs).
 // The mark is stored on the line (db.markLine): { state, count, needed, reason, since (when counting began), from (the reading the
 // count restarted after, when one failed), waits (the After lines it waits for), lock (the count of open build tickets under the line,
 // while its proof is locked: src/proof-look.mjs lockOn) }. A waiting or locked line is never due, fails or turns late; once neither,
@@ -22,30 +22,12 @@ const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' U
 // When a line's clock for late starts: the reading its count restarted after, or when counting began if that is later (a line that
 // stopped waiting for its After lines counts from then).
 const clockFrom = (from, since) => (from == null ? since : since == null ? from : Math.max(from, since));
-const madeOk = m => Number.isFinite(typeof m === 'string' ? Date.parse(m) : m);
 const LATE = 'prooflate:', GAPFIX = 'proofgapfix:', FIXENDED = 'proofgapended:', CAUSE = 'proofcause:';
 const faultKey = (outcome, l, kind, text) => `${FAULT}${outcome}:${lineId(l)}:${kind}:${faultOf(text)}`;
 
-// The proof faults of a review's answer and of the outcome's lines, one { line, key, text } each: a Proof row that cannot be read, and
-// readings that are not a list of { value: a number, made: a time } or { unread: true }, or that a line with no Proof row gives.
-export function proofFaults(r, lines, outcome) {
-  const out = [], add = (l, text, kind = 'read') => out.push({ line: l.line, key: faultKey(outcome, l, kind, text), text });
-  for (const l of lines) if (l.proof?.reason) add(l, `line ${l.line}'s Proof row cannot be read: ${l.proof.reason}`, 'row');
-  for (const a of r.lines ?? []) {
-    const l = lines.find(x => x.line === a?.line);
-    if (!l) continue;
-    // A look that judged a proof line and read nothing stores no sample, and the line turns late with no fault shown (a round watch, line 1,
-    // 2026-12-18: "result": "wait" with a value and no readings).
-    if (l.proof && !l.proof.reason && (a.readings === undefined || (Array.isArray(a.readings) && !a.readings.length))) add(l, `line ${l.line} has a Proof row but gives no "readings": read ${l.proof.source} and give each reading, or {"unread":true,"reason":"<why>"}`);
-    else if (a.readings === undefined) continue;
-    else if (!Array.isArray(a.readings)) add(l, `line ${l.line} has "readings" that are not a list of {"value","made","source"}`);
-    else if (!l.proof) add(l, `line ${l.line} has "readings", but it has no Proof row`);
-    else {
-      const bad = a.readings.findIndex(x => x?.unread !== true && !(typeof x?.value === 'number' && Number.isFinite(x.value) && madeOk(x.made)));
-      if (bad >= 0) add(l, `line ${l.line}'s reading ${bad + 1} is not {"value":<a number>,"made":"<the time its proof was made>"} or {"unread":true}`);
-    }
-  }
-  return out;
+// The Proof rows of an outcome's lines that the engine cannot read, one { line, key, text } each.
+export function rowFaults(lines, outcome) {
+  return lines.filter(l => l.proof?.reason).map(l => { const text = `line ${l.line}'s Proof row cannot be read: ${l.proof.reason}`; return { line: l.line, key: faultKey(outcome, l, 'row', text), text }; });
 }
 
 // The state of each proof line of an outcome whose Proof row reads, by line number: lineState of its counted samples (those after the
@@ -199,7 +181,7 @@ const say = async (adapters, id, text, key) => { try { await adapters.tracker?.c
 // Whether a look of the outcome ran after the gap's fix ticket ended (the n-th time, after n reopens): its fix reaches the source only
 // at the next look, so it is opened again or the owner asked only when that look still brought no reading (2026-12-19: the round
 // watches' fix merged at 06:39 UTC, their next look was at 09:30, and each fix ticket's end would have asked him at once). A look is a
-// review's or the line's own proof look.
+// review's or the line's proof check.
 function lookedSince(db, outcome, g, fix, n = 0) {
   const key = FIXENDED + g.key.slice(LATE.length) + (n ? `:${n}` : '');
   db.addEntry({ ticket: outcome, kind: 'note', key, body: { text: `${fix} ended: if the next look of line ${g.l.line} brings no reading, it opens again${n >= HEAL_REOPENS ? ' or the owner is asked' : ''}.` } });

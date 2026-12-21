@@ -127,6 +127,11 @@ function addExtras(db) {
   // A finding's root problem (src/watch.mjs): the group key a look gave it and the likely cause; one question and one fix cover a group.
   // Its `root` (JSON): what the grouping look said of the group, { title, felt, confidence, fix }, written in its question and fix ticket.
   for (const c of ['grp', 'cause', 'root']) if (!has('watch_findings', c)) db.exec(`ALTER TABLE watch_findings ADD COLUMN ${c} TEXT`);
+  // A proof check (src/proof-read.mjs) runs beside its outcome's own run: one open run per ticket counts every job but it, and a
+  // ticket has at most one open proof check.
+  const one = db.prepare(`SELECT sql FROM sqlite_master WHERE type='index' AND name='runs_one_open'`).get()?.sql ?? '';
+  if (!one.includes('proof-check')) db.exec(`DROP INDEX IF EXISTS runs_one_open; CREATE UNIQUE INDEX runs_one_open ON runs(ticket) WHERE state IN (${OPEN}) AND job IS NOT 'proof-check'`);
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS runs_one_check ON runs(ticket) WHERE state IN (${OPEN}) AND job = 'proof-check'`);
   // The display layout of each work stream's graph (src/layout.mjs): one row per card, frame or note; the last write of a row wins.
   db.exec(`CREATE TABLE IF NOT EXISTS layout (stream TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('cards','frames','notes')), id TEXT NOT NULL,
     body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (stream, kind, id))`);

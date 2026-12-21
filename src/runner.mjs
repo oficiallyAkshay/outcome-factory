@@ -15,6 +15,7 @@ import { billingHold, billingKey, inNoStream } from './router.mjs';
 import { ringOf, ringText, waitLink } from './ring.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
+import { PROOF_JOB } from './proof-read.mjs';
 import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
 import { diagnose, fileFix } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
@@ -749,6 +750,8 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   // cannot be stored never ends the run as failed (only "Drop it" cancels, owner, 2026-12-10): the step waits with its failure
   // and no question, the next pass asks again (runJob), and one engine alarm names the fault. A run taken over is left to its new job.
   let sid;
+  // A proof check that failed asks no one (src/proof-read.mjs): its run ends failed, and the next check reads the proofs again.
+  if (res.state === 'failed' && run.job === PROOF_JOB && !cancelled && !lost) res = { ...res, dropped: true };
   try {
     if (res.state === 'failed' && !res.dropped && !cancelled && !lost) {
       sid = res.step ?? db.runSteps(runId).filter(s => ['failed', 'running'].includes(s.state)).at(-1)?.id ?? `${runbook.id}/${runbook.steps[0]?.id}`;

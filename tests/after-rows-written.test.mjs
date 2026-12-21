@@ -72,13 +72,13 @@ const BODY = '## Done when\n- One shape in the API [api-shape]\n- Card shows pro
 
 test('a review afterRow is written under its line; an unknown key, its own key and a ring go back; a line with a row is left as it is', async () => {
   const stored = [{ line: 1, key: 'api-shape', after: null }, { line: 2, key: 'card-shows', after: null }, { line: 3, key: 'owner-reads', after: ['card-shows'] }];
-  const fault = row => shapeFaults({ lines: [{ line: 2, result: 'met', afterRow: row }] }, 3, new Set(), stored);
+  const fault = row => shapeFaults({ lines: [{ line: 2, result: 'met', afterRow: row }] }, 3, stored);
   assert.deepEqual(fault(['api-shape']), []);
   assert.match(fault(['nope'])[0], /"afterRow" that cannot be written: "nope" is not the key of a line of this outcome/);
   assert.match(fault(['card-shows'])[0], /names its own line/);
   assert.match(fault(['owner-reads'])[0], /the After rows make a cycle: card-shows after owner-reads after card-shows/);
   assert.match(fault(42)[0], /it is not text/);
-  assert.deepEqual(shapeFaults({ lines: [{ line: 3, result: 'met', afterRow: ['nope'] }] }, 3, new Set(), stored), [], 'a line with a row is left as it is');
+  assert.deepEqual(shapeFaults({ lines: [{ line: 3, result: 'met', afterRow: ['nope'] }] }, 3, stored), [], 'a line with a row is left as it is');
   assert.equal(withAfterRow(BODY, 3, 'Owner reads it', ['api-shape']), null);
 
   // Through the review: the first answer names a ring and goes back with the reason; the second is written under line 2.

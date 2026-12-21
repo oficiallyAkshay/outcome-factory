@@ -1,0 +1,125 @@
+// The proof check (owner, 2026-12-20): the only reader of a proof. When the scheduler (src/proof-schedule.mjs) names an outcome with
+// due proofs, the engine starts one run of the job `proof-check` on that outcome, in its work stream and on one of its slots
+// (src/controller.mjs startProofChecks). One session reads every due proof of the outcome and gives one check-in for each; plain code
+// then counts the check-ins against each target and sets the state.
+//   - due (code): the due proofs, each with its typed source, where it is read ("read on"), its target and the method its last good
+//     check-in used. A proof whose line an open owner question names is left out: a question on another line stops nothing.
+//   - read (agent): the cheapest model that passes; a judged-text source asks for the stronger one (`stronger`, src/agent adapter).
+//     It changes nothing, and starts only when a proof is left to read (`proofs.any`).
+//   - count (code): an answer the engine cannot read goes back to the same session with the reason (the runner's send-back). Once the
+//     send-backs are used up, each proof gets an unread check-in with that reason: the owner is never asked about an answer's shape.
+//     Then each check-in is stored (a line locked while the run read takes none), each line's mark is set (src/proof-watch.mjs
+//     proveLines), and a line whose proof is met closes: its state is met (db.judgeLines, the same line state the outcome's stage,
+//     the live stream, the API and the done report read), the tracker's tick, and the "proof met" event.
+// A work stream that is paused or has 0 slots starts nothing: each due proof gets the check-in "skipped: stream paused". A stream with
+// no free slot keeps the check pending: it waits in the stream's queue and starts when a slot frees.
+import { dueProofs, checkEnded, PROOF_MET } from './proof-schedule.mjs';
+import { proveLines, lockOn, clearFaults } from './proof-watch.mjs';
+import { lookMethod, noteLook } from './proof-look.mjs';
+import { tickMet } from './outcomes.mjs';
+
+export const PROOF_JOB = 'proof-check';
+export const PROOF_INDEX = 'index/proof-check.md';
+export const PROOF_SENDS = 2; // send-backs of an answer the engine cannot read, before each proof is stored unread
+export const PROOF_RUNBOOK = { id: PROOF_JOB, description: 'Read every due proof of an outcome and give one check-in for each; the engine counts them and sets each line\'s state.',
+  steps: [
+    { id: 'due', label: 'Listing the due proofs', kind: 'code', run: 'proofs.due' },
+    { id: 'read', label: 'Reading the proofs', kind: 'agent', index: PROOF_INDEX, when: 'proofs.any', purpose: 'check', maxTurns: 40, retries: 1 },
+    { id: 'count', label: 'Counting the check-ins', kind: 'code', run: 'proofs.count', onFail: 'read', maxRedo: PROOF_SENDS }] };
+
+export const PAUSED = 'stream paused';
+const PENDING = 'proofsched:pending:';
+const pending = (db, outcome) => dueProofs(db).find(d => d.outcome === outcome) ?? null;
+
+// The run that reads an outcome's pending check, kept on the check so an ended run is seen.
+export function checkStarted(db, outcome, run) {
+  const d = pending(db, outcome);
+  if (d) db.kv(PENDING + outcome, JSON.stringify({ at: d.at, lines: d.lines, run }));
+}
+
+// A paused work stream: each due proof gets the check-in "skipped: stream paused", and the check ends. Nothing starts.
+export function skipCheck(db, d, why = PAUSED) {
+  const lines = db.lines(d.outcome);
+  db.tx(() => {
+    for (const n of d.lines) if (lines.some(l => l.line === n)) db.addCheckIns(d.outcome, n, [{ skipped: why }]);
+    checkEnded(db, d.outcome);
+  });
+}
+
+// The lines an open owner question on the outcome is about (its `watch` list): their proofs wait for his answer.
+const asked = (db, outcome) => new Set(db.openQuestion(outcome)?.body?.watch ?? []);
+
+// The source of a proof as the session reads it: the typed source and where it is read, else the Proof row's source text.
+const sourceOf = l => (l.typed ? { source: l.typed.source, readOn: l.typed.readOn } : { source: l.proof.source, readOn: 'anywhere' });
+const targetOf = l => (l.typed ? l.typed.target : { comparison: l.proof.comparison, number: l.proof.number, ...(l.proof.unit ? { unit: l.proof.unit } : {}) });
+
+// The due step: { outcome, proofs: [{ line, key?, text, source, readOn, target, method }], held: [line], stronger }.
+export function proofsDue(db, ticket) {
+  const d = pending(db, ticket.id), all = db.lines(ticket.id), hold = asked(db, ticket.id);
+  const lines = (d?.lines ?? []).map(n => all.find(l => l.line === n)).filter(l => l?.proof && !l.proof.reason);
+  const proofs = lines.filter(l => !hold.has(l.line)).map(l => ({ line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, ...sourceOf(l), target: targetOf(l),
+    method: lookMethod(db, ticket.id, l) ?? l.method ?? null }));
+  return { outcome: ticket.id, proofs, held: lines.filter(l => hold.has(l.line)).map(l => l.line), stronger: proofs.some(p => p.source?.type === 'judged-text') };
+}
+
+// The check-ins of the session's answer, one for each due proof, by line; throws with the reason when the engine cannot read it.
+// A value given as text is that number, a yes or no is 1 or 0, and a check-in with no `made` was made when it was read.
+export function readCheckIns(answer, proofs, now) {
+  const list = answer?.checkIns;
+  if (!Array.isArray(list)) throw new Error('the answer has no "checkIns" list: give one check-in for each due proof');
+  const out = new Map();
+  for (const [i, x] of list.entries()) {
+    const p = proofs.find(q => q.line === x?.line);
+    if (!p) throw new Error(`check-in ${i + 1} names line ${JSON.stringify(x?.line)}, which is not a due proof: give "line", one of ${proofs.map(q => q.line).join(', ')}`);
+    if (out.has(p.line)) throw new Error(`line ${p.line} has two check-ins: give one for each proof`);
+    const method = typeof x.method === 'string' && x.method.trim() ? x.method.trim().slice(0, 2000) : null;
+    if (x.unread === true) { out.set(p.line, { unread: true, reason: typeof x.reason === 'string' ? x.reason.slice(0, 500) : null, made: now, method }); continue; }
+    const raw = typeof x.value === 'boolean' ? Number(x.value) : typeof x.value === 'string' && x.value.trim() !== '' ? Number(x.value) : x.value;
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) throw new Error(`the check-in of line ${p.line} has no number "value": give the value, or {"unread":true,"reason":"<why>"}`);
+    const made = x.made == null ? now : typeof x.made === 'number' ? x.made : Date.parse(x.made);
+    if (!Number.isFinite(made)) throw new Error(`the check-in of line ${p.line} has a "made" that is not a time`);
+    out.set(p.line, { value: raw, made: Math.min(made, now), method });
+  }
+  const missed = proofs.filter(p => !out.has(p.line)).map(p => p.line);
+  if (missed.length) throw new Error(`no check-in for line${missed.length > 1 ? 's' : ''} ${missed.join(', ')}: give one for each due proof`);
+  return out;
+}
+
+const sent = (db, ticket, run) => db.entries(ticket, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`)).length;
+
+// The count step. Returns { checked, met }.
+export async function countProofs(db, run, ticket, outputs, adapters = {}, rules = {}) {
+  const due = outputs.due ?? proofsDue(db, ticket), now = db.now(), id = ticket.id;
+  let got, refused = null;
+  try { got = due.proofs.length ? readCheckIns(outputs.read, due.proofs, now) : new Map(); }
+  catch (e) {
+    if (sent(db, id, run) < PROOF_SENDS) throw Object.assign(e, { reask: `The engine cannot read your answer: ${e.message}. Change nothing. Send the whole RESULT line again, with "checkIns" holding one check-in for each due proof.` });
+    refused = e.message;
+    got = new Map(due.proofs.map(p => [p.line, { unread: true, reason: `the engine could not read the answer: ${e.message}`, made: now }]));
+  }
+  const lines = db.lines(id), met = [];
+  db.tx(() => {
+    for (const [n, c] of got) {
+      const l = lines.find(x => x.line === n);
+      if (!l?.proof) continue;
+      const read = c.unread !== true, { method, ...checkIn } = c;
+      // A line locked while the run read (a build ticket filed under it) takes no check-in.
+      if (!lockOn(db, id, l).locked) { db.addCheckIns(id, n, [{ ...checkIn, source: l.proof.source }]); if (read) clearFaults(db, id, l, 'read'); }
+      noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read ? method : null);
+    }
+  });
+  await proveLines(db, id, adapters, rules);
+  const closing = db.lines(id).filter(l => got.has(l.line) && l.mark?.state === 'met' && l.state !== 'met');
+  if (closing.length) {
+    db.tx(() => {
+      db.judgeLines(id, run, closing.map(l => ({ line: l.line, state: 'met', value: lastValue(db, id, l), evidence: `its proof met its target (${l.proof.source})`, method: l.method ?? null })));
+      for (const l of closing) db.addEvent({ key: `engine:${PROOF_MET}:${id}:${l.key ?? `#${l.line}`}`, source: 'engine', type: PROOF_MET, ticket: id, payload: { line: l.line, ...(l.key ? { key: l.key } : {}) } }, { handled: true });
+    });
+    met.push(...closing.map(l => l.line));
+    await tickMet(db, db.ticket(id), adapters);
+  }
+  checkEnded(db, id);
+  return { checked: [...got.keys()], met };
+}
+
+const lastValue = (db, id, l) => { const v = db.checkIns(id, l.line).filter(x => x.value != null).at(-1)?.value; return v == null ? null : String(v); };

@@ -117,36 +117,3 @@ test('a look that ends part way keeps the rest new; the next look asks every fin
   for (const fp of ['crash-a', 'crash-b', 'crash-c', 'crash-d', 'crash-z']) assert.equal(w.state(fp), 'asked', `${fp} is asked`);
   assert.equal(w.asks().length, 5, 'one question for each finding: none asked twice');
 });
-
-// An outcome's hourly proof line is looked at on time with every slot full (live, 2026-12-20: on a hot Mac with one slot, the
-// outcome's review waited 27 minutes behind builds, no reading came for 93 minutes, and its line turned late).
-test('a due Clock look of an outcome starts beside the full slots, and a reorder withdraws neither it nor the build', async () => {
-  let t = 1e12;
-  const db = open(':memory:', { now: () => t });
-  const proof = 'Proof: Reach >= 3 readings; 3 days; the desk readings endpoint; Clock every 1 hours';
-  db.upsertTicket({ id: 'G', source: 'test', job: 'review', repo: 'x', outcome: 'G', body: `## Done when\n- Metrics views\n  ${proof}\n- Post editor\n` });
-  db.upsertTicket({ id: 'g1', source: 'test', job: 'build', repo: 'x', parent: 'G', line: 2 });
-  db.upsertTicket({ id: 'G-s1', source: 'test', job: 'build', repo: 'x', parent: 'G', line: 1, intent: 'closed', title: 'Build line 1' }); // line 1 is filed
-  db.placeOutcome('G', { order: 0 });
-  const next = t + HOUR;
-  db.judgeLines('G', 'G#1', [{ line: 1, state: 'wait', next, value: '1', method: 'readings' }]); // the last finished look
-  const looked = [], gates = [];
-  const held = new Map();
-  const code = {
-    ok: ctx => new Promise(ok => { held.set(ctx.ticket.id, () => ok({ ok: true })); }),
-    look: () => { looked.push(db.now()); return new Promise(ok => gates.push(() => ok({ ok: true }))); },
-  };
-  const runbooks = { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'ok' }] }, review: { id: 'review', steps: [{ id: 'look', kind: 'code', run: 'look' }] } };
-  const ctl = createController(db, { lanes: [lane(1)], slots: 1, runbooks, code, adapters: { agent: { finish: async () => {} } } });
-  await ctl.tick();
-  assert.ok(await until(() => held.has('g1')), 'the build holds the one slot');
-  assert.equal(looked.length, 0, 'no look before its next look');
-  t = next; await ctl.tick();
-  assert.ok(await until(() => looked.length === 1), 'the look starts at its next look while the build holds the slot');
-  t += 60_000; await ctl.tick();
-  assert.equal(db.runsOf('G').at(-1).state, 'running', 'the look is not withdrawn');
-  assert.equal(db.runsOf('g1').at(-1).state, 'running', 'the build keeps its slot');
-  for (const g of gates) g();
-  for (const f of held.values()) f();
-  await ctl.settle();
-});
