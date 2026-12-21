@@ -1,5 +1,6 @@
 // The typed proof of a Done-when line, its check-ins and its state: a leaf like proof.mjs (no engine file is imported here), and
-// pure. One writer stores it on the engine's line (src/proof-write.mjs); the watcher reads it through legacyOf until it reads this form.
+// pure. One writer stores it on the engine's line (src/proof-write.mjs); the proof scheduler (src/proof-schedule.mjs) reads its trigger,
+// and the watcher reads it through legacyOf until it reads this form.
 //   proof:    { target, window, trigger, source, readOn }
 //   target:   'yes', or { comparison, number, unit }                    (UNITS)
 //   window:   null (one check-in meets it), or { count, unit, reason } (minutes, hours or days)

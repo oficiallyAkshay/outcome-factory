@@ -14,6 +14,7 @@ import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { watchDue, holdsWork, clockLookDue, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proofDue, proveLines } from './proof-watch.mjs';
+import { scheduleProofs, proofClockDue } from './proof-schedule.mjs';
 import { dueLooks, lookDue, lookLine, MAX_LOOKS } from './proof-look.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
@@ -515,6 +516,8 @@ export function createController(db, cfg) {
     try { await bound(sendDeadlines(db, adapters.tracker, { ...DEFAULT_POLICY, ...policy })); } catch (e) { log(`look deadlines not sent: ${e.message ?? e}`); }
     // A proof line with no reading past its time plus grace is marked late and asks the owner once per gap (src/proof-watch.mjs).
     try { await bound(proofLooks(db, adapters, rules, resumed)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
+    // The proof scheduler lists each open outcome whose unlocked proofs fell due, one pending check each (src/proof-schedule.mjs).
+    try { for (const d of scheduleProofs(db)) log(`${d.outcome} proof check due: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`); } catch (e) { log(`proofs not scheduled: ${e.message ?? e}`); }
     // Each due Clock proof line gets its own short look beside the tick (src/proof-look.mjs): no review, run or owner question holds it.
     if (adapters.agent?.look) try { startProofLooks(); } catch (e) { log(`proof looks not started: ${e.message ?? e}`); }
     // Live Proof rows whose evidence nothing produces are asked about once, one question per outcome, after the proof audit is done,
@@ -790,6 +793,8 @@ export function createController(db, cfg) {
     if (missed != null) at.push(missed);
     const proofLate = paused || idle ? null : proofDue(db, now, resumed);
     if (proofLate != null) at.push(proofLate);
+    const clock = paused || idle ? null : proofClockDue(db, now);
+    if (clock != null) at.push(clock);
     const look = paused || idle || !adapters.agent?.look ? null : lookDue(db, now);
     if (look != null) at.push(look);
     const moves = mover();
