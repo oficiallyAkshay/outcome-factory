@@ -55,7 +55,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   // adapters.repos is live (setRepos below): every reader holds these same objects, which a reload changes in place.
   const repoMap = a.repos ? { ...a.repos } : null, names = Object.keys(repoMap ?? {});
   const guard = { screen: cfg.screen ?? {}, repo: a.github?.repo, repos: Object.values(a.repos ?? {}).map(r => r.github).filter(Boolean) };
-  const agentCfg = { guard, policy: pol, completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
+  const agentCfg = { guard, policy: pol, words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])]), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
   const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }) };
   const adapters = {
     tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: names }), ...a.tracker })
@@ -102,6 +102,40 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   return { runbooks: cfg.runbooks, adapters: out, rules, code, waits, policy: pol, repos: repoMap, setRepos };
 }
 
+// The private words a public place is held to: screen.wordsFile, read again at each call, less the names of public repositories.
+// A public repository's name is no private word, anywhere (owner, 2026-12-09): a listed word that is just that name is not read.
+// ghs: the GitHub adapters whose public names are taken out.
+export function publicWords(screen, ghs) {
+  let open = null; // { names, until }
+  const publicNames = async () => {
+    if (open && open.until > Date.now()) return open.names;
+    const names = new Set();
+    let whole = true;
+    for (const g of ghs().filter(g => g?.slug && g.visibility)) {
+      try { if (await g.visibility() === 'public') names.add(g.slug.split('/').pop().toLowerCase()); } catch { whole = false; }
+    }
+    if (whole) open = { names, until: Date.now() + 3600000 };
+    return names;
+  };
+  return async () => {
+    const all = privateWords(screen);
+    if (!all.length) return all;
+    const names = await publicNames();
+    return all.filter(w => !names.has(w.source.replace(/\\b|^\^|\$$|\\(?=-)/g, '').toLowerCase()));
+  };
+}
+
+// The words an agent step's prompt names for the repository `slug` (adapters/agent/cli.mjs): none for a private repository; a public
+// one, or one whose visibility cannot be read, gets the listed words. Read again at each step.
+export function agentWords(screen, ghs) {
+  const listed = publicWords(screen, ghs);
+  return async slug => {
+    let seen = null;
+    try { seen = await ghs().find(g => g?.slug && g.slug === slug)?.visibility?.(); } catch {}
+    return seen === 'private' ? [] : (await listed()).map(w => w.source);
+  };
+}
+
 // The outbound screen (src/screen.mjs), applied once, here: every adapter method that sends text or code out of the engine runs it
 // first. A stop with a ticket asks the owner (a typed question tied to the exact lines); with no ticket or no database it refuses.
 // A push or pull request names its ticket in its arguments. The screen reads the push's diff and changed paths itself.
@@ -117,24 +151,7 @@ export function screened(adapters, { screen = {}, db } = {}) {
     cleared(db, ticket, stops);
   };
   const closed = async g => (await g.visibility?.()) === 'private'; // the destination repository is private
-  // A public repository's name is no private word, anywhere (owner, 2026-12-09): a listed word that is just that name is not read.
-  let open = null; // { names, until }
-  const publicNames = async () => {
-    if (open && open.until > Date.now()) return open.names;
-    const names = new Set();
-    let whole = true;
-    for (const g of [adapters.github, ...(adapters.githubs ?? [])].filter(g => g?.slug && g.visibility)) {
-      try { if (await g.visibility() === 'public') names.add(g.slug.split('/').pop().toLowerCase()); } catch { whole = false; }
-    }
-    if (whole) open = { names, until: Date.now() + 3600000 };
-    return names;
-  };
-  const listed = async () => {
-    const all = privateWords(screen);
-    if (!all.length) return all;
-    const names = await publicNames();
-    return all.filter(w => !names.has(w.source.replace(/\\b|^\^|\$$|\\(?=-)/g, '').toLowerCase()));
-  };
+  const listed = publicWords(screen, () => [adapters.github, ...(adapters.githubs ?? [])]);
   const say = async (ticket, texts) => gate(ticket, screenText(texts, await listed()));
   const wrap = (obj, fns) => obj && { ...obj, ...Object.fromEntries(Object.keys(fns).filter(k => obj[k]).map(k => [k, (...a) => fns[k](obj[k].bind(obj), ...a)])) };
   // The stops of a push or an open pull request: its branch name, then each commit it adds to its base. commit: its head, read first.
