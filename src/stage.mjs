@@ -105,6 +105,8 @@ const lineKey = s => { const m = s.match(LINE_KEY); if (!m) return null; const k
 // The line keys a title names, each once.
 export const titleKeys = title => [...new Set([...String(title ?? '').matchAll(TITLE_KEYS)].map(m => m[1]))];
 // The title with its keys taken off and `key` put at the end (no key: only taken off).
+// A text with its line keys taken off: the engine's own stamping is no edit of the text.
+export const keyless = text => String(text ?? '').replace(TITLE_KEYS, '').replace(/[ \t]+$/gm, '');
 export const withKey = (title, key) => `${String(title ?? '').replace(TITLE_KEYS, '').replace(/\s+/g, ' ').trim()}${key ? ` [${key}]` : ''}`;
 // A key made from a line's first words, unique among `taken`.
 export function deriveKey(text, taken = new Set()) {
