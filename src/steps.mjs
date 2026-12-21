@@ -14,7 +14,7 @@ import { fileTree, fixLineOf, filePicksUnder, appendLines } from './outcome-file
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
-import { noteGap } from '../scripts/pr-kind.mjs';
+import { noteGap, noteOf } from '../scripts/pr-kind.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf } from './filing.mjs';
@@ -122,8 +122,12 @@ export function builtins(adapters, rules = {}) {
       const kind = Object.values(outputs).findLast(v => v?.prKind)?.prKind;
       // A feature's note, in lines the gate check (scripts/pr-kind.mjs) and the release read by pull request.
       const out = Object.values(outputs).findLast(v => v?.prKind) ?? {};
-      const note = kind === 'feature' ? [['Title', out.title], ['Note', out.note], ['Picture', out.picture],
-        ['Steps', out.steps && JSON.stringify(out.steps)], ['No note', out.noNote]]
+      // A later round (a fix round, or one that settles a conflict with main) may give its note again without every field: the
+      // pull request keeps the field it already holds, so the gate does not fail on a walkthrough the round left out (pull request 253).
+      const held = kind === 'feature' && !out.noNote && !(out.title && out.note && out.picture && out.steps)
+        ? noteOf((await Promise.resolve(hub(ticket).findPr?.(pr.branch)).catch(() => null))?.body ?? '') : {};
+      const note = kind === 'feature' ? [['Title', out.title ?? held.title], ['Note', out.note ?? held.note], ['Picture', out.picture ?? held.picture],
+        ['Steps', out.steps ? JSON.stringify(out.steps) : held.steps], ['No note', out.noNote]]
         .filter(([, v]) => v).map(([k, v]) => `${k}: ${String(v).replace(/\s+/g, ' ').trim()}`) : [];
       if (note.length) pr.body += `\n\n${note.join('\n')}`;
       // A build of something seen: its screenshots go on the ticket (the tracker's upload) and in the body, with its mock lines.

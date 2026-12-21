@@ -208,6 +208,67 @@ test('a fix round that writes a note the gate refuses goes back to the build bef
   assert.match(pr.body, /^Note: A work stream now shows which outcomes in other streams wait on its work\.$/m);
 });
 
+// Replay of a live run (pull request 253, run record of 2026-12-21): two fix rounds spent on the walkthrough and the picture,
+// then a round that settled a conflict with main gave its note again with title, note and picture but no steps. The pull
+// request took a body with no "Steps:" line and its gate failed with no fix round left: the engine filed itself a fix. The pull
+// request now keeps a note field it already holds when a later round leaves that field out.
+test('a late round that leaves the walkthrough out of its note keeps the steps the pull request holds: no fault and no question', async () => {
+  const { noteGap } = await import('../scripts/pr-kind.mjs');
+  const CONTROLS = ['.oc-card'];
+  const pr = { body: null, opened: [], conflictAt: 2 };
+  let round = 0;
+  const gh = async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 253, url: 'https://github.com/o/r/pull/253', body: pr.body }]);
+    if (line.startsWith('gh pr create') || line.startsWith('gh pr edit 253')) { pr.body = args[args.indexOf('--body') + 1]; pr.opened.push(pr.body); return 'https://github.com/o/r/pull/253'; }
+    return '';
+  };
+  const gate = () => {
+    const gap = noteGap(pr.body);
+    if (gap) return gap;
+    const steps = JSON.parse(/^Steps: (.*)$/m.exec(pr.body)?.[1] ?? '[]');
+    return steps.filter(s => !CONTROLS.includes(s.target)).map(s => `the step "${s.text}" marks "${s.target}", which is no control of the app`).join('\n');
+  };
+  const hub = { ...github({ repo: 'o/r', run: gh, guard: rateGuard() }),
+    pr: async () => {
+      const conflicting = round === pr.conflictAt && !pr.settled;
+      const red = !conflicting && !!gate();
+      return { state: conflicting || red ? 'open' : 'merged', conflicting, behind: false, head: `h${round}`, checks: { failing: red ? ['gate'] : [], pending: [], cancelled: [] } };
+    },
+    checks: async () => ({}), failedTests: async () => [], failedLog: async () => `== gate\n${gate()}` };
+  const { code, waits } = builtins({ github: hub });
+  // The conflict round's fields, as the run record holds them: no "steps".
+  const late = { status: 'done', prKind: 'feature', title: "See a line's proof in stages", picture: '.github/notes/proof-stages.svg',
+    note: 'A line card now shows its proof as stages: what the lock waits for, the target, and each check-in with its reason.' };
+  const badSteps = [{ target: 'data-line', text: 'Open a line to see its proof in stages.' }];
+  const goodSteps = [{ target: '.oc-card', text: 'The card shows the lock, the target and each check-in with its reason.' }];
+  const results = [
+    { ...late, result: 'built', steps: badSteps },
+    { ...late, result: 'fix round 1', steps: badSteps },
+    { ...late, result: 'fix round 2', steps: goodSteps },
+    { ...late, result: 'merged origin/main into the branch' },
+  ];
+  const prompts = [];
+  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open' },
+    { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 }] };
+  const { db, run } = board(flow);
+  const engine = { runbooks: { build: flow }, rules, code, waits,
+    adapters: { tracker: local({ db }), github: hub, agent: { run: async ({ instructions }) => {
+      prompts.push(instructions.join('\n'));
+      round = prompts.length - 1;
+      if (round > pr.conflictAt) pr.settled = true;
+      return results[Math.min(round, results.length - 1)];
+    } } } };
+  const res = await drive(db, run, engine, 12);
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(prompts.length, 4, 'the build, two fix rounds and the conflict round: no round sent back for the steps');
+  assert.equal(db.tickets().filter(t => t.parent === 'FIXES').length, 0, 'no engine fix filed');
+  assert.equal(db.entries('S-1', 'question').length, 0, 'no question to the owner');
+  assert.ok(pr.opened.every(b => /^Steps: /m.test(b)), 'every body the pull request took holds its walkthrough');
+  assert.match(pr.body, /^Steps: \[\{"target":"\.oc-card"/m, 'the steps of the last round that gave them');
+});
+
 // The installed engine holds only the package's files: a script that src/ imports (the note check above) ships with it.
 test('every script the engine imports, and each script those import, is in the package', async () => {
   const { readdirSync } = await import('node:fs');
