@@ -25,10 +25,9 @@ const expect = (ok, what) => { if (!ok) throw new Miss(what); };
 // A scratch engine: open outcomes `ids`, each with `lines` (Done-when texts, keyed) and their typed `proofs` (by line), each line served
 // by a finished build ticket and judged at wait by its review. The stub agent answers the read step with `read(a, n)` (fields for each due proof, by line) and the why
 // step with `why(a, n)`; `hold` keeps each answer until it is released. `slots` 0 is a paused work stream.
-export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], proofs = { 1: typed() }, slots = 2, read = () => ({ value: 0 }), why = () => [], hold = false } = {}) {
-  const clock = { now: T0 };
-  const db = open(':memory:', { now: () => clock.now });
-  for (const id of ids) {
+export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], proofs = { 1: typed() }, slots = 2, read = () => ({ value: 0 }), why = () => [], hold = false, clock = { now: T0 }, file = ':memory:', seed = true } = {}) {
+  const db = open(file, { now: () => clock.now });
+  for (const id of seed ? ids : []) {
     db.upsertTicket({ id, source: 's', job: 'review', intent: 'open', title: `Goal ${id}`, body: `## Done when\n${lines.map(t => `- ${t}`).join('\n')}` });
     lines.forEach((_, i) => db.upsertTicket({ id: `${id}-s${i + 1}`, source: 's', parent: id, outcome: id, job: 'build', intent: 'closed', repo: 'r', line: i + 1, title: `Build line ${i + 1}` }));
     writeProofs(db, id, Object.entries(proofs).map(([line, proof]) => ({ line: Number(line), proof })), { by: 'owner' });
@@ -69,7 +68,7 @@ const ARRIVE = {
   'ticket-done': db => db.addEvent({ key: 'e', source: 's', type: 'ticket.upsert', ticket: 'G-s1', payload: { intent: 'closed' } }),
   'pr-merged': db => db.addEvent({ key: 'e', source: 'github', type: 'pr.merged', ticket: 'G-s1' }),
   'ci-finished': db => db.addEvent({ key: 'e', source: 'github', type: 'check.finished', ticket: 'G' }),
-  'release-published': db => db.addEvent({ key: 'e', source: 'github', type: 'release.published', ticket: null, payload: { tag: 'v1.0.0' } }),
+  'release-published': db => db.addEvent({ key: 'e', source: 'github', type: 'release.published', ticket: null, payload: { repo: 'scratch/r', tag: 'v1.0.0' } }),
   'run-ended': db => { db.startRun({ id: 'G-s1#1', ticket: 'G-s1', job: 'build' }); db.moveRun('G-s1#1', ['running'], 'done'); },
   'report-landed': db => db.addEvent({ key: 'e', source: 'engine', type: 'report.landed', ticket: 'G' }),
 };

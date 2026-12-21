@@ -47,6 +47,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `updaters` | `[]` | Tools that update themselves on a machine: each `{ "tool", "machine", "version" }`, where `version` is the `sh` command that prints the installed version. A blocked question of how a listed tool's version reaches its machine is not asked: the step waits, `serve` reads the version back every 5 minutes, and a match logs a `release-wait` entry and resumes the run. See `outcome-factory serve`. |
 | `learn` | `{}` | `everyHours`: the interval of the learning pass. Off when not set. |
 | `strays` | `{}` | `everyHours` (default 1): the interval of the stray pull request sweep. |
+| `githubPollSeconds` | `30` | How often the engine reads GitHub for the pull requests, CI runs and releases a waiting proof names; 0 turns it off. |
 | `pullBackoffSeconds` | `30` | The base wait after a failed tracker pull; it doubles per failure in a row. |
 | `pullBackoffMaxMinutes` | `15` | The longest wait after failed pulls. |
 | `screen` | `{}` | The outbound screen: `protected` paths, known `hosts`, `wordsFile`, the private word list, and `wordsSources`, the files it is made from (a list older than them refuses). |

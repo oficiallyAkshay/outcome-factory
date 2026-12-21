@@ -15,7 +15,7 @@
 //     each red proof; the engine acts on the pick (src/proof-why.mjs).
 // A work stream that is paused or has 0 slots starts nothing: each due proof gets the check-in "skipped: stream paused". A stream with
 // no free slot keeps the check pending: it waits in the stream's queue and starts when a slot frees.
-import { dueProofs, checkEnded, PROOF_MET } from './proof-schedule.mjs';
+import { dueProofs, checkEnded, holdEvent, PROOF_MET } from './proof-schedule.mjs';
 import { proveLines, lockOn } from './proof-watch.mjs';
 import { sourceText } from './proof-typed.mjs';
 import { lookMethod, noteLook, staleMethod } from './proof-look.mjs';
@@ -48,7 +48,10 @@ export function checkStarted(db, outcome, run) {
 export function skipCheck(db, d, why = PAUSED) {
   const lines = db.lines(d.outcome);
   db.tx(() => {
-    for (const n of d.lines) if (lines.some(l => l.line === n)) db.addCheckIns(d.outcome, n, [{ skipped: why }]);
+    for (const l of d.lines.map(n => lines.find(x => x.line === n)).filter(Boolean)) {
+      db.addCheckIns(d.outcome, l.line, [{ skipped: why }]);
+      holdEvent(db, d.outcome, l);
+    }
     checkEnded(db, d.outcome);
   });
 }

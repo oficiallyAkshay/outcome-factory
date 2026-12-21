@@ -105,6 +105,7 @@ function edits(work) {
     update: () => ({ auto: false, everyHours: 400 }),
     strays: () => ({ everyHours: 400 }),
     updaters: () => [{ tool: 'tp', machine: 'dev Mac', version: 'tp --version' }],
+    githubPollSeconds: () => 0,
     pullEverySeconds: () => 120,
     pullBackoffSeconds: () => 60,
     pullBackoffMaxMinutes: () => 20,
