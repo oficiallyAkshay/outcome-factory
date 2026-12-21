@@ -244,11 +244,18 @@ export async function repost(db, adapters, { base = '', skip = () => false } = {
 // answers live in the engine; the tracker is never read for one). answer() marks it owed in its own transaction; repost sends it at the
 // next tick and drops the mark when it lands, so a failed post or a restart sends it again and the stable key posts it once. The answer
 // takes effect when it is stored: the post never holds it. After PUSH_TRIES failures, or at once for a stop of the outbound screen, one alarm.
+// A cancelled ticket, or a draft with no tracker issue, is sent nothing. A request the tracker refuses (a 4xx or a validation
+// error: a retry sends the same request) is final: the mark drops and one alarm says so (live: 2,000 tries at one every 10 s).
 const ANSWER_OWED = 'answer-post:';
+const refusedRequest = e => { const s = Number(e?.status); return (s >= 400 && s < 500 && s !== 401 && s !== 429) || /validation error/i.test(String(e?.message ?? e)); };
 async function answerToTracker(db, owed, tracker) {
   const [ticket, round] = [owed.slice(ANSWER_OWED.length, owed.lastIndexOf(':')), Number(owed.slice(owed.lastIndexOf(':') + 1))];
   const a = db.keyed(`a:${ticket}:${round}`).find(e => e.key === `a:${ticket}:${round}`);
-  if (!a) { db.kvDelete(owed); return; }
+  const t = db.ticket(ticket);
+  if (!a || t?.intent === 'cancelled' || db.offTracker(t)) {
+    db.kvDelete(owed); db.clearAlarm(`answer:${ticket}:${round}`); db.clearAlarm(`af:${ticket}:${round}`);
+    return;
+  }
   const said = (b => [b.choice, b.text].filter(Boolean).join(': '))(a.body ?? {});
   const d = a.body?.note === DECIDED && db.keyed(`decided:${ticket}:${round}`).find(e => e.key === `decided:${ticket}:${round}`)?.body;
   const text = d ? `The engine settled question ${round} on ${ticket} without asking you: ${d.question}\nIt took: ${d.choice}. ${d.why}`
@@ -258,6 +265,11 @@ async function answerToTracker(db, owed, tracker) {
     db.kvDelete(owed);
     db.clearAlarm(`answer:${ticket}:${round}`); db.clearAlarm(`af:${ticket}:${round}`);
   } catch (e) {
+    if (refusedRequest(e)) {
+      db.kvDelete(owed); db.clearAlarm(`af:${ticket}:${round}`);
+      db.alarm({ key: `answer:${ticket}:${round}`, ticket, text: `the answer to question ${round} is not posted to the tracker: the tracker refused it and it is not sent again: ${String(e?.message ?? e).slice(0, 300)}` });
+      return;
+    }
     const tries = db.alarm({ key: `af:${ticket}:${round}` });
     if (tries >= PUSH_TRIES || e?.blocked || e?.kind === 'refused')
       db.alarm({ key: `answer:${ticket}:${round}`, ticket, text: `the answer to question ${round} is not posted to the tracker${e?.blocked || e?.kind === 'refused' ? '' : ` after ${tries} tries`}: ${String(e?.message ?? e).slice(0, 300)}` });
@@ -386,6 +398,13 @@ const endedRunTickets = db => {
 };
 export function settleClosedAsk(db, ticket) {
   const t = db.board().byId.get(ticket);
+  // A ticket whose row is gone can change nothing: its question closes (live: one stayed open four days with nothing to end it).
+  if (!t && !db.ticket(ticket)) {
+    const q = db.openQuestion(ticket);
+    if (!q) return false;
+    db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the ticket is no longer on the board.` } });
+    return true;
+  }
   // Only a tracker move or a run that ended can close it: a ticket with neither keeps its question without reading it (a tick asks
   // this for every open question).
   if (!t || (!MOVED[t.intent] && !endedRunTickets(db).has(ticket))) return false;

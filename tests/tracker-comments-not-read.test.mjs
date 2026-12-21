@@ -130,3 +130,34 @@ test('an owed answer post with no stored answer is dropped and posts nothing', a
   assert.deepEqual(keys, []);
   assert.deepEqual(db.kvKeys('answer-post:'), []);
 });
+
+test('an answer post the tracker refuses as invalid is tried once, not again, and leaves one alarm that says so', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'A-6', source: 't' });
+  ask(db, 'A-6', Q);
+  answer(db, 'A-6', { round: 1, choice: 'Blue' });
+  let tries = 0;
+  const refusing = { comment: async () => { tries++; throw Object.assign(new Error('linear: Argument Validation Error'), { status: 400 }); } };
+  for (let i = 0; i < 5; i++) await repost(db, { tracker: refusing });
+  assert.equal(tries, 1, 'a refused post is final');
+  assert.deepEqual(db.kvKeys('answer-post:'), [], 'the post is owed no more');
+  const alarms = db.alarms().filter(a => a.ticket === 'A-6');
+  assert.equal(alarms.length, 1);
+  assert.equal(alarms[0].count, 1);
+  assert.match(alarms[0].text, /the tracker refused it and it is not sent again: linear: Argument Validation Error/);
+});
+
+for (const [why, row] of [['a cancelled ticket', { id: 'A-7', source: 't', intent: 'cancelled' }], ['a draft id with no tracker issue', { id: 'DL-a7', source: 'ui' }]]) {
+  test(`no answer post is tried for ${why}`, async () => {
+    const db = open();
+    db.upsertTicket(row);
+    db.setTracker('t'); // a draft stored before the tracker was connected, as on a live board
+    db.kv(`answer-post:${row.id}:1`, '1');
+    db.addEntry({ ticket: row.id, kind: 'answer', round: 1, key: `a:${row.id}:1`, body: { choice: 'Blue' } });
+    const keys = [];
+    await repost(db, { tracker: { comment: async (t, x, key) => { keys.push(key); } } });
+    assert.deepEqual(keys, []);
+    assert.deepEqual(db.kvKeys('answer-post:'), []);
+    assert.deepEqual(db.alarms().filter(a => a.ticket === row.id), []);
+  });
+}
