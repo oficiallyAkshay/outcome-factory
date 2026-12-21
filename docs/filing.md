@@ -119,6 +119,17 @@ an existing ticket is not refused, but a link it writes between tickets of two o
 `.claude/settings.local.json`, when it starts and when the repository list changes. A repository it cannot install in is named
 in one line of the engine log and in an alarm.
 
+## Only the tracker's tickets
+
+With a tracker other than the local board connected, every ticket on the engine's board is a ticket of that tracker.
+The engine's one writer of tickets refuses a new ticket from any other source, so no door makes one: `POST /api/events`
+refuses a new `ticket.upsert` and names `POST /api/filing`, and `POST /api/goals` and `outcome-factory goal` file the
+outcome in the tracker first (the command needs a serving engine for that). At start, and after each tracker read, the
+engine looks for an open ticket on its board that the tracker does not hold. It files each one in the tracker once,
+under the same parent and Done-when line, its text naming its branch, pull request and open question, and then closes
+the board copy with a note that names the new ticket. Closed ones stay as history. Until then the ticket starts no run;
+one the tracker refuses raises one alarm that names it and the reason, and is tried again after 15 minutes.
+
 ## Fix tickets the engine files
 
 The engine files some fix tickets by itself: an engine fault that stopped a step, a red proof whose proof check found work missing
