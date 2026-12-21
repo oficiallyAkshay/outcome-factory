@@ -167,7 +167,7 @@ function lineKeys(db) {
   // Its edits: each change of its proof, [{ by, at, changes: [{ field, from, to }] }], oldest first (recount).
   for (const c of ['proof', 'after', 'mark', 'typed', 'edits']) if (!has('lines', c)) db.exec(`ALTER TABLE lines ADD COLUMN ${c} TEXT`);
 }
-const MIGRATIONS = [
+export const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT,
     parent TEXT, blockers TEXT NOT NULL DEFAULT '[]', rank REAL NOT NULL DEFAULT 0, stage TEXT NOT NULL DEFAULT 'new',
     lane TEXT, job TEXT, updated INTEGER NOT NULL);
@@ -317,6 +317,24 @@ function migrate(db, path) {
     try { stampTables(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
   }
 }
+// The shape the climb leaves: each table it makes with its columns, and each index with its text. The tables added after the climb
+// (stamps) and the triggers are left out; a fresh database's shape is built once per process from an empty one. A database lacks part
+// of it when a table of the fresh shape is missing or has other columns, or an index of it is missing or has other text; a table or
+// index the fresh shape does not hold (a released chain's own) is not a lack.
+const CLIMB_TABLES = `type='table' AND name NOT LIKE 'sqlite_%' AND name<>'stamps'`;
+export function shapeOf(db) {
+  const tables = db.prepare(`SELECT name FROM sqlite_master WHERE ${CLIMB_TABLES} ORDER BY name`).all().map(r => r.name);
+  const cols = tables.map(t => `${t}(${db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name).sort().join(',')})`);
+  const idx = db.prepare(`SELECT name, sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL ORDER BY name`).all()
+    .map(r => `${r.name}:${r.sql.replace(/\s+/g, ' ')}`);
+  return [...cols, ...idx];
+}
+export const lacksPart = db => { const have = new Set(shapeOf(db)); return freshShape().filter(p => !have.has(p)); };
+let fresh;
+export const freshShape = () => {
+  if (fresh == null) { const m = new DatabaseSync(':memory:'); try { climb(m, null); fresh = shapeOf(m); } finally { m.close(); } }
+  return fresh;
+};
 function climb(db, path) {
   db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const at = () => Number(db.prepare(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0);
@@ -324,11 +342,9 @@ function climb(db, path) {
     throw new Error(`database schema ${at()} is newer than this engine (${SCHEMA_VERSION}) or from another build of it: restore a snapshot or start a new database`);
   if (at() === SCHEMA_VERSION) {
     // The extras are added without a new schema number (an older build then still opens the database and ignores the column): a database at this
-    // number that lacks one takes it here, under one write lock.
-    const cols = db.prepare('PRAGMA table_info(tickets)').all().map(x => x.name);
-    const table = name => db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(name);
-    const lineCols = ['waits', 'proof', 'after', 'mark', 'typed', 'edits'].every(c => db.prepare('PRAGMA table_info(lines)').all().some(x => x.name === c));
-    if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers') || !table('reports') || !table('watch_findings') || !db.prepare('PRAGMA table_info(watch_findings)').all().some(x => x.name === 'root') || !table('layout') || !lineCols) {
+    // number whose tables, columns or indexes differ from a fresh one's takes them here, under one write lock. The fresh shape comes from the
+    // same steps, so a column added in addExtras or lineKeys is checked with no second list to keep.
+    if (lacksPart(db).length) {
       db.exec('BEGIN IMMEDIATE');
       try { addExtras(db); lineKeys(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
     }
