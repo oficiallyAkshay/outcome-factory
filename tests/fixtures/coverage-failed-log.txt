@@ -1,0 +1,70 @@
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2062437Z ℹ  records.mjs                   | 100.00 |    97.88 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2063231Z ℹ  run-log.mjs                   | 100.00 |    93.28 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2064021Z ℹ  settings.mjs                  | 100.00 |   100.00 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2064779Z ℹ  setup.mjs                     | 100.00 |    99.15 |   98.04 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2065590Z ℹ  temp-entries.mjs              | 100.00 |    85.16 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2066620Z ℹ  triggers.mjs                  |  99.68 |    96.06 |   91.53 | 501-502
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2067399Z ℹ  tui                           |        |          |         | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2068153Z ℹ   format.mjs                   | 100.00 |    88.89 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2068897Z ℹ   watch.mjs                    | 100.00 |    96.67 |   95.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2069691Z ℹ  update.mjs                    | 100.00 |    94.53 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2070526Z ℹ  worktree-git.mjs              |  97.67 |    85.00 |  100.00 | 27
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2071442Z ℹ  worktree-liveness.mjs         | 100.00 |    91.67 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2072260Z ℹ test                           |        |          |         | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2072997Z ℹ  _lib                          |        |          |         | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2073724Z ℹ   git.mjs                      | 100.00 |   100.00 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2074561Z ℹ   hermetic-env.mjs             |  91.38 |    60.00 |   66.67 | 36-40
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2075425Z ℹ   step-summary.mjs             |  88.89 |    40.00 |  100.00 | 16-17
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2076283Z ℹ  bin-link.test.mjs             | 100.00 |   100.00 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2077281Z ℹ  ci-workflow.test.mjs          | 100.00 |    92.11 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2078192Z ℹ  classes.test.mjs              |  99.80 |    96.41 |   92.86 | 199-200
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2079227Z ℹ  claude-leftovers.test.mjs     |  97.87 |    92.37 |  100.00 | 254-255 321 458-461 465-467
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2080307Z ℹ  dev-caches.test.mjs           |  99.13 |    95.83 |  100.00 | 42
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2081340Z ℹ  e2e.test.mjs                  | 100.00 |   100.00 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2082222Z ℹ  fixtures                      |        |          |         | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2083243Z ℹ   fake-cleanup.mjs             | 100.00 |    50.00 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2084082Z ℹ   job-probe.mjs                | 100.00 |   100.00 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2084943Z ℹ   slow-cleanup.mjs             |  91.67 |    66.67 |  100.00 | 22-23
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2085855Z ℹ  footfall-guard.test.mjs       | 100.00 |    85.71 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2086818Z ℹ  gaps.test.mjs                 | 100.00 |    83.87 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2087641Z ℹ  imports.test.mjs              | 100.00 |    95.65 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2088466Z ℹ  judge.test.mjs                | 100.00 |    94.29 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2089321Z ℹ  low-space-alert.test.mjs      | 100.00 |   100.00 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2090211Z ℹ  metrics.test.mjs              | 100.00 |   100.00 |   93.51 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2091134Z ℹ  old-vs-new.test.mjs           | 100.00 |    85.71 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2092174Z ℹ  package-manifest.test.mjs     | 100.00 |   100.00 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2093237Z ℹ  platform-linux.test.mjs       | 100.00 |    95.29 |   98.46 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2094748Z ℹ  platform-win32.test.mjs       |  75.96 |   100.00 |   86.36 | 316-320 325-345 349-357 361-369 373-391 395-410 414-427 431-444
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2096009Z ℹ  platform.test.mjs             | 100.00 |   100.00 |   88.46 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2096998Z ℹ  probes.test.mjs               | 100.00 |   100.00 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2097889Z ℹ  recheck-and-flags.test.mjs    |  73.33 |   100.00 |   50.00 | 33-44
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2098936Z ℹ  records.test.mjs              | 100.00 |   100.00 |   94.81 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2099745Z ℹ  release-environment.test.mjs  | 100.00 |   100.00 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2100703Z ℹ  rules-proof.test.mjs          |  99.69 |    95.80 |   98.61 | 41-42
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2101565Z ℹ  run-log.test.mjs              | 100.00 |    98.31 |   94.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2102418Z ℹ  settings.test.mjs             | 100.00 |   100.00 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2103251Z ℹ  setup.test.mjs                | 100.00 |    95.08 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2103990Z ℹ  site-numbers.test.mjs         | 100.00 |   100.00 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2104803Z ℹ  temp-entries.test.mjs         |  98.43 |    92.97 |   94.05 | 610-619
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2105694Z ℹ  triggers.test.mjs             |  99.68 |    97.01 |   94.39 | 53 230-231
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2106784Z ℹ  update.test.mjs               |  99.79 |    99.08 |   88.89 | 68
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2107645Z ℹ  watch-format.test.mjs         | 100.00 |   100.00 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2108540Z ℹ  worktree-liveness.test.mjs    |  71.79 |    66.67 |   50.00 | 28-38
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2109430Z ℹ  worktrees-anywhere.test.mjs   | 100.00 |   100.00 |  100.00 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2110680Z ℹ -------------------------------------------------------------------------------------------------------------------------------
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2111676Z ℹ all files                      |  98.89 |    95.02 |   96.15 | 
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2112824Z ℹ -------------------------------------------------------------------------------------------------------------------------------
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2113789Z ℹ end of coverage report
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2766787Z src/claude-leftovers.mjs: changed lines no test runs: 564,565,566,567,568,569,585,586
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2768059Z src/triggers.mjs: changed lines no test runs: 501,502
+coverage (22)	Coverage and the changed-line rule (a changed source line no test runs fails the pull request)	2026-12-19T21:22:00.2871128Z ##[error]Process completed with exit code 1.
+ci	Every job passed	﻿2026-12-19T21:30:18.4733081Z ##[group]Run # A failed, cancelled or skipped job fails this check: a cancelled job is not a pass.
+ci	Every job passed	2026-12-19T21:30:18.4733845Z ^[[36;1m# A failed, cancelled or skipped job fails this check: a cancelled job is not a pass.^[[0m
+ci	Every job passed	2026-12-19T21:30:18.4734346Z ^[[36;1mecho "results: $RESULTS"^[[0m
+ci	Every job passed	2026-12-19T21:30:18.4734832Z ^[[36;1mcase "$RESULTS" in *failure*|*cancelled*|*skipped*) exit 1 ;; esac^[[0m
+ci	Every job passed	2026-12-19T21:30:18.5053034Z shell: /usr/bin/bash -e {0}
+ci	Every job passed	2026-12-19T21:30:18.5054454Z env:
+ci	Every job passed	2026-12-19T21:30:18.5054923Z   RESULTS: success failure success success
+ci	Every job passed	2026-12-19T21:30:18.5055469Z ##[endgroup]
+ci	Every job passed	2026-12-19T21:30:18.5238312Z results: success failure success success
+ci	Every job passed	2026-12-19T21:30:18.5248794Z ##[error]Process completed with exit code 1.
