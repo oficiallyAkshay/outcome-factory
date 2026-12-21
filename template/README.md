@@ -181,7 +181,7 @@ says `kind: "gate"`.
 | `timeout` | Seconds the step may run before it fails. |
 | `onFail` | For `code`: the id of an earlier `agent` step to send back to when this step fails, such as a refused push. The agent gets the failure as its input. |
 | `onConflict` | For `wait`: the id of an earlier `agent` step to send back to when the pull request conflicts or its checks fail. |
-| `maxRedo` | How many times `onFail` or `onConflict` may send the run back (0 to 10). Past it, the run fails. Without them, a refused push or a conflict ends the run as failed. |
+| `maxRedo` | How many times `onFail` or `onConflict` may send the run back for failed checks or a refused push (0 to 10). Past it, the run fails. A conflict with main has 3 resolve rounds of its own, apart from this count; past them the build goes back once more to rebase, and then an engine fix ticket is filed. Without `onFail` or `onConflict`, a refused push or a conflict ends the run as failed. |
 | `model`, `maxTurns`, `permissionMode` | For `agent`: override the config's value for this step. |
 | `silent` | For `agent`: seconds without output before the step fails. |
 | `promptBudget` | For `agent`: the most characters of input to send; the largest inputs are cut first. |
