@@ -14,7 +14,7 @@ import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proofDue, proveLines } from './proof-watch.mjs';
-import { scheduleProofs, proofClockDue, dueProofs, checkEnded } from './proof-schedule.mjs';
+import { scheduleProofs, proofClockDue, dueProofs, checkEnded, triggerOf } from './proof-schedule.mjs';
 import { PROOF_JOB, checkStarted, skipCheck } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
@@ -710,10 +710,13 @@ export function createController(db, cfg) {
   // The proof check (src/proof-read.mjs): one run for each outcome the scheduler named, on one of its work stream's slots. A stream
   // that is paused or has 0 slots starts nothing, and each due proof gets the check-in "skipped: stream paused". With no free slot (or
   // a busy machine) the check stays pending: it waits in the stream's queue. A check whose run ended without counting (it failed or
-  // was cancelled) ends, so the scheduler can name it again.
+  // was cancelled) ends, so the scheduler can name it again. A check of a Clock proof is a short run due at its clock time: the heat
+  // cap does not hold it back (only the Settings total does), and the withdraw plan keeps it. Live, 2026-12-20: an every-6-hours
+  // Clock look waited hours while the cap held the factory at 1 and a build held that slot.
   function startProofChecks(busy) {
     if (!runbooks[PROOF_JOB]) return 0;
-    const L = heated(inMode('live'));
+    const set = inMode('live'), L = heated(set);
+    const clocked = d => db.lines(d.outcome).some(l => d.lines.includes(l.line) && triggerOf(l)?.clock);
     let n = 0, paused, B, used, room;
     for (const d of dueProofs(db)) {
       const t = db.ticket(d.outcome);
@@ -723,7 +726,7 @@ export function createController(db, cfg) {
       if (busy) continue;
       B ??= board(db, L); used ??= usage(db, L, B); room ??= L.total - Object.values(used).reduce((a, x) => a + x, 0);
       const lane = B.route(t) ?? t.lane ?? null, cap = [...L.lanes, ...L.pools].find(x => x.id === lane)?.slots;
-      if (lane != null && (room <= 0 || (used[lane] ?? 0) >= (cap ?? 0))) continue;
+      if (lane != null && (room + (clocked(d) ? set.total - L.total : 0) <= 0 || (used[lane] ?? 0) >= (cap ?? 0))) continue;
       const runId = `${d.outcome}#proof-${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: d.outcome, job: PROOF_JOB, lane, ttl, owner, runbook: runbookOf(PROOF_JOB) })) return false;
