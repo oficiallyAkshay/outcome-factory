@@ -108,6 +108,20 @@ and whether the lines together meet the goal. Only it closes the outcome, writes
 writing rounds until the number is reached, up to the round cap (3 by default, counted per line for line reviews and apart for the whole review; set `"with": { "rounds": n }` on the
 `outcome.apply` step). At the cap the outcome asks its owner whether to go on.
 
+A review judges work only, never a line that has a proof. The `proof-check` runbook reads proofs: when an outcome has due
+proofs, the engine starts one run of it on that outcome, on one of its work stream's slots, beside the outcome's own run. One
+session reads every due proof (the cheapest model, `models.check`; a judged-text source uses `models.judge`, else the configured
+model) and gives one check-in for each; the engine counts them, sets each line's state and closes a met line. Its instructions are
+`index/proof-check.md` (the engine's own copy when the config has none). A paused work stream, or one with 0 slots, starts no check
+and writes the check-in "skipped: stream paused"; a full one keeps the check in its queue.
+
+When the count leaves a proof red (failed, late, or unread), a second step, `why` (`index/proof-why.md`), runs in the same session on
+the work stream's build model. It finds out why and picks one of four for each red proof: not yet (nothing is filed), work (one build
+ticket under the line; the proof locks until it is done, then is checked again), cannot read (an unread check-in with the reason; a
+ticket only when the same reason repeats) or proof is wrong (the corrected proof is saved through the edit route; a looser target is
+one question to the owner). It investigates and files, and never writes a fix itself. At most one open ticket filed by a proof is under
+a line at a time.
+
 A child is work or a gate. A gate (a closing ticket, a round review) never runs and never holds the review; it is
 closed when its outcome closes. When the outcome closes, the blocks it holds on other tickets are released too.
 A child is a gate when the tracker's gate rule matches it (`tracker.gateTitles`, `tracker.gateLabels`) or when it
@@ -178,6 +192,8 @@ says `kind: "gate"`.
 | `model`, `maxTurns`, `permissionMode` | For `agent`: override the config's value for this step. |
 | `silent` | For `agent`: seconds without output before the step fails. |
 | `promptBudget` | For `agent`: the most characters of input to send; the largest inputs are cut first. |
+| `session` | For `agent`: the id of an earlier agent step of the run. This step goes on in that step's session, with its context. |
+| `purpose` | For `agent`: `check` is a proof check's read step. It runs on `models.check` (Claude's small model when none is set), or on `models.judge` when a judged-text proof is due. |
 | `secrets` | For `agent`: the 1Password items the run reads, each `{ "env", "vault", "item", "field" }`. The run gets each value as the variable `env`. It reads only these items, only from `agent.secretVaults`, with the service account token `OP_SERVICE_ACCOUNT_TOKEN` and no prompt. The engine masks each value in logs, comments, questions and pull requests, and refuses a push that holds one. |
 
 ## A workflow

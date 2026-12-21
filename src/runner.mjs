@@ -15,6 +15,7 @@ import { billingHold, billingKey, inNoStream } from './router.mjs';
 import { ringOf, ringText, waitLink } from './ring.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
+import { PROOF_JOB } from './proof-read.mjs';
 import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed } from './build-findings.mjs';
 import { diagnose, fileFix } from './diagnose.mjs';
@@ -307,6 +308,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // Only send-backs pending: the step resumes the session they name. Any other news (an answer, a changed ticket) starts fresh.
           const pending = db.entries(ticket.id, 'instruction').filter(x => taken.includes(x.key));
           const resume = pending.length && pending.every(x => x.body.session) ? pending.at(-1).body.session : undefined;
+          // A step that goes on in an earlier step's session (`session`: that step's id) gets its whole prompt in that session.
+          const follows = !resume && step.session ? sessionOf(db, ticket.id, run, step.session).session : undefined;
           // The run package carries the kept lessons of the ticket's scope and the recent merges on the paths its text
           // names (a failed read leaves them out; the run goes on); lessons the agent returns are proposed for its repository.
           // An outcome review has no repository of its own: its run package then holds no recent merges.
@@ -320,7 +323,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // own push (a hook skipped with --no-verify). The run stops with a fault; a failed read checks nothing.
           const baseAt = await Promise.resolve(hub?.baseHead?.()).catch(() => null);
           let threw = null;
-          try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket: live, run, outputs, instructions, resume, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) : 0, `agent step ${step.id}`, () => stop.abort()); }
+          try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket: live, run, outputs, instructions, resume, follows, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) : 0, `agent step ${step.id}`, () => stop.abort()); }
           catch (err) { threw = err; }
           const baseNow = baseAt ? await Promise.resolve(hub.baseHead()).catch(() => baseAt) : baseAt;
           const stray = baseNow !== baseAt ? await Promise.resolve(hub.strayOnBase?.(baseAt, baseNow)).catch(() => []) ?? [] : [];
@@ -770,6 +773,8 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   // cannot be stored never ends the run as failed (only "Drop it" cancels, owner, 2026-12-10): the step waits with its failure
   // and no question, the next pass asks again (runJob), and one engine alarm names the fault. A run taken over is left to its new job.
   let sid;
+  // A proof check that failed asks no one (src/proof-read.mjs): its run ends failed, and the next check reads the proofs again.
+  if (res.state === 'failed' && run.job === PROOF_JOB && !cancelled && !lost) res = { ...res, dropped: true };
   try {
     if (res.state === 'failed' && !res.dropped && !cancelled && !lost) {
       sid = res.step ?? db.runSteps(runId).filter(s => ['failed', 'running'].includes(s.state)).at(-1)?.id ?? `${runbook.id}/${runbook.steps[0]?.id}`;

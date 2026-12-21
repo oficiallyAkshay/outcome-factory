@@ -89,7 +89,7 @@ test('each refusal names its fault: a missing field, an unfilled source, an unkn
     // A review's filing plan is refused with it.
     assert.match(planErrors({ title: 't', lines: ['Disk stays free'], proofs: [{ line: 1, proof }], children: [{ key: 'a', title: 'A', body: 'b', done: ['d'] }] }, { machines }).join(), want);
     // The review's addProof is sent back with it.
-    assert.match(shapeFaults({ lines: [{ line: 1, result: 'wait', next: 60, addProof: proof }] }, 1, new Set(), [], { machines }).join(), want);
+    assert.match(shapeFaults({ lines: [{ line: 1, result: 'wait', next: 60, addProof: proof }] }, 1, [], { machines }).join(), want);
   }
   assert.deepEqual(proofsFaults([{ line: 1, proof: noTrigger }], 1), ['proofs[0]: line 1 proof is refused: trigger: missing']);
   assert.deepEqual(proofsFaults([{ line: 1, proof: FREE }], 1, { machines }), []);

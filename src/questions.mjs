@@ -603,13 +603,16 @@ function reportRead(db, ticket, key) {
 }
 
 // An instruction counts as given only once an agent step finished with it, so a step that runs again (a retry, a
-// resume) and a new run after a stopped one receive it again.
+// resume) and a new run after a stopped one receive it again. A proof check runs beside its outcome's other runs (src/proof-read.mjs,
+// run ids `<outcome>#proof-...`): it takes only the instructions of its own run, and no other run takes those.
+const PROOF_RUN = '#proof-';
 export function takeInstructions(db, ticket, run, step, taken = []) {
   const all = db.entries(ticket, 'instruction');
   const given = new Set(all.filter(e => e.body.given).map(e => e.body.given));
+  const mine = e => (e.key.includes(PROOF_RUN) ? e.key.includes(`${run}:`) : !String(run ?? '').includes(PROOF_RUN));
   const out = [];
   for (const e of all) {
-    if (e.body.given || given.has(e.key)) continue;
+    if (e.body.given || given.has(e.key) || !mine(e)) continue;
     taken.push(e.key);
     out.push(e.body.text + reportRead(db, ticket, e.key));
   }

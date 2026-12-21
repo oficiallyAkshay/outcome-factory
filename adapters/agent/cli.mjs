@@ -82,8 +82,9 @@ export const settingsEnv = (vars, base, home = homedir()) => Object.fromEntries(
 // The typed api_error names of a lost login: "no_credential", "token_revoked", "authentication_error". Not "max_tokens".
 const LOST_API_ERROR = /credential|auth|login|(^|_)token(_|$)/i;
 
-// A proof look's model and turns (src/proof-look.mjs): a cheap model, a few tool calls to read one source.
-export const LOOK_MODEL = 'haiku', LOOK_TURNS = 12;
+// The proof check's model (src/proof-read.mjs): the cheapest that passes (models.check, else this one for Claude); a judged-text
+// source asks for the stronger one (models.judge, else the configured model).
+export const CHECK_MODEL = 'haiku';
 // scratch: where a run with no repository gets its folder. The engine sets it; it is no config option.
 // secretReader: how a step's 1Password items are read; tests pass a fake.
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree }) } = {}) {
@@ -140,7 +141,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     limitMs,
     // A code step's own vault read (the PostHog watcher): the same guard as an agent step's `secrets`, and the values are masked.
     secrets: list => secretEnv(list, { vaults: cfg.secretVaults ?? [], reader: secretReader }),
-    async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], resume, lessons = [], merges = [], signal }) {
+    async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], resume, follows, lessons = [], merges = [], signal }) {
+      if (step.purpose === 'check') step = { ...step, model: step.model ?? (outputs?.due?.stronger ? cfg.models?.judge : cfg.models?.check ?? (spec.cmd === 'claude' ? CHECK_MODEL : undefined)) };
       const dir = wt && runId ? await wt.open(runId, ticket?.id) : undefined;
       // The agent may push; the guard screens what it sends and keeps it to its ticket's branches. Only this session's git sees it.
       const guard = dir ? await pushGuard(dir, { ...pushRules, remote: remote ?? 'origin', base, branches: allowedBranches(ticket, wt.branch(runId, ticket?.id)) }) : null;
@@ -167,6 +169,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
         // that is gone (another account, a cleaned folder) never starts, and the step starts fresh with the whole prompt.
         let said = resume && spec.resume ? await call(sendBackPrompt(instructions), { ...opts, resume }) : null, r, proof;
+        // A step that goes on in an earlier step's session (follows) sends its whole prompt there; a session that is gone starts fresh.
+        if (!said && follows && spec.resume) said = await call(prompt, { ...opts, resume: follows });
         if (!said || (said.stream?.isError && said.stream.turns === 0)) said = await call(prompt, opts);
         // A RESULT line of the wrong shape goes back to the same agent session with the reason, so the agent sends it again with
         // nothing redone (OSS-2709 lost a finished 2-hour run to one, 2026-12-17). Only a repeat after RESULT_RESENDS reaches the owner.
@@ -220,14 +224,6 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const prompt = `A person asked a question on ticket ${ticket.id}: ${ticket.title ?? ''}.\n` +
         `Open question to them: ${JSON.stringify(question && { ...question, choices: wordsOf(question.choices), picks: wordsOf(question.picks)?.map(({ picture, ...p }) => p) })}.\nTheir question: ${JSON.stringify(text)}\nAnswer it in a few plain lines.`;
       return env(async (vars, account) => (await call(prompt, { vars, account, purpose: 'interpret', step: { timeout: policy.pushTimeout / 1000 } })).text.trim());
-    },
-    // A proof look (src/proof-look.mjs): a short session on a cheap model (models.look, else LOOK_MODEL for Claude) in a folder of its own, that
-    // reads one proof source. `session` sends a correction to the session that gave the answer.
-    async look(prompt, { signal, session } = {}) {
-      const dir = scratch ? join(scratch, 'proof-looks') : undefined;
-      if (dir) mkdirSync(dir, { recursive: true });
-      const r = await env((vars, account) => call(prompt, { dir, vars, account, signal, purpose: 'look', ...(session && spec.resume ? { resume: session } : {}), step: { model: cfg.models?.look ?? (spec.cmd === 'claude' ? LOOK_MODEL : undefined), maxTurns: LOOK_TURNS, timeout: completeTimeout } }));
-      return { text: String(r.text ?? '').trim(), session: r.stream?.sessionId ?? null };
     },
     async complete(prompt, { signal } = {}) {
       return (await env((vars, account) => call(prompt, { vars, account, signal, purpose: 'plan', step: { maxTurns: 1, timeout: completeTimeout } }))).text.trim();

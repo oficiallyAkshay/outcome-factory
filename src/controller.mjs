@@ -9,13 +9,14 @@ import { randomUUID } from 'node:crypto';
 import { statfsSync, existsSync, statSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
+import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
-import { watchDue, holdsWork, clockLookDue, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
+import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proofDue, proveLines } from './proof-watch.mjs';
-import { scheduleProofs, proofClockDue } from './proof-schedule.mjs';
-import { dueLooks, lookDue, lookLine, MAX_LOOKS } from './proof-look.mjs';
+import { scheduleProofs, proofClockDue, dueProofs, checkEnded } from './proof-schedule.mjs';
+import { PROOF_JOB, checkStarted, skipCheck } from './proof-read.mjs';
+import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
@@ -340,7 +341,7 @@ export function createController(db, cfg) {
   const mover = () => {
     const L = layoutOf(lanes, slots, pools), B = board(db, L);
     // A done report's run works on a closed outcome: it always goes on.
-    return r => { const t = db.ticket(r.ticket); return !!t && (r.job === REPORT_JOB || mayMove(t, B, L, { merging: merging(r) }) || (t.stage === 'done' && (r.state === 'waiting' || db.pr(r.id) !== null))); };
+    return r => { const t = db.ticket(r.ticket); return !!t && (r.job === REPORT_JOB || r.job === PROOF_JOB || mayMove(t, B, L, { merging: merging(r) }) || (t.stage === 'done' && (r.state === 'waiting' || db.pr(r.id) !== null))); };
   };
   // Behind a stop sign nothing is read or asked: a note there stays unread until the sign is off.
   // Read from the tick's board view (db.board), one per board change; its stop-sign memo is shared until the board changes.
@@ -365,7 +366,7 @@ export function createController(db, cfg) {
     for (const r of db.runsIn('running', 'interrupted')) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null) || keep.has(t.id)) continue;
-      const own = r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || clockLookDue(db.lines(t.id), db.now()) || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
+      const own = r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || r.job === PROOF_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
       if (moves(r) && (db.pr(r.id) !== null || own || agentDone(db, r))) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
@@ -518,9 +519,9 @@ export function createController(db, cfg) {
     // A proof line with no reading past its time plus grace is marked late and asks the owner once per gap (src/proof-watch.mjs).
     try { await bound(proofLooks(db, adapters, rules, resumed)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
     // The proof scheduler lists each open outcome whose unlocked proofs fell due, one pending check each (src/proof-schedule.mjs).
+    // The owner's answers to a loosened proof (src/proof-why.mjs) are saved before the scheduler reads the proofs.
+    try { settleLoosens(db, { machines: rules.filing?.machines }); } catch (e) { log(`loosened proofs not saved: ${e.message ?? e}`); }
     try { for (const d of scheduleProofs(db)) log(`${d.outcome} proof check due: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`); } catch (e) { log(`proofs not scheduled: ${e.message ?? e}`); }
-    // Each due Clock proof line gets its own short look beside the tick (src/proof-look.mjs): no review, run or owner question holds it.
-    if (adapters.agent?.look) try { startProofLooks(); } catch (e) { log(`proof looks not started: ${e.message ?? e}`); }
     // Live Proof rows whose evidence nothing produces are asked about once, one question per outcome, after the proof audit is done,
     // so the rows it wrote are checked too (src/proof-audit.mjs).
     if (db.kv(DONE_KEY) !== null) try { await bound(producerPassStep(db, adapters, { parentJob: adapters.tracker?.parentJob, machines: rules.filing?.machines })); } catch (e) { log(`proof producers not checked: ${e.message ?? e}`); }
@@ -587,7 +588,7 @@ export function createController(db, cfg) {
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it
     const dead = new Map(); // run id -> [ticket, why]: a run to go on that no plan will ever pick
     for (const r of db.runsIn('waiting')) {
-      if (holdsWork(db, r.ticket) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
+      if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
       if (held?.output?.kind === 'transient') outage = true;
       const out = held?.output ?? {};
@@ -623,6 +624,9 @@ export function createController(db, cfg) {
     // The owner's answers on a build's findings file their fix tickets (src/build-findings.mjs).
     try { const asked = answerBuildFindings(db, adapters); if (asked) await bound(asked); } catch (e) { log(`build findings not filed: ${e.message ?? e}`); }
     if (!room) started += startLooks();
+    // Each outcome with due proofs gets one proof check run in its work stream, ahead of the builds that wait for the same slot
+    // (src/proof-read.mjs). A paused stream skips them; a busy machine or a full stream keeps them pending.
+    try { started += startProofChecks(load?.busy || !!room || outage); } catch (e) { log(`proof checks not started: ${e.message ?? e}`); }
     const picks = schedule(db, heated(layoutOf(lanes, slots, pools)), { busy: load?.busy || !!room || outage });
     for (const { ticket, lane } of picks) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
@@ -679,14 +683,13 @@ export function createController(db, cfg) {
   // A watcher's look that is due (src/watch.mjs: its next look, set by the last look that judged its line) starts at once, beside the
   // slots, like a filing or report run: a short code run, which a full queue must not push past its next look. A look withdrawn or
   // cancelled before its apply judged the line keeps the earlier next look, so the next one starts on this tick. Only a watcher that
-  // has looked once: its first look takes a slot like any start. An outcome's review whose Clock proof line look is due starts the
-  // same way (src/watch.mjs clockLookDue).
+  // has looked once: its first look takes a slot like any start.
   function startLooks() {
     const busy = new Set(db.openRuns().map(r => r.ticket));
     let n = 0, route, paused;
-    for (const [id, lines] of db.watched()) {
+    for (const [id] of db.watched()) {
       const t = db.ticket(id);
-      if (!t || !runbooks[t.job] || !(t.job === WATCH_JOB || clockLookDue(lines, db.now())) || t.intent !== 'open' || busy.has(id) || holdReason(db, t)) continue;
+      if (!t || !runbooks[t.job] || t.job !== WATCH_JOB || t.intent !== 'open' || busy.has(id) || holdReason(db, t)) continue;
       if ((paused ??= pausedLanes())(t)) continue;
       route ??= board(db, layoutOf(lanes, slots, pools)).route;
       const runId = `${id}#${db.now()}-${++seq}`;
@@ -697,21 +700,36 @@ export function createController(db, cfg) {
     return n;
   }
 
-  // A due proof look (src/proof-look.mjs) runs as a chore beside the tick, at most MAX_LOOKS at once, and the line's mark is read
-  // again after it. A paused work stream starts none.
-  function startProofLooks() {
-    let paused, n = [...chores.keys()].filter(k => k.startsWith('prooflook:')).length;
-    for (const { outcome, l } of dueLooks(db)) {
-      const key = `prooflook:${outcome}:${l.line}`;
-      if (chores.has(key)) continue;
-      if (n >= MAX_LOOKS) break;
-      if ((paused ??= pausedLanes())(db.ticket(outcome))) continue;
-      n++;
-      chores.set(key, lookLine(db, adapters.agent, outcome, l)
-        .then(() => proveLines(db, outcome, adapters, rules, { resumed }))
-        .catch(e => log(`${outcome} line ${l.line} proof look: ${e.message ?? e}`))
-        .finally(() => { chores.delete(key); try { db.wake(); } catch {} }));
+  // The proof check (src/proof-read.mjs): one run for each outcome the scheduler named, on one of its work stream's slots. A stream
+  // that is paused or has 0 slots starts nothing, and each due proof gets the check-in "skipped: stream paused". With no free slot (or
+  // a busy machine) the check stays pending: it waits in the stream's queue. A check whose run ended without counting (it failed or
+  // was cancelled) ends, so the scheduler can name it again.
+  function startProofChecks(busy) {
+    if (!runbooks[PROOF_JOB]) return 0;
+    const L = heated(inMode('live'));
+    let n = 0, paused, B, used, room;
+    for (const d of dueProofs(db)) {
+      const t = db.ticket(d.outcome);
+      if (d.run) { if (!OPEN_RUN.includes(db.run(d.run)?.state)) checkEnded(db, d.outcome); continue; }
+      if (!t || t.intent !== 'open') { checkEnded(db, d.outcome); continue; }
+      if ((paused ??= pausedLanes())(t)) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
+      if (busy) continue;
+      B ??= board(db, L); used ??= usage(db, L, B); room ??= L.total - Object.values(used).reduce((a, x) => a + x, 0);
+      const lane = B.route(t) ?? t.lane ?? null, cap = [...L.lanes, ...L.pools].find(x => x.id === lane)?.slots;
+      if (lane != null && (room <= 0 || (used[lane] ?? 0) >= (cap ?? 0))) continue;
+      const runId = `${d.outcome}#proof-${db.now()}-${++seq}`;
+      const began = db.tx(() => {
+        if (!db.startRun({ id: runId, ticket: d.outcome, job: PROOF_JOB, lane, ttl, owner, runbook: runbookOf(PROOF_JOB) })) return false;
+        checkStarted(db, d.outcome, runId);
+        return true;
+      });
+      if (!began) continue;
+      if (lane != null) used[lane] = (used[lane] ?? 0) + 1;
+      room--;
+      log(`${d.outcome} proof check ${runId}: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`);
+      launch(runId); n++;
     }
+    return n;
   }
 
   // An outcome that closed gets its done report (src/report.mjs): one run at a time for an outcome, at most MAX_REPORTS at work at
@@ -747,7 +765,7 @@ export function createController(db, cfg) {
   // it, or a filing or report run) holds no planned slot and goes on at once: a sent-back one waited for ever. dead: run id ->
   // [ticket, why] for a run no plan will ever pick (a wait for a slot, a blocker or a child ends by itself; a ticket with no job never does).
   function mayGo(r, held, dead) {
-    if (r.job === FILING_JOB || r.job === REPORT_JOB || !resumesIntoWork(db, r, held)) return true;
+    if (r.job === FILING_JOB || r.job === REPORT_JOB || r.job === PROOF_JOB || !resumesIntoWork(db, r, held)) return true;
     const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
     if (!why) return fits(db, heated(inMode('live')), r.ticket);
     if (held || db.children(r.ticket).length > 0) return true;
@@ -798,11 +816,9 @@ export function createController(db, cfg) {
     if (proofLate != null) at.push(proofLate);
     const clock = paused || idle ? null : proofClockDue(db, now);
     if (clock != null) at.push(clock);
-    const look = paused || idle || !adapters.agent?.look ? null : lookDue(db, now);
-    if (look != null) at.push(look);
     const moves = mover();
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
-      if (holdsWork(db, r.ticket) || !moves(r)) continue;
+      if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || !moves(r)) continue;
       const held = db.waitingStep(r.id);
       if (waitsOnJoin(db, held?.output) || !mayGo(r, held)) continue;
       if (Number.isFinite(waitAt(held))) at.push(waitAt(held));
