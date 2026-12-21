@@ -52,13 +52,13 @@ const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.
 const rules = { filing: { alarms: { under: 'FIXES', repo: 'engine' } } };
 const red = () => Object.assign(new Error('checks failed on pull request 76: coverage (22), ci'), { checksFailed: true, kind: 'checks-failed', pr: 76, head: `h${Math.random()}`, failedTests: [], failedLog: failedLogTail(LOG) });
 
-function board() {
+function board(job = build) {
   const db = open(':memory:');
   db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
   db.upsertTicket({ id: 'O-1', source: 'local', title: 'An outcome', job: 'review' });
   db.upsertTicket({ id: 'S-1', source: 'local', title: 'S-1', job: 'build', parent: 'O-1', outcome: 'O-1' });
   const run = 'S-1#1';
-  assert.ok(db.startRun({ id: run, ticket: 'S-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
+  assert.ok(db.startRun({ id: run, ticket: 'S-1', job: 'build', runbook: bundleOf({ build: job }, 'build') }));
   return { db, run };
 }
 // Run the job until it ends or stops sending work back, as the controller's passes would.
@@ -98,4 +98,47 @@ test('after the fix rounds run out, the diagnosis files a fix and the ticket wai
   assert.match(fixes[0].title, /checks-failed/);
   assert.match(fixes[0].body, /still failed after 2 fix rounds/);
   assert.deepEqual(db.ticket('O-1').blockers, ['FIXES'], 'its outcome waits on the fix');
+});
+
+// Replay of a live run: a feature build whose gate failed on its note (29 words; the most is 25). Its fix round wrote a
+// 14-word note, but the open pull request kept the first body, so the gate read the old note after each fix round, the
+// rounds ran out and the engine filed itself a fix. The open pull request now takes each round's body.
+test('a fix round that rewrites the note reaches the open pull request, so its gate passes: no fault and no question', async () => {
+  const { builtins } = await import('../src/steps.mjs');
+  const { noteFaults } = await import('../scripts/plain-note.mjs');
+  const pr = { body: null, edits: 0 };
+  const gh = async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 243, url: 'https://github.com/o/r/pull/243', body: pr.body }]);
+    if (line.startsWith('gh pr create')) { pr.body = args[args.indexOf('--body') + 1]; return 'https://github.com/o/r/pull/243'; }
+    if (line.startsWith('gh pr edit 243')) { pr.body = args[args.indexOf('--body') + 1]; pr.edits++; return ''; }
+    return '';
+  };
+  // The gate as it ran: it reads the note from the pull request's body, never from the branch.
+  const gate = () => noteFaults(/^Note: (.*)$/m.exec(pr.body)?.[1] ?? '', []);
+  const hub = { ...github({ repo: 'o/r', run: gh, guard: rateGuard() }),
+    pr: async () => ({ state: gate().length ? 'open' : 'merged', conflicting: false, behind: false, head: `h${pr.edits}`,
+      checks: { failing: gate().length ? ['gate'] : [], pending: [], cancelled: [] } }),
+    checks: async () => ({}), failedTests: async () => [], failedLog: async () => `== gate\nThe note breaks the plain-writing guide. ${gate().join(' ')}` };
+  const { code, waits } = builtins({ github: hub });
+  const live = { status: 'done', result: 'built', prKind: 'feature', title: 'See what your stream holds up', picture: '.github/notes/stream-blocks-out.svg',
+    note: "A work stream now shows which outcomes in other streams wait on its work, on the card that holds them up and as a count in the stream's header.",
+    steps: [{ target: '.wsdd', text: 'Pick a work stream.' }] };
+  const fixed = { ...live, note: 'A work stream now shows which outcomes in other streams wait on its work.' };
+  const results = [live, fixed];
+  const prompts = [];
+  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open' },
+    { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 }] };
+  const { db, run } = board(flow);
+  const engine = { runbooks: { build: flow }, rules, code, waits,
+    adapters: { tracker: local({ db }), github: hub, agent: { run: async ({ instructions }) => { prompts.push(instructions.join('\n')); return results[Math.min(prompts.length, results.length) - 1]; } } } };
+  const res = await drive(db, run, engine);
+  assert.equal(prompts.length, 2, 'the build, then one fix round');
+  assert.match(prompts[1], /Rule 2, short sentences/, 'the fix round holds the gate log');
+  assert.equal(pr.edits, 1, 'the fix round\'s note went into the open pull request');
+  assert.match(pr.body, /^Note: A work stream now shows which outcomes in other streams wait on its work\.$/m);
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(db.tickets().filter(t => t.parent === 'FIXES').length, 0, 'no engine fix filed');
+  assert.equal(db.entries('S-1', 'question').length, 0, 'no question to the owner');
 });
