@@ -424,7 +424,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'PUT', path: '/api/tickets/:id/lines/:line/proof', handler: async ({ params, req, res }) => {
       const b = await body(req), { l } = lineOf(params);
       if (typeof b.by !== 'string' || !b.by.trim()) throw httpError(400, 'by is required: "owner", or the name of the agent that edits', { code: 'no_by' });
-      try { writeProofs(db, params.id, [{ line: l.line, proof: b.proof }], { machines: rules.filing?.machines, by: b.by.trim() }); }
+      try { writeProofs(db, params.id, [{ line: l.line, proof: b.proof }], { machines: rules.filing?.machines, repos: Object.keys(repos ?? {}), by: b.by.trim() }); }
       catch (e) { if (e.faults) throw httpError(e.code === 'owner_only' ? 403 : 400, e.message, { code: e.code ?? 'proof_refused', details: e.faults }); throw e; }
       await proveLines(db, params.id);
       db.wake();
@@ -738,7 +738,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const evKey = ck ? `goal:key:${ck}` : null;
       const g = planGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos });
       // A goal's proofs are typed records on its lines (src/proof-write.mjs), checked here so a bad one is refused with its fault.
-      const faults = proofsFaults(b.proofs, doneWhenDetail(g.body).length, { machines: rules.filing?.machines });
+      const faults = proofsFaults(b.proofs, doneWhenDetail(g.body).length, { machines: rules.filing?.machines, repos: Object.keys(repos ?? {}) });
       if (faults.length) throw httpError(400, faults.join('; '));
       const view = id => placed([db.ticket(id) ?? { id, source: 'local', title: g.title, body: g.body, repo: g.repo, kind: 'work', job: outcomeJob || REVIEW_JOB, parent: null, lane: null, rank: 0, blockers: [], stage: 'ready' }])[0];
       const seen = evKey ? db.event(evKey) : null;

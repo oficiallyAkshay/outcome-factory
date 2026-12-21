@@ -184,10 +184,10 @@ minutes, hours, days, bytes, dollars. `window` is null (one check-in meets the p
 days, always with its reason. `trigger` is a clock (`{ type: "clock", every, unit }`, or `{ type: "clock", at: "HH:MM", day? }`) or an
 event the engine hears (`{ type: "event", event }`, the event one of `ticket-done`, `pr-merged`, `ci-finished`, `release-published`,
 `run-ended`, `report-landed`, `proof-met`; `proof-met` also names its `line`). `source` is `{ type, ... }` with the fields of its type:
-`pull-request` (repo, number), `ci-check` (repo, workflow, branch), `github-query` (repo, query), `web-page` (url, read), `file` (path,
-read), `command` (command, read), `board-query` (query), `metric` (provider, name) or `judged-text` (text, question). `readOn` is
-`anywhere` or a machine of the engine's settings; a file or command source needs a machine. `proofFaults(proof, { machines })`
-returns each missing or wrong field by name, `[{ field, reason }]`. A check-in is `{ value, made }` (yes, no or a number; a stored 1
+`pull-request` (repo, number), `ci-check` (repo, workflow, branch), `github-query` (repo or owner, query: `owner` is a user or organisation for a search with no repository), `web-page` (url,
+read), `file` (path, read), `command` (command, read), `board-query` (query), `metric` (provider, name) or `judged-text` (text, question). `readOn` is
+`anywhere` or a machine of the engine's settings; a file or command source needs a machine. `proofFaults(proof, { machines, repos })`
+returns each missing or wrong field by name (with `repos` given, a bare repository name not among them is refused), `[{ field, reason }]`. A check-in is `{ value, made }` (yes, no or a number; a stored 1
 or 0 of a `"yes"` proof reads as yes or no), `{ skipped: <reason>, made }` or `{ unread: <reason>, made }`; `checkInOf` also reads a
 stored sample row. `proofState(proof, checkIns, now, { locked, due })` gives `locked`, `waiting`, `met` or `not met`: with no window
 one value that meets the target meets it; with a window the values that meet it must run, with no miss between them, from the first

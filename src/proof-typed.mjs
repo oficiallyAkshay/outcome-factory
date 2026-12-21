@@ -16,11 +16,12 @@ export const SPANS = ['minutes', 'hours', 'days'];
 export const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 // The events the engine already hears. 'proof-met' chains proofs: it names the line whose proof it waits for.
 export const EVENTS = ['ticket-done', 'pr-merged', 'ci-finished', 'release-published', 'run-ended', 'report-landed', 'proof-met'];
-// Each source type with its own fields, all required text. `local` sources are read on a named machine.
+// Each source type with its own fields, all required text. `local` sources are read on a named machine. A github-query is scoped by
+// one of `scope`: a repository (repo) or, for a user or organisation search, an owner with no repository (owner).
 export const SOURCES = {
   'pull-request': { fields: ['repo', 'number'] },
   'ci-check': { fields: ['repo', 'workflow', 'branch'] },
-  'github-query': { fields: ['repo', 'query'] },
+  'github-query': { fields: ['query'], scope: ['repo', 'owner'] },
   'web-page': { fields: ['url', 'read'] },
   file: { fields: ['path', 'read'], local: true },
   command: { fields: ['command', 'read'], local: true },
@@ -39,8 +40,9 @@ const posInt = v => Number.isInteger(v) && v > 0;
 const list = a => a.join(', ');
 
 // Each missing or wrong field of a proof, by name: [{ field, reason }], empty when it is valid. machines (the engine's settings):
-// the machines a proof may be read on; with none given, any named machine is taken.
-export function proofFaults(proof, { machines } = {}) {
+// the machines a proof may be read on; with none given, any named machine is taken. repos (the keys of adapters.repos): with a list
+// given, a GitHub source's bare repository name must be one of them (owner/name is always taken); with none, any name is taken.
+export function proofFaults(proof, { machines, repos } = {}) {
   const out = [], bad = (field, reason) => out.push({ field, reason });
   if (!isObj(proof)) return [{ field: 'proof', reason: 'a proof is an object with target, window, trigger, source and readOn' }];
   for (const k of Object.keys(proof)) if (!FIELDS.includes(k)) bad(k, `not a proof field: the fields are ${list(FIELDS)}`);
@@ -48,7 +50,7 @@ export function proofFaults(proof, { machines } = {}) {
   if ('target' in proof) target(proof.target, bad);
   if ('window' in proof) span(proof.window, bad);
   if ('trigger' in proof) trigger(proof.trigger, bad);
-  const type = 'source' in proof ? source(proof.source, bad) : null;
+  const type = 'source' in proof ? source(proof.source, repos, bad) : null;
   if ('readOn' in proof) readOn(proof.readOn, type, machines, bad);
   return out;
 }
@@ -105,15 +107,25 @@ function trigger(t, bad) {
   bad('trigger.type', 'type' in t ? `"${t.type}" is not clock or event` : 'missing');
 }
 
-function source(s, bad) {
+const REPO = /^[\w.-]+(\/[\w.-]+)?$/, OWNER = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
+function source(s, repos, bad) {
   if (!isObj(s)) { bad('source', `not { type, ... } with type one of ${list(Object.keys(SOURCES))}`); return null; }
   const spec = SOURCES[s.type];
   if (!spec) { bad('source.type', 'type' in s ? `"${s.type}" is not one of ${list(Object.keys(SOURCES))}` : 'missing'); return null; }
-  for (const k of Object.keys(s)) if (k !== 'type' && !spec.fields.includes(k)) bad(`source.${k}`, `not a field of a ${s.type} source: its fields are ${list(spec.fields)}`);
-  for (const k of spec.fields) {
+  const all = [...(spec.scope ?? []), ...spec.fields];
+  for (const k of Object.keys(s)) if (k !== 'type' && !all.includes(k)) bad(`source.${k}`, `not a field of a ${s.type} source: its fields are ${list(spec.scope ? [spec.scope.join(' or '), ...spec.fields] : spec.fields)}`);
+  if (spec.scope) {
+    const given = spec.scope.filter(k => k in s);
+    if (!given.length) bad(`source.${spec.scope[0]}`, 'missing: give repo (a repository, owner/name) or owner (a user or organisation, for a search with no repository)');
+    if (given.length > 1) bad(`source.${spec.scope[1]}`, 'give repo or owner, not both');
+  }
+  for (const k of all) {
     const v = s[k];
-    if (!(k in s)) bad(`source.${k}`, 'missing');
+    if (!(k in s)) { if (!spec.scope?.includes(k)) bad(`source.${k}`, 'missing'); }
     else if (k === 'number' ? !posInt(v) : !text(v)) bad(`source.${k}`, k === 'number' ? 'not a whole number above 0' : 'empty');
+    else if (k === 'owner' && !OWNER.test(v)) bad('source.owner', `"${v}" is not a GitHub user or organisation name`);
+    else if (k === 'repo' && !REPO.test(v)) bad('source.repo', `"${v}" is not a repository name or owner/name`);
+    else if (k === 'repo' && !v.includes('/') && repos?.length && !repos.includes(v)) bad('source.repo', `"${v}" is not one of the engine's repositories (${list(repos)}): give owner/name, or owner for a user or organisation search`);
   }
   return s.type;
 }
@@ -197,7 +209,7 @@ export const PROOF_ASK = 'A line needs a proof when merged code alone cannot pro
   + 'Prefer an event trigger when the engine hears the change, {"type":"event","event":"<ticket-done|pr-merged|ci-finished|release-published|run-ended|report-landed>"} '
   + '(or {"type":"event","event":"proof-met","line":"<line key>"} to wait for another line\'s proof); '
   + 'use a clock, {"type":"clock","every":<n>,"unit":"<minutes|hours|days>"} or {"type":"clock","at":"HH:MM","day":"<weekday, optional>"}, only when nothing announces it. '
-  + 'The source types and their fields: pull-request (repo, number), ci-check (repo, workflow, branch), github-query (repo, query), web-page (url, read), '
+  + 'The source types and their fields: pull-request (repo, number), ci-check (repo, workflow, branch), github-query (repo or owner, query: owner names a user or organisation for a search with no repository), web-page (url, read), '
   + 'file (path, read), command (command, read), board-query (query), metric (provider, name), judged-text (text, question). '
   + 'A file or command source is read on a named machine of the engine\'s settings; every other source is read "anywhere". '
   + 'For example {"target":"yes","window":null,"trigger":{"type":"event","event":"pr-merged"},"source":{"type":"pull-request","repo":"web","number":12},"readOn":"anywhere"}. '
@@ -207,7 +219,7 @@ export const PROOF_ASK = 'A line needs a proof when merged code alone cannot pro
 export const faultText = faults => faults.map(f => `${f.field}: ${f.reason}`).join('; ');
 
 // A proof's source as one line of text, kept on each check-in: its type, its fields and, for a local source, the machine it is read on.
-export const sourceText = p => `${p.source.type} ${(SOURCES[p.source.type]?.fields ?? []).map(k => p.source[k]).join(' ')}${p.readOn === 'anywhere' ? '' : ` on ${p.readOn}`}`;
+export const sourceText = p => `${p.source.type} ${[...(SOURCES[p.source.type]?.scope ?? []), ...(SOURCES[p.source.type]?.fields ?? [])].filter(k => k in p.source).map(k => p.source[k]).join(' ')}${p.readOn === 'anywhere' ? '' : ` on ${p.readOn}`}`;
 
 // What an edit of a typed proof changed: [{ field, from, to }] for each top field whose value differs (from: null for a new proof).
 export function proofChanges(was, now) {

@@ -27,22 +27,22 @@ const FIX = {
     'web-page': 'fix the address, or the page it names',
     file: 'fix the path, or make the file on the machine the proof is read on',
     command: 'fix the command, or install it on the machine the proof is read on',
-    repo: 'name a repository of the engine (adapters.repos) or owner/name that this machine can read',
+    repo: 'name a repository of the engine (adapters.repos) or owner/name that this machine can read, or an owner for a user or organisation search',
   },
   chain: 'name the key of a line of this outcome that has a proof',
   lock: 'the engine marks the line again on its next tick; if this stays, the lock record is wrong',
 };
 
-// Each fault of the open outcomes' proofs. machines: the config's filing.machines. reach(proof): a reason the proof's source cannot
-// be reached, or null (async). parentJob: the tracker's outcome job.
-export async function auditProofs(db, { machines = [], reach = async () => null, parentJob = 'review' } = {}) {
+// Each fault of the open outcomes' proofs. machines: the config's filing.machines. repos: the keys of adapters.repos. reach(proof): a
+// reason the proof's source cannot be reached, or null (async). parentJob: the tracker's outcome job.
+export async function auditProofs(db, { machines = [], repos, reach = async () => null, parentJob = 'review' } = {}) {
   const out = [];
   for (const o of openOutcomes(db, { parentJob })) {
     const add = (line, fault, fix) => out.push({ outcome: o.id, line, fault, fix });
     const lines = db.lines(o.id);
     for (const l of lines) {
       if (!l.proof) continue;
-      const p = l.proof, faults = proofFaults(p, { machines: machines.length ? machines : undefined });
+      const p = l.proof, faults = proofFaults(p, { machines: machines.length ? machines : undefined, repos });
       for (const f of faults) add(l.line, `${f.field}: ${f.reason}`, f.field === 'readOn' && typeof p.readOn === 'string' ? FIX.machine(p.readOn) : FIX.field);
       if (typeof p.readOn === 'string' && p.readOn !== 'anywhere' && !machines.length) add(l.line, `readOn: "${p.readOn}" is not a machine of the engine's settings: filing.machines lists none`, FIX.machine(p.readOn));
       const t = p.trigger;
@@ -70,7 +70,7 @@ export function auditLines(faults) {
 }
 
 // The reach of a proof's source from this machine, read only: a web page answers below 400, a file exists, a command is on PATH (it
-// is never run), a repository answers `gh api repos/<owner/name>`. A board query, a metric and judged text have no address to reach.
+// is never run), a repository answers `gh api repos/<owner/name>`, a github-query's owner scope `gh api users/<owner>` (a user or an organisation). A board query, a metric and judged text have no address to reach.
 // repos: the config's adapters.repos ({ name: { github } }). The OS calls are arguments, so tests pass fakes.
 export function reachOf({ repos = {}, fetch = globalThis.fetch, exists = existsSync, gh = ghRead, path = process.env.PATH ?? '', home = homedir() } = {}) {
   const local = s => (s.startsWith('~/') ? join(home, s.slice(2)) : s);
@@ -87,14 +87,18 @@ export function reachOf({ repos = {}, fetch = globalThis.fetch, exists = existsS
         const found = bin.includes('/') ? exists(local(bin)) : path.split(delimiter).filter(Boolean).some(d => exists(join(d, bin)));
         return found ? null : `the command ${bin} is not on this machine`;
       }
+      if (s.type === 'github-query' && 'owner' in s) {
+        const err = await gh(`users/${s.owner}`);
+        return err ? `the owner ${s.owner} cannot be read: ${err}` : null;
+      }
       if (['pull-request', 'ci-check', 'github-query'].includes(s.type)) {
         const slug = repos[s.repo]?.github ?? (/^[\w.-]+\/[\w.-]+$/.test(s.repo) ? s.repo : null);
         if (!slug) return `the repository "${s.repo}" is not one of the engine's repositories and names no owner`;
-        const err = await gh(slug);
+        const err = await gh(`repos/${slug}`);
         return err ? `the repository ${slug} cannot be read: ${err}` : null;
       }
       return null;
     } catch (e) { return String(e.message ?? e).split('\n')[0]; }
   };
 }
-const ghRead = slug => new Promise(res => execFile('gh', ['api', `repos/${slug}`, '--silent'], { timeout: 20_000 }, (e, _out, err) => res(e ? String(err || e.message).trim().split('\n')[0] : null)));
+const ghRead = path => new Promise(res => execFile('gh', ['api', path, '--silent'], { timeout: 20_000 }, (e, _out, err) => res(e ? String(err || e.message).trim().split('\n')[0] : null)));
