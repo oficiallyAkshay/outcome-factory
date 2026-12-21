@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { writeProofs } from '../src/proof-write.mjs';
+import { ENGINE_MACHINE } from '../src/proof-typed.mjs';
 import { auditProofs, auditLines, reachOf } from '../src/proof-check.mjs';
 
 const BODY = '## Done when\n- Page is live [page-live]\n- Release follows [release-follows]\n- Ship the editor';
@@ -57,7 +58,7 @@ test('each fault kind is found, with one line each and the count last', async ()
   const got = kinds(faults);
   const want = [
     [/^G 1 window\.reason: missing/, 'field'],
-    [/^G 2 readOn: "build-mac" is not a machine of the engine's settings: dev-mac$/, 'machine'],
+    [/^G 2 readOn: "build-mac" is not a machine of the engine's settings: engine Mac, dev-mac$/, 'machine'],
     [/^G 3 trigger\.event: "moon-rise" is not one of/, 'event'],
     [/^G 4 the chained proof names line "nope", which is not a line of this outcome$/, 'chain to nothing'],
     [/^G 5 the chained proof names line 6, which has no proof$/, 'chain to no proof'],
@@ -72,11 +73,14 @@ test('each fault kind is found, with one line each and the count last', async ()
   assert.match(lines.find(l => l.startsWith('G\tline 2')), /^G\tline 2\treadOn: .*\tfix: add "build-mac" to filing\.machines/);
 });
 
-test('a named machine with no machines in the settings is a fault', async () => {
+test('the Mac the engine runs on is a named machine with no machines in the settings, and any other name is a fault', async () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- Log' });
-  writeProofs(db, 'G', [{ line: 1, proof: { ...page, source: { type: 'file', path: '/tmp/x', read: 'size' }, readOn: 'dev-mac' } }]);
-  assert.deepEqual(kinds(await auditProofs(db)), ['G 1 readOn: "dev-mac" is not a machine of the engine\'s settings: filing.machines lists none']);
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- Log\n- Size' });
+  const file = { ...page, source: { type: 'file', path: '/tmp/x', read: 'size' } };
+  writeProofs(db, 'G', [{ line: 1, proof: { ...file, readOn: ENGINE_MACHINE } }, { line: 2, proof: { ...file, readOn: 'dev-mac' } }]);
+  assert.equal(ENGINE_MACHINE, 'engine Mac');
+  for (const machines of [undefined, []]) assert.deepEqual(kinds(await auditProofs(db, { machines })), ['G 2 readOn: "dev-mac" is not a machine of the engine\'s settings: engine Mac']);
+  assert.deepEqual(kinds(await auditProofs(db, { machines: ['dev-mac'] })), [], 'a machine of the settings is taken beside it');
 });
 
 test('reachOf reads each source type from this machine, read only', async () => {

@@ -10,7 +10,7 @@ Checks every proof of every open outcome, in every work stream, and prints one l
 It finds these faults:
 
 - A field of the proof is missing or does not pass the proof check (the same check the proof writer uses).
-- The machine the proof is read on is not in `filing.machines`.
+- The machine the proof is read on is not `engine Mac` (the Mac the engine runs on, always a machine) and not in `filing.machines`.
 - The source cannot be reached from this machine: a web page that does not answer or answers 400 or more, a file that is not there, a command that is not on the command path (it is never run), or a repository that `gh api repos/<owner/name>` cannot read.
 - An event the engine does not hear, or a chained proof (`proof-met`) that names no line of the outcome, its own line, or a line with no proof.
 - The lock on the line's record does not agree with the open build tickets under the line.

@@ -22,7 +22,7 @@ import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
 import { tracked, doneWhenDetail } from './stage.mjs';
 import { proofsFaults, writeProofs } from './proof-write.mjs';
-import { typedView } from './proof-typed.mjs';
+import { typedView, withEngine } from './proof-typed.mjs';
 import { proveLines, stateOf } from './proof-watch.mjs';
 import { isDocument, DOCUMENT_TYPE, withReplaced } from './documents.mjs';
 import { MODEL_MS } from './policy.mjs';
@@ -342,7 +342,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // own done mark: an open outcome whose children are all done (its review is next) is still open, and a closed head with an open
     // child must reach the door for its note.
     const inStream = stream => [...B.place.values()].filter(p => p.lane === stream).map(p => p.id);
-    return fileFiling(db, { tracker, repos: keys, home: rules.filing?.alarms?.under ?? null }, plan, { streamsFor, inStream, parentJob, home: rules.filing?.alarms?.under ?? null, repos: keys, labels: read.labels, team: read.team, screen: rules.screen, machines: rules.filing?.machines });
+    return fileFiling(db, { tracker, repos: keys, home: rules.filing?.alarms?.under ?? null }, plan, { streamsFor, inStream, parentJob, home: rules.filing?.alarms?.under ?? null, repos: keys, labels: read.labels, team: read.team, screen: rules.screen, machines: withEngine(rules.filing?.machines) });
   };
   // The ticket and Done-when line a proof route names (its number or key); 404 when either is missing.
   const lineOf = ({ id, line }) => {
@@ -437,7 +437,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'PUT', path: '/api/tickets/:id/lines/:line/proof', handler: async ({ params, req, res }) => {
       const b = await body(req), { l } = lineOf(params);
       if (typeof b.by !== 'string' || !b.by.trim()) throw httpError(400, 'by is required: "owner", or the name of the agent that edits', { code: 'no_by' });
-      try { writeProofs(db, params.id, [{ line: l.line, proof: b.proof }], { machines: rules.filing?.machines, repos: Object.keys(repos ?? {}), by: b.by.trim() }); }
+      try { writeProofs(db, params.id, [{ line: l.line, proof: b.proof }], { machines: withEngine(rules.filing?.machines), repos: Object.keys(repos ?? {}), by: b.by.trim() }); }
       catch (e) { if (e.faults) throw httpError(e.code === 'owner_only' ? 403 : 400, e.message, { code: e.code ?? 'proof_refused', details: e.faults }); throw e; }
       await proveLines(db, params.id);
       db.wake();
@@ -649,13 +649,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
     // What a draft outcome must find before it is filed (scripts/check-filing.mjs --draft): the repository keys of adapters.repos,
     // each work stream's values, the tracker's labels for the team (null: this tracker keeps no team labels), and the machines the
-    // engine reads a proof source on (filing.machines; none: every named machine).
+    // engine reads a proof source on (its own Mac, then filing.machines).
     { method: 'GET', path: '/api/filing', handler: async ({ url, res }) => {
       const team = url.searchParams.get('team') || undefined;
       let read = { team: team ?? null, labels: null };
       try { if (tracker?.labels) read = await tracker.labels(team); }
       catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
-      json(res, 200, { ...read, repos: Object.keys(repos ?? {}), key: L.key, streams: L.lanes.filter(l => !l.catchAll).map(l => ({ id: l.id, values: [...(l.values ?? [])] })), machines: rules.filing?.machines ?? [] });
+      json(res, 200, { ...read, repos: Object.keys(repos ?? {}), key: L.key, streams: L.lanes.filter(l => !l.catchAll).map(l => ({ id: l.id, values: [...(l.values ?? [])] })), machines: withEngine(rules.filing?.machines) });
     } },
     // Is the outcome fully filed (src/filing-check.mjs)? Its faults and notes, judged on the board as the scheduler places it now.
     { method: 'GET', path: '/api/filing/check/:outcome', handler: async ({ params, res }) => {
@@ -751,7 +751,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const evKey = ck ? `goal:key:${ck}` : null;
       const g = planGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos });
       // A goal's proofs are typed records on its lines (src/proof-write.mjs), checked here so a bad one is refused with its fault.
-      const faults = proofsFaults(b.proofs, doneWhenDetail(g.body).length, { machines: rules.filing?.machines, repos: Object.keys(repos ?? {}) });
+      const faults = proofsFaults(b.proofs, doneWhenDetail(g.body).length, { machines: withEngine(rules.filing?.machines), repos: Object.keys(repos ?? {}) });
       if (faults.length) throw httpError(400, faults.join('; '));
       const view = id => placed([db.ticket(id) ?? { id, source: 'local', title: g.title, body: g.body, repo: g.repo, kind: 'work', job: outcomeJob || REVIEW_JOB, parent: null, lane: null, rank: 0, blockers: [], stage: 'ready' }])[0];
       const seen = evKey ? db.event(evKey) : null;

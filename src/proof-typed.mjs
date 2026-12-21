@@ -39,6 +39,11 @@ const text = v => typeof v === 'string' && v.trim() !== '';
 const posInt = v => Number.isInteger(v) && v > 0;
 const list = a => a.join(', ');
 
+// The Mac the engine runs on is always a named machine, under this fixed name, beside the machines of the config's filing.machines.
+export const ENGINE_MACHINE = 'engine Mac';
+// The machines a proof may be read on: the engine's own Mac first, then each machine of the settings (filing.machines) once.
+export const withEngine = machines => [ENGINE_MACHINE, ...new Set((machines ?? []).filter(m => m && m !== ENGINE_MACHINE))];
+
 // Each missing or wrong field of a proof, by name: [{ field, reason }], empty when it is valid. machines (the engine's settings):
 // the machines a proof may be read on; with none given, any named machine is taken. repos (the keys of adapters.repos): with a list
 // given, a GitHub source's bare repository name must be one of them (owner/name is always taken); with none, any name is taken.

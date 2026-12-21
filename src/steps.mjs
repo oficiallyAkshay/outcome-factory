@@ -29,7 +29,7 @@ import { posthogLook } from './posthog-watch.mjs';
 import { servedPage, pageLive } from './page-source.mjs';
 import { proveLines, lineStates } from './proof-watch.mjs';
 import { readAfterRow } from './after.mjs';
-import { meets, valueOf, checkInOf } from './proof-typed.mjs';
+import { meets, valueOf, checkInOf, withEngine } from './proof-typed.mjs';
 import { writeProofs } from './proof-write.mjs';
 import { asksOwner } from './roles.mjs';
 import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
@@ -345,7 +345,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   const proven = new Set(db.lines(ticket.id).filter(l => l.proof).map(l => l.line));
   if (!only && Array.isArray(r.lines)) r = { ...r, lines: r.lines.filter(l => !proven.has(l?.line)) };
   // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
-  const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, db.lines(ticket.id), { machines: rules.filing?.machines });
+  const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, db.lines(ticket.id), { machines: withEngine(rules.filing?.machines) });
   if (!only && Array.isArray(r.lines) && !lineReviewOf(outputs)) r = { ...r, lines: [...r.lines, ...[...proven].map(line => ({ line }))] };
   if (faults.length) throw reask(`the review's answer has the wrong shape: ${faults.join('; ')}`, `The engine refused the shape of your answer: ${faults.join('; ')}. Each line without a proof gives "result": met, wait or not met; a wait also gives "next" (minutes until the next look), "value" and "method"; a line not met with no ticket gives "waits". Send the whole RESULT line again.`);
   // A line about something seen is met only on screenshots of the live app beside the approved mock, one for each state of the
@@ -401,7 +401,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       // A line the review found needing proof with none gets the typed proof it gave ("addProof"), written on the engine's line by the
       // one proof writer (src/proof-write.mjs), never as text in the outcome: the next look measures it.
       const adds = (r.lines ?? []).filter(l => l?.addProof !== undefined && db.lines(ticket.id).some(x => x.line === l.line && !x.proof)).map(l => ({ line: l.line, proof: l.addProof }));
-      writeProofs(db, ticket.id, adds, { machines: rules.filing?.machines });
+      writeProofs(db, ticket.id, adds, { machines: withEngine(rules.filing?.machines) });
       for (const l of r.lines ?? []) {
         // An After row: the line then sits under the lines it names on the card (src/after.mjs lineTree).
         const parent = l?.afterRow !== undefined && db.lines(ticket.id).find(x => x.line === l.line && !x.after);
@@ -458,7 +458,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (r.verdict === 'files' && !items.length && !pending.length && !only) throw reask('the review gave verdict files with no files', 'Your verdict was files, but `files` was empty. Give at least one plan (a title, a goal, Done-when lines and children), or another verdict.');
     const plans = [];
     for (const [i, f] of items.entries()) {
-      const errors = f?.children?.length ? planErrors(f, { machines: rules.filing?.machines }) : [];
+      const errors = f?.children?.length ? planErrors(f, { machines: withEngine(rules.filing?.machines) }) : [];
       if (errors.length && !asked) throw reask(`the filing plan is invalid: ${errors.join('; ')}`, `The engine refused your filing plan: ${errors.join('; ')}. Send the whole RESULT line again with a valid plan (schemas/plan.json: title, goal, lines, line, repo, reuse, children; a leaf has title, body, done, repo, line, needs).`);
       plans.push({ plan: f?.children?.length && !errors.length ? f : itemPlan(f), line: f?.line, answer: f?.answer ?? null, i, ok: !errors.length });
     }

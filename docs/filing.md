@@ -60,7 +60,8 @@ for each part ([file](reference/file.md)).
   `{ count, unit, reason }`, and a window always gives its reason; `trigger` is an event the engine hears
   (`{ "type": "event", "event": "pr-merged" }`, preferred) or a clock when nothing announces the change; `source` is a type with
   each of its fields filled (a pull request's `repo` and `number`, a file's `path` and `read`, and so on); `readOn` is
-  `"anywhere"`, or a machine of the engine's settings (`filing.machines`) for a file or command source. A proof with a missing
+  `"anywhere"`, or a named machine for a file or command source: `"engine Mac"`, the Mac the engine runs on, which is always a
+  machine, or one of the engine's settings (`filing.machines`). A proof with a missing
   field, a source whose fields are not filled, a machine the engine does not know, or a window with no reason is refused, and the
   fault names the field.
 
