@@ -215,6 +215,21 @@ two. Each outcome has at most one pending check: a proof that falls due while it
 outcome)` ends it. The engine's timer wakes for the earliest due clock of an outcome with no pending check. No webhook or public
 address is needed; webhooks only make the events come sooner.
 
+**Edit a proof.** `GET /api/tickets/:id/lines/:line/proof` reads one line's typed proof (`:line` is its number or its key), and
+`PUT` with `{ "proof": <the whole typed proof>, "by": "owner" | "<agent name>" }` saves it through the one proof writer
+(src/proof-write.mjs). Both answer `{ line, key, proof, state, reason, lock, checkIns, edits }` (`TypedProofView` in docs/openapi.json).
+A save runs the filing check and answers 400 with code `proof_refused` and each fault in `details`, or `no_by` with no `by`. A
+loosening (a value meets the new target and not the old, a target of another kind or unit, a shorter window or no window) is taken
+only from the owner: from anyone else it answers 403 with code `owner_only`, and nothing is written; an agent may tighten. No check-in
+is ever deleted. A new target judges the stored check-ins again (those since the last source change); a new source keeps every earlier
+check-in as history (`counts: false`) and the count starts again from the save; any other change keeps the count. Right after a save
+the engine counts the line again from the stored check-ins, so a shorter window or an easier target can meet it then. An edit of a
+Proof row in the ticket's text keeps the check-ins the same way. Each edit is kept on the line in `edits`:
+`[{ by, at, changes: [{ field, from, to }] }]`, oldest first (`by` is `text` for an edit of a Proof row); a first proof is no edit.
+`GET /api/tickets/:id` gives each line `typedProof`, the same view, or null with no typed proof: `state` is `locked`, `waiting`, `met`
+or `not met` from the engine's live count, `lock` is `{ locked, waitsFor }`, and each check-in is `{ kind, value?, reason?, made,
+source?, counts }`, `reason` naming why a check-in was `skipped` or `unread`. A look stores a skipped check-in as `{ skipped: <reason> }`.
+
 Each Done-when line carries a key in brackets at its end in the tracker, such as `Linear wins [linear-wins]`; the record gives it as `key` and `text` has it taken off. The engine makes a key from the line's first words and writes it to the tracker when a line has none; a key stays when its line is reworded or moved. A child ticket ties to one line by that key in its title, read on every tracker read, so a ticket filed by hand ties and a rebuilt database gets every tie back. A child whose title names no key, a key no line has, or two keys carries `tie` (`none`, `unknown` or `several`); it still runs. The review heals a flag with `ties: [{ ticket, line }]`: the engine puts that line's key in the child's title. A tie stored before keys existed gets its key in the child's title once.
 
 Each ticket the review writes may give `line`: the outcome's Done-when line it serves (`tickets: [{ title, body, line, blockedBy }]`). A ticket may give `outcome`, a later outcome to file it under: the line it serves moves there with it. A ticket blocked by work of an outcome that already waits on this one is sent back once, then filed under that later outcome by the engine.
