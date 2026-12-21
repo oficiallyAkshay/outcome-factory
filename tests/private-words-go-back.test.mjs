@@ -14,7 +14,7 @@ import { local } from '../adapters/tracker/local.mjs';
 
 const WORD = 'zebracorn';
 // As the push reads it (src/screen.mjs logArgs): one commit, its id, author, committer and message, then its diff.
-const diffOf = (path, lines) => [`\0${'c'.repeat(40)}`, 'A Builder <builder@example.org>', 'A Builder <builder@example.org>', 'Write the guide', '\0\0',
+const diffOf = (path, lines) => [`\0${'c'.repeat(40)}`, 'A Builder <noreply@example.invalid>', 'A Builder <noreply@example.invalid>', 'Write the guide', '\0\0',
   `diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, '@@ -1 +1 @@', ...lines].join('\n');
 const withWord = diffOf('docs/guide.md', [`+Ask the ${WORD} team.`]);
 const clean = diffOf('docs/guide.md', ['+Ask the team.']);
