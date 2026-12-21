@@ -26,6 +26,7 @@
  "steps":{"type":"array","items":{"type":"object"}},
  "verdict":{"type":"string","enum":["met","more","ask","files","wait"]},
  "checkIns":{"type":"array","items":{"type":"object"},"description":"A proof check's answer: one check-in for each due proof (src/proof-read.mjs)."},
+ "why":{"type":"array","items":{"type":"object"},"description":"The why step of a proof check: one pick for each red proof (src/proof-why.mjs readWhy)."},
  "lines":{"type":"array","items":{"type":"object","required":["line"],"properties":{"line":{"type":"integer"},"result":{},"next":{},"wakeOn":{},"value":{},"method":{},"evidence":{},"waits":{}}}},
  "tickets":{"type":"array","items":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"body":{"type":["string","null"]},"blockedBy":{"type":"array","items":{"type":"string"}},"job":{"type":"string"},"kind":{"type":"string"},"line":{},"repo":{},"roles":{},"covers":{"type":"array","items":{"type":"string"}},"outcome":{"type":"string"}}}},
  "files":{"type":"array","items":{"$ref":"plan#/$defs/node"}},
