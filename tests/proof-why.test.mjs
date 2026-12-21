@@ -34,8 +34,10 @@ function world({ read1, why }) {
     run: async a => {
       calls.push(a);
       const n = calls.length, made = new Date(clock.now).toISOString();
-      if (a.step.id === 'read') return { status: 'done', result: 'read', proof: { sessionId: `s${n}`, turns: 2 }, checkIns: a.outputs.due.proofs.map(p => (p.line === 1 ? { line: 1, made, ...read1(n) } : { line: p.line, value: 0, made })) };
-      return { status: 'done', result: 'why', proof: { sessionId: `s${n}`, turns: 2 }, why: why(a, n) };
+      // Each answer goes through the agent adapter's RESULT reader, as it does live.
+      const said = a.step.id === 'read' ? { status: 'done', result: 'read', checkIns: a.outputs.due.proofs.map(p => (p.line === 1 ? { line: 1, made, ...read1(n) } : { line: p.line, value: 0, made })) }
+        : { status: 'done', result: 'why', why: why(a, n) };
+      return { ...parseResult(`RESULT: ${JSON.stringify(said)}`), proof: { sessionId: `s${n}`, turns: 2 } };
     },
   };
   const { code, waits } = builtins(adapters);

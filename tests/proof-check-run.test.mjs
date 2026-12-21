@@ -7,6 +7,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { parseResult } from '../adapters/agent/result.mjs';
 import { PROOF_JOB, PROOF_RUNBOOK, PROOF_SENDS, readCheckIns } from '../src/proof-read.mjs';
 import { dueProofs } from '../src/proof-schedule.mjs';
 import { filed } from './fixtures/filed.mjs';
@@ -31,7 +32,7 @@ function world({ ids = ['G'], slots = 2, answer, hold = false } = {}) {
     run: async a => {
       calls.push(a);
       if (hold) await new Promise(ok => waiting.push(ok));
-      return { status: 'done', result: 'read', proof: proof(`s${calls.length}`), ...answer(a, calls.length) };
+      return { ...parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'read', ...answer(a, calls.length) })}`), proof: proof(`s${calls.length}`) };
     },
   };
   const { code, waits } = builtins(adapters);
@@ -137,7 +138,7 @@ test('an answer the engine cannot read goes back to the same session with the re
   assert.equal(w.db.checkIns('G', 1)[0].value, 4);
   assert.equal(w.db.entries('G', 'question').length, 0, 'the owner is asked nothing');
   // An answer that never reads: after the send-backs each proof is stored unread with the reason, still with no question.
-  const v = world({ answer: () => ({ checkIns: 'none' }) });
+  const v = world({ answer: () => ({}) }); // no list: the RESULT reader passes it, and the count refuses it
   await v.pass();
   v.clock.now = T0 + HOUR;
   await v.pass(6);
