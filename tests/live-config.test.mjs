@@ -52,13 +52,20 @@ async function started(home, p) {
   return call;
 }
 
-// Write the config whole and wait for the engine to read it: a refused reload fails the test with its reason.
-async function edit(p, file, cfg) {
-  const before = p.out.split('config reloaded').length;
-  writeFileSync(file, JSON.stringify(cfg, null, 2));
-  await until(() => p.out.split('config reloaded').length > before || /config not reloaded/.test(p.out)).catch(() => { throw new Error(`no reload; engine said:\n${p.out}`); });
-  assert.doesNotMatch(p.out, /config not reloaded/);
+// The engine's log lines about a reload (the Mac app writes the engine's output to engine.log).
+const reloadLines = p => p.out.split('\n').filter(l => /config (not )?reloaded|restart needed/.test(l));
+
+// Write the config file and wait for the engine to read it: each reload, kept or refused, writes exactly one log line.
+async function write(p, file, text, kept = true) {
+  const before = reloadLines(p).length;
+  writeFileSync(file, text);
+  await until(() => reloadLines(p).length > before).catch(() => { throw new Error(`no reload; engine said:\n${p.out}`); });
+  await new Promise(r => setTimeout(r, 300)); // any second line of the same reload has landed
+  const lines = reloadLines(p).slice(before);
+  assert.equal(lines.length, 1, `one log line a reload:\n${lines.join('\n')}`);
+  assert.match(lines[0], kept ? /^\S+ config reloaded from / : /^\S+ config not reloaded, old config kept: /);
 }
+const edit = (p, file, cfg) => write(p, file, JSON.stringify(cfg, null, 2));
 
 const stop = async (p, ...dirs) => { p.kill('SIGTERM'); await Promise.race([p.exited, new Promise(r => setTimeout(r, 5000))]); p.kill('SIGKILL'); for (const d of dirs) rmSync(d, { recursive: true, force: true }); };
 const restartAlarms = async call => (await call('GET', '/api/stats')).body.alarms.filter(a => a.key.startsWith('engine:restart:')).map(a => a.text).sort();
@@ -71,6 +78,8 @@ test('a repository added to adapters.repos on a running engine takes its first t
     const refused = await call('POST', '/api/goals', { text: 'Ship the beta page', repo: 'beta' });
     assert.equal(refused.status, 400, 'beta is not a known repository yet');
     assert.match(refused.body.error ?? JSON.stringify(refused.body), /no repo beta/);
+    await write(p, x.file, '{ "adapters": ', false); // a half-written file is refused: the old config stays and the log says so
+    assert.equal((await call('POST', '/api/goals', { text: 'Ship the beta page', repo: 'beta' })).status, 400);
     await edit(p, x.file, { ...x.cfg, adapters: { ...x.cfg.adapters, repos: { ...x.cfg.adapters.repos, beta: { path: 'clones/beta', github: 'o/beta' } } } });
     const made = await call('POST', '/api/goals', { text: 'Ship the beta page', repo: 'beta' });
     assert.equal(made.status, 201, JSON.stringify(made.body));
