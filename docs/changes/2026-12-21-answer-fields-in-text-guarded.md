@@ -1,0 +1,1 @@
+The answer-field guard now also reads the fields an instruction file asks for in its text, as a code span that opens with the field (`"audit":{...}`), not only those in its `RESULT:` line. A field asked for this way and missing from `schemas/result.json` now fails the test, where before the parser dropped it and the test passed.
