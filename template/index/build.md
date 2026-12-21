@@ -37,7 +37,12 @@ When you must ask the owner, end with `RESULT: {"status":"blocked","result":"<th
 A run can be stopped at any moment (a hot Mac, an update) and started again in the same worktree.
 - Read `.proof/progress.md` first and do only what it shows as open.
 - A check with many parts (pages, states, sizes) lists them there, each marked done with its result or picture file, or open. Mark each when it is done.
-- Commit after each step and after every few checks, with the check harness. Keep the harness in the worktree, never in a temporary folder.
+- Commit your work after each step and after every few checks. Keep the check harness in `.proof/` of the worktree, never in a temporary folder: git ignores that folder, so the harness stays out of every commit.
+
+## Made-up names, and no proof in commits (owner, 2026-12-21)
+
+- Use made-up names in code, tests, commit messages and notes: never a real person's name, email, path or machine.
+- Never commit `.proof/` or `.report/`. Git ignores both in a run's worktree; never add them by force.
 
 ## Nothing appears on the owner's screen (owner, 2026-12-19)
 
