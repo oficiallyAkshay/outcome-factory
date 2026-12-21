@@ -45,6 +45,22 @@ test('a release wakes only the proofs of its repository, once, and an unchanged 
   w.db.close();
 });
 
+test('a release that came while the proof was locked is read once at the unlock', async () => {
+  const gh = github(), clock = { get now() { return Date.now() + this.skip; }, skip: 0 };
+  const w = scratch({ lines: ['A releases [a]'], proofs: { 1: on('release-published', 'o/a') }, read: () => ({ value: 1 }), clock });
+  w.db.upsertTicket({ id: 'B1', source: 's', parent: 'G', job: 'build', intent: 'open', title: 'Build', line: 1 });
+  await w.pass();
+  const p = poller(gh)(w.db);
+  gh.release('o/a', 1);
+  await p.pass(); await w.pass();
+  assert.equal(w.reads().length, 0);
+  clock.skip = HOUR;
+  w.db.upsertTicket({ id: 'B1', source: 's', intent: 'closed' });
+  await w.pass(); await w.pass();
+  assert.equal(w.reads().length, 1);
+  w.db.close();
+});
+
 test('an event of a stream that is off is read once when the stream turns on', async () => {
   const w = scratch({ slots: 0, proofs: { 1: { ...on('release-published', 'o/a') } } });
   await w.pass();

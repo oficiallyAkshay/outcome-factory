@@ -4,7 +4,7 @@
 // which the agents share, so the poll slows when the allowance runs low.
 import { exec } from '../adapters/exec.mjs';
 import { ticketOf } from '../adapters/github.mjs';
-import { triggerOf, proofRepos, SKEW, repoNames, keepRepoNames, GITHUB_EVENTS } from './proof-schedule.mjs';
+import { triggerOf, proofRepos, SKEW, countingFrom, repoNames, keepRepoNames, GITHUB_EVENTS } from './proof-schedule.mjs';
 
 export const SLOW_BELOW = 1500, STOP_BELOW = 500, SLOW_EVERY = 4;
 
@@ -38,7 +38,7 @@ export function watched(db) {
       for (const want of proofRepos(db, outcome, l)) {
         const slug = want.includes('/') ? want : names[want];
         if (!slug) continue;
-        const id = `${slug} ${event}`, since = (l.mark?.since ?? db.now()) - SKEW;
+        const id = `${slug} ${event}`, since = (countingFrom(db, outcome, l) ?? db.now()) - SKEW;
         out.set(id, Math.min(out.get(id) ?? Infinity, since));
       }
     }

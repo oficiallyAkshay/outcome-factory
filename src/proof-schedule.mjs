@@ -21,7 +21,7 @@ import { lockOn, recheckDue, rechecked, recheckOn, dropStaleMethod } from './pro
 
 export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
 const DAY = 86_400_000, PENDING = 'proofsched:pending:', UNLOCK = 'proofsched:unlock:', LAST = 'proofsched:last:';
-const HELD = 'proofsched:held:', REPOS = 'ghpoll:repos';
+const BORN = 'proofsched:born:', HELD = 'proofsched:held:', REPOS = 'ghpoll:repos';
 export const SKEW = 60_000; // GitHub gives whole seconds, by its own clock
 export const GITHUB_EVENTS = ['pr-merged', 'ci-finished', 'release-published'];
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
@@ -101,12 +101,16 @@ function sameRepo(names, want, slug) {
   return names[want] ? names[want].toLowerCase() === b : b.split('/')[1] === a;
 }
 
+// When the engine first watched line `l`'s proof. A lock never moves it: an event that came while the proof was locked still counts.
+export const countingFrom = (db, outcome, l) => num(db.kv(BORN + lid(outcome, l)) ?? l.mark?.since);
+
 // Whether GitHub event `ev` is the one line `l`'s proof waits for. A release has no ticket, so it is matched by repository; a
 // pull request proof by its repository and number; a CI check proof by repository, workflow and branch; else by the outcome's tickets.
 function fromRepo(db, outcome, ids, l, ev) {
   const p = ev.payload ?? {}, source = l.proof?.source ?? {}, names = repoNames(db);
   const repo = () => proofRepos(db, outcome, l).some(r => sameRepo(names, r, p.repo));
-  if (p.at != null && l.mark?.since != null && p.at < l.mark.since - SKEW) return false; // it happened before counting began
+  const born = countingFrom(db, outcome, l);
+  if (p.at != null && born != null && p.at < born - SKEW) return false; // it happened before the proof was first watched
   if (ev.type === 'release.published') return repo();
   if (source.type === 'pull-request' && ev.type === 'pr.merged') return repo() && String(p.number) === String(source.number).replace(/^#/, '');
   if (source.type === 'ci-check' && ev.type === 'check.finished') {
@@ -197,6 +201,7 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
       const t = triggerOf(l);
       if (dropStaleMethod(db, outcome, l) && !met(l)) recheckOn(db, outcome, l);
       if (!t || met(l)) continue;
+      if (t.event && db.kv(BORN + lid(outcome, l)) === null) db.kv(BORN + lid(outcome, l), String(l.mark?.since ?? now));
       const unlock = unlockOf(db, outcome, l, now);
       if (unlock == null) continue;
       const last = num(db.kv(LAST + lid(outcome, l)));
