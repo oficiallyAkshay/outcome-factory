@@ -11,6 +11,7 @@ import { explainRed, readWhy, LOOSEN } from '../src/proof-why.mjs';
 import { answer } from '../src/questions.mjs';
 import { filed } from './fixtures/filed.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
+import { parseResult } from '../adapters/agent/result.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15);
 const LINES = '## Done when\n- Posts have 3 reads [reads]\n- Errors stay at 0 [errors]';
@@ -33,8 +34,10 @@ function world({ read1, why }) {
     run: async a => {
       calls.push(a);
       const n = calls.length, made = new Date(clock.now).toISOString();
-      if (a.step.id === 'read') return { status: 'done', result: 'read', proof: { sessionId: `s${n}`, turns: 2 }, checkIns: a.outputs.due.proofs.map(p => (p.line === 1 ? { line: 1, made, ...read1(n) } : { line: p.line, value: 0, made })) };
-      return { status: 'done', result: 'why', proof: { sessionId: `s${n}`, turns: 2 }, why: why(a, n) };
+      // Each answer goes through the agent adapter's RESULT reader, as it does live.
+      const said = a.step.id === 'read' ? { status: 'done', result: 'read', checkIns: a.outputs.due.proofs.map(p => (p.line === 1 ? { line: 1, made, ...read1(n) } : { line: p.line, value: 0, made })) }
+        : { status: 'done', result: 'why', why: why(a, n) };
+      return { ...parseResult(`RESULT: ${JSON.stringify(said)}`), proof: { sessionId: `s${n}`, turns: 2 } };
     },
   };
   const { code, waits } = builtins(adapters);
@@ -158,8 +161,34 @@ test('the CLI sends a step that follows an earlier step\'s session its whole pro
   const calls = [];
   const a = cliAgent({ run: async (cmd, args, opts) => { calls.push({ args, input: opts.input }); return ok; } });
   await a.run({ step: { id: 'why', session: 'read' }, ticket: { id: 'G', title: 'g' }, outputs: {}, follows: 's1' });
-  assert.deepEqual(calls[0].args.slice(-2), ['--resume', 's1']);
+  assert.deepEqual(calls[0].args.slice(-4), ['--resume', 's1', '--model', 'default'], 'on the build model, never the read step\'s small one');
   assert.match(calls[0].input, /Work on ticket G/, 'the whole prompt, in the read step\'s session');
+  calls.length = 0;
+  await cliAgent({ models: { build: 'opus', check: 'haiku' }, run: async (cmd, args) => { calls.push({ args }); return ok; } })
+    .run({ step: { id: 'why', session: 'read' }, ticket: { id: 'G', title: 'g' }, outputs: {}, follows: 's1' });
+  assert.deepEqual(calls[0].args.slice(-2), ['--model', 'opus'], 'the configured build model');
+  calls.length = 0;
+  await cliAgent({ run: async (cmd, args) => { calls.push({ args }); return ok; } })
+    .run({ step: { id: 'why', session: 'read' }, ticket: { id: 'G', title: 'g' }, outputs: {}, resume: 's1', instructions: ['Send the whole RESULT line again.'] });
+  assert.deepEqual(calls[0].args.slice(-4), ['--resume', 's1', '--model', 'default'], 'a send-back stays on the build model');
+});
+
+// The answer of run OSS-3325#proof-1797874184586-5 (2026-12-21), as its session gave it: the RESULT line goes through the real reader.
+const LIVE_WHY = 'RESULT: {"status":"done","result":"The digest route is missing, so line 8 cannot reach its target.","why":[{"line":8,"pick":"work","reason":"No route serves the weekly digest: the read found a 404 at each check.","ticket":{"title":"Serve the weekly digest route","body":"The proof of line 8 reads the weekly digest route, and it answers 404.\\n\\nDone when:\\n- The weekly digest route answers 200 with the digest"}}]}';
+
+test('a why answer read through the real RESULT reader files one ticket under the line', async () => {
+  const got = parseResult(LIVE_WHY);
+  assert.ok(Array.isArray(got.why), 'the RESULT reader keeps "why"');
+  const db = open(':memory:', { now: () => T0 });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: `## Done when\n${Array.from({ length: 8 }, (_, i) => `- Line ${i + 1}`).join('\n')}` });
+  db.setTypedProof('G', 8, typed(3));
+  const red = [{ line: 8, state: 'unread', reason: 'the route answered 404', source: 's' }];
+  const out = await explainRed(db, 'G#x', db.ticket('G'), { count: { red }, why: got }, { tracker: local({ db }) }, {}, 0);
+  assert.equal(out.explained.length, 1);
+  assert.equal(out.explained[0].pick, 'work');
+  const filed = db.children('G').filter(t => t.job === 'build');
+  assert.equal(filed.length, 1, 'one ticket under the line');
+  assert.equal(filed[0].line, 8);
 });
 
 test('red is not met, a check-in that misses after the one before met, or unread; a first miss is not yet red', async () => {

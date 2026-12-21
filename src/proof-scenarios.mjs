@@ -11,6 +11,7 @@ import { PROOF_JOB, PROOF_RUNBOOK } from './proof-read.mjs';
 import { writeProofs } from './proof-write.mjs';
 import { answer } from './questions.mjs';
 import { LOOSEN } from './proof-why.mjs';
+import { parseResult } from '../adapters/agent/result.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 20, 15);
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] }; // the outcome's own review waits beside the check
@@ -41,8 +42,10 @@ export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], p
       calls.push(a);
       const n = calls.length, made = new Date(clock.now).toISOString(), proof = { sessionId: `s${n}`, turns: 2 };
       if (hold) await new Promise(ok => waiting.push(ok));
-      if (a.step.id === 'why') return { status: 'done', result: 'why', proof, why: why(a, n) };
-      return { status: 'done', result: 'read', proof, checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, made, ...read(a, n, p.line) })) };
+      // Each answer is a RESULT line read by the agent adapter's own reader: a field its schema lacks is dropped, as it is live.
+      const said = a.step.id === 'why' ? { status: 'done', result: 'why', why: why(a, n) }
+        : { status: 'done', result: 'read', checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, made, ...read(a, n, p.line) })) };
+      return { ...parseResult(`RESULT: ${JSON.stringify(said)}`), proof };
     },
   };
   const { code, waits } = builtins(adapters);

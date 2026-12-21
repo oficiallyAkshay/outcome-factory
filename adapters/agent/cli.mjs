@@ -91,6 +91,10 @@ const LOST_API_ERROR = /credential|auth|login|(^|_)token(_|$)/i;
 // The proof check's model (src/proof-read.mjs): the cheapest that passes (models.check, else this one for Claude); a judged-text
 // source asks for the stronger one (models.judge, else the configured model).
 export const CHECK_MODEL = 'haiku';
+// A step that goes on in an earlier step's session (the proof check's why step after its read step), and its send-backs, run on the build model
+// (models.build, else the configured model). Claude keeps a resumed session's model unless it is named, so for Claude with neither set
+// the step names this one, the account's own default (OSS-3325's why step ran on the read step's small model, 2026-12-21).
+export const FOLLOW_MODEL = 'default';
 // scratch: where a run with no repository gets its folder. The engine sets it; it is no config option.
 // secretReader: how a step's 1Password items are read; tests pass a fake.
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree }) } = {}) {
@@ -155,6 +159,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     secrets: list => secretEnv(list, { vaults: cfg.secretVaults ?? [], reader: secretReader }),
     async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], resume, follows, lessons = [], merges = [], signal }) {
       if (step.purpose === 'check') step = { ...step, model: step.model ?? (outputs?.due?.stronger ? cfg.models?.judge : cfg.models?.check ?? (spec.cmd === 'claude' ? CHECK_MODEL : undefined)) };
+      else if (follows || step.session) step = { ...step, model: step.model ?? cfg.models?.build ?? cfg.model ?? (spec.cmd === 'claude' ? FOLLOW_MODEL : undefined) };
       const dir = wt && runId ? await wt.open(runId, ticket?.id) : undefined;
       const words = repo && cfg.words ? await cfg.words(pushRules?.repo) : [];
       // The agent may push; the guard screens what it sends and keeps it to its ticket's branches, and reads each commit for the same
