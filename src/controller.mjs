@@ -98,9 +98,9 @@ export function createController(db, cfg) {
   // When the engine last came out of a pause: a look that fell due during the pause is not late (src/watch.mjs lookLate).
   let wasPaused = paused, resumed = 0, ringsRead = false, moved = false;
   const pausedUntil = () => db.capacityUntil() ?? 0;
-  // At start, every stored wait names what ends it, and a new engine version runs each step held on a failure once more (src/until.mjs).
-  const mend = (() => { try { return mendWaits(db, { version: cfg.version === undefined ? VERSION : cfg.version }); } catch (e) { return { error: e.message ?? e, mended: [], rerun: [] }; } })();
-  if (mend.error || mend.mended.length || mend.rerun.length) log(mend.error ? `waits not mended: ${mend.error}` : `waits: ${mend.mended.length} given a way out, ${mend.rerun.length} held on a failure run again for this version`);
+  // At start, a new engine version runs each step held on a failure once more (src/until.mjs).
+  const mend = (() => { try { return mendWaits(db, { version: cfg.version === undefined ? VERSION : cfg.version }); } catch (e) { return { error: e.message ?? e, rerun: [] }; } })();
+  if (mend.error || mend.rerun.length) log(mend.error ? `waits not mended: ${mend.error}` : `waits: ${mend.rerun.length} held on a failure run again for this version`);
   const gate = cfg.onGate ?? (() => {});
   db.on('change', k => { if (k === 'gate') gate(); });
   const unswept = new Set(JSON.parse(db.meta('unswept') ?? '[]'));
@@ -806,7 +806,7 @@ export function createController(db, cfg) {
       || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);
     if (u?.kind === 'ticket') { const t = db.ticket(u.ticket); return !t || t.stage === 'done' || t.stage === 'stopped'; }
     if (u?.kind === 'event') return (u.events.length > 0 && db.eventSeen(r.ticket, held.at, u.events)) || db.entries(r.ticket, 'answer').some(a => a.at >= held.at);
-    return u?.kind !== 'time'; // no way out named: the writer refuses it, and one stored before is mended at start (src/until.mjs mendWaits)
+    return u?.kind !== 'time'; // no way out named: the writer refuses it (src/db.mjs setStep)
   }
 
   // The runbook a new run keeps. One that cannot load is not kept: the job meets the same fault and the start-fail count handles it.
