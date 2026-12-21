@@ -8,7 +8,7 @@ import { createController } from '../src/controller.mjs';
 import { githubHook } from '../adapters/github.mjs';
 import { scheduleProofs, dueProofs, checkEnded, proofClockDue, typedEvent, triggerOf, clockAt } from '../src/proof-schedule.mjs';
 
-const MIN = 60_000, HOUR = 3_600_000, T0 = Date.UTC(2026, 11, 10, 12);
+const MIN = 60_000, HOUR = 3_600_000, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 10, 12);
 // A trigger written short: "Clock every 2 hours", "Event pr-merged" or "Event proof-met:<line key>", as its typed trigger.
 const typedTrigger = t => {
   const [kind, ...w] = t.split(' ');
@@ -160,4 +160,36 @@ test('a saved report writes the report landed event, which wakes its proof', () 
   assert.deepEqual(db.eventsOf(['G']).filter(e => e.type === 'report.landed').map(e => e.payload), [{ kind: 'full' }]);
   clock.now += MIN;
   assert.deepEqual(pass(), [[1]]);
+});
+
+test('a chained proof missed once, then locked by a ticket another step filed, is checked once at the unlock, then once a day', () => {
+  // OSS-3325 line 8: "proof met" of line 1 came once and the check read a miss; the outcome's review (not the why step) filed a
+  // ticket under the line. When it is done, nothing else would wake the proof: its event cannot come again.
+  const { db, clock, pass } = install(['Event ci-finished', 'Event proof-met:line-1']);
+  db.markLine('G', 1, { state: 'met', count: 1, needed: 1, reason: 'met', since: T0 });
+  clock.now += MIN;
+  assert.deepEqual(pass(), [[2]], 'the chain wakes line 2 once');
+  checkEnded(db, 'G');
+  clock.now += HOUR;
+  db.upsertTicket({ id: 'R-1', source: 's', parent: 'G', line: 2, job: 'build', title: 'Fix line 2', intent: 'open' });
+  assert.deepEqual(pass(), [], 'locked by the review\'s ticket');
+  clock.now += 2 * HOUR;
+  db.upsertTicket({ id: 'R-1', source: 's', intent: 'closed' });
+  assert.deepEqual(pass(), [[2]], 'checked once at the unlock');
+  checkEnded(db, 'G');
+  const at = clock.now;
+  clock.now += HOUR;
+  assert.deepEqual(pass(), [], 'only once at the unlock');
+  assert.equal(proofClockDue(db, clock.now), at + DAY, 'the timer wakes one day after the last check');
+  clock.now = at + DAY;
+  assert.deepEqual(pass(), [[2]], 'its event cannot come again: checked again one day later');
+});
+
+test('a proof never checked whose event has not come waits for it, also after a lock opens', () => {
+  const { db, clock, pass } = install(['Event ci-finished', 'Event proof-met:line-1'], { locked: [2] });
+  assert.deepEqual(pass(), []);
+  db.upsertTicket({ id: 'G-2', source: 's', parent: 'G', line: 2, job: 'build', title: 'Build line 2', intent: 'closed' });
+  clock.now += 2 * DAY;
+  assert.deepEqual(pass(), [], 'never checked, and line 1 is not met');
+  assert.equal(proofClockDue(db, clock.now), null);
 });
