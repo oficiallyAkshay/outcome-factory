@@ -552,7 +552,9 @@ const commands = {
         const repoName = Object.entries(loadConfig(o.config).adapters?.repos ?? {}).find(([, r]) => r?.github === o.repo[0])?.[0];
         if (!repoName) throw new Error(`${o.repo[0]} is not in adapters.repos: add it before the live canary`);
         const api = async (method, path, body) => {
-          const engine = await running();
+          // A busy or restarting engine misses the health probe: wait for it.
+          let engine = null;
+          for (let i = 0; !engine && i < 90; i++) if (!(engine = await running({ timeout: 10_000 }))) await new Promise(ok => setTimeout(ok, 2000));
           if (!engine) throw new Error('no engine serves here');
           const r = await fetch(`${engine.url}${path}`, { method, headers: { 'content-type': 'application/json', ...(engine.token && { authorization: `Bearer ${engine.token}` }) }, ...(body && { body: JSON.stringify(body) }) });
           const answer = await r.json().catch(() => null);
