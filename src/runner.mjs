@@ -662,7 +662,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
 const briefOf = t => `${t.title ?? ''}\n${t.body ?? ''}`;
 async function newsOf(db, adapters, given, since, at) {
   const cur = db.ticket(given.id) ?? given;
-  const read = cur.source === adapters?.tracker?.name ? await Promise.resolve(adapters.tracker.read?.(given.id)).catch(() => null) : null;
+  const read = adapters?.tracker && cur.source === adapters.tracker.name ? await Promise.resolve(adapters.tracker.read?.(given.id)).catch(() => null) : null;
   const now = read ? { ...cur, title: read.title ?? cur.title, body: read.body ?? cur.body } : cur;
   const edited = keyless(briefOf(now)) !== keyless(briefOf(given));
   const notes = db.entriesAfter(since, { ticket: given.id }).filter(e => e.key.startsWith('n:') && (e.kind === 'instruction' || (e.kind === 'note' && e.body?.read?.kind !== 'question')));
