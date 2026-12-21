@@ -106,6 +106,17 @@ changed line is open again, and a tick on the tracker is not a result. The revie
 (`lines: [{ line, met, value, evidence }]`), written in one transaction. A `met` verdict is refused while any line is
 not met. Each met line's checkbox is then ticked on the tracker once (a `ticked` entry); nothing else in the text changes.
 
+A whole review (never a line review) also gives two completion audit fields (template/index/review.md, "Completion audit"):
+- `audit`: `{ reviewers: [text], checks: [{ group, lines: [line numbers], did, result }] }`, the evidence of the audit it ran.
+  `group` is one of `works`, `trusted`, `finished`, `lean` and `holds`; a check counts when `did` and `result` are both set. On an
+  outcome with a merged pull request anywhere under it, a `met` verdict is refused (and sent back once) unless each group has a
+  check and every line is in the `lines` of a `works` check. The engine keeps an accepted audit as a note (`audit:<run>`) and sends the
+  last one to the next whole review as `audit` in its `lines` item. An audit whose `met` is refused is not kept.
+- `newLines`: `["<title>\n<detail>"]`, Done-when lines the audit adds for a finding that fits no line; read only with the verdict
+  `more`. Each is numbered after the last line, a line whose title the outcome already has is not added again, and each new line
+  needs a ticket in `tickets` that gives its number, else the answer is sent back. The lines are added to the outcome's text (in the
+  tracker and the engine) when their tickets are filed, and those tickets count as the filing of their line.
+
 A line judged not met that no ticket serves carries `waits`, why it waits: a list of the other line numbers it waits on (`[1]`), or
 `"owner"` for a pick or an answer of the owner. Every other line has `waits: null`, and so does a record written before the field.
 The review gives it per line (`lines: [{ line, result, waits }]`); a ticket the engine leaves out because it waits on an open owner
