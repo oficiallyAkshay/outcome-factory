@@ -7,6 +7,7 @@ import { watchHold, holdsWork, fixHold, fixOutcomes } from './watch.mjs';
 import { signOf } from './sign.mjs';
 import { unservedLines } from './filing-check.mjs';
 import { isGate } from './board-facts.mjs';
+import { isRepoFault } from './error-kind.mjs';
 
 export { signOf };
 
@@ -351,7 +352,7 @@ export function agentDone(db, r) {
 // working run, must pick its ticket ahead of the ready tickets. It never displaces a running build, so a wake, a retry or a redo
 // withdraws nothing (live, 2026-12-12: a review sent back to its apply step resumed into the slot a build had just started in, and
 // the fresh plan withdrew that build 18 s later).
-// alone: only the running work counts, no ready ticket competes. A run held by a short fault stops every start (the controller's
+// alone: only the running work counts, no ready ticket competes. A run held by a machine-wide fault stops every start (the controller's
 // outage), so the ready tickets ranked above it could never take the slot it was refused: its retry waited for ever (live,
 // 2026-12-19: a git fetch fault held a build, and the engine started nothing for 45 minutes).
 export function fits(db, L, ticket, { alone = false } = {}) {
@@ -375,8 +376,8 @@ export function usage(db, L, B = board(db, L), runs = workingRuns(db)) {
   return used;
 }
 
-export function plan(db, L) {
-  return planState(db, L).picks;
+export function plan(db, L, held) {
+  return planState(db, L, { held }).picks;
 }
 
 export function inMode(L, m) {
@@ -384,8 +385,9 @@ export function inMode(L, m) {
   return { ...L, lanes: only(L.lanes), pools: only(L.pools) };
 }
 
-export function schedule(db, L, { paused = false, busy = false } = {}) {
-  return paused || busy ? [] : plan(db, inMode(L, 'live'));
+// held: the repositories whose clone has a git fault (src/error-kind.mjs isRepoFault); their tickets start nothing new.
+export function schedule(db, L, { paused = false, busy = false, held } = {}) {
+  return paused || busy ? [] : plan(db, inMode(L, 'live'), held);
 }
 
 // The builds that should run now if nothing ran: every working build competes again with every ready ticket. A build that is not
@@ -417,7 +419,7 @@ export function holdContext(db, all = db.tickets()) {
 const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']); // FILING_JOB, REPORT_JOB, the watcher's look and the proof check (src/filing.mjs, src/report.mjs and src/proof-read.mjs import this file; src/posthog-watch.mjs JOB)
 
 // resuming: the tickets of waiting runs that ask the start plan for a free slot (fits); they compete like running work.
-function planState(db, L, { fresh = false, resuming = new Set(), alone = false } = {}) {
+function planState(db, L, { fresh = false, resuming = new Set(), alone = false, held = new Set() } = {}) {
   const working = workingRuns(db);
   // A withdrawn run holds its slot in the start plan until its job has ended (cancelling): its slot given at once ran two jobs in a
   // one-slot lane (live, 2026-12-12).
@@ -443,7 +445,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false }
   const lend = (t, r) => { for (const b of t.blockers ?? []) { const bt = ctx.byId.get(b); if (bt && !settled(bt) && !(lent.get(b) >= r)) { lent.set(b, r); lend(bt, r); } } };
   for (const t of all) if (!settled(t) && B.route(t)) lend(t, rank[B.route(t)]);
   const rankOf = t => Math.max(rank[B.route(t)], lent.get(t.id) ?? -Infinity);
-  const ready = all.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || turn(a, b));
+  const ready = all.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   let room = shared ? L.total - Object.values(used).reduce((n, x) => n + x, 0) : Infinity;
@@ -495,8 +497,21 @@ export function holdersOf(db, t, B, byId = null) {
   return out;
 }
 
+// The repositories whose clone has a git fault, each with the waiting ticket that met it: the controller starts nothing new there
+// (src/controller.mjs), so a ready ticket of that repository names the fault, not a place in line.
+function repoFaults(db) {
+  const out = new Map();
+  for (const r of db.runsIn('waiting')) {
+    const o = db.waitingStep(r.id)?.output;
+    if (o?.kind !== 'transient' || o.auth || o.credit || !isRepoFault(o.error)) continue;
+    const repo = db.ticket(r.ticket)?.repo ?? '';
+    if (!out.has(repo)) out.set(repo, r.ticket);
+  }
+  return out;
+}
+
 export function explainer(db, L, { paused = false, all = null } = {}) {
-  let s, byId, hc, queue;
+  let s, byId, hc, queue, faults;
   // The heat cap lowers the machine total as the controller's start plan does (src/controller.mjs heated): the card counts the same slots.
   const heat = db.heat(), hot = heat && heat.total < (L.total ?? Infinity);
   if (hot) L = { ...L, total: heat.total };
@@ -526,6 +541,8 @@ export function explainer(db, L, { paused = false, all = null } = {}) {
     if (paused) return typeof paused === 'string' ? paused : 'starts are paused';
     const gone = droppedBlockers(db, t);
     const note = gone.length ? `; it no longer waits on ${gone.join(', ')}: cancelled` : '';
+    const fault = (faults ??= repoFaults(db)).get(t.repo ?? '');
+    if (fault && fault !== t.id) return `waits: ${fault} met a git fault in the ${t.repo || 'default'} clone, so no new run starts in that repository until it clears`;
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}${note}`;
     // Each ready ticket's place in its lane's line, counted once for every ticket this explainer explains.
     if (!queue) { queue = { at: new Map(), size: new Map() }; for (const x of st.ready) { const l = st.B.route(x); queue.size.set(l, (queue.size.get(l) ?? 0) + 1); queue.at.set(x.id, queue.size.get(l)); } }
