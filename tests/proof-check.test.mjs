@@ -80,13 +80,14 @@ test('a named machine with no machines in the settings is a fault', async () => 
 });
 
 test('reachOf reads each source type from this machine, read only', async () => {
-  const fetch = async url => ({ status: url.includes('down') ? 404 : 200 });
+  const fetch = async url => ({ status: url.includes('down') ? 503 : url.includes('unpublished') ? 404 : 200 });
   const files = new Set(['/home/u/log.txt', '/usr/bin/df']), exists = p => files.has(p);
   const gh = async path => (['repos/me/secret', 'users/ghost-user'].includes(path) ? 'HTTP 404' : null);
   const reach = reachOf({ repos: { web: { github: 'me/web' } }, fetch, exists, gh, path: '/usr/bin', home: '/home/u' });
   const p = source => ({ source });
   assert.equal(await reach(p({ type: 'web-page', url: 'https://up.test/' })), null);
-  assert.equal(await reach(p({ type: 'web-page', url: 'https://down.test/' })), 'https://down.test/ answered 404');
+  assert.equal(await reach(p({ type: 'web-page', url: 'https://unpublished.test/pkg' })), null, 'a 404 from a host that answers is the page\'s no reading, not a fault');
+  assert.equal(await reach(p({ type: 'web-page', url: 'https://down.test/' })), 'https://down.test/ answered 503');
   assert.equal(await reach(p({ type: 'file', path: '~/log.txt' })), null);
   assert.equal(await reach(p({ type: 'file', path: '/nope' })), 'no file at /nope');
   assert.equal(await reach(p({ type: 'command', command: 'df -h /' })), null);
