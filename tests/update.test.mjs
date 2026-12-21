@@ -195,3 +195,73 @@ test('the notes feed is read from the newest release, checked against its schema
   await assert.rejects(notesFeed({ repo: 'o/r', fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ entries: [{ version: '0.3.0', date: '2026-12-01', title: 'T', sentence: 'x', steps: [{ text: 'no target' }] }] }) }) }), /schema/);
   await assert.rejects(notesFeed({ repo: 'o/r', fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ entries: [{ version: '0.3.0', date: '2026-12-01', sentence: 'x' }] }) }) }), /title missing/, 'an entry with no title');
 });
+
+// A release like 0.55.0: it serves a fresh database, but it reads a column an existing database does not have yet.
+const READS_NEW_COLUMN = `${HEALTHY}
+if (cmd === 'probe-db') { const { DatabaseSync } = await import('node:sqlite'); new DatabaseSync(arg).prepare('SELECT added_later FROM tickets').all(); console.log('ok'); }`;
+
+test('an update whose new code cannot read a copy of the live work database fails, keeps the old version, and leaves the live file as it was', async () => {
+  const { mkdtempSync, mkdirSync, symlinkSync, readlinkSync, existsSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createHash } = await import('node:crypto');
+  const { open } = await import('../src/db.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'of-home-'));
+  mkdirSync(join(home, '0.1.0')); symlinkSync('0.1.0', join(home, 'current'));
+  const live = join(mkdtempSync(join(tmpdir(), 'of-live-')), 'work.db');
+  const made = open(live); made.close(); // a database at this engine's schema, without the column the release reads
+  const sum = () => createHash('sha256').update(readFileSync(live)).digest('hex');
+  const before = sum();
+  const r = await update({ current: '0.1.0', repo: 'o/r', managed: home, db: live, fetchImpl: await tarball(READS_NEW_COLUMN) });
+  assert.equal(r.state, 'failed');
+  assert.match(r.error, /^check: the work database: .*no such column: added_later/);
+  assert.equal(readlinkSync(join(home, 'current')), '0.1.0');
+  assert.equal(existsSync(join(home, '0.2.0')), false);
+  assert.equal(sum(), before, 'the live file is not written');
+  // A live file that is no database cannot be copied: that fails the check too, and switches nothing.
+  const junk = join(mkdtempSync(join(tmpdir(), 'of-live-')), 'work.db');
+  (await import('node:fs')).writeFileSync(junk, 'not a database'.repeat(400));
+  const j = await update({ current: '0.1.0', repo: 'o/r', managed: home, db: junk, fetchImpl: await tarball(READS_NEW_COLUMN) });
+  assert.match(j.error, /^check: the work database could not be copied: /);
+  assert.equal(readlinkSync(join(home, 'current')), '0.1.0');
+  // The same release on a database that has the column passes, so the read of the copy is what failed above.
+  const { DatabaseSync } = await import('node:sqlite');
+  const d = new DatabaseSync(live); d.exec('ALTER TABLE tickets ADD COLUMN added_later TEXT'); d.close();
+  assert.deepEqual(await update({ current: '0.1.0', repo: 'o/r', managed: home, db: live, fetchImpl: await tarball(READS_NEW_COLUMN) }), { state: 'installed', version: '0.2.0' });
+});
+
+test('probe-db answers the board from a work database, and names the failure on one it cannot open', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const { open } = await import('../src/db.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'of-probe-db-'));
+  const good = join(dir, 'work.db'); open(good).close();
+  const bin = new URL('../bin/of.mjs', import.meta.url).pathname;
+  const ok = spawnSync(process.execPath, [bin, 'probe-db', good], { encoding: 'utf8' });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /answers the board/);
+  const bad = join(dir, 'bad.db'); writeFileSync(bad, 'not a database, but long enough to be read as one'.repeat(200));
+  const no = spawnSync(process.execPath, [bin, 'probe-db', bad], { encoding: 'utf8' });
+  assert.equal(no.status, 1);
+  assert.match(no.stderr, /probe-db Error: /);
+  // A database that opens, but holds a row the board's ticket list cannot read: the failed read and its reason.
+  const { DatabaseSync } = await import('node:sqlite');
+  const d = new DatabaseSync(good); d.exec("INSERT INTO tickets (id, source, title, updated, labels) VALUES ('T-1', 'local', 'x', 1, 'not json')"); d.close();
+  const read = spawnSync(process.execPath, [bin, 'probe-db', good], { encoding: 'utf8' });
+  assert.equal(read.status, 1);
+  assert.match(read.stderr, /GET \/api\/tickets answered 500: .*not valid JSON/);
+});
+
+test('update --check with no config and no release repository says this is the latest', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const env = { ...process.env }; delete env.OF_RELEASE_REPO;
+  const bin = new URL('../bin/of.mjs', import.meta.url).pathname;
+  const r = spawnSync(process.execPath, [bin, 'update', '--check', '--config', join(mkdtempSync(join(tmpdir(), 'of-none-')), 'none.json')], { encoding: 'utf8', env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /is the latest/);
+});

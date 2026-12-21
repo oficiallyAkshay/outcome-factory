@@ -321,7 +321,7 @@ const commands = {
     const auto = () => autoSwitch ?? b.cfg.update.auto !== false;
     const restartOnce = version => { if (restarting) return; restarting = true; return restart(version); };
     let updating = null; // one update at a time: the timer and the app's button share it
-    const runUpdate = () => (updating ??= work.track('update', update)().finally(() => { updating = null; }));
+    const runUpdate = () => (updating ??= work.track('update', () => update({ db: b.cfg.db }))().finally(() => { updating = null; }));
     // The app's "install now": runs even when auto is off. The answer goes out before the restart.
     const updateNow = async () => {
       const r = await runUpdate();
@@ -385,10 +385,31 @@ const commands = {
       prunePins(o.config, [b.proc.config]); b.ctl.configure(cfg); api.configure(cfg); moveLists(b.db, next); }, m => console.log(new Date().toISOString(), m), { validate: next => [...checkConfig(next, { code: b.code, waits: b.waits }), ...droppedRepos(b.repos, next.adapters?.repos, b.db.openRepos())], settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));
   },
   async update() {
-    const r = await update({ install: !o.check });
+    let db = null; try { db = loadConfig(o.config).db; } catch {} // with a config, the check opens a copy of its work database
+    const r = await update({ install: !o.check, db });
     console.log(r.state === 'current' ? `outcome-factory ${VERSION} is the latest` : r.state === 'available' ? `outcome-factory ${r.version} is available (this is ${VERSION})${o.check ? '' : '; this copy is not a global npm install, so update it with git or npm'}` :
       r.state === 'installed' ? `outcome-factory ${r.version} installed; a running engine restarts on it at its next check` : `update failed: ${r.error}`);
     process.exitCode = r.state === 'failed' ? 1 : 0;
+  },
+  // The update check's read of a copy of the work database (src/update.mjs, probe): this code opens the copy and answers the board's
+  // reads, with no controller and no tick, so nothing in the copy starts, stops or posts. Exit 1 names the first read that failed.
+  async 'probe-db'([path]) {
+    let code = 1;
+    try {
+      const db = open(path), token = newToken();
+      let err = null;
+      const api = createApi(db, { token, log: (...a) => { err ??= a.find(x => x instanceof Error)?.message ?? null; } });
+      await new Promise(ok => api.listen(0, '127.0.0.1', ok));
+      try {
+        for (const p of ['/api/tickets', '/api/questions', '/api/runs', '/api/lanes', '/api/stats']) {
+          const r = await fetch(`http://127.0.0.1:${api.address().port}${p}`, { headers: { authorization: `Bearer ${token}` } });
+          if (!r.ok) throw new Error(`GET ${p} answered ${r.status}: ${err ?? await r.text()}`);
+        }
+        code = 0;
+        console.log('the work database answers the board');
+      } finally { api.close(); }
+    } catch (e) { console.error(`probe-db Error: ${e.message}`); }
+    process.exit(code); // the API's timers keep the process alive
   },
   version() { console.log(VERSION); },
   async status() {
