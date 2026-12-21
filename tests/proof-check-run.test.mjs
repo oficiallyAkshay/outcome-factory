@@ -138,7 +138,7 @@ test('an answer the engine cannot read goes back to the same session with the re
   await v.pass();
   v.clock.now = T0 + HOUR;
   await v.pass(6);
-  assert.equal(v.calls.length, PROOF_SENDS + 1);
+  assert.equal(v.calls.filter(a => a.step.id === 'read').length, PROOF_SENDS + 1, 'the read step is sent back, then each proof is stored unread (red: the why step reads them after)');
   assert.match(v.db.checkIns('G', 1)[0].reason, /could not read the answer: the answer has no "checkIns" list/);
   assert.equal(v.db.entries('G', 'question').length, 0, 'the owner is asked nothing');
   assert.equal(checks(v.db)[0].state, 'done');

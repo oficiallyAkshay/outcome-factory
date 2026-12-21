@@ -8,7 +8,7 @@ import { resolvePolicy } from './policy.mjs';
 import { httpError } from './http-error.mjs';
 import { FILING_RUNBOOK } from './filing.mjs';
 import { REPORT_RUNBOOK, REPORT_INDEX } from './report.mjs';
-import { PROOF_RUNBOOK, PROOF_INDEX } from './proof-read.mjs';
+import { PROOF_RUNBOOK } from './proof-read.mjs';
 import { POSTHOG_RUNBOOK, GROUP_INDEX } from './posthog-watch.mjs';
 
 const installedWeb = () => process.env.OF_ENGINE_HOME ? join(dirname(resolve(process.env.OF_ENGINE_HOME)), 'web', 'current') : null;
@@ -88,10 +88,11 @@ export function loadConfig(file, { job = false } = {}) {
     const rb = runbooks[REPORT_RUNBOOK.id] = structuredClone(REPORT_RUNBOOK), own = join(base, REPORT_INDEX);
     rb.steps.find(s => s.kind === 'agent').index = existsSync(own) ? own : fileURLToPath(new URL(`../template/${REPORT_INDEX}`, import.meta.url));
   }
-  // The proof check of an outcome's due proofs (src/proof-read.mjs): the config's index/proof-check.md, else the engine's own copy.
+  // The proof check of an outcome's due proofs (src/proof-read.mjs): each agent step reads the config's index file
+  // (index/proof-check.md, index/proof-why.md), else the engine's own copy.
   if (!runbooks[PROOF_RUNBOOK.id]) {
-    const rb = runbooks[PROOF_RUNBOOK.id] = structuredClone(PROOF_RUNBOOK), own = join(base, PROOF_INDEX);
-    rb.steps.find(s => s.kind === 'agent').index = existsSync(own) ? own : fileURLToPath(new URL(`../template/${PROOF_INDEX}`, import.meta.url));
+    const rb = runbooks[PROOF_RUNBOOK.id] = structuredClone(PROOF_RUNBOOK);
+    for (const s of rb.steps.filter(x => x.kind === 'agent')) { const own = join(base, s.index); s.index = existsSync(own) ? own : fileURLToPath(new URL(`../template/${s.index}`, import.meta.url)); }
   }
   for (const rb of Object.values(runbooks)) for (const s of rb.steps) if (s.kind === 'agent' && s.index) s.index = resolve(base, s.index);
   const workflows = readDir(join(base, cfg.workflows ?? 'workflows'), 'workflow', job, runbooks);

@@ -16,6 +16,7 @@ import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadli
 import { proofLooks, proofDue, proveLines } from './proof-watch.mjs';
 import { scheduleProofs, proofClockDue, dueProofs, checkEnded } from './proof-schedule.mjs';
 import { PROOF_JOB, checkStarted, skipCheck } from './proof-read.mjs';
+import { settleLoosens } from './proof-why.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs';
@@ -517,6 +518,8 @@ export function createController(db, cfg) {
     // A proof line with no reading past its time plus grace is marked late and asks the owner once per gap (src/proof-watch.mjs).
     try { await bound(proofLooks(db, adapters, rules, resumed)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
     // The proof scheduler lists each open outcome whose unlocked proofs fell due, one pending check each (src/proof-schedule.mjs).
+    // The owner's answers to a loosened proof (src/proof-why.mjs) are saved before the scheduler reads the proofs.
+    try { settleLoosens(db, { machines: rules.filing?.machines }); } catch (e) { log(`loosened proofs not saved: ${e.message ?? e}`); }
     try { for (const d of scheduleProofs(db)) log(`${d.outcome} proof check due: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`); } catch (e) { log(`proofs not scheduled: ${e.message ?? e}`); }
     // Live Proof rows whose evidence nothing produces are asked about once, one question per outcome, after the proof audit is done,
     // so the rows it wrote are checked too (src/proof-audit.mjs).

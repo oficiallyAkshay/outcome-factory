@@ -141,7 +141,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     limitMs,
     // A code step's own vault read (the PostHog watcher): the same guard as an agent step's `secrets`, and the values are masked.
     secrets: list => secretEnv(list, { vaults: cfg.secretVaults ?? [], reader: secretReader }),
-    async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], resume, lessons = [], merges = [], signal }) {
+    async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], resume, follows, lessons = [], merges = [], signal }) {
       if (step.purpose === 'check') step = { ...step, model: step.model ?? (outputs?.due?.stronger ? cfg.models?.judge : cfg.models?.check ?? (spec.cmd === 'claude' ? CHECK_MODEL : undefined)) };
       const dir = wt && runId ? await wt.open(runId, ticket?.id) : undefined;
       // The agent may push; the guard screens what it sends and keeps it to its ticket's branches. Only this session's git sees it.
@@ -169,6 +169,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
         // that is gone (another account, a cleaned folder) never starts, and the step starts fresh with the whole prompt.
         let said = resume && spec.resume ? await call(sendBackPrompt(instructions), { ...opts, resume }) : null, r, proof;
+        // A step that goes on in an earlier step's session (follows) sends its whole prompt there; a session that is gone starts fresh.
+        if (!said && follows && spec.resume) said = await call(prompt, { ...opts, resume: follows });
         if (!said || (said.stream?.isError && said.stream.turns === 0)) said = await call(prompt, opts);
         // A RESULT line of the wrong shape goes back to the same agent session with the reason, so the agent sends it again with
         // nothing redone (OSS-2709 lost a finished 2-hour run to one, 2026-12-17). Only a repeat after RESULT_RESENDS reaches the owner.

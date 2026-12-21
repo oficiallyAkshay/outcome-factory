@@ -8,12 +8,13 @@
 //     engine already stores: the tracker's pull (ticket done), GitHub (pull request merged, CI finished, release published), its own
 //     runs (run ended) and the two the engine writes here and in src/db.mjs (proof met, report landed). A proof with a lock waits for
 //     the later of the two: an event that came while it was locked makes it due at the unlock.
+//   - A proof whose why step filed a build ticket under its line (src/proof-why.mjs) is due at once when that ticket is done.
 //   - One pending check for each outcome: a proof that falls due while its outcome's check is pending adds nothing.
 // A typed proof's trigger is read as it is; a Proof row's trigger (src/proof.mjs) is read as the same: its Clock schedule, and an
 // Event whose name is a typed event (`Event pr-merged`, `Event proof-met:<line key>`). Any other event name is not scheduled here.
 import { EVENTS } from './proof-typed.mjs';
 import { nextClock } from './proof.mjs';
-import { lockOn } from './proof-look.mjs';
+import { lockOn, recheckDue, rechecked } from './proof-look.mjs';
 
 export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
 const PENDING = 'proofsched:pending:', UNLOCK = 'proofsched:unlock:', LAST = 'proofsched:last:';
@@ -93,11 +94,12 @@ export function scheduleProofs(db, now = db.now()) {
       const unlock = unlockOf(db, outcome, l, now);
       if (unlock == null) continue;
       const last = num(db.kv(LAST + lid(outcome, l)));
-      if (t.clock ? clockAt(t.clock, unlock, last) <= now : heard(db, outcome, ids, t, last ?? -Infinity)) due.push(l);
+      // A proof whose why step filed a build ticket under its line is checked again as soon as that ticket is done (src/proof-why.mjs).
+      if (recheckDue(db, outcome, l) || (t.clock ? clockAt(t.clock, unlock, last) <= now : heard(db, outcome, ids, t, last ?? -Infinity))) due.push(l);
     }
     if (!due.length || db.kv(PENDING + outcome) !== null) continue;
     db.tx(() => {
-      for (const l of due) db.kv(LAST + lid(outcome, l), String(now));
+      for (const l of due) { db.kv(LAST + lid(outcome, l), String(now)); rechecked(db, outcome, l); }
       db.kv(PENDING + outcome, JSON.stringify({ at: now, lines: due.map(l => l.line) }));
     });
     added.push({ outcome, at: now, lines: due.map(l => l.line) });

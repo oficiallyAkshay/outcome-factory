@@ -116,12 +116,16 @@ its proof state from src/proof.mjs, when counting began, and the reading its cou
 line not yet met also carries `waits` (those line numbers): its readings are not judged, it never fails or turns late, and when it stops
 waiting its count begins then, after the last reading made while it waited. A line already met is never looked at again, so it never
 turns late. A Hold or Match miss before the target ever held is
-`needs proof` ("not held yet"), not failed. A failed reading files one fix
-ticket under the line and the count starts again; a line late past its time plus its grace (a fifth of its period, at most 30 minutes) is marked late and goes to its heal ticket:
-one for each line and source, opened again for a later gap instead of filed again, and shared with another outcome only on the same source
-or the same failing proof look. Its brief holds the source and the engine's own record of the line (the last proof look, its refusals,
-the last review run, the open owner question). A heal ticket that ended while no reading came opens again, at most twice for one gap;
-then the owner is asked once (Keep watching or Stop watching; a reading closes it). The proof check runs on the cheapest model
+`needs proof` ("not held yet"), not failed. A failed reading marks the line failed; a line late past its time plus its grace (a fifth of
+its period, at most 30 minutes) is marked late. Neither the mark nor the tick files a ticket or asks the owner: a proof the count leaves
+red (failed, late, or an unread check-in of this check) gets the proof check's why step (src/proof-why.mjs), in the same session, on the
+work stream's build model. It answers `why: [{ line, pick, reason, ticket?, proof? }]`, one pick for each red proof: `not-yet` files
+nothing; `work` files one build ticket under the line (`ticket`: its title and body), which locks the proof until it is done, and the proof
+is checked again at once then; `unread` stores an unread check-in with the reason and files a ticket only when the same reason comes on the
+next why; `wrong` saves the corrected typed proof (`proof`) through the edit route's writer, by `proof-check`, and a looser one is one
+question to the owner ("Loosen it" saves it as his edit). The session never writes a fix itself. At most one open ticket filed by a proof
+is under a line at a time: a second red while it is open files nothing. A failed proof's count starts again after the reading that failed.
+A why answer the engine cannot read goes back to the session twice; then each red proof waits for its next trigger. The proof check runs on the cheapest modelThe proof check runs on the cheapest model
 (`models.check`, else Claude's small model; a judged-text source uses `models.judge`, else the configured model), is told each proof's
 source, where it is read and the method of its last good check-in, and changes nothing. An open owner question holds only the proofs
 of the lines it names (`watch`). An answer the engine cannot read goes back to the same session with the reason, twice; then each proof
@@ -178,8 +182,8 @@ fault; null when it passes. A ticket that is not an outcome has neither field.
 
 A proof is locked while a build ticket under its line is open (src/proof-typed.mjs `lockOf`, src/proof-look.mjs `lockOn`). Tickets are
 children of the line, never of the proof. A build ticket has a job other than `review`, `posthog-watch`, `report` and `filing`, and is
-not a gate; it is open until its stage is done or stopped, or its intent closed or cancelled. The line's heal and late-fix tickets
-repair the proof and never lock it. A locked proof is never due a look, never turns late and takes no check-in; its mark carries
+not a gate; it is open until its stage is done or stopped, or its intent closed or cancelled. A heal or late-fix ticket filed by the
+earlier late path repairs the proof and never locks it. A locked proof is never due a look, never turns late and takes no check-in; its mark carries
 `lock` (the count of open build tickets) and its record gives `locked: true` and `waitsFor` (that count), `nextCheck` null and the
 state `needs proof`. When the last one is done, the proof unlocks: its count starts from that moment and check-ins made before never
 count. A build ticket filed under the line later (by a red check, a review or by hand) locks it again until it is done. A line with no

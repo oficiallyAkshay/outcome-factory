@@ -38,3 +38,10 @@ export function noteLook(db, outcome, l, record, method = null) {
   if (method) db.kv(METHOD + lid(outcome, l), method);
   db.kv(LAST + lid(outcome, l), JSON.stringify(record));
 }
+
+// A proof checked again at once when its lock opens: the why step filed a build ticket under the line (src/proof-why.mjs), and the
+// scheduler (src/proof-schedule.mjs) makes it due at the unlock, then clears the mark.
+const RECHECK = 'proofwhy:recheck:';
+export const recheckOn = (db, outcome, l) => db.kv(RECHECK + lid(outcome, l), '1');
+export const recheckDue = (db, outcome, l) => db.kv(RECHECK + lid(outcome, l)) !== null;
+export const rechecked = (db, outcome, l) => db.kvDelete(RECHECK + lid(outcome, l));

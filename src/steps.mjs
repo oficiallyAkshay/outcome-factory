@@ -20,7 +20,8 @@ import { finishedLines } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
-import { proofsDue, countProofs } from './proof-read.mjs';
+import { proofsDue, countProofs, PROOF_SENDS } from './proof-read.mjs';
+import { explainRed } from './proof-why.mjs';
 import { posthogLook } from './posthog-watch.mjs';
 import { rowFaults, proveLines, lineStates, waitsOn } from './proof-watch.mjs';
 import { shortOfTarget, readAfterRow } from './proof.mjs';
@@ -175,6 +176,9 @@ export function builtins(adapters, rules = {}) {
     'proofs.due': ({ db, ticket }) => proofsDue(db, ticket),
     'proofs.any': ({ outputs }) => (outputs.due?.proofs?.length ?? 0) > 0,
     'proofs.count': ({ db, run, ticket, outputs }) => countProofs(db, run, ticket, outputs, adapters, rules),
+    // The why step runs only when the count left a proof red; explain acts on its picks (src/proof-why.mjs).
+    'proofs.red': ({ outputs }) => (outputs.count?.red?.length ?? 0) > 0,
+    'proofs.explain': ({ db, run, ticket, outputs }) => explainRed(db, run, ticket, outputs, adapters, rules, PROOF_SENDS),
     'outcome.filing': ({ db, ticket, step }) => ({ ...filingContext(db, rules, ticket, { parentJob: adapters.tracker?.parentJob ?? 'review' }), ...(step.only ? { only: true } : {}) }),
     // Any fault in applying a review sends the review back with review words, never the build's "fix it and commit".
     'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, rules, { rounds: step.rounds ?? rules.policy?.reviewRounds ?? REVIEW_ROUNDS, redo: !!step.onFail })
