@@ -455,7 +455,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     verdictResults(db);
     reportTitles(db);
   } catch (e) { try { db.close(); } catch {} throw e; }
-  let ticketsCache = null;
+  let ticketsCache = null, tracker;
   const deepFreeze = t => { for (const v of Object.values(t)) if (v && typeof v === 'object') Object.freeze(v); return Object.freeze(t); };
   const thaw = t => { if (!t) return t; const c = Object.assign(Object.create(null), t); for (const k in c) if (Array.isArray(c[k])) c[k] = [...c[k]]; return c; }; // a caller's own copy of a shared row
   // The board view when it is current: built for this ticket stamp. A lookup never builds it alone, as one row costs less than every row.
@@ -607,10 +607,17 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       for (const k of kinds) changed(k);
       return out;
     },
+    // The connected tracker (src/engine.mjs sets it at start; kept in meta, so another process on this database holds to it too).
+    // With one other than the local board, every ticket on the board is a ticket of that tracker: a new ticket from any other
+    // source is refused here, the one writer of tickets, and one already stored is filed there by src/off-tracker.mjs.
+    setTracker(name) { tracker = name && name !== 'local' ? name : null; if (api.meta('tracker') !== tracker) api.meta('tracker', tracker); },
+    tracker: () => (tracker === undefined ? (tracker = api.meta('tracker')) : tracker),
+    offTracker: t => { const n = api.tracker(); return !!n && !!t && t.source !== n; },
     upsertTicket(t) {
       assertValid('ticket', t);
       return api.tx(() => {
       const cur = api.ticket(t.id) ?? {};
+      if (!cur.source && api.offTracker(t)) throw Object.assign(new Error(`${t.id} is not in the connected tracker (${api.tracker()}): file it there first, through POST /api/filing`), { code: 'not_in_tracker' });
       // The app's, the command line's and the local board's own tickets may be edited by them; a ticket another source owns keeps its source.
       const own = s => s === 'ui' || s === 'cli' || s === 'local';
       if (cur.source && own(t.source) && !own(cur.source)) throw new Error(`ticket ${t.id} is owned by ${cur.source}`);

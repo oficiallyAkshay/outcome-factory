@@ -8,6 +8,7 @@ import { SCHEMAS } from './schema.mjs';
 import { backoff } from './runner.mjs';
 import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
 import { ended } from './board-facts.mjs';
+import { fileOffTracker } from './off-tracker.mjs';
 
 const LIMIT = 1 << 20; // 1 MiB of body at most
 
@@ -176,6 +177,8 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
   if (pulls && adapters.tracker && due && !backedOff) {
     // The read position moves in the transaction that stores the events, so a crash between the two replays or loses none.
     try { const pulled = await adapters.tracker.pull(db); db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); const n = record(db, 'pull', e); faults?.connect(adapters.tracker.name, n, e); }
+    // After each read: a board ticket that is not in the tracker is filed there and its copy closed (src/off-tracker.mjs).
+    try { await fileOffTracker(db, adapters.tracker, { prefix: adapters.agent?.branchPrefix }); } catch (e) { warn(`tickets not in the tracker not checked: ${e.message}`); }
   }
   const started = await ctl.tick();
   try { tellHomeless(db, cfg.lanes); } catch (e) { warn(`tickets with no home not checked: ${e.message}`); }

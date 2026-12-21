@@ -58,6 +58,8 @@ export const repoLabels = t => (t.labels ?? []).filter(n => String(n).startsWith
 export const TWO_REPOS_TEXT = names => `held: it has ${names.length} repo labels (${names.join(', ')}). Keep one, or file one ticket per repository`;
 export function holdReason(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return { code: 'stage', text: `stage is ${t.stage}` };
+  // A ticket that is not in the connected tracker starts nothing until src/off-tracker.mjs has filed it there and closed it here.
+  if (db.offTracker?.(t)) return { code: 'tracker', text: `held: it is not in ${db.tracker()}; the engine files it there` };
   const sign = signOf(t, id => (ctx ? ctx.byId.get(id) : db.ticket(id)), id => (ctx ? ctx.kids.get(id) ?? [] : db.children(id)), ctx?.signs);
   if (sign) return { code: 'signed', text: sign === t.id ? 'held: a stop sign is on it' : `held: the stop sign on ${sign}`, sign };
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };

@@ -7,6 +7,7 @@ import { httpError } from './http-error.mjs';
 import { nextId } from '../adapters/tracker/local.mjs';
 import { stampKeys, withKey } from './stage.mjs';
 import { writeProofs } from './proof-write.mjs';
+import { randomUUID } from 'node:crypto';
 
 export const REVIEW_JOB = 'review';
 export const REVIEW_ROUNDS = DEFAULT_POLICY.reviewRounds; // the policy default, not a second literal
@@ -36,6 +37,22 @@ export function addGoal(db, input, { repos = null, job = undefined, id = undefin
     const t = createOutcome(db, { id: id ?? g.id, source: 'local', title: g.title, body: g.body, blockers: [], repo: g.repo }, { job });
     if (writeProofs(db, t.id, input.proofs, { machines })) return db.ticket(t.id);
     return t;
+  });
+}
+
+// A goal from the engine's doors (POST /api/goals, the goal command through it) while an outside tracker is connected: the outcome is
+// filed in the tracker first and stored under the tracker's id. A tracker that cannot be reached is the answer, with nothing stored;
+// the tracker's create is keyed, so the same key sent again files nothing twice. g: the goal planGoal made.
+export async function fileGoal(db, tracker, g, { key = null, job, proofs = null, machines } = {}) {
+  if (!tracker?.create || tracker.name !== db.tracker()) throw httpError(409, `this engine cannot reach ${db.tracker()} to file the goal in; nothing is stored`);
+  let made;
+  try {
+    const { refused: _r, unmapped: _u, stage: _s, ...rest } = await tracker.create({ title: g.title, body: g.body, parent: null, job: job || REVIEW_JOB, kind: 'work', repo: g.repo, key: `goal:${key ?? randomUUID()}` });
+    made = rest;
+  } catch (e) { throw httpError(502, `${tracker.name} could not file the goal, and nothing is stored: ${String(e?.message ?? e).slice(0, 200)}`); }
+  return db.tx(() => {
+    const t = db.ticket(made.id) ?? createOutcome(db, { title: g.title, body: g.body, blockers: [], ...made, repo: made.repo ?? g.repo, source: tracker.name }, { job });
+    return writeProofs(db, t.id, proofs, { machines }) ? db.ticket(t.id) : t;
   });
 }
 
