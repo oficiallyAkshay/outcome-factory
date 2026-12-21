@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { githubPoll, watched } from '../src/github-poll.mjs';
 import { scratch } from '../src/proof-scenarios.mjs';
 import { tellStuckProofs } from '../src/proof-schedule.mjs';
-import { runCanary, canaryLines } from '../src/proof-canary.mjs';
+import { runCanary, runLiveCanary, canaryLines } from '../src/proof-canary.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const on = (event, repo) => ({ target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'event', event },
@@ -99,4 +99,27 @@ test('the canary passes against a fake GitHub', { timeout: 120_000 }, async () =
   const side = { ready: async () => 'main', merge: async ticket => { gh.merge('o/c', ++id, `of/${ticket}`); gh.run('o/c', id, 'main'); return id; }, release: async () => gh.release('o/c', ++id) };
   const results = await runCanary('o/c', { github: side, poll: poller(gh), every: 50, limit: 20_000 });
   assert.equal(canaryLines(results).at(-1), 'yes', canaryLines(results).join('\n'));
+});
+
+test('the live canary files one outcome and one build ticket, and reads one reading for each wake type', async () => {
+  let t = 1_000_000, mode = 'live', off = [];
+  const lines = new Map(), calls = [];
+  const read = n => { if (!lines.has(n)) lines.set(n, []); lines.get(n).push({ value: 1, made: t }); };
+  const github = { ready: async () => 'main', mergedAt: async () => t, release: async () => { if (lines.has(100)) (mode === 'off' ? off.push({ skipped: 'stream paused' }) : read(9)); } };
+  const api = async (method, path, body) => {
+    calls.push(`${method} ${path}`);
+    if (path === '/api/goals') { assert.equal(body.stream, 'OF-System'); return { id: 'OF-1' }; }
+    if (path === '/api/filing') { for (let n = 1; n <= 8; n++) read(n); return { receipt: { tickets: [{ id: 'OF-2' }] } }; }
+    if (path.endsWith('/proof') && method === 'GET') { const n = Number(path.split('/')[5]); return { checkIns: n === 9 ? [...off, ...lines.get(9) ?? []] : lines.get(n) ?? [] }; }
+    if (path.endsWith('/proof')) { lines.set(100, true); return {}; }
+    if (path === '/api/tickets/OF-2') return { runs: [{ state: 'done', ended: t }] };
+    if (path.startsWith('/api/runs')) return [];
+    if (path.startsWith('/api/lanes/')) { mode = body.mode; if (mode === 'live' && off.length) read(9); }
+    return {};
+  };
+  const results = await runLiveCanary('o/c', { api, repoName: 'c', github, every: 1, now: () => (t += 1), sleep: async () => {} });
+  assert.equal(canaryLines(results).at(-1), 'yes', canaryLines(results).join('\n'));
+  assert.equal(results.length, 9);
+  assert.ok(calls.includes('POST /api/engine/restart'));
+  assert.equal(mode, 'live');
 });

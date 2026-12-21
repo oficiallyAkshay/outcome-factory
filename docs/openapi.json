@@ -3549,6 +3549,7 @@
                     "type": "string",
                     "description": "A repo name from adapters.repos. Needed only when the config has more than one."
                   },
+                  "stream": { "type": "string", "description": "The id of the work stream to file it in, as its stream:<id> label (an outside tracker connected). 400 when there is no such stream." },
                   "proofs": { "type": "array", "items": { "type": "object", "required": ["line", "proof"], "properties": { "line": { "type": "integer", "minimum": 1, "description": "The Done-when line it proves; 1 is the first." }, "proof": { "type": "object", "description": "The typed proof (src/proof-typed.mjs): target, window (null, or count, unit and reason), trigger, source and readOn." } } }, "description": "The typed proofs of its Done-when lines (as the planner gives them), written on the lines by the one proof writer. A bad one, or a Proof row in the text, is refused with 400 and named." },
                   "key": {
                     "type": "string",

@@ -17,7 +17,7 @@ import { createApi } from '../src/api.mjs';
 import { schedule, noLineStatus } from '../src/router.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
-import { runCanary, canaryLines } from '../src/proof-canary.mjs';
+import { runCanary, runLiveCanary, canaryLines } from '../src/proof-canary.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
@@ -51,7 +51,7 @@ const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 // The one start guard for a controller (serve and tick): a probe of the claim, then the O_EXCL lock, which also catches an engine that is
@@ -544,8 +544,24 @@ const commands = {
       return;
     }
     if (sub === 'canary') {
-      if (!o.repo?.[0]) return console.log('usage: proof canary --repo <owner/name of a private throwaway repository>');
-      const lines = canaryLines(await runCanary(o.repo[0], { log: m => console.log(m) }));
+      if (!o.repo?.[0]) return console.log('usage: proof canary --repo <owner/name of a private throwaway repository> [--live [--stream <id>]]');
+      const log = m => console.log(m);
+      let results;
+      if (!o.live) results = await runCanary(o.repo[0], { log });
+      else {
+        const repoName = Object.entries(loadConfig(o.config).adapters?.repos ?? {}).find(([, r]) => r?.github === o.repo[0])?.[0];
+        if (!repoName) throw new Error(`${o.repo[0]} is not in adapters.repos: add it before the live canary`);
+        const api = async (method, path, body) => {
+          const engine = await running();
+          if (!engine) throw new Error('no engine serves here');
+          const r = await fetch(`${engine.url}${path}`, { method, headers: { 'content-type': 'application/json', ...(engine.token && { authorization: `Bearer ${engine.token}` }) }, ...(body && { body: JSON.stringify(body) }) });
+          const answer = await r.json().catch(() => null);
+          if (!r.ok) throw new Error(`${method} ${path}: ${answer?.error ?? r.status}`);
+          return answer;
+        };
+        results = await runLiveCanary(o.repo[0], { api, repoName, stream: o.stream, log });
+      }
+      const lines = canaryLines(results);
       console.log(lines.join('\n'));
       if (lines.at(-1) !== 'yes') process.exitCode = 1;
       return;

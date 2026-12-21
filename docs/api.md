@@ -33,7 +33,7 @@ With a tracker other than the local board connected, the board holds only that t
 refuses a `ticket.upsert` for a new ticket with `409` (`not_in_tracker`), stores nothing, and names `POST /api/filing`,
 the door that files work in the tracker. `POST /api/goals` files the outcome in the tracker first and answers with the
 tracker's id; when the tracker cannot be reached it answers `502` with the reason and stores nothing, and the same key
-sent again later files the goal once. With the local board alone, both work as before. A reopen is a restart: when the tracker moves
+sent again later files the goal once. A goal's `stream` names the work stream it is filed in. With the local board alone, both work as before. A reopen is a restart: when the tracker moves
 a closed or cancelled ticket to an open state, or a restart lifts a stop, the run that ended before it no longer
 makes the ticket `done` or `stopped`.
 

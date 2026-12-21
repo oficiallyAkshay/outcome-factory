@@ -757,13 +757,15 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       // A goal's proofs are typed records on its lines (src/proof-write.mjs), checked here so a bad one is refused with its fault.
       const faults = proofsFaults(b.proofs, doneWhenDetail(g.body).length, { machines: withEngine(rules.filing?.machines), repos: Object.keys(repos ?? {}) });
       if (faults.length) throw httpError(400, faults.join('; '));
+      const stream = typeof b.stream === 'string' && b.stream ? b.stream : null;
+      if (stream && !L.lanes.some(l => l.id === stream)) throw httpError(400, `no work stream ${stream}`);
       const view = id => placed([db.ticket(id) ?? { id, source: 'local', title: g.title, body: g.body, repo: g.repo, kind: 'work', job: outcomeJob || REVIEW_JOB, parent: null, lane: null, rank: 0, blockers: [], stage: 'ready' }])[0];
       const seen = evKey ? db.event(evKey) : null;
       if (seen?.ticket) return json(res, 200, view(seen.ticket));
       // An outside tracker connected: the outcome is filed there first, under its id (src/outcomes.mjs fileGoal); the key is kept after.
       if (db.tracker()) {
         const job = tracker?.parentJob ?? outcomeJob;
-        const t = await fileGoal(db, tracker, g, { key: ck, job, proofs: b.proofs?.length ? b.proofs : null, machines: withEngine(rules.filing?.machines) });
+        const t = await fileGoal(db, tracker, g, { key: ck, job, stream, proofs: b.proofs?.length ? b.proofs : null, machines: withEngine(rules.filing?.machines) });
         if (evKey) db.addEvent({ key: evKey, source: 'ui', type: 'goal', ticket: t.id, payload: { text: g.body, repo: g.repo } }, { handled: true });
         return json(res, 201, view(t.id));
       }
