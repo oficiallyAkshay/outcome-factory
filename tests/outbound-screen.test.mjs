@@ -33,7 +33,8 @@ const push = async (hub, screen = {}, { db = open(':memory:'), branch = 'of/T-1'
 const stopOf = async p => { try { await p; } catch (e) { return e; } assert.fail('the screen let it through'); };
 
 test('outbound-screen-protected-path-stops-the-push', async () => {
-  const hub = hubWith(diffOf('deploy/keys.conf', ['+a = 1']));
+  // Beside other work: a change that is only its stopped lines has its own choices (tests/screen-take-out.test.mjs).
+  const hub = hubWith([diffOf('deploy/keys.conf', ['+a = 1']), diffOf('src/a.js', ['+x'])].join('\n'));
   const e = await stopOf(push(hub, { protected: ['deploy/**'] }));
   assert.equal(e.blocked, true);
   assert.match(e.question.body, /protected/);

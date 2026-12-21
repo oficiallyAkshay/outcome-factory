@@ -2,7 +2,7 @@ import { resolve as resolvePath, join } from 'node:path';
 import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
+import { takenOut, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
 import { askChildFindings, unaskedFindings } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
@@ -109,10 +109,14 @@ export function builtins(adapters, rules = {}) {
     },
     // The push, the pull request and the release name their ticket: the engine's outbound screen (src/engine.mjs) reads them.
     // A branch whose merge would change nothing (main already holds the work) is not pushed: no pull request, the build ends done.
-    'github.push': async ({ ticket, outputs, step }) => {
+    // Unless the owner had its stopped lines taken out (OSS-3502): then main holds none of it, and the ticket stops, not done.
+    'github.push': async ({ db, ticket, outputs, step }) => {
       if (noPr(outputs)) return NO_CHANGE;
       const a = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), base: step.base, cwd: step.cwd, ticket: ticket.id };
-      if ((await hub(ticket).changed?.(a)) === false) return NO_CHANGE;
+      if ((await hub(ticket).changed?.(a)) === false) {
+        if (db && takenOut(db, ticket.id)) throw Object.assign(new Error('the change was taken out: the owner had the outbound screen take out its stopped lines, and no change is left. Main does not hold the work, so the ticket is not done.'), { kind: 'fatal', class: 'owner' });
+        return NO_CHANGE;
+      }
       return hub(ticket).push(a);
     },
     'github.pr.open': async ({ db, run, ticket, outputs, step }) => {
@@ -828,6 +832,6 @@ function report(outputs, page = null) {
   const vals = Object.values(outputs);
   const result = vals.find(v => v && typeof v.result === 'string')?.result;
   const pr = vals.find(v => typeof v === 'string' && /\/pull\/\d+/.test(v));
-  return [`${page && !page.live ? 'Not live' : 'Done'}: ${result ?? 'the runbook finished'}`, pr === undefined ? (vals.includes(NO_CHANGE) ? 'No pull request: main already held the work.' : null) : `Pull request: ${pr}`,
+  return [`${page && !page.live ? 'Not live' : 'Done'}: ${result ?? 'the runbook finished'}`, pr === undefined ? (vals.includes(NO_CHANGE) ? (vals.some(v => v?.noChange === true) ? 'No pull request: the build changed nothing.' : 'No pull request: main already held the work.') : null) : `Pull request: ${pr}`,
     page && (page.live ? `Live: ${page.why}` : page.why)].filter(Boolean).join('\n');
 }
