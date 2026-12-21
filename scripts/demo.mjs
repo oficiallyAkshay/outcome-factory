@@ -107,7 +107,7 @@ export function seed(db, clock) {
   ] });
   working('R-7', 'G-2-2', { started: t0 - 50 * MIN, done: ['make'], now: 'check', act: 'Running the page tests', cost: 1.38, tokens: 196_000 });
   at(t0 - 40 * MIN); run('R-8', 'G-2-3', 'build', { cost: 0.74, tokens: 102_000 });
-  db.setStep('R-8', 'make', 'waiting', null);
+  db.setStep('R-8', 'make', 'waiting', { until: { kind: 'question', ticket: 'G-2-3', round: 1 } });
   db.moveRun('R-8', ['running'], 'waiting');
   db.addEntry({ ticket: 'G-2-3', kind: 'question', round: 1, body: {
     text: 'Which accent colour should the dark mode use for buttons?',
@@ -144,7 +144,7 @@ export function seed(db, clock) {
   ]);
   run('R-13', 'G-4', 'review', { cost: 0.33, tokens: 48_000 });
   for (const s of ['children', 'filing']) { at(clock.t + MIN); db.setStep('R-13', s, 'done', null); }
-  db.setStep('R-13', 'review', 'waiting', null);
+  db.setStep('R-13', 'review', 'waiting', { until: { kind: 'question', ticket: 'G-4', round: 1 } });
   db.moveRun('R-13', ['running'], 'waiting');
   db.addEntry({ ticket: 'G-4', kind: 'question', round: 1, body: {
     text: 'Which mail service should send the receipts?',
