@@ -1,7 +1,7 @@
 // Questions over many rounds. An answer is a choice, free text, or both. Words are never matched to the offered choices:
 // an answer names a choice only when it is that choice exactly (its label); any other words are a free-text answer.
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
-import { approvalKey, refusal, KEY_SHAPES } from './screen.mjs';
+import { approvalKey, refusal, refusalLines, KEY_SHAPES } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 import { OPEN_RUN, stageFacts, stageOf, holdsNoWork } from './stage.mjs';
 import { choiceFaults } from './choice-rules.mjs';
@@ -639,6 +639,8 @@ export const SCREEN_CHOICES = [{ label: APPROVE, description: SAYS.approve }, { 
 // test's made-up sample): the screen cannot tell a sample from a real key, so the builder gets it back once, by the files it is in.
 // The owner is asked only when the same files stop again; for a test or fixture a fourth choice sends the same words back.
 export const REWRITE = 'Rewrite the sample';
+// The send-backs of a private word in one run, and the words of the failure after the last (src/diagnose.mjs reads them).
+export const WORD_TRIES = 3, WORDS_KEPT = 'a private word stayed in the change after';
 const TEST_PATH = /(^|\/)(tests?|specs?|__tests__|__snapshots__|fixtures?|__fixtures__|testdata)\/|[._-](test|spec)\.[^/]+$|(^|\/)test_[^/]+$|\.snap$/i;
 const keyPaths = stops => [...new Set(stops.flatMap(s => s.lines.map(l => l.path)))].sort();
 const sampleWords = paths => paths.map(p => `A line in ${p} has the shape of a credential.`).join(' ')
@@ -659,6 +661,17 @@ export function cleared(db, ticket, stops) {
     // Words alone are passed on as he wrote them: they are never read as taking the lines out (OSS-2598: "deletion approved" was).
     if ((remove || rewrite || r.words) && !r.sent) throw sendBack(error, ticket, q.round, r, rewrite ? sampleWords(paths) : `The outbound screen stopped the change: ${reason}.${remove ? ' Take the stopped lines out of it.' : ''}`);
     throw error;
+  }
+  // A private word never goes out and is never asked about (owner, 2026-12-21: 30 of 36 answers took them out). The build gets it back,
+  // WORD_TRIES times in a run, by each file, commit field and word; after that the step fails with a cause, and the engine files a
+  // fix in the ticket's outcome (src/diagnose.mjs). The other rules of the same stop are asked once the words are gone.
+  const words = stops.filter(s => s.rule === 'private-words');
+  if (words.length) {
+    const run = db.runsOf?.(ticket)?.find(x => x.state === 'running')?.id ?? '';
+    const prefix = `screen-words:${ticket}:${run}:`, n = db.keyed(prefix).length, said = refusalLines(words).join('\n');
+    if (n < WORD_TRIES) throw Object.assign(refusal(`${reason}; sent back to the build (${n + 1} of ${WORD_TRIES})`), { ownerKey: `${prefix}${n + 1}`,
+      sendBack: `The outbound screen stopped the push: the change holds a private word, which never goes out.\n${said}\nTake each word out, or write it in other words.` });
+    throw Object.assign(refusal(`${WORDS_KEPT} ${n} send-backs to the build:\n${said}`), { final: true });
   }
   if (keyOnly) {
     const tried = `screen-key:${ticket}:${paths.join('\n')}`;
@@ -712,8 +725,8 @@ export function takenOut(db, ticket) {
 }
 
 // An open screen question stored with the old labels (owner, 2026-12-18: "the options are still confusing"). One that only removed
-// lines stopped is closed with a note and its waiting run withdrawn, so the ticket runs again: removed lines stop nothing now. Any
-// other is shown with the current labels, in the same order, so its suggestion and each choice keep their meaning. Safe at every start.
+// lines stopped, or (with any labels) one that only private words raised, is closed with a note and its waiting run withdrawn, so the
+// ticket runs again: removed lines stop nothing now, and a private word goes back to the build. Any other old one is shown with the current labels, in the same order, so its suggestion and each choice keep their meaning. Safe at every start.
 const OLD_ORDER = [OLD_LABELS.approve, OLD_LABELS.remove, OLD_LABELS.refuse];
 const rulesOf = b => [...String([b.evidence, b.body, b.text].flat().join('\n')).match(/stopped (?:this change|it): ([^\n]+)/)?.[1].matchAll(/([\w-]+) \(\d+ lines?\)/g) ?? []].map(m => m[1]);
 export function settleScreenAsks(db) {
@@ -721,11 +734,11 @@ export function settleScreenAsks(db) {
   for (const ticket of db.openQuestionIds()) {
     const q = db.openQuestion(ticket), b = q.body ?? {};
     const shown = (b.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label));
-    if (!b.screen || shown.join('\n') !== OLD_ORDER.join('\n')) continue;
-    const rules = rulesOf(b);
+    const rules = b.screen ? rulesOf(b) : [], gone = ['deletions', 'private-words'].find(r => rules.length && rules.every(x => x === r));
+    if (!b.screen || (!gone && shown.join('\n') !== OLD_ORDER.join('\n'))) continue;
     db.tx(() => {
-      if (rules.length && rules.every(r => r === 'deletions')) {
-        db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: removed lines no longer stop a change, so the ticket runs again.` } });
+      if (gone) {
+        db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${gone === 'deletions' ? 'removed lines no longer stop a change' : 'a private word now goes back to the build, never to you'}, so the ticket runs again.` } });
         for (const r of db.runsOf(ticket)) if (r.state === 'waiting') db.moveRun(r.id, ['waiting'], 'cancelled', { reason: 'withdrawn' });
       } else {
         const at = OLD_ORDER.indexOf(b.suggestion);

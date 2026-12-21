@@ -10,7 +10,7 @@
 //  - a child has no blocker unless its spec lists `needs` (keys of earlier children): an unordered child is not held;
 //  - the owner's answer that asked for it is kept as a 'need' entry on the source ticket: { kind, title, why, source, answer, outcome }.
 // A repeat of the same key files nothing more: the head is recorded as made on the parent, each child on the head.
-import { fileChild, screenChildren } from './child.mjs';
+import { fileChild } from './child.mjs';
 import { isGate } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { doneWhenDetail, stampKeys } from './stage.mjs';
@@ -57,7 +57,7 @@ const isHeadNode = n => Array.isArray(n.children) && n.children.length > 0;
 // all: [every id filed], refused: [{ id, why }] }.
 // A plan tree is a session filing (src/child.mjs fileChild `session`): a review's agent session or the owner's pick shaped it, so its
 // tickets serve their lines, and the outcome it files is fully filed. Only the engine's own fixes carry the engine mark.
-export async function fileTree(db, adapters, rules, { key, parent, plan, source = null, answer = null, line = null, candidates = null, need = true, screened = false, beside = false, into = null, approved = false }) {
+export async function fileTree(db, adapters, rules, { key, parent, plan, source = null, answer = null, line = null, candidates = null, need = true, beside = false, into = null, approved = false }) {
   if (!key || !parent || !text(plan?.title)) throw new Error('an outcome needs a key, a parent and a title');
   if (!isHeadNode(plan)) throw new Error('an outcome needs at least one child ticket');
   const hint = { title: planLeaves(plan).map(n => n.title).concat(plan.title).join(' '), goal: plan.goal ?? plan.why, lines: plan.lines, repo: plan.repo };
@@ -70,11 +70,6 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
   const skip = [parent, source, ...ancestorsOf(db, parent), ...(source ? ancestorsOf(db, source) : [])].filter(Boolean);
   const shape = (n, K) => ({ ...n, K, title: readable(n.title), children: n.children?.map((c, i) => shape(c, `${K}:${keyOf(c, i)}`)) });
   const tree = shape(plan, key);
-  // One screen over every text the filing writes, before any ticket is written.
-  const texts = [];
-  const gather = n => { texts.push({ title: n.title, body: isHeadNode(n) ? headBody(n.goal ?? n.why, n.lines) : `${text(n.body)}\n\n${doneSection(n.done)}` }); n.children?.forEach(gather); };
-  gather(tree);
-  if (!screened) screenChildren(db, rules?.screen, source ?? parent, texts); // screened: the owner's own words were screened (and approved) when they were recorded
   const all = [], refused = [];
   let reusedTop = false;
   const reusedHeads = new Set();
@@ -168,8 +163,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
 // in the order picked; picks: the pick entries' bodies they come from. A leaf whose every key is already filed under the holder (a
 // `covers` entry) is not filed again. Each serves the line its finding names, else its pick's line. Blockers follow the outcome's order: the audit a fix came from while it is open, and an open
 // fix of the same repository, picked before it, that names one of the same files. What is done blocks nothing. Returns [ids].
-export async function filePicksUnder(db, adapters, rules, holder, leaves, { key, picks, line = null, screened = false }) {
-  if (!screened) screenChildren(db, rules?.screen, holder, leaves.map(c => ({ title: text(c.title), body: `${text(c.body)}\n\n${doneSection(c.done)}` })));
+export async function filePicksUnder(db, adapters, rules, holder, leaves, { key, picks, line = null }) {
   const from = new Map(picks.flatMap(p => (p.findings ?? []).map(f => [f.key, p]))), own = new Map(picks.flatMap(p => (p.findings ?? []).map(f => [f.key, f.line])));
   const live = id => { const t = db.ticket(id); return !isGate(t) && !ended(t); };
   const filed = filedKeys(db, holder);

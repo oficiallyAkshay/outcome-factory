@@ -39,7 +39,7 @@ test('a stored question stopped only by removed lines is withdrawn and its ticke
   assert.notEqual(db.ticket('A-1').stage, 'stopped');
 });
 
-for (const [rule, n] of [['secret', 2], ['private-words', 1], ['protected', 3]]) {
+for (const [rule, n] of [['secret', 2], ['protected', 3]]) {
   test(`a stored ${rule} stop shows the current labels, with its suggestion and what each does`, () => {
     const db = board();
     stored(db, 'B-1', rule, n);
@@ -55,6 +55,26 @@ for (const [rule, n] of [['secret', 2], ['private-words', 1], ['protected', 3]])
     assert.doesNotThrow(() => cleared(db, 'B-1', stopsOf(rule)));
   });
 }
+
+// A private word goes back to the build now, never to the owner: an open question only private words raised, with any labels, is
+// withdrawn at start and its ticket runs again. One with another rule beside the words stays open.
+test('a stored question only private words raised is withdrawn and its ticket runs again, with old or current labels', () => {
+  const db = board();
+  const old = stored(db, 'P-1', 'private-words', 1);
+  db.upsertTicket({ id: 'P-2', source: 'linear', job: 'build', outcome: 'P-2' });
+  assert.ok(db.startRun({ id: 'r-P-2', ticket: 'P-2', job: 'build', lane: 'main' }));
+  const now = ask(db, 'P-2', { text: 'Let this change go out?', choices: SCREEN_CHOICES, screen: 'k', class: 'security', suggestion: REMOVE, evidence: "the screen's rules that stopped it: private-words (2 lines)" });
+  assert.ok(db.moveRun('r-P-2', ['running'], 'waiting'));
+  db.upsertTicket({ id: 'P-3', source: 'linear', job: 'build', outcome: 'P-3' });
+  ask(db, 'P-3', { text: 'Let this change go out?', choices: SCREEN_CHOICES, screen: 'k2', class: 'security', suggestion: REMOVE, evidence: "the screen's rules that stopped it: private-words (1 line), protected (1 line)" });
+  assert.equal(settleScreenAsks(db), 2);
+  for (const [id, round] of [['P-1', old], ['P-2', now]]) {
+    assert.equal(db.openQuestion(id), null, id);
+    assert.match(db.entries(id, 'note').find(e => e.key === `settled:${id}:${round}`).body.text, /a private word now goes back to the build/);
+    assert.deepEqual([db.runsOf(id).at(-1).state, db.runsOf(id).at(-1).end_reason], ['cancelled', 'withdrawn'], id);
+  }
+  assert.notEqual(db.openQuestion('P-3'), null, 'a protected path beside the words still waits for him');
+});
 
 test('the start check runs again with no change, and leaves a current question alone', () => {
   const db = board();
@@ -75,7 +95,7 @@ test('the engine start runs the check', async () => {
     writeFileSync(join(dir, 'c.json'), JSON.stringify({ version: 1 }));
     const db = board();
     stored(db, 'E-1', 'deletions', 93777);
-    stored(db, 'E-2', 'private-words', 1);
+    stored(db, 'E-2', 'protected', 1);
     await buildEngine(loadConfig(join(dir, 'c.json')), { db });
     assert.equal(db.openQuestion('E-1'), null);
     assert.deepEqual(labels(db.openQuestion('E-2')), SCREEN_CHOICES.map(c => c.label));

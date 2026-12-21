@@ -10,6 +10,8 @@ import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { answer, takeInstructions } from '../src/questions.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { screened } from '../src/engine.mjs';
+import { GENERIC } from '../src/screen.mjs';
 import { withKey, titleKeys } from '../src/stage.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { rolesOf, isPickGated } from '../src/roles.mjs';
@@ -128,22 +130,21 @@ test('the answer is not handed to a later agent step as an instruction', async (
   assert.deepEqual(takeInstructions(db, 'OSS-2', 'OSS-2#1', 'build/make'), []);
 });
 
-test('an outbound-screen stop on a pick raises its own question and does not fail the run', async () => {
+test('a private word in a pick for a public tracker is filed as the generic phrase, with no question', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-picks-'));
   const wordsFile = join(dir, 'words.txt');
   writeFileSync(wordsFile, 'secret project\n');
   const out = { status: 'done', result: 'x', findings: [{ key: 'leak', title: 'A leak', problem: 'The secret project name is in the docs.', evidence: 'docs' }] };
-  const { db, go, filed } = setup({ out, labels: ['role:audit-pick'], rules: { screen: { wordsFile } } });
+  const rules = { screen: { wordsFile } };
+  const { db, go, filed } = setup({ out, labels: ['role:audit-pick'], rules, tracker: d => screened({ tracker: local({ db: d }) }, { screen: rules.screen, db: d }).tracker });
   await go();
   answer(db, 'OSS-2', { round: db.openQuestion('OSS-2').round, text: 'leak' });
-  const res = await go();
-  assert.equal(res.state, 'waiting', res.error);
-  const q = db.openQuestion('OSS-2');
-  assert.ok(q?.body.screen, 'the screen question is open');
-  assert.equal((await filed()).length, 0);
-  answer(db, 'OSS-2', { round: q.round, choice: 'Send them', text: '' });
   assert.equal((await go()).state, 'done');
-  assert.equal((await filed()).length, 1);
+  assert.equal(db.openQuestion('OSS-2'), null, 'no screen question');
+  const [t, ...more] = await filed();
+  assert.equal(more.length, 0);
+  assert.doesNotMatch(`${t.title}\n${t.body}`, /secret project/i);
+  assert.match(t.body, new RegExp(GENERIC));
 });
 
 // ---- The Linear adapter -------------------------------------------------------------------------------------------
