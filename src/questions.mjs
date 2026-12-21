@@ -677,8 +677,38 @@ export function cleared(db, ticket, stops) {
   const quote = s => s.rule === 'private-words' ? s.lines.map(l => { const w = (l.found ?? []).map(x => `"${x}"`).join(', '); return l.sign === 'text' ? `the ${l.path} holds a private word${w ? `: ${w}` : ''}` : `${l.path} holds a private word${w ? `: ${w}` : ''}`; })
     : s.lines.map(show);
   const all = [...new Set(stops.flatMap(quote))];
-  const body = [`The outbound screen stopped it: ${reason}.`, ...all.slice(0, 5), ...(all.length > 5 ? [`And ${all.length - 5} more.`] : [])].join('\n');
-  throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text: 'Let this change go out?', body, choices: SCREEN_CHOICES, screen: key, class: 'security', suggestion: REMOVE, evidence: `the screen's rules that stopped it: ${reason}` } });
+  // OSS-3502: the stopped lines were the whole change, "Take them out" was suggested and picked, and the empty change closed the
+  // ticket as done. A change that is only its stopped lines, or one the ticket asks for by path, is never suggested out; a private
+  // word or a key-shaped line keeps its suggestion.
+  const whole = stops.some(s => s.whole), asked = protectedOnly(stops) && asksFor(db.ticket?.(ticket), keyPaths(stops));
+  const sensitive = stops.some(s => s.rule !== 'protected');
+  const why = asked ? `The ticket asks for a change to ${keyPaths(stops).join(', ')}, so it cannot be done without these lines.` : whole ? 'These lines are the whole change: taking them out leaves nothing to send.' : null;
+  const body = [`The outbound screen stopped it: ${reason}.`, ...(why ? [why] : []), ...all.slice(0, 5), ...(all.length > 5 ? [`And ${all.length - 5} more.`] : [])].join('\n');
+  const choices = whole ? WHOLE_CHOICES : asked ? ASKED_CHOICES : SCREEN_CHOICES;
+  const suggestion = sensitive ? REMOVE : asked ? APPROVE : whole ? REFUSE : REMOVE;
+  throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text: 'Let this change go out?', body, choices, screen: key, class: 'security', suggestion, evidence: `the screen's rules that stopped it: ${reason}${why ? `. ${why}` : ''}` } });
+}
+
+// What each answer does to the ticket when the stopped lines are all of its change, or lines its ticket asks for.
+const WHOLE_CHOICES = [
+  { label: APPROVE, description: 'These lines go out as they are, and the ticket goes on to its pull request.' },
+  { label: REMOVE, description: 'The agent deletes these lines. No change is left, so the ticket stops, not done.' },
+  { label: REFUSE, description: 'Nothing goes out. The run ends and the ticket stops, not done.' },
+];
+const ASKED_CHOICES = [WHOLE_CHOICES[0], { label: REMOVE, description: 'The agent deletes these lines and sends the rest. The ticket asks for them, so it is not met.' }, WHOLE_CHOICES[2]];
+const protectedOnly = stops => stops.length > 0 && stops.every(s => s.rule === 'protected');
+// The ticket asks for a change to every stopped path when its text names each one, by its path or its file name.
+const asksFor = (t, paths) => {
+  const text = `${t?.title ?? ''}\n${t?.body ?? ''}`;
+  return paths.length > 0 && paths.every(p => text.includes(p) || new RegExp(`(^|[\\s\`'"(/])${p.split('/').pop().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[\\s\`'".,:;)])`).test(text));
+};
+
+// The owner picked "Take them out" on the last outbound-screen stop of this ticket: a branch left with no change after it holds none of
+// the work, so it is never read as main already holding it (src/steps.mjs).
+export function takenOut(db, ticket) {
+  const q = db.entries(ticket, 'question').findLast(e => e.body?.screen);
+  const r = q && ruling(db, ticket, q, GO);
+  return !!r && TAKE_OUT.includes(r.choice);
 }
 
 // An open screen question stored with the old labels (owner, 2026-12-18: "the options are still confusing"). One that only removed
