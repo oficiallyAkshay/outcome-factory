@@ -254,13 +254,13 @@ export function loosenings(was, now) {
 // A line's proof as the API gives it (GET /api/tickets/:id): { proof, state, reason, lock: { locked, waitsFor }, checkIns, edits }, or
 // null with no proof. l: the line with its live state (`live`, src/proof-watch.mjs stateOf, else its mark), its lock (locked,
 // waitsFor) and its stored check-ins (samples). The state is one of STATES: locked while a build ticket under the line is open, met
-// when its proof or a review met it, not met when its due date passed, else waiting. Each check-in is checkInOf of a stored row with its source and `counts`: false for one made at or
+// when its proof or a review met it, not met when its due date passed, else waiting. Each check-in is checkInOf of a stored row with its source, `got` (when the engine last stored it) and `counts`: false for one made at or
 // before the count restarted (a new source, or the lock opening).
 export function typedView(l, now) {
   if (!l.proof) return null;
   const from = l.mark?.from ?? null, s = l.live ?? l.mark;
   const state = l.locked && l.state !== 'met' ? 'locked' : l.state === 'met' || s?.state === 'met' ? 'met' : Number.isFinite(l.due) && now > l.due ? 'not met' : 'waiting';
   const checkIns = (l.samples ?? []).map(r => ({ row: r, c: checkInOf(r) })).filter(x => x.c)
-    .map(({ row, c }) => ({ ...c, ...(row.source != null ? { source: row.source } : {}), counts: from == null || c.made > from }));
+    .map(({ row, c }) => ({ ...c, ...(row.source != null ? { source: row.source } : {}), ...(Number.isFinite(row.got) ? { got: row.got } : {}), counts: from == null || c.made > from }));
   return { proof: l.proof, state, reason: s?.reason ?? null, lock: { locked: !!l.locked, waitsFor: l.waitsFor ?? 0 }, checkIns, edits: l.edits ?? [] };
 }

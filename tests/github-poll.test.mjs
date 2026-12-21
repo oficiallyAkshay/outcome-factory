@@ -88,12 +88,12 @@ test('the canary runs once for each engine version, parks its outcome and alarms
   const w = scratch({ lines: ['A releases [a]'], proofs: {}, read: () => ({ value: 1 }) }), ran = [];
   let mode = 'off';
   const go = version => canaryAfterUpdate(w.db, { repo: 'o/t' }, version, { api: async () => ({ lanes: [{ id: 'OF-System', mode }] }), repoName: 't',
-    run: async (repo, o) => { ran.push([version, o.restart, o.park]); return [{ name: 'release published', ok: false }]; } });
+    run: async (repo, o) => { ran.push([version, o.restart]); return [{ name: 'release published', ok: false }]; } });
   assert.equal(await go('1'), null, 'a stream that is off is tried again later');
   mode = 'live';
   assert.match(await go('1'), /release published/);
   assert.equal(await go('1'), null);
-  assert.deepEqual(ran, [['1', false, true]]);
+  assert.deepEqual(ran, [['1', false]]);
   assert.ok(w.db.alarms().some(a => a.key === 'proof-canary'));
   w.db.close();
 });
@@ -149,4 +149,38 @@ test('the live canary files one outcome and one build ticket, and reads one read
   assert.equal(results.length, 9);
   assert.ok(calls.includes('POST /api/engine/restart'));
   assert.equal(mode, 'live');
+});
+
+test('a live canary that fails part way puts its test outcome in Backlog', async () => {
+  const calls = [];
+  const api = async (method, path, body) => {
+    calls.push([method, path, body]);
+    if (path === '/api/lanes') return { lanes: [{ id: 'OF-System', mode: 'live' }] };
+    if (path === '/api/goals') return { id: 'OF-1' };
+    if (path === '/api/filing') return { faults: ['the tracker is down'] };
+    return {};
+  };
+  const github = { ready: async () => 'main', release: async () => ({}) };
+  await assert.rejects(runLiveCanary('o/c', { api, repoName: 'c', github, every: 1, sleep: async () => {} }), /build ticket was not filed/);
+  assert.deepEqual(calls.filter(([m, p]) => m === 'PUT' && p.endsWith('/sign')), [['PUT', '/api/tickets/OF-1/sign', { signed: true }]]);
+});
+
+test('a live canary delay runs from the source event to when the engine stored the reading', async () => {
+  let t = 1_000_000;
+  const PUBLISHED = 500_000, STORED = PUBLISHED + 53_000;
+  const lines = new Map();
+  const read = (n, made = t, got = t) => lines.set(n, [{ value: 1, made, got }]);
+  const github = { ready: async () => 'main', mergedAt: async () => t, release: async () => ({ published_at: new Date(PUBLISHED).toISOString() }) };
+  const api = async (method, path) => {
+    if (path === '/api/lanes') return { lanes: [{ id: 'OF-System', mode: 'live' }] };
+    if (path === '/api/goals') return { id: 'OF-1' };
+    // The reader gives the release's own time as `made`; the engine stored the reading 53 s after the release.
+    if (path === '/api/filing') { for (let n = 1; n <= 8; n++) read(n); read(7, PUBLISHED, STORED); return { receipt: { rows: [{ row: 'ticket', id: 'OF-2' }] } }; }
+    if (path.endsWith('/proof') && method === 'GET') return { checkIns: lines.get(Number(path.split('/')[5])) ?? [] };
+    if (path === '/api/tickets/OF-2') return { runs: [{ state: 'done', ended: t }] };
+    if (path.startsWith('/api/runs')) return [{ state: 'running', lane: 'OF-System', ticket: 'OF-9' }];
+    return {};
+  };
+  const results = await runLiveCanary('o/c', { api, repoName: 'c', github, every: 1, now: () => (t += 1), sleep: async () => {} });
+  assert.equal(results.find(r => r.name === 'release published').seconds, 53);
 });

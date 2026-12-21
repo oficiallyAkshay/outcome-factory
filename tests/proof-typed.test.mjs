@@ -1,7 +1,7 @@
 // The typed proof (src/proof-typed.mjs): the record, its validator, check-ins and the four states, all pure.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { proofFaults, proofState, checkInOf, meets, SOURCES, UNITS, EVENTS, STATES } from '../src/proof-typed.mjs';
+import { proofFaults, proofState, checkInOf, meets, SOURCES, UNITS, EVENTS, STATES, typedView } from '../src/proof-typed.mjs';
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 86_400_000, T0 = Date.UTC(2026, 11, 20, 9);
 const FIELDS = {
@@ -156,4 +156,10 @@ test('a github-query names a repository or an owner scope, never both, and with 
   assert.deepEqual(known({ repo: 'someone/app' }), []);
   assert.deepEqual(known({ repo: 'someone' }), ['source.repo'], 'an unknown bare name');
   assert.deepEqual(proofFaults(proof({ source: { type: 'pull-request', repo: 'nameless', number: 3 } }), { repos: ['web'] }).map(f => f.field), ['source.repo']);
+});
+
+test('a check-in in the API view carries when the engine stored it, beside the time of the data it read', () => {
+  const proof = { target: 'yes', window: null, trigger: { type: 'event', event: 'release-published' }, source: { type: 'github-query', repo: 'o/a', query: 'releases' }, readOn: 'anywhere' };
+  const v = typedView({ proof, samples: [{ value: 1, made: 1_000, got: 54_000 }, { value: 1, made: 2_000 }] }, 60_000);
+  assert.deepEqual(v.checkIns.map(c => [c.made, c.got]), [[1_000, 54_000], [2_000, undefined]]);
 });
