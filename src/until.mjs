@@ -8,8 +8,6 @@
 //   { kind: 'event', events, recheck? }       ends when one of `events` comes on the run's ticket, or at the controller's recheck
 //                                             (`recheck: false`: only an event, or the pass that rewrites the step, ends it)
 
-import { DEFAULT_POLICY } from './policy.mjs';
-
 export const time = at => ({ kind: 'time', at });
 export const question = (ticket, round, { answer = false } = {}) => ({ kind: 'question', ticket, round, ...(answer ? { answer: true } : {}) });
 export const event = (events = [], { recheck = true } = {}) => ({ kind: 'event', events: [].concat(events ?? []), ...(recheck ? {} : { recheck: false }) });
@@ -31,7 +29,8 @@ export function untilFault(u) {
 }
 
 // The one capped doubling of every wait that grows: `base` at the first try, twice that at each next one, never over `max`.
-export const backoff = (n, base = DEFAULT_POLICY.stepBackoff, max = DEFAULT_POLICY.stepBackoffMax) => Math.min(base * 2 ** Math.max(0, n - 1), max);
+// This file stays a leaf (src/db.mjs loads it), so the policy defaults are filled by src/runner.mjs.
+export const backoff = (n, base, max) => Math.min(base * 2 ** Math.max(0, n - 1), max);
 
 // The hold of a failure that cannot be asked, or that failed the same way after "Try again": the step runs again after a wait that
 // doubles with each hold of the same step, from the recheck up to a day. Never the fixed recheck again and again.

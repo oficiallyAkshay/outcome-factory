@@ -22,7 +22,7 @@ import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, needsOwner, undoneParts, fileUndone, UNDONE_BACK } from './build-findings.mjs';
 import { diagnose, fileFix } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
-import { time, question, event, backoff } from './until.mjs';
+import { time, question, event, backoff as capped } from './until.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -63,7 +63,7 @@ async function branchMoved(adapters, ticket, out, step) {
 // silent (hung) or fatal. An adapter sets the kind on its error; an error with none is fatal.
 export const kindOf = classify;
 
-export { backoff };
+export const backoff = (n, base = DEFAULT_POLICY.stepBackoff, max = DEFAULT_POLICY.stepBackoffMax) => capped(n, base, max);
 
 function capOutput(out, cap = DEFAULT_POLICY.outputCap) {
   if (out === undefined) return null;
