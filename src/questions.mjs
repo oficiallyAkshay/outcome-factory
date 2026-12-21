@@ -534,8 +534,12 @@ export function answeredAsks(db, ticket) {
   });
 }
 
+// A choice with words of his own: the words outrank the button (owner, 2026-12-20: he pressed "Approve as shown" and wrote that the
+// pictures were the same and asked for correct ones). A build that reads only the button builds what he refused.
+const own = (choice, text) => !!choice && !!String(text ?? '').trim() && String(text).trim().toLowerCase() !== String(choice).trim().toLowerCase();
 export const answerInstruction = (question, choice, text) =>
-  `You asked: ${question ?? ''}\nThe owner answered: ${[choice, text].filter(Boolean).join(': ')}`;
+  `You asked: ${question ?? ''}\nThe owner answered: ${[choice, text].filter(Boolean).join(': ')}` +
+  (own(choice, text) ? `\nHe pressed "${choice}" and wrote words of his own. Where his words ask for something other than that choice (a redo, a change, new pictures), do what his words say, not the button.` : '');
 
 export function answer(db, ticket, { round, choice = null, text = '', note }) {
   const added = db.tx(() => {

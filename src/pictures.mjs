@@ -2,6 +2,7 @@
 // An agent names a picture as a file in its worktree; the engine keeps its bytes, and the question's choice draws them. A choice
 // about a thing that can be seen and has no picture goes back to the agent once; after that the question is asked as it is.
 import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { inflateSync } from 'node:zlib';
 import { basename, extname, resolve, sep } from 'node:path';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
@@ -165,3 +166,114 @@ export function sweepCodePictures(db) {
   db.kv('code-pictures-swept', String(Date.now()));
   return n;
 }
+
+// ---- Options that look the same ----------------------------------------------------------------------------------------------
+// A look question whose option pictures show the same thing never reaches the owner (owner, 2026-12-20: three rounds of one layout
+// question; in two he could not tell the options, or before from after, apart). Each picture is read as a 48 by 48 grid of mean
+// brightness; two pictures are alike when fewer than ALIKE of the cells differ by more than CELL. The three rounds of that question
+// measured 0.017 to 0.067 for the options he could not tell apart and 0.125 or more for the round that passed
+// (tests/pick-pictures.test.mjs). Only a PNG is read (node has no other decoder); a JPEG, WebP, GIF or SVG picture is not compared.
+const GRID = 48, CELL = 0.08;
+export const ALIKE = 0.1;
+
+// A PNG's brightness, one byte for each pixel: { width, height, gray }. Null for a file that is no 8-bit, non-interlaced PNG.
+export function grayOf(buf) {
+  try { return readGray(buf); } catch { return null; } // a cut or broken file is no picture
+}
+function readGray(buf) {
+  const b = Buffer.from(buf ?? []);
+  if (b.length < 33 || b.readUInt32BE(0) !== 0x89504e47) return null;
+  let o = 8, width = 0, height = 0, depth = 0, type = 0, laced = 0, pal = null;
+  const data = [];
+  while (o + 8 <= b.length) {
+    const len = b.readUInt32BE(o), tag = b.toString('latin1', o + 4, o + 8), d = b.subarray(o + 8, o + 8 + len);
+    if (tag === 'IHDR') [width, height, depth, type, laced] = [d.readUInt32BE(0), d.readUInt32BE(4), d[8], d[9], d[12]];
+    else if (tag === 'PLTE') pal = d;
+    else if (tag === 'IDAT') data.push(d);
+    else if (tag === 'IEND') break;
+    o += 12 + len;
+  }
+  const px = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[type];
+  if (depth !== 8 || laced || !px || !width || !height || (type === 3 && !pal)) return null;
+  const raw = inflateSync(Buffer.concat(data));
+  const stride = width * px;
+  if (raw.length < (stride + 1) * height) return null;
+  const gray = Buffer.alloc(width * height);
+  let prev = Buffer.alloc(stride), cur = Buffer.alloc(stride), p = 0;
+  for (let y = 0; y < height; y++) {
+    const f = raw[p++];
+    for (let x = 0; x < stride; x++) {
+      const a = x >= px ? cur[x - px] : 0, up = prev[x], c = x >= px ? prev[x - px] : 0, r = raw[p++];
+      let v = r;
+      if (f === 1) v = r + a;
+      else if (f === 2) v = r + up;
+      else if (f === 3) v = r + ((a + up) >> 1);
+      else if (f === 4) { const q = a + up - c, pa = Math.abs(q - a), pb = Math.abs(q - up), pc = Math.abs(q - c); v = r + (pa <= pb && pa <= pc ? a : pb <= pc ? up : c); }
+      cur[x] = v & 255;
+    }
+    for (let x = 0; x < width; x++) {
+      const i = x * px, [R, G, B] = type === 3 ? [pal[cur[i] * 3], pal[cur[i] * 3 + 1], pal[cur[i] * 3 + 2]] : px >= 3 ? [cur[i], cur[i + 1], cur[i + 2]] : [cur[i], cur[i], cur[i]];
+      gray[y * width + x] = (R * 3 + G * 6 + B) / 10;
+    }
+    [prev, cur] = [cur, prev];
+  }
+  return { width, height, gray };
+}
+
+// The grid of a picture, or of its columns from x0 to x1 (one side of a pair), or of its top `top` share of rows only.
+export function gridOf({ width, height, gray }, x0 = 0, x1 = width, top = 1) {
+  const h = Math.max(1, Math.round(height * top)), cols = GRID, rows = top < 1 ? 8 : GRID;
+  const sum = new Float64Array(cols * rows), n = new Float64Array(cols * rows);
+  for (let y = 0; y < h; y += top < 1 ? 1 : 2) for (let x = x0; x < x1; x += 2) {
+    const k = Math.min(rows - 1, Math.floor(y * rows / h)) * cols + Math.min(cols - 1, Math.floor((x - x0) * cols / (x1 - x0)));
+    sum[k] += gray[y * width + x]; n[k]++;
+  }
+  return sum.map((v, i) => (n[i] ? v / n[i] / 255 : 0));
+}
+// The share of cells two grids differ in: 0 is the same picture.
+export const apart = (a, b) => a.reduce((n, v, i) => n + (Math.abs(v - b[i]) > CELL ? 1 : 0), 0) / a.length;
+
+// The pictures of a choice that stand for it: its `image`, else the first of its `images`.
+const leadOf = c => (typeof c?.image === 'string' ? c.image : (Array.isArray(c?.images) ? c.images.find(x => typeof x?.image === 'string')?.image : null));
+const nameWords = s => String(s ?? '').replace(IMAGE_END, '').replace(/[-_.]+/g, ' ');
+const PAIR = /\b(?:before|after|pairs?)\b/i;
+
+// A before and after in one file: two sides of one screen. Its label is drawn above each side, so the top strip (TOP of the rows) of
+// the two sides differs; an unlabeled pair of one screen shows the same app header on both sides (measured: 0.000 for the three
+// unlabeled pairs of round 1, 0.098 or more for the three labeled ones of round 3). A picture at least WIDE_PAIR times wider than
+// high whose sides share that strip and are close overall is a pair without labels, whatever its file is called.
+// Documented misses: a pair whose only change sits in its top strip reads as labeled; a pair in a JPEG or WebP is not read.
+const TOP = 0.06, WIDE_PAIR = 1.6, SIDES_CLOSE = 0.3;
+
+// The faults of a look question's pictures, each a line for the agent: two options alike, a before and after that look the same,
+// and a before and after that does not say which side is which. `bytesOf(ref)`: the picture's bytes, or null; `nameOf(ref)`: its
+// file name.
+export function lookFaults(choices = [], bytesOf, nameOf = () => '') {
+  const memo = new Map();
+  const read = ref => { if (!memo.has(ref)) memo.set(ref, grayOf(bytesOf(ref))); return memo.get(ref); };
+  const whole = new Map(), grid = ref => { if (!whole.has(ref)) { const g = read(ref); whole.set(ref, g && gridOf(g)); } return whole.get(ref); };
+  const same = (a, b) => a === b || (grid(a) && grid(b) ? apart(grid(a), grid(b)) < ALIKE : false);
+  const list = (choices ?? []).filter(c => c && typeof c === 'object');
+  const out = [];
+  const leads = list.map(c => [c.label, leadOf(c)]).filter(([, r]) => r);
+  for (let i = 0; i < leads.length; i++) for (let j = i + 1; j < leads.length; j++)
+    if (same(leads[i][1], leads[j][1])) out.push(`the pictures of "${leads[i][0]}" and "${leads[j][0]}" show the same thing`);
+  for (const c of list) {
+    const shot = l => (c.images ?? []).find(s => typeof s?.image === 'string' && String(s.label ?? '').trim().toLowerCase() === l)?.image;
+    const [before, after] = [shot('before'), shot('after')];
+    if (before && after) { if (same(before, after)) out.push(`the Before and After of "${c.label}" show the same thing`); continue; }
+    const g = typeof c.image === 'string' ? read(c.image) : null;
+    if (!g) continue;
+    const m = g.width >> 1, sides = apart(gridOf(g, 0, m), gridOf(g, m, g.width)), heads = apart(gridOf(g, 0, m, TOP), gridOf(g, m, g.width, TOP));
+    const named = PAIR.test(nameWords(nameOf(c.image))) || /\bbefore\b[^.]{0,40}\bafter\b/i.test(words(c));
+    if (!named && !(g.width >= WIDE_PAIR * g.height && heads < 0.03 && sides < SIDES_CLOSE)) continue;
+    if (sides < ALIKE) out.push(`the two sides of the before and after picture of "${c.label}" show the same thing`);
+    if (heads < 0.03) out.push(`the before and after picture of "${c.label}" does not say which side is which`);
+  }
+  return out;
+}
+
+export const ASK_ALIKE = faults => `The owner cannot tell the pictures of your look question apart: ${faults.join('; ').slice(0, 1500)}. ` +
+  'Do not ask it this way. Draw each option as its own, clearly different design, in the same scene, so the difference shows at a glance; drop an option that is not different. ' +
+  'In a before and after picture, write "Before: <what it shows>" above the left side and "After: <the option>" above the right side, in large letters inside the picture. ' +
+  'Then ask your question again (status blocked), with the new pictures.';

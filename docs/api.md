@@ -447,7 +447,9 @@ or a list of lines that back it. A question without both is refused, so a bare a
 questions may lack them. Older questions may hold choices as plain strings; read a string as its label. A choice may
 carry one picture in `image`, or several in `images`: `[{ "label": "Add", "image": "<sha-256>" }, { "label": "Held", "image": "<sha-256>" }]`,
 one for each screen or state, returned in the order the agent gave them; draw each from `GET /api/blobs/:hash` under its label. An
-agent's picture more than 4 times wider than high (several screens stitched into one strip) is sent back once, to be split. An attachment is a blob:
+agent's picture more than 4 times wider than high (several screens stitched into one strip) is sent back once, to be split. A pick-one
+question whose option pictures look the same, or whose before and after looks the same or does not say which side is which, is sent
+back to its agent and never posted (twice; a third such question fails the step). An attachment is a blob:
 show it from `GET /api/blobs/:hash`. Pictures are never inline in `text`. The tracker comment and chat post of a
 question link each attachment at `webhooks.publicUrl` when it is set, else at the engine's local address.
 An agent that ends blocked names its attachments as file paths in its worktree (`"attachments": ["shot.png"]` in

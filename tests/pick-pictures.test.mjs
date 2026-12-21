@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
@@ -9,6 +9,7 @@ import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { createApi } from '../src/api.mjs';
 import { CONTRACT, parseResult } from '../adapters/agent/result.mjs';
+import { lookFaults } from '../src/pictures.mjs';
 
 const RUNBOOK = { id: 'audit', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
 const finding = more => ({ key: 'footer-gap', title: 'The footer overlaps the text', problem: 'Impact: a line is hidden on a phone.', ...more });
@@ -142,4 +143,46 @@ test('the result line keeps a choice\'s images, and the contract tells agents ne
   const r = parseResult(`RESULT: ${JSON.stringify({ status: 'blocked', result: 'q', choices: [{ label: 'Badge', images: [{ label: 'Add', image: 'add.png' }] }] })}`);
   assert.deepEqual(r.choices[0].images, [{ label: 'Add', image: 'add.png' }]);
   assert.match(CONTRACT, /one file for each screen or state, never a contact sheet or a stitched strip/);
+});
+
+// The three rounds of one layout question of 2026-12-20, each option's picture made gray and 192 px wide (no text can be read in
+// them): round 1 drew one layout three times as unlabeled before and after pairs, round 2 drew two options that look the same, and
+// round 3 drew three different layouts with Before and After written on each side. A pixel comparison tells all three apart.
+const ROUNDS = join(import.meta.dirname, 'fixtures', 'look-rounds');
+const round = n => [1, 2, 3].map(i => `round${n}-option${i}${n === 3 ? '-pair' : ''}.png`);
+const asLook = files => files.map((image, i) => ({ label: `Option ${i + 1}`, description: `Layout ${i + 1}: the posts of the day show in a new place.`, image }));
+const fromRounds = ref => readFileSync(join(ROUNDS, ref));
+
+test('the pictures of the 2026-12-20 layout question: rounds 1 and 2 are refused, round 3 passes', () => {
+  const one = lookFaults(asLook(round(1)), fromRounds, ref => ref);
+  assert.ok(one.includes('the pictures of "Option 1" and "Option 2" show the same thing'), one.join('; '));
+  assert.ok(one.includes('the before and after picture of "Option 1" does not say which side is which'), 'an unlabeled pair is found by its pixels, whatever its file is called');
+  assert.deepEqual(lookFaults(asLook(round(2)), fromRounds, ref => ref), ['the pictures of "Option 1" and "Option 2" show the same thing']);
+  assert.deepEqual(lookFaults(asLook(round(3)), fromRounds, ref => ref), []);
+  assert.deepEqual(lookFaults([{ label: 'A', image: 'x.png' }, { label: 'B', image: 'x.png' }], () => null), ['the pictures of "A" and "B" show the same thing'], 'one file on two options');
+  assert.deepEqual(lookFaults(asLook(round(3)), () => Buffer.from('no picture')), [], 'a picture that cannot be read is not compared');
+  const twice = [{ label: 'A', images: [{ label: 'Before', image: round(2)[0] }, { label: 'After', image: round(2)[1] }] }];
+  assert.deepEqual(lookFaults(twice, fromRounds), ['the Before and After of "A" show the same thing']);
+});
+
+test('a look question whose options look the same goes back to the build, and the owner sees only the different one', async () => {
+  const look = n => blocked(asLook(round(n)));
+  const { db, go, dir, heard } = setup(look(1), look(2), look(3));
+  for (const n of [1, 2, 3]) for (const f of round(n)) copyFileSync(join(ROUNDS, f), join(dir, f));
+  assert.equal((await go()).state, 'waiting');
+  assert.deepEqual(db.entries('A', 'instruction').filter(x => x.key.startsWith('ask-alike:')).map(x => x.key.split(':').at(-1)), ['0', '1'], 'rounds 1 and 2 went back to the build; round 3 did not');
+  assert.match(heard[1], /cannot tell the pictures of your look question apart: the pictures of "Option 1" and "Option 2" show the same thing.*does not say which side is which/);
+  assert.match(heard[2], /the pictures of "Option 1" and "Option 2" show the same thing/);
+  assert.equal(db.entries('A', 'question').length, 1, 'only round 3 reached the owner');
+  assert.equal(db.openQuestion('A').body.choices.length, 3);
+  const stuck = setup(look(2), look(2), look(2));
+  for (const f of round(2)) copyFileSync(join(ROUNDS, f), join(stuck.dir, f));
+  const r = await stuck.go();
+  assert.equal(r.state, 'failed', 'a third alike question fails the step, never reaches the owner');
+  assert.equal(stuck.db.entries('A', 'question').length, 0);
+});
+
+test('the contract tells agents to label each side of a before and after and to draw different options', () => {
+  assert.match(CONTRACT, /"Before: <what it shows>" and "After: <the option>" written above each side inside the picture/);
+  assert.match(CONTRACT, /compares the option pictures and sends back/);
 });
