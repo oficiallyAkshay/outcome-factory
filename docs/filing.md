@@ -43,6 +43,9 @@ for each part ([file](reference/file.md)).
   first tickets, and a ticket the engine files itself never counts toward a line.
 - **Its work stream.** The tickets' repositories pick the work stream: the one whose repositories hold them all. `stream`
   in the outcome picks one by its id instead.
+- **Its team.** A new outcome with no parent, and all its tickets, go in the tracker team that holds most of its work
+  stream's outcomes. A work stream with no outcome yet uses the first team of the tracker settings. A plan with `into` or
+  `outcome.parent` keeps that ticket's team. The labels the check reads are that team's, and the receipt names the team.
 - **Into an open outcome.** To add tickets to an outcome that exists, send `"into": "<outcome id>"` in place of `outcome` and `fates`. The tickets
   go under that outcome, in its team, by the same rules; `line` counts the outcome's Done-when lines (1 is the first), and a ticket's
   title ends with its line's key. Small fixes go this way into the Nit fixes outcome.
@@ -97,7 +100,7 @@ same plan sent again files nothing twice, so a run that a tracker error stopped 
 ## 3. Read the receipt
 
 ```text
-done  outcome OSS-40  Parent: you see why a ticket is not running
+done  outcome OSS-40  team OSS  Parent: you see why a ticket is not running
 done  ticket OSS-41  line 1  app  Draw the wait wire
 done  ticket OSS-42  line 2  app  Show the open question  (waits on OSS-41)
 done  fate OSS-12 keep

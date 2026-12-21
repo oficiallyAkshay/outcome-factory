@@ -12,7 +12,7 @@ import { crossingOf, crossingAdvice } from './ring.mjs';
 import { headBody, doneSection } from './outcome-file.mjs';
 import { proofsFaults, writeProofs } from './proof-write.mjs';
 import { privateWords, screenText } from './screen.mjs';
-import { ended, isGate, isOpenOutcome, holdsAsBlocker } from './board-facts.mjs';
+import { ended, isGate, isOutcome, isOpenOutcome, holdsAsBlocker } from './board-facts.mjs';
 
 export { isOpenOutcome };
 
@@ -52,6 +52,30 @@ export function shapePlan(plan) {
   return { into, title: text(o.title), body: headBody(o.goal, lines), lines, proofs, stream: text(o.stream) || null, parent: text(o.parent) || null,
     repo: repos.length === 1 ? repos[0] : null, noRepo: repos.length > 1, tickets,
     fates: (into || !Array.isArray(plan?.fates) ? [] : plan.fates).map(f => ({ outcome: text(f?.outcome), fate: text(f?.fate), why: text(f?.why) })) };
+}
+
+// The new outcome of a shaped plan as the board would read it, before it has a tracker id.
+const planOutcome = (p, parentJob) => ({ id: PLAN_OUTCOME, title: p.title, body: p.body, job: parentJob, parent: p.parent, repo: p.repo, intent: 'open',
+  labels: [...(p.stream ? [`stream:${p.stream}`] : []), ...(p.repo ? [`repo:${p.repo}`] : [])] });
+
+// A ticket's tracker team: its stored team, else its id's prefix (OSS-12 is in team OSS).
+export const teamOf = t => t?.team ?? /^([A-Za-z][A-Za-z0-9]*)-\d/.exec(String(t?.id ?? ''))?.[1] ?? null;
+
+// The team a plan files in. A plan with `into` or `outcome.parent` keeps that ticket's team. A new outcome with no parent goes to
+// the team that holds most of its work stream's outcomes (the first such team on a tie); a stream with no outcome yet gives
+// null, and the tracker then uses the first team of its settings. ctx: streamsFor, inStream and parentJob as checkPlan reads them.
+export function planTeam(db, plan, { streamsFor = () => () => null, inStream = () => [], parentJob = 'review' } = {}) {
+  const p = shapePlan(plan), held = p.into || p.parent;
+  if (held) return teamOf(db.ticket(held));
+  const o = planOutcome(p, parentJob), stream = streamsFor(o, [])(o)?.id;
+  const count = new Map();
+  for (const id of stream ? inStream(stream) : []) {
+    const t = db.ticket(id), team = isOutcome(db, t, parentJob) ? teamOf(t) : null;
+    if (team) count.set(team, (count.get(team) ?? 0) + 1);
+  }
+  let best = null;
+  for (const [team, n] of count) if (!best || n > count.get(best)) best = team;
+  return best;
 }
 
 // The order to file the tickets in: each after the plan tickets it waits on. A ring among them is a fault, never filed.
@@ -103,8 +127,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   else if (above && (closed(above) || isGate(above))) fault(PLAN_OUTCOME, 'plan', `the parent ${p.parent} is ${isGate(above) ? 'a question, not work' : 'closed'}: file under an open outcome, or with no parent`);
   const home = p.into && db.ticket(p.into);
   if (p.into && !isOpenOutcome(db, home, parentJob)) fault(p.into, 'plan', `${p.into} is no open outcome`);
-  const outcome = home || { id: PLAN_OUTCOME, title: p.title, body: p.body, job: parentJob, parent: p.parent, repo: p.repo, intent: 'open',
-    labels: [...(p.stream ? [`stream:${p.stream}`] : []), ...(p.repo ? [`repo:${p.repo}`] : [])] };
+  const outcome = home || planOutcome(p, parentJob);
   const tickets = p.tickets.map(t => ({ id: planId(t.key), title: t.title, body: t.body, job: defaultJob, parent: outcome.id, outcome: outcome.id,
     repo: t.repo, labels: t.repo ? [`repo:${t.repo}`] : [], line: t.line, intent: 'open', blockers: t.blockers }));
   const streamOf = streamsFor(outcome, tickets);
@@ -141,13 +164,14 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   return { key, ok: !faults.length, faults, notes: [...checked.notes, ...seen], shaped: p, order: ordered };
 }
 
-// The receipt: each row of the plan as done or not done, each ticket's id, and what the first ticket waits on.
-function receipt(key, p, got, error = null) {
+// The receipt: each row of the plan as done or not done, each ticket's id, the outcome's team, and what the first ticket waits on.
+function receipt(key, p, got, error = null, db = null) {
   const id = k => got.tickets.get(k) ?? null;
   const waitsOn = t => [...t.blockers.map(b => id(b) ?? (p.tickets.some(x => x.key === b) ? null : b)).filter(Boolean),
     ...p.fates.filter(f => f.fate === 'blocks').map(f => f.outcome)];
+  const team = got.outcome ? teamOf(db?.ticket(got.outcome) ?? { id: got.outcome }) : null;
   const rows = [
-    { row: 'outcome', title: p.title, id: got.outcome, done: !!got.outcome },
+    { row: 'outcome', title: p.title, id: got.outcome, done: !!got.outcome, ...(team ? { team } : {}) },
     ...p.tickets.map(t => ({ row: 'ticket', key: t.key, title: t.title, line: t.line, repo: t.repo, id: id(t.key), done: !!id(t.key), waitsOn: waitsOn(t) })),
     ...p.fates.map(f => ({ row: 'fate', outcome: f.outcome, fate: f.fate, done: got.fates.has(f.outcome), ...(f.defaulted ? { defaulted: true } : {}) })),
   ];
@@ -169,7 +193,7 @@ export async function fileFiling(db, adapters, plan, ctx = {}) {
     // The outcome. With no parent there is no ticket to hold its 'made' record, so the engine's own record holds it.
     got.outcome = p.into ?? db.kv(`${K}:outcome`) ?? await fileChild(db, adapters, p.parent, { key: `${K}:outcome`, title: p.title, body: p.body, job: tracker?.parentJob ?? 'review',
       ...(p.repo ? { repo: p.repo } : {}), ...(p.noRepo ? { noRepo: true } : {}), ...(p.stream ? { stream: p.stream } : {}),
-      blockers: p.fates.filter(f => f.fate === 'blocks').map(f => f.outcome), session: true });
+      ...(!p.parent && ctx.teamFrom ? { teamFrom: ctx.teamFrom } : {}), blockers: p.fates.filter(f => f.fate === 'blocks').map(f => f.outcome), session: true });
     db.kv(`${K}:outcome`, got.outcome);
     // Its typed proofs, through the one proof writer: a line that holds a proof already (an earlier send) keeps it.
     const lines = db.lines(got.outcome), todo = p.proofs.filter(x => !lines.find(l => l.line === x.line)?.proof);
@@ -183,9 +207,9 @@ export async function fileFiling(db, adapters, plan, ctx = {}) {
       got.fates.add(f.outcome);
     }
   } catch (e) {
-    return { status: 'partial', faults: e.faults ?? [], notes: c.notes, receipt: receipt(c.key, p, got, String(e.message ?? e).slice(0, 300)) };
+    return { status: 'partial', faults: e.faults ?? [], notes: c.notes, receipt: receipt(c.key, p, got, String(e.message ?? e).slice(0, 300), db) };
   }
-  return { status: 'filed', faults: [], notes: c.notes, receipt: receipt(c.key, p, got) };
+  return { status: 'filed', faults: [], notes: c.notes, receipt: receipt(c.key, p, got, null, db) };
 }
 
 // The receipt as lines a person reads (`outcome-factory file`).
@@ -195,7 +219,7 @@ export function receiptText({ faults = [], notes = [], receipt: r }) {
   for (const n of notes) out.push(`note ${n.ticket}: ${n.text}`);
   for (const row of r.rows) {
     const mark = row.done ? 'done' : 'not done';
-    if (row.row === 'outcome') out.push(`${mark}  outcome ${row.id ?? '-'}  ${row.title}`);
+    if (row.row === 'outcome') out.push(`${mark}  outcome ${row.id ?? '-'}${row.team ? `  team ${row.team}` : ''}  ${row.title}`);
     else if (row.row === 'ticket') out.push(`${mark}  ticket ${row.id ?? '-'}  line ${row.line ?? '-'}  ${row.repo ?? '-'}  ${row.title}${row.waitsOn.length ? `  (waits on ${row.waitsOn.join(', ')})` : ''}`);
     else out.push(`${mark}  fate ${row.outcome} ${row.fate}${row.defaulted ? ' (by default: the plan names no fate)' : ''}`);
   }
