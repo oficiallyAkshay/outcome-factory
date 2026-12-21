@@ -20,6 +20,7 @@
  "strays":{"x-reload":"live","type":"object","additionalProperties":false,"properties":{"everyHours":{"type":"number","exclusiveMinimum":0,"maximum":500}}},
  "pullEverySeconds":{"x-reload":"live","type":"number","minimum":1,"maximum":2000000},
  "githubPollSeconds": { "type": "integer", "minimum": 0, "default": 30, "x-reload": "boot", "description": "How often the engine reads GitHub for the pull requests, CI runs and releases a waiting proof names; 0 turns it off." },
+ "proofCanary": { "type": "object", "additionalProperties": false, "required": ["repo"], "x-reload": "boot", "properties": { "repo": { "type": "string", "minLength": 3, "maxLength": 200 }, "stream": { "type": "string", "minLength": 1, "maxLength": 100 } }, "description": "A private throwaway repository (also in adapters.repos): the live proof canary runs there once after each engine update, in this work stream (default OF-System), and raises an alarm on a failure." },
  "pullBackoffSeconds":{"x-reload":"live","type":"number","minimum":0,"maximum":2000000,"default":30},
  "pullBackoffMaxMinutes":{"x-reload":"live","type":"number","exclusiveMinimum":0,"maximum":30000,"default":15},
  "learn":{"x-reload":"live","type":"object","additionalProperties":false,"properties":{"everyHours":{"type":"number","exclusiveMinimum":0,"maximum":500},"max":{"type":"integer","minimum":1,"maximum":1000}}},

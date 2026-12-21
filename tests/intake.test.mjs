@@ -39,10 +39,8 @@ const prClosed = {
 };
 const checkDone = {
   action: 'completed', repository, sender: { login: 'bot' },
-  check_run: { id: 555, name: 'gate', status: 'completed', conclusion: 'success', head_sha: 'def456',
-    html_url: 'https://github.com/acme/app/runs/555', started_at: '2026-12-07T11:50:00Z', completed_at: '2026-12-07T11:55:00Z',
-    check_suite: { id: 44, head_branch: 'eng-12-fix-login' },
-    pull_requests: [{ number: 7, head: { ref: 'eng-12-fix-login', sha: 'def456' }, base: { ref: 'main' } }] },
+  workflow_run: { id: 555, name: 'gate', run_attempt: 1, conclusion: 'success', head_sha: 'def456', head_branch: 'eng-12-fix-login', display_title: 'Fix login',
+    html_url: 'https://github.com/acme/app/actions/runs/555', updated_at: '2026-12-07T11:55:00Z', pull_requests: [{ number: 7 }] },
 };
 
 test('a signature checks only with the right secret and the exact body', () => {
@@ -77,14 +75,14 @@ test('a Linear comment webhook makes no event, and an unknown type none either',
 test('a merged pull request and a finished check become events on the ticket in the branch', () => {
   const m = fromGithub('pull_request', prClosed);
   assert.deepEqual(m, { key: 'github:acme/app#7:merged', source: 'github', type: 'pr.merged', ticket: 'ENG-12',
-    payload: { repo: 'acme/app', number: 7, sha: 'abc123', branch: 'eng-12-fix-login', url: 'https://github.com/acme/app/pull/7' } });
+    payload: { repo: 'acme/app', number: 7, sha: 'abc123', branch: 'eng-12-fix-login', url: 'https://github.com/acme/app/pull/7', at: Date.parse(prClosed.pull_request.merged_at) } });
   assert.equal(fromGithub('pull_request', { ...prClosed, pull_request: { ...prClosed.pull_request, merged: false } }), null);
-  const c = fromGithub('check_run', checkDone);
-  assert.equal(c.key, 'github:acme/app:check:555:success');
+  const c = fromGithub('workflow_run', checkDone);
+  assert.equal(c.key, 'github:acme/app:run:555:1');
   assert.equal(c.type, 'check.finished');
   assert.equal(c.ticket, 'ENG-12');
   assert.deepEqual(c.payload.prs, [7]);
-  assert.equal(fromGithub('check_run', { ...checkDone, action: 'created' }), null);
+  assert.equal(fromGithub('workflow_run', { ...checkDone, action: 'created' }), null);
   assert.equal(fromGithub('ping', { zen: 'x' }), null);
 });
 

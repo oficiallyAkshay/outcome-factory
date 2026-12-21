@@ -568,28 +568,25 @@ export const ticketOf = (prefix = 'of/') => (branch, ...texts) => {
   return null;
 };
 
+// The stored event of each GitHub object. The webhook door and the poll (src/github-poll.mjs) both build theirs here, so the same
+// merge, run or release seen by both is one event.
+const stored = (at, more) => ({ ...more, source: 'github', payload: { ...more.payload, ...(at ? { at: Date.parse(at) } : {}) } });
+export const prEvent = (repo, p, ticketFor) => stored(p.merged_at, { key: `github:${repo}#${p.number}:merged`, type: 'pr.merged', ticket: ticketFor(p.head?.ref, p.title),
+  payload: { repo, number: p.number, sha: p.merge_commit_sha, branch: p.head?.ref, url: p.html_url } });
+export const runEvent = (repo, r, ticketFor) => stored(r.updated_at, { key: `github:${repo}:run:${r.id}:${r.run_attempt ?? 1}`, type: 'check.finished', ticket: ticketFor(r.head_branch, r.display_title),
+  payload: { repo, name: r.name, path: r.path, conclusion: r.conclusion, sha: r.head_sha, branch: r.head_branch, prs: (r.pull_requests ?? []).map(p => p.number), url: r.html_url } });
+export const releaseEvent = (repo, r) => stored(r.published_at, { key: `github:${repo}:release:${r.id}`, type: 'release.published', ticket: null,
+  payload: { repo, tag: r.tag_name, url: r.html_url } });
+
 export function githubHook({ prefix = 'of/' } = {}) {
   const ticketFor = ticketOf(prefix);
   return {
     name: 'github', signature: h => h['x-hub-signature-256'],
     event(body, { headers }) {
       const kind = headers['x-github-event'], repo = body?.repository?.full_name;
-      if (kind === 'pull_request' && body.action === 'closed' && body.pull_request?.merged) {
-        const pr = body.pull_request;
-        return { key: `github:${repo}#${pr.number}:merged`, source: 'github', type: 'pr.merged', ticket: ticketFor(pr.head?.ref, pr.title),
-          payload: { repo, number: pr.number, sha: pr.merge_commit_sha, branch: pr.head?.ref, url: pr.html_url } };
-      }
-      if (kind === 'check_run' && body.action === 'completed') {
-        const c = body.check_run;
-        const prs = (c.pull_requests ?? []).map(p => p.number);
-        const branch = c.pull_requests?.[0]?.head?.ref ?? c.check_suite?.head_branch;
-        return { key: `github:${repo}:check:${c.id}:${c.conclusion}`, source: 'github', type: 'check.finished', ticket: ticketFor(branch),
-          payload: { repo, name: c.name, conclusion: c.conclusion, sha: c.head_sha, branch, prs, url: c.html_url } };
-      }
-      if (kind === 'release' && body.action === 'published') {
-        const r = body.release;
-        return { key: `github:${repo}:release:${r?.id}`, source: 'github', type: 'release.published', ticket: null, payload: { repo, tag: r?.tag_name, url: r?.html_url } };
-      }
+      if (kind === 'pull_request' && body.action === 'closed' && body.pull_request?.merged) return prEvent(repo, body.pull_request, ticketFor);
+      if (kind === 'workflow_run' && body.action === 'completed') return runEvent(repo, body.workflow_run, ticketFor);
+      if (kind === 'release' && body.action === 'published') return releaseEvent(repo, body.release ?? {});
       return null;
     },
   };
