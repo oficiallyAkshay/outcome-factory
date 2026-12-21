@@ -12,7 +12,7 @@ import { writeProofs } from './proof-write.mjs';
 import { answer } from './questions.mjs';
 import { LOOSEN } from './proof-why.mjs';
 
-const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15);
+const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 20, 15);
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] }; // the outcome's own review waits beside the check
 const SRC = { type: 'metric', provider: 'scratch', name: 'reads' };
 const HOURLY = { type: 'clock', every: 1, unit: 'hours' };
@@ -234,6 +234,38 @@ export const CASES = [
       await w.pass();
       expect(w.reads()[1]?.outputs.due.proofs.map(p => p.line).join() === '2', '"proof met" did not wake the chained proof');
       expect(w.line(2).state === 'met', 'the chained proof was not counted');
+      return w;
+    } },
+  { name: 'a chained proof missed once and locked by a ticket another step filed is checked once at the unlock',
+    async run(make) {
+      const w = make({ lines: ['Reads arrive [reads]', 'Readers return [returns]'], proofs: { 1: typed({ number: 1 }), 2: typed({ number: 5, trigger: { type: 'event', event: 'proof-met', line: 'reads' } }) },
+        read: () => ({ value: 1 }), why: () => [{ line: 2, pick: 'not-yet', reason: 'readers come back over the week' }] });
+      await w.pass();
+      await w.later(HOUR);
+      await w.pass();
+      expect(w.reads().length === 2 && w.line(2).state !== 'met', `the chained proof was not read once and missed (${w.reads().length} reads)`);
+      build(w.db, 'R1', 2); // the outcome's review files the fix, not the why step
+      await w.later(HOUR);
+      close(w.db, 'R1');
+      await w.later(MIN);
+      expect(w.reads().length === 3, `the proof was not checked at the unlock (${w.reads().length} reads)`);
+      await w.later(HOUR);
+      expect(w.reads().length === 3, 'the proof was checked again before a day passed');
+      return w;
+    } },
+  { name: 'a first miss on a chained proof runs the why step, and "not yet" checks it again one day later',
+    async run(make) {
+      const w = make({ lines: ['Reads arrive [reads]', 'Readers return [returns]'], proofs: { 1: typed({ number: 1 }), 2: typed({ number: 5, trigger: { type: 'event', event: 'proof-met', line: 'reads' } }) },
+        read: () => ({ value: 1 }), why: () => [{ line: 2, pick: 'not-yet', reason: 'readers come back over the week' }] });
+      await w.pass();
+      await w.later(HOUR);
+      await w.pass();
+      expect(w.whys().length === 1 && w.whys()[0].outputs.count?.red?.[0]?.state === 'missed', 'the first miss did not run the why step');
+      const reads = w.reads().length;
+      await w.later(DAY - HOUR);
+      expect(w.reads().length === reads, 'the proof was checked again before a day passed');
+      await w.later(HOUR);
+      expect(w.reads().length === reads + 1, '"not yet" did not check the proof again one day later');
       return w;
     } },
 ];

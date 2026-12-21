@@ -178,3 +178,18 @@ test('red is not met, a check-in that misses after the one before met, or unread
   db.markLine('G', 1, { state: 'locked', reason: 'waits', lock: 1 });
   assert.deepEqual(redOf(db, 'G', got({ unread: true })), [], 'a locked proof is never red');
 });
+
+test('a miss on a chained proof whose "proof met" already happened is red: nothing would check it again', async () => {
+  const { redOf } = await import('../src/proof-why.mjs');
+  const db = open(':memory:', { now: () => T0 });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
+  db.setTypedProof('G', 2, { ...ERRORS, trigger: { type: 'event', event: 'proof-met', line: 'reads' } });
+  const got = new Map([[2, { value: 10 }]]);
+  assert.deepEqual(redOf(db, 'G', got), [], 'its event has not come: it can still wake the proof');
+  db.addEvent({ key: 'engine:proof.met:G:reads', source: 'engine', type: 'proof.met', ticket: 'G', payload: { line: 1, key: 'reads' } }, { handled: true });
+  const [r, ...more] = redOf(db, 'G', got);
+  assert.equal(more.length, 0);
+  assert.equal(r.state, 'missed');
+  assert.match(r.reason, /gave 10, which misses the target, and its trigger \("proof met" of reads\) cannot come again/);
+  assert.deepEqual(redOf(db, 'G', new Map([[2, { value: 0 }]])), [], 'a check-in that meets is not red');
+});

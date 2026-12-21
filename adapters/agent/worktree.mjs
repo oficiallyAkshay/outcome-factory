@@ -1,7 +1,8 @@
 // One git worktree per run, on one branch per ticket (<prefix><ticket>). A retry or a redo is a new run on the same
 // branch, so it updates the same pull request instead of opening a second one. Close keeps the branch, which holds the
 // work while its pull request is open.
-import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { exec } from '../exec.mjs';
 import { isShortFault } from '../../src/error-kind.mjs';
@@ -56,6 +57,18 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     await git('config', 'extensions.worktreeConfig', 'true');
     await run('git', ['-C', path, 'config', '--worktree', 'user.name', BOARD_NAME]);
     await run('git', ['-C', path, 'config', '--worktree', 'user.email', BOARD_EMAIL]);
+    await ignoreOwn(path);
+  }
+
+  // A run's own notes (.proof/) and its reports for the owner (.report/) are never committed, in any repository: the worktree's own
+  // excludes file ignores them, so `git add .` passes them by and no repository has to change. It keeps the person's global ignores.
+  async function ignoreOwn(path) {
+    const own = join(resolve(path, String(await run('git', ['-C', path, 'rev-parse', '--absolute-git-dir'])).trim()), 'of-exclude');
+    const set = String(await run('git', ['-C', path, 'config', '--global', '--path', 'core.excludesFile']).catch(() => '')).trim();
+    let theirs = '';
+    try { theirs = readFileSync(set || join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'git', 'ignore'), 'utf8'); } catch {}
+    writeFileSync(own, `${theirs}${theirs && !theirs.endsWith('\n') ? '\n' : ''}/.proof/\n/${REPORT_FOLDER}/\n`);
+    await run('git', ['-C', path, 'config', '--worktree', 'core.excludesFile', own]);
   }
 
   // An unfinished run keeps its uncommitted edits as a WIP commit on the ticket branch. A failure must not lose the
