@@ -58,6 +58,9 @@ export const repoLabels = t => (t.labels ?? []).filter(n => String(n).startsWith
 export const TWO_REPOS_TEXT = names => `held: it has ${names.length} repo labels (${names.join(', ')}). Keep one, or file one ticket per repository`;
 export function holdReason(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return { code: 'stage', text: `stage is ${t.stage}` };
+  // A ticket that is not in the connected tracker starts nothing until src/off-tracker.mjs has filed it there and closed it here.
+  const tracker = ctx ? ctx.tracker : db.tracker?.();
+  if (tracker && t.source !== tracker) return { code: 'tracker', text: `held: it is not in ${tracker}; the engine files it there` };
   const sign = signOf(t, id => (ctx ? ctx.byId.get(id) : db.ticket(id)), id => (ctx ? ctx.kids.get(id) ?? [] : db.children(id)), ctx?.signs);
   if (sign) return { code: 'signed', text: sign === t.id ? 'held: a stop sign is on it' : `held: the stop sign on ${sign}`, sign };
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
@@ -411,6 +414,7 @@ export function holdContext(db, all = db.tickets()) {
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
   ctx.noRepo = new Set(db.keyed('norepo:').map(e => e.ticket));
+  ctx.tracker = db.tracker?.() ?? null;
   ctx.kids = view?.kids ?? new Map();
   if (!view) for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
   return ctx;

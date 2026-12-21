@@ -32,6 +32,7 @@ import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { checkBrowser } from '../src/signed-in-browser.mjs';
 import { settleStrays } from '../src/strays.mjs';
+import { fileOffTracker } from '../src/off-tracker.mjs';
 import { checkReleases, RELEASE_READ_MINUTES } from '../src/release-wait.mjs';
 import { createFaults } from '../src/faults.mjs';
 import { restartEngine, stopEngine } from '../src/restart.mjs';
@@ -83,6 +84,9 @@ async function bootOne(cfg) {
   b = { cfg, pinned: cfg, booted: cfg, code, waits, db, adapters, rules, ctl, proc, hooks, hooked: !!hooks, repos, setRepos };
   restartNeeded(db, []); // a start applies every key
   moveLists(db, cfg);
+  // A board ticket that is not in the connected tracker is filed there now, and its copy closed (src/off-tracker.mjs).
+  try { for (const m of await fileOffTracker(db, adapters.tracker, { prefix: adapters.agent?.branchPrefix })) console.log(new Date().toISOString(), m.to ? `${m.from} filed in the tracker as ${m.to}` : `${m.from} not filed in the tracker: ${m.error}`); }
+  catch (e) { console.error(`tickets not in the tracker not checked: ${e.message}`); }
   return b;
 }
 
@@ -170,6 +174,8 @@ const commands = {
       if (!sent) {
         const db = open(cfg.db);
         try {
+          // An outside tracker connected: the goal is filed there first, which only the serving engine does. Nothing is stored here.
+          if (db.tracker()) throw new Error(`no engine serves, and a goal is filed in ${db.tracker()} first: start it (outcome-factory serve) and send the goal again; nothing is stored`);
           t = planGoal(db, { text, repo: o.repo?.[0] ?? null }, { repos: cfg.adapters.repos });
           db.addEvent({ key: `goal:${t.id}`, source: 'cli', type: 'goal', ticket: t.id, payload: { text: t.body, repo: t.repo } });
         } finally { db.close(); }
