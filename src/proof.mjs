@@ -210,7 +210,8 @@ export function readAfter(text) {
 //     first and last readings at least the window apart). A miss after the target held once fails the line and restarts the count;
 //     a miss before it ever held (the thing is not shipped yet) is not yet held, never failed.
 //   Reach, Happen: one reading past the target, or that shows it occurred. They have no deadline and never fail.
-// An unread sample (or one with no number) is a missing reading: it counts toward late, never toward failed. A Clock line is late
+// An unread sample (or one with no number) is a missing reading: it counts toward late, never toward failed. A skipped one (its work
+// stream is paused) counts neither way, and resets the late clock. A Clock line is late
 // when no read sample came within its period plus grace (it came when a look last returned it, `got`, not when its proof was made); an Event line is late when its newest sample is unread. Met stays met.
 export const STATES = ['needs proof', 'checking', 'met', 'failed', 'late'];
 // The grace after a Clock check's time before the line is late: a share of its period, at most GRACE_MS (owner, 2026-12-19: a line
@@ -241,7 +242,9 @@ export function lineState(spec, samples, now, { since = null, checking = false, 
   if (checking) return { state: 'checking', count, needed, reason: 'a review reads the proof now' };
   if (missed) return { state: 'failed', count, needed, reason: `the reading made ${iso(missed.made)} gave ${missed.value}, not ${spec.comparison} ${spec.number}` };
   if (!paused) {
-    const last = read.length ? Math.max(...read.map(heard)) : since;
+    // A check-in skipped on purpose (its work stream is paused) was heard: a line whose stream is off is never late for it.
+    const kept = [...read, ...all.filter(skipped)];
+    const last = kept.length ? Math.max(...kept.map(heard)) : since;
     if (period && last != null && now > Math.max(last, resumed) + period + grace) {
       return { state: 'late', count, needed, gap: last, reason: `no reading since ${iso(last)}; one was due every ${s.every} ${s.unit}${s.every > 1 ? 's' : ''}` };
     }
@@ -262,6 +265,7 @@ export function shortOfTarget(spec, samples) {
 }
 // When a read sample last came: the last look that returned it (`got`, src/db.mjs samples), never before its proof was made.
 const heard = x => Math.max(x.made, Number.isFinite(x.got) ? x.got : -Infinity);
+const skipped = x => typeof x?.skipped === 'string';
 
 // The first time after `now` a Clock schedule (readProof's trigger.schedule) falls, in UTC: daily and weekly at their HH:MM, every N
 // minutes, hours or days from now.
@@ -327,7 +331,7 @@ export function lineTree(lines) {
 // Takes the same samples and options as lineState.
 export function lateAt(spec, samples, { since = null, grace = graceOf(spec), resumed = 0 } = {}) {
   const s = spec?.trigger?.type === 'Clock' ? spec.trigger.schedule : null;
-  const last = (samples ?? []).filter(x => x?.unread !== true && typeof x?.value === 'number' && Number.isFinite(x.value)).reduce((m, x) => Math.max(m, heard(x)), -Infinity);
+  const last = (samples ?? []).filter(x => x?.unread !== true && ((typeof x?.value === 'number' && Number.isFinite(x.value)) || skipped(x))).reduce((m, x) => Math.max(m, heard(x)), -Infinity);
   const from = Number.isFinite(last) ? last : since;
   return s && from != null ? Math.max(from, resumed) + s.every * MS[s.unit] + grace + 1 : null;
 }
