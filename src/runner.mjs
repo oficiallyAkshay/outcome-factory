@@ -17,7 +17,7 @@ import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
 import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, needsOwner } from './build-findings.mjs';
 import { diagnose, fileFix } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 
@@ -454,9 +454,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             `${[doubt.length && ASK_SHOWS(doubt.map(f => f.title || f.key)), bare.length && ASK_AGAIN(bare.map(f => f.title || f.key)), (bare.length || single.length) && ASK_PAIR([...bare, ...single].map(f => f.title || f.key))].filter(Boolean).join(' ')} Your list was: ${JSON.stringify(found.map(({ picture, pictures, image, images, text, plain, ...f }) => ({ ...f, problem: plain ?? text }))).slice(0, 8000)}`,
             { note: JSON.stringify({ found, out: { status: 'done', result: String(out?.result ?? '').slice(0, 4000) }, shots }) })) continue;
           return await askPicks(found, out, shots);
-        } else if (found.length && step.kind === 'agent') {
+        } else if (found.length && step.kind === 'agent' && (gateFailed(out) || found.some(needsOwner))) {
           // A build's findings that are no pick are never dropped: each one the owner must rule on is asked on its own, and each other
-          // one is filed on the build's line, before the build closes (src/build-findings.mjs).
+          // one is filed on the build's line, before the build closes (src/build-findings.mjs). Only a report whose gate failed, or a
+          // finding left to the owner, files: any other findings list stays a note, so a filed ticket that lists findings again never
+          // files tickets of its own without end.
           const dir = found.some(f => f.image || f.images?.length) ? await dirOf() : null;
           const { asked, filed } = await askBuildFindings(db, adapters, rules, db.ticket(ticket.id) ?? ticket, dropCode(found).list.map(f => pictured(db, dir, f)));
           if (out && typeof out === 'object') out = { ...out, ...(asked.length ? { asked } : {}), ...(filed.length ? { filed } : {}) };

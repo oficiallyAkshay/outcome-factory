@@ -77,6 +77,14 @@ test('a finding that is not the owner\'s call becomes a build ticket on the same
   assert.equal(work[0].repo, 'desk');
 });
 
+test('a findings list with no Gate FAIL and no owner call files nothing, so a filed ticket never files more of its own', async () => {
+  const plain = { key: 'slow-list', title: 'Load the list in pages', problem: 'Current: the list loads 2,000 rows at once. Result: it takes 4 s. Expected: it loads 50 at a time.' };
+  const { db, go, gates } = setup(() => out([plain], 'Built the list. Gate: PASS.'));
+  assert.equal((await go('B-1#1')).state, 'done');
+  assert.equal(gates().length, 0);
+  assert.equal(db.children('O-1').filter(t => t.id !== 'B-1').length, 0);
+});
+
 test('a report with Gate FAIL and no findings list goes back once, then fails', async () => {
   const { go, calls } = setup(() => ({ status: 'done', result: 'Review done. Gate: FAIL.' }));
   const res = await go('B-1#1');
