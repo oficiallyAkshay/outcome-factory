@@ -167,6 +167,10 @@ test('the CLI sends a step that follows an earlier step\'s session its whole pro
   await cliAgent({ models: { build: 'opus', check: 'haiku' }, run: async (cmd, args) => { calls.push({ args }); return ok; } })
     .run({ step: { id: 'why', session: 'read' }, ticket: { id: 'G', title: 'g' }, outputs: {}, follows: 's1' });
   assert.deepEqual(calls[0].args.slice(-2), ['--model', 'opus'], 'the configured build model');
+  calls.length = 0;
+  await cliAgent({ run: async (cmd, args) => { calls.push({ args }); return ok; } })
+    .run({ step: { id: 'why', session: 'read' }, ticket: { id: 'G', title: 'g' }, outputs: {}, resume: 's1', instructions: ['Send the whole RESULT line again.'] });
+  assert.deepEqual(calls[0].args.slice(-4), ['--resume', 's1', '--model', 'default'], 'a send-back stays on the build model');
 });
 
 // The answer of run OSS-3325#proof-1797874184586-5 (2026-12-21), as its session gave it: the RESULT line goes through the real reader.

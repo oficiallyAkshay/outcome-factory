@@ -116,7 +116,8 @@ After each check and on each engine tick, a proof line carries `mark` (src/proof
 its state (`locked`, `waiting`, `met` or `not met`, from `proofState`), when counting began, and the check-in its count restarted after.
 A line already met is never checked again. Neither the mark nor the tick files a ticket or asks the owner: a proof the count leaves red
 (not met, a check-in that misses after the one before it met the target, or an unread check-in of this check) gets the proof check's why
-step (src/proof-why.mjs), in the same session, on the work stream's build model. It answers `why: [{ line, pick, reason, ticket?,
+step (src/proof-why.mjs), in the same session, on the work stream's build model (`models.build`, else `model`, else Claude's default:
+the CLI names it, so the resumed session does not keep the read step's small model). It answers `why: [{ line, pick, reason, ticket?,
 proof? }]`, one pick for each red proof: `not-yet` files nothing; `work` files one build ticket under the line (`ticket`: its title and
 body), which locks the proof until it is done, and the proof is checked again at once then; `unread` stores an unread check-in with the
 reason and files a ticket only when the same reason comes on the next why; `wrong` saves the corrected typed proof (`proof`) through
