@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compare, update, latest, updateHours, notesFeed, notesSince } from '../src/update.mjs';
+import { compare, update, latest, updateHours, notesFeed, notesSince, linkCommand } from '../src/update.mjs';
 import { periodic } from '../src/intake.mjs';
 import { serviceFile } from '../adapters/platform/index.mjs';
 
@@ -76,9 +76,11 @@ test('the services leave handed-over jobs running and tell the engine it is supe
 });
 
 // A release tarball whose bin/of.mjs is `bin`: a tiny engine that answers `init` and `serve --port 0` like the real one.
-const HEALTHY = `import { writeFileSync, mkdirSync } from 'node:fs'; import { createServer } from 'node:http';
+const HEALTHY = `#!/usr/bin/env node
+import { writeFileSync, mkdirSync } from 'node:fs'; import { createServer } from 'node:http';
 const [cmd, arg] = process.argv.slice(2);
 if (cmd === 'init') { mkdirSync(arg, { recursive: true }); writeFileSync(arg + '/outcome-factory.json', '{}'); }
+if (cmd === 'version') console.log('0.2.0');
 if (cmd === 'serve') { const s = createServer((q, r) => r.end(JSON.stringify({ version: '0.2.0' }))); s.listen(0, '127.0.0.1', () => console.log('api on http://127.0.0.1:' + s.address().port)); }`;
 async function tarball(bin = HEALTHY) {
   const { mkdtempSync, readFileSync, writeFileSync, mkdirSync } = await import('node:fs');
@@ -88,7 +90,7 @@ async function tarball(bin = HEALTHY) {
   const src = mkdtempSync(join(tmpdir(), 'of-pkg-'));
   mkdirSync(join(src, 'package', 'bin'), { recursive: true });
   writeFileSync(join(src, 'package', 'package.json'), JSON.stringify({ name: 'outcome-factory', version: '0.2.0', type: 'module' }));
-  writeFileSync(join(src, 'package', 'bin', 'of.mjs'), bin);
+  writeFileSync(join(src, 'package', 'bin', 'of.mjs'), bin, { mode: 0o755 }); // a release's bin/of.mjs is executable
   execFileSync('tar', ['-czf', join(src, 'p.tgz'), '-C', src, 'package']);
   const tgz = readFileSync(join(src, 'p.tgz'));
   return async url => (url.includes('api.github.com') ? release('v0.2.0')() : { ok: true, arrayBuffer: async () => tgz });
@@ -103,6 +105,29 @@ test('an app-managed engine unpacks the new version beside the old one and switc
   assert.deepEqual(r, { state: 'installed', version: '0.2.0' });
   assert.equal(readlinkSync(join(home, 'current')), '0.2.0');
   assert.equal(JSON.parse(readFileSync(join(home, 'current', 'package.json'), 'utf8')).version, '0.2.0');
+});
+
+test('install and update leave an outcome-factory command on PATH that runs the current engine, and a command of another program stays', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join, dirname, delimiter } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const home = mkdtempSync(join(tmpdir(), 'of-home-')), bin = mkdtempSync(join(tmpdir(), 'of-bin-'));
+  mkdirSync(join(home, '0.1.0', 'bin'), { recursive: true });
+  writeFileSync(join(home, '0.1.0', 'bin', 'of.mjs'), "#!/usr/bin/env node\nconsole.log('0.1.0')\n", { mode: 0o755 });
+  symlinkSync('0.1.0', join(home, 'current'));
+  const PATH = [bin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter);
+  const command = () => execFileSync('outcome-factory', ['version'], { env: { PATH }, encoding: 'utf8' }).trim();
+  assert.equal(linkCommand(home, bin), null); // the app's install: the engine starts with OF_ENGINE_HOME and links the command
+  assert.equal(command(), '0.1.0');
+  const r = await update({ current: '0.1.0', repo: 'o/r', managed: home, bin, fetchImpl: await tarball() });
+  assert.deepEqual(r, { state: 'installed', version: '0.2.0' });
+  assert.equal(command(), '0.2.0');
+  const other = mkdtempSync(join(tmpdir(), 'of-bin-'));
+  writeFileSync(join(other, 'outcome-factory'), 'another program');
+  assert.match(linkCommand(home, other), /another program's command: left as it is/);
+  assert.equal(readFileSync(join(other, 'outcome-factory'), 'utf8'), 'another program');
+  assert.match(linkCommand(home, join(other, 'outcome-factory', 'bin')), /outcome-factory: ENOTDIR/); // a folder it cannot make is said, never thrown
 });
 
 test('every npm and tar call of an update has a timeout, and a hung npm leaves the update failed', async () => {

@@ -23,7 +23,7 @@ import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format, bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
-import { update, updateHours, notesFeed, notePicture, VERSION } from '../src/update.mjs';
+import { update, updateHours, notesFeed, notePicture, linkCommand, commandDir, VERSION } from '../src/update.mjs';
 import { running, lock, claim, release, newToken, isStopping, markStopping } from '../src/claim.mjs';
 import { learn } from '../src/lessons.mjs';
 import { reportsMissing } from '../src/report.mjs';
@@ -271,6 +271,9 @@ const commands = {
     // tracker write (src/filing-hook.mjs), again when the repository list changes. One it cannot go into is one line and an alarm.
     const filingHooks = repos => { const cannot = installFilingHooks(repos); for (const l of cannot) console.log(new Date().toISOString(), l); if (cannot.length) fault(b.db, 'filing-hook', cannot.join('; ')); else healed(b.db, 'filing-hook'); };
     filingHooks(b.repos ?? b.cfg.adapters.repos);
+    // An app-managed engine puts its `outcome-factory` command on PATH (~/.local/bin), linked through `current` (src/update.mjs).
+    const managed = process.env.OF_ENGINE_HOME || null;
+    if (managed) { const why = linkCommand(managed); if (why) { console.log(new Date().toISOString(), `command: ${why}`); fault(b.db, 'command', why); } else healed(b.db, 'command'); }
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const api = createApi(b.db, { token, meters: b.cfg.meters, guard: b.cfg.guard, lanes: b.cfg.lanes, slots: b.cfg.machineSlots ?? b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
@@ -320,7 +323,7 @@ const commands = {
     const auto = () => autoSwitch ?? b.cfg.update.auto !== false;
     const restartOnce = version => { if (restarting) return; restarting = true; return restart(version); };
     let updating = null; // one update at a time: the timer and the app's button share it
-    const runUpdate = () => (updating ??= work.track('update', () => update({ db: b.cfg.db }))().finally(() => { updating = null; }));
+    const runUpdate = () => (updating ??= work.track('update', () => update({ db: b.cfg.db, bin: managed ? commandDir() : null }))().finally(() => { updating = null; }));
     // The app's "install now": runs even when auto is off. The answer goes out before the restart.
     const updateNow = async () => {
       const r = await runUpdate();
