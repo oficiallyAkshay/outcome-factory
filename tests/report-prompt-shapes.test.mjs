@@ -16,7 +16,9 @@ const keys = def => Object.keys(def.properties).sort();
 
 test('the report prompt shows each list item with exactly the schema\'s fields', () => {
   for (const k of ['pullRequests', 'releases', 'files', 'settings']) assert.deepEqual(shown(k), keys(D.changed.properties[k].items), k);
-  assert.deepEqual(shown('repos'), keys(D.common.properties.repos.items));
+  // `private` is the engine's own mark, read from GitHub when the report opens; the prompt tells the agent to leave it out.
+  assert.deepEqual(shown('repos'), keys(D.common.properties.repos.items).filter(k => k !== 'private'));
+  assert.match(prompt, /Leave out a repository's `private` mark/);
   assert.deepEqual(shown('timeline'), keys(D.common.properties.timeline.items));
   assert.deepEqual(shown('constraints'), keys(D.common.properties.constraints.items));
   assert.deepEqual(shown('answers'), keys(D.listed.items));

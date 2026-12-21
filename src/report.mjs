@@ -222,6 +222,29 @@ export function buildingMs(db, t) {
 }
 
 // What the engine reads from the board into a report, on save and each time it opens: the Work counts and the building time.
+// The done report's Repositories with a lock on a private one (the agreed design): each name the report gives is matched to a
+// configured repository by its key, its owner/slug or its slug, and marked `private` from GitHub's answer. A name nothing matches,
+// or one GitHub does not answer for, gets no mark. Answers are kept an hour in `seen`, so opening reports asks GitHub rarely.
+export async function markPrivate(list, { repos, githubFor, seen = new Map(), now = Date.now() } = {}) {
+  if (!Array.isArray(list) || !repos || !githubFor) return list;
+  const keyOf = n => {
+    const low = String(n).toLowerCase();
+    return Object.keys(repos).find(k => k.toLowerCase() === low || repos[k].github?.toLowerCase() === low || repos[k].github?.split('/').pop().toLowerCase() === low);
+  };
+  const vis = async key => {
+    const c = seen.get(key);
+    if (c && c.until > now) return c.v;
+    let v = null;
+    try { v = await githubFor({ repo: key }).visibility?.(); } catch {}
+    if (v === 'private' || v === 'public') seen.set(key, { v, until: now + 3600000 });
+    return v;
+  };
+  return Promise.all(list.map(async x => {
+    const key = x && typeof x.name === 'string' ? keyOf(x.name) : null, v = key && (await vis(key));
+    return v === 'private' || v === 'public' ? { ...x, private: v === 'private' } : x;
+  }));
+}
+
 export const boardFacts = (db, t, r) => ({ work: workCounts(db, t, r), buildingMs: buildingMs(db, t) });
 
 export function saveAgentReport(db, { run, key, ticket, outputs, step }) {

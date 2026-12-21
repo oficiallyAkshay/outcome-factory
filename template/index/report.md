@@ -48,7 +48,7 @@ Check what you write. Read each pull request you list (`gh pr view <number> -R <
 - No `impact`: a short report has none, and one that gives it is refused.
 
 Both kinds may add `title`, `started`, `ended`, `changed`, `lines`, `repos`, `timeline`, `fixes`, `learnings`, `plans` and `answers`, in the shape of `schemas/report.json`: `repos` `{"name", "what"}`, `timeline` `{"at", "text"}`, `constraints` `{"text", "result"}`, and `fixes`, `learnings`, `plans` and `answers` `{"text", "group", "where", "at", "ref"}` (only `text` is required). Every list holds objects, never plain strings, and no object carries a field not named here. Every time is ISO 8601 with its zone (`2026-12-07T21:11:00Z`).
-Leave out `work` and `buildingMs`: the engine reads them from the board when it saves the report.
+Leave out `work` and `buildingMs`: the engine reads them from the board when it saves the report. Leave out a repository's `private` mark too: the engine reads it from GitHub each time the report opens.
 
 `constraints` lists what the owner set as a limit on this work, each with `result`: whether it held, and why, in one line (for example "Held: no pull request added a package."). Give every item of `orders` as one constraint, its `text` copied word for word. Add a limit the owner set in the words of an answer the same way. A report that leaves out an order is sent back once; after that the engine lists it as not checked. With no orders and no such answers, leave out `constraints`.
 

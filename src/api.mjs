@@ -28,7 +28,7 @@ import { isDocument, DOCUMENT_TYPE, withReplaced } from './documents.mjs';
 import { MODEL_MS } from './policy.mjs';
 import { createMeters } from './meters.mjs';
 import { readImpact, liveReaders } from './impact.mjs';
-import { boardFacts } from './report.mjs';
+import { boardFacts, markPrivate } from './report.mjs';
 import { chat } from './chat.mjs';
 import { lineRow } from './db.mjs';
 import { lineTree, lineProofs } from './proof.mjs';
@@ -182,6 +182,7 @@ function parseUrl(target) {
 export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   const tracker = trackerOpt ?? hookOpts?.tracker ?? null; // the tracker that owns the tickets: it writes the blocks the graph asks for
   const hooks = createHooks(db, hookOpts); // they carry their own signature, not the token
+  const visibilities = new Map(); // a repository's visibility as GitHub gave it, kept an hour for the done reports (markPrivate)
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
   const fail = (res, e, headers = {}) => json(res, e.status, { error: e.message, code: e.code, ...(e.details === undefined ? {} : { details: e.details }) }, headers);
@@ -414,12 +415,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       db.wake();
       json(res, 200, proofLine(params));
     } },
-    // An outcome's done report, its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache),
+    // An outcome's done report, its repositories marked private or not from GitHub (an hour's cache), its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache),
     // and its Work counts and building time read from the board, so a report saved before them shows them too.
     { method: 'GET', path: '/api/reports/:outcome', handler: async ({ params, res }) => {
       const r = db.report(params.outcome);
       if (!r) throw httpError(404, 'no report');
       const t = db.ticket(params.outcome);
+      if (r.repos) r.repos = await markPrivate(r.repos, { repos, githubFor, seen: visibilities });
       json(res, 200, await readImpact(t ? { ...r, ...boardFacts(db, t, r) } : r, { readers: impactReaders ?? liveReaders({ db }) }));
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
