@@ -14,6 +14,7 @@ import { fileTree, fixLineOf, filePicksUnder, appendLines } from './outcome-file
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
+import { noteGap } from '../scripts/pr-kind.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf } from './filing.mjs';
@@ -137,6 +138,10 @@ export function builtins(adapters, rules = {}) {
         if (lines.length) pr.body += `\n\n${lines.join('\n')}`;
       }
       if (kind) pr.body += `\n\nKind: ${kind}`;
+      // A feature's note is checked with the gate's own rules (scripts/pr-kind.mjs) before the pull request takes it: a note that
+      // breaks them goes back to the build at once, so it spends no CI run and no fix round of the merge wait (pull request 251).
+      const gap = kind === 'feature' ? noteGap(pr.body) : null;
+      if (gap) throw Object.assign(new Error(gap), { sendBack: `The pull request was not opened or updated: the gate check would refuse its release note. ${gap} Give a note that passes in your result, with the same "prKind", "title", "note", "picture" and "steps" fields, and end again.` });
       const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
       // The run's one pull request fact: later steps and the controller read it, never an output.
       db.setPr(run, Number(/\/pull\/(\d+)/.exec(url)?.[1]));

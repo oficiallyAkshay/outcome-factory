@@ -102,13 +102,16 @@ test('the build result carries the note and the engine writes it into the featur
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
   let body;
   const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/12'; } } });
-  await code['github.pr.open']({ db, run: 'T-1#1', ticket: db.ticket('T-1'), step: {},
-    outputs: { make: { status: 'done', result: 'r', prKind: 'feature', title: 'Export a board', note: 'Export a board as CSV', motion: '.github/notes/export.gif' } } });
-  assert.match(body, /\nTitle: Export a board\nNote: Export a board as CSV\n\nKind: feature$/, 'an older result\'s motion is not written');
+  // A note the gate check would refuse (an older result: a motion, no drawn picture) opens no pull request: it goes back to the build.
+  await assert.rejects(code['github.pr.open']({ db, run: 'T-1#1', ticket: db.ticket('T-1'), step: {},
+    outputs: { make: { status: 'done', result: 'r', prKind: 'feature', title: 'Export a board', note: 'Export a board as CSV', motion: '.github/notes/export.gif' } } }),
+  e => /no drawn picture/.test(e.sendBack));
+  assert.equal(body, undefined, 'no pull request took the refused note');
   const steps = [{ target: '#stop-sign', text: 'Pick Stop sign.', until: 'click' }];
   const drawn = parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'r', prKind: 'feature', title: 'Stop work at a card', note: 'Stop work at a card and every card after it', picture: '.github/notes/stop.svg', steps })}`);
   assert.match(CONTRACT, /"picture"/);
-  await code['github.pr.open']({ db, run: 'T-1#1', ticket: db.ticket('T-1'), step: {}, outputs: { make: drawn } });
+  await code['github.pr.open']({ db, run: 'T-1#1', ticket: db.ticket('T-1'), step: {}, outputs: { make: { ...drawn, motion: '.github/notes/stop.gif' } } });
+  assert.doesNotMatch(body, /Motion|\.gif/, 'an older result\'s motion is not written');
   assert.match(body, /\nPicture: \.github\/notes\/stop\.svg\nSteps: \[\{"target":"#stop-sign","text":"Pick Stop sign\.","until":"click"\}\]\n/);
   assert.equal(noteGap(body), null, 'a drawn picture and its steps pass the gate check');
 });
