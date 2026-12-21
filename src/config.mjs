@@ -317,10 +317,9 @@ export function watchConfig(file, onChange, log = () => {}, { interval = 1000, d
       last = next;
       onChange(next);
       settled(null);
-      log(`config reloaded from ${path}`);
-      for (const k of keys) log(`restart needed: ${k}`);
+      log(`config reloaded from ${path}${keys.map(k => `; restart needed: ${k}`).join('')}`); // one line a reload, kept or refused
     }
-    catch (e) { log(`config not reloaded, old config kept: ${e.message}`); settled(e); }
+    catch (e) { log(`config not reloaded, old config kept: ${String(e.message).replace(/\s*\n\s*/g, ' ')}`); settled(e); }
   };
   const poll = setInterval(() => {
     const cur = signature(path);
