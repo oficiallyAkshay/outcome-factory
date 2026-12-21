@@ -1,5 +1,6 @@
 // A refused agent push names the commit, the field (message, author, file) and the word it hit, and how to clear it:
 // a hit in an earlier commit does not clear with a corrective commit, only with a squash.
+// The words reach the push only past the commit hooks (src/agent-commit.mjs refuses them when made), so those commits skip them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -39,7 +40,7 @@ const sha = git => git('rev-parse', '--short=12', 'HEAD').trim();
 
 test('a word in a file of an earlier commit: the refusal names that commit, the file and the word, and says only a squash clears it', async () => {
   const { text, shas } = await attempt((git, cwd) => {
-    writeFileSync(join(cwd, 'c.txt'), 'the zebracorn plan\n'); git('add', '.'); git('commit', '-qm', 'add c');
+    writeFileSync(join(cwd, 'c.txt'), 'the zebracorn plan\n'); git('add', '.'); git('commit', '--no-verify', '-qm', 'add c');
     const first = sha(git);
     writeFileSync(join(cwd, 'c.txt'), 'the plan\n'); git('add', '.'); git('commit', '-qm', 'take the word out');
     return { first };
@@ -67,7 +68,7 @@ test('a word in the author of a commit is named as the author, not the message',
 
 test('a word in the message of an earlier commit is named as its message, and a squash clears it', async () => {
   const { text, shas } = await attempt((git, cwd) => {
-    writeFileSync(join(cwd, 'c.txt'), '1\n'); git('add', '.'); git('commit', '-qm', 'the zebracorn step');
+    writeFileSync(join(cwd, 'c.txt'), '1\n'); git('add', '.'); git('commit', '--no-verify', '-qm', 'the zebracorn step');
     const first = sha(git);
     writeFileSync(join(cwd, 'd.txt'), '2\n'); git('add', '.'); git('commit', '-qm', 'next');
     return { first };
