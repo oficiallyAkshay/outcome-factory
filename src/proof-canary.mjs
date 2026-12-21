@@ -133,9 +133,11 @@ export async function runCanary(repo, { github = canaryRepo(repo), poll = github
 
 // The live canary (`--live`): the same wake types on the serving engine, one test outcome in a work stream, read by its real agent.
 // One real build ticket in the throwaway repository ends a run, closes a ticket, merges a pull request and runs CI. api(method, path,
-// body) calls the serving engine (it finds the engine again after a restart).
+// body) calls the serving engine (it finds the engine again after a restart). Each delay runs from the source event's own time (the
+// release's and merge's times on GitHub, the run's end) to when the engine stored the reading: a check-in's `made` is the time of the
+// data it read, so the event's own time. The test outcome goes to Backlog on every exit, a failed one too.
 export const LIVE_LIMIT_MS = 120_000;
-export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System', github = canaryRepo(repo), every = 10_000, limit = LIVE_LIMIT_MS, patience = 45 * 60_000, now = () => Date.now(), log = () => {}, sleep = pause, restart = true, park = false } = {}) {
+export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System', github = canaryRepo(repo), every = 10_000, limit = LIVE_LIMIT_MS, patience = 45 * 60_000, now = () => Date.now(), log = () => {}, sleep = pause, restart = true } = {}) {
   const base = await github.ready();
   // A stream that is off builds nothing and skips every check: say so before anything is filed.
   const lane = (await api('GET', '/api/lanes')).lanes?.find(l => l.id === stream);
@@ -151,64 +153,69 @@ export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System',
     proofs: WAKES.map(([k, trigger]) => ({ line: lineOf(k), proof: proofOf(trigger) })) });
   const id = made.id, armed = now();
   log(`canary outcome ${id}`);
-  const checkIns = async k => (await api('GET', `/api/tickets/${id}/lines/${lineOf(k)}/proof`)).checkIns ?? [];
-  const readings = async k => (await checkIns(k)).filter(c => !c.skipped);
-  const until = async (done, ms) => { const end = now() + ms; while (!(await done())) { if (now() > end) return false; await sleep(every); } return true; };
-
-  const note = { key: `canary:${stamp}`, text: 'Canary report: posted.' };
-  await api('POST', `/api/tickets/${id}/notes`, note);
-  const noted = now();
-  await api('POST', `/api/tickets/${id}/notes`, note); // the same event twice
-  await github.release();
-  const released = now();
-  const filed = await api('POST', '/api/filing', { key: `canary-build:${stamp}`, into: id, tickets: [{ key: 'build', title: `Add canary/${stamp}.txt`, repo: repoName, line: lineOf('ticket'),
-    body: `Add the file canary/${stamp}.txt holding the number ${stamp}. Change nothing else.`, done: [`canary/${stamp}.txt is on the main branch.`] }] });
-  const child = filed.receipt?.rows?.find(r => r.row === 'ticket' && r.id)?.id;
-  if (!child) throw new Error(`the build ticket was not filed: ${JSON.stringify(filed.faults ?? filed)}`);
-  log(`build ticket ${child}`);
-  const wanted = WAKES.map(([k]) => k);
-  await until(async () => (await Promise.all(wanted.map(readings))).every(x => x.length), patience);
-  await sleep(every);
-
-  const merged = await github.mergedAt(child);
-  const ran = Math.max(0, ...((await api('GET', `/api/tickets/${child}`)).runs ?? []).filter(r => r.state === 'done').map(r => r.ended)) || null;
-  const results = [], one = async (name, k, since) => {
-    const got = await readings(k), after = got.length && since ? Math.max(0, got[0].made - since) : null;
-    results.push({ name, ok: got.length === 1 && after != null && after <= limit, readings: got.length, seconds: after == null ? null : Math.round(after / 1000) });
-  };
-  await one('clock every minute', 'clock', armed + 60_000);
-  await one('ticket done', 'ticket', ran);
-  await one('run ended', 'run', ran);
-  await one('report landed (posted twice)', 'report', noted);
-  await one('pull request merged', 'merge', merged);
-  await one('CI finished (counted from the merge)', 'ci', merged);
-  await one('release published', 'release', released);
-  await one('proof met', 'chain', (await readings('ticket'))[0]?.made);
-
-  // Stream off, with a restart between the event and its check. A stream with other work running is left alone.
-  const busy = ((await api('GET', '/api/runs?limit=200')) ?? []).filter(r => r.state === 'running' && r.lane === stream && r.ticket !== id);
-  if (busy.length) results.push({ name: 'stream off then on, with a restart', ok: false, skipped: true, readings: 0, seconds: null });
-  else {
-    await api('PUT', `/api/tickets/${id}/lines/${lineOf('off')}/proof`, { by: 'owner', proof: proofOf(event('release-published')) });
-    await sleep(every * 2); // the scheduler first sees the proof
-    await api('POST', `/api/lanes/${stream}`, { mode: 'off' });
-    let on = null;
-    try {
-      await github.release();
-      await until(async () => (await checkIns('off')).some(c => c.skipped), limit);
-      if (restart) { await api('POST', '/api/engine/restart', {}); await sleep(every * 2); }
-    } finally {
-      await until(() => api('POST', `/api/lanes/${stream}`, { mode: 'live' }).then(() => true, () => false), limit * 3);
-      on = now();
-    }
-    await until(async () => (await readings('off')).length, limit);
-    await sleep(every);
-    await one(`release while the stream was off${restart ? ', after an engine restart' : ''}`, 'off', on);
-  }
+  try { return await liveChecks(); }
   // The test outcome goes to the tracker's Backlog, so nothing is built or reviewed under it again.
-  if (park) await api('PUT', `/api/tickets/${id}/sign`, { signed: true });
-  return results;
+  finally { await api('PUT', `/api/tickets/${id}/sign`, { signed: true }).catch(e => log(`the canary outcome ${id} is still open: ${e.message}`)); }
+  async function liveChecks() {
+    const checkIns = async k => (await api('GET', `/api/tickets/${id}/lines/${lineOf(k)}/proof`)).checkIns ?? [];
+    const readings = async k => (await checkIns(k)).filter(c => !c.skipped);
+    const until = async (done, ms) => { const end = now() + ms; while (!(await done())) { if (now() > end) return false; await sleep(every); } return true; };
+
+    const note = { key: `canary:${stamp}`, text: 'Canary report: posted.' };
+    await api('POST', `/api/tickets/${id}/notes`, note);
+    const noted = now();
+    await api('POST', `/api/tickets/${id}/notes`, note); // the same event twice
+    const released = eventTime(await github.release(), 'published_at', now);
+    const filed = await api('POST', '/api/filing', { key: `canary-build:${stamp}`, into: id, tickets: [{ key: 'build', title: `Add canary/${stamp}.txt`, repo: repoName, line: lineOf('ticket'),
+      body: `Add the file canary/${stamp}.txt holding the number ${stamp}. Change nothing else.`, done: [`canary/${stamp}.txt is on the main branch.`] }] });
+    const child = filed.receipt?.rows?.find(r => r.row === 'ticket' && r.id)?.id;
+    if (!child) throw new Error(`the build ticket was not filed: ${JSON.stringify(filed.faults ?? filed)}`);
+    log(`build ticket ${child}`);
+    const wanted = WAKES.map(([k]) => k);
+    await until(async () => (await Promise.all(wanted.map(readings))).every(x => x.length), patience);
+    await sleep(every);
+
+    const merged = await github.mergedAt(child);
+    const ran = Math.max(0, ...((await api('GET', `/api/tickets/${child}`)).runs ?? []).filter(r => r.state === 'done').map(r => r.ended)) || null;
+    const results = [], one = async (name, k, since) => {
+      const got = await readings(k), after = got.length && since ? Math.max(0, (got[0].got ?? got[0].made) - since) : null;
+      results.push({ name, ok: got.length === 1 && after != null && after <= limit, readings: got.length, seconds: after == null ? null : Math.round(after / 1000) });
+    };
+    await one('clock every minute', 'clock', armed + 60_000);
+    await one('ticket done', 'ticket', ran);
+    await one('run ended', 'run', ran);
+    await one('report landed (posted twice)', 'report', noted);
+    await one('pull request merged', 'merge', merged);
+    await one('CI finished (counted from the merge)', 'ci', merged);
+    await one('release published', 'release', released);
+    const done = (await readings('ticket'))[0];
+    await one('proof met', 'chain', done && (done.got ?? done.made));
+
+    // Stream off, with a restart between the event and its check. A stream with other work running is left alone.
+    const busy = ((await api('GET', '/api/runs?limit=200')) ?? []).filter(r => r.state === 'running' && r.lane === stream && r.ticket !== id);
+    if (busy.length) results.push({ name: 'stream off then on, with a restart', ok: false, skipped: true, readings: 0, seconds: null });
+    else {
+      await api('PUT', `/api/tickets/${id}/lines/${lineOf('off')}/proof`, { by: 'owner', proof: proofOf(event('release-published')) });
+      await sleep(every * 2); // the scheduler first sees the proof
+      await api('POST', `/api/lanes/${stream}`, { mode: 'off' });
+      let on = null;
+      try {
+        await github.release();
+        await until(async () => (await checkIns('off')).some(c => c.skipped), limit);
+        if (restart) { await api('POST', '/api/engine/restart', {}); await sleep(every * 2); }
+      } finally {
+        await until(() => api('POST', `/api/lanes/${stream}`, { mode: 'live' }).then(() => true, () => false), limit * 3);
+        on = now();
+      }
+      await until(async () => (await readings('off')).length, limit);
+      await sleep(every);
+      await one(`release while the stream was off${restart ? ', after an engine restart' : ''}`, 'off', on);
+    }
+    return results;
+  }
 }
+// The time GitHub gives `field` of a record it returned, else now.
+const eventTime = (record, field, now) => Date.parse(record?.[field] ?? '') || now();
 
 // The canary once after each engine update ("proofCanary" in the config): no restart, its outcome parked, an alarm names what
 // failed. A stream that is off is left alone and tried again at the next start.
@@ -219,7 +226,7 @@ export async function canaryAfterUpdate(db, { repo, stream = 'OF-System' }, vers
   db.kv(KEY, version); // once for each version, also when it fails
   let text = null;
   try {
-    const bad = (await run(repo, { api, repoName, stream, log, restart: false, park: true })).filter(r => !r.ok && !r.skipped);
+    const bad = (await run(repo, { api, repoName, stream, log, restart: false })).filter(r => !r.ok && !r.skipped);
     if (bad.length) text = `The proof canary failed after the update to ${version}: ${bad.map(r => r.name).join(', ')}.`;
   } catch (e) { text = `The proof canary did not run after the update to ${version}: ${String(e.message ?? e).slice(0, 200)}`; }
   db.clearAlarm('proof-canary');
