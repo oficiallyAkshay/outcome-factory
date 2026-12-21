@@ -62,7 +62,7 @@ async function build(replies) {
   const base = cliAgent({ preset: 'codex', run: async () => line(replies[Math.min(seen.length, replies.length) - 1]) });
   const agent = { run: async ctx => { seen.push(ctx.instructions ?? []); return base.run(ctx); } };
   const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
-  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent }, policy: { unknownTries: 0 } }); // one session's asks: no reruns of a break with no cause found
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
   await c.tick(); await c.settle();
   return { db, seen };

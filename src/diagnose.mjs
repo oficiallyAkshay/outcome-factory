@@ -9,7 +9,7 @@
 //    the answer to a failed check is always to retry, never "Try again or drop it").
 //  - owner: the fault is in one of the owner's classes (money, client data, brand, security, release). The question is posted with
 //    the cause named.
-// Any other fault (no cause found) asks as before.
+// Any other fault (no cause found) runs its step again (limits.unknownTries in src/runner.mjs unknownFault), then files an engine fix like an engine cause.
 import { faultOf } from './stage.mjs';
 import { isShapeFault } from '../adapters/agent/result.mjs';
 import { writeFix } from './fixes.mjs';
@@ -65,10 +65,12 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
 // reused; another outcome files its own. Only a ticket under no open outcome files under the config's `filing.alarms` outcome.
 // An engine with no `filing.alarms` outcome files no engine fix: its board holds the user's own project, not the engine's work.
 // Returns the fix ticket's id, or null when nothing can be filed (no tracker, no `filing.alarms`, no open outcome to file under, a fix that no work stream
-// runs) or the wait would close a loop between outcomes: the caller asks.
+// runs, a ticket that is itself an engine fix) or the wait would close a loop between outcomes: the caller asks.
 export async function fileFix(db, { ticket, run, sid, error, found }, adapters = {}, rules = {}) {
   const tracker = adapters.tracker, into = rules.filing?.alarms, home = into?.under ?? null, parentJob = tracker?.parentJob ?? 'review';
   if (!tracker?.create || !home) return null;
+  // An engine fix that breaks never files a fix for itself, so it never waits on itself: it asks.
+  if (db.keyed('diagnose:').some(e => e.kind === 'made' && e.body?.id === ticket)) return null;
   const broke = db.ticket(ticket);
   let own = null;
   for (let x = broke, n = 0; x && !own && n < 50; x = x.parent ? db.ticket(x.parent) : null, n++) if (isOpenOutcome(db, x, parentJob)) own = x.id;
