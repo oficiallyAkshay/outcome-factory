@@ -196,27 +196,27 @@ export const CASES = [
       const w = make({ read: down, why: (a, n) => [{ line: 1, pick: 'wrong', reason: n < 4 ? 'the metric was renamed' : 'the target is too high', proof: n < 4 ? better : typed({ number: 1 }) }] });
       await w.pass();
       await w.later(HOUR);
-      expect(w.line().typed.source.name === 'reads v2' && w.line().edits.at(-1).by === 'proof-check', 'the corrected source was not saved by the proof check');
+      expect(w.line().proof.source.name === 'reads v2' && w.line().edits.at(-1).by === 'proof-check', 'the corrected source was not saved by the proof check');
       expect(w.db.entries('G', 'question').length === 0, 'a tighter proof asked the owner');
       await w.later(HOUR);
       const [q] = w.db.entries('G', 'question');
       expect(q && /Loosen the proof of line 1/.test(q.body.text), 'a looser target did not ask the owner');
-      expect(w.line().typed.target.number === 4, 'the looser target was saved before the answer');
+      expect(w.line().proof.target.number === 4, 'the looser target was saved before the answer');
       answer(w.db, 'G', { round: q.round, choice: LOOSEN });
       await w.pass(1);
-      expect(w.line().typed.target.number === 1 && w.line().edits.at(-1).by === 'owner', 'the owner\'s "Loosen it" did not save it');
+      expect(w.line().proof.target.number === 1 && w.line().edits.at(-1).by === 'owner', 'the owner\'s "Loosen it" did not save it');
       return w;
     } },
   { name: 'an edit through the edit route counts again from the stored check-ins',
     async run(make) {
       const w = make({ proofs: { 1: typed({ window: { count: 12, unit: 'hours', reason: 'a day of reads' } }) } });
       w.db.addCheckIns('G', 1, Array.from({ length: 12 }, (_, i) => ({ value: i < 9 ? 1 : 4, made: T0 + i * HOUR })));
-      w.clock.now = T0 + 11 * HOUR + MIN;
+      w.clock.now = T0 + 11 * HOUR + MIN; // the last 3 check-ins (4 each) span 2 hours: the 12-hour window waits, a 2-hour one is met
       const srv = createApi(w.db, {}).listen(0, '127.0.0.1');
       try {
         await new Promise(ok => srv.once('listening', ok));
         const r = await fetch(`http://127.0.0.1:${srv.address().port}/api/tickets/G/lines/1/proof`, { method: 'PUT', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ by: 'owner', proof: typed({ window: { count: 3, unit: 'hours', reason: 'three reads in a row' } }) }) });
+          body: JSON.stringify({ by: 'owner', proof: typed({ window: { count: 2, unit: 'hours', reason: 'reads that hold two hours' } }) }) });
         const b = await r.json();
         expect(r.status === 200, `the edit route answered ${r.status}`);
         expect(b.state === 'met' && w.line().mark?.state === 'met', 'the edit did not count the stored check-ins again');

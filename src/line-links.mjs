@@ -1,12 +1,12 @@
 // The line links pass: once over the outcomes of every work stream (open ones, and ones done in the last 30 days), one model call
 // for each outcome reads its Done-when lines and the open tickets tied to each line, and answers which lines depend on which
-// (After rows) and which open tickets cannot start before another lands (blockers). Built like the proof audit (src/proof-audit.mjs):
+// (After rows) and which open tickets cannot start before another lands (blockers). Built as a one-time pass:
 // one outcome at a time beside the tick, 3 tries a call, a kv key per outcome, and a report when all are done.
 // An After row is checked by afterFault (known key, not itself, no ring) and written into the outcome's text, which the next tick
 // sends to the tracker. A blocker is added on the tracker only when both tickets are open and it makes no ring (src/ring.mjs);
 // a done outcome gets none, and no blocker is ever removed. Each outcome gets one comment listing what was added, kept and dropped.
 import { settled, isGate } from './router.mjs';
-import { AFTER_FORM, afterFault, readAfterRow } from './proof.mjs';
+import { AFTER_FORM, afterFault, readAfterRow } from './after.mjs';
 import { withAfterRow } from './stage.mjs';
 import { ringOf, ringText } from './ring.mjs';
 

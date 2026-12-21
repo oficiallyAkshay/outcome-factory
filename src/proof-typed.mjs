@@ -1,6 +1,6 @@
-// The typed proof of a Done-when line, its check-ins and its state: a leaf like proof.mjs (no engine file is imported here), and
-// pure. One writer stores it on the engine's line (src/proof-write.mjs); the proof scheduler (src/proof-schedule.mjs) reads its trigger,
-// and the watcher reads it through legacyOf until it reads this form.
+// The proof of a Done-when line, its check-ins and its state: a leaf like after.mjs (no engine file is imported here), and pure.
+// One writer stores it on the engine's line (src/proof-write.mjs); the proof scheduler (src/proof-schedule.mjs) reads its trigger, and
+// the watcher (src/proof-watch.mjs) sets the line's state from proofState.
 //   proof:    { target, window, trigger, source, readOn }
 //   target:   'yes', or { comparison, number, unit }                    (UNITS)
 //   window:   null (one check-in meets it), or { count, unit, reason } (minutes, hours or days)
@@ -146,6 +146,8 @@ export function meets(target, value) {
 }
 
 export const windowMs = w => (w ? w.count * MS[w.unit] : 0);
+// A check-in's value as its target reads it: a check-in of a "yes" proof stored as a number (1 for yes, 0 for no) is that yes or no.
+export const valueOf = (target, v) => (target === 'yes' && typeof v === 'number' ? v >= 1 : v);
 
 // The lock of line `line`'s proof from its outcome's child tickets: { locked, waitsFor (the count of open tickets under the line) }.
 // Tickets are children of the line (a ticket's `line` is its number or a list of them), never of the proof. A build ticket runs a job
@@ -173,7 +175,7 @@ export function proofState(proof, checkIns, now, { locked = false, due = null } 
   const span = windowMs(proof.window);
   let start = null;
   for (const c of values) {
-    if (!meets(proof.target, c.value)) { start = null; continue; }
+    if (!meets(proof.target, valueOf(proof.target, c.value))) { start = null; continue; }
     start ??= c;
     if (c.made - start.made >= span) return { state: 'met', at: start.made, reason: span ? `held from ${iso(start.made)} to ${iso(c.made)}` : `met by the check-in made ${iso(c.made)}` };
   }
@@ -204,19 +206,8 @@ export const PROOF_ASK = 'A line needs a proof when merged code alone cannot pro
 // The faults of proofFaults as one sentence: "window.reason: missing: a window always gives its reason; readOn: ...".
 export const faultText = faults => faults.map(f => `${f.field}: ${f.reason}`).join('; ');
 
-// A typed proof in the Proof-row shape the live watcher reads (src/proof.mjs readProof), until the watcher reads the typed form:
-// a "yes" target is Happen >= 1, a number with no window Reach, any target with a window Hold, the window's reason its why.
-const ONE = { minutes: 'minute', hours: 'hour', days: 'day' };
-export function legacyOf(p) {
-  const yes = p.target === 'yes', t = p.trigger, w = p.window;
-  const trigger = t.type === 'event' ? { type: 'Event', event: t.line ? `${t.event}:${t.line}` : t.event } // a chain keeps its line: `proof-met:<key>`
-    : t.every ? { type: 'Clock', schedule: { every: t.every, unit: ONE[t.unit], at: null, day: null } }
-      : { type: 'Clock', schedule: { every: t.day ? 7 : 1, unit: 'day', at: t.at, day: t.day ?? null } };
-  const fields = SOURCES[p.source.type].fields.map(k => p.source[k]).join(' ');
-  return { kind: w ? 'Hold' : yes ? 'Happen' : 'Reach', comparison: yes ? '>=' : p.target.comparison, number: yes ? 1 : p.target.number,
-    unit: yes ? null : p.target.unit, window: w ? { count: w.count, unit: ONE[w.unit], ms: windowMs(w) } : null,
-    source: `${p.source.type} ${fields}${p.readOn === 'anywhere' ? '' : ` on ${p.readOn}`}`, trigger, ...(w ? { why: w.reason } : {}) };
-}
+// A proof's source as one line of text, kept on each check-in: its type, its fields and, for a local source, the machine it is read on.
+export const sourceText = p => `${p.source.type} ${(SOURCES[p.source.type]?.fields ?? []).map(k => p.source[k]).join(' ')}${p.readOn === 'anywhere' ? '' : ` on ${p.readOn}`}`;
 
 // What an edit of a typed proof changed: [{ field, from, to }] for each top field whose value differs (from: null for a new proof).
 export function proofChanges(was, now) {
@@ -243,16 +234,16 @@ export function loosenings(was, now) {
   return out;
 }
 
-// A line's typed proof as the API gives it (GET /api/tickets/:id), from a line of src/proof.mjs lineProofs (its live count in
-// proofState, its lock and its samples): { proof, state, reason, lock: { locked, waitsFor }, checkIns, edits }, or null with no typed
-// proof. The state is one of STATES, read from the engine's live count: locked while a build ticket under the line is open, met when
-// the count or a review met it, not met when its due date passed, else waiting. Each check-in is checkInOf of a stored row with its
-// source and `counts`: false for one made at or before the count restarted (a new source, or a reading that failed).
+// A line's proof as the API gives it (GET /api/tickets/:id): { proof, state, reason, lock: { locked, waitsFor }, checkIns, edits }, or
+// null with no proof. l: the line with its live state (`live`, src/proof-watch.mjs stateOf, else its mark), its lock (locked,
+// waitsFor) and its stored check-ins (samples). The state is one of STATES: locked while a build ticket under the line is open, met
+// when its proof or a review met it, not met when its due date passed, else waiting. Each check-in is checkInOf of a stored row with its source and `counts`: false for one made at or
+// before the count restarted (a new source, or the lock opening).
 export function typedView(l, now) {
-  if (!l.typed) return null;
-  const s = l.proofState, from = l.mark?.from ?? null;
+  if (!l.proof) return null;
+  const from = l.mark?.from ?? null, s = l.live ?? l.mark;
   const state = l.locked && l.state !== 'met' ? 'locked' : l.state === 'met' || s?.state === 'met' ? 'met' : Number.isFinite(l.due) && now > l.due ? 'not met' : 'waiting';
   const checkIns = (l.samples ?? []).map(r => ({ row: r, c: checkInOf(r) })).filter(x => x.c)
     .map(({ row, c }) => ({ ...c, ...(row.source != null ? { source: row.source } : {}), counts: from == null || c.made > from }));
-  return { proof: l.typed, state, reason: s?.reason ?? null, lock: { locked: !!l.locked, waitsFor: l.waitsFor ?? 0 }, checkIns, edits: l.edits ?? [] };
+  return { proof: l.proof, state, reason: s?.reason ?? null, lock: { locked: !!l.locked, waitsFor: l.waitsFor ?? 0 }, checkIns, edits: l.edits ?? [] };
 }

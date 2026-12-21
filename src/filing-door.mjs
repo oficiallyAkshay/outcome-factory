@@ -10,7 +10,7 @@ import { checkFiling } from './filing-check.mjs';
 import { fileChild } from './child.mjs';
 import { crossingOf } from './ring.mjs';
 import { headBody, doneSection } from './outcome-file.mjs';
-import { proofsFaults, writeProofs, PROOF_ROW } from './proof-write.mjs';
+import { proofsFaults, writeProofs } from './proof-write.mjs';
 import { privateWords, screenText } from './screen.mjs';
 import { ended, isGate, isOpenOutcome, holdsAsBlocker } from './board-facts.mjs';
 
@@ -81,11 +81,9 @@ function order(tickets, fault) {
 export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines } = {}) {
   const key = planKey(plan), p = shapePlan(plan), extra = [];
   const fault = (ticket, rule, text) => extra.push({ ticket, rule, text });
-  // A proof is a typed record on its line (outcome.proofs: [{ line, proof }]), checked by the one proof writer's rule and never text
-  // in a line: a Proof row in the outcome's text is refused.
+  // A proof is a typed record on its line (outcome.proofs: [{ line, proof }]), checked by the one proof writer's rule.
   for (const f of proofsFaults(p.proofs, p.lines.length, { machines })) fault(PLAN_OUTCOME, 'proof', f);
   if (p.into && p.proofs.length) fault(PLAN_OUTCOME, 'proof', 'a plan with into adds tickets only: give proofs on the outcome that holds the lines');
-  p.lines.forEach((l, i) => { if (PROOF_ROW.test(l)) fault(PLAN_OUTCOME, 'proof', `line ${i + 1} holds a Proof row: give its proof in outcome.proofs as { "line": ${i + 1}, "proof": {...} }, never as text`); });
   if (!p.tickets.length) fault(PLAN_OUTCOME, 'plan', 'the plan has no ticket');
   const keys = new Set();
   for (const t of p.tickets) {

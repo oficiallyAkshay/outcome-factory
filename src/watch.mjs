@@ -6,7 +6,7 @@ import { ruling, raise, titleBody } from './questions.mjs';
 import { dueOf as dateOf } from './due.mjs';
 import { fileChild } from './child.mjs';
 import { writeFix, rawBelow } from './fixes.mjs';
-import { afterFault } from './proof.mjs';
+import { afterFault } from './after.mjs';
 import { proofFaults, faultText } from './proof-typed.mjs';
 import { holdsNoWork } from './stage.mjs';
 
@@ -38,7 +38,6 @@ export function shapeFaults(r, count = Infinity, lines = [], { machines } = {}) 
     const other = n => Number.isInteger(n) && n >= 1 && n <= count && n !== l?.line;
     if (l?.waits !== undefined && l.waits !== 'owner' && !(Array.isArray(l.waits) && l.waits.length && l.waits.every(other)))
       out.push(`${at} has "waits" ${JSON.stringify(l.waits)}: give the numbers of the other lines it waits on, or "owner"`);
-    if (l?.proofRow !== undefined) out.push(`${at} has a "proofRow": a proof is a typed record, never a row of text: give it in "addProof"`);
     if (l?.addProof !== undefined) { const f = proofFaults(l.addProof, { machines: machines?.length ? machines : undefined }); if (f.length) out.push(`${at} has an "addProof" that is refused: ${faultText(f)}`); }
     if (l?.afterRow !== undefined && !lines.find(x => x.line === l?.line)?.after) { const why = typeof l.afterRow === 'string' || Array.isArray(l.afterRow) ? afterFault(lines, l.line, l.afterRow) : 'it is not text'; if (why) out.push(`${at} has an "afterRow" that cannot be written: ${why}`); }
     if (l?.result === undefined) { out.push(`${at} has no "result": give met, wait or not met`); continue; }
@@ -516,17 +515,16 @@ function closeFindingQuestions(db, watcher, tracker) {
 // The rows judgeLines writes. A wait's next look is clamped to the floor and the ceiling and never set past the line's date; a line
 // with no date (the owner stopped watching it) cannot wait: it is not met.
 // A line with a proof is never judged by a review (owner, 2026-12-20): the proof check reads it (src/proof-read.mjs), and its row is
-// the engine's. `states` holds each read proof line's lineState (src/proof.mjs): met is met, anything else waits, with no next look
-// and no wake (a proof wakes its proof check, never the review). A line no longer watched, and a line whose Proof row the engine
-// cannot read (`proof.reason`), keeps its stored state (an open one waits). The review's result, value and method for it are dropped.
+// the engine's. `states` holds each proof line's state (src/proof-watch.mjs lineStates): met is met, anything else waits, with no next
+// look and no wake (a proof wakes its proof check, never the review). A line no longer watched keeps its stored state (an open one
+// waits). The review's result, value and method for it are dropped.
 // A wait's next look counts from `from`, when the look started, so the slot stays fixed whatever the look's run time; a slot
 // already past is due at once.
 export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new Map(), from = now) {
   return r.lines.map(l => {
     const stored = lines.find(x => x.line === l.line);
     if (stored?.proof) {
-      const decided = !stored.proof.reason && states.get(l.line);
-      const state = decided?.state === 'met' ? 'met' : stored.proof.reason || stored.due == null ? (stored.state === 'open' ? 'wait' : stored.state) : 'wait';
+      const state = states.get(l.line)?.state === 'met' ? 'met' : stored.due == null ? (stored.state === 'open' ? 'wait' : stored.state) : 'wait';
       return { line: l.line, state, value: stored.value ?? null, evidence: stored.evidence ?? null, method: stored.method ?? null, waits: stored.waits ?? null, next: null, wake: null };
     }
     const state = l.result;

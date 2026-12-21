@@ -10,10 +10,7 @@
 //     the later of the two: an event that came while it was locked makes it due at the unlock.
 //   - A proof whose why step filed a build ticket under its line (src/proof-why.mjs) is due at once when that ticket is done.
 //   - One pending check for each outcome: a proof that falls due while its outcome's check is pending adds nothing.
-// A typed proof's trigger is read as it is; a Proof row's trigger (src/proof.mjs) is read as the same: its Clock schedule, and an
-// Event whose name is a typed event (`Event pr-merged`, `Event proof-met:<line key>`). Any other event name is not scheduled here.
-import { EVENTS } from './proof-typed.mjs';
-import { nextClock } from './proof.mjs';
+import { EVENTS, DAYS } from './proof-typed.mjs';
 import { lockOn, recheckDue, rechecked } from './proof-look.mjs';
 
 export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
@@ -34,20 +31,23 @@ export function typedEvent(ev) {
   }
 }
 
-// A line's trigger as { clock: <a src/proof.mjs schedule> } or { event, line? }, or null when it has none the scheduler reads.
+// A line's trigger as { clock: { every, unit, at, day } } or { event, line? }, or null when it has none the scheduler reads.
 export function triggerOf(l) {
-  // The typed trigger first: a Proof row shape stored before it kept a chain's line has no line (`Event proof-met`).
-  const t = l.proof?.reason ? null : l.typed?.trigger ?? l.proof?.trigger;
-  if (!t) return null;
-  if (t.type === 'clock') return { clock: 'every' in t ? { every: t.every, unit: t.unit.replace(/s$/, ''), at: null, day: null } : { every: t.day ? 7 : 1, unit: 'day', at: t.at, day: t.day ?? null } };
-  if (t.type === 'event') return EVENTS.includes(t.event) ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : null;
-  if (t.type === 'Clock') return { clock: t.schedule };
-  if (t.type === 'Event') {
-    const [name, line] = String(t.event).split(':');
-    if (!EVENTS.includes(name) || (name === 'proof-met') !== !!line) return null;
-    return { event: name, ...(line ? { line } : {}) };
-  }
+  const t = l.proof?.trigger;
+  if (t?.type === 'clock') return { clock: 'every' in t ? { every: t.every, unit: t.unit.replace(/s$/, ''), at: null, day: null } : { every: t.day ? 7 : 1, unit: 'day', at: t.at, day: t.day ?? null } };
+  if (t?.type === 'event') return EVENTS.includes(t.event) ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : null;
   return null;
+}
+const MS = { minute: 60_000, hour: 3_600_000, day: 86_400_000 };
+// The first time after `now` a clock (triggerOf's clock) falls, in UTC: daily and weekly at their HH:MM, every N minutes, hours or
+// days from now.
+export function nextClock(s, now) {
+  if (!s.at) return now + s.every * MS[s.unit];
+  const [h, m] = s.at.split(':').map(Number), d = new Date(now);
+  let t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), h, m);
+  if (s.day) t += ((DAYS.indexOf(s.day) - new Date(t).getUTCDay() + 7) % 7) * MS.day;
+  while (t <= now) t += s.every * MS.day;
+  return t;
 }
 
 // The first clock time after `after` (the last check, or null), counted from the unlock.
@@ -83,7 +83,7 @@ export function scheduleProofs(db, now = db.now()) {
   const added = [];
   for (const [outcome, lines] of db.proofLines()) {
     if (!open(db, outcome)) continue;
-    for (const l of lines) if (met(l) && l.proof && !l.proof.reason)
+    for (const l of lines) if (met(l) && l.proof)
       db.addEvent({ key: `engine:${PROOF_MET}:${lid(outcome, l)}`, source: 'engine', type: PROOF_MET, ticket: outcome, payload: { line: l.line, ...(l.key ? { key: l.key } : {}) } }, { handled: true });
   }
   for (const [outcome, lines] of db.proofLines()) {

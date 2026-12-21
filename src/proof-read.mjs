@@ -16,7 +16,8 @@
 // A work stream that is paused or has 0 slots starts nothing: each due proof gets the check-in "skipped: stream paused". A stream with
 // no free slot keeps the check pending: it waits in the stream's queue and starts when a slot frees.
 import { dueProofs, checkEnded, PROOF_MET } from './proof-schedule.mjs';
-import { proveLines, lockOn, clearFaults } from './proof-watch.mjs';
+import { proveLines, lockOn } from './proof-watch.mjs';
+import { sourceText } from './proof-typed.mjs';
 import { lookMethod, noteLook } from './proof-look.mjs';
 import { tickMet } from './outcomes.mjs';
 import { WHY_INDEX, redOf } from './proof-why.mjs';
@@ -55,15 +56,12 @@ export function skipCheck(db, d, why = PAUSED) {
 // The lines an open owner question on the outcome is about (its `watch` list): their proofs wait for his answer.
 const asked = (db, outcome) => new Set(db.openQuestion(outcome)?.body?.watch ?? []);
 
-// The source of a proof as the session reads it: the typed source and where it is read, else the Proof row's source text.
-const sourceOf = l => (l.typed ? { source: l.typed.source, readOn: l.typed.readOn } : { source: l.proof.source, readOn: 'anywhere' });
-const targetOf = l => (l.typed ? l.typed.target : { comparison: l.proof.comparison, number: l.proof.number, ...(l.proof.unit ? { unit: l.proof.unit } : {}) });
 
 // The due step: { outcome, proofs: [{ line, key?, text, source, readOn, target, method }], held: [line], stronger }.
 export function proofsDue(db, ticket) {
   const d = pending(db, ticket.id), all = db.lines(ticket.id), hold = asked(db, ticket.id);
-  const lines = (d?.lines ?? []).map(n => all.find(l => l.line === n)).filter(l => l?.proof && !l.proof.reason);
-  const proofs = lines.filter(l => !hold.has(l.line)).map(l => ({ line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, ...sourceOf(l), target: targetOf(l),
+  const lines = (d?.lines ?? []).map(n => all.find(l => l.line === n)).filter(l => l?.proof);
+  const proofs = lines.filter(l => !hold.has(l.line)).map(l => ({ line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, source: l.proof.source, readOn: l.proof.readOn, target: l.proof.target,
     method: lookMethod(db, ticket.id, l) ?? l.method ?? null }));
   return { outcome: ticket.id, proofs, held: lines.filter(l => hold.has(l.line)).map(l => l.line), stronger: proofs.some(p => p.source?.type === 'judged-text') };
 }
@@ -110,15 +108,15 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
       if (!l?.proof) continue;
       const read = c.unread !== true, { method, ...checkIn } = c;
       // A line locked while the run read (a build ticket filed under it) takes no check-in.
-      if (!lockOn(db, id, l).locked) { db.addCheckIns(id, n, [{ ...checkIn, source: l.proof.source }]); if (read) clearFaults(db, id, l, 'read'); }
+      if (!lockOn(db, id, l).locked) db.addCheckIns(id, n, [{ ...checkIn, source: sourceText(l.proof) }]);
       noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read ? method : null);
     }
   });
-  await proveLines(db, id, adapters, rules);
+  await proveLines(db, id);
   const closing = db.lines(id).filter(l => got.has(l.line) && l.mark?.state === 'met' && l.state !== 'met');
   if (closing.length) {
     db.tx(() => {
-      db.judgeLines(id, run, closing.map(l => ({ line: l.line, state: 'met', value: lastValue(db, id, l), evidence: `its proof met its target (${l.proof.source})`, method: l.method ?? null })));
+      db.judgeLines(id, run, closing.map(l => ({ line: l.line, state: 'met', value: lastValue(db, id, l), evidence: `its proof met its target (${sourceText(l.proof)})`, method: l.method ?? null })));
       for (const l of closing) db.addEvent({ key: `engine:${PROOF_MET}:${id}:${l.key ?? `#${l.line}`}`, source: 'engine', type: PROOF_MET, ticket: id, payload: { line: l.line, ...(l.key ? { key: l.key } : {}) } }, { handled: true });
     });
     met.push(...closing.map(l => l.line));

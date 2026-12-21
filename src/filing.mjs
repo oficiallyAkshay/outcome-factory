@@ -13,7 +13,7 @@ import { validate } from './schema.mjs';
 import { isGate } from './router.mjs';
 import { ended, hasReview } from './board-facts.mjs';
 import { doneWhenDetail, deriveKey, titleKeys } from './stage.mjs';
-import { readProof, producerFault, cadenceFault, readAfter, afterFault } from './proof.mjs';
+import { readAfter, afterFault } from './after.mjs';
 import { proofsFaults } from './proof-write.mjs';
 
 export const AUDIT_PREFERENCE = {
@@ -116,9 +116,8 @@ export function lineFault(l) {
   return null;
 }
 
-// ticketOf (optional): the engine's ticket by id, so a Proof row that names a producing ticket names one the engine knows and is open.
-// machines (optional, the config's filing.machines): the machines the engine reads a source on (src/proof.mjs producerFault).
-export function planErrors(plan, { root = true, ticketOf, machines } = {}) {
+// machines (optional, the config's filing.machines): the machines a typed proof may be read on (src/proof-write.mjs proofsFaults).
+export function planErrors(plan, { root = true, machines } = {}) {
   const errors = validate('plan', plan).map(e => `${e.path}: ${e.message}`);
   if (errors.length) return errors;
   let n = 0;
@@ -135,14 +134,6 @@ export function planErrors(plan, { root = true, ticketOf, machines } = {}) {
     }
     if (node.children?.length === 0) errors.push(`${at}: children is empty`);
     if (node.children?.length) for (const [i, l] of (node.lines ?? []).entries()) { const why = lineFault(l); if (why) errors.push(`${at}.lines[${i}]: ${why}`); }
-    // A proof nothing would produce is refused at filing (owner, 2026-12-19): its line could only pass if someone happened to post.
-    for (const [i, l] of (node.lines ?? []).entries()) {
-      const { proof } = readProof(String(l ?? '')), none = proof && producerFault(proof, { ticketOf, machines });
-      if (none) errors.push(`${at}.lines[${i}]: the Proof row has no producer: ${none}`);
-      // A long window or a sparse check is refused unless the row gives its reason (owner, 2026-12-19).
-      const slow = cadenceFault(proof);
-      if (slow) errors.push(`${at}.lines[${i}]: the Proof row ${slow}`);
-    }
     // A head's typed proofs ({ line: the 1-based number in its lines, proof }) meet the one proof writer's check (src/proof-write.mjs),
     // so a filing with a bad one stops before any write and names the fault.
     if (node.proofs?.length) {

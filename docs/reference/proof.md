@@ -2,7 +2,6 @@
 
 ```bash
 outcome-factory proof audit
-outcome-factory proof move [--report]
 outcome-factory proof scenarios
 ```
 
@@ -15,25 +14,10 @@ It finds these faults:
 - The source cannot be reached from this machine: a web page that does not answer or answers 400 or more, a file that is not there, a command that is not on the command path (it is never run), or a repository that `gh api repos/<owner/name>` cannot read.
 - An event the engine does not hear, or a chained proof (`proof-met`) that names no line of the outcome, its own line, or a line with no proof.
 - The lock on the line's record does not agree with the open build tickets under the line.
-- A proof that is still an old `Proof:` row and not a typed proof, or an outcome description that still holds a `Proof:` row.
 
-Each fault line has four parts, split by tabs: the outcome, the line (or `description`), the fault and its fix. The last line is the count of faults alone, so a proof can read it: `0` when every proof is clean. The exit code is 0 when the check ran, whatever the count.
+Each fault line has four parts, split by tabs: the outcome, the line, the fault and its fix. The last line is the count of faults alone, so a proof can read it: `0` when every proof is clean. The exit code is 0 when the check ran, whatever the count.
 
 The proof check run (`proof-check`, `index/proof-check.md`) is the only reader of a proof, and its why step (`index/proof-why.md`) the only one that files for a red proof: see the outcome section of the template README.
-
-## proof move
-
-Prints the three counts of the move of the old `Proof:` rows to typed proofs, read from the engine's store: proofs not yet typed, outcome descriptions that still carry proof text, and lines marked late. After the move it prints `proofs not typed 0, descriptions with proof text 0, lines marked late 0`. `--report` prints the move report instead: each row's old text, its typed proof, how it was decided and, for a judged row, the judge's reason.
-
-The engine runs the move by itself from its start, one open outcome at a time, and only when its agent can answer. A second run changes nothing. For each `Proof:` row:
-
-- One agent maps the row to a typed proof. A second agent maps it again from the line's text and the old row, and never sees the first answer.
-- When the two agree, that proof is written. When they differ, or either gave judged text, a third agent judges: a source type, judged text, or no proof (merged code shows the line), with one sentence of reason.
-- A row that claims a one-time fact gets no window: one check-in closes it. A window stays only where the claim is about time, with its reason. A clock every few minutes becomes an event where the engine hears the change.
-- A target looser than the old row's is never written: the old target stays. A row no agent maps, also after 3 failed tries, becomes judged text.
-- The stored readings stay as check-ins, and the count starts again from the move.
-
-Then the `Proof:` rows come out of the description (the next tick sends it to the tracker), each open repair ticket that the old late and failed paths filed is cancelled with a note, and each late mark is cleared. A line whose work stream is paused is no longer marked late: its skipped check-in counts as heard.
 
 ## proof scenarios
 

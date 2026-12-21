@@ -6,15 +6,19 @@
 //   - The source can be reached (reach: the address answers, the file or command exists, the repository is readable).
 //   - A chained proof (proof-met) names a line of the outcome that has a proof; an event is one the engine hears (the validator).
 //   - The lock on the line's record agrees with the open build tickets under the line (src/proof-look.mjs lockOn).
-//   - No proof is left as an old Proof row (not typed), and no description carries proof text.
 import { existsSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { proofFaults } from './proof-typed.mjs';
-import { PROOF_ROW } from './proof-write.mjs';
 import { lockOn } from './proof-look.mjs';
-import { openOutcomes } from './proof-audit.mjs';
+import { settled, isGate } from './router.mjs';
+
+// The open outcomes, in board order: heads not done or stopped (a parent of other tickets, or a ticket of the review job) with Done-when lines.
+export function openOutcomes(db, { parentJob = 'review' } = {}) {
+  const all = db.tickets(), parents = new Set(all.map(t => t.parent).filter(Boolean));
+  return all.filter(t => !settled(t) && !isGate(t) && (parents.has(t.id) || t.job === parentJob) && db.lines(t.id).length);
+}
 
 const FIX = {
   field: 'write the proof again through the proof writer with this field filled and valid',
@@ -27,8 +31,6 @@ const FIX = {
   },
   chain: 'name the key of a line of this outcome that has a proof',
   lock: 'the engine marks the line again on its next tick; if this stays, the lock record is wrong',
-  old: 'write it again as a typed proof through the proof writer',
-  text: 'delete the Proof row from the description: the proof lives on the line',
 };
 
 // Each fault of the open outcomes' proofs. machines: the config's filing.machines. reach(proof): a reason the proof's source cannot
@@ -37,21 +39,17 @@ export async function auditProofs(db, { machines = [], reach = async () => null,
   const out = [];
   for (const o of openOutcomes(db, { parentJob })) {
     const add = (line, fault, fix) => out.push({ outcome: o.id, line, fault, fix });
-    if (PROOF_ROW.test(o.body ?? '')) add(null, 'the description carries proof text', FIX.text);
     const lines = db.lines(o.id);
     for (const l of lines) {
-      if (!l.typed) {
-        if (l.proof) add(l.line, `the proof is an old Proof row, not a typed proof${l.proof.reason ? ` (${l.proof.reason})` : ''}`, FIX.old);
-        continue;
-      }
-      const p = l.typed, faults = proofFaults(p, { machines: machines.length ? machines : undefined });
+      if (!l.proof) continue;
+      const p = l.proof, faults = proofFaults(p, { machines: machines.length ? machines : undefined });
       for (const f of faults) add(l.line, `${f.field}: ${f.reason}`, f.field === 'readOn' && typeof p.readOn === 'string' ? FIX.machine(p.readOn) : FIX.field);
       if (typeof p.readOn === 'string' && p.readOn !== 'anywhere' && !machines.length) add(l.line, `readOn: "${p.readOn}" is not a machine of the engine's settings: filing.machines lists none`, FIX.machine(p.readOn));
       const t = p.trigger;
       if (t?.type === 'event' && t.event === 'proof-met' && t.line) {
         const to = lines.find(x => x.key === t.line || String(x.line) === String(t.line));
         if (!to || to.line === l.line) add(l.line, `the chained proof names line "${t.line}", ${to ? 'its own line' : 'which is not a line of this outcome'}`, FIX.chain);
-        else if (!to.typed && !to.proof) add(l.line, `the chained proof names line ${to.line}, which has no proof`, FIX.chain);
+        else if (!to.proof) add(l.line, `the chained proof names line ${to.line}, which has no proof`, FIX.chain);
       }
       if (l.mark && l.state !== 'met' && l.mark.state !== 'met') {
         const had = l.mark.lock ?? 0, { waitsFor } = lockOn(db, o.id, l);

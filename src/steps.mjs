@@ -26,8 +26,9 @@ import { proofsDue, countProofs, PROOF_SENDS } from './proof-read.mjs';
 import { explainRed } from './proof-why.mjs';
 import { posthogLook } from './posthog-watch.mjs';
 import { servedPage, pageLive } from './page-source.mjs';
-import { rowFaults, proveLines, lineStates, waitsOn } from './proof-watch.mjs';
-import { shortOfTarget, readAfterRow } from './proof.mjs';
+import { proveLines, lineStates } from './proof-watch.mjs';
+import { readAfterRow } from './after.mjs';
+import { meets, valueOf, checkInOf } from './proof-typed.mjs';
 import { writeProofs } from './proof-write.mjs';
 import { asksOwner } from './roles.mjs';
 import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
@@ -345,10 +346,6 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     r = settled.r;
     for (const s of settled.screens) db.addEntry({ ticket: ticket.id, kind: 'note', key: `screens:${run}:${s.line}`, body: { text: `Line ${s.line} beside the approved mock: ${s.screens.length} screenshot${s.screens.length > 1 ? 's' : ''}, ${s.screens.reduce((n, x) => n + x.differences.length, 0)} difference(s).`, line: s.line, screens: s.screens } });
   }
-  // A Proof row the engine cannot read is one alarm, and the line's proof mark stays as it was (src/proof-watch.mjs).
-  const proofs = only ? [] : rowFaults(db.lines(ticket.id), ticket.id);
-  for (const f of proofs) if (!db.alarmed(f.key).count) db.alarm({ key: f.key, ticket: ticket.id, text: f.text });
-  const unread = new Set(proofs.map(f => f.line));
   healTies(db, ticket.id, r.ties);
   // The verdict on each Done-when line, in one transaction: met is refused, and no line written, while one is not met.
   // A line at wait is not missing work: met with a line at wait is a wait.
@@ -393,7 +390,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       const adds = (r.lines ?? []).filter(l => l?.addProof !== undefined && db.lines(ticket.id).some(x => x.line === l.line && !x.proof)).map(l => ({ line: l.line, proof: l.addProof }));
       writeProofs(db, ticket.id, adds, { machines: rules.filing?.machines });
       for (const l of r.lines ?? []) {
-        // The same for an After row: the line then sits under the lines it names on the card (src/proof.mjs lineTree).
+        // An After row: the line then sits under the lines it names on the card (src/after.mjs lineTree).
         const parent = l?.afterRow !== undefined && db.lines(ticket.id).find(x => x.line === l.line && !x.after);
         const withAfter = parent && withAfterRow(db.ticket(ticket.id).body, parent.line, parent.text, readAfterRow(l.afterRow).after ?? []);
         if (withAfter) db.rebody(ticket.id, withAfter);
@@ -412,14 +409,19 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // A fix after which the finding still shows is reverted, and the finding is asked again; a stopped fix's finding is asked again.
     for (const v of await revertFixes(db, ticket.id, reverts, adapters)) why.set(v.fingerprint, `The fix ${v.fix} did not hold: ${v.id} reverts it, with no merge question.${v.state ? ` It still shows on ${v.state}, a version that holds the fix.` : ''}`);
     await askFindings(db, ticket.id, [...due, ...why.keys()], adapters, rules, why);
-    // Each proof line's mark: a failed reading files its fix ticket and restarts the count, a late one asks once per gap.
-    await proveLines(db, ticket.id, adapters, rules, { skip: unread });
+    // Each proof line's mark, from its check-ins and its lock (src/proof-watch.mjs).
+    await proveLines(db, ticket.id);
   }
   // The line states decide between met, more and wait: a line not met files work, and only for lines not at wait; ask and files stay.
-  // A proof line at wait whose latest reading misses its rule (or has none) still takes the review's tickets: the readings show its
-  // work is missing. A line that waits for a date, a merge, the owner or another line drops them.
+  // A proof line at wait whose latest check-in misses its target (or has none) still takes the review's tickets: the check-ins show
+  // its work is missing. A line that waits for a date, a merge, the owner or another line drops them.
   const all = db.lines(ticket.id);
-  const short = l => { const s = all.find(x => x.line === l.line); return !!s?.proof && !s.proof.reason && !l.waits && !waitsOn(s, all).length && shortOfTarget(s.proof, db.checkIns(ticket.id, l.line)); };
+  const short = l => {
+    const s = all.find(x => x.line === l.line);
+    if (!s?.proof || l.waits) return false;
+    const last = db.checkIns(ticket.id, l.line).map(checkInOf).filter(c => c?.kind === 'value').at(-1);
+    return !last || !meets(s.proof.target, valueOf(s.proof.target, last.value));
+  };
   const waiting = judged.filter(l => l.state === 'wait'), atWait = new Set(waiting.filter(l => !short(l)).map(l => l.line));
   const onWait = t => { const ls = [t.line].flat().filter(Number.isInteger); return ls.length > 0 && ls.every(n => atWait.has(n)); };
   if (waiting.length && ['met', 'more', 'wait'].includes(r.verdict)) {
@@ -443,7 +445,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (r.verdict === 'files' && !items.length && !pending.length && !only) throw reask('the review gave verdict files with no files', 'Your verdict was files, but `files` was empty. Give at least one plan (a title, a goal, Done-when lines and children), or another verdict.');
     const plans = [];
     for (const [i, f] of items.entries()) {
-      const errors = f?.children?.length ? planErrors(f, { ticketOf: id => db.ticket(id), machines: rules.filing?.machines }) : [];
+      const errors = f?.children?.length ? planErrors(f, { machines: rules.filing?.machines }) : [];
       if (errors.length && !asked) throw reask(`the filing plan is invalid: ${errors.join('; ')}`, `The engine refused your filing plan: ${errors.join('; ')}. Send the whole RESULT line again with a valid plan (schemas/plan.json: title, goal, lines, line, repo, reuse, children; a leaf has title, body, done, repo, line, needs).`);
       plans.push({ plan: f?.children?.length && !errors.length ? f : itemPlan(f), line: f?.line, answer: f?.answer ?? null, i, ok: !errors.length });
     }
