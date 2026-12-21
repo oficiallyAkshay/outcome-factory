@@ -196,7 +196,7 @@ export function builtins(adapters, rules = {}) {
       };
       return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, ...(t.tie ? { tie: t.tie } : {}), blockers: t.blockers, ...pulled(t), ...reported(t), ...unaskedOf(t) })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : []),
-        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(judge.length ? { judge } : {}), ...(fixes.length ? { fixes } : {}) }] : [])];
+        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(judge.length ? { judge } : {}), ...(fixes.length ? { fixes } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
     },
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
     // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
@@ -307,6 +307,17 @@ const lineReviewOf = outputs => {
   return Array.isArray(j) && j.length ? new Set(j) : null;
 };
 
+// The completion audit (template/index/review.md): the groups a whole review checks before it may say met on merged work.
+const AUDIT_GROUPS = ['works', 'trusted', 'finished', 'lean', 'holds'];
+const said = x => typeof x === 'string' && x.trim() !== '';
+const unaudited = (audit, lines) => {
+  const done = (Array.isArray(audit?.checks) ? audit.checks : []).filter(c => said(c?.did) && said(c?.result));
+  const seen = new Set(done.filter(c => c.group === 'works').flatMap(c => c.lines ?? []));
+  return [...AUDIT_GROUPS.filter(g => !done.some(c => c.group === g)), ...lines.filter(l => !seen.has(l.line)).map(l => `line ${l.line} (no live check in "works")`)];
+};
+// The last audit of an outcome, which the next review reads, so it audits again only what was reopened.
+const lastAudit = (db, id) => { const e = db.entries(id, 'note').filter(e => e.key.startsWith('audit:')).at(-1); return e ? JSON.parse(e.body.text) : null; };
+
 // An error the review step is sent back for once: `reask` is the instruction its agent reads on the second try.
 const reask = (message, text) => Object.assign(new Error(message), { reask: text });
 // The fields a review's ticket may carry; the engine sets every other one (id, stage, parent) itself.
@@ -344,6 +355,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // entries for such lines are dropped, readings and all, and a whole review writes each one's row from the engine's state.
   const proven = new Set(db.lines(ticket.id).filter(l => l.proof).map(l => l.line));
   if (!only && Array.isArray(r.lines)) r = { ...r, lines: r.lines.filter(l => !proven.has(l?.line)) };
+  // Lines the completion audit adds (`newLines`), for a finding that fits none: only a whole review that wants more work.
+  const newLines = !only && !lineReviewOf(outputs) && r.verdict === 'more' && Array.isArray(r.newLines) ? r.newLines.filter(said) : [];
+  if (newLines.length && Array.isArray(r.lines)) { const have = db.lines(ticket.id).length; r = { ...r, lines: r.lines.filter(l => !(l?.line > have)) }; }
   // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
   const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, db.lines(ticket.id), { machines: withEngine(rules.filing?.machines) });
   if (!only && Array.isArray(r.lines) && !lineReviewOf(outputs)) r = { ...r, lines: [...r.lines, ...[...proven].map(line => ({ line }))] };
@@ -444,6 +458,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   }
   // A wait whose last waiting line the engine found met (its proof readings meet the rule) is met.
   if (r.verdict === 'wait' && judged.length && judged.every(l => l.state === 'met')) r = { ...r, verdict: 'met' };
+  const whole = !only && !part;
+  if (whole && r.audit && typeof r.audit === 'object') db.addEntry({ ticket: ticket.id, kind: 'note', key: `audit:${run}`, body: { text: JSON.stringify(r.audit) } });
   // files: the review's own agent session decided a shape (src/filing.mjs): `files` holds plan trees, each filed under this outcome
   // through fileTree. An item with no children is a request: the deterministic fallback files it as one outcome. A plan the schema
   // or the rules refuse goes back to the review step once (a re-ask); after that the fallback files it. The owner's picked findings
@@ -540,6 +556,10 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A line review never closes the outcome: its met lines are ticked above, and the whole review closes it.
   if (r.verdict === 'met' && part) return { verdict: 'lines', lines: [...part], keepOpen: true };
   if (r.verdict === 'met') {
+    // Lines read met on merged pull requests alone once closed an outcome whose live data was bad: merged work needs the audit.
+    const built = (outputs.children ?? []).some(c => c.pull || lastAudit(db, c.id)); // merged here, or in a child outcome its audit covered
+    const missed = built ? unaudited(r.audit, db.lines(ticket.id)) : [];
+    if (missed.length) throw reask(`the review said met with no completion audit of: ${missed.join(', ')}`, `This outcome merged work, so met needs the completion audit (see "Completion audit" in your instructions). Missing checks for: ${missed.join(', ')}. Run them, file what they find with verdict more, or send the whole RESULT line again with "audit".`);
     const { gates, released } = await closeOutcome(db, ticket, adapters.tracker?.name);
     return { verdict: 'met', closed: gates, released };
   }
@@ -569,7 +589,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // An engine ticket never fills an empty line (src/filing-check.mjs), so on a half-filed outcome the review files nothing, and the
   // router holds the outcome until a session files the line (src/router.mjs holdReason). The owner's picks and a plan a session
   // shaped (verdict files, above) are not the engine's fixes.
-  const empty = unservedLines(db.lines(ticket.id), db.children(ticket.id));
+  // A line this review adds is not one of them: its tickets are filed below.
+  const newTitles = new Set(newLines.map(l => l.trim().split('\n')[0].trim()));
+  const empty = unservedLines(db.lines(ticket.id).filter(l => !newTitles.has(l.text)), db.children(ticket.id));
   if (empty.length) {
     const s = empty.length > 1;
     db.addEntry({ ticket: ticket.id, kind: 'note', key: `unfiled:${run}`, body: { text: `No ticket filed: this outcome is not fully filed. Line${s ? 's' : ''} ${empty.join(', ')} ${s ? 'have' : 'has'} no session ticket, and the engine never files ${s ? 'their' : 'its'} first work.` } });
@@ -663,13 +685,29 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const to = new Map(moves.map(([, t, o]) => [t, o]));
     r = { ...r, tickets: r.tickets.map(t => (to.has(t) ? { ...t, outcome: to.get(t) } : t)) };
   }
+  // The lines the audit added go on the outcome now, when their tickets are filed. Each needs one: a line with no ticket of a
+  // session is never started, so these tickets count as the filing of their line, as a plan's tickets do.
+  const fresh = new Set();
+  if (newTitles.size) {
+    const body = db.ticket(ticket.id).body, had = doneWhenDetail(body).map(l => l.text);
+    const add = newLines.filter(l => !had.includes(l.trim().split('\n')[0].trim()));
+    const all = [...had, ...add.map(l => l.trim().split('\n')[0].trim())];
+    all.forEach((title, i) => { if (newTitles.has(title)) fresh.add(i + 1); });
+    const bare = [...fresh].filter(n => !kept.some(t => [t.line].flat().includes(n)));
+    if (bare.length) throw reask(`new line${bare.length > 1 ? 's' : ''} ${bare.join(', ')} ${bare.length > 1 ? 'have' : 'has'} no ticket`, `Each line in "newLines" is numbered after the last line and needs a ticket that gives that number: none does for ${bare.join(', ')}. Send the whole RESULT line again.`);
+    if (add.length) {
+      const next = stampKeys(appendLines(body, add));
+      if (adapters.tracker?.updateBody) await adapters.tracker.updateBody(ticket.id, next);
+      db.upsertTicket({ id: ticket.id, source: ticket.source, body: next });
+    }
+  }
   const ids = [], at = new Map(), gone = [];
   for (const [i, t] of r.tickets.entries()) {
     if (waitsOnPick(t)) continue;
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? at.get(Number(b.slice(1)) - 1) : b)).filter(Boolean);
     const later = laterHead(db, ticket.id, t.outcome), moved = later ? moveLine(db, ticket.id, later, t.line) : null;
     if (moved) gone.push(moved.from);
-    const id = await fileChild(db, adapters, ticket.id, { title: moved?.key ? withKey(t.title, moved.key) : t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.repo ? { repo: t.repo } : {}), ...(t.roles?.length ? { roles: t.roles } : {}), line: later ? moved?.line ?? null : t.line ?? null, key: `made:${run}:${i}`, ...(later ? { under: later } : {}) });
+    const id = await fileChild(db, adapters, ticket.id, { title: moved?.key ? withKey(t.title, moved.key) : t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.repo ? { repo: t.repo } : {}), ...(t.roles?.length ? { roles: t.roles } : {}), line: later ? moved?.line ?? null : t.line ?? null, key: `made:${run}:${i}`, ...([t.line].flat().some(n => fresh.has(n)) ? { session: true } : {}), ...(later ? { under: later } : {}) });
     if (later) db.addEntry({ ticket: ticket.id, kind: 'note', key: `later:${run}:${i}`, body: { text: `Filed ${id} under ${later}, which waits on this outcome${moved ? `, and moved the line "${moved.from.text}" there` : ''}.` } });
     if (t.covers?.length && !db.entries(id, 'covers').length) db.addEntry({ ticket: id, kind: 'covers', key: `covers:${id}`, body: { keys: t.covers.map(String), source: ticket.id } });
     at.set(i, id); ids.push(id);
