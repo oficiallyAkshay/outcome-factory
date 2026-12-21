@@ -224,7 +224,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       return run('git', ['grep', '-q', '-F', '-e', text, `refs/remotes/${remote}/${base}`], dir ? { cwd: dir } : undefined).then(() => true, () => false);
     },
     async findPr(branch) {
-      return (await json('pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url', '--limit', '1'))?.[0] ?? null;
+      return (await json('pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url,body', '--limit', '1'))?.[0] ?? null;
     },
     async openPrs(prefix) {
       return ((await json('pr', 'list', '--state', 'open', '--json', 'number,headRefName', '--limit', '1000')) ?? [])
@@ -249,6 +249,9 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     async closePr(number, comment) { await gh('pr', 'close', String(number), '--comment', comment); },
     async openPr({ branch, title, body, base }) {
       const open = await this.findPr(branch);
+      // A fix round writes its own note (a shorter sentence, other steps): the open pull request's body takes it, since the
+      // gate checks the body, not the branch. Kept as it was, the gate fails on the old note after every fix round.
+      if (open && body != null && open.body != null && open.body !== body) await gh('pr', 'edit', String(open.number), '--body', body);
       if (open) return open.url;
       // A branch with no commits past the base: the work is already on main. Not a failure; there is nothing to merge.
       let out;
