@@ -639,3 +639,17 @@ test('whether a pull request of any repository is merged is read from the API', 
   assert.ok(calls.includes('gh api repos/o/app/pulls/72'));
   assert.equal(await gh([['api repos/o/app/pulls/72', {}]]).g.merged('o/app#72'), null);
 });
+
+test('a rerun of a check that already runs is a rerun that worked: the call and the step do not fail', async () => {
+  const red = run => ({ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/o/r/actions/runs/${run}/job/9${run}` });
+  const busy = new Error('gh exited 1: failed to rerun: HTTP 403: This workflow is already running (https://api.github.com/repos/o/r/actions/runs/5/rerun-failed-jobs)');
+  const { g } = gh([['pr view', { statusCheckRollup: [red(5)] }], ['run rerun', busy]]);
+  await g.rerunFailed(3);
+  await g.rerun('https://github.com/o/r/actions/runs/5/job/95');
+  // Any other refusal still fails.
+  const other = gh([['run rerun', new Error('gh exited 1: HTTP 404: Not Found')]]);
+  await assert.rejects(other.g.rerun('https://github.com/o/r/actions/runs/5/job/95'), /Not Found/);
+  // The wait of a pull request whose cancelled check already runs again waits for the checks, and does not fail.
+  const hub = fakeHub({ pr: async () => view({ checks: { failing: [], pending: [], cancelled: ['https://github.com/o/r/actions/runs/5/job/95'] } }), rerun: g.rerun });
+  assert.equal(await builtins({ github: hub }).waits['github.pr.merged'](ctx()), false);
+});

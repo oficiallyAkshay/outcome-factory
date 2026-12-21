@@ -474,6 +474,7 @@ function waitWhy(db, t) {
     }
     if (o.joins) return `waits on question ${o.joins.round} of ${o.joins.ticket}: the same fault stopped both`;
     if (o.release) return `waits for ${o.release.tool} ${o.release.version} on ${o.release.machine}`;
+    if (o.kind === 'retry') return `runs its step again after a fault with no cause found (try ${o.retry}): ${String(o.error ?? 'no words').slice(0, 120)}`;
     if (o.kind === 'transient') return `waits out a fault, then tries again: ${String(o.error ?? 'no words').slice(0, 120)}`;
     if (o.asked != null || o.picks) return 'Waits for your answer';
     if (o.failure) return `waits after a failure: ${String(o.failure.error ?? 'no words').slice(0, 120)}`;

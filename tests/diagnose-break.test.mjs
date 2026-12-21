@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
-import { holdReason, inNoStream } from '../src/router.mjs';
+import { holdReason, inNoStream, explainer } from '../src/router.mjs';
+import { layoutOf } from '../src/lanes.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] };
@@ -145,13 +146,91 @@ test('the fix of a work stream filtered by repository is placed in the outcome\'
   assert.deepEqual(db.ticket('S-1').blockers, [fix.id]);
 });
 
-test('the same fault with no redo after its send-back is no engine cause: it asks as before', async () => {
+test('the same fault with no redo after its send-back is no once-only cause: it runs again 3 times, then files a fix', async () => {
   const db = board();
   const run = start(db, 'S-3');
   db.addEntry({ ticket: 'S-3', kind: 'instruction', key: `seen-build:${run}:build/make`, body: { text: 'no screenshots' } });
-  await executeRun(db, run, { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent: { run: async () => { throw lacks(); } } } });
-  assert.equal(fixesOf(db).length, 0);
-  assert.match(db.openQuestion('S-3').body.text, /keeps breaking/);
+  const { retries } = await breakOut(db, run, { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent: { run: async () => { throw lacks(); } } } });
+  assert.equal(retries, 3);
+  assert.equal(db.openQuestion('S-3'), null);
+  const [fix] = fixesUnder(db, 'O-1');
+  assert.match(fix.title, /stopped S-3: unknown/);
+});
+
+// Break the run until it stops running its step again: { retries, res, waits } (the waits before each rerun, in ms).
+async function breakOut(db, run, engine) {
+  let res, retries = 0;
+  const waits = [];
+  for (let i = 0; i < 10; i++) {
+    if (i) again(db, run);
+    const at = db.now();
+    res = await executeRun(db, run, engine);
+    if (res.kind !== 'retry') break;
+    retries++;
+    waits.push(res.retryAt - at);
+  }
+  return { retries, res, waits };
+}
+const unknown = () => Object.assign(new Error('the agent process ended with no reply'), { kind: 'fatal' });
+
+test('a step that breaks with no cause found runs again 3 times with no question, then one fix stands under its outcome and the ticket waits on it', async () => {
+  const db = board();
+  db.upsertTicket({ id: 'O-1', source: 'local', body: 'Goal\n\nDone when:\n- First\n- Second' });
+  db.upsertTicket({ id: 'U-1', source: 'local', title: 'U-1', job: 'build', parent: 'O-1', outcome: 'O-1', line: 2 });
+  const run = 'U-1#1';
+  assert.ok(db.startRun({ id: run, ticket: 'U-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
+  let ran = 0;
+  const engine = { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent: { run: async () => { ran++; throw unknown(); } } } };
+  // The first break: the step waits to run again, with no question, and the card says so.
+  const first = await executeRun(db, run, engine);
+  assert.equal(first.kind, 'retry', JSON.stringify(first));
+  assert.equal(db.run(run).state, 'waiting');
+  assert.equal(db.openQuestion('U-1'), null);
+  assert.match(explainer(db, layoutOf([{ id: 'all', catchAll: true, slots: 1 }]))(db.ticket('U-1')), /runs its step again after a fault with no cause found \(try 1\): the agent process ended/);
+  again(db, run);
+  const { retries, res, waits } = await breakOut(db, run, engine);
+  assert.equal(retries + 1, 3, 'three reruns in all');
+  assert.ok(waits[0] > first.retryAt - db.now() - 1000 && waits[1] > waits[0], `each wait is longer: ${waits}`);
+  assert.equal(ran, 4, 'the step ran once and then 3 times again');
+  assert.equal(db.entries('U-1', 'question').length, 0, 'no question is posted');
+  const [fix, ...more] = fixesUnder(db, 'O-1');
+  assert.equal(more.length, 0, 'one fix ticket');
+  assert.match(fix.title, /Fix the engine fault that stopped U-1: unknown/);
+  assert.match(fix.body, /broke 4 times and its run record shows no cause/);
+  assert.equal(fix.line, 2);
+  assert.deepEqual(db.ticket('U-1').blockers, [fix.id], 'the ticket waits on the fix');
+  assert.equal(res.state, 'cancelled');
+  assert.equal(db.run(run).end_reason, 'withdrawn');
+  assert.equal(fixesOf(db).length, 0, 'nothing under the fallback outcome');
+});
+
+test('the cases that still ask do ask: the agent could not finish, a screen stop he answered Stop, and no place to file a fix', async () => {
+  const db = board();
+  const ask = async (id, error, engineRules = rules) => {
+    const run = start(db, id);
+    const out = await breakOut(db, run, { runbooks: { build }, rules: engineRules, adapters: { tracker: local({ db }), agent: { run: async () => { throw error(); } } } });
+    assert.notEqual(db.openQuestion(id), null, `${id} asks`);
+    assert.equal(fixesUnder(db, 'O-1').filter(f => f.title.includes(id)).length, 0, `${id} files no fix`);
+    return out.retries;
+  };
+  assert.equal(await ask('A-1', () => Object.assign(new Error('agent failed: no endpoint'), { kind: 'fatal', failed: { reason: 'no endpoint' } })), 0, 'the agent said itself it could not finish');
+  assert.equal(await ask('A-2', () => Object.assign(new Error('outbound screen refused: private-words (1 line); the owner refused'), { kind: 'refused' })), 0, 'his Stop on a screen stop');
+  assert.equal(await ask('A-3', unknown, {}), 3, 'no place to file a fix: it runs again 3 times, then asks');
+  assert.match(db.openQuestion('A-3').body.body, /broke 4 times/);
+});
+
+test('an engine fix that breaks the same way never files a fix for itself and never waits on itself: it asks', async () => {
+  const db = board();
+  const engine = { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent: { run: async () => { throw unknown(); } } } };
+  await breakOut(db, start(db, 'S-9'), engine);
+  const [fix] = fixesUnder(db, 'O-1');
+  assert.deepEqual(db.ticket('S-9').blockers, [fix.id]);
+  const run = `${fix.id}#1`;
+  assert.ok(db.startRun({ id: run, ticket: fix.id, job: 'build', runbook: bundleOf({ build }, 'build') }));
+  await breakOut(db, run, engine);
+  assert.deepEqual(db.ticket(fix.id).blockers ?? [], [], 'the fix waits on nothing');
+  assert.equal(fixesUnder(db, 'O-1').length, 1, 'no second fix');
+  assert.notEqual(db.openQuestion(fix.id), null, 'the owner is asked');
 });
 
 test('a cause in the owner classes still posts the question, with the cause named', async () => {

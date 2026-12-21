@@ -22,6 +22,7 @@ import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from '
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs';
 import { waitsOnJoin, askFailure, holdFailure, heldFailure, failureAnswer } from './failure.mjs';
+import { fileFix } from './diagnose.mjs';
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
@@ -251,8 +252,10 @@ export function createController(db, cfg) {
     }
   }
 
-  // A job that keeps dying at start asks the owner like a failed step (src/failure.mjs): the run waits on "Try again" or "Drop it",
-  // and only "Drop it" ends it as failed. The step is held first, so a question that cannot be stored still waits, with an alarm.
+  // A job that keeps dying at start, after its startFails tries, takes the route of a break with no cause found (src/runner.mjs
+  // unknownFault): one engine fix is filed through fileFix (src/diagnose.mjs), the run is withdrawn and the ticket waits on the fix.
+  // Only with no place to file it asks the owner like a failed step (src/failure.mjs): the run waits on "Try again" or "Drop it", and
+  // only "Drop it" ends it as failed. The step is held first, so a question that cannot be stored still waits, with an alarm.
   function askStartFail(run, error) {
     let rb; try { rb = db.runbookOf(run.id) ?? runbooks[run.job]; } catch {} // a runbook that cannot load names no step
     const sid = db.runSteps(run.id).filter(s => ['failed', 'running', 'waiting'].includes(s.state)).at(-1)?.id ?? (rb?.steps?.[0] ? `${rb.id}/${rb.steps[0].id}` : `${run.job}/runbook`);
@@ -264,7 +267,13 @@ export function createController(db, cfg) {
     db.moveRun(run.id, ['running'], 'waiting');
     if (word !== 'ask') return;
     const key = `start-ask:${run.id}`;
-    chores.set(key, askFailure(db, at, adapters, rules)
+    const found = { where: 'engine', kind: 'start-fail', cause: `The job of the run died ${pol('startFails')} times at start, each after a longer wait: ${error}` };
+    const fileOrAsk = async () => {
+      const fix = await fileFix(db, { ...at, found }, adapters, rules);
+      if (fix) db.moveRun(run.id, ['waiting'], 'cancelled', { reason: 'withdrawn' });
+      else await askFailure(db, { ...at, cause: found.cause }, adapters, rules);
+    };
+    chores.set(key, fileOrAsk()
       .catch(e => { log(`${run.id} failure not asked: ${e.message ?? e}`); try { holdFailure(db, at, e); } catch {} })
       .finally(() => { chores.delete(key); try { db.wake(); } catch {} }));
   }
