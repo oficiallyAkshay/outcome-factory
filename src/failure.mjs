@@ -32,14 +32,17 @@ export function failureQuestion({ error, failed, cause }) {
   };
 }
 
-// The open question of another ticket that asks about the same break, as { ticket, round }; null when there is none.
-function sameBreak(db, ticket, fault) {
+// The open question of another ticket that asks about the same break, as { ticket, round }; null when there is none. The same break
+// is the same error word for word in the same repository: a text with its numbers taken out ("merge conflict on pull request #")
+// joined a desk pull request to an engine one (OSS-3451).
+function sameBreak(db, ticket, error) {
+  const repo = db.ticket(ticket)?.repo ?? null;
   for (const t of db.openQuestionIds()) {
-    if (t === ticket) continue;
+    if (t === ticket || (db.ticket(t)?.repo ?? null) !== repo) continue;
     const round = db.openQuestion(t)?.round;
     for (const r of db.runsOf(t)) {
       const out = db.runSteps(r.id).find(s => s.state === 'waiting')?.output;
-      if (out?.failure?.fault === fault && out.asked === round) return { ticket: t, round };
+      if (out?.failure?.error === error && out.asked === round) return { ticket: t, round };
     }
   }
   return null;
@@ -53,7 +56,7 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
   const made = db.tx(() => {
     // An answer of the wrong shape (a RESULT line, a question, a review) is this agent's own slip, already sent back to it: it never
     // waits on another ticket's question.
-    const joins = failed || shape || isShapeFault(failure.error) ? null : sameBreak(db, ticket, failure.fault);
+    const joins = failed || shape || isShapeFault(failure.error) ? null : sameBreak(db, ticket, failure.error);
     if (joins) { db.setStep(run, sid, 'waiting', { failure, joins }); return { joins }; }
     const round = ask(db, ticket, { classes: rules.classes, ...failureQuestion(failure) });
     // He answered this failure on this state: the step holds with no question until an agent round or another change (the store).
