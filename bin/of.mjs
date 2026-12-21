@@ -15,7 +15,7 @@ import { moveStreamLists } from '../src/unstick.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { schedule, noLineStatus } from '../src/router.mjs';
-import { modeOf, layoutOf } from '../src/lanes.mjs';
+import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
@@ -493,7 +493,7 @@ const commands = {
   },
   lanes() {
     const { lanes, pools, laneKey } = loadConfig(o.config);
-    const rows = [...lanes.map(l => ({ id: l.id, kind: 'lane', mode: modeOf(l), slots: l.slots, of: l.catchAll ? 'everything else' : `${laneKey} ${l.values.join(', ')}` })),
+    const rows = [...lanes.map(l => ({ id: l.id, kind: 'lane', mode: modeOf(l), slots: l.slots, of: l.catchAll ? 'everything else' : byLabel(l) ? `tickets labelled ${STREAM}${l.id}` : `${laneKey} ${(l.values ?? []).join(', ')}` })),
       ...pools.map(p => ({ id: p.id, kind: 'pool', mode: modeOf(p), slots: p.slots, of: `jobs ${p.jobs.join(', ')}` }))];
     console.log(o.json ? JSON.stringify(rows.map(({ id, kind, mode }) => ({ id, kind, mode })))
       : rows.map(r => `${r.id.padEnd(16)} ${r.kind} ${r.mode.padEnd(9)} ${r.slots} slots  ${r.of}`).join('\n'));
