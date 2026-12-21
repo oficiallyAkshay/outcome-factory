@@ -11,10 +11,18 @@ import { time, question, holdWait } from './until.mjs';
 
 export const TRY = 'Try again', DROP = 'Drop it';
 
-export function failureQuestion({ error, failed, cause }) {
+// What each choice does, said in the body above the choices.
+const CHOICES_SAY = ['Try again: the step runs again from the start with your note.', 'Drop it: the ticket closes as Canceled, and its work stops.'];
+// A step that keeps breaking: a whole plain title and a body in plain words. The tool's own error text is evidence, never the title
+// (a title once read "This keeps breaking: gh exited 1: GraphQL: ...").
+export const brokeTitle = ticket => `A step of ${ticket || 'this ticket'} keeps failing: what next?`;
+export const brokeBody = cause => ['The same step failed several times in a row, so the engine stopped and asks you.',
+  cause ? `Cause: ${cause}` : 'The engine found no cause. The error it gave is in the evidence.', ...CHOICES_SAY].join('\n');
+
+export function failureQuestion({ error, failed, cause, ticket }) {
   if (failed) return {
     quoted: true,
-    ...titleBody(`The agent could not finish this: ${failed.reason || error}`, 'The agent could not finish this step. Try again, or drop it?'),
+    ...titleBody(`The agent could not finish this: ${failed.reason || error}`, 'The agent could not finish this step. Try again, or drop it?', ['The agent tried this step and could not finish it.', ...CHOICES_SAY].join('\n')),
     choices: [
       { label: TRY, description: 'The ticket runs this step again with your note. Its work continues.' },
       { label: DROP, description: 'The ticket closes as Canceled. Its work stops, and you must reopen it to continue.' },
@@ -24,7 +32,8 @@ export function failureQuestion({ error, failed, cause }) {
   };
   return {
     quoted: true,
-    ...titleBody(`This keeps breaking: ${String(error).slice(0, 500)}`, 'This step keeps breaking. Try again, or drop it?', cause ? `Cause: ${cause}` : ''),
+    text: brokeTitle(ticket),
+    body: brokeBody(cause),
     choices: [
       { label: TRY, description: 'The ticket runs this step again from the start with your note. Its work continues.' },
       { label: DROP, description: 'The ticket closes as Canceled. Its work stops, and you must reopen it to continue.' },
@@ -64,7 +73,7 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
     // waits on another ticket's question.
     const joins = failed || shape || isShapeFault(failure.error) ? null : sameBreak(db, ticket, run, failure.error);
     if (joins) { db.setStep(run, sid, 'waiting', { failure, joins, until: question(joins.ticket, joins.round) }); return { joins }; }
-    const round = ask(db, ticket, { classes: rules.classes, ...failureQuestion(failure) });
+    const round = ask(db, ticket, { classes: rules.classes, ...failureQuestion({ ...failure, ticket }) });
     // He answered this failure on this state: no second question; the step is held for a growing time and then runs again.
     if (db.entries(ticket, 'answer').some(a => a.round === round)) return { repeat: round };
     db.setStep(run, sid, 'waiting', { failure, asked: round, until: question(ticket, round, { answer: true }) });

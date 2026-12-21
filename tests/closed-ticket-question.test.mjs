@@ -188,7 +188,7 @@ async function brokenReport(db, id, n = 1) {
   assert.ok(db.startRun({ id: run, ticket: id, job: 'report', lane: 'main', runbook: bundleOf({ report }, 'report') }));
   // The question itself is the subject: the reruns of a break with no cause found are off.
   assert.equal((await executeRun(db, run, { runbooks: { report }, code: broke, policy: { unknownTries: 0 } })).state, 'waiting');
-  assert.match(db.openQuestion(id).body.text, /keeps breaking/i);
+  assert.match(db.openQuestion(id).body.text, /keeps failing/i);
   return { run, round: db.openQuestion(id).round };
 }
 const endRun = (db, run, to) => assert.ok(db.moveRun(run, ['running', 'waiting'], to));
@@ -232,4 +232,17 @@ test('a question left by an ended run on a done ticket closes on the next tick; 
   assert.equal(db.entries('H-2', 'answer').length, 0, 'closed, not answered');
   assert.equal(db.runsOf('H-2').length, runs, 'nothing runs again');
   assert.equal(db.ticket('H-2').stage, 'done');
+});
+
+test('an open question whose ticket row is gone closes on the next tick', async () => {
+  const { db, c } = board();
+  db.upsertTicket(T('G-1'));
+  const round = ask(db, 'G-1', Q('Which repository is this ticket for?', ['web', 'engine']));
+  db.raw.prepare('DELETE FROM tickets WHERE id=?').run('G-1');
+  db.bumpChange();
+  assert.equal(db.openQuestion('G-1')?.round, round);
+  await turn(c);
+  assert.equal(db.openQuestion('G-1'), null);
+  assert.match(db.entries('G-1', 'note').find(e => e.key === `settled:G-1:${round}`)?.body.text ?? '', /the ticket is no longer on the board/);
+  assert.equal(db.entries('G-1', 'answer').length, 0, 'no answer is written in his name');
 });

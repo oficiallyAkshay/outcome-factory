@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { createController } from '../src/controller.mjs';
-import { untilOf } from '../src/until.mjs';
+import { time, question, event } from '../src/until.mjs';
 
 const RUNBOOKS = { build: { id: 'build', steps: [{ id: 'push', kind: 'code', run: 'push' }] } };
 
@@ -19,10 +19,10 @@ async function serve(db, opts) {
 }
 
 const ticket = (db, id, o = {}) => db.upsertTicket({ id, source: 'test', title: `Work ${id}`, job: 'build', intent: 'open', ...o });
-const hold = (db, id, output) => {
+const hold = (db, id, output, until = time(output.retryAt ?? db.now())) => {
   ticket(db, id);
   db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
-  db.setStep(`${id}#1`, 'build/push', 'waiting', { ...output, until: untilOf(output, id, db.now()) });
+  db.setStep(`${id}#1`, 'build/push', 'waiting', { ...output, until });
   db.raw.prepare(`UPDATE runs SET state='waiting' WHERE id=?`).run(`${id}#1`);
   db.refreshStage(id);
 };
@@ -84,11 +84,11 @@ test('held-card: a waiting card names what its run waits for, never only "stage 
   const db = open(':memory:');
   const lanes = [{ id: 'm', catchAll: true, slots: 2 }];
   hold(db, 'A-1', FAULT);
-  hold(db, 'B-1', { failure: { error: 'x' }, joins: { ticket: 'A-1', round: 2 } });
+  hold(db, 'B-1', { failure: { error: 'x' }, joins: { ticket: 'A-1', round: 2 } }, question('A-1', 2));
   ticket(db, 'C-1'); db.raw.prepare(`UPDATE tickets SET stage='waiting' WHERE id='C-1'`).run(); // no run of it waits
-  hold(db, 'D-1', { release: { tool: 'pkg', machine: 'm1', version: '1.2.0' } });
+  hold(db, 'D-1', { release: { tool: 'pkg', machine: 'm1', version: '1.2.0' } }, event('release-wait', { recheck: false }));
   hold(db, 'E-1', { failure: { error: 'boom' } });
-  hold(db, 'F-1', { wake: ['pr.opened'] });
+  hold(db, 'F-1', { wake: ['pr.opened'] }, event(['pr.opened']));
   hold(db, 'G-1', {});
   const { srv, get } = await serve(db, { lanes, slots: 2 });
   try {
@@ -109,7 +109,7 @@ test('held-card: a ticket held by a ticket in another stream lists that holder w
   const lanes = [{ id: 'web', key: 'repo', values: ['web'], slots: 1 }, { id: 'api', key: 'repo', values: ['api'], slots: 1 }];
   ticket(db, 'A-1', { repo: 'api' });
   hold(db, 'A-2', FAULT); db.upsertTicket({ id: 'A-2', source: 'test', repo: 'api' });
-  hold(db, 'W-1', { failure: { error: 'x' }, joins: { ticket: 'A-2', round: 1 } }); db.upsertTicket({ id: 'W-1', source: 'test', repo: 'web' });
+  hold(db, 'W-1', { failure: { error: 'x' }, joins: { ticket: 'A-2', round: 1 } }, question('A-2', 1)); db.upsertTicket({ id: 'W-1', source: 'test', repo: 'web' });
   ticket(db, 'W-2', { repo: 'web', blockers: ['A-1'] });
   const { srv, get } = await serve(db, { lanes, slots: 2 });
   try {

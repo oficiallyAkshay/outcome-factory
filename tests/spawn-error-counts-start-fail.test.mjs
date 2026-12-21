@@ -23,5 +23,6 @@ test('a spawn error counts as a start failure and ends in a question to the owne
   }
   assert.equal(db.runsIn('failed').length, 0, 'only his Drop it fails the run');
   assert.equal(db.runsIn('waiting').length, 1);
-  assert.match(db.openQuestion('T-1')?.body.text ?? '', /died \d+ times before any step/);
+  assert.match(db.openQuestion('T-1')?.body.text ?? '', /keeps failing: what next\?$/);
+  assert.match((db.openQuestion('T-1')?.body.evidence ?? []).join('\n'), /died \d+ times before any step/);
 });

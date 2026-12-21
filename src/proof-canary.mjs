@@ -5,6 +5,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
 import { exec } from '../adapters/exec.mjs';
 import { scratch } from './proof-scenarios.mjs';
 import { githubPoll } from './github-poll.mjs';
@@ -12,8 +13,6 @@ import { githubPoll } from './github-poll.mjs';
 const WORKFLOW = '.github/workflows/canary.yml';
 const YAML = 'name: canary\non:\n  push:\n    branches: [main]\njobs:\n  canary:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n';
 export const EVERY_MS = 10_000, LIMIT_MS = 60_000;
-
-const pause = ms => new Promise(ok => setTimeout(ok, ms));
 
 // Each wake type: the line's key and its trigger.
 const event = (name, more) => ({ type: 'event', event: name, ...more });

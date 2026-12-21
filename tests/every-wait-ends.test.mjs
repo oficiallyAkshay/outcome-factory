@@ -8,7 +8,7 @@ import { executeRun, runJob, bundleOf } from '../src/runner.mjs';
 import { answer } from '../src/questions.mjs';
 import { checkReleases } from '../src/release-wait.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { untilFault, holdWait, HOLD_MAX, mendWaits } from '../src/until.mjs';
+import { untilFault, holdWait, HOLD_MAX } from '../src/until.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 
@@ -137,29 +137,6 @@ test('a step that keeps failing runs at growing intervals, never at the fixed re
   assert.equal(holdWait(20, 10 * MIN), HOLD_MAX, 'the wait stops growing at a day');
 });
 
-test('the engine starts on a database that holds the old dead wait, and the run goes on with no hand edit', async () => {
-  const s = world(), { db } = s;
-  s.ticket('DL-2');
-  const run = 'DL-2#1';
-  db.startRun({ id: run, ticket: 'DL-2', job: 'crash', runbook: bundleOf({ crash }, 'crash') });
-  db.setStep(run, 'crash/make', 'done', 'made');
-  // As main's code stored it: the failure and nothing else, with his Try again on the question before.
-  db.raw.prepare('INSERT INTO steps (run,id,state,attempts,output,at) VALUES (?,?,?,?,?,?)').run(run, 'crash/push', 'waiting', 0, JSON.stringify({ failure: { error: FAULT } }), s.clock.get());
-  // A question wait stored the same old way keeps its question as the way out.
-  s.ticket('OLD-Q');
-  db.startRun({ id: 'OLD-Q#1', ticket: 'OLD-Q', job: 'crash', runbook: bundleOf({ crash }, 'crash') });
-  db.raw.prepare('INSERT INTO steps (run,id,state,attempts,output,at) VALUES (?,?,?,?,?,?)').run('OLD-Q#1', 'crash/make', 'waiting', 0, JSON.stringify({ asked: 4, question: 'Which file?' }), s.clock.get());
-  db.moveRun(run, ['running'], 'waiting'); db.moveRun('OLD-Q#1', ['running'], 'waiting');
-  s.fail = false;
-  const said = [];
-  const c = s.ctl({ log: m => said.push(m) });
-  assert.ok(said.some(m => /2 given a way out/.test(m)), said.join('\n'));
-  assert.deepEqual(db.waitingStep('OLD-Q#1').output.until, { kind: 'question', ticket: 'OLD-Q', round: 4 });
-  await turn(c);
-  assert.equal(s.pushes, 1, 'the held step ran');
-  assert.equal(db.run(run).state, 'done');
-});
-
 test('a new engine version runs a step held on a failure once more, and the same version does not', async () => {
   const s = world(), { db } = s;
   const hold = id => {
@@ -242,30 +219,10 @@ test('the card says what ends each kind of wait, read from its way out', () => {
   assert.equal(why('W-7', { failure: { error: FAULT }, holds: 2, until: { kind: 'time', at } }), `runs its step again at 18:40 UTC after a failure: ${FAULT}`);
   assert.equal(why('W-8', { until: { kind: 'time', at } }), 'waits until 18:40 UTC at step crash/push');
   assert.match(why('W-9', { kind: 'transient', error: 'socket hang up', until: { kind: 'time', at } }), /waits out a fault, then tries again: socket hang up/);
-  // A wait stored before `until`, not yet mended at start, still names its step.
+  // A wait stored before `until` still names its step.
   db.upsertTicket({ id: 'W-10', source: 'test', title: 'W-10', job: 'crash', intent: 'open' });
   db.startRun({ id: 'W-10#1', ticket: 'W-10', job: 'crash' });
   db.raw.prepare('INSERT INTO steps (run,id,state,attempts,output,at) VALUES (?,?,?,?,?,?)').run('W-10#1', 'crash/push', 'waiting', 0, '{}', db.now());
   db.moveRun('W-10#1', ['running'], 'waiting');
   assert.equal(explainer(db, layoutOf(LANES))(db.ticket('W-10')), 'waits at step crash/push');
-});
-
-test('at start an old pick wait keeps its question and an old event wait its events', () => {
-  const db = open(':memory:');
-  const old = (id, out) => {
-    db.upsertTicket({ id, source: 'test', job: 'crash' });
-    db.startRun({ id: `${id}#1`, ticket: id, job: 'crash' });
-    db.raw.prepare('INSERT INTO steps (run,id,state,attempts,output,at) VALUES (?,?,?,?,?,?)').run(`${id}#1`, 's', 'waiting', 0, JSON.stringify(out), db.now());
-    db.moveRun(`${id}#1`, ['running'], 'waiting');
-  };
-  old('P-1', { picks: { round: 2, out: {}, repoAsk: { round: 3 } } });
-  old('P-2', { wake: ['pr.merged'] });
-  old('P-3', { retryAt: 77 });
-  old('P-4', { release: { tool: 'tidy-tool', machine: 'build Mac', version: '0.2.1' } });
-  assert.deepEqual(mendWaits(db).mended.sort(), ['P-1#1', 'P-2#1', 'P-3#1', 'P-4#1']);
-  assert.deepEqual(db.waitingStep('P-1#1').output.until, { kind: 'question', ticket: 'P-1', round: 3 });
-  assert.deepEqual(db.waitingStep('P-2#1').output.until, { kind: 'event', events: ['pr.merged'] });
-  assert.deepEqual(db.waitingStep('P-3#1').output.until, { kind: 'time', at: 77 });
-  assert.deepEqual(db.waitingStep('P-4#1').output.until, { kind: 'event', events: ['release-wait'], recheck: false });
-  assert.deepEqual(mendWaits(db).mended, [], 'a second start mends nothing');
 });

@@ -28,48 +28,33 @@ export function untilFault(u) {
   return check ? check(u) : `its kind "${u.kind}" is none of time, question, ticket or event`;
 }
 
+// The one capped doubling of every wait that grows: `base` at the first try, twice that at each next one, never over `max`.
+// This file stays a leaf (src/db.mjs loads it), so the policy defaults are filled by src/runner.mjs.
+export const backoff = (n, base, max) => Math.min(base * 2 ** Math.max(0, n - 1), max);
+
 // The hold of a failure that cannot be asked, or that failed the same way after "Try again": the step runs again after a wait that
 // doubles with each hold of the same step, from the recheck up to a day. Never the fixed recheck again and again.
 export const HOLD_MAX = 24 * 3600_000;
-export const holdWait = (n, base) => Math.min(base * 2 ** Math.max(0, n - 1), HOLD_MAX);
+export const holdWait = (n, base) => backoff(n, base, HOLD_MAX);
 
-// The way out of a wait that a step stored before `until` existed, read from its old fields; a time of now when it names none.
-export function untilOf(out, ticket, now) {
-  const o = out ?? {};
-  if (o.failure && o.joins) return question(o.joins.ticket, o.joins.round);
-  if (o.failure && o.asked != null) return question(ticket, o.asked, { answer: true });
-  if (o.failure) return time(now);
-  if (o.release) return o.release.read === undefined ? event('release-wait', { recheck: false }) : time(now);
-  if (Number.isFinite(o.retryAt)) return time(o.retryAt);
-  const round = o.picks ? o.asked ?? o.picks.repoAsk?.round ?? o.picks.round : o.asked;
-  if (Number.isInteger(round) && round > 0) return question(ticket, round);
-  if (o.wake) return event(o.wake);
-  return time(now);
-}
-
-// At start: a stored wait with nothing to end it takes its way out from its old fields, or a time of now, so work stuck before this
-// change goes on with no hand edit. A new engine version runs each step held on a failure once more (the release may hold its fix):
-// its wait becomes a time of now, and the runner runs a failure with no question again. A failure on its own question waits for that
-// answer (an answer of "Drop it" must still drop it). Returns { mended, rerun } (run ids).
+// At start, a new engine version runs each step held on a failure once more (the release may hold its fix): its wait becomes a time
+// of now, and the runner runs a failure with no question again. A failure on its own question waits for that answer (an answer of
+// "Drop it" must still drop it). Returns { rerun } (run ids).
 export function mendWaits(db, { version } = {}) {
-  const mended = [], rerun = [];
+  const rerun = [];
   const was = db.meta('engine-version');
   const fresh = version != null && was !== String(version);
   for (const r of db.runsIn('waiting')) {
     const held = db.waitingStep(r.id);
     if (!held) continue;
     const out = held.output ?? {};
-    if (untilFault(out.until)) {
-      db.setStep(r.id, held.id, 'waiting', { ...out, until: untilOf(out, r.ticket, db.now()) });
-      mended.push(r.id);
-    }
     const own = out.asked != null && !out.joins;
     if (fresh && out.failure && !own) {
-      const { asked, joins, until, ...rest } = db.waitingStep(r.id).output;
+      const { asked, joins, until, ...rest } = out;
       db.setStep(r.id, held.id, 'waiting', { ...rest, rerun: String(version), until: time(db.now()) });
       rerun.push(r.id);
     }
   }
   if (fresh) db.meta('engine-version', String(version));
-  return { mended, rerun };
+  return { rerun };
 }
