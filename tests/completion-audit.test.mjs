@@ -6,6 +6,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { parseResult } from '../adapters/agent/result.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -14,15 +15,18 @@ const REVIEW = { id: 'review', steps: [
 const AUDIT = { reviewers: ['one helper, all groups'], checks: ['works', 'trusted', 'finished', 'lean', 'holds'].map(group => ({ group, lines: [1, 2], did: `ran the ${group} check`, result: 'clean' })) };
 const MET = { status: 'done', result: 'the line holds', verdict: 'met', lines: [{ line: 1, result: 'met', value: 'yes', evidence: 'merged' }] };
 
-// G has one line and one child outcome that was audited, so it built something. Each run of the review takes the next answer.
+// G has one line, one child outcome and a merged pull request below it, so it built something. Each run of the review takes the next answer.
 function world(...answers) {
   const db = open(':memory:'), seen = [];
-  const adapters = { tracker: local({ db }), agent: { run: async a => { seen.push(a.outputs.children.find(c => c.kind === 'lines')); return answers[Math.min(seen.length, answers.length) - 1]; } } };
+  const adapters = { tracker: local({ db }), agent: { run: async a => { seen.push(a.outputs.children.find(c => c.kind === 'lines')); return parseResult(`RESULT: ${JSON.stringify(answers[Math.min(seen.length, answers.length) - 1])}`); } } }; // through the real parser, which drops unknown fields
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 4 }], slots: 4, runbooks: { review: REVIEW }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- first' });
   db.upsertTicket({ id: 'A', source: 's', parent: 'G', intent: 'closed', line: 1 });
-  db.addEntry({ ticket: 'A', kind: 'note', key: 'audit:earlier', body: { text: JSON.stringify(AUDIT) } });
+  db.upsertTicket({ id: 'A1', source: 's', parent: 'A', intent: 'closed' });
+  db.pr = run => (run === 'r-A1' ? 7 : null);
+  const runsOf = db.runsOf;
+  db.runsOf = id => (id === 'A1' ? [{ id: 'r-A1' }] : runsOf(id));
   return { db, seen, run: async () => { for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); } } };
 }
 const audits = db => db.entries('G', 'note').filter(e => e.key.startsWith('audit:'));

@@ -315,6 +315,7 @@ const unaudited = (audit, lines) => {
   const seen = new Set(done.filter(c => c.group === 'works').flatMap(c => c.lines ?? []));
   return [...AUDIT_GROUPS.filter(g => !done.some(c => c.group === g)), ...lines.filter(l => !seen.has(l.line)).map(l => `line ${l.line} (no live check in "works")`)];
 };
+const mergedUnder = (db, id) => db.children(id).some(c => db.runsOf(c.id).some(r => db.pr(r.id)) || mergedUnder(db, c.id));
 // The last audit of an outcome, which the next review reads, so it audits again only what was reopened.
 const lastAudit = (db, id) => { const e = db.entries(id, 'note').filter(e => e.key.startsWith('audit:')).at(-1); return e ? JSON.parse(e.body.text) : null; };
 
@@ -557,7 +558,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (r.verdict === 'met' && part) return { verdict: 'lines', lines: [...part], keepOpen: true };
   if (r.verdict === 'met') {
     // Lines read met on merged pull requests alone once closed an outcome whose live data was bad: merged work needs the audit.
-    const built = (outputs.children ?? []).some(c => c.pull || lastAudit(db, c.id)); // merged here, or in a child outcome its audit covered
+    const built = mergedUnder(db, ticket.id); // at any depth: a child outcome of an outcome may never have been audited
     const missed = built ? unaudited(r.audit, db.lines(ticket.id)) : [];
     if (missed.length) throw reask(`the review said met with no completion audit of: ${missed.join(', ')}`, `This outcome merged work, so met needs the completion audit (see "Completion audit" in your instructions). Missing checks for: ${missed.join(', ')}. Run them, file what they find with verdict more, or send the whole RESULT line again with "audit".`);
     const { gates, released } = await closeOutcome(db, ticket, adapters.tracker?.name);
