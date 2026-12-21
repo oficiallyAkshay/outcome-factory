@@ -50,7 +50,7 @@ test('an open merge question the review already answered closes at the next star
   pick(db, 'P', 'Three');
   db.startRun({ id: 'r', ticket: 'M', job: 'build' });
   const round = ask(db, 'M', { text: 'Merge it?', choices: ['Merge it', 'Do not merge'], suggestion: 'Do not merge', evidence: ['e'], approval: 'merge:M:1' });
-  db.setStep('r', 'arm', 'waiting', { asked: round });
+  db.setStep('r', 'arm', 'waiting', { asked: round, until: { kind: 'question', ticket: 'M', round } });
   db.moveRun('r', ['running'], 'waiting');
   assert.equal(settleMergeAsks(db), 1);
   assert.equal(db.openQuestion('M'), null);

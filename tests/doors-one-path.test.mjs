@@ -75,7 +75,7 @@ test('no GET route writes: every table reads the same after every route has answ
   db.upsertTicket({ id: 'G-1', source: 'local', title: 'goal', body: 'Done when:\n- [ ] it works', job: 'review', repo: 'web', intent: 'open' });
   db.upsertTicket({ id: 'G-1-1', source: 'local', parent: 'G-1', job: 'build', repo: 'web', blockers: ['G-1'], intent: 'open' });
   db.startRun({ id: 'G-1-1#1', ticket: 'G-1-1', job: 'build', lane: 'main' });
-  db.setStep('G-1-1#1', 's', 'waiting', { retryAt: 5 });
+  db.setStep('G-1-1#1', 's', 'waiting', { retryAt: 5, until: { kind: 'time', at: 5 } });
   db.addEntry({ ticket: 'G-1', kind: 'question', round: 1, key: 'q1', body: { text: 'Which?' } });
   db.addEntry({ ticket: 'G-1', kind: 'finding', key: 'billing:web:1', body: { repo: 'web', error: 'billing' } });
   db.alarm({ key: 'billing:web:1', ticket: 'G-1', text: 'billing' });

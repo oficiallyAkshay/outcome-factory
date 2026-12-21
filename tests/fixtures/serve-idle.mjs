@@ -59,14 +59,14 @@ function board(path, outcomes = 30, jobs = 1, live = false) {
     for (let i = 1; i < 20; i++) {
       const id = `${tickets[i * 13]}#1`;
       db.startRun({ id, ticket: tickets[i * 13], job: 'build', lane: 'm', ttl: DAY, owner: 'me' });
-      db.setStep(id, 'build/merged', 'waiting', { retryAt: Date.now() + DAY });
+      db.setStep(id, 'build/merged', 'waiting', { retryAt: Date.now() + DAY, until: { kind: 'time', at: Date.now() + DAY } });
       db.moveRun(id, ['running'], 'waiting');
     }
     for (const [ticket, job, sid] of [['G-0', 'report', 'report/report'], ['G-1', 'report', 'report/report'], ['K-29-0', 'build', 'build/merged']]) {
       const id = `${ticket}#held`;
       db.startRun({ id, ticket, job, lane: 'm', ttl: DAY, owner: 'me' });
       db.addEntry({ ticket, kind: 'question', round: 1, key: `q:${ticket}:1`, body: { text: 'This step keeps breaking. Try again, or drop it?', choices: [{ label: 'Try again' }, { label: 'Drop it' }] } });
-      db.setStep(id, sid, 'waiting', { failure: { error: 'repository not found', kind: 'fatal', class: 'other' }, asked: 1 });
+      db.setStep(id, sid, 'waiting', { failure: { error: 'repository not found', kind: 'fatal', class: 'other' }, asked: 1, until: { kind: 'question', ticket, round: 1, answer: true } });
       db.moveRun(id, ['running'], 'waiting');
       db.addEntry({ ticket, kind: 'note', round: 1, key: `settled:${ticket}:1`, body: { text: 'Question 1 is closed with no answer needed: the ticket was cancelled in the tracker.' } });
     }

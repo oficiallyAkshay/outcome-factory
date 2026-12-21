@@ -6,6 +6,8 @@
 import { ask, titleBody, post, choiceOf, wordsOf } from './questions.mjs';
 import { faultOf } from './stage.mjs';
 import { isShapeFault } from '../adapters/agent/result.mjs';
+import { DEFAULT_POLICY } from './policy.mjs';
+import { time, question, holdWait } from './until.mjs';
 
 export const TRY = 'Try again', DROP = 'Drop it';
 
@@ -61,14 +63,14 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
     // An answer of the wrong shape (a RESULT line, a question, a review) is this agent's own slip, already sent back to it: it never
     // waits on another ticket's question.
     const joins = failed || shape || isShapeFault(failure.error) ? null : sameBreak(db, ticket, run, failure.error);
-    if (joins) { db.setStep(run, sid, 'waiting', { failure, joins }); return { joins }; }
+    if (joins) { db.setStep(run, sid, 'waiting', { failure, joins, until: question(joins.ticket, joins.round) }); return { joins }; }
     const round = ask(db, ticket, { classes: rules.classes, ...failureQuestion(failure) });
-    // He answered this failure on this state: the step holds with no question until an agent round or another change (the store).
+    // He answered this failure on this state: no second question; the step is held for a growing time and then runs again.
     if (db.entries(ticket, 'answer').some(a => a.round === round)) return { repeat: round };
-    db.setStep(run, sid, 'waiting', { failure, asked: round });
+    db.setStep(run, sid, 'waiting', { failure, asked: round, until: question(ticket, round, { answer: true }) });
     return { round };
   });
-  if (made.repeat) return holdFailure(db, { ticket, run, sid, error, kind, class: cls, failed, cause }, `it failed the same way after your answer to question ${made.repeat}, and nothing changed since. Edit the ticket to ask again, or cancel it`);
+  if (made.repeat) return holdFailure(db, { ticket, run, sid, error, kind, class: cls, failed, cause }, `it failed the same way after your answer to question ${made.repeat}`);
   try { db.clearAlarm(`engine:ask:${run}`); } catch {} // the question is stored: an alarm that it could not be goes
   if (made.joins) {
     db.addEntry({ ticket, kind: 'note', key: `joins:${run}:${sid}:${made.joins.ticket}:${made.joins.round}`, body: { text: `The same fault stopped ${made.joins.ticket}. This ticket waits on question ${made.joins.round} there and takes its answer.` } });
@@ -105,14 +107,20 @@ function dropAsk(db, run, sid) {
   return { state: 'waiting', step: sid };
 }
 
-// A failure whose question could not be stored never ends the run as failed (only "Drop it" cancels, owner, 2026-12-10): the step
-// waits with its failure and no question, the next pass asks again, and one engine alarm names the fault.
+// A failure that cannot be asked, for any reason (its question could not be stored, or it failed the same way after "Try again"), never
+// ends the run as failed (only "Drop it" cancels, owner, 2026-12-10): the step waits for a time that doubles with each hold of the same
+// step (src/until.mjs holdWait), then runs again (src/runner.mjs). One engine alarm names the fault. A step that already waits on a
+// question keeps that wait. Before, the hold named nothing that ends it, and the next pass asked, found the answer and held again.
 export function holdFailure(db, { ticket, run, sid, error, kind, class: cls, failed, cause }, why, alarms = db) {
   if (isFinal(db, run, sid)) return dropAsk(alarms, run, sid);
-  try { alarms.alarm({ key: `engine:ask:${run}`, ticket, text: `the failure of ${ticket} could not be asked, the run waits and asks again: ${String(why?.message ?? why).slice(0, 300)}` }); } catch {}
   const held = db.step(run, sid)?.output;
-  if (!(held?.failure && (held.asked != null || held.joins))) db.setStep(run, sid, 'waiting', { failure: { error: String(error ?? ''), kind: kind ?? null, class: cls ?? null, ...(failed ? { failed } : {}), ...(cause ? { cause } : {}) } });
-  return { state: 'waiting', step: sid };
+  if (held?.failure && (held.asked != null || held.joins) && held.until) return { state: 'waiting', step: sid };
+  let n = (db.step(run, sid)?.output?.holds ?? 0) + 1;
+  try { n = alarms.alarm({ key: `hold:${run}:${sid}` }); } catch {} // the count of holds outlives the step's own output, which each run writes over
+  const wait = holdWait(n, DEFAULT_POLICY.recheck), at = db.now() + wait;
+  try { alarms.alarm({ key: `engine:ask:${run}`, ticket, text: `the failure of ${ticket} could not be asked, its step runs again in ${Math.round(wait / 60_000)} min (hold ${n}): ${String(why?.message ?? why).slice(0, 300)}` }); } catch {}
+  db.setStep(run, sid, 'waiting', { failure: { error: String(error ?? ''), kind: kind ?? null, class: cls ?? null, ...(failed ? { failed } : {}), ...(cause ? { cause } : {}) }, holds: n, until: time(at) });
+  return { state: 'waiting', step: sid, retryAt: at };
 }
 
 // A failure found outside a step's own work (a job that keeps dying at start, a run with no runbook) asks like a failed step.

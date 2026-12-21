@@ -31,7 +31,7 @@ function board() {
   for (let i = 0; i < 40; i++) {
     const ticket = tickets[i * 13], id = `${ticket}#1`;
     db.startRun({ id, ticket, job: 'build', lane: 'm', ttl: 86_400_000, owner: 'me' });
-    if (i % 2) { db.setStep(id, 'build/wait', 'waiting', { retryAt: t + 86_400_000 }); db.moveRun(id, ['running'], 'waiting'); }
+    if (i % 2) { db.setStep(id, 'build/wait', 'waiting', { retryAt: t + 86_400_000, until: { kind: 'time', at: t + 86_400_000 } }); db.moveRun(id, ['running'], 'waiting'); }
   }
   for (let i = 0; i < 120; i++) db.addEntry({ ticket: tickets[i * 4 + 1], kind: 'question', round: 1, key: `q:${i}`, body: { text: 'Which one?' } });
   const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 0 }], slots: 0, ttl: 86_400_000, log: () => {},

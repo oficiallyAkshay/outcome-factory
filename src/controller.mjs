@@ -21,7 +21,7 @@ import { answerBuildFindings } from './build-findings.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs';
-import { waitsOnJoin, askFailure, holdFailure, heldFailure, failureAnswer } from './failure.mjs';
+import { askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { fileFix } from './diagnose.mjs';
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
@@ -33,6 +33,8 @@ import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } fro
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isRepoFault } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
+import { time, holdWait, mendWaits } from './until.mjs';
+import { VERSION } from './update.mjs';
 
 // The four answers to a status question, and the meaning each saves for the status (adapters/tracker/core.mjs statusMap).
 export const STATUS_ASKED = 'status:asked:';
@@ -96,6 +98,9 @@ export function createController(db, cfg) {
   // When the engine last came out of a pause: a look that fell due during the pause is not late (src/watch.mjs lookLate).
   let wasPaused = paused, resumed = 0, ringsRead = false, moved = false;
   const pausedUntil = () => db.capacityUntil() ?? 0;
+  // At start, every stored wait names what ends it, and a new engine version runs each step held on a failure once more (src/until.mjs).
+  try { const m = mendWaits(db, { version: cfg.version === undefined ? VERSION : cfg.version }); if (m.mended.length || m.rerun.length) log(`waits: ${m.mended.length} given a way out, ${m.rerun.length} held on a failure run again for this version`); }
+  catch (e) { log(`waits not mended: ${e.message ?? e}`); }
   const gate = cfg.onGate ?? (() => {});
   db.on('change', k => { if (k === 'gate') gate(); });
   const unswept = new Set(JSON.parse(db.meta('unswept') ?? '[]'));
@@ -264,7 +269,8 @@ export function createController(db, cfg) {
     const word = heldFailure(db, at);
     db.clearAlarm(`start:${run.id}`); // a "Try again" counts its starts again
     if (word === 'drop') { db.moveRun(run.id, ['running'], 'failed'); return; }
-    if (word === 'ask') db.setStep(run.id, sid, 'waiting', { failure: { error, kind: null, class: null } });
+    // Held until the fix is filed or the question is stored; if neither comes, holdFailure gives the hold its growing time.
+    if (word === 'ask') db.setStep(run.id, sid, 'waiting', { failure: { error, kind: null, class: null }, until: time(db.now() + holdWait(1, recheck)) });
     db.moveRun(run.id, ['running'], 'waiting');
     if (word !== 'ask') return;
     const key = `start-ask:${run.id}`;
@@ -601,13 +607,7 @@ export function createController(db, cfg) {
         if (!held.output.auth && !held.output.credit && isRepoFault(held.output.error)) heldRepos.add(db.ticket(r.ticket)?.repo ?? '');
         else outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
       }
-      const out = held?.output ?? {};
-      // A run that waits on the same fault's question on another ticket goes on once that question is answered or closed.
-      if (waitsOnJoin(db, out)) continue;
-      // A question the engine decided (src/questions.mjs, settleChoice) was answered before its step began to wait on it.
-      const due = onAnswer(out) ? !!failureAnswer(db, r.ticket, out) : !!out.joins || !held || db.now() >= waitAt(held) || (out.asked != null && db.entrySeq(`decided:${r.ticket}:${out.asked}`) > 0) || (!out.retryAt && (db.entries(r.ticket, 'answer').some(a => a.at >= held.at)
-        || (out.wake && db.eventSeen(r.ticket, held.at, out.wake))));
-      if (!due || !mayGo(r, held, dead)) continue;
+      if (!ended(r, held) || !mayGo(r, held, dead)) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
       launch(r.id); started++;
     }
@@ -788,12 +788,26 @@ export function createController(db, cfg) {
     return false;
   }
 
-  // A run held on its own failure question goes on only once that question has its answer: that answer is all its job reads (src/runner.mjs),
-  // and a question his tracker move closed with no answer never gets one. A recheck of it started a job that read no answer and waited
-  // again without a new step time, so the run was due again at once: three such runs took a new job each 1.3 s (live, 2026-12-20).
-  function onAnswer(out) { return !!out?.failure && out.asked != null && !out.joins; }
-  // A run that waits for a self-updating tool's release goes on only once the updater pass read it (src/release-wait.mjs).
-  function waitAt(held) { return !held ? db.now() : onAnswer(held.output) || (held.output?.release && held.output.release.read === undefined) ? Infinity : held.output?.retryAt ?? held.at + recheck; }
+  // When a held step's wait ends by time (ms), read only from its `until` (src/until.mjs): Infinity when only a question, a ticket or
+  // an event ends it. An event wait is checked again after `recheck` unless it says no recheck (a release wait ends at the updater pass).
+  function waitAt(held) {
+    const u = held?.output?.until;
+    if (!held) return db.now();
+    return u?.kind === 'time' ? u.at : u?.kind === 'event' && u.recheck !== false ? held.at + recheck : Infinity;
+  }
+  // Has what a held step waits for come? A question wait ends at its answer, or at the engine's decision (src/questions.mjs,
+  // settleChoice); one without `answer` also when it closes (the same fault's question on another ticket). A failure's own question
+  // ends only at its answer: a question his tracker move closed with no answer never gets one, and a job started for it read no answer
+  // and waited again (live, 2026-12-20). An event wait ends at one of its events on the ticket, or at an answer since it began.
+  function ended(r, held) {
+    if (!held || db.now() >= waitAt(held)) return true;
+    const u = held.output?.until;
+    if (u?.kind === 'question') return db.entries(u.ticket, 'answer').some(a => a.round === u.round) || db.entrySeq(`decided:${u.ticket}:${u.round}`) > 0
+      || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);
+    if (u?.kind === 'ticket') { const t = db.ticket(u.ticket); return !t || t.stage === 'done' || t.stage === 'stopped'; }
+    if (u?.kind === 'event') return (u.events.length > 0 && db.eventSeen(r.ticket, held.at, u.events)) || db.entries(r.ticket, 'answer').some(a => a.at >= held.at);
+    return u?.kind !== 'time'; // no way out named: the writer refuses it, and one stored before is mended at start (src/until.mjs mendWaits)
+  }
 
   // The runbook a new run keeps. One that cannot load is not kept: the job meets the same fault and the start-fail count handles it.
   function runbookOf(job) { try { return bundleOf(runbooks, job); } catch { return undefined; } }
@@ -833,7 +847,7 @@ export function createController(db, cfg) {
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || !moves(r)) continue;
       const held = db.waitingStep(r.id);
-      if (waitsOnJoin(db, held?.output) || !mayGo(r, held)) continue;
+      if (!mayGo(r, held)) continue;
       if (Number.isFinite(waitAt(held))) at.push(waitAt(held));
     }
     return at.length ? Math.max(0, Math.min(...at) - now) : null;

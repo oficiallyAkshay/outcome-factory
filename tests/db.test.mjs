@@ -225,7 +225,7 @@ test('a step restart after a wait or a redo does not count as a crash cut-off', 
   const db = open(':memory:');
   db.upsertTicket({ id: 'a', source: 'test', job: 'build', outcome: 'x' });
   db.startRun({ id: 'r', ticket: 'a', job: 'build', ttl: 100 });
-  for (let i = 0; i < 3; i++) { db.setStep('r', 's', 'running'); db.setStep('r', 's', 'waiting', { wake: 'x' }); }
+  for (let i = 0; i < 3; i++) { db.setStep('r', 's', 'running'); db.setStep('r', 's', 'waiting', { wake: 'x', until: { kind: 'event', events: ['x'] } }); }
   db.setStep('r', 's', 'running');
   assert.equal(db.step('r', 's').attempts, 1, 'waits do not add up');
   db.setStep('r', 's', 'running'); // a restart from running: a crash
@@ -238,7 +238,7 @@ test('the count of crash cut-offs of a step stays across a wait or a planned sto
   db.startRun({ id: 'r', ticket: 'a', job: 'build', ttl: 100 });
   db.setStep('r', 's', 'running'); db.setStep('r', 's', 'running'); db.setStep('r', 's', 'running'); // two crashes
   assert.equal(db.step('r', 's').attempts, 3);
-  db.setStep('r', 's', 'waiting', { retryAt: 1 }); db.setStep('r', 's', 'running');
+  db.setStep('r', 's', 'waiting', { retryAt: 1, until: { kind: 'time', at: 1 } }); db.setStep('r', 's', 'running');
   assert.equal(db.step('r', 's').attempts, 3, 'a wait does not forget the crashes');
   db.interruptSteps('r'); db.setStep('r', 's', 'running');
   assert.equal(db.step('r', 's').attempts, 3, 'a planned stop neither adds nor forgets');

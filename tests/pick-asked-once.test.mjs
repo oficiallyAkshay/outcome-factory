@@ -59,7 +59,7 @@ test('a repeat pick that is already open closes at start, with no answer in his 
   const w = world();
   const go = w.run({});
   ask(w.db, 'LATER', pickQuestion([{ key: 'one', title: 'One', text: 'It wraps.' }]));
-  w.db.setStep('r', 'build/make', 'waiting', { picks: { round: 1, out: { status: 'done', result: 'x' } } });
+  w.db.setStep('r', 'build/make', 'waiting', { picks: { round: 1, out: { status: 'done', result: 'x' } }, until: { kind: 'question', ticket: 'LATER', round: 1 } });
   w.db.moveRun('r', ['running'], 'waiting', { keepStage: true });
   assert.equal(settleRepicks(w.db), 1);
   assert.equal(w.db.openQuestion('LATER'), null);

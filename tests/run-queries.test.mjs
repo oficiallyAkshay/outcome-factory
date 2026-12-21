@@ -9,7 +9,7 @@ const T = (id) => ({ id, source: 'test', job: 'build', outcome: 'a' });
 test('openRuns lists runs in every open state and checkingRuns lists runs that only re-check a wait', () => {
   const db = open();
   for (const id of ['a', 'b', 'c']) { db.upsertTicket(T(id)); db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); }
-  db.setStep('a#1', 's', 'waiting', null);
+  db.setStep('a#1', 's', 'waiting', { until: { kind: 'event', events: [] } });
   db.setStep('b#1', 's', 'running');
   db.moveRun('c#1', ['running'], 'done');
   assert.deepEqual(db.openRuns().map(r => r.id).sort(), ['a#1', 'b#1']);

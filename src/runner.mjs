@@ -22,6 +22,7 @@ import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, needsOwner, undoneParts, fileUndone, UNDONE_BACK } from './build-findings.mjs';
 import { diagnose, fileFix } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
+import { time, question, event } from './until.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -108,10 +109,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // takes it over, so the owner's picks are filed and not handed to a new agent session as an instruction (OSS-2487, 2026-12-12).
     if (!prior && step.kind === 'agent') { const held = orphanPick(db, ticket.id, run); if (held) prior = { state: 'waiting', output: { picks: held } }; }
     if (shouldStop()) return { state: 'interrupted', step: sid };
+    // A failure held with no question (it could not be asked, it failed the same way after "Try again", or a new engine version came,
+    // src/until.mjs) runs its step again once its hold time has come. Before, the job asked again, found the answer, and held again.
+    if (prior?.state === 'waiting' && prior.output?.failure && prior.output.asked == null && !prior.output.joins) {
+      db.setStep(run, sid, 'redo');
+      prior = db.step(run, sid);
+    }
     // A failed step waits on the owner (src/failure.mjs): "Drop it" ends the run, any other answer runs the step again with his words.
     if (prior?.state === 'waiting' && prior.output?.failure) {
-      // A failure whose question could not be stored (executeRun) is asked now.
-      if (prior.output.asked == null && !prior.output.joins) return askFailure(db, { ticket: ticket.id, run, sid, ...prior.output.failure }, adapters, rules);
       const said = failureAnswer(db, ticket.id, prior.output);
       if (!said) return { state: 'waiting', step: sid, ...(prior.output.joins ? { joins: prior.output.joins } : { asked: prior.output.asked }) };
       const { failure } = prior.output;
@@ -169,7 +174,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (before === e.head && !db.entrySeq(key)) {
             await (adapters.githubFor?.(ticket) ?? adapters.github).rerunFailed(e.pr);
             db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { rerun: e.pr, before, after: e.head } });
-            db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : null);
+            db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : {}), until: event(check.wake) });
             return { state: 'waiting', step: sid };
           }
         }
@@ -187,7 +192,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         return failStep(db, run, sid, e, rules.classes);
       }
       // What the wait last read (ctx.said: its pull request and what it waits for) stays on the step for the explainer.
-      if (!met) { db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : null); return { state: 'waiting', step: sid }; }
+      if (!met) { db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : {}), until: event(check.wake) }); return { state: 'waiting', step: sid }; }
       db.setStep(run, sid, 'done', true); outputs[step.id] = true; continue;
     }
     // A step that ended with findings waits for the owner's picks: the answer files them, then the step ends with its own output.
@@ -202,7 +207,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         const named = (rules.repos ?? []).find(r => [ra.body?.choice, ra.body?.text].some(v => String(v ?? '').trim().toLowerCase() === r.toLowerCase()));
         if (!named) {
           const again = await raise(db, ticket.id, repoQuestion({ ...repoAsk, known: rules.repos ?? [] }, true), adapters, rules);
-          db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}), repoAsk: { ...repoAsk, round: again }, chosen } });
+          db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}), repoAsk: { ...repoAsk, round: again }, chosen }, until: question(ticket.id, again) });
           return { state: 'waiting', step: sid, asked: again };
         }
         chosen[repoAsk.key] = named;
@@ -215,7 +220,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       const found = q?.picks ?? findingsOf(made);
       if (found.length && (!q?.picks || picksOf(q, a.body ?? {}).unread)) {
         const again = await raise(db, ticket.id, pickQuestion(found, { again: true, repo: ticket.repo }), adapters, rules);
-        db.setStep(run, sid, 'waiting', { picks: { round: again, out: made, ...(finish ? { finish } : {}) } });
+        db.setStep(run, sid, 'waiting', { picks: { round: again, out: made, ...(finish ? { finish } : {}) }, until: question(ticket.id, again) });
         return { state: 'waiting', step: sid, asked: again };
       }
       // The answer is read here, so it is not also handed to a later agent step as an instruction. One that named no finding stays
@@ -237,13 +242,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A finding names a repository the config does not list: the owner chooses one, and nothing is filed or dropped meanwhile.
         if (e?.needRepo) {
           const ask = await raise(db, ticket.id, repoQuestion(e.needRepo), adapters, rules);
-          db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}), repoAsk: { key: e.needRepo.key, title: e.needRepo.title, repo: e.needRepo.repo, round: ask }, chosen } });
+          db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}), repoAsk: { key: e.needRepo.key, title: e.needRepo.title, repo: e.needRepo.repo, round: ask }, chosen }, until: question(ticket.id, ask) });
           return { state: 'waiting', step: sid, asked: ask };
         }
         // A stop of the outbound screen on a filed text is the owner's to answer, like any step's: its question opens and this step waits.
         if (e?.blocked && e.question?.text) {
           const stop = await raise(db, ticket.id, e.question, adapters, rules);
-          db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}) }, asked: stop, error: String(e.message ?? e) });
+          db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}) }, asked: stop, error: String(e.message ?? e), until: question(ticket.id, stop) });
           return { state: 'waiting', step: sid, asked: stop };
         }
         const back = e?.sendBack && redo(db, { run, runbook, ticket, step, sid, scope, to: step.id, text: e.sendBack, owner: e.ownerKey });
@@ -276,7 +281,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     const held = () => { const e = db.entries(ticket.id, 'instruction').findLast(x => x.key === heldKey || x.key === `pick-pairs:${run}:${sid}`); return e?.body?.note ? JSON.parse(e.body.note) : null; };
     const askPicks = async (found, out, shots) => {
       const round = await raise(db, ticket.id, pickQuestion(found, { repo: ticket.repo, shots }), adapters, rules);
-      db.setStep(run, sid, 'waiting', { picks: { round, out } });
+      db.setStep(run, sid, 'waiting', { picks: { round, out }, until: question(ticket.id, round) });
       return { state: 'waiting', step: sid, asked: round };
     };
     // Every answer of the wrong shape goes back to the agent session that gave it, with the reason (the agent adapter's resume): the
@@ -562,7 +567,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         const release = e?.blocked && step.kind === 'agent' && !released ? releaseAsk(e.question, rules.updaters) : null;
         if (release) {
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `waits-release:${run}:${sid}`, body: { text: `Waits for ${release.tool} ${release.version} on ${release.machine}: its updater brings it, so nothing is asked. ${String(e.question.text).slice(0, 300)}` } });
-          db.setStep(run, sid, 'waiting', { release, question: e.question.text });
+          db.setStep(run, sid, 'waiting', { release, question: e.question.text, until: event('release-wait', { recheck: false }) });
           return { state: 'waiting', step: sid, release };
         }
         if (e?.blocked && e.question?.text) {
@@ -640,7 +645,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const long = step.kind === 'agent' ? [...titleFaults(q.text), ...readingFaults(q)] : [];
           if (long.length && refuse(`ask-title:${run}:${sid}`, `${ASK_TITLE(long)} Your question was: ${q.text.slice(0, 1500)}`)) continue;
           const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments }, adapters, rules);
-          db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
+          db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), until: question(ticket.id, round) });
           return { state: 'waiting', step: sid, asked: round };
         }
         // A failed result says why, what was tried and what the agent recommends: a bare one is asked for once (src/failure.mjs).
@@ -713,7 +718,7 @@ function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const was = prior?.state === 'waiting' ? prior.output ?? {} : {};
   const faults = (was.faults ?? was.tries ?? 0) + 1, tries = (was.tries ?? 0) + (charged(e) ? 1 : 0);
   const retryAt = e?.retryAt ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
-  db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }) });
+  db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), until: time(retryAt) });
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
 }
 
@@ -782,7 +787,7 @@ function unknownFault(db, { ticket, run, sid, error, failed, shape }, policy) {
   const retryAt = db.now() + backoff(n + 1, policy.stepBackoff, policy.stepBackoffMax);
   db.tx(() => {
     db.addEntry({ ticket, kind: 'finding', key: `${prefix}${n + 1}`, body: { run, step: sid, error: String(error ?? '').slice(0, 2000), retryAt } });
-    db.setStep(run, sid, 'waiting', { retryAt, kind: 'retry', retry: n + 1, error: String(error ?? '') });
+    db.setStep(run, sid, 'waiting', { retryAt, kind: 'retry', retry: n + 1, error: String(error ?? ''), until: time(retryAt) });
   });
   return { res: { state: 'waiting', step: sid, retryAt, kind: 'retry' } };
 }

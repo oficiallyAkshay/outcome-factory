@@ -462,24 +462,31 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
 const nth = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
-// What a waiting ticket waits for, read from its waiting step, so the card never reads only "stage is waiting" (live 2026-12-19 and
-// 2026-12-20). A run waiting at the merged step names its pull request and whether checks still run; a run that joined another
-// ticket's question names that ticket; a fault names its words; a release wait names the tool and version.
+// What a waiting ticket waits for, read from what ends its waiting step's wait (src/until.mjs), so the card never reads only "stage is
+// waiting" (live 2026-12-19 and 2026-12-20). The step's other fields only give the words: a run waiting at the merged step names its pull
+// request and whether checks still run; a run that joined another ticket's question names that ticket; a fault names its words; a release
+// wait names the tool and version.
+const clockOf = ms => new Date(ms).toISOString().slice(11, 16) + ' UTC';
 function waitWhy(db, t) {
   for (const r of db.runsOf(t.id).filter(x => x.state === 'waiting')) {
-    const step = db.waitingStep(r.id), o = step?.output ?? {};
-    if (o.wake?.includes('pr.merged')) {
-      const n = o.said?.pr ?? db.pr(r.id);
+    const step = db.waitingStep(r.id), o = step?.output ?? {}, u = o.until;
+    if (!step) continue;
+    const words = String(o.failure?.error ?? o.error ?? 'no words').slice(0, 120);
+    if (u?.kind === 'question') return u.ticket !== t.id ? `waits on question ${u.round} of ${u.ticket}: the same fault stopped both` : 'Waits for your answer';
+    if (u?.kind === 'ticket') return `waits for ${u.ticket} to finish`;
+    if (u?.kind === 'event') {
+      if (o.release) return `waits for ${o.release.tool} ${o.release.version} on ${o.release.machine}`;
+      const n = u.events.includes('pr.merged') && (o.said?.pr ?? db.pr(r.id));
       if (n) return o.said?.on === 'checks' ? `waits for checks on pull request ${n}` : `waits for pull request ${n} to merge`;
+      return u.events.length ? `waits for ${u.events.join(', ')}` : `waits at step ${step.id}`;
     }
-    if (o.joins) return `waits on question ${o.joins.round} of ${o.joins.ticket}: the same fault stopped both`;
-    if (o.release) return `waits for ${o.release.tool} ${o.release.version} on ${o.release.machine}`;
-    if (o.kind === 'retry') return `runs its step again after a fault with no cause found (try ${o.retry}): ${String(o.error ?? 'no words').slice(0, 120)}`;
-    if (o.kind === 'transient') return `waits out a fault, then tries again: ${String(o.error ?? 'no words').slice(0, 120)}`;
-    if (o.asked != null || o.picks) return 'Waits for your answer';
-    if (o.failure) return `waits after a failure: ${String(o.failure.error ?? 'no words').slice(0, 120)}`;
-    if (o.wake?.length) return `waits for ${o.wake.join(', ')}`;
-    if (step) return `waits at step ${step.id}`;
+    if (u?.kind === 'time') {
+      if (o.kind === 'retry') return `runs its step again after a fault with no cause found (try ${o.retry}): ${words}`;
+      if (o.kind === 'transient') return `waits out a fault, then tries again: ${words}`;
+      if (o.failure) return `runs its step again at ${clockOf(u.at)} after a failure: ${words}`;
+      return `waits until ${clockOf(u.at)} at step ${step.id}`;
+    }
+    return `waits at step ${step.id}`;
   }
   return db.runsOf(t.id).some(x => x.state === 'waiting') ? 'waits for its run to be sent back to a step' : 'waits, but no run of it is open';
 }

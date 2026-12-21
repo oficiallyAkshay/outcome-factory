@@ -11,6 +11,7 @@ import { isRef, seen, paired, ASK_PAIR } from './pictures.mjs';
 import { isPickGated } from './roles.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { documentsOf, textOf } from './documents.mjs';
+import { question } from './until.mjs';
 
 export const NONE = 'None of these';
 export const ELSE = 'Something else';
@@ -341,7 +342,7 @@ export function reopenForPicks(db, id, { result = null, findings = null, tracker
       for (const s of steps) if (s !== make && s.state === 'done') db.setStep(run, s.id, 'done', s.output);
     }
     const r = ask(db, id, pickQuestion(found, { repo: t.repo }));
-    db.setStep(run, live ? stopped.id : make?.id ?? `${last.job}/make`, 'waiting', { picks: { round: r, out, ...(live ? { finish: NO_CHANGE } : {}) } });
+    db.setStep(run, live ? stopped.id : make?.id ?? `${last.job}/make`, 'waiting', { picks: { round: r, out, ...(live ? { finish: NO_CHANGE } : {}) }, until: question(id, r) });
     if (!live) db.moveRun(run, ['running'], 'waiting', { keepStage: true });
     db.addEntry({ ticket: id, kind: 'note', key: `picks-reopen:${id}`, body: { text: `Taken back for the owner's picks: ${found.length} findings, question round ${r}, run ${run}.` } });
     return r;

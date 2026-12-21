@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { createController } from '../src/controller.mjs';
+import { untilOf } from '../src/until.mjs';
 
 const RUNBOOKS = { build: { id: 'build', steps: [{ id: 'push', kind: 'code', run: 'push' }] } };
 
@@ -21,7 +22,7 @@ const ticket = (db, id, o = {}) => db.upsertTicket({ id, source: 'test', title: 
 const hold = (db, id, output) => {
   ticket(db, id);
   db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
-  db.setStep(`${id}#1`, 'build/push', 'waiting', output);
+  db.setStep(`${id}#1`, 'build/push', 'waiting', { ...output, until: untilOf(output, id, db.now()) });
   db.raw.prepare(`UPDATE runs SET state='waiting' WHERE id=?`).run(`${id}#1`);
   db.refreshStage(id);
 };

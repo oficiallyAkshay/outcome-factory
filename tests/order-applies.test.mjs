@@ -157,8 +157,8 @@ test('a review in redo, own runs and a retry waking with every slot full withdra
   };
   db.setIntent('d1', 'open');
   waiting('A#1', 'A', 'review', review, 'redo');                          // the review sent back to its apply step
-  waiting('C#1', 'C', 'review', review, 'waiting', { retryAt: 0 });         // an outcome's own run, held by its open child
-  waiting('d1#1', 'd1', 'build', runbooks.build, 'waiting', { retryAt: 0 }); // a build whose retry falls due
+  waiting('C#1', 'C', 'review', review, 'waiting', { retryAt: 0, until: { kind: 'time', at: 0 } });         // an outcome's own run, held by its open child
+  waiting('d1#1', 'd1', 'build', runbooks.build, 'waiting', { retryAt: 0, until: { kind: 'time', at: 0 } }); // a build whose retry falls due
   db.setIntent('a1', 'closed'); // A's child is done: its review is open work, placed above every build
   for (let i = 0; i < 3; i++) await ctl.tick();
   assert.deepEqual(db.runsOf('b1').concat(db.runsOf('b2')).filter(r => r.end_reason === 'withdrawn').map(r => r.id), [], 'no build is withdrawn');
