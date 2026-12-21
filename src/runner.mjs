@@ -770,10 +770,11 @@ async function actOn(db, { ticket, run, sid, error, runbook, found }, adapters, 
 // A break with no cause found (diagnose gives null) runs its step again unknownTries times (limits.unknownTries, 0 asks at once), each after a longer wait, with no question
 // (owner, 2026-12-21: 64 such questions in 14 days, never one Drop it). The count is kept for the run and the step. After the last, it
 // is an engine cause: { found } goes to actOn, which files one fix (fileFix) or, with no place to file, asks. Still asked at once: the
-// agent's own "could not finish" (failed) and an outbound screen stop the owner answered Stop. Returns { res } for a retry.
+// agent's own "could not finish" (failed), the agent's answer of the wrong shape after its send-back (shape), and an outbound screen
+// stop the owner answered Stop. Returns { res } for a retry.
 const OWNER_STOP = /^outbound screen refused: [\s\S]*the owner refused/;
-function unknownFault(db, { ticket, run, sid, error, failed }, policy) {
-  if (failed || OWNER_STOP.test(String(error ?? ''))) return null;
+function unknownFault(db, { ticket, run, sid, error, failed, shape }, policy) {
+  if (failed || shape || OWNER_STOP.test(String(error ?? ''))) return null;
   const prefix = `unknown:${run}:${sid}:`, n = db.keyed(prefix).length;
   if (n >= (policy.unknownTries ?? DEFAULT_POLICY.unknownTries)) return { found: { where: 'engine', kind: 'unknown', cause: `The step broke ${n + 1} times and its run record shows no cause. It ran again ${n} times, each after a longer wait, and broke the same way` } };
   const retryAt = db.now() + backoff(n + 1, policy.stepBackoff, policy.stepBackoffMax);

@@ -146,15 +146,14 @@ test('the fix of a work stream filtered by repository is placed in the outcome\'
   assert.deepEqual(db.ticket('S-1').blockers, [fix.id]);
 });
 
-test('the same fault with no redo after its send-back is no once-only cause: it runs again 3 times, then files a fix', async () => {
+test('the same fault with no redo after its send-back is no engine cause: the agent\'s own wrong answer asks as before, with no reruns', async () => {
   const db = board();
   const run = start(db, 'S-3');
   db.addEntry({ ticket: 'S-3', kind: 'instruction', key: `seen-build:${run}:build/make`, body: { text: 'no screenshots' } });
-  const { retries } = await breakOut(db, run, { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent: { run: async () => { throw lacks(); } } } });
-  assert.equal(retries, 3);
-  assert.equal(db.openQuestion('S-3'), null);
-  const [fix] = fixesUnder(db, 'O-1');
-  assert.match(fix.title, /stopped S-3: unknown/);
+  const res = await executeRun(db, run, { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent: { run: async () => { throw lacks(); } } } });
+  assert.notEqual(res.kind, 'retry');
+  assert.equal(fixesOf(db).length, 0);
+  assert.match(db.openQuestion('S-3').body.text, /keeps breaking/);
 });
 
 // Break the run until it stops running its step again: { retries, res, waits } (the waits before each rerun, in ms).
