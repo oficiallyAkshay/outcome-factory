@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { compare, update, latest, updateHours, notesFeed, notesSince, linkCommand } from '../src/update.mjs';
 import { periodic } from '../src/intake.mjs';
 import { serviceFile } from '../adapters/platform/index.mjs';
+import { fileURLToPath } from 'node:url';
 
 const release = (tag, assets = [`outcome-factory-${tag.slice(1)}.tgz`]) => async () => ({ ok: true, json: async () => ({ tag_name: tag, assets: assets.map(name => ({ name, browser_download_url: `https://x/${name}` })) }) });
 
@@ -263,7 +264,7 @@ test('probe-db answers the board from a work database, and names the failure on 
   const { open } = await import('../src/db.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'of-probe-db-'));
   const good = join(dir, 'work.db'); open(good).close();
-  const bin = new URL('../bin/of.mjs', import.meta.url).pathname;
+  const bin = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
   const ok = spawnSync(process.execPath, [bin, 'probe-db', good], { encoding: 'utf8' });
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /answers the board/);
@@ -285,7 +286,7 @@ test('update --check with no config and no release repository says this is the l
   const { join } = await import('node:path');
   const { spawnSync } = await import('node:child_process');
   const env = { ...process.env }; delete env.OF_RELEASE_REPO;
-  const bin = new URL('../bin/of.mjs', import.meta.url).pathname;
+  const bin = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
   const r = spawnSync(process.execPath, [bin, 'update', '--check', '--config', join(mkdtempSync(join(tmpdir(), 'of-none-')), 'none.json')], { encoding: 'utf8', env });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /is the latest/);
