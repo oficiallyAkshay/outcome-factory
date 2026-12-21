@@ -169,12 +169,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             return { state: 'waiting', step: sid };
           }
         }
+        // A conflict is routine build work, never the owner's (OSS-3451): it has its own CONFLICT_ROUNDS resolve rounds, apart from
+        // the check redos, so a run that spent its check redos still resolves a conflict with main.
         if ((e?.conflict || e?.checksFailed) && step.onConflict) {
-          const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head,
+          const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head, conflict: !!e.conflict,
             // The checks text names the failing tests when the logs showed them, and sends the agent to the full suite: a
             // fix that runs only its own test files left an unrelated test red twice (owner, 2026-12-10).
             text: e.conflict
-              ? `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main and resolve the conflicts. Then run the repository's full test command, not only the test files of the files you changed, and fix what fails before you commit. ${String(e.message ?? e)}`
+              ? `The pull request conflicts with main: other pull requests merged while this one ran. Fetch origin, rebase this branch on origin/main and resolve each conflict so both sides keep their intent: read the ticket of the pull request that changed the other side. Then run the repository's full test command, not only the test files of the files you changed, and fix what fails before you commit. A conflict is your work, never a question to the owner. Only when the two tickets want opposite behavior, end blocked with one question that names both tickets and the choice in plain words. ${String(e.message ?? e)}`
               : `The pull request's checks failed. ${(e.failedTests ?? []).length ? `These tests failed in CI: ${e.failedTests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}. ` : ''}Read each failing check's log and fix the cause in this branch. Run the failing tests first, by path. Then run the repository's full test command, and do not report done while any test fails, even one in a file you did not change. Commit when it passes. ${String(e.message ?? e)}` });
           if (r) return r;
         }
@@ -643,6 +645,10 @@ function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
 }
 
+// The resolve rounds a pull request that conflicts with main gets in a run (merge or rebase main, resolve, checks, push) before the
+// break is diagnosed (src/diagnose.mjs): never a question to the owner by itself.
+export const CONFLICT_ROUNDS = 3;
+
 function failStep(db, run, sid, e, classes) {
   const error = String(e?.message ?? e), kind = kindOf(e), cls = classOf(e?.class, classes), failed = e?.failed;
   const shape = !!(e?.shape || e?.reask); // an answer of the wrong shape sent back already: its repeat asks on this ticket alone
@@ -656,18 +662,19 @@ function failStep(db, run, sid, e, classes) {
 // fault: the kind of a shape fault a code step sends back for (faultKey). Each kind has its own maxRedo, so a review that fixed one
 // fault is sent back once more for a different one, not held for the owner (OSS-2423, 2026-12-12); all kinds together stop at three times
 // maxRedo. A redo with no fault counts toward every kind.
-function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner, fault = null }) {
+function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner, fault = null, conflict = false }) {
   const target = runbook.steps.findIndex(s => s.id === to);
   const made = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`));
   const redos = made.length;
-  // The count starts again after the owner's last "Try again" (a key with :retry:), which is no redo of its own.
-  const since = made.slice(made.findLastIndex(x => x.key.includes(':retry:')) + 1);
-  const max = step.maxRedo ?? 2, same = fault ? since.filter(x => (x.body?.fault ?? null) === null || x.body.fault === fault).length : since.length;
+  // The count starts again after the owner's last "Try again" (a key with :retry:), which is no redo of its own. Conflict rounds
+  // and the other redos are counted apart: CONFLICT_ROUNDS for one, maxRedo for the other.
+  const since = made.slice(made.findLastIndex(x => x.key.includes(':retry:')) + 1).filter(x => !!x.body?.conflict === conflict);
+  const max = conflict ? CONFLICT_ROUNDS : step.maxRedo ?? 2, same = fault ? since.filter(x => (x.body?.fault ?? null) === null || x.body.fault === fault).length : since.length;
   if (target < 0 || (owner ? db.entrySeq(owner) : same >= max || since.length >= max * 3)) return null;
   // The instruction and every step reset are one transaction: a cut part-way (a lost claim, SQLITE_BUSY, a crash)
   // leaves no redo at all, never a reset agent step with the push and pull request steps still done.
   db.tx(() => {
-    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}), ...(fault ? { fault, ...sessionOf(db, ticket.id, run, to) } : {}) } });
+    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}), ...(conflict ? { conflict } : {}), ...(fault ? { fault, ...sessionOf(db, ticket.id, run, to) } : {}) } });
     for (const s of runbook.steps.slice(target)) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
   });
   return { state: 'waiting', step: sid, redo: to };

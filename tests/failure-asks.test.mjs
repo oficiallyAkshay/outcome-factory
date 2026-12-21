@@ -154,7 +154,8 @@ test('the same fault on three tickets makes one question, and its answer applies
   const runs = ['C-1', 'C-2', 'C-3'].map(id => start(db, id, crash));
   let broken = true;
   const ran = [];
-  const code = { push: ({ ticket }) => { ran.push(ticket.id); if (broken) throw new Error(`step cut off 3 times on ${ticket.id}`); return 'ok'; } };
+  // The same error word for word: a text that differs only in a number is another break (OSS-3451).
+  const code = { push: ({ ticket }) => { ran.push(ticket.id); if (broken) throw new Error('step cut off 3 times'); return 'ok'; } };
   for (const r of runs) assert.equal((await executeRun(db, r, { runbooks: { crash }, code })).state, 'waiting');
   assert.equal(db.openQuestionIds().length, 1, 'one question');
   assert.equal(db.openQuestionIds()[0], 'C-1');
@@ -236,11 +237,12 @@ test('Try again on a wait whose redo count is spent runs a new agent round with 
   const run = start(db, 'W-1', merge);
   let rounds = 0;
   const agent = { run: async () => { rounds++; return { status: 'done', result: 'ok' }; } };
-  const waits = { merged: () => { throw Object.assign(new Error('pull request 7 conflicts with main'), { conflict: true, kind: 'conflict' }); } };
+  // Failed checks: a conflict has rounds of its own and never asks by itself (see the conflict tests below).
+  const waits = { merged: () => { throw Object.assign(new Error('checks failed on pull request 7: test'), { checksFailed: true, kind: 'checks-failed' }); } };
   const engine = { runbooks: { merge }, adapters: { agent }, waits };
   const pass = () => { if (db.run(run).state === 'waiting') again(db, run); return executeRun(db, run, engine); };
   const first = await executeRun(db, run, engine);
-  assert.equal(first.redo, 'make', 'the first conflict takes the one redo');
+  assert.equal(first.redo, 'make', 'the first failure takes the one redo');
   for (let i = 0; i < 4 && !db.openQuestion('W-1'); i++) await pass();
   const q1 = db.openQuestion('W-1');
   assert.match(q1.body.text, /keeps breaking/, 'the redo count is spent: he is asked');
@@ -251,7 +253,7 @@ test('Try again on a wait whose redo count is spent runs a new agent round with 
   assert.equal(db.openQuestion('W-1'), null, 'no new question before the agent round has run');
   assert.equal(rounds, before, 'the agent has not run yet');
   const sent = db.entries('W-1', 'instruction').filter(x => x.key.startsWith(`redo:${run}:merge/merged:`)).at(-1);
-  assert.match(sent.body.text, /pull request 7 conflicts with main/);
+  assert.match(sent.body.text, /checks failed on pull request 7/);
   assert.match(sent.body.text, /fix the blocker and try again/, 'his words are in the instruction');
   for (let i = 0; i < 4 && !db.openQuestion('W-1'); i++) await pass();
   assert.equal(rounds, before + 2, 'his round ran, then the count (1) started again and its one redo ran');
@@ -305,4 +307,61 @@ test('every path that writes a question goes through the one writer and its repe
   assert.equal(ask(db, 'Q-2', { ...q, text: 'Use the import file?' }), 2, 'another question is asked');
   assert.ok(answer(db, 'Q-2', { round: 2, text: 'not sure, which file is newer?' }));
   assert.equal(ask(db, 'Q-2', { ...q, text: 'Use the import file?' }), 3, 'an answer in his own words is no choice: the question may come again');
+});
+
+// OSS-3451: a conflict at the merge step is routine build work. Two runs sat on "This keeps breaking: merge conflict on pull request
+// 466" after their check redos were spent, and a desk pull request was joined to that engine question by the text with its number taken out.
+test('a build whose pull request conflicts with main resolves it, runs the checks again and merges, with no owner question', async () => {
+  const db = open(':memory:');
+  const merge = { id: 'merge', steps: [{ id: 'make', kind: 'agent', index: 'make.md' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make', maxRedo: 2 }] };
+  const run = start(db, 'M-1', merge);
+  const told = [];
+  const agent = { run: async ({ instructions }) => { told.push(instructions); return { status: 'done', result: 'ok' }; } };
+  // CI fails twice (the check redos are spent), then main moves on three times, then the checks pass and it merges.
+  const looks = ['checks', 'checks', 'conflict', 'conflict', 'conflict', 'merged'];
+  const waits = { merged: () => {
+    const now = looks.shift();
+    if (now === 'checks') throw Object.assign(new Error('checks failed on pull request 466: test'), { checksFailed: true, kind: 'checks-failed' });
+    if (now === 'conflict') throw Object.assign(new Error('merge conflict on pull request 466'), { conflict: true, kind: 'conflict' });
+    return true;
+  } };
+  const engine = { runbooks: { merge }, adapters: { agent }, waits };
+  let res = await executeRun(db, run, engine);
+  for (let i = 0; i < 10 && res.state === 'waiting'; i++) { again(db, run); res = await executeRun(db, run, engine); }
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(db.entries('M-1', 'question').length, 0, 'no owner question');
+  assert.equal(told.length, 6, 'the first round, two check rounds and three resolve rounds');
+  assert.ok(told.at(-1).some(i => /rebase this branch on origin\/main.*both sides keep their intent.*full test command.*never a question to the owner/s.test(i)), 'the build is told to resolve, keep both sides and run the checks');
+});
+
+test('a conflict that outlives its resolve rounds is sent back once more as a known fix, never asked as a break', async () => {
+  const db = open(':memory:');
+  const merge = { id: 'merge', steps: [{ id: 'make', kind: 'agent', index: 'make.md' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] };
+  const run = start(db, 'M-2', merge);
+  let rounds = 0;
+  const agent = { run: async () => { rounds++; return { status: 'done', result: 'ok' }; } };
+  const waits = { merged: () => { throw Object.assign(new Error('merge conflict on pull request 90'), { conflict: true, kind: 'conflict' }); } };
+  const engine = { runbooks: { merge }, adapters: { agent }, waits };
+  const res = [];
+  for (let i = 0; i < 4; i++) { if (db.run(run).state === 'waiting') again(db, run); res.push(await executeRun(db, run, engine)); }
+  assert.equal(rounds, 4, 'the first round and three resolve rounds');
+  assert.equal(res.at(-1).redo, 'make', 'past its rounds the diagnosis sends it back once more to rebase');
+  assert.ok(db.entrySeq(`diagnosed:${run}:merge/merged:update-conflict`), 'as the known conflict fix');
+  assert.equal(db.openQuestion('M-2'), null, 'no question');
+});
+
+test('the same break in two repositories, or on two pull requests, is never joined to one question', async () => {
+  const db = open(':memory:');
+  const crash = { id: 'crash', steps: [{ id: 'push', kind: 'code', run: 'push' }] };
+  const at = { 'R-1': ['engine', 'merge conflict on pull request 7'], 'R-2': ['desk', 'merge conflict on pull request 7'], 'R-3': ['engine', 'merge conflict on pull request 8'], 'R-4': ['engine', 'merge conflict on pull request 7'] };
+  for (const [id, [repo]] of Object.entries(at)) {
+    db.upsertTicket({ ...T(id, 'crash'), repo });
+    assert.ok(db.startRun({ id: `r-${id}`, ticket: id, job: 'crash', runbook: bundleOf({ crash }, 'crash') }));
+  }
+  const code = { push: ({ ticket }) => { throw new Error(at[ticket.id][1]); } };
+  const res = {};
+  for (const id of Object.keys(at)) res[id] = await executeRun(db, `r-${id}`, { runbooks: { crash }, code });
+  assert.deepEqual(db.openQuestionIds().sort(), ['R-1', 'R-2', 'R-3'], 'another repository, or another pull request number, asks on its own');
+  assert.deepEqual(res['R-4'].joins, { ticket: 'R-1', round: db.openQuestion('R-1').round }, 'the same error in the same repository joins');
+  assert.equal(res['R-2'].joins, undefined);
 });
