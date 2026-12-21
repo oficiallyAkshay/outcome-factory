@@ -161,6 +161,11 @@ then carries it), or every open ticket of the line sits in a work stream that is
 that fails the filing check also carries `filing`: `{ text: "Not fully filed", lines }`, `lines` being the numbers of the lines at
 fault; null when it passes. A ticket that is not an outcome has neither field.
 `GET /api/tickets` keeps the plain line records, without `typedProof`, `nextCheck`, `parents`, `locked`, `waitsFor` and `reason`.
+Each ticket in the list also carries `heldBy`: `[{ id, lane, by }]`, the tickets that hold it with the work stream each sits in, so
+a graph draws a holder from another stream as a node and the hold as an edge (`by`: `blocker` for an open blocker, `question` for the
+ticket whose question a waiting run of it joined). Its `explain` is built from the engine's own fields: a held start names the pause
+reason (`guard` in `GET /api/stats`, which also names a run that waits out a fault), a place in line counts the slots under the heat
+cap, and a waiting ticket names what its run waits for.
 
 A proof is locked while a build ticket under its line is open (src/proof-typed.mjs `lockOf`, src/proof-look.mjs `lockOn`). Tickets are
 children of the line, never of the proof. A build ticket has a job other than `review`, `posthog-watch`, `report` and `filing`, and is

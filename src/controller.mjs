@@ -574,12 +574,12 @@ export function createController(db, cfg) {
       const text = `${stuck.length} run${stuck.length === 1 ? ' is' : 's are'} held by a fault that keeps coming back: ${String(stuck[0].error).slice(0, 200)}`;
       if (said?.text !== text) db.alarm({ key: 'engine:outage', text });
     } else if (said) db.clearAlarm('engine:outage');
-    let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it
+    let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it (its words are the pause reason)
     const dead = new Map(); // run id -> [ticket, why]: a run to go on that no plan will ever pick
     for (const r of db.runsIn('waiting')) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
-      if (held?.output?.kind === 'transient') outage = true;
+      if (held?.output?.kind === 'transient') outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
       const out = held?.output ?? {};
       // A run that waits on the same fault's question on another ticket goes on once that question is answered or closed.
       if (waitsOnJoin(db, out)) continue;
@@ -600,7 +600,7 @@ export function createController(db, cfg) {
     // it holds new runs for this pass under its own reason.
     const room = load?.busy ? null : roomOnDisk();
     if (room) log(`${room}, no new slots`);
-    db.setGuardReason(load?.busy ? `busy: ${load.reason}` : room);
+    db.setGuardReason(load?.busy ? `busy: ${load.reason}` : room || outage || null);
     // Before the picks: a ticket takes the repository it lacks, and work that nothing can move becomes a question to the owner.
     try {
       const owed = unstick(db, layoutOf(lanes, slots, pools), adapters, rules);
