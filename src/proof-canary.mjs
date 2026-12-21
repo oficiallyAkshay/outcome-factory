@@ -138,6 +138,9 @@ export async function runCanary(repo, { github = canaryRepo(repo), poll = github
 export const LIVE_LIMIT_MS = 120_000;
 export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System', github = canaryRepo(repo), every = 10_000, limit = LIVE_LIMIT_MS, patience = 45 * 60_000, now = () => Date.now(), log = () => {}, sleep = pause } = {}) {
   const base = await github.ready();
+  // A stream that is off builds nothing and skips every check: say so before anything is filed.
+  const lane = (await api('GET', '/api/lanes')).lanes?.find(l => l.id === stream);
+  if (lane?.mode !== 'live') throw new Error(`work stream ${stream} is ${lane ? 'off' : 'not there'}: turn it on, or name another with --stream`);
   const names = [...WAKES.map(([k]) => k), 'off'];
   const source = { type: 'github-query', repo, query: 'count of published releases' };
   const proofOf = trigger => ({ target: { comparison: '>=', number: 0, unit: 'count' }, window: null, trigger,
@@ -161,7 +164,7 @@ export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System',
   const released = now();
   const filed = await api('POST', '/api/filing', { key: `canary-build:${stamp}`, into: id, tickets: [{ key: 'build', title: `Add canary/${stamp}.txt`, repo: repoName, line: lineOf('ticket'),
     body: `Add the file canary/${stamp}.txt holding the number ${stamp}. Change nothing else.`, done: [`canary/${stamp}.txt is on the main branch.`] }] });
-  const child = filed.receipt?.tickets?.find(t => t.id)?.id;
+  const child = filed.receipt?.rows?.find(r => r.row === 'ticket' && r.id)?.id;
   if (!child) throw new Error(`the build ticket was not filed: ${JSON.stringify(filed.faults ?? filed)}`);
   log(`build ticket ${child}`);
   const wanted = WAKES.map(([k]) => k);
