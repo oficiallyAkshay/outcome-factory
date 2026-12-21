@@ -186,7 +186,7 @@ build tickets under it is unlocked at once.
 The store reads and writes a line's check-ins with `checkIns(outcome, line)` and `addCheckIns(outcome, line, checkIns)` (they were
 `samples` and `addSamples`); stored rows keep their entry kind `sample`, so every row written before still reads.
 
-The typed proof (src/proof-typed.mjs) stands beside the Proof row; nothing live reads it yet. A proof is `{ target, window, trigger,
+The typed proof (src/proof-typed.mjs) stands beside the Proof row; only the proof scheduler (below) reads it, its trigger. A proof is `{ target, window, trigger,
 source, readOn }`. `target` is `"yes"` or `{ comparison, number, unit }`, with the comparison one of =, !=, <, <=, >, >= and the unit
 one of count, percent, seconds, minutes, hours, days, bytes, dollars. `window` is null (one check-in meets the proof) or
 `{ count, unit, reason }` in minutes, hours or days, always with its reason. `trigger` is a clock (`{ type: "clock", every, unit }`,
@@ -201,6 +201,19 @@ reads a stored sample row. `proofState(proof, checkIns, now, { locked, due })` g
 no window one value that meets the target meets it; with a window the values that meet it must run, with no miss between them, from
 the first to one made a window later, and a miss starts the run again. Skipped and unread check-ins never count for or against the
 target. Not met means the line's due date passed.
+
+The proof scheduler (src/proof-schedule.mjs) decides on each tick when a proof is due; it starts nothing, and its output is the list
+of outcomes with due proofs (`dueProofs(db)`: `[{ outcome, at, lines }]`). It reads only unlocked proofs of open outcomes, from a
+typed trigger or a Proof row's trigger (its Clock schedule, or `Event <typed event>`, with `Event proof-met:<line key>` for a chain;
+any other event name is not scheduled). A proof is locked while a build ticket under its line is not done. A clock is due when its
+time comes, counted from the unlock. An event is due when it arrives after the proof's last check, read from the events the engine
+already stores: a ticket read as closed (`ticket-done`), `pr.merged`, `check.finished`, `release.published` (any ticket), a run that
+ended (`run-ended`), and two the engine writes: `proof.met` (a proof line turned met, once per line) and `report.landed` (a done
+report was saved). Both name the outcome as their ticket, and both are stored as handled: no event handler reads them and
+nothing wakes for them. The scheduler reads only the lines that carry a proof, never the whole board's lines. A proof with a lock and a `proof-met` trigger waits for the later of the
+two. Each outcome has at most one pending check: a proof that falls due while it is pending adds nothing, and `checkEnded(db,
+outcome)` ends it. The engine's timer wakes for the earliest due clock of an outcome with no pending check. No webhook or public
+address is needed; webhooks only make the events come sooner.
 
 **Edit a proof.** `GET /api/tickets/:id/lines/:line/proof` reads one line's typed proof (`:line` is its number or its key), and
 `PUT` with `{ "proof": <the whole typed proof>, "by": "owner" | "<agent name>" }` saves it through the one proof writer
@@ -667,6 +680,7 @@ A hook with no secret set answers `503`; a bad signature, or a Linear `webhookTi
 | Linear issue created or updated | `ticket.upsert` | `linear:<identifier>:<updatedAt>` |
 | GitHub pull request merged | `pr.merged` | `github:<repo>#<number>:merged` |
 | GitHub check run completed | `check.finished` | `github:<repo>:check:<id>:<conclusion>` |
+| GitHub release published | `release.published` | `github:<repo>:release:<id>` |
 
 Anything else answers `202 { ignored: true }`. A taken event answers `200 { added, key }`; the same change sent twice adds it once.
 The keys match the Linear pull, which reads only what changed since its cursor, so a missed webhook is caught on the next pull. A Linear comment is never read: the webhook asks Linear for issue changes only, and a comment delivery answers `202`. A note the tracker sent before this rule is kept on its ticket and drives nothing.
