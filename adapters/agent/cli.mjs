@@ -156,8 +156,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], resume, follows, lessons = [], merges = [], signal }) {
       if (step.purpose === 'check') step = { ...step, model: step.model ?? (outputs?.due?.stronger ? cfg.models?.judge : cfg.models?.check ?? (spec.cmd === 'claude' ? CHECK_MODEL : undefined)) };
       const dir = wt && runId ? await wt.open(runId, ticket?.id) : undefined;
-      // The agent may push; the guard screens what it sends and keeps it to its ticket's branches. Only this session's git sees it.
-      const guard = dir ? await pushGuard(dir, { ...pushRules, remote: remote ?? 'origin', base, branches: allowedBranches(ticket, wt.branch(runId, ticket?.id)) }) : null;
+      const words = repo && cfg.words ? await cfg.words(pushRules?.repo) : [];
+      // The agent may push; the guard screens what it sends and keeps it to its ticket's branches, and reads each commit for the same
+      // words as it is made. Only this session's git sees it.
+      const guard = dir ? await pushGuard(dir, { ...pushRules, ...(cfg.words && { words }), remote: remote ?? 'origin', base, branches: allowedBranches(ticket, wt.branch(runId, ticket?.id)) }) : null;
       const own = folderOf(runId);
       if (own) mkdirSync(own, { recursive: true });
       const folder = dir ?? own ?? cwd ?? repo;
@@ -175,7 +177,6 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const tail = `Earlier step outputs: ${parts.outputs}\n${CONTRACT}`, prompt = head + tail;
       // A repository that is not private: the agent reads the private words before it writes, not after a refused push. They go only
       // in the prompt it is sent: the stored prompt (served by its hash, so it can leave the machine) never holds them.
-      const words = repo && cfg.words ? await cfg.words(pushRules?.repo) : [];
       const sent = words.length ? `${head}${privateWordsPart(words)}${tail}` : prompt;
       if (db && runId) db.recordInputs(runId, step.id ?? '', { runbook: runbook && JSON.stringify(runbook), rules: text, brief: `${ticket.title ?? ''}\n${ticket.body ?? ''}`, lessons: lessons.length ? lessons.join('\n') : null, merges: merged || null, labels: ticket.labels?.join('\n') || null, prompt, lockfile: lockfile(dir) });
       // The 1Password items the step names (src/secrets.mjs), as environment variables; their values are masked in all it writes.
