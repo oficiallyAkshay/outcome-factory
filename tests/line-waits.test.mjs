@@ -84,6 +84,23 @@ test('a line record written before wait reasons still loads, with no reason', ()
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a database at the current schema that lacks the typed proof column gets it on open', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-typed-'));
+  try {
+    const path = join(dir, 'of.db');
+    const db = open(path);
+    db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY });
+    db.readLines('G', ['first', 'second']);
+    db.close();
+    const raw = new DatabaseSync(path);
+    raw.exec('ALTER TABLE lines DROP COLUMN typed');
+    raw.close();
+    const again = open(path);
+    assert.deepEqual(again.lines('G').map(l => [l.line, l.typed ?? null]), [[1, null], [2, null]]);
+    again.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a line whose ticket is left out for an open owner pick waits on the owner', async () => {
   const db = open(':memory:');
   const { code } = builtins({ tracker: local({ db }) });
