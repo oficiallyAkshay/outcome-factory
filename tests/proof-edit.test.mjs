@@ -29,14 +29,14 @@ async function world(first) {
   return { db, clock, srv, base, save, card };
 }
 
-test('a window cut from 12 check-ins to 3 meets a line whose last 3 pass, at once', async t => {
+test('a window cut from 12 hours to 2 meets a line whose last 3 hourly check-ins pass, at once', async t => {
   const w = await world(proof({ window: { count: 12, unit: 'hours', reason: 'a day of reads' } }));
   t.after(() => w.srv.close());
   // 12 hourly check-ins: 9 short of the target, then the last 3 pass.
   w.db.addCheckIns('G', 1, Array.from({ length: 12 }, (_, i) => ({ value: i < 9 ? 1 : 4, made: T0 + i * HOUR })));
   w.clock.now = T0 + 11 * HOUR + MIN;
   assert.equal((await w.card()).typedProof.state, 'waiting', '3 of 12 in a row');
-  const r = await w.save(proof({ window: { count: 3, unit: 'hours', reason: 'three reads in a row' } }), 'owner');
+  const r = await w.save(proof({ window: { count: 2, unit: 'hours', reason: 'three reads in a row' } }), 'owner');
   assert.equal(r.status, 200);
   assert.equal(r.body.state, 'met', 'the save counts again from the stored check-ins');
   assert.equal(w.db.lines('G')[0].mark.state, 'met', 'the engine\'s mark closes the line');
@@ -87,7 +87,7 @@ test('an agent\'s loosening is refused and the owner\'s is accepted; a bad proof
     assert.equal(r.status, 403);
     assert.equal(r.body.code, 'owner_only');
   }
-  assert.equal(w.db.lines('G')[0].typed.window.count, 6, 'nothing was written');
+  assert.equal(w.db.lines('G')[0].proof.window.count, 6, 'nothing was written');
   const bad = await w.save(proof({ window: { count: 6, unit: 'hours' } }), 'owner');
   assert.equal(bad.status, 400);
   assert.equal(bad.body.code, 'proof_refused');

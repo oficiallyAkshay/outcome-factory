@@ -46,11 +46,9 @@ test('a repository with a key in no work stream is named', () => {
     ["draft: repository api is in no work stream's values: add it to one"]);
 });
 
-test('a typed proof with another fault is named with that fault, and a Proof row of text is refused', () => {
+test('a typed proof with another fault is named with that fault', () => {
   const { name: _n, ...source } = proof().source;
   assert.deepEqual(draftProblems(draft({ p: { ...proof(), source } }), live), ['draft: proofs[0]: line 2 proof is refused: source.name: missing']);
-  const rows = draft().replace('Daily readers stay above ten.', 'Daily readers stay above ten.\n      Proof: Hold >= 10 readers; 3 days; the site\'s analytics; Clock every 6 hours');
-  assert.deepEqual(draftProblems(rows, live), ['draft: line 2 holds a Proof row: give its proof as a typed record in a ```proofs block, never as text']);
   assert.match(draftProblems(draft().replace('"line":2', '"line":2,'), live).join(), /the proofs block is not JSON/);
 });
 

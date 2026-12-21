@@ -1,8 +1,8 @@
 // The planner behind POST /api/planner: one model call per message. Whatever the model sends is checked and trimmed
 // here; nothing from it is trusted as it comes.
-import { AFTER_FORM } from './proof.mjs';
+import { AFTER_FORM } from './after.mjs';
 import { PROOF_ASK } from './proof-typed.mjs';
-import { proofsFaults, PROOF_ROW } from './proof-write.mjs';
+import { proofsFaults } from './proof-write.mjs';
 
 const MAX = { reply: 1200, suggestion: 200, line: 600, step: 300, lesson: 300, title: 120, est: 40, suggestions: 3, lines: 5, plan: 8, lessons: 3, history: 20 };
 
@@ -18,9 +18,7 @@ function cleanProofs(raw, to, count) {
   const refused = proofs.map((p, i) => proofsFaults([p], count).map(f => f.replace('proofs[0]', `proofs[${i}]`))).flat();
   return { proofs: proofs.filter(p => !proofsFaults([p], count).length), refused };
 }
-// A line's own text, with any Proof row taken off: a proof is a typed record, never text in the outcome's description.
-const lineText = l => l.split('\n').filter(r => !PROOF_ROW.test(r)).join('\n').trim();
-// The card nests a line under the lines it depends on (src/proof.mjs lineTree): a line names them in its After row.
+// The card nests a line under the lines it depends on (src/after.mjs lineTree): a line names them in its After row.
 const AFTER_RULE = `- ${AFTER_FORM} Give a new line that another line names a key: end its first row with " [key]" (lowercase words and dashes). Write the After row after a line break in the same line string ("<line>\\nAfter: <key>").`;
 
 function plannerPrompt({ outcome = {}, message = '', history = [] }, jobs = []) {
@@ -63,8 +61,8 @@ export function cleanPlan(raw, { outcome = {}, jobs = [] } = {}) {
   const kept = (Array.isArray(raw.plan) ? raw.plan : []).slice(0, MAX.plan).map(s => !!text(s?.text, 1));
   const map = []; let n = 0; kept.forEach((k, i) => { map[i + 1] = k ? ++n : null; });
   plan.forEach((s, i) => { s.after = [...new Set(s.after.map(a => map[a]).filter(a => a && a <= i))]; });
-  // The lines as sent, each without a Proof row; a proof's line number follows its line to where it is kept.
-  const sent = (Array.isArray(raw.lines) ? raw.lines : []).slice(0, MAX.lines).map(l => lineText(text(typeof l === 'object' && l ? l.text : l, MAX.line)));
+  // The lines as sent; a proof's line number follows its line to where it is kept.
+  const sent = (Array.isArray(raw.lines) ? raw.lines : []).slice(0, MAX.lines).map(l => text(typeof l === 'object' && l ? l.text : l, MAX.line));
   const lines = [...new Set(sent.filter(Boolean))].filter(l => !have.has(l.toLowerCase()));
   const { proofs, refused } = cleanProofs(raw.proofs, n => (Number.isInteger(n) && sent[n - 1] ? lines.indexOf(sent[n - 1]) + 1 : 0), lines.length);
   const out = {

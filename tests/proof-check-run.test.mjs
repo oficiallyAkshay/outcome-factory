@@ -10,9 +10,12 @@ import { local } from '../adapters/tracker/local.mjs';
 import { PROOF_JOB, PROOF_RUNBOOK, PROOF_SENDS, readCheckIns } from '../src/proof-read.mjs';
 import { dueProofs } from '../src/proof-schedule.mjs';
 import { filed } from './fixtures/filed.mjs';
+import { typedProof } from './fixtures/proof.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15);
-const LINES = '## Done when\n- Posts have 3 reads [reads]\n  Proof: Reach >= 3; desk GET /api/reads; Clock every 1 hours\n- Errors stay at 0 [errors]\n  Proof: Reach <= 0; error log on the desk; Clock every 1 hours';
+const LINES = '## Done when\n- Posts have 3 reads [reads]\n- Errors stay at 0 [errors]';
+const READS = { type: 'web-page', url: 'https://desk.example/api/reads', read: 'the reads' }, ERRORS = { type: 'web-page', url: 'https://desk.example/errors', read: 'the error count' };
+const PROOFS = [typedProof({ target: { comparison: '>=', number: 3, unit: 'count' }, source: READS }), typedProof({ target: { comparison: '<=', number: 0, unit: 'count' }, source: ERRORS })];
 // The outcome's own review waits (a watch, a merge): the proof check runs beside it.
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
 const proof = session => ({ sessionId: session, turns: 2 });
@@ -21,7 +24,7 @@ const proof = session => ({ sessionId: session, turns: 2 });
 function world({ ids = ['G'], slots = 2, answer, hold = false } = {}) {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
-  for (const id of ids) { db.upsertTicket({ id, source: 's', job: 'review', intent: 'open', title: `Goal ${id}`, body: LINES }); filed(db, id); }
+  for (const id of ids) { db.upsertTicket({ id, source: 's', job: 'review', intent: 'open', title: `Goal ${id}`, body: LINES }); PROOFS.forEach((p, i) => db.setTypedProof(id, i + 1, p)); filed(db, id); }
   const calls = [], waiting = [];
   const adapters = { tracker: local({ db }) };
   adapters.agent = {
@@ -49,7 +52,7 @@ test('one run per outcome reads every due proof, gives one check-in for each, an
   assert.equal(checks(w.db).length, 1, 'one proof check run for the outcome');
   assert.ok(w.db.runsOf('G').some(r => r.job === 'review' && r.state !== 'done'), 'beside the outcome\'s own review run');
   assert.equal(w.calls.length, 1, 'one session read both proofs');
-  assert.deepEqual(w.calls[0].outputs.due.proofs.map(p => [p.line, p.source, p.readOn, p.method]), [[1, 'desk GET /api/reads', 'anywhere', null], [2, 'error log on the desk', 'anywhere', null]]);
+  assert.deepEqual(w.calls[0].outputs.due.proofs.map(p => [p.line, p.source, p.readOn, p.method]), [[1, READS, 'anywhere', null], [2, ERRORS, 'anywhere', null]]);
   assert.equal(w.calls[0].outputs.due.stronger, false, 'no judged text: the cheap model reads');
   assert.equal(w.db.checkIns('G', 1)[0].value, 1);
   assert.equal(w.db.checkIns('G', 2)[0].value, 0);

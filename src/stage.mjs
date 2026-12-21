@@ -50,15 +50,8 @@ export function stageOf(ticket, { open = null, last = null, asked = false } = {}
   return 'ready';
 }
 
-// An open question that holds no work: its outcome's looks and runs go on while it waits. A watcher's missed-look alarm
-// (src/watch.mjs), and the question that asks what produces a proof's evidence (src/proof-audit.mjs): an open one held every Clock
-// look of its outcome, so lines it never named went late with no reading (live, 2026-12-19). A producer question written before it
-// carried its mark is known by the title the engine gave it.
-// The producer pass's kv: `proof-producers` once the pass ends, `proof-producers:<outcome>` per outcome it read.
-export const PRODUCERS_KEY = 'proof-producers';
-export const PRODUCERS_TITLE = /^What produces the evidence of /;
-export const producerAsk = body => !!body && (body.producers === true || PRODUCERS_TITLE.test(String(body.text ?? '')));
-export const holdsNoWork = body => !!body && (!!body.missed || producerAsk(body));
+// An open question that holds no work: its outcome's looks and runs go on while it waits. A watcher's missed-look alarm (src/watch.mjs).
+export const holdsNoWork = body => !!body && !!body.missed;
 
 // The one definition of an open question: a ticket's question of its highest round (the latest one written if a round
 // repeats) that has no answer of the same round and that the engine did not close (`settled:`, src/questions.mjs). ids = null reads every ticket.
@@ -100,7 +93,7 @@ export function stageFacts(raw, ids = null) {
 // doneWhenDetail is { text, detail } with detail null when the item has none.
 // A line may end with its key in brackets, `Linear wins [linear-wins]`: the key is taken off the text and kept as `key` (null
 // without one). A child ticket ties to the line by that key in its title (tieOf).
-// With `rows`, each also keeps its detail rows one to a line, so a Proof or After row (src/proof.mjs) reads from the start of its line.
+// With `rows`, each also keeps its detail rows one to a line, so an After row (src/after.mjs) reads from the start of its line.
 export const doneWhenDetail = (body, { rows = false } = {}) => items(String(body ?? '').split('\n'))
   .map(x => ({ text: x.text, detail: x.detail, key: x.key, ...(rows ? { rows: x.rows.join('\n') || null } : {}) }));
 const KEY = '[a-z0-9][a-z0-9-]*[a-z0-9]';
@@ -182,22 +175,6 @@ export function withoutLine(body, line, text) {
   return rows.join('\n');
 }
 
-// The text with each Done-when line's Proof row passed through `change` (the row after `Proof:` in, its new row or null out), and
-// the changes made, { body, changes: [{ line, text, was, now }] }. Nothing else in the text changes.
-// change(row, line, text) gets each Proof row with its Done-when line number (from 1) and text.
-export function changeProofRows(body, change) {
-  const rows = String(body ?? '').split('\n'), changes = [];
-  for (const [n, it] of items(rows).entries()) {
-    for (let i = it.i + 1; i < rows.length && /^\s+\S/.test(rows[i]) && !/^\s*[-*]\s/.test(rows[i]); i++) {
-      const m = /^(\s*Proof:\s*)(.*?)\s*$/i.exec(rows[i]), now = m && change(m[2], n + 1, it.text);
-      if (!now) continue;
-      rows[i] = `${m[1]}${now}`;
-      changes.push({ line: n + 1, text: it.text, was: m[2], now });
-    }
-  }
-  return { body: rows.join('\n'), changes };
-}
-
 // The text with `<label>: <row>` written under Done-when line `line` (from 1), after its own rows and at their indent (six spaces
 // when it has none), when that line still reads `text` and has no row of that label; else null. Nothing else in the text changes.
 function withRow(body, line, text, label, row) {
@@ -210,6 +187,5 @@ function withRow(body, line, text, label, row) {
   rows.splice(end, 0, `${indent}${label}: ${String(row).trim()}`);
   return rows.join('\n');
 }
-export const withProofRow = (body, line, text, row) => withRow(body, line, text, 'Proof', row);
-// The same for an After row: `keys` (the keys of the lines it depends on) written as `After: a, b`.
+// An After row: `keys` (the keys of the lines it depends on) written as `After: a, b`.
 export const withAfterRow = (body, line, text, keys) => withRow(body, line, text, 'After', [keys].flat().join(', '));

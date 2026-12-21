@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { open } from '../src/db.mjs';
+import { open, SCHEMA_VERSION } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -84,19 +84,32 @@ test('a line record written before wait reasons still loads, with no reason', ()
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('a database at the current schema that lacks the typed proof column gets it on open', () => {
+test('a database with the old typed column takes it as the proof on the climb: the column, old proofs and old marks go', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-typed-'));
   try {
     const path = join(dir, 'of.db');
     const db = open(path);
     db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY });
-    db.readLines('G', ['first', 'second']);
+    db.readLines('G', ['first', 'second', 'third']);
     db.close();
+    const typed = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 1 }, readOn: 'anywhere' };
     const raw = new DatabaseSync(path);
-    raw.exec('ALTER TABLE lines DROP COLUMN typed');
+    raw.exec('ALTER TABLE lines ADD COLUMN typed TEXT');
+    const set = raw.prepare('UPDATE lines SET proof=?, typed=?, mark=? WHERE outcome=? AND line=?');
+    set.run(JSON.stringify({ kind: 'Happen' }), JSON.stringify(typed), JSON.stringify({ state: 'late', count: 0, needed: 1, reason: 'no reading', since: 5 }), 'G', 1);
+    set.run(JSON.stringify({ kind: 'Hold' }), null, JSON.stringify({ state: 'failed', count: 0 }), 'G', 2);
+    set.run(JSON.stringify({ kind: 'Happen' }), JSON.stringify(typed), JSON.stringify({ state: 'needs proof', reason: 'waits', lock: 2 }), 'G', 3);
+    raw.prepare(`UPDATE meta SET value=? WHERE key='version'`).run(String(SCHEMA_VERSION - 1));
+    raw.prepare(`INSERT INTO alarms (key, ticket, text, first, last) VALUES ('prooffault:G:#1:row:x', 'G', 'the proof text cannot be read', 1, 1)`).run();
     raw.close();
     const again = open(path);
-    assert.deepEqual(again.lines('G').map(l => [l.line, l.typed ?? null]), [[1, null], [2, null]]);
+    const lines = again.lines('G');
+    assert.deepEqual(lines.map(l => [l.proof, l.mark]), [
+      [typed, { state: 'waiting', reason: 'no reading', since: 5 }],
+      [null, null],
+      [typed, { state: 'locked', reason: 'waits', lock: 2 }]]);
+    assert.ok(lines.every(l => !('typed' in l)), 'the typed column is gone');
+    assert.deepEqual(again.alarms('G').filter(a => a.key.startsWith('prooffault:')), [], 'the old system\'s alarms go');
     again.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

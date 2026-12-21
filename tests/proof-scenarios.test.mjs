@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CASES, runScenarios, scenarioLines, scratch } from '../src/proof-scenarios.mjs';
-import { legacyOf } from '../src/proof-typed.mjs';
 import { triggerOf } from '../src/proof-schedule.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
@@ -46,8 +45,6 @@ test('a scratch engine broken where a real fault would be makes the cases that n
 
 test('a typed chained proof keeps the line it waits for, so "proof met" can wake it', () => {
   const p = { target: 'yes', window: null, trigger: { type: 'event', event: 'proof-met', line: 'reads' }, source: { type: 'board-query', query: 'q' }, readOn: 'anywhere' };
-  assert.deepEqual(triggerOf({ proof: legacyOf(p) }), { event: 'proof-met', line: 'reads' });
-  assert.deepEqual(triggerOf({ proof: legacyOf({ ...p, trigger: { type: 'event', event: 'pr-merged' } }) }), { event: 'pr-merged' });
-  // A line stored before the fix: its Proof row shape has no line, and the typed trigger is read first.
-  assert.deepEqual(triggerOf({ typed: p, proof: { ...legacyOf(p), trigger: { type: 'Event', event: 'proof-met' } } }), { event: 'proof-met', line: 'reads' });
+  assert.deepEqual(triggerOf({ proof: p }), { event: 'proof-met', line: 'reads' });
+  assert.deepEqual(triggerOf({ proof: { ...p, trigger: { type: 'event', event: 'pr-merged' } } }), { event: 'pr-merged' });
 });

@@ -9,8 +9,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { doneWhenDetail } from '../src/stage.mjs';
-import { TICKET_ID } from '../src/proof.mjs';
-import { proofsFaults, PROOF_ROW } from '../src/proof-write.mjs';
+import { proofsFaults } from '../src/proof-write.mjs';
 import { lineTitleFaults, looseFaults } from '../src/filing-check.mjs';
 import { crossingOf, crossingText } from '../src/ring.mjs';
 
@@ -19,6 +18,8 @@ const lineProblems = (lines, say) => lineTitleFaults(lines).forEach(f => say(f.t
 
 // A line only a later outcome's ticket could meet: it names another ticket by its id, or waits for another outcome. Its step belongs
 // on that later outcome, with the line: filed here, the two outcomes would wait on each other (2026-12-19).
+// A ticket id: a team key and a number. A standard's number (UTF-8, SHA-256, ISO-8601, RFC-1234) is no ticket.
+const TICKET_ID = /\b(?!(?:UTF|SHA|ISO|RFC|ES|MD|CVE|TLS|HTTP)-)[A-Z][A-Z0-9]{1,9}-\d+\b/;
 const LATER = /\b(?:another|a later|the later|other|a second|the next) outcome\b|\b(?:once|after|until|when)\b.{0,60}\boutcomes?\b.{0,40}\b(?:ships?|lands?|merges?|is (?:built|done|live|shipped|merged)|delivers?)\b/i;
 
 // The repo: labels a draft names, and its team from a `Team: <key>` row (none: the tracker's first team).
@@ -46,19 +47,17 @@ export function draftProblems(text, live = null) {
     else if (live.key === 'repo' && !live.streams.some(s => s.values.includes(repo))) say(`repository ${repo} is in no work stream's values: add it to one`);
   }
   // A proof is a typed record (src/proof-typed.mjs), checked by the one proof writer's rule (src/proof-write.mjs proofsFaults), with
-  // the machines GET /api/filing gives; a Proof row of text in a line is refused, as the ticket door refuses it.
+  // the machines GET /api/filing gives.
   const { proofs, rest, fault } = draftProofs(text);
   text = rest;
   if (fault) say(fault);
   const rowed = doneWhenDetail(text, { rows: true });
-  rowed.forEach((l, i) => { if (PROOF_ROW.test(l.rows)) say(`line ${i + 1} holds a Proof row: give its proof as a typed record in a \`\`\`proofs block, never as text`); });
   for (const f of proofsFaults(proofs, rowed.length, { machines: live?.machines })) say(f);
   const lines = doneWhenDetail(text);
   if (!lines.length) say('no "Done when" list');
   lineProblems(lines, say);
   lines.forEach((l, i) => {
-    // A Proof row may name the ticket that produces its evidence: that ticket id is its producer, not a later outcome's step.
-    const said = (rowed[i]?.rows ?? '').split('\n').filter(r => !/^(?:[-*][ \t]+)?(?:Proof|After):/i.test(r)).join(' ');
+    const said = (rowed[i]?.rows ?? '').split('\n').filter(r => !/^(?:[-*][ \t]+)?After:/i.test(r)).join(' ');
     const t = `${l.text} ${said}`, hit = (t.match(TICKET_ID) ?? t.match(LATER))?.[0];
     if (hit) say(`line ${i + 1} only a later outcome's ticket could meet ("${hit}"): put that step and this line on the later outcome`);
   });

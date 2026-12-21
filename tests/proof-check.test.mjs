@@ -20,7 +20,7 @@ function clean() {
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: BODY });
   writeProofs(db, 'G', [{ line: 1, proof: page }, { line: 2, proof: chained }]);
   db.upsertTicket({ id: 'B', source: 's', parent: 'G', job: 'build', intent: 'open', title: 'Build', line: 1 });
-  db.markLine('G', 1, { state: 'needs proof', count: 0, needed: 1, reason: 'waits', lock: 1 });
+  db.markLine('G', 1, { state: 'locked', reason: 'waits', lock: 1 });
   return db;
 }
 const kinds = faults => faults.map(f => `${f.outcome} ${f.line ?? '-'} ${f.fault}`);
@@ -38,8 +38,6 @@ test('a clean store counts 0 faults, and the check writes nothing and starts not
 
 test('each fault kind is found, with one line each and the count last', async () => {
   const db = open(':memory:');
-  // Old state: an outcome whose description holds a Proof row, which is an old (untyped) proof.
-  db.upsertTicket({ id: 'OLD', source: 's', job: 'review', intent: 'open', title: 'Old', body: '## Done when\n- Merged\n  Proof: Happen >= 1; merges on GitHub; Event pr-merged' });
   // Field faults, a machine not in the settings, an event the engine does not hear, chains that name nothing, and a wrong lock.
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- Line one [line-one]\n- Line two [line-two]\n- Line three [line-three]\n- Line four [line-four]\n- Line five [line-five]\n- Line six [line-six]' });
   db.setTypedProof('G', 1, { ...page, window: { count: 1, unit: 'days' } });
@@ -47,18 +45,17 @@ test('each fault kind is found, with one line each and the count last', async ()
   db.setTypedProof('G', 3, { ...page, trigger: { type: 'event', event: 'moon-rise' } });
   db.setTypedProof('G', 4, { ...chained, trigger: { type: 'event', event: 'proof-met', line: 'nope' } });
   db.setTypedProof('G', 5, { ...chained, trigger: { type: 'event', event: 'proof-met', line: 'line-six' } });
-  db.markLine('G', 5, { state: 'needs proof', count: 0, needed: 1, reason: 'waits', lock: 2 });
+  db.markLine('G', 5, { state: 'locked', reason: 'waits', lock: 2 });
   // Unreachable: the source does not answer.
   db.upsertTicket({ id: 'R', source: 's', job: 'review', intent: 'open', title: 'Reach', body: '## Done when\n- Up' });
   writeProofs(db, 'R', [{ line: 1, proof: page }]);
   // A closed outcome is not checked.
-  db.upsertTicket({ id: 'X', source: 's', job: 'review', intent: 'closed', title: 'Closed', body: '## Done when\n- Gone\n  Proof: Happen >= 1; merges on GitHub; Event pr-merged' });
+  db.upsertTicket({ id: 'X', source: 's', job: 'review', intent: 'closed', title: 'Closed', body: '## Done when\n- Gone' });
+  db.setTypedProof('X', 1, { ...page, window: { count: 1, unit: 'days' } });
   const reach = async p => (p.source.url === page.source.url ? 'https://example.test/ answered 503' : null);
   const faults = await auditProofs(db, { machines: ['dev-mac'], reach });
   const got = kinds(faults);
   const want = [
-    [/^OLD - the description carries proof text$/, 'description'],
-    [/^OLD 1 the proof is an old Proof row, not a typed proof$/, 'old'],
     [/^G 1 window\.reason: missing/, 'field'],
     [/^G 2 readOn: "build-mac" is not a machine of the engine's settings: dev-mac$/, 'machine'],
     [/^G 3 trigger\.event: "moon-rise" is not one of/, 'event'],
@@ -108,11 +105,13 @@ test('outcome-factory proof audit prints the faults and the count as its last li
     const config = join(dir, 'outcome-factory.json');
     writeFileSync(config, JSON.stringify({ db: 'work.db', lanes: [{ id: 'main', catchAll: true, slots: 1 }], adapters: { tracker: { kind: 'local' } } }));
     const db = open(join(dir, 'work.db'));
-    db.upsertTicket({ id: 'OLD', source: 's', job: 'review', intent: 'open', title: 'Old', body: '## Done when\n- Merged\n  Proof: Happen >= 1; merges on GitHub; Event pr-merged' });
+    db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- Merged\n- Released' });
+    db.setTypedProof('G', 1, { ...page, window: { count: 1, unit: 'days' } });
+    db.setTypedProof('G', 2, { ...page, trigger: { type: 'event', event: 'moon-rise' } });
     db.close();
     const env = { ...process.env, HOME: join(dir, 'home'), OF_HOME: join(dir, 'home') };
     const out = execFileSync(process.execPath, [fileURLToPath(new URL('../bin/of.mjs', import.meta.url)), 'proof', 'audit', '--config', config], { env, encoding: 'utf8', stdio: 'pipe' }).trim().split('\n');
     assert.equal(out.at(-1), '2');
-    assert.match(out[0], /^OLD\tdescription\tthe description carries proof text\tfix: /);
+    assert.match(out[0], /^G\tline 1\twindow\.reason: missing.*\tfix: /);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

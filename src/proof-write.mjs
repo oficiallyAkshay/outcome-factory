@@ -3,9 +3,6 @@
 // the engine's line (src/db.mjs setTypedProof); no proof text goes into the outcome's description.
 import { proofFaults, faultText, loosenings } from './proof-typed.mjs';
 
-// A Proof row in a line's text: the old form, which the writer replaces.
-export const PROOF_ROW = /^[ \t]*(?:[-*][ \t]+)?Proof:/im;
-
 // Each fault of proofs ([{ line, proof }], line the 1-based number or the key of a line), one sentence each: a line that is not one of
 // `lines` ([{ line, key }], or a count), a line given twice, and each fault proofFaults names. machines: the engine's settings
 // (filing.machines), the machines a proof may be read on.
@@ -34,7 +31,7 @@ export function writeProofs(db, outcome, proofs, { machines, by = 'agent' } = {}
   if (faults.length) throw Object.assign(new Error(`${outcome}: ${faults.join('; ')}`), { faults });
   const at = p => lines.find(x => x.line === p.line || (x.key && x.key === p.line));
   if (by !== 'owner') {
-    const loose = proofs.flatMap(p => loosenings(at(p).typed, p.proof).map(r => `line ${at(p).line}: ${r}`));
+    const loose = proofs.flatMap(p => loosenings(at(p).proof, p.proof).map(r => `line ${at(p).line}: ${r}`));
     if (loose.length) throw Object.assign(new Error(`${outcome}: only the owner loosens a proof: ${loose.join('; ')}`), { faults: loose, code: 'owner_only' });
   }
   db.tx(() => { for (const p of proofs) db.setTypedProof(outcome, at(p).line, p.proof, by); });

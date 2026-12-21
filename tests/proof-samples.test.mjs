@@ -9,28 +9,28 @@ import { DatabaseSync } from 'node:sqlite';
 import { open } from '../src/db.mjs';
 
 const DAY = 86_400_000, T0 = Date.UTC(2026, 11, 1, 9);
-const PROOF = 'Proof: Hold = 0; 3 days; Sambandh daily report; Clock daily 09:00';
-const body = (proof = PROOF) => `## Done when\n- Card cache matches Google [cache-matches]\n  Three daily reports in a row.\n  ${proof}\n  After: proof-is-written\n- Ship the parser`;
+const REPORT = { type: 'web-page', url: 'https://sambandh.example/report', read: 'the daily report' }, SOURCE = 'web-page https://sambandh.example/report the daily report';
+const PROOF = { target: { comparison: '=', number: 0, unit: 'count' }, window: { count: 3, unit: 'days', reason: 'three daily reports in a row' }, trigger: { type: 'clock', at: '09:00' }, source: REPORT, readOn: 'anywhere' };
+const body = (more = '') => `## Done when\n- Card cache matches Google [cache-matches]\n  Three daily reports in a row.\n  After: proof-is-written${more}\n- Ship the parser`;
 
 function world() {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: body() });
+  db.setTypedProof('G', 1, PROOF);
   return { db, clock };
 }
 
-test('a synced line with a Proof row holds the spec and its After keys; a line with none holds null', () => {
+test('a synced line keeps its typed proof and holds its After keys; a line with none holds null', () => {
   const { db } = world();
   const [one, two] = db.lines('G');
-  assert.deepEqual(one.proof, { kind: 'Hold', comparison: '=', number: 0, unit: null, window: { count: 3, unit: 'day', ms: 3 * DAY },
-    source: 'Sambandh daily report', trigger: { type: 'Clock', schedule: { every: 1, unit: 'day', at: '09:00', day: null } } });
+  assert.deepEqual(one.proof, PROOF);
   assert.deepEqual(one.after, ['proof-is-written']);
-  assert.equal(one.detail, `Three daily reports in a row. ${PROOF} After: proof-is-written`, 'the detail the app shows is unchanged');
+  assert.equal(one.detail, 'Three daily reports in a row. After: proof-is-written', 'the detail the app shows is unchanged');
   assert.deepEqual([two.proof, two.after], [null, null]);
-  db.upsertTicket({ id: 'G', source: 's', body: body('Proof: Keep = 0; 3 days; report; Clock daily 09:00') });
-  assert.match(db.lines('G')[0].proof.reason, /kind/, 'a row that cannot be read stores its reason');
   db.upsertTicket({ id: 'G', source: 's', body: body().replace('After: proof-is-written', 'After: Not A Key') });
   assert.match(db.lines('G')[0].after.reason, /line key/);
+  assert.deepEqual(db.lines('G')[0].proof, PROOF, 'a sync of the text keeps the proof');
 });
 
 test('a line record written before proofs still loads, and takes its proof on the next sync', () => {
@@ -46,6 +46,8 @@ test('a line record written before proofs still loads, and takes its proof on th
     const again = open(path);
     assert.deepEqual(again.lines('G').map(l => [l.proof, l.after]), [[null, null], [null, null]]);
     again.upsertTicket({ id: 'G', source: 's', body: `${body()}\n- A third line` });
+    again.setTypedProof('G', 1, PROOF);
+    assert.deepEqual(again.lines('G')[0].proof, PROOF);
     assert.deepEqual(again.lines('G')[0].after, ['proof-is-written']);
     again.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -58,9 +60,9 @@ test('three readings a look returns out of order are stored with the time each p
   assert.equal(db.addCheckIns('G', 1, [
     { value: 0, made: made[0] }, { value: 1, made: new Date(made[1]).toISOString() }, { value: 0, made: made[2], source: 'report of day 2' }]), 3);
   assert.deepEqual(db.checkIns('G', 1), [
-    { line: 'cache-matches', value: 1, source: 'Sambandh daily report', made: T0, got: clock.now },
+    { line: 'cache-matches', value: 1, source: SOURCE, made: T0, got: clock.now },
     { line: 'cache-matches', value: 0, source: 'report of day 2', made: T0 + DAY, got: clock.now },
-    { line: 'cache-matches', value: 0, source: 'Sambandh daily report', made: T0 + 2 * DAY, got: clock.now }]);
+    { line: 'cache-matches', value: 0, source: SOURCE, made: T0 + 2 * DAY, got: clock.now }]);
   assert.ok(db.checkIns('G', 1).every(s => s.made !== clock.now), 'no sample takes the time it was read');
   assert.deepEqual(db.checkIns('G', 2), [], 'the other line has none');
 });
@@ -90,32 +92,30 @@ test('a source that cannot be read stores an unread sample', () => {
   const { db, clock } = world();
   clock.now = T0 + DAY;
   assert.equal(db.addCheckIns('G', 1, [{ unread: true, reason: 'the report folder is empty' }]), 1);
-  assert.deepEqual(db.checkIns('G', 1), [{ line: 'cache-matches', value: null, source: 'Sambandh daily report', made: T0 + DAY, unread: true, reason: 'the report folder is empty', got: T0 + DAY }]);
+  assert.deepEqual(db.checkIns('G', 1), [{ line: 'cache-matches', value: null, source: SOURCE, made: T0 + DAY, unread: true, reason: 'the report folder is empty', got: T0 + DAY }]);
   assert.throws(() => db.addCheckIns('G', 1, [{ value: 3 }]), /no time its proof was made/);
   assert.throws(() => db.addCheckIns('G', 9, [{ value: 3, made: T0 }]), /no Done-when line 9/);
 });
 
-test('a changed source restarts the count and keeps the check-ins; the same row synced again keeps it', () => {
+test('a changed source restarts the count and keeps the check-ins; a new window keeps the count', () => {
   const { db } = world();
   db.addCheckIns('G', 1, [{ value: 0, made: T0 }, { value: 0, made: T0 + DAY }]);
   db.upsertTicket({ id: 'G', source: 's', body: `${body()}\n- A third line` });
-  assert.equal(db.checkIns('G', 1).length, 2, 'an unchanged Proof row keeps its samples');
-  db.upsertTicket({ id: 'G', source: 's', body: body(PROOF.replace('3 days', '2 days')) });
-  assert.equal(db.checkIns('G', 1).length, 2, 'a new window keeps the readings: they count against the same measure');
-  assert.equal(db.lines('G')[0].proof.window.count, 2);
-  db.upsertTicket({ id: 'G', source: 's', body: body(PROOF.replace('3 days', '2 days').replace('Sambandh daily report', 'Sambandh hourly report')) });
+  assert.equal(db.checkIns('G', 1).length, 2, 'a sync of the text keeps the check-ins');
+  db.setTypedProof('G', 1, { ...PROOF, window: { ...PROOF.window, count: 4 } });
+  assert.equal(db.checkIns('G', 1).length, 2, 'a new window keeps the check-ins: they count against the same measure');
+  assert.equal(db.lines('G')[0].mark?.from, undefined);
+  db.setTypedProof('G', 1, { ...PROOF, window: { ...PROOF.window, count: 4 }, source: { ...REPORT, url: 'https://sambandh.example/hourly' } });
   assert.equal(db.checkIns('G', 1).length, 2, 'a new source deletes no check-in');
   assert.equal(db.lines('G')[0].mark.from, db.now(), 'it restarts the count: the earlier check-ins are history');
 });
 
-test('a changed Proof row clears the stored next look, so the next look follows the new trigger at once', () => {
+test('a changed proof clears the stored next look, so the next check follows the new trigger at once', () => {
   const { db } = world();
   const slot = T0 + DAY + 30 * 60_000;
-  db.judgeLines('G', null, [{ line: 1, state: 'wait', value: 'no reading yet', next: slot }]);
+  db.judgeLines('G', null, [{ line: 1, state: 'wait', value: 'no check-in yet', next: slot }]);
   db.upsertTicket({ id: 'G', source: 's', body: `${body()}\n- A third line` });
-  assert.equal(db.lines('G')[0].next, slot, 'an unchanged Proof row keeps its next look');
-  db.upsertTicket({ id: 'G', source: 's', body: body(PROOF.replace('Clock daily 09:00', 'Clock every 1 hours')) });
-  const [one] = db.lines('G');
-  assert.deepEqual(one.proof.trigger.schedule, { every: 1, unit: 'hour', at: null, day: null });
-  assert.equal(one.next, null, 'the old daily slot is no longer the next look');
+  assert.equal(db.lines('G')[0].next, slot, 'a sync of the text keeps its next look');
+  db.setTypedProof('G', 1, { ...PROOF, trigger: { type: 'clock', every: 1, unit: 'hours' } });
+  assert.equal(db.lines('G')[0].next, null, 'the old daily slot is no longer the next look');
 });
