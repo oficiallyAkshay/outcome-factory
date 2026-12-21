@@ -102,7 +102,8 @@ test('after the fix rounds run out, the diagnosis files a fix and the ticket wai
 
 // Replay of a live run: a feature build whose gate failed on its note (29 words; the most is 25). Its fix round wrote a
 // 14-word note, but the open pull request kept the first body, so the gate read the old note after each fix round, the
-// rounds ran out and the engine filed itself a fix. The open pull request now takes each round's body.
+// rounds ran out and the engine filed itself a fix. The open pull request now takes each round's body, and the engine now
+// sends a note the gate refuses back to the build before any pull request takes it, so this note never reaches one.
 test('a fix round that rewrites the note reaches the open pull request, so its gate passes: no fault and no question', async () => {
   const { builtins } = await import('../src/steps.mjs');
   const { noteFaults } = await import('../scripts/plain-note.mjs');
@@ -135,10 +136,92 @@ test('a fix round that rewrites the note reaches the open pull request, so its g
     adapters: { tracker: local({ db }), github: hub, agent: { run: async ({ instructions }) => { prompts.push(instructions.join('\n')); return results[Math.min(prompts.length, results.length) - 1]; } } } };
   const res = await drive(db, run, engine);
   assert.equal(prompts.length, 2, 'the build, then one fix round');
-  assert.match(prompts[1], /Rule 2, short sentences/, 'the fix round holds the gate log');
-  assert.equal(pr.edits, 1, 'the fix round\'s note went into the open pull request');
+  assert.match(prompts[1], /Rule 2, short sentences/, 'the fix round holds the gate\'s words');
+  assert.equal(pr.edits, 0, 'the 29-word note never reached a pull request: the first one opened holds the fixed note');
   assert.match(pr.body, /^Note: A work stream now shows which outcomes in other streams wait on its work\.$/m);
   assert.equal(res.state, 'done', JSON.stringify(res));
   assert.equal(db.tickets().filter(t => t.parent === 'FIXES').length, 0, 'no engine fix filed');
   assert.equal(db.entries('S-1', 'question').length, 0, 'no question to the owner');
+});
+
+// Replay of a live run (pull request 251): the gate failed twice on walkthrough steps that mark no control of the app, which
+// spent both fix rounds; then a round that settled a conflict with main wrote its note again, at 26 words (the most is 25).
+// The pull request took that note and its gate failed with no fix round left, so the engine filed itself a fix. The engine
+// now checks a feature's note with the gate's own rules before it opens or updates the pull request, and sends a note that
+// breaks them back to the build at once: no CI run and no fix round spent.
+test('a fix round that writes a note the gate refuses goes back to the build before the pull request takes it: no fault and no question', async () => {
+  const { noteGap } = await import('../scripts/pr-kind.mjs');
+  const CONTROLS = ['.gt', '.oc-card'];
+  const pr = { body: null, opened: [], conflictAt: 2 };
+  let round = 0;
+  const gh = async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 251, url: 'https://github.com/o/r/pull/251', body: pr.body }]);
+    if (line.startsWith('gh pr create') || line.startsWith('gh pr edit 251')) { pr.body = args[args.indexOf('--body') + 1]; pr.opened.push(pr.body); return 'https://github.com/o/r/pull/251'; }
+    return '';
+  };
+  // The gate as it ran: the plain-writing rules and the shape of the note, then each step's control in the app.
+  const gate = () => {
+    const gap = noteGap(pr.body);
+    if (gap) return gap;
+    const steps = JSON.parse(/^Steps: (.*)$/m.exec(pr.body)?.[1] ?? '[]');
+    return steps.filter(s => !CONTROLS.includes(s.target)).map(s => `the step "${s.text}" marks "${s.target}", which is no control of the app`).join('\n');
+  };
+  const hub = { ...github({ repo: 'o/r', run: gh, guard: rateGuard() }),
+    pr: async () => {
+      const conflicting = round === pr.conflictAt && !pr.settled;
+      const red = !conflicting && !!gate();
+      return { state: conflicting || red ? 'open' : 'merged', conflicting, behind: false, head: `h${round}`, checks: { failing: red ? ['gate'] : [], pending: [], cancelled: [] } };
+    },
+    checks: async () => ({}), failedTests: async () => [], failedLog: async () => `== gate\n${gate()}` };
+  const { code, waits } = builtins({ github: hub });
+  const base = { status: 'done', prKind: 'feature', title: 'See what a stream holds up', picture: '.github/notes/stream-blocks-out.svg' };
+  const badSteps = [{ target: '.gbo', text: 'This stream holds up outcomes in other streams. The line counts them.' }, { target: '.oc-bo', text: "The card names each outcome it holds up and that outcome's stream." }];
+  const goodSteps = [{ target: '.gt', text: "The stream's header counts the outcomes in other streams that wait on its work." }, { target: '.oc-card', text: 'The blocking card names each waiting outcome and its stream.' }];
+  const first = "A work stream's header and cards now show the outcomes in other streams that wait on its work, each named with its stream.";
+  const results = [
+    { ...base, result: 'built', note: first, steps: badSteps },
+    { ...base, result: 'fix round 1', note: first, steps: badSteps },
+    { ...base, result: 'fix round 2', note: first, steps: goodSteps },
+    // The conflict round, as the run record holds it: a new note of 26 words.
+    { ...base, result: 'rebased', note: "A work stream now shows which outcomes in other streams wait on its work, on the blocking card and as a count in the stream's header.", steps: goodSteps },
+    { ...base, result: 'note shortened', note: 'A work stream now shows which outcomes in other streams wait on its work.', steps: goodSteps },
+  ];
+  const prompts = [];
+  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open' },
+    { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 }] };
+  const { db, run } = board(flow);
+  const engine = { runbooks: { build: flow }, rules, code, waits,
+    adapters: { tracker: local({ db }), github: hub, agent: { run: async ({ instructions }) => {
+      prompts.push(instructions.join('\n'));
+      round = prompts.length - 1;
+      if (round > pr.conflictAt) pr.settled = true;
+      return results[Math.min(round, results.length - 1)];
+    } } } };
+  const res = await drive(db, run, engine, 12);
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(db.tickets().filter(t => t.parent === 'FIXES').length, 0, 'no engine fix filed');
+  assert.equal(db.entries('S-1', 'question').length, 0, 'no question to the owner');
+  assert.match(prompts[4], /Rule 2, short sentences: the note has 26 words/, 'the note went back to the build with the gate\'s words');
+  assert.ok(pr.opened.every(b => !/Note: .*on the blocking card and as a count/.test(b)), 'the pull request never took the 26-word note');
+  assert.match(pr.body, /^Note: A work stream now shows which outcomes in other streams wait on its work\.$/m);
+});
+
+// The installed engine holds only the package's files: a script that src/ imports (the note check above) ships with it.
+test('every script the engine imports, and each script those import, is in the package', async () => {
+  const { readdirSync } = await import('node:fs');
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const importsOf = (text, prefix) => [...text.matchAll(new RegExp(`from '${prefix.replace(/[./]/g, '\\$&')}([\\w-]+\\.mjs)'`, 'g'))].map(m => `scripts/${m[1]}`);
+  const todo = readdirSync(new URL('../src/', import.meta.url)).filter(f => f.endsWith('.mjs'))
+    .flatMap(f => importsOf(readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8'), '../scripts/'));
+  assert.ok(todo.includes('scripts/pr-kind.mjs'));
+  const seen = new Set();
+  while (todo.length) {
+    const s = todo.pop();
+    if (seen.has(s)) continue;
+    seen.add(s);
+    todo.push(...importsOf(readFileSync(new URL(`../${s}`, import.meta.url), 'utf8'), './'));
+  }
+  for (const s of seen) assert.ok(pkg.files.includes(s), `${s} is not in the package files`);
 });

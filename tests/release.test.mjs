@@ -35,7 +35,17 @@ test('the npm package ships the engine and leaves out tests and repo scripts', (
   const paths = pack.files.map(f => f.path);
   for (const need of ['bin/of.mjs', 'src/db.mjs', 'adapters/github.mjs', 'template/runbooks/build.json', 'LICENSE', 'README.md', 'package.json'])
     assert.ok(paths.includes(need), `missing ${need}`);
-  assert.ok(!paths.some(p => p.startsWith('tests/') || p.startsWith('scripts/') || p.startsWith('.github/')), 'ships repo-only files');
+  // The engine checks a feature's note with the gate's own rules before it opens the pull request (src/steps.mjs), so those three
+  // scripts ship with it; every other script stays a repository tool.
+  const engineScripts = ['scripts/leak-scan.mjs', 'scripts/plain-note.mjs', 'scripts/pr-kind.mjs'];
+  assert.deepEqual(paths.filter(p => p.startsWith('scripts/')).sort(), engineScripts, 'ships only the scripts the engine imports');
+  assert.ok(!paths.some(p => p.startsWith('tests/') || p.startsWith('.github/')), 'ships repo-only files');
+  // Every file the shipped code imports by a relative path ships too, so the installed engine never fails on a missing module.
+  for (const from of paths.filter(p => p.endsWith('.mjs')))
+    for (const [, spec] of readFileSync(join(root, from), 'utf8').matchAll(/(?:^|\n)\s*import\s[^'"]*?from\s+'(\.{1,2}\/[^']+)'/g)) {
+      const target = join(dirname(from), spec);
+      assert.ok(paths.includes(target), `${from} imports ${target}, which the package leaves out`);
+    }
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   const home = mkdtempSync(join(tmpdir(), 'of-bin-')); // the package's bin runs: it answers its version
   assert.equal(execFileSync('node', [join(root, pkg.bin['outcome-factory']), 'version'], { encoding: 'utf8', env: { ...process.env, OF_HOME: home } }).trim(), pkg.version);
