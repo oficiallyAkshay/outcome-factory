@@ -110,7 +110,7 @@ test('the live canary files one outcome and one build ticket, and reads one read
     calls.push(`${method} ${path}`);
     if (path === '/api/lanes') return { lanes: [{ id: 'OF-System', mode: 'live' }] };
     if (path === '/api/goals') { assert.equal(body.stream, 'OF-System'); return { id: 'OF-1' }; }
-    if (path === '/api/filing') { for (let n = 1; n <= 8; n++) read(n); return { receipt: { tickets: [{ id: 'OF-2' }] } }; }
+    if (path === '/api/filing') { for (let n = 1; n <= 8; n++) read(n); return { receipt: { rows: [{ row: 'outcome', id: 'OF-1' }, { row: 'ticket', id: 'OF-2' }] } }; }
     if (path.endsWith('/proof') && method === 'GET') { const n = Number(path.split('/')[5]); return { checkIns: n === 9 ? [...off, ...lines.get(9) ?? []] : lines.get(n) ?? [] }; }
     if (path.endsWith('/proof')) { lines.set(100, true); return {}; }
     if (path === '/api/tickets/OF-2') return { runs: [{ state: 'done', ended: t }] };
