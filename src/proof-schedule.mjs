@@ -36,7 +36,8 @@ export function typedEvent(ev) {
 
 // A line's trigger as { clock: <a src/proof.mjs schedule> } or { event, line? }, or null when it has none the scheduler reads.
 export function triggerOf(l) {
-  const t = l.proof?.reason ? null : l.proof?.trigger;
+  // The typed trigger first: a Proof row shape stored before it kept a chain's line has no line (`Event proof-met`).
+  const t = l.proof?.reason ? null : l.typed?.trigger ?? l.proof?.trigger;
   if (!t) return null;
   if (t.type === 'clock') return { clock: 'every' in t ? { every: t.every, unit: t.unit.replace(/s$/, ''), at: null, day: null } : { every: t.day ? 7 : 1, unit: 'day', at: t.at, day: t.day ?? null } };
   if (t.type === 'event') return EVENTS.includes(t.event) ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : null;

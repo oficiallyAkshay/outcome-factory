@@ -41,6 +41,7 @@ import { readMemory, formatMemory } from '../src/memory.mjs';
 import { receiptText } from '../src/filing-door.mjs';
 import { auditProofs, auditLines, reachOf } from '../src/proof-check.mjs';
 import { moveCounts, countLine, MOVE_KEY } from '../src/proof-move.mjs';
+import { runScenarios, scenarioLines } from '../src/proof-scenarios.mjs';
 import { installFilingHooks } from '../src/filing-hook.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 
@@ -130,7 +131,7 @@ async function reportBackfill(ask) {
   console.log(`${missing.length} outcome${missing.length === 1 ? '' : 's'} ${scope} with no report${invalid ? ` or an invalid one (${invalid} invalid)` : ''}${ask ? `; ${asked} asked for now` : ''}`);
 }
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof move [--report] | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof move [--report] | proof scenarios | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -497,13 +498,20 @@ const commands = {
   },
   // Every proof of every open outcome, checked read only: one line per fault, the fault count last (src/proof-check.mjs).
   // `proof move`: the three counts of the move of the live Proof rows (src/proof-move.mjs); with --report, the move report.
+  // `proof scenarios`: every proof case on a scratch engine (src/proof-scenarios.mjs), one line each, then yes or no (exit 1 on no).
   async proof([sub]) {
+    if (sub === 'scenarios') {
+      const lines = scenarioLines(await runScenarios());
+      console.log(lines.join('\n'));
+      if (lines.at(-1) !== 'yes') process.exitCode = 1;
+      return;
+    }
     if (sub === 'move') {
       const cfg = loadConfig(o.config), db = open(cfg.db);
       try { console.log(o.report ? db.kv(MOVE_KEY) ?? 'The move has not finished: no report yet.' : countLine(moveCounts(db, { parentJob: cfg.adapters?.tracker?.parentJob }))); } finally { db.close(); }
       return;
     }
-    if (sub !== 'audit') return console.log('usage: proof audit | proof move [--report]');
+    if (sub !== 'audit') return console.log('usage: proof audit | proof move [--report] | proof scenarios');
     const cfg = loadConfig(o.config), db = open(cfg.db);
     let faults;
     try { faults = await auditProofs(db, { machines: cfg.filing?.machines ?? [], reach: reachOf({ repos: cfg.adapters?.repos ?? {} }), parentJob: cfg.adapters?.tracker?.parentJob }); } finally { db.close(); }
