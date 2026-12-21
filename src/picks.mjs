@@ -12,6 +12,7 @@ import { isPickGated } from './roles.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { documentsOf, textOf } from './documents.mjs';
 import { question } from './until.mjs';
+import { brokeTitle, brokeBody } from './failure.mjs';
 
 export const NONE = 'None of these';
 export const ELSE = 'Something else';
@@ -172,6 +173,9 @@ export function plainOf(f, label = '') {
   return sentences(own.replace(marks, '')).filter(x => !TECH.test(x) && !same(x, label) && !same(x, f?.title ?? '')).slice(0, 3).join(' ');
 }
 
+// The one line above a pick question's choices.
+export const PICK_BODY = 'Each choice is one finding: the work you pick is filed and fixed, and None of these files nothing.';
+
 // The question the findings make. A choice is the finding's readable label; its description is its text; picks keep label and key
 // together, so an answer that names a label (or the old slug) maps back to the key.
 // again: the owner's last answer named no finding, so the same question is asked once more and says so.
@@ -184,7 +188,7 @@ export function pickQuestion(findings, { again = false, repo = null, shots = [] 
   const shown = f => (f.images ?? []).filter(s => isRef(s?.image)).map(({ label, image }) => ({ label, image }));
   return {
     ...(attachments.length ? { attachments } : {}),
-    ...(again ? { body: 'Your answer did not match a finding.' } : {}),
+    body: [again && 'Your answer did not match a finding.', PICK_BODY].filter(Boolean).join('\n'),
     text: `The audit${repo ? ` of ${String(repo).split('/').pop()}` : ''} found ${list.length} thing${list.length === 1 ? '' : 's'} to fix. Pick the ones to fix, or pick none.`,
     choices: [...list.map(f => { const d = plainOf(f, f.label); return { label: f.label, ...(d ? { description: d } : {}), ...(isRef(f.image) ? { image: f.image } : {}), ...(shown(f).length ? { images: shown(f) } : {}) }; }), { label: NONE, description: 'Nothing is filed. The findings stay unfixed.' }, { label: ELSE, description: 'Type what to file instead' }],
     multi: true, class: 'owner', suggestion: list[0].label,
@@ -230,6 +234,22 @@ export function backfillPickLabels(db) {
     if (open.body.picks.every(p => p.label) && !cut) continue;
     const view = pickQuestion(open.body.picks);
     db.setQuestionView(r.ticket, r.round, { ...(db.questionView(r.ticket, r.round) ?? {}), text: open.body.text, choices: view.choices, suggestion: view.suggestion, evidence: view.evidence, picks: view.picks });
+    made++;
+  }
+  return made;
+}
+
+// An open question asked with no body gets one in its reader's view (the entry stays as it was asked): a pick question its one line,
+// a repeat failure its plain title and body (its raw error stays in the evidence), any other the engine's suggestion. Safe at every start.
+export function backfillBodies(db) {
+  let made = 0;
+  for (const t of db.openQuestionIds()) {
+    const open = db.openQuestion(t);
+    if (!open || (typeof open.body.body === 'string' && open.body.body.trim())) continue;
+    const b = open.body, broke = /^This (?:step )?keeps breaking\b/.test(String(b.text ?? ''));
+    const cause = broke ? (b.evidence ?? []).map(String).find(e => e.startsWith('Cause: '))?.slice(7) : null;
+    const body = Array.isArray(b.picks) && b.picks.length ? PICK_BODY : broke ? brokeBody(cause) : `The engine suggests: ${b.suggestion}.`;
+    db.setQuestionView(t, open.round, { ...(db.questionView(t, open.round) ?? {}), ...(broke ? { text: brokeTitle(t) } : {}), body });
     made++;
   }
   return made;

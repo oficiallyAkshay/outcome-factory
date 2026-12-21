@@ -153,7 +153,7 @@ test('the same fault with no redo after its send-back is no engine cause: the ag
   const res = await executeRun(db, run, { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent: { run: async () => { throw lacks(); } } } });
   assert.notEqual(res.kind, 'retry');
   assert.equal(fixesOf(db).length, 0);
-  assert.match(db.openQuestion('S-3').body.text, /keeps breaking/);
+  assert.match(db.openQuestion('S-3').body.text, /keeps failing/);
 });
 
 // Break the run until it stops running its step again: { retries, res, waits } (the waits before each rerun, in ms).
@@ -238,7 +238,8 @@ test('a cause in the owner classes still posts the question, with the cause name
   const agent = { run: async () => { throw Object.assign(new Error('the card was declined'), { kind: 'fatal', class: 'money' }); } };
   await executeRun(db, run, { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent } });
   const q = db.openQuestion('M-1').body;
-  assert.match(q.text, /keeps breaking: the card was declined/);
+  assert.match(q.text, /keeps failing: what next\?$/);
+  assert.match(q.evidence.join('\n'), /the card was declined/);
   assert.match(q.body, /Cause: This is in the money class, which only you decide/);
   assert.match(q.evidence[0], /^Cause: .*money class/);
   assert.equal(fixesOf(db).length, 0, 'nothing filed');

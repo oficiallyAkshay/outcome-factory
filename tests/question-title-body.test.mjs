@@ -25,7 +25,7 @@ const stored = q => {
   return db.openQuestion('T').body;
 };
 
-test('no stored question title ends in "..." or runs past 120 characters, from any question writer', () => {
+test('no stored question title ends in "..." or runs past 120 characters, and every one has a body, from any question writer', () => {
   const stops = [{ rule: 'protected', lines: Array.from({ length: 8 }, (_, i) => ({ path: `deploy/f${i}.conf`, sign: '+', text: `a = ${i}` })) }];
   let screen; try { cleared(open(':memory:'), 'T', stops); } catch (e) { screen = e.question; }
   const findings = Array.from({ length: 30 }, (_, i) => ({ key: `k${i}`, title: `Finding ${i}`, text: `Text ${i}.` }));
@@ -35,6 +35,9 @@ test('no stored question title ends in "..." or runs past 120 characters, from a
     'agent long sentence and question': titled({ text: `${SENTENCE}. ${SENTENCE}?` }),
     'agent failure': failureQuestion({ failed: { reason: SENTENCE } }),
     'run failure': failureQuestion({ error: SENTENCE }),
+    'short agent failure': failureQuestion({ failed: { reason: 'no such endpoint' } }),
+    'short run failure': failureQuestion({ error: 'gh exited 1', ticket: 'T' }),
+    'pick': pickQuestion(findings.slice(0, 2)),
     'engine long ask': titleBody(LONG, 'May the tickets move?'),
     'outbound screen': screen,
     'pick asked again': pickQuestion(findings, { again: true, repo: 'acme/outcome-factory-engine' }),
@@ -42,6 +45,7 @@ test('no stored question title ends in "..." or runs past 120 characters, from a
   for (const [where, q] of Object.entries(writers)) {
     const b = stored({ choices: [], quoted: true, ...q, picks: undefined, multi: false });
     whole(b.text, where);
+    assert.ok(typeof b.body === 'string' && b.body.trim(), `${where}: a body above the choices`);
   }
   assert.equal(screen.text, 'Let this change go out?');
   assert.match(screen.body, /protected \(8 lines\)[\s\S]*And 3 more\./);
