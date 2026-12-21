@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { ask, raise, answer, takeNote, choiceOf, replyJob, takeInstructions, giveInstructions, repost } from '../src/questions.mjs';
+import { ask, raise, answer, takeNote, choiceOf, replyJob, takeInstructions, giveInstructions, repost, answerInstruction } from '../src/questions.mjs';
 import { runJob } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -496,4 +496,13 @@ test('a note binds a choice only from the owner\'s own words, never from the rea
   await takeNote(db, 'a', { id: 'n2', text: 'approve' }, { interpret: async () => ({ kind: 'answer', text: 'something else' }) });
   const second = db.entries('a', 'answer').find(x => x.round === 2);
   assert.equal(choiceOf(db.entries('a', 'question').find(x => x.round === 2).body, second.body), 'Approve');
+});
+
+test('words of his own that ask for something other than the button he pressed: the build follows the words', () => {
+  const said = answerInstruction('Approve the layout?', 'Approve as shown', 'the pictures are all the same; come back with correct pictures for the three options');
+  assert.match(said, /The owner answered: Approve as shown: the pictures are all the same/);
+  assert.match(said, /He pressed "Approve as shown" and wrote words of his own\. Where his words ask for something other than that choice .*do what his words say, not the button\./);
+  assert.doesNotMatch(answerInstruction('Which layout?', 'A. Side panel', 'A. Side panel'), /He pressed/, 'the button\'s own words are no note');
+  assert.doesNotMatch(answerInstruction('Which layout?', 'A. Side panel', ''), /He pressed/);
+  assert.doesNotMatch(answerInstruction('Which layout?', null, 'redo it'), /He pressed/, 'words alone are the answer already');
 });
