@@ -1,8 +1,9 @@
 // An outcome the engine files, and its whole tree, is in scope of a scoped Linear install whether or not the config lists it in
-// `outcomes`; and the engine never writes a ticket's parent after it is filed (nothing moves a ticket into "Unplaced work" by itself).
+// `outcomes`; and the engine writes a ticket's parent after it is filed only to move a nit into the open outcome it is tied to (src/wait-link.mjs;
+// nothing moves a ticket into "Unplaced work" by itself).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 
@@ -23,9 +24,11 @@ test('a ticket under an outcome the engine filed is read, though the config list
   assert.deepEqual(evs.map(e => e.ticket), ['T-1', 'T-20', 'T-21', 'T-22'], 'the filed tree is read, a stranger outside it is not');
 });
 
-test('the engine never writes a ticket\'s parent after filing it', () => {
-  const src = readFileSync(new URL('../adapters/tracker/linear.mjs', import.meta.url), 'utf8');
-  const writes = [...src.matchAll(/issueUpdate\(([^)]*)\)/g)].map(m => m[1]);
-  assert.ok(writes.length > 0 && writes.every(w => !/parentId/.test(w)), 'no issueUpdate sets parentId');
-  assert.ok(!/issueUpdate\([^)]*\bparent/.test(src));
+test('the engine writes a ticket\'s parent after filing it in one place only: a nit that moves to the outcome it is tied to', () => {
+  const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+  const writes = [...read('adapters/tracker/linear.mjs').matchAll(/^.*issueUpdate\([^)]*parent.*$/gm)].map(m => m[0].trim());
+  assert.equal(writes.length, 1);
+  assert.match(writes[0], /^async setParent\(/);
+  const callers = readdirSync(new URL('../src/', import.meta.url), { recursive: true }).filter(f => f.endsWith('.mjs') && /\.setParent\b/.test(read(`src/${f}`)));
+  assert.deepEqual(callers, ['wait-link.mjs']);
 });
