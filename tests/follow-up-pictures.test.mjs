@@ -94,7 +94,6 @@ const KIND = {
   cap: { cap: true, text: 'Go on with more review rounds, or stop?', choices: ['Go on', 'Stop'] },
   watch: { watch: [1], text: 'Watch 30 more days, or stop watching?', choices: ['Watch 30 more days', 'Stop watching'] },
   missed: { missed: 1, text: 'Keep watching, or stop watching?', choices: ['Keep watching', 'Stop watching'] },
-  producers: { producers: true, text: 'What produces the evidence of this proof line?', choices: ['Name a ticket', 'Change the source'] },
   status: { status: { source: 'linear', name: 'Parked' }, text: 'What does the status "Parked" mean?', choices: ['held', 'open'] },
   screen: { screen: 'k', text: 'Let this change go out?', choices: ['Send them', 'Stop'] },
   picks: { picks: [{ key: 'one', text: 'One' }], text: 'Which of these findings should be fixed?', choices: ['One', 'Two'] },
