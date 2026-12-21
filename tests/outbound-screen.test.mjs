@@ -12,9 +12,8 @@ import { open } from '../src/db.mjs';
 import { github } from '../adapters/github.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
-import { screenDiff, screenState, screenHistory } from '../src/screen.mjs';
+import { screenDiff, screenState, screenHistory, GENERIC } from '../src/screen.mjs';
 import { replyJob } from '../src/questions.mjs';
-import { screenChildren } from '../src/child.mjs';
 
 // The steps over adapters that carry the engine's outbound screen.
 const wire = (adapters, screen, db) => builtins(screened(adapters, { screen, db }), { screen });
@@ -88,10 +87,11 @@ test('outbound-screen-private-word-in-diff-file-name-or-branch-stops-the-push', 
   for (const [diff, branch] of [[diffOf('a.md', ['+about Secret Project']), 'of/T-1'], [diffOf('notes/acme-12.md', ['+plain']), 'of/T-1'], [diffOf('a.md', ['+plain']), 'of/ACME-7']]) {
     const hub = hubWith(diff);
     const e = await stopOf(push(hub, { wordsFile: words }, { branch }));
-    assert.match(e.question.body, /private-words/);
-    // The question names the word it found (owner, 2026-12-09: "it should show the word"), and only the word, not its line.
-    assert.match(e.question.body, /"(secret project|acme-\d+)"/i);
-    assert.doesNotMatch(e.question.body, /about Secret Project|plain/);
+    // It goes back to the build, never to the owner, and names the word it found, and only the word, not its line.
+    assert.equal(e.question, undefined);
+    assert.match(e.message, /private-words/);
+    assert.match(e.sendBack, /"(secret project|acme-\d+)"/i);
+    assert.doesNotMatch(e.sendBack, /about Secret Project|plain/);
     assert.deepEqual(hub.pushed, []);
   }
   // A removed line with the word is not a leak.
@@ -100,7 +100,7 @@ test('outbound-screen-private-word-in-diff-file-name-or-branch-stops-the-push', 
   assert.deepEqual(hub.pushed, ['of/T-1']);
 });
 
-test('outbound-screen-private-word-in-public-text-stops-the-write', async () => {
+test('outbound-screen-private-word-in-a-public-comment-or-ticket-is-written-as-a-generic-phrase', async () => {
   const words = wordsFile('secret project');
   const posted = [], made = [];
   const tracker = { comment: async (id, t) => posted.push(t), create: async t => { made.push(t); return { id: `N-${made.length}` }; } };
@@ -110,16 +110,15 @@ test('outbound-screen-private-word-in-public-text-stops-the-write', async () => 
   const { code } = wire({ github: hub, tracker }, { wordsFile: words }, db);
   db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
   const ctx = x => ({ db, run: 'r1', ticket: { id: 'T-1', title: 'Fix the page' }, outputs: {}, step: {}, ...x });
-  // A public pull request is written again with a generic phrase, so it does not stop (see the rewrite test below).
-  assert.equal((await stopOf(code['tracker.comment'](ctx({ outputs: { make: { result: 'did the secret project' } } })))).blocked, true);
+  // A public comment and a new ticket are written again with the generic phrase, as a pull request is: nothing stops, nothing is asked.
+  await code['tracker.comment'](ctx({ outputs: { make: { result: 'did the secret project' } } }));
   const review = { verdict: 'more', tickets: [{ title: 'Next part of the secret project' }] };
-  assert.equal((await stopOf(code['outcome.apply'](ctx({ outputs: { review } })))).blocked, true);
-  assert.deepEqual([posted, made], [[], []]);
-  // Clean text goes out.
+  await code['outcome.apply'](ctx({ outputs: { review } })).catch(() => {});
+  assert.equal(db.openQuestion('T-1'), null);
+  assert.ok(posted.length === 1 && !/secret project/i.test(posted[0]) && posted[0].includes(GENERIC), posted[0]);
+  assert.ok(made.every(t => !/secret project/i.test(`${t.title}\n${t.body ?? ''}`)), JSON.stringify(made));
   await code['github.pr.open'](ctx());
-  await code['tracker.comment'](ctx({ outputs: { make: { result: 'fixed the page' } } }));
   assert.equal(opened.length, 1);
-  assert.equal(posted.length, 1);
 });
 
 test('private-names-in-a-public-pull-request-and-release-are-written-as-a-generic-phrase', async () => {
@@ -133,8 +132,9 @@ test('private-names-in-a-public-pull-request-and-release-are-written-as-a-generi
   await g.release({ ticket: 'T-1', tag: 'v1', title: 'v1', notes: 'Built for Acme' });
   assert.deepEqual([opened[0].title, opened[0].body, released[0].notes], ['Speed up a private repository CI', 'Same as a private repository.', 'Built for a private repository']);
   assert.equal(db.entries('T-1', 'question').length, 0);
-  // A word in a branch name cannot be rewritten, so that still asks.
-  assert.equal((await stopOf(g.openPr({ ticket: 'T-1', branch: 'of/acme-fix', title: 'x', body: 'y' }))).blocked, true);
+  // A word in a branch name cannot be rewritten: it goes back to the build, never to the owner.
+  const named = await stopOf(g.openPr({ ticket: 'T-1', branch: 'of/acme-fix', title: 'x', body: 'y' }));
+  assert.deepEqual([named.question, /branch name: "acme"/.test(named.sendBack)], [undefined, true]);
 });
 
 test('a-private-repository-is-not-screened-for-private-words', async () => {
@@ -150,18 +150,18 @@ test('a-private-repository-is-not-screened-for-private-words', async () => {
   // The other rules still run there.
   const secret = screened({ github: { ...hub, diff: async () => diffOf('a.md', ['+sk-' + 'a'.repeat(30)]) } }, { screen: { wordsFile: words }, db }).github;
   assert.match((await stopOf(secret.push({ ticket: 'T-1', branch: 'of/T-1' }))).sendBack, /shape of a credential/);
-  // A public one still asks about a private word in its diff.
+  // A public one still stops a private word in its diff, and sends it back to the build.
   const open2 = screened({ github: { ...hub, visibility: async () => 'public' } }, { screen: { wordsFile: words }, db }).github;
-  assert.equal((await stopOf(open2.push({ ticket: 'T-1', branch: 'of/T-1' }))).blocked, true);
+  assert.match((await stopOf(open2.push({ ticket: 'T-1', branch: 'of/T-1' }))).sendBack, /"Acme"/);
 });
 
-test('child-tickets-for-the-private-tracker-are-not-screened-for-private-words', async () => {
+test('child-tickets-for-the-private-tracker-keep-their-words-and-a-public-one-gets-the-generic-phrase', async () => {
   const words = wordsFile('acme');
   const db = open(':memory:');
-  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
-  const specs = [{ title: 'Audit Acme', body: 'Acme CI' }];
-  assert.throws(() => screenChildren(db, { wordsFile: words }, 'T-1', specs), e => e.blocked === true);
-  screenChildren(db, { wordsFile: words, tracker: false }, 'T-1', specs);
+  const made = [], tracker = { create: async t => { made.push(t); return { id: `N-${made.length}` }; }, forDb() { return this; } };
+  await screened({ tracker }, { screen: { wordsFile: words }, db }).tracker.forDb(db).create({ title: 'Audit Acme', body: 'Acme CI' });
+  await screened({ tracker }, { screen: { wordsFile: words, tracker: false }, db }).tracker.create({ title: 'Audit Acme', body: 'Acme CI' });
+  assert.deepEqual(made, [{ title: `Audit ${GENERIC}`, body: `${GENERIC} CI` }, { title: 'Audit Acme', body: 'Acme CI' }]);
 });
 
 test('the-github-adapter-reads-whether-its-repository-is-private', async () => {
@@ -210,7 +210,7 @@ test('outbound-screen-refuses-a-missing-empty-or-stale-word-list', async () => {
   assert.deepEqual(hub.pushed, ['of/T-1']);
   assert.equal(screenState(fresh).ok, true);
   const e = await stopOf(push(hubWith(diffOf('a.md', ['+the acme plan'])), fresh));
-  assert.equal(e.blocked, true);
+  assert.match(e.sendBack, /"acme"/);
 });
 
 test('outbound-screen-approval-is-bound-to-the-changed-lines', async () => {
@@ -376,16 +376,18 @@ test('outbound-screen-wraps-every-outbound-method-once', async () => {
     tracker: { comment: async (id, t) => sent.push(['comment', t]) }, chat: { post: async t => sent.push(['chat', t]) },
     github: { openPr: async () => 'u', release: async a => sent.push(['release', a.notes]) },
   }, { screen: { wordsFile: words }, db });
-  // A comment, a release note and a reply on a ticket stop with a typed question; a chat post has no ticket and refuses.
-  assert.equal((await stopOf(out.tracker.comment('T-1', 'the Secret Project'))).blocked, true);
+  // A comment and a reply on a ticket, and a release note, are written again with a generic phrase; a chat post has no ticket and refuses.
+  await out.tracker.comment('T-1', 'the Secret Project');
+  assert.deepEqual(sent.splice(0), [['comment', 'the a private repository']]);
   // A public release or pull request is written again with a generic phrase instead of stopping.
   await out.github.release({ tag: 'v1', notes: 'the secret project', ticket: 'T-1' });
   assert.deepEqual(sent.splice(0), [['release', 'the a private repository']]);
-  assert.equal((await stopOf(out.github.openPr({ branch: 'of/secret project', title: 'x', body: 'y', ticket: 'T-1' }))).blocked, true);
+  assert.match((await stopOf(out.github.openPr({ branch: 'of/secret project', title: 'x', body: 'y', ticket: 'T-1' }))).sendBack, /branch name/);
   assert.equal((await stopOf(out.chat.post('the secret project'))).kind, 'refused');
-  const reply = await stopOf(replyJob(db, 'T-1', { id: 'n1', text: 'why?' }, { agent: { reply: async () => 'it is the Secret Project' }, tracker: out.tracker }));
-  assert.equal(reply.blocked, true);
-  assert.deepEqual(sent, []);
+  await replyJob(db, 'T-1', { id: 'n1', text: 'why?' }, { agent: { reply: async () => 'it is the Secret Project' }, tracker: out.tracker });
+  assert.ok(sent.length && sent.every(([, t]) => !/secret project/i.test(t)), JSON.stringify(sent));
+  assert.equal(db.entries('T-1', 'question').length, 0);
+  sent.splice(0);
   await out.tracker.comment('T-1', 'plain'); await out.chat.post('plain');
   assert.deepEqual(sent, [['comment', 'plain'], ['chat', 'plain']]);
 });
@@ -411,8 +413,8 @@ test('outbound-screen-the-stop-comment-of-the-tracker-push-is-screened', async (
   const out = screened({ tracker: linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', states: { out: { stopped: null } } }) }, { screen: { wordsFile: wordsFile('secret project') }, db });
   db.addEntry({ ticket: 'T-1', kind: 'finding', body: { kind: 'fatal', error: 'ENOENT the Secret Project file' }, key: 'f1' });
   db.addEntry({ ticket: 'T-1', kind: 'stage', body: { stage: 'stopped' }, key: 'stage:T-1:stopped:1' });
-  await assert.rejects(out.tracker.push(db), /outbound screen stopped/);
-  assert.deepEqual(sent, []);
+  await out.tracker.push(db);
+  assert.ok(sent.length && sent.every(t => !/secret project/i.test(t)), JSON.stringify(sent));
 });
 
 test('outbound-screen-reads-every-commit-that-leaves-not-only-the-net-diff', async () => {
@@ -432,11 +434,11 @@ test('outbound-screen-reads-every-commit-that-leaves-not-only-the-net-diff', asy
   // A line added and removed again: the net diff is empty, but the first commit leaves with the branch.
   writeFileSync(join(repo, 'n.txt'), 'the secret project\n'); g('-C', repo, 'add', '.'); g('-C', repo, 'commit', '-qm', 'add');
   g('-C', repo, 'rm', '-q', 'n.txt'); g('-C', repo, 'commit', '-qm', 'tidy');
-  assert.equal((await stopOf(adapters.github.push({ branch: 'of/T-1', ticket: 'T-1' }))).blocked, true);
+  assert.ok((await stopOf(adapters.github.push({ branch: 'of/T-1', ticket: 'T-1' }))).sendBack);
   // A commit message leaves too.
   g('-C', repo, 'reset', '-q', '--hard', 'origin/main');
   writeFileSync(join(repo, 'm.txt'), 'ok\n'); g('-C', repo, 'add', '.'); g('-C', repo, 'commit', '-qm', 'for the Secret Project');
-  assert.equal((await stopOf(adapters.github.push({ branch: 'of/T-1', ticket: 'T-1' }))).blocked, true);
+  assert.match((await stopOf(adapters.github.push({ branch: 'of/T-1', ticket: 'T-1' }))).sendBack, /message: "Secret Project"/);
   assert.deepEqual(pushed, []);
   rmSync(root, { recursive: true, force: true });
 });
@@ -469,7 +471,7 @@ for (const [name, make] of Object.entries(hides)) {
     db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
     const hub = github({ cwd: repo, run: exec, guard: { before: async () => {}, exhausted() {} } });
     const adapters = screened({ github: { ...hub, push: async a => pushed.push(a.branch) } }, { screen: { wordsFile: wordsFile('secret.?project', 'zoë') }, db });
-    assert.equal((await stopOf(adapters.github.push({ branch: 'of/T-1', ticket: 'T-1' }))).blocked, true);
+    assert.ok((await stopOf(adapters.github.push({ branch: 'of/T-1', ticket: 'T-1' }))).sendBack);
     assert.deepEqual(pushed, []);
     // The history screen reads the same text.
     const hits = await screenHistory(repo, [/secret.?project/i, /zoë/i], exec);
@@ -529,7 +531,8 @@ test('outbound-screen-tracker-false-skips-the-word-check-on-tracker-comments', a
     return { go: () => t.comment('T-1', 'did the secret project', 'k'), posted };
   };
   const on = run({ wordsFile: words });
-  assert.equal((await stopOf(on.go())).blocked, true);
+  await on.go();
+  assert.deepEqual(on.posted, ['did the a private repository']);
   const off = run({ wordsFile: words, tracker: false });
   await off.go();
   assert.equal(off.posted.length, 1);

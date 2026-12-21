@@ -39,7 +39,11 @@ test('a question never quotes a line that looks like a credential, under any rul
   for (const [d, o] of cases) {
     const stops = await screenDiff(d, o);
     assert.ok(stops.length > 1);
-    try { cleared(open(':memory:'), 'T', stops); assert.fail('no question'); } catch (e) { assert.match(e.question.body, /looks like a credential/); assert.doesNotMatch(e.question.body, /ghp_/); }
+    // A stop with a private word goes back to the build first (src/questions.mjs cleared): its words never quote the line either.
+    try { cleared(open(':memory:'), 'T', stops); assert.fail('no question'); } catch (e) {
+      if (e.sendBack) { assert.match(e.sendBack, /"evil\.example"/); assert.doesNotMatch(`${e.sendBack}\n${e.message}`, /ghp_/); continue; }
+      assert.match(e.question.body, /looks like a credential/); assert.doesNotMatch(e.question.body, /ghp_/);
+    }
   }
 });
 

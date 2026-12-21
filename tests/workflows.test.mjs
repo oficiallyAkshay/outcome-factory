@@ -13,6 +13,8 @@ import { local } from '../adapters/tracker/local.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
+import { screened } from '../src/engine.mjs';
+import { GENERIC } from '../src/screen.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const rb = (id, ...steps) => ({ id, steps: steps.length ? steps : [{ id: 's', kind: 'code', run: 'shell' }] });
@@ -170,20 +172,18 @@ function fileOpts(db, adapters, files, screen) {
   return { run: 'r', runbook, runbooks: {}, ticket: { id: 'P-9' }, code: workflowSteps(adapters, cfg) };
 }
 
-test('workflow.file screens the text it files, files into the db and fails without a tracker create', async () => {
+test('workflow.file writes a private word as the generic phrase, files into the db and fails without a tracker create', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-wf-'));
   const wordsFile = join(dir, 'words.txt');
   writeFileSync(wordsFile, 'sekrit\n');
-  // a tracker with a create call: the ticket is in the db at once, and a private word stops the filing
+  // a public tracker with a create call: the ticket is in the db at once, and a private word is written as the generic phrase
   const db = open(':memory:');
   const tracker = fakeTracker();
-  const adapters = { tracker };
-  const bad = await runJob(db, fileOpts(db, adapters, [{ key: 'k', title: 'T', text: 'the sekrit plan' }], { wordsFile }));
-  assert.notEqual(bad.state, 'done');
-  assert.equal(tracker.created.length, 0);
-  const ok = await runJob(db, fileOpts(db, adapters, [{ key: 'k', title: 'T', text: 'a plain plan' }], { wordsFile }));
+  const adapters = screened({ tracker }, { screen: { wordsFile }, db });
+  const ok = await runJob(db, fileOpts(db, adapters, [{ key: 'k', title: 'T', text: 'the sekrit plan' }], { wordsFile }));
   assert.equal(ok.state, "done", ok.error);
   assert.equal(tracker.created.length, 1);
+  assert.equal(tracker.created[0].body, `the ${GENERIC} plan`);
   assert.ok(db.ticket(tracker.created[0].id ?? 'none') || db.entries('P-9', 'made').length === 1);
   // no tracker create: the job fails, and nothing is filed
   const db2 = open(':memory:');

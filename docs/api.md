@@ -422,8 +422,12 @@ built at run time and a real key is removed. The owner is asked only when the sa
 file and the count of lines, says the builder already tried, and for a test or fixture adds `Rewrite the sample` (the builder gets
 the same words again), which it suggests. Before the engine pushes a branch it screens the branch's diff (protected paths,
 an added credential, a private word; removed lines never stop it); before it writes a branch name, a pull
-request title or body, a comment or a ticket's text it screens that text for private words. The question names
-the rule and, for a private word, only the place. `Send them` lets those exact lines through, on this run and later
+request title or body, a comment or a ticket's text it screens that text for private words. A private word is never
+asked about: a pull request, a release, a comment and a new ticket for a public place get the generic phrase in its
+place, and a push or a branch name goes back to the build with each file, commit field and word, up to 3 times in a
+run; after the third the engine files a fix ticket in the ticket's outcome and the ticket waits on it. A stop with a
+private word and another rule clears the word first and then asks about the other rule alone. An open question that
+only private words raised is closed at engine start, and its ticket runs again. The question names the rule. `Send them` lets those exact lines through, on this run and later
 ones; a changed line asks again. `Stop` ends the step as `refused` with the reason. Settings, in the config's
 `screen`: `protected` (path globs, none by default), `maxDeletions` (still read, and ignored), `hosts` (hosts that are never new) and
 `wordsFile` (a private word list, one regular expression a line, kept outside every repository; a file set but
