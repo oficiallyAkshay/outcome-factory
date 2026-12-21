@@ -40,6 +40,7 @@ import { register, secrets } from '../src/webhooks.mjs';
 import { readMemory, formatMemory } from '../src/memory.mjs';
 import { receiptText } from '../src/filing-door.mjs';
 import { auditProofs, auditLines, reachOf } from '../src/proof-check.mjs';
+import { moveCounts, countLine, MOVE_KEY } from '../src/proof-move.mjs';
 import { installFilingHooks } from '../src/filing-hook.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 
@@ -47,7 +48,7 @@ const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, report: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 // The one start guard for a controller (serve and tick): a probe of the claim, then the O_EXCL lock, which also catches an engine that is
@@ -129,7 +130,7 @@ async function reportBackfill(ask) {
   console.log(`${missing.length} outcome${missing.length === 1 ? '' : 's'} ${scope} with no report${invalid ? ` or an invalid one (${invalid} invalid)` : ''}${ask ? `; ${asked} asked for now` : ''}`);
 }
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof move [--report] | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -495,8 +496,14 @@ const commands = {
     if (!r.ok) process.exitCode = 1;
   },
   // Every proof of every open outcome, checked read only: one line per fault, the fault count last (src/proof-check.mjs).
+  // `proof move`: the three counts of the move of the live Proof rows (src/proof-move.mjs); with --report, the move report.
   async proof([sub]) {
-    if (sub !== 'audit') return console.log('usage: proof audit');
+    if (sub === 'move') {
+      const cfg = loadConfig(o.config), db = open(cfg.db);
+      try { console.log(o.report ? db.kv(MOVE_KEY) ?? 'The move has not finished: no report yet.' : countLine(moveCounts(db, { parentJob: cfg.adapters?.tracker?.parentJob }))); } finally { db.close(); }
+      return;
+    }
+    if (sub !== 'audit') return console.log('usage: proof audit | proof move [--report]');
     const cfg = loadConfig(o.config), db = open(cfg.db);
     let faults;
     try { faults = await auditProofs(db, { machines: cfg.filing?.machines ?? [], reach: reachOf({ repos: cfg.adapters?.repos ?? {} }), parentJob: cfg.adapters?.tracker?.parentJob }); } finally { db.close(); }
