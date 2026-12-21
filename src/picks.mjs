@@ -5,7 +5,6 @@
 // "Four findings for the owner to pick: (1) name: text (2) name: text", which agents still write, is read when there is no list.
 import { fileTree } from './outcome-file.mjs';
 import { picksPlan, preferencesFor } from './filing.mjs';
-import { screenChildren } from './child.mjs';
 import { doneWhenDetail } from './stage.mjs';
 import { ask } from './questions.mjs';
 import { isRef, seen, paired, ASK_PAIR } from './pictures.mjs';
@@ -302,7 +301,6 @@ export async function filePicks(db, adapters, rules, ticket, round, question, a,
   const answerText = [a?.choice, a?.text].filter(Boolean).join('; ');
   const up = ticket.parent ? db.ticket(ticket.parent) : null;
   if (up && (up.job === (adapters?.tracker?.parentJob ?? 'review') || db.children(up.id).some(c => c.kind !== 'gate' && c.id !== ticket.id) || db.lines(up.id).length)) {
-    screenChildren(db, rules?.screen, ticket.id, children.map(c => ({ title: c.title, body: c.body })));
     db.addEntry({ ticket: ticket.id, kind: 'pick', key: `picked:${ticket.id}:${round}`, body: { ticket: ticket.id, round, title: ticket.title ?? ticket.id, answer: answerText, repo: ticket.repo ?? null, ...(line ? { line } : {}), findings: children } });
     return children.map(c => c.key);
   }

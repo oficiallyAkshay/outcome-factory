@@ -9,7 +9,7 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
-import { screenChildren, fileChild, repoFrom } from './child.mjs';
+import { fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, appendLines } from './outcome-file.mjs';
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
@@ -508,7 +508,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // A pick the plan left out (after the re-ask) is filed by the fallback.
     if (missing.length) {
       const left = pending.flatMap(p => p.findings.filter(f => missing.includes(f.key)));
-      if (left.length) filed.push(await fileTree(db, adapters, rules, { key: `outcome:${run}:rest`, parent: ticket.id, source: ticket.id, plan: titled(picksPlan({ auditTitle: ticket.title ?? ticket.id, sourceTitle: ticket.title ?? ticket.id, findings: left, names, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) })), candidates: seen, screened: true, ...picksOpts, into: picksTarget(rules, db, ticket.id).into, line: fixLine }));
+      if (left.length) filed.push(await fileTree(db, adapters, rules, { key: `outcome:${run}:rest`, parent: ticket.id, source: ticket.id, plan: titled(picksPlan({ auditTitle: ticket.title ?? ticket.id, sourceTitle: ticket.title ?? ticket.id, findings: left, names, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) })), candidates: seen, ...picksOpts, into: picksTarget(rules, db, ticket.id).into, line: fixLine }));
     }
     // The owner's picks: marked filed by the plan's first outcome, or filed by the fallback (per the audit-pick preference) when the review gave no plan. Never dropped.
     // Only a plan of the review stands for several picks: a pick the fallback files never stands for the next one.
@@ -519,7 +519,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       let head = plannedHead, plan = planned;
       if (!head) {
         plan = titled(picksPlan({ auditTitle: p.title ?? p.ticket, sourceTitle: ticket.title ?? ticket.id, findings: p.findings, names, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) }));
-        const x = await fileTree(db, adapters, rules, { key: `pick:${p.ticket}:${p.round}`, parent: ticket.id, source: p.ticket, answer: p.answer, plan, candidates: seen, need: false, screened: true, ...picksOpts, into: picksTarget(rules, db, ticket.id).into, line: fixLine });
+        const x = await fileTree(db, adapters, rules, { key: `pick:${p.ticket}:${p.round}`, parent: ticket.id, source: p.ticket, answer: p.answer, plan, candidates: seen, need: false, ...picksOpts, into: picksTarget(rules, db, ticket.id).into, line: fixLine });
         filed.push(x); head = x.head;
         // The link from this source to the outcome, so the next pick extends it.
         db.addEntry({ ticket: ticket.id, kind: 'need', key: `need:fix:${ticket.id}:${head}`, body: { kind: 'new-outcome', title: db.ticket(head)?.title ?? '', source: ticket.id, answer: null, outcome: head, plan } });
@@ -663,7 +663,6 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const to = new Map(moves.map(([, t, o]) => [t, o]));
     r = { ...r, tickets: r.tickets.map(t => (to.has(t) ? { ...t, outcome: to.get(t) } : t)) };
   }
-  screenChildren(db, rules.screen, ticket.id, kept);
   const ids = [], at = new Map(), gone = [];
   for (const [i, t] of r.tickets.entries()) {
     if (waitsOnPick(t)) continue;
@@ -736,8 +735,7 @@ async function filePicksHere({ db, adapters, rules, ticket, run, plans, pending,
   const skipped = plans.filter(x => x.picks).flatMap(x => x.plan.skipped ?? []);
   const first = c => Math.min(...(c.covers?.length ? c.covers : [c.key]).map(k => order.get(k) ?? Infinity));
   const leaves = [...planned.map(c => ({ ...c, agent: true })), ...mergeFindings(rest)].sort((a, b) => first(a) - first(b));
-  if (planned.length) screenChildren(db, rules.screen, ticket.id, planned.map(c => ({ title: c.title, body: c.body ?? '' })));
-  const ids = await filePicksUnder(db, adapters, rules, ticket.id, leaves, { key: `pick:${run}`, picks, line, screened: true });
+  const ids = await filePicksUnder(db, adapters, rules, ticket.id, leaves, { key: `pick:${run}`, picks, line });
   const all = filedKeys(db, ticket.id);
   for (const p of picks) {
     if (pickFiled(db, p.ticket, p.round)) continue;

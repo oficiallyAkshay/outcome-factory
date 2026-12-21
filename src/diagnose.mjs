@@ -7,6 +7,7 @@
 //    once with the rebase and the cause named. A repeat is an engine cause.
 //  - engine, too: a pull request's checks that still fail after the build's fix rounds, each sent with the failing log (OSS-3372:
 //    the answer to a failed check is always to retry, never "Try again or drop it").
+//  - engine, too: a private word the build kept after its send-backs (src/questions.mjs cleared): a private word never goes out.
 //  - owner: the fault is in one of the owner's classes (money, client data, brand, security, release). The question is posted with
 //    the cause named.
 // Any other fault (no cause found) runs its step again (limits.unknownTries in src/runner.mjs unknownFault), then files an engine fix like an engine cause.
@@ -15,12 +16,14 @@ import { isShapeFault } from '../adapters/agent/result.mjs';
 import { writeFix } from './fixes.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
 import { inNoStream } from './router.mjs';
+import { WORD_TRIES, WORDS_KEPT } from './questions.mjs';
 import { ended, isOpenOutcome } from './board-facts.mjs';
 
 // A branch the host cannot bring up to date, or a pull request that still conflicts after its resolve rounds (src/runner.mjs CONFLICT_ROUNDS).
 const UPDATE_CONFLICT = /cannot update (?:the )?(?:pr|pull request) branch due to conflicts|^merge conflict on pull request \d+/i;
 const SENT_BACK = /^([a-z][\w-]*):(.+)$/;
 const CHECKS_FAILED = /^checks failed on pull request \d+/i;
+const WORDS_KEPT_ERROR = `outbound screen refused: ${WORDS_KEPT}`;
 
 // The send-backs that may be given once (refuse keys `<kind>:<run>:<sid>`) and the redo instructions of this run, in the order given.
 function record(db, ticket, run, sid) {
@@ -55,6 +58,7 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
     const why = rounds ? `still failed after ${rounds} fix round${rounds === 1 ? '' : 's'} of the build, each sent with the failing log` : 'failed, and the runbook sends this step back to no build step for a fix round';
     return { where: 'engine', kind: 'checks-failed', cause: `The pull request's checks ${why}: ${text.slice(0, 300)}. The build does not get its branch to green checks.` };
   }
+  if (text.startsWith(WORDS_KEPT_ERROR)) return { where: 'engine', kind: 'private-words', cause: `The build was sent each private word back ${WORD_TRIES} times in this run, with its file and the word, and the change still holds one: ${text.slice(text.indexOf('\n') + 1).replace(/\s+/g, ' ').trim().slice(0, 300)}. The runbook or the word screen does not get the build to a clean change, and a private word is never sent out.` };
   if (UPDATE_CONFLICT.test(text)) return { where: 'rebase', kind: 'update-conflict', cause: `The pull request branch cannot be brought up to date with main because it conflicts: ${text.slice(0, 300)}` };
   return null;
 }

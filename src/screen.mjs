@@ -116,11 +116,11 @@ export function screenText(texts, words = []) {
 // The lines of a refused agent push (src/agent-push.mjs): for each hit, the commit, the field (message, author, committer, file or
 // branch name) and the word it hit, then how to clear it. A push sends every commit of the branch, so a new commit on top never
 // clears a hit: one in the newest commit clears by amending it, one in an earlier commit only by a squash.
-// tip: the commit pushed; upstream: the base the branch starts from, such as origin/main.
+// tip: the commit pushed (none: the lines say only that the commit that added the hit must change); upstream: the base the branch starts from, such as origin/main.
 const FIELD = { '(commit message)': 'message', '(commit author)': 'author', '(commit committer)': 'committer', branch: 'branch name' };
 export function refusalLines(stops = [], { tip, upstream } = {}) {
   const short = c => c.slice(0, 7), out = [], seen = new Set(), earlier = new Set();
-  let newest = false;
+  let newest = false, unknown = false; // unknown: no tip given, so which commit is the newest is not known
   for (const s of stops) for (const l of s.lines.slice(0, 20)) {
     const field = FIELD[l.path] ?? (l.sign === 'path' ? `file name ${l.path}` : `file ${l.path}${l.sign === '-' ? ' (removed line)' : l.sign === '+' ? ' (added line)' : ''}`);
     const what = l.found?.length ? l.found.map(w => `"${w}"`).join(', ')
@@ -128,9 +128,10 @@ export function refusalLines(stops = [], { tip, upstream } = {}) {
     const line = `  ${s.rule}: ${l.commit ? `commit ${short(l.commit)} ` : ''}${field}: ${what}`;
     if (seen.has(line)) continue;
     seen.add(line); out.push(line);
-    if (l.commit && tip && l.commit !== tip) earlier.add(short(l.commit)); else if (l.commit) newest = true;
+    if (l.commit && !tip) unknown = true; else if (l.commit && l.commit !== tip) earlier.add(short(l.commit)); else if (l.commit) newest = true;
   }
-  if (earlier.size) out.push(`The hit is in an earlier commit (${[...earlier].join(', ')}). A push sends every commit of the branch, so a new commit cannot clear it: squash the branch into one clean commit (git reset --soft ${upstream ?? '<base>'} && git commit), then push again with --force-with-lease.`);
+  if (unknown) out.push('A push sends every commit of the branch, so a new commit on top cannot clear it: change the commit that added it (amend it, or squash the branch into one clean commit).');
+  else if (earlier.size) out.push(`The hit is in an earlier commit (${[...earlier].join(', ')}). A push sends every commit of the branch, so a new commit cannot clear it: squash the branch into one clean commit (git reset --soft ${upstream ?? '<base>'} && git commit), then push again with --force-with-lease.`);
   else if (newest) out.push('The hit is in the newest commit. A new commit on top cannot clear it: fix it and amend that commit (git commit --amend, with --reset-author for an author), then push again.');
   return out;
 }
