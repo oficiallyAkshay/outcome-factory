@@ -36,14 +36,16 @@ The plan is JSON:
   machine that is not `engine Mac` and not in `filing.machines` or a window with no reason is refused with its fault. See [filing](../filing.md).
 - A plan with `"into": "<outcome id>"` in place of `outcome` adds its tickets to that open outcome, in the outcome's own team, with no
   new outcome and no fates.
-- A plan that passes is filed whole: the outcome, each ticket on its line in blocker order, and the fates.
+- A plan that passes is filed whole: the outcome, each ticket on its line in blocker order, and the fates. A new outcome with
+  no parent goes in the tracker team that holds most of its work stream's outcomes (the first team of the settings when the
+  stream has none yet), and its tickets go with it; `outcome.parent` keeps the parent's team.
 - The same plan sent again files nothing twice. When the tracker fails part way, the receipt shows what is done and what is
   not; send the same plan again to finish it, with no copy.
 
-The receipt has one row for each part of the plan, as done or not done, with each ticket's id, then what the first ticket waits on:
+The receipt has one row for each part of the plan, as done or not done, with each ticket's id and the outcome's team, then what the first ticket waits on:
 
 ```text
-done  outcome OF-40  Parent: you see why a ticket is not running
+done  outcome OF-40  team OF  Parent: you see why a ticket is not running
 done  ticket OF-41  line 1  app  Draw the wait wire
 done  fate OF-12 keep
 first ticket OF-41 waits on nothing

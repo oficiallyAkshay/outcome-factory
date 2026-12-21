@@ -57,7 +57,7 @@ test('outcome-factory file files an outcome with every ticket on its line and pr
     const route = kids.find(k => k.line === 1), cli = kids.find(k => k.line === 2);
     assert.deepEqual(cli.blockers, [route.id]);
     assert.equal(stdout.trim(), [
-      `done  outcome ${head.id}  Parent: a session files with one command`,
+      `done  outcome ${head.id}  team ${head.id.split('-')[0]}  Parent: a session files with one command`,
       `done  ticket ${route.id}  line 1  r  Add the filing route`,
       `done  ticket ${cli.id}  line 2  r  Print the receipt  (waits on ${route.id})`,
       `first ticket ${route.id} waits on nothing`,
@@ -204,5 +204,57 @@ test('a plan into an outcome reads the tracker labels of that outcome\'s team, n
     const r = await send({ key: 'into-team', into: 'O-5', tickets: [{ key: 'a', title: 'A nit [a-line]', body: 'Fix it.', done: ['It is fixed, with a test.'], repo: 'r', line: 1 }] });
     assert.deepEqual(asked, ['OSS']);
     assert.ok(!r.faults.some(f => /label/.test(f.text)), JSON.stringify(r.faults));
+  } finally { srv.close(); }
+});
+
+// A tracker with teams, as Linear files: a ticket goes in its parent's team, else in the team the door names, else the first team.
+const teamed = (calls, first = 'A') => (t, board) => { calls.push({ parent: t.parent ?? null, teamFrom: t.teamFrom ?? null });
+  return board.create({ ...t, teamFrom: t.parent ? null : t.teamFrom ?? first }); };
+const head = (id, team) => ({ id, source: 't', team, title: `Parent: work ${id}`, body: '## Done when\n\n- Work done\n      It is done.\n', job: 'review', intent: 'open', labels: ['stream:of'], repo: 'r' });
+const teamOfId = id => String(id).split('-')[0];
+
+test('a new outcome and all its tickets are filed in the team that holds most of its work stream\'s outcomes; its labels are read there', async () => {
+  const calls = [], asked = [];
+  const { db, srv, send } = await engine({ create: teamed(calls), labels: async team => { asked.push(team); return { team: team ?? 'A', labels: ['repo:r'] }; },
+    seed: db => { db.upsertTicket(head('A-1', 'A')); db.upsertTicket(head('B-1', 'B')); db.upsertTicket(head('B-2', 'B')); } });
+  try {
+    const r = await send(plan({ outcome: { ...plan().outcome, stream: 'of' } }));
+    assert.equal(r.http, 200, JSON.stringify(r.faults));
+    assert.deepEqual(asked, ['B'], 'the label check reads the labels of the team the plan files in');
+    assert.equal(calls[0].teamFrom, 'B');
+    const out = db.ticket(r.receipt.outcome);
+    assert.equal(teamOfId(out.id), 'B');
+    assert.deepEqual(db.children(out.id).map(k => teamOfId(k.parent)), ['B', 'B'], 'each ticket goes under the outcome, in its team');
+    assert.equal(r.receipt.rows[0].team, 'B');
+    const { receiptText } = await import('../src/filing-door.mjs');
+    assert.match(receiptText(r), new RegExp(`^done  outcome ${out.id}  team B  Parent: a session files with one command$`, 'm'));
+  } finally { srv.close(); }
+});
+
+test('a work stream with no outcome yet files in the first team of the settings', async () => {
+  const calls = [], asked = [];
+  const { db, srv, send } = await engine({ create: teamed(calls), labels: async team => { asked.push(team); return { team: team ?? 'A', labels: ['repo:r'] }; } });
+  try {
+    const r = await send(plan({ outcome: { ...plan().outcome, stream: 'of' } }));
+    assert.equal(r.http, 200, JSON.stringify(r.faults));
+    assert.deepEqual(asked, [undefined]);
+    assert.equal(calls[0].teamFrom, null);
+    assert.equal(teamOfId(r.receipt.outcome), 'A');
+    assert.equal(r.receipt.rows[0].team, 'A');
+    assert.ok(db.ticket(r.receipt.outcome));
+  } finally { srv.close(); }
+});
+
+test('a plan with outcome.parent keeps the parent\'s team, whatever team holds most of the work stream', async () => {
+  const calls = [], asked = [];
+  const { db, srv, send } = await engine({ create: teamed(calls), labels: async team => { asked.push(team); return { team, labels: ['repo:r'] }; },
+    seed: db => { db.upsertTicket(head('B-1', 'B')); db.upsertTicket(head('B-2', 'B')); db.upsertTicket({ ...head('C-1', 'C'), labels: [] }); } });
+  try {
+    const r = await send(plan({ outcome: { ...plan().outcome, parent: 'C-1' } }));
+    assert.equal(r.http, 200, JSON.stringify(r.faults));
+    assert.deepEqual(asked, ['C']);
+    assert.equal(calls[0].parent, 'C-1');
+    assert.equal(calls[0].teamFrom, null);
+    assert.equal(db.ticket(r.receipt.outcome).parent, 'C-1');
   } finally { srv.close(); }
 });
