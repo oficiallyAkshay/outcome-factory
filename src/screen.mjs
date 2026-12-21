@@ -101,6 +101,9 @@ export async function screenDiff(diff, { protected: protect = [], words = [], he
   add('secret-value', lines.filter(l => l.sign !== '-' && held(l.text)));
   const hit = s => words.some(w => w.test(s));
   add('private-words', [...lines.filter(l => l.sign !== '-' && hit(l.text)).map(l => ({ ...l, found: found(words, l.text) })), ...paths.filter(hit).map(p => ({ path: p, sign: 'path', text: p, found: found(words, p) }))]);
+  // whole: the stopped lines are every changed line and path of the diff (commit messages aside), so taking them out leaves no change.
+  const id = l => `${l.path}\0${l.sign}\0${l.text}`, stopped = new Set(stops.flatMap(s => s.lines.map(id))), named = new Set(stops.flatMap(s => s.lines.map(l => l.path)));
+  if (stops.length && lines.every(l => l.sign === 'm' || stopped.has(id(l))) && paths.every(p => named.has(p))) for (const s of stops) s.whole = true;
   return stops;
 }
 
