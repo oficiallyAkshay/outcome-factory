@@ -122,6 +122,10 @@ it, its title and text, the ticket it goes under, the line it serves and the cau
 and files it through the ticket door (`fileChild`). While a fix ticket for the same cause is open, a new finding joins it and files
 no copy. To add a fix kind, add an entry to the index.
 
+A build whose done report names part of its Done when as not built ("Not built:", "Not done in this run:", "Left out:",
+"Still open:", or its `leftOut` list) is sent back once to carry on. A part it still names is then filed under the build's parent,
+on the build's line, with "Left undone by" and the build's id, and the build's done comment names each filed ticket before it closes.
+
 Every ticket the engine files by itself (a review's fix, a proof or watch fix, a revert, an alarm's fix) carries the `engine`
 role, kept by the engine and shown in the tracker, and names the Done-when line it serves. The filing check counts only the
 tickets a session filed, so an engine ticket never fills an empty line. A review files its fix tickets only on an outcome that
