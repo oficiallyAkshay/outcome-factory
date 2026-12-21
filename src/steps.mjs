@@ -1,4 +1,5 @@
-import { resolve as resolvePath } from 'node:path';
+import { resolve as resolvePath, join } from 'node:path';
+import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
 import { raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
@@ -24,6 +25,7 @@ import { reportData, saveAgentReport } from './report.mjs';
 import { proofsDue, countProofs, PROOF_SENDS } from './proof-read.mjs';
 import { explainRed } from './proof-why.mjs';
 import { posthogLook } from './posthog-watch.mjs';
+import { servedPage, pageLive } from './page-source.mjs';
 import { proveLines, lineStates } from './proof-watch.mjs';
 import { readAfterRow } from './after.mjs';
 import { meets, valueOf, checkInOf } from './proof-typed.mjs';
@@ -81,6 +83,18 @@ export function builtins(adapters, rules = {}) {
   // 'connection refused' or 'database is locked') must not read as a network or local fault. A command that exits
   // non-zero is tagged fatal, so it goes to onFail or fails the step; a timeout, an abort or a spawn fault keeps its own kind.
   const content = e => { if (typeof e?.code === 'number' && !e.timedOut && !e.aborted && !e.kind) e.kind = 'fatal'; throw e; };
+  // Page work (a merged pull request that changes web/ in a repository whose web/page.json makes it the app page's source) is
+  // done only once the page the engine serves holds its merge commit (src/page-source.mjs); null for any other work.
+  const pageLiveOf = async (db, run, ticket, outputs) => {
+    const path = rules.repoInfo?.[ticket.repo]?.path, n = db?.pr?.(run);
+    if (!rules.web || !path || !n || noPr(outputs) || !existsSync(join(path, 'web', 'page.json'))) return null;
+    const h = hub(ticket);
+    try {
+      if (!(await h.files(n)).some(f => f.startsWith('web/'))) return null;
+      const shipped = await h.mergeCommit(n);
+      return shipped ? await pageLive(await servedPage(rules.web), shipped, h) : null;
+    } catch (e) { return { live: false, why: `The served page could not be checked: ${String(e?.message ?? e).slice(0, 200)}` }; }
+  };
   const code = {
     'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim(),
     'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, body: step.body, choices: step.choices, class: step.class, suggestion: step.suggestion, evidence: step.evidence }, adapters, rules),
@@ -88,8 +102,8 @@ export function builtins(adapters, rules = {}) {
       const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
       return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim().slice(-2000);
     },
-    'tracker.comment': async ({ run, ticket, outputs, step }) => {
-      const text = report(outputs);
+    'tracker.comment': async ({ db, run, ticket, outputs, step }) => {
+      const text = report(outputs, await pageLiveOf(db, run, ticket, outputs));
       return adapters.tracker?.comment?.(ticket.id, text, `report:${run}${step?.id ? `:${step.id}` : ''}`);
     },
     // The push, the pull request and the release name their ticket: the engine's outbound screen (src/engine.mjs) reads them.
@@ -231,7 +245,10 @@ export function builtins(adapters, rules = {}) {
         // the redo then goes without names (owner, 2026-12-10).
         let failedTests = [];
         try { failedTests = ((await hub(ticket).failedTests?.(n)) ?? []).filter(t => t?.name).slice(0, 20); } catch { failedTests = []; }
-        throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failedTests });
+        // The failing log goes too: a check that names no test (coverage, a lint) is fixed from its log alone (OSS-3372).
+        let failedLog = '';
+        try { failedLog = String((await hub(ticket).failedLog?.(n)) ?? ''); } catch { failedLog = ''; }
+        throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failedTests, failedLog });
       }
       // A repository that wants branches up to date never merges one that is behind main: bring it up to date.
       // One that falls behind again and again (other pull requests merge first, each update starts the checks again) is
@@ -797,9 +814,11 @@ function branchOf(ticket, outputs, step, prefix) {
   return branchFor(ticket.id, prefix);
 }
 
-function report(outputs) {
+// `page` (page work only): whether the served page holds the merge; while it does not, the report says "Not live", not "Done".
+function report(outputs, page = null) {
   const vals = Object.values(outputs);
   const result = vals.find(v => v && typeof v.result === 'string')?.result;
   const pr = vals.find(v => typeof v === 'string' && /\/pull\/\d+/.test(v));
-  return [`Done: ${result ?? 'the runbook finished'}`, pr === undefined ? (vals.includes(NO_CHANGE) ? 'No pull request: main already held the work.' : null) : `Pull request: ${pr}`].filter(Boolean).join('\n');
+  return [`${page && !page.live ? 'Not live' : 'Done'}: ${result ?? 'the runbook finished'}`, pr === undefined ? (vals.includes(NO_CHANGE) ? 'No pull request: main already held the work.' : null) : `Pull request: ${pr}`,
+    page && (page.live ? `Live: ${page.why}` : page.why)].filter(Boolean).join('\n');
 }

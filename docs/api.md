@@ -65,6 +65,9 @@ the question is answered.
 A fix round after failed checks that leaves the pull request's head commit unchanged takes no new agent round: the engine
 re-runs the failed jobs once (`gh run rerun --failed`) and adds a `finding` entry `{ rerun, before, after }` with the pull
 request number and the head before and after the round. The same head failing again takes a fix round.
+A fix round after failed checks carries the failing log: the last lines of each failed job (`gh run view --log-failed`, at
+most 3 runs and 6000 characters). Checks that still fail once the step's fix rounds (`maxRedo`) are used up are diagnosed
+as an engine cause (`checks-failed`): one fix ticket is filed under `filing.alarms` and the ticket waits on it, with no question.
 
 ## Outcomes
 
@@ -336,6 +339,16 @@ or no feed answers an empty list; a `since` that is not a version is `400`, a fa
 entry's `picture` links, as `image/svg+xml`. GitHub serves release files as octet-stream, which no browser draws in an `<img>`, so the
 app shows each picture through this route. It needs no token, reads only the repository's own release files, refuses a name that is no
 `.svg`, a file over 512 KB or one that is no svg (502), and keeps each picture in memory once read.
+
+## Version
+
+`GET /api/version` answers `version` (the engine package), `api` (the API version) and `page`, the app page the engine serves:
+`source` (`pinned`, a copy that a page release or update wrote; `checkout`, a git working checkout; `dev`, the app's dev link of a
+checkout), `commit` and `branch` (from the page's `page.json`, else from git), and `stamp` (the page release version, its commit time).
+`page` is `null` when the engine serves no page. A `checkout` page changes when any session switches that checkout's branch.
+
+After the merge of page work (a pull request that changes `web/` in the repository whose `web/page.json` holds the app page), the
+build's report says `Not live` in place of `Done` while the served page does not hold the merge commit, and names both.
 
 ## Engine restart
 

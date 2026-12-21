@@ -1116,7 +1116,17 @@
                   "required": ["version", "api"],
                   "properties": {
                     "version": { "type": "string", "description": "The engine package version." },
-                    "api": { "type": "string", "description": "The API version: info.version of this file." }
+                    "api": { "type": "string", "description": "The API version: info.version of this file." },
+                    "page": {
+                      "type": ["object", "null"],
+                      "description": "The app page the engine serves; null when it serves none.",
+                      "properties": {
+                        "source": { "type": "string", "enum": ["pinned", "checkout", "dev"], "description": "pinned: a copy the page release or update wrote. checkout: a git working checkout. dev: the app's dev link of a checkout." },
+                        "commit": { "type": ["string", "null"], "description": "The commit the page was built from: its page.json commit, else git's HEAD of the checkout. Null when neither names one." },
+                        "branch": { "type": ["string", "null"], "description": "The branch of that commit, when known." },
+                        "stamp": { "type": ["string", "null"], "description": "The page release stamp: its page.json version when that is a commit time (yyyyMMddHHmmss, UTC)." }
+                      }
+                    }
                   }
                 }
               }

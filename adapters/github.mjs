@@ -129,6 +129,8 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
   };
   // The oldest version tag (v1.2.3) whose commit holds `sha`, without its v; null when none does. The newest 50 tags are read,
   // newest first, until one does not hold it. A repository released by a workflow reads its runs instead.
+  // The merge commit of a merged pull request, else null.
+  const mergeCommit = async number => (await json('pr', 'view', String(number), '--json', 'mergeCommit'))?.mergeCommit?.oid ?? null;
   const releaseOf = async sha => {
     if (releaseWorkflow) return workflowRelease(sha);
     const tags = ((await json('api', `${api}/tags?per_page=50`)) ?? []).map(t => t.name).filter(n => /^v?\d+(\.\d+)+$/.test(n)).sort(newer);
@@ -278,13 +280,18 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // The state that holds a merged pull request: its merge commit, and the oldest released version that holds it (null when no
     // release holds it yet, or the release read fails). Null when the pull request has no merge commit.
     async mergedIn(number) {
-      const commit = (await json('pr', 'view', String(number), '--json', 'mergeCommit'))?.mergeCommit?.oid;
+      const commit = await mergeCommit(number);
       if (!commit) return null;
       let version = null;
       try { version = await releaseOf(commit); } catch { /* no version yet: the merge commit stands, and a later look asks again */ }
       return { commit, version };
     },
     releaseOf,
+    mergeCommit,
+    // Whether `ref` holds commit `sha` (it is that commit or comes after it), and the time a commit was made: the close step of page
+    // work reads them (src/page-source.mjs).
+    holds,
+    async commitTime(sha) { return (await json('api', `${api}/commits/${sha}`))?.commit?.committer?.date ?? null; },
     // The paths a pull request changes: a watch's fix that changes a screen waits for the owner's look (src/steps.mjs).
     async files(number) { return ((await json('pr', 'view', String(number), '--json', 'files'))?.files ?? []).map(f => f.path); },
     // Start the release workflow on the base branch now (releaseWorkflow, else release.yml): a watch's merged fix that no release
@@ -314,6 +321,16 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       const found = [];
       for (const id of ids) { try { found.push(...failedTestsIn(await gh('run', 'view', id, '--log-failed'))); } catch { /* the log is not there: the redo goes without names */ } }
       return dedupeTests(found);
+    },
+    // The last lines of each failed job's log, for the fix round's prompt (OSS-3372): at most 3 runs are read, a read that fails
+    // is skipped, so the answer is only ever shorter, and '' when no log can be read.
+    async failedLog(number) {
+      const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
+      const { failing } = summarizeChecks(rollup);
+      const ids = [...new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean))].slice(0, 3);
+      const logs = [];
+      for (const id of ids) { try { logs.push(await gh('run', 'view', id, '--log-failed')); } catch { /* the log is not there: the round goes without it */ } }
+      return failedLogTail(logs.join('\n'));
     },
     async rerunFailed(number) {
       const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
@@ -490,6 +507,21 @@ export function failedTestsIn(log) {
     out.push({ name: name.slice(0, 300), file: at });
   });
   return dedupeTests(out);
+}
+// The tail of a failed-jobs log, per job: the host's "job<TAB>step<TAB>time " prefix, colours and group marks dropped, each
+// job's last lines under its own name, the whole bounded to the last MAX_LOG characters, so the failing line stays in.
+export const LOG_LINES = 40, MAX_LOG = 6000;
+export function failedLogTail(log) {
+  const jobs = new Map();
+  for (const raw of String(log ?? '').split('\n')) {
+    const job = /^([^\t\n]*)\t[^\t\n]*\t/.exec(raw)?.[1] ?? '';
+    const l = raw.replace(/^[^\t\n]*\t[^\t\n]*\t/, '').replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '').replace(/(?:\x1b|\^\[)\[[0-9;]*m/g, '').trimEnd();
+    if (!l.trim() || /^##\[(?:end)?group\]/.test(l)) continue;
+    if (!jobs.has(job)) jobs.set(job, []);
+    jobs.get(job).push(l);
+  }
+  const text = [...jobs].map(([job, lines]) => [...(job ? [`== ${job}`] : []), ...lines.slice(-LOG_LINES)].join('\n')).join('\n');
+  return text.length > MAX_LOG ? text.slice(-MAX_LOG) : text;
 }
 function dedupeTests(list) {
   const seen = new Map();
