@@ -44,7 +44,7 @@
    "started":{"$ref":"#/$defs/at"},"ended":{"$ref":"#/$defs/at"},
    "buildingMs":{"type":"integer","minimum":0},
    "constraints":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["text","result"],"properties":{"text":{"$ref":"#/$defs/text"},"result":{"$ref":"#/$defs/text"}}}},
-   "repos":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["name","what"],"properties":{"name":{"type":"string","minLength":1,"maxLength":200},"what":{"$ref":"#/$defs/text"}}}},
+   "repos":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["name","what"],"properties":{"name":{"type":"string","minLength":1,"maxLength":200},"what":{"$ref":"#/$defs/text"},"private":{"type":"boolean"}}}},
    "work":{"type":"object","additionalProperties":{"type":"integer","minimum":0}},
    "timeline":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["at","text"],"properties":{"at":{"$ref":"#/$defs/at"},"text":{"$ref":"#/$defs/text"}}}},
    "fixes":{"$ref":"#/$defs/listed"},"learnings":{"$ref":"#/$defs/listed"},"plans":{"$ref":"#/$defs/listed"},"answers":{"$ref":"#/$defs/listed"}}},

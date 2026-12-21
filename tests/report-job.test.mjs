@@ -393,3 +393,21 @@ test('report missing lists a saved report that no longer fits the schema as inva
     after.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('the API marks each repository of a report private or not, from GitHub, matched by key, owner and slug, or slug', async () => {
+  const db = open(':memory:');
+  const repos = [{ name: 'acme/engine', what: 'The engine.' }, { name: 'site', what: 'The site.' }, { name: 'web-key', what: 'The app.' }, { name: 'elsewhere/other', what: 'Not ours.' }, { name: 'acme/down', what: 'GitHub does not answer.' }];
+  db.saveReport({ ...full('G'), repos });
+  const config = { engine: { path: '/r/e', github: 'acme/engine' }, site: { path: '/r/s', github: 'acme/site' }, 'web-key': { path: '/r/w', github: 'acme/web' }, down: { path: '/r/d', github: 'acme/down' } };
+  const vis = { engine: 'private', site: 'public', 'web-key': 'private' }, asked = [];
+  const githubFor = t => ({ visibility: async () => { asked.push(t.repo); if (t.repo === 'down') throw new Error('rate limited'); return vis[t.repo]; } });
+  const srv = createApi(db, { repos: config, githubFor, impactReaders: { npm: async () => 1, github: async () => 1, runlog: async () => 1 } }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  try {
+    const get = async () => (await (await fetch(`http://127.0.0.1:${srv.address().port}/api/reports/G`)).json()).repos;
+    assert.deepEqual(await get(), [{ ...repos[0], private: true }, { ...repos[1], private: false }, { ...repos[2], private: true }, repos[3], repos[4]]);
+    await get();
+    assert.deepEqual(asked.sort(), ['down', 'down', 'engine', 'site', 'web-key'], 'an answer is kept an hour; a repository GitHub did not answer for is asked again');
+    assert.deepEqual(db.report('G').repos, repos, 'the saved report is left as written');
+  } finally { srv.close(); }
+});
