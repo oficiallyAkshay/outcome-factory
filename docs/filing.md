@@ -126,6 +126,10 @@ A build whose done report names part of its Done when as not built ("Not built:"
 "Still open:", or its `leftOut` list) is sent back once to carry on. A part it still names is then filed under the build's parent,
 on the build's line, with "Left undone by" and the build's id, and the build's done comment names each filed ticket before it closes.
 
+An edit of a ticket's text or an owner comment on it while its build runs reaches the build before it ends. When a build step ends
+done, the engine reads the ticket from the tracker again. A changed text (line keys aside) or a comment written during the step sends
+the step back once with the ticket as it stands now, so a Done-when line added mid-run is built or named undone, never closed past.
+
 Every ticket the engine files by itself (a review's fix, a proof or watch fix, a revert, an alarm's fix) carries the `engine`
 role, kept by the engine and shown in the tracker, and names the Done-when line it serves. The filing check counts only the
 tickets a session filed, so an engine ticket never fills an empty line. A review files its fix tickets only on an outcome that
