@@ -45,7 +45,7 @@ test('a proof on every 60 minutes, checked 20 minutes ago, is next checked 40 mi
   const db = board(clock);
   scheduleProofs(db, T0); // the unlock
   clock.now = T0 + 60 * MIN;
-  assert.deepEqual(scheduleProofs(db, clock.now).map(x => x.lines), [[1]], 'due on the hour');
+  assert.deepEqual(scheduleProofs(db, clock.now).map(x => x.lines), [[1, 3]], 'due on the hour, with the merge line never read');
   await serve(db, async get => {
     assert.deepEqual((await get('/api/tickets/G')).lines[0].typedProof.next, { kind: 'running', at: T0 + 60 * MIN }, 'a check that runs now says so');
   });
