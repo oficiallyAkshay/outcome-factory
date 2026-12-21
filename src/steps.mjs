@@ -85,13 +85,13 @@ export function builtins(adapters, rules = {}) {
   // Page work (a merged pull request that changes web/ in a repository whose web/page.json makes it the app page's source) is
   // done only once the page the engine serves holds its merge commit (src/page-source.mjs); null for any other work.
   const pageLiveOf = async (db, run, ticket, outputs) => {
-    const path = adapters.repoInfo?.[ticket.repo]?.path, n = db?.pr?.(run);
-    if (!adapters.web || !path || !n || noPr(outputs) || !existsSync(join(path, 'web', 'page.json'))) return null;
+    const path = rules.repoInfo?.[ticket.repo]?.path, n = db?.pr?.(run);
+    if (!rules.web || !path || !n || noPr(outputs) || !existsSync(join(path, 'web', 'page.json'))) return null;
     const h = hub(ticket);
     try {
       if (!(await h.files(n)).some(f => f.startsWith('web/'))) return null;
       const shipped = await h.mergeCommit(n);
-      return shipped ? await pageLive(await servedPage(adapters.web), shipped, h) : null;
+      return shipped ? await pageLive(await servedPage(rules.web), shipped, h) : null;
     } catch (e) { return { live: false, why: `The served page could not be checked: ${String(e?.message ?? e).slice(0, 200)}` }; }
   };
   const code = {

@@ -66,7 +66,7 @@ test('the close step of page work says "Not live" while the served page lacks th
   const r = pageRepo();
   let posted;
   const host = { ...hostOf(r.dir), files: async () => ['web/index.html'], mergeCommit: async () => r.after };
-  const { code } = builtins({ web: r.web, repoInfo: { app: { path: r.dir } }, github: host, tracker: { comment: async (_id, text) => { posted = text; } } });
+  const { code } = builtins({ github: host, tracker: { comment: async (_id, text) => { posted = text; } } }, { web: r.web, repoInfo: { app: { path: r.dir } } });
   const ctx = { db: { pr: () => 7 }, run: 1, ticket: { id: 'T-1', repo: 'app' }, outputs: { make: { status: 'done', result: 'New look' }, pr: 'https://github.com/o/r/pull/7' } };
   await code['tracker.comment'](ctx);
   assert.equal(posted, `Done: New look\nPull request: https://github.com/o/r/pull/7\nLive: The app serves page commit ${r.after.slice(0, 12)} on branch main, which holds merge commit ${r.after.slice(0, 12)}.`);
