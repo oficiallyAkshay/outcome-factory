@@ -14,6 +14,7 @@ import { createApi } from '../src/api.mjs';
 const failing = (err, rules = {}) => ({
   runbooks: { bad: { id: 'bad', steps: [{ id: 'a', kind: 'code', run: 'boom' }] } },
   code: { boom: () => { throw err; } }, waits: {}, adapters: {}, rules,
+  policy: { unknownTries: 0 }, // the stop record is the subject: the reruns of a break with no cause found are off
 });
 async function stop(db, id, engine) {
   if (!db.ticket(id)) db.upsertTicket({ id, source: 'test', job: 'bad' });

@@ -30,3 +30,26 @@ test('a job that dies at start asks the owner after a bounded number of tries', 
   assert.ok(starts <= START_FAILS, `spawned ${starts} times`);
   assert.match(db.openQuestion('T-1')?.body.text ?? '', /died \d+ times before any step/);
 });
+
+test('a job that keeps dying at start files one engine fix under its outcome after its tries, and asks nothing', async () => {
+  const { local } = await import('../adapters/tracker/local.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'of-startfix-'));
+  const db = open(join(dir, 'engine.db'));
+  db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
+  db.upsertTicket({ id: 'O-1', source: 'local', title: 'An outcome', job: 'review', body: 'Goal\n\nDone when:\n- First' });
+  db.upsertTicket({ id: 'T-1', source: 'local', title: 't', job: 'build', parent: 'O-1', outcome: 'O-1', line: 1, intent: 'open' });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { steps: [{ id: 'a', kind: 'code', code: 'noop' }] } },
+    code: { noop: () => 1 }, adapters: { tracker: local({ db }) }, rules: { filing: { alarms: { under: 'FIXES', repo: 'engine' } } },
+    policy: { startFails: 2 }, process: { db: dir, engine: join(dir, 'none.mjs') } });
+  for (let i = 0; i < 6 && !db.ticket('T-1').blockers?.length; i++) {
+    await ctl.tick();
+    await ctl.settle?.();
+    db.raw.prepare(`UPDATE runs SET claim_until=0 WHERE state='running'`).run();
+  }
+  const [fix, ...more] = db.tickets().filter(t => t.parent === 'O-1' && t.id !== 'T-1');
+  assert.equal(more.length, 0, 'one fix ticket');
+  assert.match(fix.title, /Fix the engine fault that stopped T-1: start-fail/);
+  assert.deepEqual(db.ticket('T-1').blockers, [fix.id], 'the ticket waits on it');
+  assert.equal(db.entries('T-1', 'question').length, 0, 'no question');
+  assert.equal(db.runsOf('T-1')[0].end_reason, 'withdrawn');
+});

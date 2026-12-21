@@ -231,7 +231,7 @@ test("a run's worktree is removed whenever the run ends: done, failed or cancell
     ok: { id: 'ok', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] },
     bad: { id: 'bad', steps: [{ id: 'a', kind: 'code', run: 'boom' }] },
     wait: { id: 'wait', steps: [{ id: 'w', kind: 'wait', until: 'never' }] },
-  }, code: { boom: () => { throw new Error('boom'); } }, waits: { never: () => false }, adapters: { agent } };
+  }, code: { boom: () => { throw new Error('boom'); } }, waits: { never: () => false }, adapters: { agent }, policy: { unknownTries: 0 } }; // the failed run asks at once
   for (const job of ['ok', 'bad', 'wait']) {
     db.upsertTicket({ id: `T-${job}`, source: 'test', job });
     db.startRun({ id: `T-${job}#1`, ticket: `T-${job}`, job });
