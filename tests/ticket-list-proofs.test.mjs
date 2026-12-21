@@ -5,12 +5,22 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { scheduleProofs, checkEnded } from '../src/proof-schedule.mjs';
+import { recheckOn } from '../src/proof-look.mjs';
+import { proveLines } from '../src/proof-watch.mjs';
 import { typedProof } from './fixtures/proof.mjs';
+import { validate } from '../src/schema.mjs';
+import { readFileSync } from 'node:fs';
+
+const spec = JSON.parse(readFileSync(new URL('../docs/openapi.json', import.meta.url), 'utf8'));
+// The errors of a value against an openapi component (its allOf parts each checked, as src/schema.mjs has no allOf).
+const fits = (name, v) => (spec.components.schemas[name].allOf ?? [spec.components.schemas[name]]).flatMap(part => validate({ components: spec.components, ...part }, v));
 
 const MIN = 60_000, T0 = Date.UTC(2026, 11, 21, 8, 0);
 const HOURLY = typedProof({ trigger: { type: 'clock', every: 60, unit: 'minutes' }, target: { comparison: '>=', number: 50, unit: 'count' } });
 const AFTER_UP = typedProof({ trigger: { type: 'event', event: 'proof-met', line: 'up' } });
 const ON_MERGE = typedProof({ trigger: { type: 'event', event: 'pr-merged' } });
+const ON_RUN = typedProof({ trigger: { type: 'event', event: 'run-ended' } });
+const ON_RELEASE = typedProof({ trigger: { type: 'event', event: 'release-published' } });
 
 async function serve(db, fn) {
   const srv = createApi(db).listen(0);
@@ -67,6 +77,29 @@ test('an event proof gives the event it waits for, with the line it names', asyn
   await serve(db, async get => assert.equal((await get('/api/tickets/G')).lines[2].typedProof.next, null, 'a locked proof has no next check'));
 });
 
+test('a heard event, a recheck and a spent event make the next check due or daily, the same in the list; a closed outcome has none', async () => {
+  const clock = { now: T0 };
+  const db = board(clock);
+  db.addCheckIns('G', 1, [{ value: 60, made: T0 }]);
+  await proveLines(db, 'G');
+  assert.deepEqual(scheduleProofs(db, T0).map(x => x.lines), [[2]], 'line 1 met: its proof-met event makes line 2 due');
+  checkEnded(db, 'G');
+  db.addEvent({ key: 'gh:merged:1', source: 'github', type: 'pr.merged', ticket: 'G', payload: {} }, { handled: true });
+  clock.now = T0 + 60 * MIN;
+  await serve(db, async get => {
+    const [up, feed, ships] = (await get('/api/tickets/G')).lines;
+    assert.equal(up.typedProof.next, null, 'a met proof has no next check');
+    assert.deepEqual(feed.typedProof.next, { kind: 'daily', at: T0 + 1440 * MIN, event: 'proof-met', line: 'up' }, 'an event that cannot come again: a day after the last check');
+    assert.deepEqual(ships.typedProof.next, { kind: 'due', at: clock.now, event: 'pr-merged' }, 'a merge came after the last check');
+    const listed = (await get('/api/tickets')).find(t => t.id === 'G').lines;
+    assert.deepEqual(listed.map(l => l.typedProof.next), [up, feed, ships].map(l => l.typedProof.next));
+  });
+  recheckOn(db, 'G', db.lines('G')[1]);
+  await serve(db, async get => assert.equal((await get('/api/tickets/G')).lines[1].typedProof.next.kind, 'due', 'a recheck is due'));
+  db.upsertTicket({ id: 'G', source: 'local', title: 'goal', intent: 'closed' });
+  await serve(db, async get => assert.deepEqual((await get('/api/tickets/G')).lines.map(l => l.typedProof.next), [null, null, null], 'a closed outcome is not checked'));
+});
+
 test('the list and the single-ticket read give the same state, reason, lock, check-ins and next check for each line; the list keeps the newest 7 check-ins', async () => {
   const clock = { now: T0 };
   const db = board(clock);
@@ -85,6 +118,9 @@ test('the list and the single-ticket read give the same state, reason, lock, che
       if (a.typedProof.checkIns.length <= 7) assert.deepEqual(b.typedProof.checkIns, a.typedProof.checkIns, `line ${a.line}'s check-ins`);
     }
     assert.equal(one[0].typedProof.state, 'met', 'a check-in of 50 met the hourly proof');
+    for (const l of listed) assert.deepEqual(fits('ListLine', l), [], `line ${l.line} of the list fits ListLine in openapi.json`);
+    for (const l of [...one, ...listed]) assert.deepEqual(fits('TypedProofView', l.typedProof), [], `line ${l.line}'s typed proof fits TypedProofView`);
+    for (const l of [...one, ...listed].filter(x => x.typedProof.next)) assert.deepEqual(fits('NextCheck', l.typedProof.next), []);
   });
 });
 
@@ -94,7 +130,7 @@ test('the store reads for the list do not grow with the number of proof lines', 
     raw.upsertTicket({ id: 'G', source: 'local', title: 'goal', intent: 'open' });
     raw.readLines('G', Array.from({ length: n }, (_, i) => ({ text: `Line ${i + 1}`, key: `l${i + 1}` })));
     for (let i = 1; i <= n; i++) {
-      raw.setTypedProof('G', i, i % 2 ? HOURLY : ON_MERGE);
+      raw.setTypedProof('G', i, [HOURLY, ON_MERGE, ON_RUN, ON_RELEASE][i % 4]);
       raw.addCheckIns('G', i, [{ value: 1, made: T0 + i }]);
     }
     scheduleProofs(raw, T0);
@@ -108,7 +144,7 @@ test('the store reads for the list do not grow with the number of proof lines', 
       return count;
     });
   };
-  const few = await reads(2), many = await reads(12);
+  const few = await reads(4), many = await reads(16);
   assert.ok(few > 0);
-  assert.equal(many, few, `${few} store reads for 2 proof lines, ${many} for 12`);
+  assert.equal(many, few, `${few} store reads for 4 proof lines, ${many} for 16`);
 });
