@@ -10,7 +10,7 @@ import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { fileChild, repoFrom } from './child.mjs';
-import { fileTree, fixLineOf, filePicksUnder, appendLines } from './outcome-file.mjs';
+import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mjs';
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
@@ -460,7 +460,10 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A wait whose last waiting line the engine found met (its proof readings meet the rule) is met.
   if (r.verdict === 'wait' && judged.length && judged.every(l => l.state === 'met')) r = { ...r, verdict: 'met' };
   const whole = !only && !part;
-  if (whole && r.audit && typeof r.audit === 'object') db.addEntry({ ticket: ticket.id, kind: 'note', key: `audit:${run}`, body: { text: JSON.stringify(r.audit) } });
+  // Lines read met on merged pull requests alone once closed an outcome whose live data was bad: merged work needs the audit. An
+  // audit that a met verdict is refused for is not kept, so the next review never reads it as done.
+  const missed = whole && r.verdict === 'met' && mergedUnder(db, ticket.id) ? unaudited(r.audit, db.lines(ticket.id)) : []; // at any depth: a child outcome may never have been audited
+  if (whole && !missed.length && r.audit && typeof r.audit === 'object') db.addEntry({ ticket: ticket.id, kind: 'note', key: `audit:${run}`, body: { text: JSON.stringify(r.audit) } });
   // files: the review's own agent session decided a shape (src/filing.mjs): `files` holds plan trees, each filed under this outcome
   // through fileTree. An item with no children is a request: the deterministic fallback files it as one outcome. A plan the schema
   // or the rules refuse goes back to the review step once (a re-ask); after that the fallback files it. The owner's picked findings
@@ -557,9 +560,6 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A line review never closes the outcome: its met lines are ticked above, and the whole review closes it.
   if (r.verdict === 'met' && part) return { verdict: 'lines', lines: [...part], keepOpen: true };
   if (r.verdict === 'met') {
-    // Lines read met on merged pull requests alone once closed an outcome whose live data was bad: merged work needs the audit.
-    const built = mergedUnder(db, ticket.id); // at any depth: a child outcome of an outcome may never have been audited
-    const missed = built ? unaudited(r.audit, db.lines(ticket.id)) : [];
     if (missed.length) throw reask(`the review said met with no completion audit of: ${missed.join(', ')}`, `This outcome merged work, so met needs the completion audit (see "Completion audit" in your instructions). Missing checks for: ${missed.join(', ')}. Run them, file what they find with verdict more, or send the whole RESULT line again with "audit".`);
     const { gates, released } = await closeOutcome(db, ticket, adapters.tracker?.name);
     return { verdict: 'met', closed: gates, released };
@@ -696,17 +696,13 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     all.forEach((title, i) => { if (newTitles.has(title)) fresh.add(i + 1); });
     const bare = [...fresh].filter(n => !kept.some(t => [t.line].flat().includes(n)));
     if (bare.length) throw reask(`new line${bare.length > 1 ? 's' : ''} ${bare.join(', ')} ${bare.length > 1 ? 'have' : 'has'} no ticket`, `Each line in "newLines" is numbered after the last line and needs a ticket that gives that number: none does for ${bare.join(', ')}. Send the whole RESULT line again.`);
-    if (add.length) {
-      const next = stampKeys(appendLines(body, add));
-      if (adapters.tracker?.updateBody) await adapters.tracker.updateBody(ticket.id, next);
-      db.upsertTicket({ id: ticket.id, source: ticket.source, body: next });
-    }
+    await addLines(db, adapters, ticket.id, add);
   }
   const ids = [], at = new Map(), gone = [];
   for (const [i, t] of r.tickets.entries()) {
     if (waitsOnPick(t)) continue;
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? at.get(Number(b.slice(1)) - 1) : b)).filter(Boolean);
-    const later = laterHead(db, ticket.id, t.outcome), moved = later ? moveLine(db, ticket.id, later, t.line) : null;
+    const later = laterHead(db, ticket.id, t.outcome), moved = later ? await moveLine(db, adapters, ticket.id, later, t.line) : null;
     if (moved) gone.push(moved.from);
     const id = await fileChild(db, adapters, ticket.id, { title: moved?.key ? withKey(t.title, moved.key) : t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.repo ? { repo: t.repo } : {}), ...(t.roles?.length ? { roles: t.roles } : {}), line: later ? moved?.line ?? null : t.line ?? null, key: `made:${run}:${i}`, ...([t.line].flat().some(n => fresh.has(n)) ? { session: true } : {}), ...(later ? { under: later } : {}) });
     if (later) db.addEntry({ ticket: ticket.id, kind: 'note', key: `later:${run}:${i}`, body: { text: `Filed ${id} under ${later}, which waits on this outcome${moved ? `, and moved the line "${moved.from.text}" there` : ''}.` } });
@@ -742,12 +738,10 @@ function laterHead(db, outcome, id) {
 }
 // Adds Done-when line `line` of `from` to `to` (when `to` has no line that reads the same) and returns { from: the line, line: its
 // number on `to`, key }. The line leaves `from` after filing (applyReview). No line: null.
-function moveLine(db, from, to, line) {
+async function moveLine(db, adapters, from, to, line) {
   const l = db.lines(from).find(x => x.line === [line].flat()[0]);
   if (!l) return null;
-  const t = db.ticket(to), have = doneWhenDetail(t.body).findIndex(x => x.text === l.text);
-  if (have < 0) db.rebody(to, stampKeys(appendLines(t.body, [l.detail ? `${l.text}\n${l.detail}` : l.text])));
-  const n = doneWhenDetail(db.ticket(to).body).findIndex(x => x.text === l.text);
+  const n = (await addLines(db, adapters, to, [l.detail ? `${l.text}\n${l.detail}` : l.text])).findIndex(x => x.text === l.text);
   return { from: l, line: n + 1, key: db.lines(to).find(x => x.line === n + 1)?.key ?? null };
 }
 

@@ -63,3 +63,12 @@ test('a finding that fits no line adds one, files its ticket on it, and the next
   await run();
   assert.deepEqual(seen.at(-1).audit, AUDIT);
 });
+
+test('a met verdict refused as incomplete leaves no audit note for the next review', async () => {
+  const partial = { ...MET, audit: { ...AUDIT, checks: AUDIT.checks.slice(1) } };
+  const { db, seen, run } = world(partial, partial);
+  await run();
+  assert.notEqual(db.ticket('G').stage, 'done');
+  assert.equal(audits(db).length, 0, 'the refused audit is not kept');
+  assert.equal(seen.at(-1).audit, undefined, 'the review sent back reads no partial audit');
+});

@@ -92,14 +92,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
         head = reuseId;
         if (top) reusedTop = true;
         reusedHeads.add(head);
-        const t = db.ticket(head);
-        const have = new Set(doneWhenDetail(t.body).map(l => norm(l.text)));
-        const add = n.lines?.length ? lines.filter(l => !have.has(norm(lineTitle(l)))) : []; // a reuse with no lines named adds none: its tickets tie to a line it has
-        if (add.length) {
-          const next = stampKeys(appendLines(t.body, add));
-          if (adapters.tracker?.updateBody) await adapters.tracker.updateBody(head, next);
-          db.upsertTicket({ id: head, source: t.source, body: next });
-        }
+        if (n.lines?.length) await addLines(db, adapters, head, lines); // a reuse with no lines named adds none: its tickets tie to a line it has
         if (!db.entries(parentId, 'made').some(e => e.key === headKey)) db.addEntry({ ticket: parentId, kind: 'made', key: headKey, body: { id: head } });
       }
     }
@@ -208,9 +201,21 @@ export async function fixLineOf(db, adapters, holder) {
   const lines = doneWhenDetail(t.body);
   const at = lines.findIndex(l => /\bfix/i.test(`${l.text} ${l.detail ?? ''}`));
   if (at >= 0) return at + 1;
-  const next = stampKeys(appendLines(t.body, [FIX_LINE]));
-  if (adapters?.tracker?.updateBody) await adapters.tracker.updateBody(holder, next);
-  db.upsertTicket({ id: holder, source: t.source, body: next });
+  await addLines(db, adapters, holder, [FIX_LINE]);
   return lines.length + 1;
 }
 export const FIX_LINE = 'Picked fixes landed\nThe findings you picked from these audits are fixed and merged.';
+
+// The one writer of new Done-when lines: appends each line (its title, then its detail rows) whose title the outcome's text does not
+// hold yet, stamps the line keys, and writes the text to the tracker and the engine. Returns the outcome's lines after it.
+export async function addLines(db, adapters, id, lines) {
+  const t = db.ticket(id);
+  const had = new Set(doneWhenDetail(t.body).map(l => norm(l.text)));
+  const add = lines.filter(l => !had.has(norm(lineTitle(l))));
+  if (add.length) {
+    const next = stampKeys(appendLines(t.body, add));
+    if (adapters?.tracker?.updateBody) await adapters.tracker.updateBody(id, next);
+    db.upsertTicket({ id, source: t.source, body: next });
+  }
+  return doneWhenDetail(db.ticket(id).body);
+}
