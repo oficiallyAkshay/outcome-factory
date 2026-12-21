@@ -9,12 +9,16 @@
 //     runs (run ended) and the two the engine writes here and in src/db.mjs (proof met, report landed). A proof with a lock waits for
 //     the later of the two: an event that came while it was locked makes it due at the unlock.
 //   - A proof whose why step filed a build ticket under its line (src/proof-why.mjs) is due at once when that ticket is done.
+//   - An unmet event proof checked before its lock opened is due once at the unlock, whoever filed the ticket that locked it: read
+//     from the stored unlock and last-check times, so a proof locked before this rule is checked too.
+//   - An unmet proof whose event cannot come again (a "proof met" the engine already wrote: one event per line) is due once a day
+//     after its last check, until it is met. One never checked waits for its event as any other.
 //   - One pending check for each outcome: a proof that falls due while its outcome's check is pending adds nothing.
 import { EVENTS, DAYS } from './proof-typed.mjs';
 import { lockOn, recheckDue, rechecked } from './proof-look.mjs';
 
 export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
-const PENDING = 'proofsched:pending:', UNLOCK = 'proofsched:unlock:', LAST = 'proofsched:last:';
+const DAY = 86_400_000, PENDING = 'proofsched:pending:', UNLOCK = 'proofsched:unlock:', LAST = 'proofsched:last:';
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
 const ENDED = new Set(['done', 'failed', 'cancelled', 'superseded']);
 
@@ -77,6 +81,12 @@ function heard(db, outcome, ids, t, since) {
     && (t.event !== 'proof-met' || (ev.ticket === outcome && [ev.payload?.key, String(ev.payload?.line)].includes(t.line))));
 }
 
+// Whether line `l`'s event cannot come again: its trigger is "proof met" and the engine already wrote that event.
+export function spent(db, outcome, l) {
+  const t = triggerOf(l);
+  return t?.event === 'proof-met' && heard(db, outcome, [outcome], t, -Infinity);
+}
+
 // One pass, on each tick: a proof-met event for each met line, then each open outcome's due proofs. An outcome with due proofs and no
 // pending check gets one. Returns the checks this pass added, [{ outcome, at, lines }].
 export function scheduleProofs(db, now = db.now()) {
@@ -96,7 +106,8 @@ export function scheduleProofs(db, now = db.now()) {
       if (unlock == null) continue;
       const last = num(db.kv(LAST + lid(outcome, l)));
       // A proof whose why step filed a build ticket under its line is checked again as soon as that ticket is done (src/proof-why.mjs).
-      if (recheckDue(db, outcome, l) || (t.clock ? clockAt(t.clock, unlock, last) <= now : heard(db, outcome, ids, t, last ?? -Infinity))) due.push(l);
+      if (recheckDue(db, outcome, l) || (t.clock ? clockAt(t.clock, unlock, last) <= now
+        : heard(db, outcome, ids, t, last ?? -Infinity) || (last != null && (last < unlock || (last + DAY <= now && spent(db, outcome, l)))))) due.push(l);
     }
     if (!due.length || db.kv(PENDING + outcome) !== null) continue;
     db.tx(() => {
@@ -116,16 +127,17 @@ export function dueProofs(db) {
 // The check of an outcome ended: its proofs may fall due again.
 export const checkEnded = (db, outcome) => db.kvDelete(PENDING + outcome);
 
-// The earliest clock time after now of an unlocked, unmet Clock proof of an open outcome with no pending check, for the engine's
-// timer; null when none.
+// The earliest clock time after now of an unlocked, unmet Clock proof of an open outcome with no pending check, or the daily check
+// of one whose event cannot come again, for the engine's timer; null when none.
 export function proofClockDue(db, now = db.now()) {
   let at = null;
   for (const [outcome, lines] of db.proofLines()) {
     if (!open(db, outcome) || db.kv(PENDING + outcome) !== null) continue;
     for (const l of lines) {
-      const t = triggerOf(l), unlock = num(db.kv(UNLOCK + lid(outcome, l)));
-      if (!t?.clock || met(l) || unlock == null) continue;
-      const next = clockAt(t.clock, unlock, num(db.kv(LAST + lid(outcome, l))));
+      const t = triggerOf(l), unlock = num(db.kv(UNLOCK + lid(outcome, l))), last = num(db.kv(LAST + lid(outcome, l)));
+      if (!t || met(l) || unlock == null) continue;
+      const next = t.clock ? clockAt(t.clock, unlock, last) : last != null && spent(db, outcome, l) ? last + DAY : null;
+      if (next == null) continue;
       if (next > now && (at == null || next < at)) at = next;
     }
   }
