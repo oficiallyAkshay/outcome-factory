@@ -37,7 +37,8 @@ test('a job that keeps dying at start asks Try again or Drop it, and only Drop i
   assert.equal(db.runsIn('waiting').length, 1);
   assert.notEqual(db.ticket('T-1').stage, 'stopped', 'no Canceled before he answers');
   const q = db.openQuestion('T-1');
-  assert.match(q.body.text, /This keeps breaking: job .* died \d+ times before any step wrote/);
+  assert.match(q.body.text, /keeps failing: what next\?$/);
+  assert.match(q.body.evidence.join('\n'), /job .* died \d+ times before any step wrote/);
   assert.deepEqual(q.body.choices.map(c => c.label), ['Try again', 'Drop it']);
   assert.ok(answer(db, 'T-1', { round: q.round, choice: 'Drop it' }));
   await spin(() => db.runsIn('failed').length, START_FAILS + 3);
@@ -80,7 +81,8 @@ test('a run with no runbook asks; Try again asks again while it is missing; Drop
   assert.equal(db.run('r-1').state, 'waiting');
   assert.notEqual(db.ticket('N-1').stage, 'stopped');
   const q = db.openQuestion('N-1');
-  assert.match(q.body.text, /This keeps breaking: no runbook gone/);
+  assert.match(q.body.text, /keeps failing: what next\?$/);
+  assert.match(q.body.evidence.join('\n'), /no runbook gone/);
   assert.ok(answer(db, 'N-1', { round: q.round, choice: 'Try again' }));
   again(db, 'r-1');
   assert.equal((await executeRun(db, 'r-1', { runbooks: {} })).state, 'waiting');

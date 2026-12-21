@@ -144,7 +144,8 @@ test('a run that keeps breaking asks after its retries; outages and rate limits 
   assert.equal(retries, 3, 'three reruns with no question first');
   assert.equal(res.state, 'waiting');
   assert.notEqual(db.ticket('B-1').stage, 'stopped');
-  assert.match(db.openQuestion('B-1').body.text, /keeps breaking: the reply was cut short/);
+  assert.equal(db.openQuestion('B-1').body.text, 'A step of B-1 keeps failing: what next?');
+  assert.match(db.openQuestion('B-1').body.evidence.join('\n'), /the reply was cut short/);
 
   const run2 = start(db, 'B-2', crash);
   for (let i = 0; i < 5; i++) {
@@ -255,7 +256,7 @@ test('Try again on a wait whose redo count is spent runs a new agent round with 
   assert.equal(first.redo, 'make', 'the first failure takes the one redo');
   for (let i = 0; i < 4 && !db.openQuestion('W-1'); i++) await pass();
   const q1 = db.openQuestion('W-1');
-  assert.match(q1.body.text, /keeps breaking/, 'the redo count is spent: he is asked');
+  assert.match(q1.body.text, /keeps failing/, 'the redo count is spent: he is asked');
   const before = rounds;
   assert.ok(answer(db, 'W-1', { round: q1.round, choice: 'Try again', text: 'fix the blocker and try again' }));
   const res = await pass();
