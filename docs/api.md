@@ -151,8 +151,9 @@ a filing plan (`proofs` on a head) write through the same writer, and each refus
 are not filled, a `readOn` machine not in `filing.machines`, or a window with no reason, naming the fault.
 
 `GET /api/tickets/:id` gives each line its proof in one shape (`LineProof` in docs/openapi.json): `proof` (the typed proof, or null),
-`typedProof` (the view below, or null with no proof), `nextCheck` (ms: a clock proof's next scheduled time, else the next look of a
-line at wait; null for a met or locked line, an event proof, which is checked when its event comes, and a line with no look due),
+`typedProof` (the view below, or null with no proof), `nextCheck` (ms: the time of the proof's next check, `typedProof.next.at`; a
+line with no proof gives the next look of a line at wait; null for a met or locked line, an event proof, which is checked when its
+event comes, and a line with no look due),
 `parents` (the numbers of the lines its After row names; `[]` for none), `locked` and `waitsFor`. A line with no proof gives the same
 fields, empty. API 0.10.0 took off `samples` and `proofState`: the check-ins and the state are in `typedProof`.
 Each line of an outcome also carries `reason`, why nothing of it runs (src/filing-check.mjs), or null: `{ code: "not-filed", text }`
@@ -160,7 +161,16 @@ when no session ticket serves the line, or `{ code: "stream-off", stream, text }
 then carries it), or every open ticket of the line sits in a work stream that is off; `stream` is that work stream's id. An outcome
 that fails the filing check also carries `filing`: `{ text: "Not fully filed", lines }`, `lines` being the numbers of the lines at
 fault; null when it passes. A ticket that is not an outcome has neither field.
-`GET /api/tickets` keeps the plain line records, without `typedProof`, `nextCheck`, `parents`, `locked`, `waitsFor` and `reason`.
+`GET /api/tickets` gives each line with a proof what its card draws: `typedProof` (its state and reason, its lock with the ticket
+count, its newest 7 check-ins with their reasons, and `next`) and `nextCheck`, the same as `GET /api/tickets/:id` gives; it reads the
+check-ins and the scheduler's records of the whole list at once, so its store reads do not grow with the count of proof lines. A line
+with no proof keeps the plain line record. The list has no `parents`, `locked`, `waitsFor` or `reason` (the lock is in `typedProof`).
+`typedProof.next` is the line's next check by the proof scheduler's own rule (src/proof-schedule.mjs `nextCheckOf`), the one both routes
+use: null for a met or locked proof, else `{ kind, at, event?, line? }`. `kind` is `running` (its outcome's check holds the line now;
+`at` is when it was taken), `due` (due now and waiting for its outcome's check; `at` is the clock time it fell due, else now), `clock`
+(`at` is the next clock time, counted from the unlock and the last check, so every read gives the same time: a proof on every 60
+minutes checked 20 minutes ago is next checked in 40 minutes), `daily` (an event that cannot come again: `at` is a day after the last
+check) or `event` (`at` null; `event` is the event it waits for, and `line` the line a `proof-met` event names).
 Each ticket in the list also carries `heldBy`: `[{ id, lane, by }]`, the tickets that hold it with the work stream each sits in, so
 a graph draws a holder from another stream as a node and the hold as an edge (`by`: `blocker` for an open blocker, `question` for the
 ticket whose question a waiting run of it joined). Its `explain` is built from the engine's own fields: a held start names the pause
@@ -208,7 +218,7 @@ outcome with no pending check. No webhook or public address is needed; webhooks 
 
 **Edit a proof.** `GET /api/tickets/:id/lines/:line/proof` reads one line's typed proof (`:line` is its number or its key), and
 `PUT` with `{ "proof": <the whole typed proof>, "by": "owner" | "<agent name>" }` saves it through the one proof writer
-(src/proof-write.mjs). Both answer `{ line, key, proof, state, reason, lock, checkIns, edits }` (`TypedProofView` in docs/openapi.json).
+(src/proof-write.mjs). Both answer `{ line, key, proof, state, reason, lock, checkIns, edits, next }` (`TypedProofView` in docs/openapi.json).
 A save runs the filing check and answers 400 with code `proof_refused` and each fault in `details`, or `no_by` with no `by`. A
 loosening (a value meets the new target and not the old, a target of another kind or unit, a shorter window or no window) is taken
 only from the owner: from anyone else it answers 403 with code `owner_only`, and nothing is written; an agent may tighten. No check-in
