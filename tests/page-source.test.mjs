@@ -9,7 +9,7 @@ import { builtins } from '../src/steps.mjs';
 import { createApi } from '../src/api.mjs';
 import { open } from '../src/db.mjs';
 
-const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' }).trim();
+const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' }).trim();
 
 // A page repository: web/ at commit `before` (the old look), then `after` (the merged change).
 function pageRepo() {
