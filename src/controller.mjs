@@ -24,6 +24,7 @@ import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs
 import { waitsOnJoin, askFailure, holdFailure, heldFailure, failureAnswer } from './failure.mjs';
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
+import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
@@ -523,6 +524,12 @@ export function createController(db, cfg) {
     try { for (const d of scheduleProofs(db)) log(`${d.outcome} proof check due: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`); } catch (e) { log(`proofs not scheduled: ${e.message ?? e}`); }
     // Once, the open outcomes not fully filed when the engine stopped writing first tickets are named in one question (src/unstick.mjs).
     try { await bound(unfiledPass(db, adapters, rules)); } catch (e) { log(`unfiled outcomes not named: ${e.message ?? e}`); }
+    // The line links pass runs beside the tick, one outcome at a time, until every outcome of every work stream (open, or done in the
+    // last 30 days) has its After rows and blockers linked once (src/line-links.mjs).
+    if (!chores.has(LINKS_KEY) && adapters.agent?.complete && db.kv(LINKS_KEY) === null) {
+      chores.set(LINKS_KEY, lineLinksStep(db, adapters, { parentJob: adapters.tracker?.parentJob })
+        .then(o => o && db.wake(), e => log(`line links not made: ${e.message ?? e}`)).finally(() => chores.delete(LINKS_KEY)));
+    }
     db.setCapacityUntil(null);
     const wall = db.now(), m = mono();
     if (lastWall != null && (wall - lastWall) - (m - lastMono) > clockJump) {
