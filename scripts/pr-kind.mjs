@@ -61,14 +61,15 @@ export function noteGap(body, { taken = [] } = {}) {
   return null;
 }
 
+// What the gate check refuses in a body, in its own words, or null when it passes. The push check (scripts/prepush.mjs) uses it too.
+export function kindFault(body, { taken = [] } = {}) {
+  if (!kindOf(body)) return 'This pull request names no kind. Keep one line in its description: "Kind: feature" (it gives an app user or a developer using the public API more power) or "Kind: fix" (fixes and internal work).';
+  return noteGap(body, { taken });
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const kind = kindOf(process.env.PR_BODY);
-  if (!kind) {
-    console.error('This pull request names no kind. Keep one line in its description: "Kind: feature" (it gives an app user or a developer using the public API more power) or "Kind: fix" (fixes and internal work).');
-    process.exit(1);
-  }
   const feed = process.env.NOTES_FEED && existsSync(process.env.NOTES_FEED) ? JSON.parse(readFileSync(process.env.NOTES_FEED, 'utf8')) : null;
-  const gap = noteGap(process.env.PR_BODY, { taken: (feed?.entries ?? []).map(e => e.title).filter(Boolean) });
-  if (gap) { console.error(gap); process.exit(1); }
-  console.log(`kind: ${kind}`);
+  const fault = kindFault(process.env.PR_BODY, { taken: (feed?.entries ?? []).map(e => e.title).filter(Boolean) });
+  if (fault) { console.error(fault); process.exit(1); }
+  console.log(`kind: ${kindOf(process.env.PR_BODY)}`);
 }
