@@ -99,8 +99,8 @@ export function createController(db, cfg) {
   let wasPaused = paused, resumed = 0, ringsRead = false, moved = false;
   const pausedUntil = () => db.capacityUntil() ?? 0;
   // At start, every stored wait names what ends it, and a new engine version runs each step held on a failure once more (src/until.mjs).
-  try { const m = mendWaits(db, { version: cfg.version === undefined ? VERSION : cfg.version }); if (m.mended.length || m.rerun.length) log(`waits: ${m.mended.length} given a way out, ${m.rerun.length} held on a failure run again for this version`); }
-  catch (e) { log(`waits not mended: ${e.message ?? e}`); }
+  const mend = (() => { try { return mendWaits(db, { version: cfg.version === undefined ? VERSION : cfg.version }); } catch (e) { return { error: e.message ?? e, mended: [], rerun: [] }; } })();
+  if (mend.error || mend.mended.length || mend.rerun.length) log(mend.error ? `waits not mended: ${mend.error}` : `waits: ${mend.mended.length} given a way out, ${mend.rerun.length} held on a failure run again for this version`);
   const gate = cfg.onGate ?? (() => {});
   db.on('change', k => { if (k === 'gate') gate(); });
   const unswept = new Set(JSON.parse(db.meta('unswept') ?? '[]'));
