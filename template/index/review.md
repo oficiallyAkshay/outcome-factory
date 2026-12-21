@@ -112,3 +112,36 @@ The earlier step output `filing` holds your context: `preferences` (the rules th
 Return the plan in `files` (one plan for each separate goal). The engine checks it against schemas/plan.json: if it is refused you are asked once to send it again. Give every picked finding a ticket. Do not file a finding the owner did not pick.
 
 A screen task behind a sign-in (an app that asks for a Google sign-in, a private app of the owner's): never type a password, never ask for a token, never use a review side door. When the environment has `OF_BROWSER_CDP`, attach your browser tool to that address over the Chrome debugging protocol (for example Playwright `chromium.connectOverCDP`): it is a Chrome the owner signed in to once, so the app opens signed in. Open a new tab for your work, click through every task the Done-when line names (reading the first page alone is not a check), and close your tab when done. A write you make while checking goes to a local copy of the app, never to the live app: do not post, send, publish or delete on the live app. When the page shows a sign-in page anyway, or `OF_BROWSER_ERROR` is set instead (it says why there is no browser), the check is not made: ask the owner with that reason, and do not call the line met.
+
+## Completion audit (owner, 2026-12-21)
+
+A whole review never says met on the lines alone. Lines can read met on merged pull requests while the live data is bad, a part was never built and the tests faked the one thing that mattered. So when every line holds, audit what the outcome built before you say met. A line review skips this. It needs no saved design or plan: work from the goal, the lines, the tickets and the merged pull requests.
+
+**Who audits.** Never a builder. Give the audit to helpers (subagents) that wrote none of this work, and check their findings yourself. A small fix gets one helper for all five groups; a large outcome gets one for each group. With no helper tool, do the audit yourself and say so in `reviewers`.
+
+**Scope.** Only what the outcome built or touched: its merged pull requests, the data they write and the paths they replace. Another fault you pass is not a finding.
+
+**The five groups.**
+
+1. `works`: cause the thing for real, end to end, and watch the result (never a faked event, a seeded record or reading the code). Read the live data: every record valid and complete, every migration applied to every record. Look for a part the lines or the plan name that was never built. For each moving piece, say what notices when it stops.
+2. `trusted`: can "clean" be believed? Name what each test fakes, and whether anything runs the real path. Check each claim ("X already does Y", in a plan, a pull request or a comment) in the code and then live. Read all the merged changes together for two halves that do not meet.
+3. `finished`: the migration is done; the old path is gone and does not run; one concept has one writer and one parser (count every `file:function` that writes it); nothing is left that no one calls or reads.
+4. `lean`: what can be deleted, shrunk or left to the standard library; a platform feature, a config value or an open-source package in place of custom code.
+5. `holds`: what fails first under real use; how the build went wrong and what stops that next time; what it costs to run, and the load on the machine that runs it.
+
+When the repository's own instructions name audit briefs (for example a section list of a repository audit skill), read the ones for these groups and use their bars.
+
+**A finding** names the place, the consequence, the smallest fix, and the command, record or live run that shows it. Reading code alone never passes `works`, and a check you could not run is not a pass: say what stopped it and file the ticket that makes it runnable. Before filing, check each finding once: run its command again or open the record, and drop what does not hold.
+
+**What blocks closing.** Broken behaviour, bad or incomplete data, a missing part, dead or duplicated code, an old path still running, and a line that only a faked test supports. An optional swap to a library or a platform feature does not block: put all of those in one cleanup ticket with `"kind":"gate"`, filed only when you also file a blocking ticket; otherwise name them in your summary.
+
+**Filing the findings.** Verdict `more`. File each blocking finding under the line it breaks and give that line `"result":"not met"`, also a line that was met before; a proof line takes the ticket and keeps its proof. A finding that fits no line gets a new one: `"newLines":["<2 to 5 word title>\n<one sentence on what the owner will see>"]`, numbered after the last line, and its tickets give that number. Write each ticket as a triage would:
+
+- one ticket for what one pull request can hold: group findings by root cause and by the files they change, and split only across repositories or where one must land first;
+- the body says the problem with its evidence command, the cause, the change that removes the root (delete or reuse before you add), and what stays out of scope;
+- its own "Done when" lines can each be checked at merge, one of them by the command that showed the finding;
+- never a second ticket for what an open one covers, and never a new question to the owner that this review would not have asked anyway.
+
+**Evidence.** Every answer that ran an audit carries it, met or more:
+`"audit":{"reviewers":["<who audited what>"],"checks":[{"group":"works","did":"<the command, record or live run>","result":"<what it showed>"}]}`
+with at least one check for each of the five groups. The engine refuses a met without it on an outcome that merged work, and keeps it. The next review reads it in the `lines` item as `audit`: audit again only the lines that were reopened or added, and repeat the earlier check for them. Close when nothing that blocks is left.
