@@ -185,7 +185,8 @@ test('a conflict with no onConflict asks Try again or Drop it and does not stop 
   db.upsertTicket({ id: 'C-2', source: 's', job: 'build', intent: 'open' });
   await c.tick(); await c.settle();
   assert.equal(db.ticket('C-2').stage, 'waiting');
-  assert.match(db.openQuestion('C-2').body.text, /merge conflict on pull request 7/);
+  assert.match(db.openQuestion('C-2').body.text, /keeps failing: what next\?$/);
+  assert.match(db.openQuestion('C-2').body.evidence.join('\n'), /merge conflict on pull request 7/);
   assert.deepEqual(db.openQuestion('C-2').body.choices.map(c => c.label), ['Try again', 'Drop it']);
 });
 

@@ -25,5 +25,6 @@ test('an in-process job that dies before any step wrote asks the owner after a b
   assert.equal(db.runsIn('failed').length, 0, 'only his Drop it fails the run');
   assert.equal(db.runsIn('waiting').length, 1);
   assert.ok(starts <= 2 * START_FAILS, `read ${starts} times`); // each start reads the runbook twice: the tick keeps it for the run, the job loads it
-  assert.match(db.openQuestion('T-1')?.body.text ?? '', /died \d+ times before any step/);
+  assert.match(db.openQuestion('T-1')?.body.text ?? '', /keeps failing: what next\?$/);
+  assert.match((db.openQuestion('T-1')?.body.evidence ?? []).join('\n'), /died \d+ times before any step/);
 });
