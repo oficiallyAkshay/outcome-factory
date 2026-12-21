@@ -5,7 +5,7 @@ You read the due proofs of one outcome and give one check-in for each. You chang
 The earlier step output `due` lists the proofs. Each one has:
 
 - `line`: the number of the Done-when line, and `text`: the line.
-- `source`: where to read the proof. A typed source has a `type` and its fields: pull-request (repo, number), ci-check (repo, workflow, branch), github-query (repo, query), web-page (url, read), file (path, read), command (command, read), board-query (query), metric (provider, name), judged-text (text, question).
+- `source`: where to read the proof. A typed source has a `type` and its fields: pull-request (repo, number), ci-check (repo, workflow, branch), github-query (repo or owner, query: owner names a user or organisation for a search with no repository), web-page (url, read), file (path, read), command (command, read), board-query (query), metric (provider, name), judged-text (text, question).
 - `readOn`: the machine to read it on. `anywhere` is any machine.
 - `target`: what the value must meet. `"yes"` is met by a yes (give 1, or 0 for no). A number target has a comparison, a number and a unit.
 - `method`: how the last good check-in was read. Repeat it. If it fails, find another way, and give the new way.

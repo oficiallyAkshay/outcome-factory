@@ -143,3 +143,17 @@ test('locked wins; not met only once the due date passed', () => {
   assert.equal(proofState(p, [v(0, 1)], T0 + 2 * DAY, { due: T0 + DAY }).state, 'met', 'a met proof stays met');
   for (const old of ['late', 'failed', 'checking', 'needs proof']) assert.ok(!STATES.includes(old), old);
 });
+
+test('a github-query names a repository or an owner scope, never both, and with the engine\'s repositories given a bare unknown name is refused', () => {
+  const q = source => proof({ source: { type: 'github-query', query: 'is:pr user:someone', ...source } });
+  assert.deepEqual(fields(q({ owner: 'someone' })), [], 'an owner scope with no repository');
+  assert.deepEqual(fields(q({ owner: 'some-org', repo: 'some-org/app' })), ['source.owner'], 'not both');
+  assert.deepEqual(fields(q({})), ['source.repo'], 'one of them is needed');
+  assert.deepEqual(fields(q({ owner: 'someone/app' })), ['source.owner'], 'an owner is not owner/name');
+  assert.deepEqual(fields(q({ repo: 'a/b/c' })), ['source.repo']);
+  const known = source => proofFaults(q(source), { repos: ['web'] }).map(f => f.field);
+  assert.deepEqual(known({ repo: 'web' }), []);
+  assert.deepEqual(known({ repo: 'someone/app' }), []);
+  assert.deepEqual(known({ repo: 'someone' }), ['source.repo'], 'an unknown bare name');
+  assert.deepEqual(proofFaults(proof({ source: { type: 'pull-request', repo: 'nameless', number: 3 } }), { repos: ['web'] }).map(f => f.field), ['source.repo']);
+});

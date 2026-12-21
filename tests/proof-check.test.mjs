@@ -82,7 +82,7 @@ test('a named machine with no machines in the settings is a fault', async () => 
 test('reachOf reads each source type from this machine, read only', async () => {
   const fetch = async url => ({ status: url.includes('down') ? 404 : 200 });
   const files = new Set(['/home/u/log.txt', '/usr/bin/df']), exists = p => files.has(p);
-  const gh = async slug => (slug === 'me/secret' ? 'HTTP 404' : null);
+  const gh = async path => (['repos/me/secret', 'users/ghost-user'].includes(path) ? 'HTTP 404' : null);
   const reach = reachOf({ repos: { web: { github: 'me/web' } }, fetch, exists, gh, path: '/usr/bin', home: '/home/u' });
   const p = source => ({ source });
   assert.equal(await reach(p({ type: 'web-page', url: 'https://up.test/' })), null);
@@ -94,6 +94,8 @@ test('reachOf reads each source type from this machine, read only', async () => 
   assert.equal(await reach(p({ type: 'pull-request', repo: 'web', number: 1 })), null);
   assert.equal(await reach(p({ type: 'ci-check', repo: 'me/secret', workflow: 'ci', branch: 'main' })), 'the repository me/secret cannot be read: HTTP 404');
   assert.match(await reach(p({ type: 'github-query', repo: 'nameless', query: 'q' })), /not one of the engine's repositories/);
+  assert.equal(await reach(p({ type: 'github-query', owner: 'someone', query: 'is:pr user:someone' })), null, 'an owner scope is read as a user or organisation');
+  assert.equal(await reach(p({ type: 'github-query', owner: 'ghost-user', query: 'q' })), 'the owner ghost-user cannot be read: HTTP 404');
   assert.equal(await reach(p({ type: 'metric', provider: 'posthog', name: 'x' })), null);
   const boom = reachOf({ fetch: async () => { throw new Error('getaddrinfo ENOTFOUND gone.test'); } });
   assert.equal(await boom(p({ type: 'web-page', url: 'https://gone.test/' })), 'getaddrinfo ENOTFOUND gone.test');
@@ -114,4 +116,16 @@ test('outcome-factory proof audit prints the faults and the count as its last li
     assert.equal(out.at(-1), '2');
     assert.match(out[0], /^G\tline 1\twindow\.reason: missing.*\tfix: /);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a github-query proof scoped by an owner is written and audited with no fault; an unknown bare repository name is still refused', async () => {
+  const db = open(':memory:'), repos = ['web'];
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- Merged count [merged]\n- Owned repo [owned]' });
+  const q = source => ({ target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'days' }, source: { type: 'github-query', query: 'is:pr is:merged', ...source }, readOn: 'anywhere' });
+  writeProofs(db, 'G', [{ line: 1, proof: q({ owner: 'someone' }) }, { line: 2, proof: q({ repo: 'someone/app' }) }], { repos });
+  const gh = async () => null, reach = reachOf({ repos: { web: { github: 'me/web' } }, gh });
+  assert.deepEqual(await auditProofs(db, { repos, reach }), []);
+  assert.throws(() => writeProofs(db, 'G', [{ line: 2, proof: q({ repo: 'someone' }) }], { repos }), /source\.repo: "someone" is not one of the engine's repositories/);
+  db.setTypedProof('G', 2, q({ repo: 'someone' }));
+  assert.match(kinds(await auditProofs(db, { repos, reach })).join('\n'), /^G 2 source\.repo: "someone" is not one of the engine's repositories/);
 });
