@@ -19,14 +19,16 @@ export const rawBelow = (text, reports) => [text, '', 'Raw reports:', ...reports
 //  causes(f): what it fixes; an open fix ticket of one of them is reused. key(f): one filing, so the same finding files nothing twice.
 //  title(f), body(f): its text. repo(f): its repository, or null to take the one fileChild finds.
 export const FIXES = {
-  // A breaking step diagnosed as an engine cause (src/diagnose.mjs). Filed under the config's `filing.alarms` outcome.
+  // A breaking step diagnosed as an engine cause (src/diagnose.mjs). Filed under the outcome of the ticket that broke, on that ticket's
+  // own line, so the ticket waits on it inside its own outcome. The config's `filing.alarms` outcome is only the fallback, for a ticket
+  // under no open outcome. The causes are per outcome: a second outcome with the same fault files a fix of its own.
   engine: {
     trigger: 'a breaking step whose run record shows a fault in the engine or a runbook',
-    under: f => f.into.under,
-    line: () => null,
-    causes: f => [`diagnose:${f.found.kind}:${f.fault}`.slice(0, 400)],
+    under: f => f.under,
+    line: f => f.line ?? null,
+    causes: f => [`diagnose:${f.under}:${f.found.kind}:${f.fault}`.slice(0, 400)],
     key: f => `diagnose:${f.ticket}:${f.run}:${f.sid}:${f.found.kind}`,
-    repo: f => f.into.repo ?? null,
+    repo: f => f.into?.repo ?? null,
     title: f => `Fix the engine fault that stopped ${f.ticket}: ${f.found.kind}`,
     body: f => [`The engine diagnosed a breaking step of ${f.ticket} (run ${f.run}, step ${f.sid}) from its run record.`,
       `Cause: ${f.found.cause}`, `Error: ${String(f.error ?? '').slice(0, 1000)}`,

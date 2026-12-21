@@ -93,11 +93,12 @@ test('after the fix rounds run out, the diagnosis files a fix and the ticket wai
   await drive(db, run, engine);
   assert.equal(rounds, 3, 'the build and its two fix rounds');
   assert.equal(db.entries('S-1', 'question').length, 0, 'no question to the owner');
-  const fixes = db.tickets().filter(t => t.parent === 'FIXES');
-  assert.equal(fixes.length, 1, 'one fix ticket');
+  const fixes = db.tickets().filter(t => t.parent === 'O-1' && /^Fix the engine fault/.test(t.title));
+  assert.equal(fixes.length, 1, 'one fix ticket, under the outcome of the ticket that broke');
   assert.match(fixes[0].title, /checks-failed/);
   assert.match(fixes[0].body, /still failed after 2 fix rounds/);
-  assert.deepEqual(db.ticket('O-1').blockers, ['FIXES'], 'its outcome waits on the fix');
+  assert.deepEqual(db.ticket('S-1').blockers, [fixes[0].id], 'the ticket waits on the fix with a plain link');
+  assert.deepEqual(db.ticket('O-1').blockers ?? [], [], 'no outcome link');
 });
 
 // Replay of a live run: a feature build whose gate failed on its note (29 words; the most is 25). Its fix round wrote a

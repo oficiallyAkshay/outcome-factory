@@ -12,7 +12,7 @@ import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFault
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
-import { ringOf, ringText, waitLink } from './ring.mjs';
+import { planWait, applyMove } from './wait-link.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
@@ -509,22 +509,24 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${loose.join(', ')}, which no work stream runs`), { kind: 'fatal', shape: true }), rules.classes);
           }
           // A ticket it needs under another outcome links the two outcomes, so the whole outcome waits (src/ring.mjs waitLink); inside
-          // one outcome the ticket waits on it. Nor a wait that would make outcomes wait on each other (live, 2026-12-19: a run's wait
+          // one outcome the ticket waits on it. A nit under the fix outcome moves to the other outcome instead, and the link there is
+          // a ticket link (src/wait-link.mjs). Nor a wait that would make outcomes wait on each other (live, 2026-12-19: a run's wait
           // closed a ring across outcomes).
           let held = db.tickets();
-          const links = [];
+          const links = [], moves = [], home = rules.filing?.alarms?.under ?? adapters?.home ?? null;
           for (const b of on) {
-            const l = waitLink(held, ticket.id, b);
-            if ((held.find(x => x.id === l.waiter)?.blockers ?? []).includes(l.blocker)) { links.push(l); continue; }
-            const ring = ringOf(held, l.waiter, l.blocker);
-            if (ring) {
-              if (refuse(`wait-ring:${run}:${sid}`, `This ticket cannot wait on ${b}: ${ringText(ring)}, so neither could finish. The step that needs ${b} belongs under the later outcome: end with another status and say so, then send the whole RESULT line again.`)) { held = null; break; }
-              return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${b}, and ${ringText(ring)}`), { kind: 'fatal', shape: true }), rules.classes);
+            const p = planWait(db, held, home, ticket.id, b, { parentJob: adapters?.tracker?.parentJob });
+            if ((held.find(x => x.id === p.link.waiter)?.blockers ?? []).includes(p.link.blocker)) { links.push(p.link); continue; }
+            if (p.problem) {
+              if (refuse(`wait-ring:${run}:${sid}`, `This ticket cannot wait on ${b}: ${p.problem}, so neither could finish. The step that needs ${b} belongs under the later outcome: end with another status and say so, then send the whole RESULT line again.`)) { held = null; break; }
+              return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${b}, and ${p.problem}`), { kind: 'fatal', shape: true }), rules.classes);
             }
-            links.push(l);
-            held = held.map(x => (x.id === l.waiter ? { ...x, blockers: [...(x.blockers ?? []), l.blocker] } : x));
+            links.push(p.link);
+            if (p.move) moves.push(p.move);
+            held = p.after;
           }
           if (!held) continue;
+          for (const m of moves) await applyMove(db, adapters?.tracker, m, `${ticket.id} waits for ${on.join(', ')}`);
           for (const l of links) {
             const cur = db.ticket(l.waiter);
             if ((cur.blockers ?? []).includes(l.blocker)) continue;
@@ -532,7 +534,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] });
           }
           const whole = links.filter(l => l.waiter !== ticket.id).map(l => `${l.waiter} waits on ${l.blocker}`);
-          const outcomeNote = whole.length ? `. A ticket it needs sits under another outcome, so the whole outcome waits: ${[...new Set(whole)].join(', ')}` : '';
+          const outcomeNote = `${whole.length ? `. A ticket it needs sits under another outcome, so the whole outcome waits: ${[...new Set(whole)].join(', ')}` : ''}${moves.length ? `. ${moves.map(m => `${m.id} moved under ${m.to}`).join(', ')}, so the wait is a ticket link` : ''}`;
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `waits:${run}:${sid}`, body: { text: `Waits for ${on.join(', ')}${e.waiting.reason ? `: ${String(e.waiting.reason).slice(0, 500)}` : ''}${outcomeNote}` } });
           db.setStep(run, sid, 'done', { waitsOn: on, ...(whole.length ? { links } : {}) });
           return { state: 'withdrawn', step: sid, on };

@@ -504,8 +504,8 @@ export function createController(db, cfg) {
     if (moved) {
       moved = false;
       try {
-        const r = await bound(fixCrossings(db, adapters.tracker));
-        if (r.converted || r.skipped) log(`a move made links cross two outcomes: ${r.converted} turned into outcome links, ${r.skipped} kept (a loop)`);
+        const r = await bound(fixCrossings(db, adapters.tracker, rules.filing?.alarms?.under ?? adapters.home ?? null, adapters.tracker?.parentJob));
+        if (r.converted || r.moved || r.skipped) log(`a move made links cross two outcomes: ${r.converted} turned into outcome links, ${r.moved} nits moved, ${r.skipped} kept`);
         for (const f of r.failed) log(`${f.waiter} waits on ${f.blocker} not linked: ${f.error}`);
       } catch (e) { log(`crossing links not converted: ${e.message ?? e}`); }
     }

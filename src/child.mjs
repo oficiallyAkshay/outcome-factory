@@ -8,6 +8,7 @@ import { titleKeys, withKey, doneWhenDetail } from './stage.mjs';
 import { streamOf } from './lanes.mjs';
 import { ticketFaults, ENGINE_LINE_TICKET, ENGINE_ROLE, engineLine } from './filing-check.mjs';
 import { childRefusal } from './board-facts.mjs';
+import { planWait, applyMove } from './wait-link.mjs';
 
 // A stop raises its question on the parent.
 // A child ticket goes to the tracker, which is private: with screen.tracker false (the owner's tracker) its words are not screened.
@@ -43,7 +44,8 @@ export async function fileChild(db, adapters, parent, spec) {
   // under: where the ticket sits in the tracker when that is not `parent` (a filed outcome placed beside its source has the source's
   // parent, or none). The 'made' record and the team still come from `parent`.
   // closed: why this child may go under a closed ticket that is no outcome (a revert undoes a fix where the fix sits).
-  const { key, under, closed: closedOk, session = false, ...t } = spec;
+  const { key, under, closed: closedOk, session = false, home: homeOf, ...t } = spec;
+  const home = homeOf ?? adapters.home ?? null; // the fix outcome (config filing.alarms.under): a wait that would cross it moves the nit instead (src/wait-link.mjs)
   const place = under === undefined ? parent : under;
   const had = key && db.entries(parent, 'made').find(e => e.key === key);
   if (had) return had.body.id;
@@ -96,11 +98,12 @@ export async function fileChild(db, adapters, parent, spec) {
       return !ring;
     });
     t.blockers = [...new Set(t.blockers.flatMap(b => {
-      const link = crossingOf(all, '\0new', b, head);
+      const link = crossingOf(all, '\0new', b, head), nit = link && home && (link.waiter === home || link.blocker === home);
       if (!link) return [b];
-      rings.push(`${crossingText('this ticket', b, link).replaceAll('\0new', 'this ticket')}: the engine puts that link on`);
+      rings.push(nit ? `this ticket and ${b} sit under different outcomes, and ${home} never takes an outcome link: the ticket under ${home} moves to the other outcome`
+        : `${crossingText('this ticket', b, link).replaceAll('\0new', 'this ticket')}: the engine puts that link on`);
       if (link.waiter === '\0new') return [link.blocker];
-      lifts.push(link);
+      lifts.push(nit ? { ...link, to: b } : link);
       return [];
     }))];
   }
@@ -117,6 +120,15 @@ export async function fileChild(db, adapters, parent, spec) {
     if (key && parent && !db.entries(parent, 'made').some(e => e.key === key)) db.addEntry({ ticket: parent, kind: 'made', key, body: { id: made.id } });
   });
   for (const l of lifts) {
+    if (l.to) { // a nit moves to the other outcome and the wait is a ticket link there (src/wait-link.mjs)
+      const p = planWait(db, db.tickets(), home, made.id, l.to, { parentJob: adapters.tracker?.parentJob }), at = db.ticket(p.link.waiter);
+      if ((at.blockers ?? []).includes(p.link.blocker)) continue;
+      if (p.problem) { db.addEntry({ ticket: made.id, kind: 'finding', key: `ring:${made.id}:${p.link.waiter}:${p.link.blocker}`, body: { error: `${p.link.waiter} not linked to wait on ${p.link.blocker}: ${p.problem}` } }); continue; }
+      if (p.move) await applyMove(db, adapters.tracker, p.move, `${p.link.waiter} waits on ${p.link.blocker}`);
+      await adapters.tracker.block?.(p.link.blocker, p.link.waiter);
+      db.upsertTicket({ id: at.id, source: at.source, blockers: [...(at.blockers ?? []), p.link.blocker] });
+      continue;
+    }
     const cur = db.ticket(l.waiter);
     if (!cur || (cur.blockers ?? []).includes(l.blocker)) continue;
     const ring = ringOf(db.tickets(), l.waiter, l.blocker);

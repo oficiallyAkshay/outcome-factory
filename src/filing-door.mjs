@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { checkFiling } from './filing-check.mjs';
 import { fileChild } from './child.mjs';
-import { crossingOf } from './ring.mjs';
+import { crossingOf, crossingAdvice } from './ring.mjs';
 import { headBody, doneSection } from './outcome-file.mjs';
 import { proofsFaults, writeProofs } from './proof-write.mjs';
 import { privateWords, screenText } from './screen.mjs';
@@ -17,7 +17,8 @@ import { ended, isGate, isOpenOutcome, holdsAsBlocker } from './board-facts.mjs'
 export { isOpenOutcome };
 
 // A fate says what the new outcome does with another open outcome of its work stream: keep (they do not touch), blocks (the new
-// outcome waits on it) or waits (it waits on the new outcome).
+// outcome waits on it) or waits (it waits on the new outcome). The fix outcome (config filing.alarms.under) takes only keep: it never
+// takes an outcome link.
 export const FATES = ['keep', 'blocks', 'waits'];
 // The ids the check reads the plan under, before anything has a tracker id.
 export const PLAN_OUTCOME = 'plan:outcome';
@@ -78,7 +79,7 @@ function order(tickets, fault) {
 //  - repos, labels, team: as the filing check reads them. screen: the config's screen rules. machines: the config's filing.machines,
 //    the machines a typed proof may be read on (src/proof-write.mjs).
 // Returns { key, ok, faults, notes, shaped, order }.
-export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines } = {}) {
+export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines, home: fixHome = null } = {}) {
   const key = planKey(plan), p = shapePlan(plan), extra = [];
   const fault = (ticket, rule, text) => extra.push({ ticket, rule, text });
   // A proof is a typed record on its line (outcome.proofs: [{ line, proof }]), checked by the one proof writer's rule.
@@ -110,7 +111,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   // A plan ticket that waits on an open ticket under another outcome is refused: the outcomes link instead (src/ring.mjs crossingOf).
   const every = [...db.tickets().filter(x => x.id !== outcome.id), outcome, ...tickets], crossing = (w, b) => crossingOf(every, w, b, x => x.id === outcome.id);
   // Into an open outcome: its own filing faults are not this plan's, so only the faults of the plan's tickets count.
-  const all = checkFiling(outcome, home ? [...db.children(home.id), ...tickets] : tickets, { streamOf, repos, labels, team, crossing });
+  const all = checkFiling(outcome, home ? [...db.children(home.id), ...tickets] : tickets, { streamOf, repos, labels, team, crossing, home: fixHome });
   const mine = new Set(tickets.map(t => t.id));
   const checked = home ? { faults: all.faults.filter(f => mine.has(f.ticket)), notes: all.notes.filter(n => mine.has(n.ticket)) } : all;
   // The fates: each named fate names an open outcome; another open outcome of the work stream with none is kept (defaulted).
@@ -119,6 +120,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
     const t = db.ticket(f.outcome);
     if (!FATES.includes(f.fate)) fault(PLAN_OUTCOME, 'fate', `the fate of ${f.outcome || '(no outcome)'} is "${f.fate}": give one of ${FATES.join(', ')}`);
     else if (!isOpenOutcome(db, t, parentJob)) fault(PLAN_OUTCOME, 'fate', `${f.outcome || '(no outcome)'} is no open outcome`);
+    else if (fixHome && f.outcome === fixHome && f.fate !== 'keep') fault(PLAN_OUTCOME, 'fate', `the fate of ${f.outcome} is "${f.fate}": ${crossingAdvice({ waiter: PLAN_OUTCOME, blocker: f.outcome }, fixHome)}`);
     else fated.set(f.outcome, f.fate);
   }
   const filed = db.kv(`filing:${key}:outcome`); // this plan's own outcome, from an earlier send
