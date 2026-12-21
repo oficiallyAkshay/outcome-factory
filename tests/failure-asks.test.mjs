@@ -134,8 +134,14 @@ test('a run that keeps breaking asks after its retries; outages and rate limits 
   const short = await executeRun(db, run, { runbooks: { crash }, policy: { transientTries: 2 }, code: { push: () => { throw Object.assign(new Error('the reply was cut short'), { kind: 'transient' }); } } });
   assert.equal(short.kind, 'transient', 'the first short fault is a retry');
   assert.equal(db.openQuestion('B-1'), null);
-  again(db, run);
-  const res = await executeRun(db, run, { runbooks: { crash }, policy: { transientTries: 2 }, code: { push: () => { throw Object.assign(new Error('the reply was cut short'), { kind: 'transient' }); } } });
+  // Its short-fault tries spent, the break has no cause found: the step runs again limits.unknownTries times, then asks (no fix outcome here).
+  let res, retries = 0;
+  for (let i = 0; i < 20 && !db.openQuestion('B-1'); i++) {
+    again(db, run);
+    res = await executeRun(db, run, { runbooks: { crash }, policy: { transientTries: 2 }, code: { push: () => { throw Object.assign(new Error('the reply was cut short'), { kind: 'transient' }); } } });
+    if (res.kind === 'retry') retries++;
+  }
+  assert.equal(retries, 3, 'three reruns with no question first');
   assert.equal(res.state, 'waiting');
   assert.notEqual(db.ticket('B-1').stage, 'stopped');
   assert.match(db.openQuestion('B-1').body.text, /keeps breaking: the reply was cut short/);
@@ -156,17 +162,18 @@ test('the same fault on three tickets makes one question, and its answer applies
   const ran = [];
   // The same error word for word: a text that differs only in a number is another break (OSS-3451).
   const code = { push: ({ ticket }) => { ran.push(ticket.id); if (broken) throw new Error('step cut off 3 times'); return 'ok'; } };
-  for (const r of runs) assert.equal((await executeRun(db, r, { runbooks: { crash }, code })).state, 'waiting');
+  const policy = { unknownTries: 0 }; // the shared question itself: the reruns of a break with no cause found are off
+  for (const r of runs) assert.equal((await executeRun(db, r, { runbooks: { crash }, code, policy })).state, 'waiting');
   assert.equal(db.openQuestionIds().length, 1, 'one question');
   assert.equal(db.openQuestionIds()[0], 'C-1');
   for (const id of ['C-2', 'C-3']) assert.notEqual(db.ticket(id).stage, 'stopped');
   // Before the answer the joined runs only wait.
   again(db, runs[1]);
-  assert.equal((await executeRun(db, runs[1], { runbooks: { crash }, code })).state, 'waiting');
+  assert.equal((await executeRun(db, runs[1], { runbooks: { crash }, code, policy })).state, 'waiting');
   assert.equal(ran.length, 3);
   assert.ok(answer(db, 'C-1', { round: db.openQuestion('C-1').round, choice: 'Try again' }));
   broken = false;
-  for (const r of runs) { if (db.run(r).state === 'waiting') again(db, r); assert.equal((await executeRun(db, r, { runbooks: { crash }, code })).state, 'done'); }
+  for (const r of runs) { if (db.run(r).state === 'waiting') again(db, r); assert.equal((await executeRun(db, r, { runbooks: { crash }, code, policy })).state, 'done'); }
   assert.deepEqual(ran.slice(3).sort(), ['C-1', 'C-2', 'C-3']);
 });
 
@@ -174,10 +181,10 @@ test('Drop it on the shared question stops every ticket it holds', async () => {
   const db = open(':memory:');
   const runs = ['D-1', 'D-2', 'D-3'].map(id => start(db, id, crash));
   // A crash, not a RESULT line of the wrong shape: a shape fault is the agent's own and never shares a question.
-  const code = { push: () => { throw new Error('step cut off 3 times'); } };
-  for (const r of runs) await executeRun(db, r, { runbooks: { crash }, code });
+  const code = { push: () => { throw new Error('step cut off 3 times'); } }, policy = { unknownTries: 0 };
+  for (const r of runs) await executeRun(db, r, { runbooks: { crash }, code, policy });
   assert.ok(answer(db, 'D-1', { round: db.openQuestion('D-1').round, choice: 'Drop it' }));
-  for (const r of runs) { again(db, r); assert.equal((await executeRun(db, r, { runbooks: { crash }, code })).state, 'failed'); }
+  for (const r of runs) { again(db, r); assert.equal((await executeRun(db, r, { runbooks: { crash }, code, policy })).state, 'failed'); }
   assert.deepEqual(['D-1', 'D-2', 'D-3'].map(id => db.ticket(id).stage), ['stopped', 'stopped', 'stopped']);
 });
 
@@ -193,7 +200,7 @@ test('the controller holds the joined runs until the shared question is answered
   const db = open(':memory:');
   let broken = true;
   const ran = [];
-  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 3 }], slots: 3, runbooks: { crash }, code: { push: ({ ticket }) => { ran.push(ticket.id); if (broken) throw new Error('disk image is malformed in worktree'); return 'ok'; } } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 3 }], slots: 3, runbooks: { crash }, policy: { unknownTries: 0 }, code: { push: ({ ticket }) => { ran.push(ticket.id); if (broken) throw new Error('disk image is malformed in worktree'); return 'ok'; } } });
   for (const id of ['F-1', 'F-2', 'F-3']) db.upsertTicket(T(id, 'crash'));
   await c.tick(); await c.settle();
   assert.equal(ran.length, 3);
@@ -388,7 +395,7 @@ test('a held failure ask whose step is then done is never asked again on the tic
   let broken = true;
   const forRun = db.forRun.bind(db);
   db.forRun = (...a) => { const h = forRun(...a); h.openQuestion = (...b) => { if (broken) throw new Error('the questions table refused the write'); return db.openQuestion(...b); }; return h; };
-  await executeRun(db, run, { runbooks: { one }, code: { a: () => { throw new Error('disk image is malformed in worktree'); } } });
+  await executeRun(db, run, { runbooks: { one }, policy: { unknownTries: 0 }, code: { a: () => { throw new Error('disk image is malformed in worktree'); } } });
   assert.equal(db.alarms().filter(a => a.key === `engine:ask:${run}`).length, 1, 'the ask is held with one alarm');
   assert.ok(db.waitingStep(run)?.output?.failure, 'the failure ask is pending');
   broken = false;

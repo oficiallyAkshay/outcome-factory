@@ -60,6 +60,9 @@ export const NO_CHANGE = 'no-change';
 // armMerge's answer when the repo allows no auto-merge and checks still run: the merged wait merges once they pass.
 export const MERGE_LATER = 'merge-when-green';
 
+// The host's answer to a rerun of a check run that is still running ("This workflow is already running", "cannot be rerun: it is in progress").
+const ALREADY_RUNNING = /already running|cannot be rerun[^\n]*\b(?:in progress|running)\b/i;
+
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
@@ -83,6 +86,11 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     }
   };
   const json = async (...a) => JSON.parse((await gh(...a)) || 'null');
+  // A rerun the host refuses because the run is already running is a rerun that worked: the checks are running again.
+  const rerunRun = async id => {
+    try { await gh('run', 'rerun', id, '--failed'); }
+    catch (e) { if (!ALREADY_RUNNING.test(String(e?.message ?? e))) throw e; }
+  };
   const required = (rollup = []) => (requiredCheck ? (rollup ?? []).filter(c => (c.name ?? c.context) === requiredCheck) : rollup);
   const api = `repos/${repo ?? '{owner}/{repo}'}`;
   // Whether the commit holds a workflow that runs on a pull request: its checks are still to come while none has reported.
@@ -339,7 +347,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
       const { failing } = summarizeChecks(rollup);
       const runs = new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean));
-      for (const id of runs) await gh('run', 'rerun', id, '--failed');
+      for (const id of runs) await rerunRun(id);
     },
     async ciUsage(number) {
       const head = (await json('pr', 'view', String(number), '--json', 'headRefOid'))?.headRefOid;
@@ -444,7 +452,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     },
     async rerun(detailsUrl) {
       const id = runIdOf(String(detailsUrl));
-      if (id) await gh('run', 'rerun', id, '--failed');
+      if (id) await rerunRun(id);
     },
     async disarmMerge(number) {
       try { const pr = await this.pr(number); if (pr?.state && pr.state !== 'open') return; } catch { /* read failed: try the disarm itself */ }

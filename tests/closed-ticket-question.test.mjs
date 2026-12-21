@@ -186,7 +186,8 @@ const broke = { save: () => { throw Object.assign(new Error('RESULT line is not 
 async function brokenReport(db, id, n = 1) {
   const run = `r-${id}#report-${n}`;
   assert.ok(db.startRun({ id: run, ticket: id, job: 'report', lane: 'main', runbook: bundleOf({ report }, 'report') }));
-  assert.equal((await executeRun(db, run, { runbooks: { report }, code: broke })).state, 'waiting');
+  // The question itself is the subject: the reruns of a break with no cause found are off.
+  assert.equal((await executeRun(db, run, { runbooks: { report }, code: broke, policy: { unknownTries: 0 } })).state, 'waiting');
   assert.match(db.openQuestion(id).body.text, /keeps breaking/i);
   return { run, round: db.openQuestion(id).round };
 }

@@ -767,6 +767,24 @@ async function actOn(db, { ticket, run, sid, error, runbook, found }, adapters, 
   return fix ? { state: 'withdrawn', step: sid, on: [fix] } : null;
 }
 
+// A break with no cause found (diagnose gives null) runs its step again unknownTries times (limits.unknownTries, 0 asks at once), each after a longer wait, with no question
+// (owner, 2026-12-21: 64 such questions in 14 days, never one Drop it). The count is kept for the run and the step. After the last, it
+// is an engine cause: { found } goes to actOn, which files one fix (fileFix) or, with no place to file, asks. Still asked at once: the
+// agent's own "could not finish" (failed), the agent's answer of the wrong shape after its send-back (shape), and an outbound screen
+// stop the owner answered Stop. Returns { res } for a retry.
+const OWNER_STOP = /^outbound screen refused: [\s\S]*the owner refused/;
+function unknownFault(db, { ticket, run, sid, error, failed, shape }, policy) {
+  if (failed || shape || OWNER_STOP.test(String(error ?? ''))) return null;
+  const prefix = `unknown:${run}:${sid}:`, n = db.keyed(prefix).length;
+  if (n >= (policy.unknownTries ?? DEFAULT_POLICY.unknownTries)) return { found: { where: 'engine', kind: 'unknown', cause: `The step broke ${n + 1} times and its run record shows no cause. It ran again ${n} times, each after a longer wait, and broke the same way` } };
+  const retryAt = db.now() + backoff(n + 1, policy.stepBackoff, policy.stepBackoffMax);
+  db.tx(() => {
+    db.addEntry({ ticket, kind: 'finding', key: `${prefix}${n + 1}`, body: { run, step: sid, error: String(error ?? '').slice(0, 2000), retryAt } });
+    db.setStep(run, sid, 'waiting', { retryAt, kind: 'retry', retry: n + 1, error: String(error ?? '') });
+  });
+  return { res: { state: 'waiting', step: sid, retryAt, kind: 'retry' } };
+}
+
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction. Only a cancel ends as cancelled:
 // any other move applies to a running run in the same statement, so a cancel that lands after the last check is never turned back.
 export function finishRun(db, id, state) {
@@ -835,8 +853,11 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
       // The break is diagnosed from the run's record first (src/diagnose.mjs): an engine cause files a fix and waits on it, a known
       // fix runs, and only a cause in his classes, or none found, asks him; his question names the cause.
       const at = { ticket: ticket.id, run: runId, sid, error: res.error, kind: res.kind, class: res.class, failed: res.failed, shape: res.shape };
-      const found = diagnose(db, at);
-      res = (found && await actOn(db, { ...at, runbook, found }, adapters, engine.rules))
+      // No cause found: the step runs again after a growing wait, and after unknownTries the fault files a fix like an engine cause.
+      let found = diagnose(db, at);
+      const again = found ? null : unknownFault(db, at, engine.policy ?? DEFAULT_POLICY);
+      found ??= again?.found ?? null;
+      res = again?.res ?? (found && await actOn(db, { ...at, runbook, found }, adapters, engine.rules))
         ?? await askFailure(db, { ...at, cause: found?.cause }, adapters, engine.rules);
     }
   } catch (e) {
