@@ -136,7 +136,7 @@ export async function runCanary(repo, { github = canaryRepo(repo), poll = github
 // One real build ticket in the throwaway repository ends a run, closes a ticket, merges a pull request and runs CI. api(method, path,
 // body) calls the serving engine (it finds the engine again after a restart).
 export const LIVE_LIMIT_MS = 120_000;
-export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System', github = canaryRepo(repo), every = 10_000, limit = LIVE_LIMIT_MS, patience = 45 * 60_000, now = () => Date.now(), log = () => {}, sleep = pause } = {}) {
+export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System', github = canaryRepo(repo), every = 10_000, limit = LIVE_LIMIT_MS, patience = 45 * 60_000, now = () => Date.now(), log = () => {}, sleep = pause, restart = true, park = false } = {}) {
   const base = await github.ready();
   // A stream that is off builds nothing and skips every check: say so before anything is filed.
   const lane = (await api('GET', '/api/lanes')).lanes?.find(l => l.id === stream);
@@ -197,17 +197,35 @@ export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System',
     try {
       await github.release();
       await until(async () => (await checkIns('off')).some(c => c.skipped), limit);
-      await api('POST', '/api/engine/restart', {});
-      await sleep(every * 2);
+      if (restart) { await api('POST', '/api/engine/restart', {}); await sleep(every * 2); }
     } finally {
       await until(() => api('POST', `/api/lanes/${stream}`, { mode: 'live' }).then(() => true, () => false), limit * 3);
       on = now();
     }
     await until(async () => (await readings('off')).length, limit);
     await sleep(every);
-    await one('release while the stream was off, after an engine restart', 'off', on);
+    await one(`release while the stream was off${restart ? ', after an engine restart' : ''}`, 'off', on);
   }
+  // The test outcome goes to the tracker's Backlog, so nothing is built or reviewed under it again.
+  if (park) await api('PUT', `/api/tickets/${id}/sign`, { signed: true });
   return results;
+}
+
+// The canary once after each engine update ("proofCanary" in the config): no restart, its outcome parked, an alarm names what
+// failed. A stream that is off is left alone and tried again at the next start.
+export async function canaryAfterUpdate(db, { repo, stream = 'OF-System' }, version, { api, repoName, run = runLiveCanary, log = () => {} }) {
+  const KEY = 'proofcanary:version';
+  if (db.kv(KEY) === version) return null;
+  if ((await api('GET', '/api/lanes')).lanes?.find(l => l.id === stream)?.mode !== 'live') return null;
+  db.kv(KEY, version); // once for each version, also when it fails
+  let text = null;
+  try {
+    const bad = (await run(repo, { api, repoName, stream, log, restart: false, park: true })).filter(r => !r.ok && !r.skipped);
+    if (bad.length) text = `The proof canary failed after the update to ${version}: ${bad.map(r => r.name).join(', ')}.`;
+  } catch (e) { text = `The proof canary did not run after the update to ${version}: ${String(e.message ?? e).slice(0, 200)}`; }
+  db.clearAlarm('proof-canary');
+  if (text) db.alarm({ key: 'proof-canary', text });
+  return text;
 }
 
 export const canaryLines = results => [...results.map(r => `${r.skipped ? 'skip' : r.ok ? 'pass' : 'fail'}\t${r.name}\t${r.readings} reading${r.readings === 1 ? '' : 's'}${r.seconds == null ? '' : `\t${r.seconds} s`}`),

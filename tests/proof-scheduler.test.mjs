@@ -125,14 +125,14 @@ test('a proof with a lock and a "proof met" trigger waits for the later of the t
 });
 
 test('an outcome has at most one pending check: a clock due again while it is pending adds nothing', () => {
-  const { db, clock, pass } = install(['Clock every 1 hours', 'Event pr-merged']);
+  const { db, clock, pass } = install(['Clock every 10 minutes', 'Event pr-merged']);
   assert.deepEqual(pass(), [], 'the first pass records the unlock');
-  clock.now += HOUR;
+  clock.now += 10 * MIN;
   assert.deepEqual(pass(), [[1]]);
   clock.now += 3 * HOUR;
   db.addEvent({ key: 'm', source: 'github', type: 'pr.merged', ticket: 'G-2' });
   assert.deepEqual(pass(), [], 'pending: nothing is added');
-  assert.deepEqual(dueProofs(db), [{ outcome: 'G', at: T0 + HOUR, lines: [1] }]);
+  assert.deepEqual(dueProofs(db), [{ outcome: 'G', at: T0 + 10 * MIN, lines: [1] }]);
   checkEnded(db, 'G');
   assert.deepEqual(pass(), [[1, 2]], 'the check ended: what fell due meanwhile is one new check');
   assert.equal(dueProofs(db).length, 1);
@@ -185,11 +185,29 @@ test('a chained proof missed once, then locked by a ticket another step filed, i
   assert.deepEqual(pass(), [[2]], 'its event cannot come again: checked again one day later');
 });
 
-test('a proof never checked whose event has not come waits for it, also after a lock opens', () => {
+test('a proof never checked is read once, half an hour after it unlocks, for an event that came before anyone listened', () => {
   const { db, clock, pass } = install(['Event ci-finished', 'Event proof-met:line-1'], { locked: [2] });
   assert.deepEqual(pass(), []);
   db.upsertTicket({ id: 'G-2', source: 's', parent: 'G', line: 2, job: 'build', title: 'Build line 2', intent: 'closed' });
+  clock.now += MIN;
+  assert.deepEqual(pass(), [], 'its event may still be on the way');
+  assert.equal(proofClockDue(db, clock.now), T0 + 30 * MIN, 'the timer wakes for the first reading');
+  clock.now = T0 + 30 * MIN;
+  assert.deepEqual(pass(), [[1]], 'read once; a "proof met" line waits for its line');
+  checkEnded(db, 'G');
   clock.now += 2 * DAY;
-  assert.deepEqual(pass(), [], 'never checked, and line 1 is not met');
-  assert.equal(proofClockDue(db, clock.now), null);
+  assert.deepEqual(pass(), [], 'then only its event wakes it');
+});
+
+test('a release or CI proof that nothing can emit is read once a day', () => {
+  for (const [event, kept] of [['release-published', []], ['release-published', ['release']]]) {
+    const { db, clock, pass } = install([`Event ${event}`]);
+    db.kv('ghpoll:repos', JSON.stringify({ r: 'o/r' }));
+    db.kv(`ghpoll:o/r ${event}`, JSON.stringify({ since: 0, etag: null, seen: kept }));
+    pass(); clock.now += 30 * MIN;
+    assert.deepEqual(pass(), [[1]]);
+    checkEnded(db, 'G');
+    clock.now += DAY;
+    assert.deepEqual(pass(), kept.length ? [] : [[1]], kept.length ? 'a repository that releases is waited for' : 'no release at all: read daily');
+  }
 });

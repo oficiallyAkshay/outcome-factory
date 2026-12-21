@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { githubPoll, watched } from '../src/github-poll.mjs';
 import { scratch } from '../src/proof-scenarios.mjs';
 import { tellStuckProofs } from '../src/proof-schedule.mjs';
-import { runCanary, runLiveCanary, canaryLines } from '../src/proof-canary.mjs';
+import { githubHook } from '../adapters/github.mjs';
+import { runCanary, runLiveCanary, canaryAfterUpdate, canaryLines } from '../src/proof-canary.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const on = (event, repo) => ({ target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'event', event },
@@ -69,6 +70,31 @@ test('an event of a stream that is off is read once when the stream turns on', a
   assert.equal(w.db.checkIns('G', 1).map(c => c.skipped).join(), 'stream paused');
   await w.later(MIN);
   assert.equal(w.db.checkIns('G', 1).length, 1, 'no second skip while it stays off');
+  w.db.close();
+});
+
+test('a run that arrived by the webhook is not stored again by the poll', async () => {
+  const gh = github();
+  const w = scratch({ lines: ['CI is green [a]'], proofs: { 1: on('ci-finished', 'o/a') }, read: () => ({ value: 1 }), clock: { get now() { return Date.now(); } } });
+  await w.pass();
+  gh.run('o/a', 9, 'main');
+  const hooked = githubHook().event({ action: 'completed', repository: { full_name: 'o/a' }, workflow_run: gh.of('o/a').runs[0] }, { headers: { 'x-github-event': 'workflow_run' } });
+  assert.ok(w.db.addEvent(hooked));
+  assert.equal(await poller(gh)(w.db).pass(), 0);
+  w.db.close();
+});
+
+test('the canary runs once for each engine version, parks its outcome and alarms on a failed line', async () => {
+  const w = scratch({ lines: ['A releases [a]'], proofs: {}, read: () => ({ value: 1 }) }), ran = [];
+  let mode = 'off';
+  const go = version => canaryAfterUpdate(w.db, { repo: 'o/t' }, version, { api: async () => ({ lanes: [{ id: 'OF-System', mode }] }), repoName: 't',
+    run: async (repo, o) => { ran.push([version, o.restart, o.park]); return [{ name: 'release published', ok: false }]; } });
+  assert.equal(await go('1'), null, 'a stream that is off is tried again later');
+  mode = 'live';
+  assert.match(await go('1'), /release published/);
+  assert.equal(await go('1'), null);
+  assert.deepEqual(ran, [['1', false, true]]);
+  assert.ok(w.db.alarms().some(a => a.key === 'proof-canary'));
   w.db.close();
 });
 

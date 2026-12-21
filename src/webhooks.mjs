@@ -20,7 +20,7 @@ export async function register(cfg, { tracker, run = exec, secret = () => random
     if (!github) continue;
     s.github ??= secret();
     // The secret goes in on stdin: a command line shows in `ps`.
-    await run('gh', ['api', `repos/${github}/hooks`, '--method', 'POST', '--input', '-'], { input: JSON.stringify({ name: 'web', config: { url: `${base}/hooks/github`, content_type: 'json', secret: s.github }, events: ['pull_request', 'check_run'] }) });
+    await run('gh', ['api', `repos/${github}/hooks`, '--method', 'POST', '--input', '-'], { input: JSON.stringify({ name: 'web', config: { url: `${base}/hooks/github`, content_type: 'json', secret: s.github }, events: ['pull_request', 'workflow_run', 'release'] }) });
     made.push(github);
   }
   mkdirSync(dirname(cfg.db), { recursive: true });

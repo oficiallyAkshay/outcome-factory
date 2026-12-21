@@ -3,8 +3,8 @@
 // conditional (ETag): an unchanged list answers 304, which does not count against the hourly allowance. The token is the `gh` one,
 // which the agents share, so the poll slows when the allowance runs low.
 import { exec } from '../adapters/exec.mjs';
-import { ticketOf } from '../adapters/github.mjs';
-import { triggerOf, proofRepos, SKEW, countingFrom, repoNames, keepRepoNames, GITHUB_EVENTS } from './proof-schedule.mjs';
+import { ticketOf, prEvent, runEvent, releaseEvent } from '../adapters/github.mjs';
+import { triggerOf, proofRepos, SKEW, countingFrom, repoNames, keepRepoNames, GITHUB_EVENTS, workflowNames } from './proof-schedule.mjs';
 
 export const SLOW_BELOW = 1500, STOP_BELOW = 500, SLOW_EVERY = 4;
 
@@ -14,16 +14,15 @@ const PATHS = {
   'release-published': 'releases?per_page=10',
 };
 
-// Each list's items as events: { at (when it happened), event }.
+// Each list's items as events. A list also says what can emit one (`seen`): no release at all, or the workflows that ran lately.
 const READ = {
-  'pr-merged': (body, repo, ticket) => body.filter(p => p.merged_at).map(p => ({ at: Date.parse(p.merged_at), event: {
-    key: `github:${repo}#${p.number}:merged`, type: 'pr.merged', ticket: ticket(p.head?.ref, p.title),
-    payload: { repo, number: p.number, sha: p.merge_commit_sha, branch: p.head?.ref, url: p.html_url } } })),
-  'ci-finished': (body, repo, ticket) => (body.workflow_runs ?? []).map(r => ({ at: Date.parse(r.updated_at), event: {
-    key: `github:${repo}:run:${r.id}:${r.run_attempt ?? 1}`, type: 'check.finished', ticket: ticket(r.head_branch, r.display_title),
-    payload: { repo, name: r.name, path: r.path, conclusion: r.conclusion, sha: r.head_sha, branch: r.head_branch, prs: (r.pull_requests ?? []).map(p => p.number), url: r.html_url } } })),
-  'release-published': (body, repo) => body.filter(r => !r.draft && r.published_at).map(r => ({ at: Date.parse(r.published_at), event: {
-    key: `github:${repo}:release:${r.id}`, type: 'release.published', ticket: null, payload: { repo, tag: r.tag_name, url: r.html_url } } })),
+  'pr-merged': (body, repo, ticket) => body.filter(p => p.merged_at).map(p => prEvent(repo, p, ticket)),
+  'ci-finished': (body, repo, ticket) => (body.workflow_runs ?? []).map(r => runEvent(repo, r, ticket)),
+  'release-published': (body, repo) => body.filter(r => !r.draft && r.published_at).map(r => releaseEvent(repo, r)),
+};
+const SEEN = {
+  'ci-finished': body => [...new Set((body.workflow_runs ?? []).flatMap(r => workflowNames(r)))],
+  'release-published': body => (body.some(r => !r.draft) ? ['release'] : []),
 };
 
 // What waiting proofs need: `owner/name trigger` -> the earliest time counting began for one of them.
@@ -56,6 +55,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
     let kept = JSON.parse(db.kv(key) ?? 'null');
     // A proof that began counting earlier than the list was read from reads it again whole.
     if (!kept || since < kept.since) kept = { since, etag: null };
+    else if (SEEN[event] && !kept.seen) kept.etag = null; // read whole once, to learn what can emit
     auth ??= await token();
     const res = await fetch(`${api}/repos/${repo}/${PATHS[event]}`, { signal: AbortSignal.timeout(20_000),
       headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${auth}`, 'user-agent': 'outcome-factory', ...(kept.etag && { 'if-none-match': kept.etag }) } });
@@ -69,11 +69,12 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
     }
     if (res.status === 401) auth = null;
     if (!res.ok) throw new Error(`GitHub answered ${res.status} for ${repo} (${event})`);
-    const found = READ[event](await res.json(), repo, ticket).filter(x => x.at >= kept.since).sort((a, b) => a.at - b.at);
+    const body = await res.json();
+    const found = READ[event](body, repo, ticket).filter(e => e.payload.at >= kept.since).sort((a, b) => a.payload.at - b.payload.at);
     let added = 0;
     db.tx(() => {
-      for (const { at, event: e } of found) if (db.addEvent({ ...e, source: 'github', payload: { ...e.payload, at } })) { added++; log(`${e.type} ${repo}${e.ticket ? ` ${e.ticket}` : ''}`); }
-      db.kv(key, JSON.stringify({ since: kept.since, etag: res.headers.get('etag') }));
+      for (const e of found) if (db.addEvent(e)) { added++; log(`${e.type} ${repo}${e.ticket ? ` ${e.ticket}` : ''}`); }
+      db.kv(key, JSON.stringify({ since: kept.since, etag: res.headers.get('etag'), ...(SEEN[event] && { seen: SEEN[event](body) }) }));
     });
     return added;
   }

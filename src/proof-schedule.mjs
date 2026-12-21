@@ -8,6 +8,7 @@
 //     engine already stores: the tracker's pull (ticket done), GitHub (pull request merged, CI finished, release published), its own
 //     runs (run ended) and the two the engine writes here and in src/db.mjs (proof met, report landed). A proof with a lock waits for
 //     the later of the two: an event that came while it was locked makes it due at the unlock.
+//   - An event proof never checked is also read once, FIRST_AFTER its unlock: the event may have happened before anyone listened.
 //   - A proof whose why step filed a build ticket under its line (src/proof-why.mjs) is due at once when that ticket is done.
 //   - An unmet event proof checked before its lock opened is due once at the unlock, whoever filed the ticket that locked it: read
 //     from the stored unlock and last-check times, so a proof locked before this rule is checked too.
@@ -23,6 +24,10 @@ export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
 const DAY = 86_400_000, PENDING = 'proofsched:pending:', UNLOCK = 'proofsched:unlock:', LAST = 'proofsched:last:';
 const BORN = 'proofsched:born:', HELD = 'proofsched:held:', REPOS = 'ghpoll:repos';
 export const SKEW = 60_000; // GitHub gives whole seconds, by its own clock
+// An event proof never checked is read once this long after it unlocked: its event may have happened before anyone listened.
+export const FIRST_AFTER = 30 * 60_000;
+// The names a proof may call a workflow run by.
+export const workflowNames = r => { const file = r.path?.split('/').at(-1).replace(/\.ya?ml$/, ''); return [r.name, file, file && `${file}.yml`].filter(Boolean); };
 export const GITHUB_EVENTS = ['pr-merged', 'ci-finished', 'release-published'];
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
 const ENDED = new Set(['done', 'failed', 'cancelled', 'superseded']);
@@ -114,8 +119,7 @@ function fromRepo(db, outcome, ids, l, ev) {
   if (ev.type === 'release.published') return repo();
   if (source.type === 'pull-request' && ev.type === 'pr.merged') return repo() && String(p.number) === String(source.number).replace(/^#/, '');
   if (source.type === 'ci-check' && ev.type === 'check.finished') {
-    const file = p.path?.split('/').at(-1).replace(/\.ya?ml$/, '');
-    return repo() && p.branch === source.branch && [p.name, file, file && `${file}.yml`].includes(source.workflow);
+    return repo() && p.branch === source.branch && workflowNames(p).includes(source.workflow);
   }
   return ids.includes(ev.ticket) || (!!source.repo && repo());
 }
@@ -130,11 +134,23 @@ function heard(db, outcome, ids, t, since, l) {
     && (t.event !== 'proof-met' || (ev.ticket === outcome && [ev.payload?.key, String(ev.payload?.line)].includes(t.line))));
 }
 
-// Whether line `l`'s event cannot come again: its trigger is "proof met" and the engine already wrote that event.
+// Whether GitHub showed nothing that can emit line `l`'s event: no release in its repositories, or no run of its workflow.
+function silent(db, outcome, l, event) {
+  const source = l.proof?.source ?? {};
+  if (event !== 'release-published' && !(event === 'ci-finished' && source.type === 'ci-check')) return false;
+  const names = repoNames(db);
+  const lists = proofRepos(db, outcome, l).map(want => JSON.parse(db.kv(`ghpoll:${want.includes('/') ? want : names[want]} ${event}`) ?? 'null')?.seen);
+  return lists.length > 0 && lists.every(seen => seen && (event === 'release-published' ? !seen.length : !seen.includes(source.workflow)));
+}
+
+// Whether line `l`'s event cannot come (again): its "proof met" is already written, or nothing emits it. It is read once a day.
 export function spent(db, outcome, l) {
   const t = triggerOf(l);
-  return t?.event === 'proof-met' && heard(db, outcome, [outcome], t, -Infinity, l);
+  if (t?.event === 'proof-met') return heard(db, outcome, [outcome], t, -Infinity, l);
+  return !!t?.event && silent(db, outcome, l, t.event);
 }
+
+const firstDue = (t, unlock, last, now) => !!t.event && t.event !== 'proof-met' && last == null && unlock + FIRST_AFTER <= now;
 
 // When line `l` of `outcome` is checked next, by the scheduler's own rule (scheduleProofs): the one answer GET /api/tickets and
 // GET /api/tickets/:id give. Null for a line with no trigger the scheduler reads, a met or locked line, and a closed outcome. Else
@@ -154,7 +170,7 @@ export function nextCheckOf(db, outcome, l, { locked = lockOn(db, outcome, l).lo
   const ev = t.event ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : {};
   if (recheckDue(db, outcome, l)) return { kind: 'due', at: now, ...ev };
   if (t.clock) { const at = clockAt(t.clock, unlock, last); return { kind: at <= now ? 'due' : 'clock', at }; }
-  if (heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, last ?? -Infinity, l) || db.kv(HELD + lid(outcome, l)) !== null || (last != null && last < unlock)) return { kind: 'due', at: now, ...ev };
+  if (heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, last ?? -Infinity, l) || db.kv(HELD + lid(outcome, l)) !== null || (last != null && last < unlock) || firstDue(t, unlock, last, now)) return { kind: 'due', at: now, ...ev };
   if (last != null && spent(db, outcome, l)) { const at = last + DAY; return { kind: at <= now ? 'due' : 'daily', at, ...ev }; }
   return { kind: 'event', at: null, ...ev };
 }
@@ -209,7 +225,7 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
       if (db.kv(HELD + lid(outcome, l)) !== null) { if (!paused(db.ticket(outcome))) due.push(l); continue; }
       // A proof whose why step filed a build ticket under its line is checked again as soon as that ticket is done (src/proof-why.mjs).
       if (recheckDue(db, outcome, l) || (t.clock ? clockAt(t.clock, unlock, last) <= now
-        : heard(db, outcome, ids, t, last ?? -Infinity, l) || (last != null && (last < unlock || (last + DAY <= now && spent(db, outcome, l)))))) due.push(l);
+        : heard(db, outcome, ids, t, last ?? -Infinity, l) || firstDue(t, unlock, last, now) || (last != null && (last < unlock || (last + DAY <= now && spent(db, outcome, l)))))) due.push(l);
     }
     if (!due.length || db.kv(PENDING + outcome) !== null) continue;
     db.tx(() => {
@@ -259,7 +275,7 @@ export function proofClockDue(db, now = db.now()) {
     for (const l of lines) {
       const t = triggerOf(l), unlock = num(db.kv(UNLOCK + lid(outcome, l))), last = num(db.kv(LAST + lid(outcome, l)));
       if (!t || met(l) || unlock == null) continue;
-      const next = t.clock ? clockAt(t.clock, unlock, last) : last != null && spent(db, outcome, l) ? last + DAY : null;
+      const next = t.clock ? clockAt(t.clock, unlock, last) : last != null ? (spent(db, outcome, l) ? last + DAY : null) : t.event !== 'proof-met' ? unlock + FIRST_AFTER : null;
       if (next == null) continue;
       if (next > now && (at == null || next < at)) at = next;
     }

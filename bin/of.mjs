@@ -17,7 +17,7 @@ import { createApi } from '../src/api.mjs';
 import { schedule, noLineStatus } from '../src/router.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
-import { runCanary, runLiveCanary, canaryLines } from '../src/proof-canary.mjs';
+import { runCanary, runLiveCanary, canaryAfterUpdate, canaryLines } from '../src/proof-canary.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
@@ -135,6 +135,18 @@ async function reportBackfill(ask) {
   const invalid = missing.filter(m => m.invalid).length;
   console.log(`${missing.length} outcome${missing.length === 1 ? '' : 's'} ${scope} with no report${invalid ? ` or an invalid one (${invalid} invalid)` : ''}${ask ? `; ${asked} asked for now` : ''}`);
 }
+
+// A call of the serving engine, for the live canary: it finds the engine again after a restart.
+const servingApi = async (method, path, body) => {
+  // A busy or restarting engine misses the health probe: wait for it.
+  let engine = null;
+  for (let i = 0; !engine && i < 90; i++) if (!(engine = await running({ timeout: 10_000 }))) await new Promise(ok => setTimeout(ok, 2000));
+  if (!engine) throw new Error('no engine serves here');
+  const r = await fetch(`${engine.url}${path}`, { method, headers: { 'content-type': 'application/json', ...(engine.token && { authorization: `Bearer ${engine.token}` }) }, ...(body && { body: JSON.stringify(body) }) });
+  const answer = await r.json().catch(() => null);
+  if (!r.ok) throw new Error(`${method} ${path}: ${answer?.error ?? r.status}`);
+  return answer;
+};
 
 const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof scenarios | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
@@ -376,6 +388,11 @@ const commands = {
     }));
     const pollEvery = b.cfg.githubPollSeconds ?? SCHEMAS.config.properties.githubPollSeconds.default;
     if (pollEvery > 0) sched.interval(pollOne, pollEvery * 1000).unref();
+    // "proofCanary": the live proof canary runs once after each update, a minute after start.
+    const canary = b.cfg.proofCanary;
+    const canaryName = canary && Object.entries(b.cfg.adapters?.repos ?? {}).find(([, r]) => r?.github === canary.repo)?.[0];
+    if (canary && !canaryName) console.error(`proof canary: ${canary.repo} is not in adapters.repos`);
+    if (canaryName) setTimeout(() => canaryAfterUpdate(b.db, canary, VERSION, { api: servingApi, repoName: canaryName, log: m => console.log(new Date().toISOString(), m) }).catch(e => console.error(`proof canary: ${e.message}`)), 60_000).unref();
     const due = periodic({
       update: { hours: () => updateHours(b.cfg.update), first: 60_000, run: work.track('update', check) },
       learn: { hours: () => (b.adapters.agent?.complete ? b.cfg.learn.everyHours ?? 0 : 0), run: work.track('learn', learnOne) },
@@ -551,16 +568,7 @@ const commands = {
       else {
         const repoName = Object.entries(loadConfig(o.config).adapters?.repos ?? {}).find(([, r]) => r?.github === o.repo[0])?.[0];
         if (!repoName) throw new Error(`${o.repo[0]} is not in adapters.repos: add it before the live canary`);
-        const api = async (method, path, body) => {
-          // A busy or restarting engine misses the health probe: wait for it.
-          let engine = null;
-          for (let i = 0; !engine && i < 90; i++) if (!(engine = await running({ timeout: 10_000 }))) await new Promise(ok => setTimeout(ok, 2000));
-          if (!engine) throw new Error('no engine serves here');
-          const r = await fetch(`${engine.url}${path}`, { method, headers: { 'content-type': 'application/json', ...(engine.token && { authorization: `Bearer ${engine.token}` }) }, ...(body && { body: JSON.stringify(body) }) });
-          const answer = await r.json().catch(() => null);
-          if (!r.ok) throw new Error(`${method} ${path}: ${answer?.error ?? r.status}`);
-          return answer;
-        };
+        const api = servingApi;
         results = await runLiveCanary(o.repo[0], { api, repoName, stream: o.stream, log });
       }
       const lines = canaryLines(results);

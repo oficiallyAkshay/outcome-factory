@@ -715,7 +715,7 @@ A hook with no secret set answers `503`; a bad signature, or a Linear `webhookTi
 | --- | --- | --- |
 | Linear issue created or updated | `ticket.upsert` | `linear:<identifier>:<updatedAt>` |
 | GitHub pull request merged | `pr.merged` | `github:<repo>#<number>:merged` |
-| GitHub check run completed | `check.finished` | `github:<repo>:check:<id>:<conclusion>` |
+| GitHub workflow run completed | `check.finished` | `github:<repo>:run:<id>:<attempt>` |
 | GitHub release published | `release.published` | `github:<repo>:release:<id>` |
 
 Anything else answers `202 { ignored: true }`. A taken event answers `200 { added, key }`; the same change sent twice adds it once.
