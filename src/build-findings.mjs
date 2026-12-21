@@ -90,3 +90,36 @@ export async function askChildFindings(db, adapters, rules, outcome) {
   }
   return n;
 }
+
+// A build that closes Done while its own report says part of its Done when is not built leaves that part on no open ticket (live,
+// 2026-12-20: "Not done in this run: the findings page, ..." and "Not built: ... exporter progress, Export now and preview badges"
+// both closed Done). The parts a report names as undone: each "Not done:", "Not built:", "Left out:" or "Still open:" sentence of its
+// result (an "in this run" or "yet" between is read too), and each entry of its `leftOut` list. A sentence that names a filed ticket
+// for it ("filed as X-12"), or says nothing is left, is no undone part.
+const UNDONE = /\b(?:not (?:yet )?(?:done|built|met|finished|covered|made)(?: (?:in|during) this run| here| yet)?|left (?:out|undone|open)|still open)\s*:\s*/gi;
+const NONE = /^(?:nothing|none|n\/a|-)\b/i, FILED = /\bfiled (?:as|in|on|under)\s+[A-Z][A-Z0-9]*-\d+\b/;
+const sentenceOf = s => (/^([\s\S]*?\.)(?=\s+[A-Z(]|$)/.exec(s)?.[1] ?? s).replace(/\.$/, '').replace(/\s+/g, ' ').trim();
+export function undoneParts(out) {
+  if (out?.status !== 'done') return [];
+  const text = typeof out.result === 'string' ? out.result : '', parts = [];
+  for (const m of text.matchAll(UNDONE)) parts.push(sentenceOf(text.slice(m.index + m[0].length)));
+  const left = out.leftOut;
+  parts.push(...(Array.isArray(left) ? left : left ? [left] : []).map(x => String(typeof x === 'object' ? x?.title ?? x?.text ?? '' : x).trim()));
+  return [...new Set(parts.filter(p => p && !NONE.test(p) && !FILED.test(p)))];
+}
+
+const slugOf = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+export const UNDONE_BACK = parts => `Your result says these parts of the Done when are not done: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Carry on and build them now. If a part cannot be built in this ticket, end done again and keep that part in your result or in "leftOut" (one entry each): the engine files each one as a ticket under the same parent, links it, and then closes this one.`;
+
+// Files each undone part of `ticket`'s build as a ticket under its parent, on its line, that names the build; the build's result then
+// names each filed ticket, so its done comment links them. Once per part (the key). A filing that fails throws: the build does not close.
+export async function fileUndone(db, adapters, ticket, parts) {
+  const holder = holderOf(db, ticket), line = lineOf(ticket), filed = [];
+  for (const part of parts) {
+    const id = await fileChild(db, adapters, holder, { key: `undone:${ticket.id}:${slugOf(part)}`, title: `Build what ${ticket.id} left undone: ${part}`.slice(0, 200), line, repo: ticket.repo ?? null,
+      body: `${ticket.id} closed with this part of its Done when not built: ${part}.\n\nLeft undone by ${ticket.id} (${ticket.title ?? ''}).\n\n## Done when\n- ${part}` });
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: `undone-filed:${ticket.id}:${id}`, body: { text: `Filed ${id} for the part left undone: ${part}` } });
+    filed.push({ id, part });
+  }
+  return filed;
+}
