@@ -9,6 +9,7 @@ import { backoff } from './runner.mjs';
 import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
 import { ended } from './board-facts.mjs';
 import { fileOffTracker } from './off-tracker.mjs';
+import { tellStuckProofs } from './proof-schedule.mjs';
 
 const LIMIT = 1 << 20; // 1 MiB of body at most
 
@@ -181,6 +182,10 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
     try { await fileOffTracker(db, adapters.tracker, { prefix: adapters.agent?.branchPrefix }); } catch (e) { warn(`tickets not in the tracker not checked: ${e.message}`); }
   }
   const started = await ctl.tick();
+  try {
+    const L = layoutOf(cfg.lanes ?? []), B = board(db, L), off = new Set(L.lanes.filter(l => modeOf(l) === 'off').map(l => l.id));
+    tellStuckProofs(db, db.now(), { paused: t => off.has(B.route(t) ?? t.lane) });
+  } catch (e) { warn(`stuck proofs not checked: ${e.message}`); }
   try { tellHomeless(db, cfg.lanes); } catch (e) { warn(`tickets with no home not checked: ${e.message}`); }
   // A recurring engine alarm files its fix ticket; paused, the engine files nothing (the count is kept).
   if (!cfg.paused) try { await escalateAlarms(db, adapters.tracker, { into: cfg.filing?.alarms, lanes: cfg.lanes }); } catch (e) { warn(`alarm escalation failed: ${e.message}`); }

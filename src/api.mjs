@@ -474,7 +474,10 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const name = url.searchParams.get('name');
       if (!name?.trim()) throw httpError(400, 'name is required');
       const data = await readBytes(req, ATTACH_BYTES);
-      json(res, 201, await attachFile(db, tracker, t, { name, type: req.headers['content-type'], data }));
+      const made = await attachFile(db, tracker, t, { name, type: req.headers['content-type'], data });
+      // A record posted on a ticket wakes its report-landed proofs (src/proof-schedule.mjs).
+      db.addEvent({ key: `attachment:${t.id}:${db.now()}`, source: 'engine', type: 'report.landed', ticket: t.id }, { handled: true });
+      json(res, 201, made);
     } },
     { method: 'PUT', path: '/api/tickets/:id/line', handler: async ({ params, req, res }) => {
       const b = await body(req);

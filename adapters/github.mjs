@@ -562,12 +562,14 @@ function classify(c) {
 // The webhook door at /hooks/github: GitHub signs the body in this header and names the event in another. A merged pull
 // request, a finished check and a published release become events, each with a stable key, so a delivery sent twice adds one event. The ticket
 // of a branch: a branch the engine named (<prefix><ticket>) is its ticket; any other branch or a title is read for an id such as ENG-12.
+export const ticketOf = (prefix = 'of/') => (branch, ...texts) => {
+  if (branch?.startsWith(prefix) && branch.length > prefix.length) return branch.slice(prefix.length);
+  for (const t of [branch, ...texts]) { const m = t?.match(/\b([A-Za-z][A-Za-z0-9]*-\d+)\b/); if (m) return m[1].toUpperCase(); }
+  return null;
+};
+
 export function githubHook({ prefix = 'of/' } = {}) {
-  const ticketFor = (branch, ...texts) => {
-    if (branch?.startsWith(prefix) && branch.length > prefix.length) return branch.slice(prefix.length);
-    for (const t of [branch, ...texts]) { const m = t?.match(/\b([A-Za-z][A-Za-z0-9]*-\d+)\b/); if (m) return m[1].toUpperCase(); }
-    return null;
-  };
+  const ticketFor = ticketOf(prefix);
   return {
     name: 'github', signature: h => h['x-hub-signature-256'],
     event(body, { headers }) {
