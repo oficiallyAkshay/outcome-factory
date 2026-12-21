@@ -78,9 +78,9 @@ test('mergeLines puts a line with no earlier shipped neighbour at the top and ke
   assert.equal(mergeLines('a\n', 'a\nb\n', ['b']), 'a\nb\n');
 });
 
-test('a retired verdict line is rewritten to the current shipped form, also in an edited copy, and the record keeps the change', () => {
-  const old = '   RESULT: {"status":"done","verdict":"met"|"more","lines":[{"line":1,"met":true|false,"value":"<what you measured>"}]}';
-  const now = '   RESULT: {"status":"done","verdict":"met"|"more","lines":[{"line":1,"result":"met"|"wait"|"not met","value":"<what you measured>"}]}';
+test('a retired line is rewritten to the current shipped form, also in an edited copy, and the record keeps the change', () => {
+  const old = '- `proofRow`: a line with no `proof` is checked by hand.';
+  const now = '- `addProof`: a line with no `proof` is checked by hand.';
   const ship = `# Review\n\n- My verdict:\n${now}\n- One line each.\n`;
   const s = setup({ copy: ship, shipped: ship });
   s.run();

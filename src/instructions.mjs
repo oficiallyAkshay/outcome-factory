@@ -14,7 +14,7 @@ export const SHIPPED = fileURLToPath(new URL('../template/index', import.meta.ur
 const read = f => (existsSync(f) ? readFileSync(f, 'utf8') : null);
 // Retired line forms: in `file`, a copy line holding `old` is replaced by the shipped line holding `now`.
 export const RETIRED = [
-  { file: 'review.md', old: '"met":true|false', now: 'RESULT: {"status":"done"' }, // the Done-when verdict is read only as "result" (pull request 295)
+  // The boolean Done-when verdict row ("met":true|false, pull request 295) is gone: no board copy and no stored record holds it.
   // Proofs have no deadline and are checked as often as their evidence can change (owner, 2026-12-19).
   { file: 'review.md', old: 'Reach >= 15 merged PRs; 30 days', now: '- `addProof`: a line with no `proof`' },
   // A proof is a typed record written by one writer, never a row of text (owner, 2026-12-20).
