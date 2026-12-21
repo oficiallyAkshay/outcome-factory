@@ -209,7 +209,7 @@ export const faultText = faults => faults.map(f => `${f.field}: ${f.reason}`).jo
 const ONE = { minutes: 'minute', hours: 'hour', days: 'day' };
 export function legacyOf(p) {
   const yes = p.target === 'yes', t = p.trigger, w = p.window;
-  const trigger = t.type === 'event' ? { type: 'Event', event: t.event }
+  const trigger = t.type === 'event' ? { type: 'Event', event: t.line ? `${t.event}:${t.line}` : t.event } // a chain keeps its line: `proof-met:<key>`
     : t.every ? { type: 'Clock', schedule: { every: t.every, unit: ONE[t.unit], at: null, day: null } }
       : { type: 'Clock', schedule: { every: t.day ? 7 : 1, unit: 'day', at: t.at, day: t.day ?? null } };
   const fields = SOURCES[p.source.type].fields.map(k => p.source[k]).join(' ');

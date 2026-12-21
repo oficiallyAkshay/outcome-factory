@@ -3,6 +3,7 @@
 ```bash
 outcome-factory proof audit
 outcome-factory proof move [--report]
+outcome-factory proof scenarios
 ```
 
 Checks every proof of every open outcome, in every work stream, and prints one line for each fault. It reads the engine's store and each proof's source. It changes nothing and starts nothing, so a proof in a paused work stream is checked from its definition and its reach, the same as any other.
@@ -34,6 +35,22 @@ The engine runs the move by itself from its start, one open outcome at a time, a
 
 Then the `Proof:` rows come out of the description (the next tick sends it to the tracker), each open repair ticket that the old late and failed paths filed is cancelled with a note, and each late mark is cleared. A line whose work stream is paused is no longer marked late: its skipped check-in counts as heard.
 
-Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
+## proof scenarios
+
+Runs every case of the proof system on a scratch engine and prints one line for each case: `pass` or `fail`, a tab, and the case. A failed case also names what went wrong. The last line is `yes` when every case passes, else `no`, so a proof can read it. The exit code is 0 for `yes` and 1 for `no`.
+
+Each case starts its own engine on a scratch store in memory, with the local tracker and a stub agent. It reads no config, no tracker and no live data, and it changes nothing of the engine's own store. The cases go through the real scheduler, lock, proof check run and counting:
+
+- A proof is locked while a build ticket under its line is open, and unlocks when the ticket is done.
+- A clock trigger, and each event trigger: ticket done, pull request merged, CI finished, release published, run ended and report landed.
+- A paused work stream writes the check-in "skipped: stream paused". A full work stream keeps the check in its queue.
+- A question on another line does not stop the check. A question on the proof's own line holds that proof.
+- The four red outcomes of the why step: not yet, work missing (one ticket, the proof locks, and it is checked again when the ticket is done), cannot read (a ticket only on the repeat) and proof is wrong (the source is fixed; a looser target asks the owner).
+- An edit through the edit route counts again from the stored check-ins.
+- A chained proof is woken by "proof met".
+
+CI runs it in `tests/proof-scenarios.test.mjs`.
+
+Every command except `proof scenarios` reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
