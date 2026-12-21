@@ -20,7 +20,7 @@ import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { runCanary, canaryLines } from '../src/proof-canary.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
-import { checkFile, formatErrors } from '../src/schema.mjs';
+import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
