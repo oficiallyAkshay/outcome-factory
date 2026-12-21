@@ -604,6 +604,8 @@ export function createController(db, cfg) {
     const known = new Set(db.alarms().filter(a => a.key.startsWith('stuck:')).map(a => a.key));
     for (const [id, [ticket, why]] of dead) if (!known.delete(`stuck:${id}`)) db.alarm({ key: `stuck:${id}`, ticket, text: `The run of ${ticket} cannot go on: ${why}. Give the ticket a repository or a job, or cancel the run.` });
     for (const key of known) db.clearAlarm(key);
+    // A run that ended asks nothing more: the alarm that its failure could not be asked goes.
+    for (const a of db.alarms().filter(x => x.key.startsWith('engine:ask:'))) if (!['waiting', 'running', 'interrupted', 'cancelling'].includes(db.run(a.key.slice('engine:ask:'.length))?.state)) db.clearAlarm(a.key);
     // A busy machine starts no new slots this tick. A guard that hangs or fails reads as not busy: one stuck read must not stall the tick chain.
     const load = guard ? await bound(Promise.resolve().then(guard)).catch(e => { log(`load guard not read, taken as not busy: ${e.message ?? e}`); return null; }) : null;
     if (load?.busy) log(`busy, no new slots: ${load.reason}`);

@@ -55,6 +55,7 @@ function sameBreak(db, ticket, run, error) {
 // ticket. Returns the waiting result. The check for that question and the new question are one transaction, so three runs
 // that break at once make one question.
 export async function askFailure(db, { ticket, run, sid, error, kind, class: cls, failed, shape, cause }, adapters = {}, rules = {}) {
+  if (isFinal(db, run, sid)) return dropAsk(db, run, sid);
   const failure = { error: String(error ?? ''), kind: kind ?? null, class: cls ?? null, ...(failed ? { failed } : { fault: faultOf(error) }), ...(shape ? { shape: true } : {}), ...(cause ? { cause } : {}) };
   const made = db.tx(() => {
     // An answer of the wrong shape (a RESULT line, a question, a review) is this agent's own slip, already sent back to it: it never
@@ -96,9 +97,18 @@ export function failureAnswer(db, ticket, out) {
   return { [choice === DROP ? 'drop' : 'again']: true, words: wordsOf(body, a.body), choice, where };
 }
 
+// A done step is final (src/db.mjs): a failure that names it is never asked, the ask alarm of its run goes, and the run resumes
+// from its first step not done. Asking wrote to the done step, the database refused it, and the alarm came again on every pass.
+const isFinal = (db, run, sid) => db.step(run, sid)?.state === 'done';
+function dropAsk(db, run, sid) {
+  try { db.clearAlarm(`engine:ask:${run}`); } catch {}
+  return { state: 'waiting', step: sid };
+}
+
 // A failure whose question could not be stored never ends the run as failed (only "Drop it" cancels, owner, 2026-12-10): the step
 // waits with its failure and no question, the next pass asks again, and one engine alarm names the fault.
 export function holdFailure(db, { ticket, run, sid, error, kind, class: cls, failed, cause }, why, alarms = db) {
+  if (isFinal(db, run, sid)) return dropAsk(alarms, run, sid);
   try { alarms.alarm({ key: `engine:ask:${run}`, ticket, text: `the failure of ${ticket} could not be asked, the run waits and asks again: ${String(why?.message ?? why).slice(0, 300)}` }); } catch {}
   const held = db.step(run, sid)?.output;
   if (!(held?.failure && (held.asked != null || held.joins))) db.setStep(run, sid, 'waiting', { failure: { error: String(error ?? ''), kind: kind ?? null, class: cls ?? null, ...(failed ? { failed } : {}), ...(cause ? { cause } : {}) } });

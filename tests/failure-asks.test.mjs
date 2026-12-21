@@ -365,3 +365,38 @@ test('the same break in two repositories, or on two pull requests, is never join
   assert.deepEqual(res['R-4'].joins, { ticket: 'R-1', round: db.openQuestion('R-1').round }, 'the same error in the same repository joins');
   assert.equal(res['R-2'].joins, undefined);
 });
+
+// A done step is final: its failure is never asked, and an alarm that it could not be asked goes (a run that ended done raised
+// "could not be asked ... a done step is final" 36 times, 2026-12-21).
+test('a failure that names a done step asks nothing and raises no ask alarm', async () => {
+  const db = open(':memory:');
+  // The first step is done; a fault outside any step (a missing code check) leaves the run with no failed step to name.
+  const rb = { id: 'gone', steps: [{ id: 'make', kind: 'code', run: 'make' }, { id: 'merged', kind: 'agent', index: 'merged.md', when: 'missing' }] };
+  const run = start(db, 'G-1', rb);
+  const res = await executeRun(db, run, { runbooks: { gone: rb }, code: { make: () => 'ok' } });
+  assert.equal(db.step(run, 'gone/make').state, 'done');
+  assert.equal(db.openQuestion('G-1'), null, 'no question about a done step');
+  assert.deepEqual(db.alarms().filter(a => a.key === `engine:ask:${run}`).map(a => a.text), [], 'no ask alarm');
+  assert.notEqual(res.state, 'failed', JSON.stringify(res));
+});
+
+test('a held failure ask whose step is then done is never asked again on the tick, and its alarm clears', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  const one = { id: 'one', steps: [{ id: 'a', kind: 'code', run: 'a' }] };
+  const run = start(db, 'H-1', one);
+  let broken = true;
+  const forRun = db.forRun.bind(db);
+  db.forRun = (...a) => { const h = forRun(...a); h.openQuestion = (...b) => { if (broken) throw new Error('the questions table refused the write'); return db.openQuestion(...b); }; return h; };
+  await executeRun(db, run, { runbooks: { one }, code: { a: () => { throw new Error('disk image is malformed in worktree'); } } });
+  assert.equal(db.alarms().filter(a => a.key === `engine:ask:${run}`).length, 1, 'the ask is held with one alarm');
+  assert.ok(db.waitingStep(run)?.output?.failure, 'the failure ask is pending');
+  broken = false;
+  db.setStep(run, 'one/a', 'done', 'ok'); // the step is done: the pending ask is final
+  const ran = [];
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { one }, code: { a: ({ ticket }) => { ran.push(ticket.id); return 'ok'; } } });
+  await c.tick(); await c.settle(); await c.tick(); await c.settle();
+  assert.deepEqual(ran, [], 'the done step does not run again');
+  assert.equal(db.openQuestion('H-1'), null, 'no ask retry');
+  assert.deepEqual(db.alarms().filter(a => a.key.startsWith('engine:ask:')).map(a => a.key), [], 'no ask alarm');
+});
