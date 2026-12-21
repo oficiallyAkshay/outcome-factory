@@ -1,0 +1,1 @@
+When a later build round (a fix round, or a round that settles a conflict with main) gives a feature's release note again without one of its parts, such as the walkthrough steps, the pull request now keeps the part it already holds. Before, the pull request lost that line, the gate check failed on the note, and with no fix round left the ticket stopped on an engine fault.
