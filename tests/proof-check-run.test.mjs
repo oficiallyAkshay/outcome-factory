@@ -10,6 +10,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
 import { PROOF_JOB, PROOF_RUNBOOK, PROOF_SENDS, readCheckIns } from '../src/proof-read.mjs';
 import { dueProofs } from '../src/proof-schedule.mjs';
+import { lookMethod, noteLook } from '../src/proof-look.mjs';
 import { filed } from './fixtures/filed.mjs';
 import { typedProof } from './fixtures/proof.mjs';
 
@@ -22,10 +23,10 @@ const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never
 const proof = session => ({ sessionId: session, turns: 2 });
 
 // Open outcomes (each with both proof lines, every line's build ticket done), and an agent whose answer `answer` gives.
-function world({ ids = ['G'], slots = 2, answer, hold = false } = {}) {
+function world({ ids = ['G'], slots = 2, answer, hold = false, proofs = PROOFS } = {}) {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
-  for (const id of ids) { db.upsertTicket({ id, source: 's', job: 'review', intent: 'open', title: `Goal ${id}`, body: LINES }); PROOFS.forEach((p, i) => db.setTypedProof(id, i + 1, p)); filed(db, id); }
+  for (const id of ids) { db.upsertTicket({ id, source: 's', job: 'review', intent: 'open', title: `Goal ${id}`, body: LINES }); proofs.forEach((p, i) => db.setTypedProof(id, i + 1, p)); filed(db, id); }
   const calls = [], waiting = [];
   const adapters = { tracker: local({ db }) };
   adapters.agent = {
@@ -165,4 +166,28 @@ test('a review judges work only: its answer shape has no readings, and its entry
   assert.deepEqual(db.checkIns('G', 1), [], 'no check-in comes from a review');
   assert.deepEqual(db.lines('G').map(l => l.state), ['wait', 'wait', 'wait'], 'a proof line keeps the engine\'s state, never the review\'s met');
   assert.equal(db.entries('G', 'instruction').length, 0, 'nothing about a proof line is sent back');
+});
+
+// A command proof whose remembered method runs an old engine by its versioned folder: that method is dropped, the session gets the
+// proof's own command and no method, and the unmet proof is due at once on the first tick of the updated engine, not at its clock.
+test('a stored method that names a versioned engine folder is dropped, and its unmet proof is due once at the next start', async () => {
+  const AUDIT = { type: 'command', command: 'outcome-factory audit --count', read: 'the count of open findings' };
+  const proofs = [typedProof({ target: { comparison: '<=', number: 0, unit: 'count' }, source: AUDIT, readOn: 'dev Mac', trigger: { type: 'clock', every: 1, unit: 'days' } }), PROOFS[1]];
+  const OLD = 'node ~/.outcome-factory/engine/0.59.7/bin/of.mjs audit --count';
+  const w = world({ answer: a => ({ checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, value: 0, method: p.line === 1 ? 'outcome-factory audit --count' : 'GET errors' })) }), proofs });
+  const line1 = () => w.db.lines('G').find(l => l.line === 1);
+  w.db.kv('prooflook:method:G:reads', OLD); // as an older engine stored it
+  w.clock.now = T0 + MIN;
+  await w.pass();
+  assert.equal(w.calls.length, 1, 'the unmet proof whose method was dropped is due at once, before its daily clock');
+  const due = w.calls[0].outputs.due.proofs;
+  assert.deepEqual(due.map(p => p.line), [1], 'only that proof');
+  assert.equal(due[0].source.command, AUDIT.command, 'the session gets the proof\'s own command');
+  assert.equal(due[0].method, null, 'and never the old engine\'s path');
+  assert.equal(lookMethod(w.db, 'G', line1()), 'outcome-factory audit --count', 'the old method is gone; the new good method is kept');
+  w.clock.now = T0 + 2 * MIN;
+  await w.pass();
+  assert.equal(w.calls.length, 1, 'due once: the next tick starts nothing');
+  noteLook(w.db, 'G', line1(), { at: T0, run: 'later', result: 'read 0', refusals: [] }, OLD);
+  assert.equal(lookMethod(w.db, 'G', line1()), 'outcome-factory audit --count', 'a method that names a versioned engine folder is never stored');
 });

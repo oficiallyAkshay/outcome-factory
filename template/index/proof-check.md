@@ -10,6 +10,8 @@ The earlier step output `due` lists the proofs. Each one has:
 - `target`: what the value must meet. `"yes"` is met by a yes (give 1, or 0 for no). A number target has a comparison, a number and a unit.
 - `method`: how the last good check-in was read. Repeat it. If it fails, find another way, and give the new way.
 
+A `command` source: run its `command` as written, on the `readOn` machine. The `method` may add how (the folder to run it in), but never another program or path in place of the command. When the command cannot run there, give an unread check-in with the reason.
+
 Read each source now. One check-in is the value at the source's newest data point (for a time between events, the newest such time), never the worst, the sum or the average of a period. `made` is the time of that data point, not when you read it.
 
 End with one line:

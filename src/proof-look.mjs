@@ -11,11 +11,21 @@ export const lockOn = (db, outcome, l) => lockOf(db.children(outcome), l.line);
 
 // The record of a line's last proof check: { at, result, refusals, error? }, or null before the first.
 export function lastLook(db, outcome, l) { try { return JSON.parse(db.kv(LAST + lid(outcome, l))); } catch { return null; } }
-export const lookMethod = (db, outcome, l) => db.kv(METHOD + lid(outcome, l));
+// A method that names a versioned engine folder (engine/0.59.7/...) runs that old engine in place of the proof's own command, so it
+// is never kept nor handed on: the proof's command is read as written (template/index/proof-check.md).
+export const staleMethod = m => typeof m === 'string' && /\bengine[\\/]v?\d+\.\d+\.\d+([\\/]|$)/.test(m);
+export function lookMethod(db, outcome, l) { const m = db.kv(METHOD + lid(outcome, l)); return staleMethod(m) ? null : m; }
+
+// Drop a stored method that names a versioned engine folder. True when one was dropped.
+export function dropStaleMethod(db, outcome, l) {
+  if (!staleMethod(db.kv(METHOD + lid(outcome, l)))) return false;
+  db.kvDelete(METHOD + lid(outcome, l));
+  return true;
+}
 
 // Write the record of a line's proof check, and the method note when its check-in read.
 export function noteLook(db, outcome, l, record, method = null) {
-  if (method) db.kv(METHOD + lid(outcome, l), method);
+  if (method && !staleMethod(method)) db.kv(METHOD + lid(outcome, l), method);
   db.kv(LAST + lid(outcome, l), JSON.stringify(record));
 }
 
