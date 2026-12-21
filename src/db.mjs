@@ -231,6 +231,16 @@ function afterOf(text, rows) {
 // A line's check-ins are entries on its outcome, of kind sample (the stored name, kept so older rows still read), keyed by the line (its key, else its number) and the time the proof was made.
 const sampleLine = l => l.key ?? `#${l.line}`;
 const samplePrefix = (outcome, l) => `sample:${outcome}:${sampleLine(l)}:`;
+// Sample entries as check-ins, oldest proof first, each once with `got`: the last time a look returned it.
+function gatherCheckIns(entries) {
+  const by = new Map();
+  for (const e of entries) {
+    const k = e.key.split('@')[0], was = by.get(k);
+    if (!was) by.set(k, { ...e.body, got: e.at });
+    else was.got = Math.max(was.got, e.at);
+  }
+  return [...by.values()].sort((a, b) => a.made - b.made);
+}
 // A changed proof never deletes a check-in (owner, 2026-12-20). The line's new mark and edits after its stored proof becomes `proof`,
 // by `by` at `at`: a new source or machine makes every earlier check-in history (the count restarts after `at`); a new target judges
 // the stored check-ins again, those since the last source change; any other change (window, trigger) keeps the mark. The edit, with
@@ -951,14 +961,17 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // A line's check-ins, oldest proof first, each once with `got`: the last time a look returned it.
     checkIns(outcome, line) {
       const l = api.lines(outcome).find(x => x.line === line);
-      if (!l) return [];
+      return l ? gatherCheckIns(api.keyed(samplePrefix(outcome, l))) : [];
+    },
+    // The check-ins of every line in one read, as `(outcome, line record) => checkIns` with checkIns' shape: a whole ticket list's
+    // one read of them, never one for each line.
+    allCheckIns() {
       const by = new Map();
-      for (const e of api.keyed(samplePrefix(outcome, l))) {
-        const k = e.key.split('@')[0], was = by.get(k);
-        if (!was) by.set(k, { ...e.body, got: e.at });
-        else was.got = Math.max(was.got, e.at);
+      for (const e of api.keyed('sample:')) {
+        const k = e.key.split('@')[0], prefix = k.slice(0, k.lastIndexOf(':') + 1);
+        (by.get(prefix) ?? by.set(prefix, []).get(prefix)).push(e);
       }
-      return [...by.values()].sort((a, b) => a.made - b.made);
+      return (outcome, l) => gatherCheckIns(by.get(samplePrefix(outcome, l)) ?? []);
     },
     addEntry(e) {
       assertValid('entry', e);
@@ -1199,7 +1212,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
+        'lessons', 'lessonsFor', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))
@@ -1298,6 +1311,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     kvDelete: name => st('DELETE FROM intake WHERE name=?').run(name).changes === 1,
     kvKeys: prefix => st(`SELECT name FROM intake WHERE substr(name,1,?)=? ORDER BY name`).all(prefix.length, prefix).map(x => x.name),
+    // The names and values under a prefix in one read: Map name -> value.
+    kvPrefixed: prefix => new Map(st(`SELECT name, value FROM intake WHERE substr(name,1,?)=?`).all(prefix.length, prefix).map(x => [x.name, x.value])),
     meta(name, value) {
       if (value === undefined) return st('SELECT value FROM meta WHERE key=?').get(name)?.value ?? null;
       if (value === null) st('DELETE FROM meta WHERE key=?').run(name);
