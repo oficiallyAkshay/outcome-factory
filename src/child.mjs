@@ -1,6 +1,4 @@
 // One way to file a child ticket, for a review that wants more work and for a workflow that files tickets.
-import { privateWords, screenText } from './screen.mjs';
-import { cleared } from './questions.mjs';
 import { ringOf, ringText, crossingOf, crossingText } from './ring.mjs';
 import { asksOwner } from './roles.mjs';
 import { approvedPlan, followsLine } from './documents.mjs';
@@ -9,13 +7,6 @@ import { streamOf } from './lanes.mjs';
 import { ticketFaults, ENGINE_LINE_TICKET, ENGINE_ROLE, engineLine } from './filing-check.mjs';
 import { childRefusal } from './board-facts.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
-
-// A stop raises its question on the parent.
-// A child ticket goes to the tracker, which is private: with screen.tracker false (the owner's tracker) its words are not screened.
-export function screenChildren(db, screen, parent, specs) {
-  if (screen?.tracker === false) return;
-  cleared(db, parent, screenText(Object.fromEntries(specs.flatMap((t, i) => [[`ticket ${i + 1} title`, t.title], [`ticket ${i + 1} body`, t.body]])), privateWords(screen)));
-}
 
 // The repository a ticket with none of its own takes (owner, 2026-12-10): a "Repository: <name>" line in its text, else its parent's,
 // else the one shared by the tickets that serve its Done-when line, else the one shared by the tickets beside it. Only a name in

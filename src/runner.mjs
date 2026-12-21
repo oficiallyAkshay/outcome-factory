@@ -655,6 +655,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const back = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: e.sendBack, owner: e.ownerKey });
           if (back) return back;
         }
+        // A fault that already names its cause (a private word the build kept after its send-backs) is diagnosed at once: no retry, no redo.
+        if (e?.final) return failStep(db, run, sid, e, rules.classes);
         if (tries++ < (step.retries ?? 0)) { db.setStep(run, sid, 'running'); continue; }
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail, fault: e?.reask ? faultKey(e.message) : null,

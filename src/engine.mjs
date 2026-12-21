@@ -214,11 +214,18 @@ export function screened(adapters, { screen = {}, db } = {}) {
       return go(clean);
     },
   });
+  // screen.tracker false: the tracker is private, so its text is not read for private words. A public one gets each private word of a
+  // comment (a question is posted as one) and of a new ticket written as the generic phrase, as a pull request does: nothing to ask.
+  // A comment and a chat post carry a secret value masked (src/secrets.mjs). A copy of the tracker over another database is wrapped too.
+  const general = async t => (screen.tracker === false || t == null ? t : generalize(t, await listed()));
+  const tracked = t => wrap(t, {
+    async comment(go, ticket, text, key) { return go(ticket, await general(mask(text)), key); },
+    async create(go, spec) { return go({ ...spec, title: await general(spec.title), ...(spec.body != null && { body: await general(spec.body) }) }); },
+    forDb: (go, h) => tracked(go(h)),
+  });
   return {
     ...adapters,
-    // screen.tracker false: the tracker is private, so its comments are not screened for private words.
-    // A comment (a question is posted as one) and a chat post carry a secret value masked (src/secrets.mjs).
-    tracker: wrap(adapters.tracker, { async comment(go, ticket, text, key) { text = mask(text); if (screen.tracker !== false) await say(ticket, { comment: text }); return go(ticket, text, key); } }),
+    tracker: tracked(adapters.tracker),
     chat: wrap(adapters.chat, { async post(go, text, o) { text = mask(text); await say(null, { post: text }); return go(text, o); } }),
     github: code(adapters.github),
     githubFor: adapters.githubFor && (t => code(adapters.githubFor(t))),
