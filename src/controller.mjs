@@ -26,6 +26,7 @@ import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { proofAuditStep, producerPassStep, cadencePassStep, DONE_KEY } from './proof-audit.mjs';
 import { proofMoveStep, MOVE_KEY } from './proof-move.mjs';
+import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
@@ -534,6 +535,12 @@ export function createController(db, cfg) {
     if (!chores.has(DONE_KEY) && adapters.agent?.complete && db.kv(DONE_KEY) === null) {
       chores.set(DONE_KEY, proofAuditStep(db, adapters, { parentJob: adapters.tracker?.parentJob, machines: rules.filing?.machines })
         .then(o => o && db.wake(), e => log(`proof audit not run: ${e.message ?? e}`)).finally(() => chores.delete(DONE_KEY)));
+    }
+    // The line links pass runs beside the tick, one outcome at a time, until every outcome of every work stream (open, or done in the
+    // last 30 days) has its After rows and blockers linked once (src/line-links.mjs).
+    if (!chores.has(LINKS_KEY) && adapters.agent?.complete && db.kv(LINKS_KEY) === null) {
+      chores.set(LINKS_KEY, lineLinksStep(db, adapters, { parentJob: adapters.tracker?.parentJob })
+        .then(o => o && db.wake(), e => log(`line links not made: ${e.message ?? e}`)).finally(() => chores.delete(LINKS_KEY)));
     }
     // The move of the live Proof rows to typed proofs runs beside the tick, one outcome at a time, until none is left (src/proof-move.mjs),
     // after the proof audit, whose rows it moves too.
