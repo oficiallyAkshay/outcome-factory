@@ -87,6 +87,55 @@ export function spent(db, outcome, l) {
   return t?.event === 'proof-met' && heard(db, outcome, [outcome], t, -Infinity);
 }
 
+// When line `l` of `outcome` is checked next, by the scheduler's own rule (scheduleProofs): the one answer GET /api/tickets and
+// GET /api/tickets/:id give. Null for a line with no trigger the scheduler reads, a met or locked line, and a closed outcome. Else
+// { kind, at, event?, line? }:
+//   - running: its outcome's pending check holds the line; `at` is when the check was taken.
+//   - due: due now, waiting for its outcome's check; `at` is the clock time it fell due, else now.
+//   - clock: `at` is the next clock time, counted from the unlock and the last check (clockAt), so a second read gives the same time.
+//   - daily: an event that cannot come again; `at` is a day after the last check.
+//   - event: `at` is null; `event` is the event it waits for and `line` the line a proof-met event names.
+// `db` is the store or listReads' reader, so a whole list reads the store a fixed number of times.
+export function nextCheckOf(db, outcome, l, { locked = lockOn(db, outcome, l).locked, now = db.now() } = {}) {
+  const t = triggerOf(l);
+  if (!t || met(l) || locked || !open(db, outcome)) return null;
+  const pending = db.kv(PENDING + outcome), p = pending && JSON.parse(pending);
+  if (p?.lines?.includes(l.line)) return { kind: 'running', at: p.at };
+  const unlock = num(db.kv(UNLOCK + lid(outcome, l))) ?? now, last = num(db.kv(LAST + lid(outcome, l)));
+  const ev = t.event ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : {};
+  if (recheckDue(db, outcome, l)) return { kind: 'due', at: now, ...ev };
+  if (t.clock) { const at = clockAt(t.clock, unlock, last); return { kind: at <= now ? 'due' : 'clock', at }; }
+  if (heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, last ?? -Infinity) || (last != null && last < unlock)) return { kind: 'due', at: now, ...ev };
+  if (last != null && spent(db, outcome, l)) { const at = last + DAY; return { kind: at <= now ? 'due' : 'daily', at, ...ev }; }
+  return { kind: 'event', at: null, ...ev };
+}
+
+// The store reads that nextCheckOf, lockOn and stateOf make, for every line of a whole ticket list: each kind is one read, made the
+// first time it is asked, never one for each line. `tickets` is the list (db.tickets()), `lines` its lines by outcome (db.allLines()).
+export function listReads(db, tickets, lines) {
+  const byId = new Map(tickets.map(t => [t.id, t])), kids = new Map();
+  for (const t of tickets) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
+  const PREFIXES = ['proofsched:', 'proofwhy:'];
+  let kv, checkIns, events, released, runs, from;
+  const kvOf = name => (kv ??= new Map(PREFIXES.flatMap(x => [...db.kvPrefixed(x)]))).get(name) ?? null;
+  // The earliest last check of an event proof: no event before it can wake one (-Infinity when one was never checked).
+  const floor = () => (from ??= Math.min(...[...lines].flatMap(([o, ls]) => ls.filter(l => triggerOf(l)?.event).map(l => num(kvOf(LAST + lid(o, l))) ?? -Infinity))));
+  const proofIds = () => [...lines].filter(([, ls]) => ls.some(l => l.proof)).flatMap(([o]) => [o, ...(kids.get(o) ?? []).map(c => c.id)]);
+  return {
+    now: () => db.now(),
+    ticket: id => byId.get(id) ?? null,
+    children: id => kids.get(id) ?? [],
+    kv: name => (PREFIXES.some(x => name.startsWith(x)) ? kvOf(name) : db.kv(name)),
+    checkIns: (outcome, line) => { const l = lines.get(outcome)?.find(x => x.line === line); return l ? (checkIns ??= db.allCheckIns())(outcome, l) : []; },
+    eventsOf: (ids, since = -Infinity) => {
+      if (!ids) return (released ??= db.eventsOf(null, floor())).filter(e => e.at > since);
+      const want = new Set(ids);
+      return (events ??= db.eventsOf(proofIds(), floor())).filter(e => e.at > since && want.has(e.ticket));
+    },
+    runsOf: id => (runs ??= db.runsEndedSince(Number.isFinite(floor()) ? floor() : -1)).filter(r => r.ticket === id),
+  };
+}
+
 // One pass, on each tick: a proof-met event for each met line, then each open outcome's due proofs. An outcome with due proofs and no
 // pending check gets one. Returns the checks this pass added, [{ outcome, at, lines }].
 export function scheduleProofs(db, now = db.now()) {

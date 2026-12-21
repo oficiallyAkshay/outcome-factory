@@ -162,7 +162,7 @@ test('the ticket routes return the line records', async () => {
     // An outcome with no session ticket: each line carries why nothing of it runs.
     assert.deepEqual(one.lines.map(l => l.reason?.code), ['not-filed', 'not-filed', 'not-filed']);
     const all = await (await fetch(`${base}/api/tickets`)).json();
-    // The list gives the plain line records; only the one-ticket route adds each line's proof fields, typed proof and reason.
+    // A line with no proof: the list gives the plain line record; only the one-ticket route adds the proof fields and reason.
     const plain = one.lines.map(({ samples, proofState, nextCheck, parents, locked, waitsFor, reason, typedProof, ...l }) => l);
     assert.deepEqual(all.find(t => t.id === 'G').lines, plain);
   } finally { srv.close(); }

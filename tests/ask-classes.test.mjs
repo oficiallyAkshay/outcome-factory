@@ -146,7 +146,8 @@ test('an agent run pushes its own and review branches, screened, and never the d
       // A repository of its own (a test's fixture) is not the run's: the guard leaves it alone.
       const other = place();
       execFileSync('git', ['-C', other.repo, 'push', '-q', 'origin', 'HEAD:refs/heads/anything'], { env, stdio: 'pipe' });
-      writeFileSync(join(cwd, 'c.txt'), 'zebracorn\n'); git('add', '.'); git('commit', '-qm', 'more');
+      // The word reaches the push only past the commit hooks (src/agent-commit.mjs refuses it when made).
+      writeFileSync(join(cwd, 'c.txt'), 'zebracorn\n'); git('add', '.'); git('commit', '--no-verify', '-qm', 'more');
       push('word', 'refs/heads/review/T-1');
       return 'RESULT: done';
     } });

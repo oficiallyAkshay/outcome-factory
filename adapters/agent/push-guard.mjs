@@ -1,18 +1,21 @@
 // An agent run may push (owner, 2026-12-09: "give them push perms then duh"). Its git gets a hooks folder through the environment of
 // that one session: no config file of the person or the repository is written. The pre-push hook (src/agent-push.mjs) lets only the
-// run's branches out and reads them with the outbound screen. Each repository's own hooks still run.
+// run's branches out and reads them with the outbound screen. The pre-commit and commit-msg hooks (src/agent-commit.mjs) read each
+// commit for private words and key-shaped lines as it is made. Each repository's own hooks still run, first.
 import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exec } from '../exec.mjs';
 
 const HOOK = fileURLToPath(new URL('../../src/agent-push.mjs', import.meta.url));
-const OTHERS = ['applypatch-msg', 'pre-applypatch', 'post-applypatch', 'pre-commit', 'pre-merge-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit', 'pre-rebase', 'post-checkout', 'post-merge', 'post-rewrite', 'pre-auto-gc'];
+const COMMIT = fileURLToPath(new URL('../../src/agent-commit.mjs', import.meta.url));
+const OTHERS = ['applypatch-msg', 'pre-applypatch', 'post-applypatch', 'pre-merge-commit', 'prepare-commit-msg', 'post-commit', 'pre-rebase', 'post-checkout', 'post-merge', 'post-rewrite', 'pre-auto-gc'];
 const quoted = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // The hook of the repository git runs in, as its own config names it (the session's variable is taken away to read it).
 const theirs = name => `d=$(env -u GIT_CONFIG_COUNT git config --path core.hooksPath) || d="$(git rev-parse --git-common-dir)/hooks"\nh="$d/${name}"`;
 
-// dir: the run's worktree; settings: what the hook reads. Returns the environment that points the session's git at the guard.
+// dir: the run's worktree; settings: what the hooks read (settings.words: the private words for this repository, none when it is
+// private; not set: the hooks read screen.wordsFile). Returns the environment that points the session's git at the guard.
 export async function pushGuard(dir, settings) {
   if (!existsSync(join(dir, '.git'))) return null; // no checkout: nothing to push
   const git = async (...a) => String(await exec('git', ['-C', dir, ...a])).trim();
@@ -25,6 +28,9 @@ export async function pushGuard(dir, settings) {
   const write = (name, body) => { writeFileSync(join(hooks, name), `#!/bin/sh\n${body}\n`); chmodSync(join(hooks, name), 0o755); };
   for (const n of OTHERS) write(n, `${theirs(n)}\n[ -x "$h" ] && exec "$h" "$@"\nexit 0`);
   writeFileSync(join(hooks, 'settings.json'), JSON.stringify({ ...settings, common, url }));
+  // The repository's hook runs first (it may change what is staged or the message), then the screen reads the result.
+  const node = `${quoted(process.execPath)} --no-warnings ${quoted(COMMIT)} ${quoted(join(hooks, 'settings.json'))}`;
+  for (const n of ['pre-commit', 'commit-msg']) write(n, `${theirs(n)}\nif [ -x "$h" ]; then "$h" "$@" || exit 1; fi\nexec ${node} ${n} "$@"`);
   write('pre-push', `refs=$(cat)\nprintf '%s\\n' "$refs" | ${quoted(process.execPath)} --no-warnings ${quoted(HOOK)} ${quoted(join(hooks, 'settings.json'))} "$@" || exit 1\n${theirs('pre-push')}\n[ -x "$h" ] || exit 0\nprintf '%s\\n' "$refs" | "$h" "$@"`);
   return { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: hooks };
 }

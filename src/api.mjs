@@ -32,7 +32,7 @@ import { boardFacts, markPrivate } from './report.mjs';
 import { chat } from './chat.mjs';
 import { lineRow } from './db.mjs';
 import { lineTree } from './after.mjs';
-import { triggerOf, nextClock } from './proof-schedule.mjs';
+import { nextCheckOf, listReads } from './proof-schedule.mjs';
 import { lockOn } from './proof-look.mjs';
 import { checkFiling } from './filing-check.mjs';
 import { fileFiling } from './filing-door.mjs';
@@ -49,7 +49,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.10.0';
+const API_VERSION = '0.10.1';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -234,6 +234,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // any other field of a run, or to a waiting step, builds the memo again.
   let placeMemo = null;
   const MEMO_MS = 30_000;
+  const CARD_CHECK_INS = 7; // the newest check-ins a line card in the list draws
   const ACT_ONLY = new Set(['act', 'act_at', 'change', 'claim_until']);
   const runSig = r => JSON.stringify(Object.entries(r).filter(([k]) => !ACT_ONLY.has(k)));
   // A step write is read the same way: the list reads steps only through the waiting steps (a reason names what a wait reads) and the
@@ -263,7 +264,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     return ctx;
   };
   // The whole list reads every outcome's lines in one query, not one per ticket.
-  const placedAll = () => { const ctx = placeCtx(); return (ctx.list ??= placed(ctx.all, { ...ctx, lines: db.allLines() })); };
+  // Each proof line also carries what its card draws (proofView's `nextCheck` and `typedProof`, the newest 7 check-ins), read for
+  // the whole list at once: the store reads do not grow with the count of proof lines.
+  const listLines = all => {
+    const lines = db.allLines(), r = listReads(db, all, lines), now = db.now();
+    return new Map([...lines].map(([id, ls]) => [id, ls.map(l => {
+      if (!l.proof) return l;
+      const { nextCheck, typedProof } = proofView(r, id, l, now);
+      return { ...l, nextCheck, typedProof: { ...typedProof, checkIns: typedProof.checkIns.slice(-CARD_CHECK_INS) } };
+    })]));
+  };
+  const placedAll = () => { const ctx = placeCtx(); return (ctx.list ??= placed(ctx.all, { ...ctx, lines: listLines(ctx.all) })); };
   // A page of the list as sent, kept with the memo: the pages and the windows that read the board after one change send the same
   // bytes, so the list is written to JSON once per change and page, not once per read (live 2026-12-20: three app pages each read
   // the whole board, seven pages of 500, after each agent step).
@@ -340,19 +351,21 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     if (!l) throw httpError(404, 'no such Done-when line');
     return { l };
   };
-  // Each line of an outcome with its proof in one shape (GET /api/tickets/:id): `typedProof` (its proof with its state, lock, check-ins
-  // and edits: src/proof-typed.mjs typedView), `nextCheck` (ms: a clock proof's next time, else the stored next look of a line at
-  // wait; null for a met or locked line and an event proof, which is checked when its event comes), `parents` (the numbers of the lines
-  // its After row names), and `locked` and `waitsFor` (src/proof-look.mjs lockOn).
+  // A proof line's view, the one GET /api/tickets and GET /api/tickets/:id both give: `typedProof` (its proof with its state, lock,
+  // check-ins and edits: src/proof-typed.mjs typedView, and `next`, its next check by the scheduler's own rule: src/proof-schedule.mjs
+  // nextCheckOf), `nextCheck` (that check's time in ms, or null), and `locked` and `waitsFor` (src/proof-look.mjs lockOn). `r` is the
+  // store, or the list's reader (listReads), which reads each kind once for the whole list.
+  const proofView = (r, id, l, now) => {
+    const lock = lockOn(r, id, l), next = nextCheckOf(r, id, l, { locked: lock.locked, now });
+    const v = { ...l, ...lock, live: stateOf(r, id, l, lock, now), samples: r.checkIns(id, l.line) };
+    return { nextCheck: next?.at ?? null, ...lock, typedProof: { ...typedView(v, now), next } };
+  };
+  // Each line of an outcome with its proof in one shape (GET /api/tickets/:id): proofView's fields, and `parents` (the numbers of the
+  // lines its After row names). A line with no proof gives them empty, its `nextCheck` the stored next look of a line at wait.
   const lineViews = id => {
     const lines = db.lines(id), tree = lineTree(lines), now = db.now();
-    return lines.map((l, i) => {
-      const { locked, waitsFor } = l.proof ? lockOn(db, id, l) : { locked: false, waitsFor: 0 }, clock = triggerOf(l)?.clock;
-      const nextCheck = l.state === 'met' || locked || (l.proof && !clock) ? null : clock ? nextClock(clock, now) : l.state === 'wait' ? l.next ?? null : null;
-      const v = { ...l, nextCheck, parents: tree[i].parents, locked, waitsFor };
-      const live = l.proof ? stateOf(db, id, l, { locked, waitsFor }, now) : null;
-      return { ...v, typedProof: typedView({ ...v, live, samples: l.proof ? db.checkIns(id, l.line) : [] }, now) };
-    });
+    return lines.map((l, i) => ({ ...l, parents: tree[i].parents, ...(l.proof ? proofView(db, id, l, now)
+      : { nextCheck: l.state === 'wait' ? l.next ?? null : null, locked: false, waitsFor: 0, typedProof: null }) }));
   };
   const proofLine = params => {
     const { l } = lineOf(params), v = lineViews(params.id).find(x => x.line === l.line);
