@@ -25,7 +25,7 @@ function install(triggers, { locked = [] } = {}) {
   const lines = triggers.map((t, i) => `- Line ${i + 1} holds [line-${i + 1}]`).join('\n');
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: `Goal\n\n## Done when\n${lines}` });
   triggers.forEach((t, i) => db.setTypedProof('G', i + 1, proofOf(t)));
-  triggers.forEach((_, i) => db.upsertTicket({ id: `G-${i + 1}`, source: 's', parent: 'G', line: i + 1, job: 'build', title: `Build line ${i + 1}`, intent: locked.includes(i + 1) ? 'open' : 'closed' }));
+  triggers.forEach((_, i) => db.upsertTicket({ id: `G-${i + 1}`, source: 's', parent: 'G', line: i + 1, job: 'build', repo: 'r', title: `Build line ${i + 1}`, intent: locked.includes(i + 1) ? 'open' : 'closed' }));
   const pass = () => scheduleProofs(db).map(d => d.lines);
   return { db, clock, pass };
 }

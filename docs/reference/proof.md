@@ -3,6 +3,7 @@
 ```bash
 outcome-factory proof audit
 outcome-factory proof scenarios
+outcome-factory proof canary --repo <owner/name> [--live [--stream <id>]]
 ```
 
 Checks every proof of every open outcome, in every work stream, and prints one line for each fault. It reads the engine's store and each proof's source. It changes nothing and starts nothing, so a proof in a paused work stream is checked from its definition and its reach, the same as any other.
@@ -35,6 +36,16 @@ Each case starts its own engine on a scratch store in memory, with the local tra
 
 CI runs it in `tests/proof-scenarios.test.mjs`.
 
-Every command except `proof scenarios` reads `--config <file>` (default `outcome-factory.json` in the current folder).
+## proof canary
+
+Scenarios write their events into the store; the canary causes them. It runs a scratch engine with the real GitHub poll, then merges a pull request, lets a one-step CI run finish and publishes a release in the repository you name, which must be private and throwaway (the command adds its workflow file when missing). It also closes a ticket, ends a run, lands a report, meets a proof and lets a clock fall due, turns a work stream off and on across an engine restart, and reads the same events twice. Each line says `pass` or `fail`, the readings and the seconds; the last line is `yes` or `no`. It needs `gh` signed in.
+
+With `--live` the same wake types run on the serving engine: one test outcome in the work stream (`OF-System`), read by the real agent, with one real build ticket in the repository, which must be in `adapters.repos`. It costs one build and a few proof checks. The stream is turned off and on, with an engine restart, only when nothing else runs in it; else that line says `skip`. The limit is 2 minutes.
+
+## How events arrive
+
+An engine no webhook can reach reads GitHub every `githubPollSeconds` (30), only for repositories a waiting proof names, with conditional requests. It slows below 1500 calls of the hourly allowance and stops below 500 until the reset. A release wakes only the proofs of its repository; a pull request or CI check proof is matched by its number, or workflow and branch. An event that arrives while a work stream is off is read once when the stream is live. A comment or attachment on the outcome or a ticket under it wakes its `report-landed` proof. An event proof that nothing has woken for 3 days raises an alarm.
+
+Every command except `proof scenarios` and `proof canary` reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
