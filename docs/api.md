@@ -311,7 +311,7 @@ kept as a note with its text), so a dead event is visible on its ticket.
 
 ## Reports
 
-`GET /api/reports/:outcome` returns the outcome's done report (`schemas/report.json`) with each impact measure read
+`GET /api/reports/:outcome` returns the outcome's done report (`schemas/report.json`), each of its `repos` marked `private` true or false from GitHub (kept an hour; no mark when no configured repository matches or GitHub does not answer), with each impact measure read
 again from its source on every call: `npm` (metric `downloads`, the default, over `from`..`to` or the last week; or
 `version`, or `distTags`, the count of dist-tags other than latest), `github` (ref `owner/name`; metric `stars`, the default, `forks`, `releases` or `mergedPullRequests` over
 `from`..`to`, through `gh api`) and `runlog` (ref a ticket id, its runs and those of every ticket under it, or `*` for
