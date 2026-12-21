@@ -17,13 +17,15 @@ function clone() {
   execFileSync('git', ['-C', dir, 'remote', 'remove', 'origin']);
   return dir;
 }
-const prepush = (cwd, body) => spawnSync(process.execPath, ['scripts/prepush.mjs'], { cwd, encoding: 'utf8', env: { ...process.env, PR_BODY: body } });
+// The push check's own test run reports to itself, not to this runner (NODE_TEST_CONTEXT would send it here).
+const env = body => { const e = { ...process.env, PR_BODY: body }; delete e.NODE_TEST_CONTEXT; return e; };
+const prepush = (cwd, body) => spawnSync(process.execPath, ['scripts/prepush.mjs'], { cwd, encoding: 'utf8', env: env(body) });
 
 test('the push check refuses a pull request body with no Kind line, with the message the gate check gives', () => {
   const dir = clone();
   try {
     const body = 'Closes nothing\n\nBuilt by hand.';
-    const gate = spawnSync(process.execPath, ['scripts/pr-kind.mjs'], { cwd: dir, encoding: 'utf8', env: { ...process.env, PR_BODY: body } });
+    const gate = spawnSync(process.execPath, ['scripts/pr-kind.mjs'], { cwd: dir, encoding: 'utf8', env: env(body) });
     assert.equal(gate.status, 1);
     const r = prepush(dir, body);
     assert.equal(r.status, 1);
