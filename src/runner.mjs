@@ -17,7 +17,7 @@ import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
 import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, needsOwner } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, needsOwner, undoneParts, fileUndone, UNDONE_BACK } from './build-findings.mjs';
 import { diagnose, fileFix } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 
@@ -430,6 +430,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         // A plain "no findings" is recorded, so the card shows why the audit ended with no question (never a silent done).
         if (required && !found.length) db.addEntry({ ticket: ticket.id, kind: 'note', key: `no-findings:${run}`, body: { text: `No findings. ${String(out?.result ?? '').replace(/\s+/g, ' ').slice(0, 400)}`.trim() } });
+        // A build whose report names part of its Done when as not done never closes with that part on no ticket: it goes back once to
+        // carry on, and a part still named after that is filed under the same parent and linked before the build closes.
+        const undone = step.kind === 'agent' && !required ? undoneParts(out) : [];
+        if (undone.length && refuse(`undone:${run}:${sid}`, UNDONE_BACK(undone))) continue;
+        if (undone.length) {
+          const filed = await fileUndone(db, adapters, db.ticket(ticket.id) ?? ticket, undone);
+          out = { ...out, result: `${out.result ?? ''} Filed the parts left undone: ${filed.map(f => `${f.id} (${f.part.slice(0, 120)})`).join('; ')}.`.trim(), undoneFiled: filed.map(f => f.id) };
+        }
         const gatedBy = found.length ? { result: out?.result } : null; // the text the gate reads, before the cap cuts it
         // A build that returns a findings list and changed nothing is a read-only piece of work: its findings are the owner's to pick,
         // and with an empty list it ends. Neither has anything to push.
