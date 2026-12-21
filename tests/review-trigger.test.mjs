@@ -154,7 +154,7 @@ function auditRun(db, id, parent, { state = 'done', makeOut = { status: 'done', 
   db.setStep(`${id}#1`, 'build/make', 'done', makeOut);
   db.setStep(`${id}#1`, 'build/push', 'done', `of/${id}`);
   if (state === 'done') { db.setStep(`${id}#1`, 'build/report', 'done', {}); db.moveRun(`${id}#1`, ['running'], 'done'); db.upsertTicket({ id, source: 's', intent: 'closed' }); }
-  else { db.setStep(`${id}#1`, 'build/pr', 'waiting', { asked: 1, question: 'screen' }); db.moveRun(`${id}#1`, ['running'], 'waiting'); }
+  else { db.setStep(`${id}#1`, 'build/pr', 'waiting', { asked: 1, question: 'screen', until: { kind: 'question', ticket: id, round: 1 } }); db.moveRun(`${id}#1`, ['running'], 'waiting'); }
 }
 
 test('an audit that stopped at the outbound screen after its findings is taken back for picks, and its run goes on after the answer', async () => {

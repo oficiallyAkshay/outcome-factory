@@ -151,7 +151,7 @@ test('every ticket carries now: the current step of its open run with its runboo
   db.upsertTicket({ id: 'B', source: 't', job: 'build', title: 'B' });
   db.startRun({ id: 'A#1', ticket: 'A', job: 'build', runbook });
   db.setStep('A#1', 'build/make', 'done', { result: 'ok' });
-  db.setStep('A#1', 'build/merged', 'waiting', null);
+  db.setStep('A#1', 'build/merged', 'waiting', { until: { kind: 'event', events: [] } });
   db.moveRun('A#1', ['running'], 'waiting');
   const { srv, base } = await serve(db);
   try {

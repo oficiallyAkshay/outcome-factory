@@ -31,7 +31,7 @@ test('pause-ends-running-sessions-and-disarms-armed-merges', async () => {
   db.setStep('T-2#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/7');
   db.setPr('T-2#1', 7);
   db.setStep('T-2#1', 'build/arm', 'done', 'armed');
-  db.setStep('T-2#1', 'build/merged', 'waiting', { wake: ['pr.merged'] });
+  db.setStep('T-2#1', 'build/merged', 'waiting', { wake: ['pr.merged'], until: { kind: 'event', events: ['pr.merged'] } });
   db.moveRun('T-2#1', ['running'], 'waiting');
   db.upsertTicket({ id: 'T-3', source: 'test', job: 'build', intent: 'open' });
   const disarmed = [];
@@ -85,7 +85,7 @@ test('pause-disarms-a-pull-request-whose-arm-step-holds-no-armed-record', async 
     db.setStep(`T-${i}#1`, 'build/open', 'done', `https://example.invalid/o/r/pull/${i}0`);
     db.setPr(`T-${i}#1`, Number(`${i}0`));
     db.setStep(`T-${i}#1`, 'build/arm', out === null ? 'redo' : 'done', out);
-    db.setStep(`T-${i}#1`, 'build/merged', 'waiting', { wake: ['pr.merged'] });
+    db.setStep(`T-${i}#1`, 'build/merged', 'waiting', { wake: ['pr.merged'], until: { kind: 'event', events: ['pr.merged'] } });
     db.moveRun(`T-${i}#1`, ['running'], 'waiting');
   }
   const disarmed = [];
@@ -199,7 +199,7 @@ test('a-tracker-cancel-of-a-waiting-run-disarms-its-armed-merge', async () => {
   db.setStep('T-1#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/5');
   db.setPr('T-1#1', 5);
   db.setStep('T-1#1', 'build/arm', 'done', 'armed');
-  db.setStep('T-1#1', 'build/merged', 'waiting', { wake: ['pr.merged'] });
+  db.setStep('T-1#1', 'build/merged', 'waiting', { wake: ['pr.merged'], until: { kind: 'event', events: ['pr.merged'] } });
   db.moveRun('T-1#1', ['running'], 'waiting');
   db.setIntent('T-1', 'cancelled');
   const disarmed = [];

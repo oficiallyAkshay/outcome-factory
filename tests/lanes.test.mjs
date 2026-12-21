@@ -224,7 +224,7 @@ test('a waiting run does not resume while its lane is off, or its ticket is held
     const db = open(':memory:', { now: clock() });
     db.upsertTicket(T('w', 'x'));
     db.startRun({ id: 'w#1', ticket: 'w', job: 'build', lane: 'x', ttl: 60_000, owner: 'o' });
-    db.setStep('w#1', 's', 'waiting', { retryAt: db.now() - 1 }); // its wait is due
+    db.setStep('w#1', 's', 'waiting', { retryAt: db.now() - 1, until: { kind: 'time', at: db.now() - 1 } }); // its wait is due
     assert.ok(db.moveRun('w#1', ['running'], 'waiting'));
     const ctl = createController(db, { lanes: [lane('x', 'live')], slots: 1, runbooks, code });
     change(ctl, db);

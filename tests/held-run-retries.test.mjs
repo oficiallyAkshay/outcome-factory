@@ -25,7 +25,7 @@ function held(db, { slots = 1, running = false } = {}) {
   // b1 made its change, then its push met a git fault: the runner leaves it waiting with a retry time.
   db.startRun({ id: 'b1#1', ticket: 'b1', job: 'build', lane: 'x', ttl: 60_000, runbook: build });
   db.setStep('b1#1', 'build/make', 'done', { status: 'done' });
-  db.setStep('b1#1', 'build/push', 'waiting', { retryAt: db.now() + 5, tries: 0, faults: 1, kind: 'transient', error: 'cannot lock ref refs/remotes/origin/main' });
+  db.setStep('b1#1', 'build/push', 'waiting', { retryAt: db.now() + 5, tries: 0, faults: 1, kind: 'transient', error: 'cannot lock ref refs/remotes/origin/main', until: { kind: 'time', at: db.now() + 5 } });
   assert.ok(db.moveRun('b1#1', ['running'], 'waiting'));
   return { ctl, pushes, blocks };
 }

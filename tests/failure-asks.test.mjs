@@ -215,7 +215,7 @@ test('the controller holds the joined runs until the shared question is answered
   assert.deepEqual(['F-1', 'F-2', 'F-3'].map(id => db.ticket(id).stage), ['done', 'done', 'done']);
 });
 
-test('a failure whose question cannot be stored waits with one alarm and asks on the next pass, never ending as failed', async () => {
+test('a failure whose question cannot be stored waits with one alarm, runs its step again on the next pass and asks then, never ending as failed', async () => {
   const db = open(':memory:');
   const run = start(db, 'C-1', build);
   let broken = true;
@@ -229,10 +229,13 @@ test('a failure whose question cannot be stored waits with one alarm and asks on
   const alarms = db.alarms().filter(a => a.key === `engine:ask:${run}`);
   assert.equal(alarms.length, 1);
   assert.match(alarms[0].text, /could not be asked.*the questions table refused the write/);
+  assert.equal(db.waitingStep(run).output.until.kind, 'time', 'the hold names the time its step runs again');
   broken = false;
   again(db, run);
-  const next = await executeRun(db, run, { runbooks: { build }, adapters: { agent: { run: async () => { throw new Error('the agent must not run again before he answers'); } } } });
+  let ran = 0;
+  const next = await executeRun(db, run, { runbooks: { build }, adapters: { agent: { run: async () => { ran++; throw failedWith(); } } } });
   assert.equal(next.state, 'waiting', JSON.stringify(next));
+  assert.equal(ran, 1, 'the held step runs again, and its new failure is asked');
   assert.match(db.openQuestion('C-1').body.text, /could not finish this: the API has no such endpoint/);
   assert.equal(db.alarms().filter(a => a.key === `engine:ask:${run}`).length, 0, 'the alarm clears once the question is stored');
 });
@@ -290,7 +293,8 @@ test('a pull request that keeps the same failure asks one question per answer, a
   }
   assert.equal(asked(), 1, 'the same failure on the same state is not asked again');
   assert.equal(rounds, 1, 'no agent round ran');
-  assert.equal(looks, 2, 'his Try again looked once more, then the step holds');
+  assert.equal(looks, 6, 'his Try again looked once more, then each pass past a hold runs the step itself again (the controller times the passes)');
+  assert.equal(db.waitingStep(run).output.until.kind, 'time', 'the hold names the time its step runs again');
   assert.equal(db.run(run).state, 'waiting');
   assert.match(db.alarms().find(a => a.key === `engine:ask:${run}`)?.text ?? '', /same way after your answer to question 1/);
   db.upsertTicket({ ...T('Q-1', 'pr'), body: 'Use the other test data.' });

@@ -288,7 +288,7 @@ test('a run that only re-checks its wait holds no slot, and a run that works doe
   // The controller marks a waiting run running while its job checks the wait; the wait step stays 'waiting'.
   db.startRun({ id: 'w#1', ticket: 'w', job: 'build', ttl: 1000 });
   db.setStep('w#1', 'build/make', 'done', 'ok');
-  db.setStep('w#1', 'build/merged', 'waiting');
+  db.setStep('w#1', 'build/merged', 'waiting', { until: { kind: 'event', events: [] } });
   assert.deepEqual(plan(db, ALL(1)).map(p => p.ticket.id), ['x']);
   // Once the wait has passed and a later step works, the run holds its slot again.
   db.setStep('w#1', 'build/merged', 'done', true);
@@ -301,7 +301,7 @@ test('a ticket with an open run is never started twice', () => {
     db.upsertTicket(T('r', { intent: 'open' })); db.upsertTicket(T('x'));
     db.startRun({ id: 'r#1', ticket: 'r', job: 'build', ttl: 1000 });
     db.moveRun('r#1', ['running'], state);
-    if (state === 'running') db.setStep('r#1', 'build/merged', 'waiting'); // a wait re-check: no slot, and still not started again
+    if (state === 'running') db.setStep('r#1', 'build/merged', 'waiting', { until: { kind: 'event', events: [] } }); // a wait re-check: no slot, and still not started again
     // A stopped run (cancelling) holds its slot until its job has ended, so x waits too; r is never started again in any state.
     assert.deepEqual(plan(db, ALL(2)).map(p => p.ticket.id), state === 'cancelling' ? [] : ['x'], state);
   }
@@ -397,7 +397,7 @@ test('a build whose pull request wakes to re-check its wait holds no slot, so th
   db.upsertTicket(T('ahead', { outcome: 'a' })); db.placeOutcome('a', { order: 0 });
   db.startRun({ id: 'ahead#1', ticket: 'ahead', job: 'build', ttl: 1000, runbook: RB });
   db.setStep('ahead#1', 'build/make', 'done', { status: 'done' }); db.setStep('ahead#1', 'build/pr', 'done', 'u'); db.setPr('ahead#1', 1);
-  db.setStep('ahead#1', 'build/merged', 'waiting');
+  db.setStep('ahead#1', 'build/merged', 'waiting', { until: { kind: 'event', events: [] } });
   db.upsertTicket(T('behind', { outcome: 'b' })); db.placeOutcome('b', { order: 1 });
   db.startRun({ id: 'behind#1', ticket: 'behind', job: 'build', ttl: 1000, runbook: RB });
   db.setStep('behind#1', 'build/make', 'running');

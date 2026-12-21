@@ -3,6 +3,7 @@
 // the next updater pass. The serve timer reads each waited version (checkReleases); when the read version reaches the wanted one,
 // the run gets a 'release-wait' entry and goes on. A tool taken off the list ends its waits the same way, with no read version.
 import { execFile } from 'node:child_process';
+import { time } from './until.mjs';
 
 export const RELEASE_READ_MINUTES = 5;
 const VERSION = /\bv?(\d+\.\d+\.\d+(?:-[\w.]+)?)\b/;
@@ -52,7 +53,7 @@ export async function checkReleases(db, updaters = [], { read = readVersion } = 
     if (db.run(r.id)?.state !== 'waiting') continue; // claimed while the command ran
     const version = row ? got : null;
     db.addEntry({ ticket: r.ticket, kind: 'release-wait', key: `release-wait:${r.id}:${held.id}`, body: { run: r.id, tool: want.tool, machine: want.machine, wanted: want.version, read: version, ...(row ? {} : { text: `${want.tool} on ${want.machine} is no longer in the updaters list: the run goes on without it` }) } });
-    db.setStep(r.id, held.id, 'waiting', { ...held.output, release: { ...want, read: version }, retryAt: db.now() });
+    db.setStep(r.id, held.id, 'waiting', { ...held.output, release: { ...want, read: version }, retryAt: db.now(), until: time(db.now()) });
     done.push({ run: r.id, ticket: r.ticket, read: version });
   }
   return done;

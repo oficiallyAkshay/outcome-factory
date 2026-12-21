@@ -29,7 +29,7 @@ test('a run held on its own failure question goes on only when that question has
     db.upsertTicket({ id, source: 'test', title: id, job: 'build', intent: id === 'A' ? 'closed' : 'open' });
     db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'm', ttl: DAY, owner: 'me' });
     db.addEntry({ ticket: id, kind: 'question', round: 1, key: `q:${id}:1`, body: { text: 'Try again, or drop it?', choices: [{ label: 'Try again' }, { label: 'Drop it' }] } });
-    db.setStep(`${id}#1`, 'build/merged', 'waiting', { failure: { error: 'conflict', kind: 'fatal', class: 'other' }, asked: 1 });
+    db.setStep(`${id}#1`, 'build/merged', 'waiting', { failure: { error: 'conflict', kind: 'fatal', class: 'other' }, asked: 1, until: { kind: 'question', ticket: id, round: 1, answer: true } });
     db.moveRun(`${id}#1`, ['running'], 'waiting');
   }
   db.addEntry({ ticket: 'A', kind: 'note', round: 1, key: 'settled:A:1', body: { text: 'Question 1 is closed with no answer needed: the ticket was closed in the tracker.' } });

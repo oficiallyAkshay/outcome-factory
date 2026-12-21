@@ -265,7 +265,7 @@ test('a tracker pull does not overwrite the stage of a ticket the engine is work
   db.upsertTicket({ id: 'W-1', source: 'linear', job: 'build', intent: 'open' });
   db.startRun({ id: 'W-1#1', ticket: 'W-1', job: 'build' });
   db.moveRun('W-1#1', ['running','waiting'], 'waiting');
-  db.setStep('W-1#1', 'build/merged', 'waiting', { retryAt: Date.now() + 3_600_000 }); // held, so the tick does not resume it
+  db.setStep('W-1#1', 'build/merged', 'waiting', { retryAt: Date.now() + 3_600_000, until: { kind: 'time', at: Date.now() + 3_600_000 } }); // held, so the tick does not resume it
   // The engine's own "In Progress" push comes back on the next pull as 'running'.
   db.addEvent({ key: 'u1', source: 'linear', type: 'ticket.upsert', ticket: 'W-1', payload: { id: 'W-1', title: 'new title', job: 'build', stage: 'running' } });
   await c.tick();

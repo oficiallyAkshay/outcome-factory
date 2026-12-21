@@ -68,7 +68,7 @@ test('list-reads-board-once: a running step write keeps the board read; a step t
     db.setStep('T-0#1', 'build/test', 'running');
     assert.equal((await now()).step, 'build/test', 'the list shows the new step');
     assert.equal(reads - once, 0, `a running step write read every ticket ${reads - once} more times`);
-    db.setStep('T-0#1', 'build/test', 'waiting', { wake: ['pr.merged'] });
+    db.setStep('T-0#1', 'build/test', 'waiting', { wake: ['pr.merged'], until: { kind: 'event', events: ['pr.merged'] } });
     assert.equal((await now()).state, 'waiting');
     assert.ok(reads > once, 'a step that starts to wait reads the board again');
   } finally { srv.close(); }

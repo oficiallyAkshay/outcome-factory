@@ -98,7 +98,7 @@ test('the dashboard counts slots like the planner: a run that only re-checks its
   db.upsertTicket({ id: 'W', source: 't', intent: 'open' });
   db.upsertTicket({ id: 'C', source: 't' });
   db.startRun({ id: 'w#1', ticket: 'W', job: 'build', lane: 'main' });
-  db.setStep('w#1', 'build/merged', 'waiting');
+  db.setStep('w#1', 'build/merged', 'waiting', { until: { kind: 'event', events: [] } });
   db.startRun({ id: 'c#1', ticket: 'C', job: 'build', lane: 'main' });
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }] });
   try {

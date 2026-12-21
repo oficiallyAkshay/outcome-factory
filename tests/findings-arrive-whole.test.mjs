@@ -67,7 +67,7 @@ test('at start an open pick question with cut findings takes the full text from 
   db.recordInputs('OSS-2#1', 'make', { documents: JSON.stringify({ result: 'x', documents: [doc] }) });
   const q = pickQuestion([{ key: 'viewer-fit', title: TITLE, text: CUT }]);
   const round = ask(db, 'OSS-2', q);
-  db.setStep('OSS-2#1', 'make', 'waiting', { picks: { round, out: { status: 'done', result: 'x' } } });
+  db.setStep('OSS-2#1', 'make', 'waiting', { picks: { round, out: { status: 'done', result: 'x' } }, until: { kind: 'question', ticket: 'OSS-2', round } });
   db.moveRun('OSS-2#1', ['running'], 'waiting', { keepStage: true });
   assert.equal(cutFindings(db.openQuestion('OSS-2').body.picks).length, 1, 'the stored pick is cut');
   assert.equal(mendCutPicks(db), 1);

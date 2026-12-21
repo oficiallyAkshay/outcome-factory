@@ -166,7 +166,7 @@ test('a run that waits only for its agent step to start again (a redo) is runnin
   db.moveRun('r1', ['running'], 'waiting');
   assert.equal(db.refreshStage('T-1'), 'running', 'no question and nothing to wait on');
   // A run that waits on a check still waits; and an open question still makes the ticket wait.
-  db.setStep('r1', 'review/apply', 'waiting', { wake: ['x'] });
+  db.setStep('r1', 'review/apply', 'waiting', { wake: ['x'], until: { kind: 'event', events: ['x'] } });
   assert.equal(db.refreshStage('T-1'), 'waiting');
 });
 

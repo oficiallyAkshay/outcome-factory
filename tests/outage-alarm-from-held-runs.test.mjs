@@ -9,7 +9,7 @@ test('the outage alarm stands while any waiting step has waited out twelve fault
   const hold = (id, faults) => {
     db.upsertTicket({ id, source: 'test', title: 't', job: 'build', intent: 'open' });
     db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
-    db.setStep(`${id}#1`, 'build/push', 'waiting', { retryAt: db.now() + 3.6e6, tries: 0, faults, kind: 'transient', error: 'push 403: no access' });
+    db.setStep(`${id}#1`, 'build/push', 'waiting', { retryAt: db.now() + 3.6e6, tries: 0, faults, kind: 'transient', error: 'push 403: no access', until: { kind: 'time', at: db.now() + 3.6e6 } });
     db.raw.prepare(`UPDATE runs SET state='waiting' WHERE id=?`).run(`${id}#1`);
   };
   hold('A-1', 12); hold('B-1', 3);
@@ -33,7 +33,7 @@ test('a run held on a lost Claude login raises a plain alarm at once, and it end
   const db = open(':memory:');
   db.upsertTicket({ id: 'A-1', source: 'test', title: 't', job: 'build', intent: 'open' });
   db.startRun({ id: 'A-1#1', ticket: 'A-1', job: 'build' });
-  db.setStep('A-1#1', 'build/push', 'waiting', { retryAt: db.now() + 3.6e6, tries: 0, faults: 1, kind: 'transient', error: 'Not logged in · Please run /login' });
+  db.setStep('A-1#1', 'build/push', 'waiting', { retryAt: db.now() + 3.6e6, tries: 0, faults: 1, kind: 'transient', error: 'Not logged in · Please run /login', until: { kind: 'time', at: db.now() + 3.6e6 } });
   db.raw.prepare(`UPDATE runs SET state='waiting' WHERE id=?`).run('A-1#1');
   const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [{ id: 'push', kind: 'code', run: 'push' }] } }, code: { push: () => 'x' } });
   await ctl.tick();
@@ -49,7 +49,7 @@ test('a typed lost login or an empty credit balance raises its own alarm at once
   const hold = (id, output) => {
     db.upsertTicket({ id, source: 'test', title: 't', job: 'build', intent: 'open' });
     db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
-    db.setStep(`${id}#1`, 'build/push', 'waiting', { retryAt: db.now() + 3.6e6, tries: 0, faults: 1, kind: 'transient', ...output });
+    db.setStep(`${id}#1`, 'build/push', 'waiting', { retryAt: db.now() + 3.6e6, tries: 0, faults: 1, kind: 'transient', ...output, until: { kind: 'time', at: db.now() + 3.6e6 } });
     db.raw.prepare(`UPDATE runs SET state='waiting' WHERE id=?`).run(`${id}#1`);
   };
   hold('A-1', { error: 'agent stopped: success: API Error', auth: true });

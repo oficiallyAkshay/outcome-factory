@@ -20,7 +20,7 @@ function stored(db, id, rule, n) {
   assert.ok(db.startRun({ id: `r-${id}`, ticket: id, job: 'build', lane: 'main' }));
   const round = ask(db, id, { text: 'Let this change go out?', body: `The outbound screen stopped it: ${rule} (${n} lines).`, choices: OLD, screen: approvalKey(stopsOf(rule)),
     class: 'security', suggestion: 'Remove the lines', evidence: `the screen's rules that stopped it: ${rule} (${n} lines)` });
-  db.setStep(`r-${id}`, 'build/push', 'waiting', { asked: round });
+  db.setStep(`r-${id}`, 'build/push', 'waiting', { asked: round, until: { kind: 'question', ticket: id, round } });
   assert.ok(db.moveRun(`r-${id}`, ['running'], 'waiting'));
   return round;
 }

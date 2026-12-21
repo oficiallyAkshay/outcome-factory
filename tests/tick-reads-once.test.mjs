@@ -20,7 +20,7 @@ function board() {
   }
   db.addEntry({ ticket: 'K-0-1', kind: 'question', round: 1, key: 'q:K-0-1:1', body: { text: 'Which one?' } });
   db.startRun({ id: 'K-0-2#1', ticket: 'K-0-2', job: 'build', lane: 'm', ttl: 60_000, owner: 'me' });
-  db.setStep('K-0-2#1', 'build/wait', 'waiting', { retryAt: t + 86_400_000 });
+  db.setStep('K-0-2#1', 'build/wait', 'waiting', { retryAt: t + 86_400_000, until: { kind: 'time', at: t + 86_400_000 } });
   db.moveRun('K-0-2#1', ['running'], 'waiting');
   db.upsertTicket({ id: 'S', source: 'test', title: 's', job: 'review', intent: 'held', signed: true });
   db.upsertTicket({ id: 'S-1', source: 'test', title: 's', job: 'build', parent: 'S', outcome: 'S', intent: 'open' });
