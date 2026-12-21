@@ -531,7 +531,7 @@ const commands = {
     if (sub !== 'audit') return console.log('usage: proof audit | proof scenarios');
     const cfg = loadConfig(o.config), db = open(cfg.db);
     let faults;
-    try { faults = await auditProofs(db, { machines: cfg.filing?.machines ?? [], repos: Object.keys(cfg.adapters?.repos ?? {}), reach: reachOf({ repos: cfg.adapters?.repos ?? {} }), parentJob: cfg.adapters?.tracker?.parentJob }); } finally { db.close(); }
+    try { faults = await auditProofs(db, { machines: cfg.filing?.machines, repos: Object.keys(cfg.adapters?.repos ?? {}), reach: reachOf({ repos: cfg.adapters?.repos ?? {} }), parentJob: cfg.adapters?.tracker?.parentJob }); } finally { db.close(); }
     console.log(auditLines(faults).join('\n'));
   },
   async lane([id, mode]) {

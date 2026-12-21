@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { writeProofs } from '../src/proof-write.mjs';
-import { loosenings, proofChanges } from '../src/proof-typed.mjs';
+import { loosenings, proofChanges, ENGINE_MACHINE } from '../src/proof-typed.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 0);
 const BODY = '## Done when\n- The desk reads 3 posts [desk-reads]\n- Ship the editor';
@@ -96,6 +96,18 @@ test('an agent\'s loosening is refused and the owner\'s is accepted; a bad proof
   const ok = await w.save(proof({ window: null }), 'owner');
   assert.equal(ok.status, 200);
   assert.equal(ok.body.proof.window, null);
+});
+
+test('with no machines in the settings, the route moves a proof to the Mac the engine runs on and refuses any other name', async t => {
+  const w = await world(proof());
+  t.after(() => w.srv.close());
+  const file = { type: 'file', path: '/tmp/desk.log', read: 'reads' };
+  const other = await w.save(proof({ source: file, readOn: 'dev Mac' }), 'agent');
+  assert.equal(other.status, 400);
+  assert.match(other.body.error, /readOn: "dev Mac" is not a machine of the engine's settings: engine Mac/);
+  const r = await w.save(proof({ source: file, readOn: ENGINE_MACHINE }), 'agent');
+  assert.equal(r.status, 200, 'not a loosening: the target, window and trigger stay');
+  assert.equal(r.body.proof.readOn, 'engine Mac');
 });
 
 test('each edit is recorded on the line: who, when and what changed', async t => {

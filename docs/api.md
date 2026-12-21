@@ -148,7 +148,7 @@ prove gives that line `addProof`, a typed proof (src/proof-typed.mjs); the engin
 (src/proof-write.mjs), never into the outcome's text, and a refused one sends the review back once with its fault. The planner
 (`POST /api/planner`, its `proofs`), a goal (`POST /api/goals`, `proofs`), the ticket door (`POST /api/filing`, `outcome.proofs`) and
 a filing plan (`proofs` on a head) write through the same writer, and each refuses a proof with a missing field, a source whose fields
-are not filled, a `readOn` machine not in `filing.machines`, or a window with no reason, naming the fault.
+are not filled, a `readOn` machine that is not `engine Mac` and not in `filing.machines`, or a window with no reason, naming the fault.
 
 `GET /api/tickets/:id` gives each line its proof in one shape (`LineProof` in docs/openapi.json): `proof` (the typed proof, or null),
 `typedProof` (the view below, or null with no proof), `nextCheck` (ms: the time of the proof's next check, `typedProof.next.at`; a
@@ -196,7 +196,7 @@ event the engine hears (`{ type: "event", event }`, the event one of `ticket-don
 `run-ended`, `report-landed`, `proof-met`; `proof-met` also names its `line`). `source` is `{ type, ... }` with the fields of its type:
 `pull-request` (repo, number), `ci-check` (repo, workflow, branch), `github-query` (repo or owner, query: `owner` is a user or organisation for a search with no repository), `web-page` (url,
 read), `file` (path, read), `command` (command, read), `board-query` (query), `metric` (provider, name) or `judged-text` (text, question). `readOn` is
-`anywhere` or a machine of the engine's settings; a file or command source needs a machine. `proofFaults(proof, { machines, repos })`
+`anywhere` or a named machine: `engine Mac` (`ENGINE_MACHINE`, the Mac the engine runs on, always one) or a machine of `filing.machines`; a file or command source needs a machine. `proofFaults(proof, { machines, repos })`
 returns each missing or wrong field by name (with `repos` given, a bare repository name not among them is refused), `[{ field, reason }]`. A check-in is `{ value, made }` (yes, no or a number; a stored 1
 or 0 of a `"yes"` proof reads as yes or no), `{ skipped: <reason>, made }` or `{ unread: <reason>, made }`; `checkInOf` also reads a
 stored sample row. `proofState(proof, checkIns, now, { locked, due })` gives `locked`, `waiting`, `met` or `not met`: with no window

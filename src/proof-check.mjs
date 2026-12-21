@@ -2,7 +2,7 @@
 // paused ones included. It changes nothing and starts nothing: it reads the engine's store and each proof's source, and returns one
 // fault for each thing wrong ({ outcome, line, fault, fix }). A paused work stream is checked the same way, from its definition and
 // its reach: the pass starts no run anywhere.
-//   - Each field is filled and passes the validator (src/proof-typed.mjs proofFaults), the machine is in the engine's settings.
+//   - Each field is filled and passes the validator (src/proof-typed.mjs proofFaults), the machine is the engine's own Mac or in its settings.
 //   - The source can be reached (reach: the address answers, the file or command exists, the repository is readable).
 //   - A chained proof (proof-met) names a line of the outcome that has a proof; an event is one the engine hears (the validator).
 //   - The lock on the line's record agrees with the open build tickets under the line (src/proof-look.mjs lockOn).
@@ -10,7 +10,7 @@ import { existsSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
-import { proofFaults } from './proof-typed.mjs';
+import { proofFaults, withEngine } from './proof-typed.mjs';
 import { lockOn } from './proof-look.mjs';
 import { settled, isGate } from './router.mjs';
 
@@ -33,18 +33,17 @@ const FIX = {
   lock: 'the engine marks the line again on its next tick; if this stays, the lock record is wrong',
 };
 
-// Each fault of the open outcomes' proofs. machines: the config's filing.machines. repos: the keys of adapters.repos. reach(proof): a
+// Each fault of the open outcomes' proofs. machines: the config's filing.machines, the engine's own Mac always beside them. repos: the keys of adapters.repos. reach(proof): a
 // reason the proof's source cannot be reached, or null (async). parentJob: the tracker's outcome job.
 export async function auditProofs(db, { machines = [], repos, reach = async () => null, parentJob = 'review' } = {}) {
-  const out = [];
+  const out = [], known = withEngine(machines);
   for (const o of openOutcomes(db, { parentJob })) {
     const add = (line, fault, fix) => out.push({ outcome: o.id, line, fault, fix });
     const lines = db.lines(o.id);
     for (const l of lines) {
       if (!l.proof) continue;
-      const p = l.proof, faults = proofFaults(p, { machines: machines.length ? machines : undefined, repos });
+      const p = l.proof, faults = proofFaults(p, { machines: known, repos });
       for (const f of faults) add(l.line, `${f.field}: ${f.reason}`, f.field === 'readOn' && typeof p.readOn === 'string' ? FIX.machine(p.readOn) : FIX.field);
-      if (typeof p.readOn === 'string' && p.readOn !== 'anywhere' && !machines.length) add(l.line, `readOn: "${p.readOn}" is not a machine of the engine's settings: filing.machines lists none`, FIX.machine(p.readOn));
       const t = p.trigger;
       if (t?.type === 'event' && t.event === 'proof-met' && t.line) {
         const to = lines.find(x => x.key === t.line || String(x.line) === String(t.line));

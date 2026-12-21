@@ -33,7 +33,7 @@ The plan is JSON:
 - A line that merged code alone cannot prove gets a typed proof in `outcome.proofs`, one `{ "line": <its number>, "proof": {...} }`
   each; nothing in the line's text is read as a proof. The engine writes it on the line through its one proof writer. One check-in meets
   it by default, and a window gives its reason. A proof with a missing field, a source whose fields are not filled, a `readOn`
-  machine not in `filing.machines` or a window with no reason is refused with its fault. See [filing](../filing.md).
+  machine that is not `engine Mac` and not in `filing.machines` or a window with no reason is refused with its fault. See [filing](../filing.md).
 - A plan with `"into": "<outcome id>"` in place of `outcome` adds its tickets to that open outcome, in the outcome's own team, with no
   new outcome and no fates.
 - A plan that passes is filed whole: the outcome, each ticket on its line in blocker order, and the fates.

@@ -110,11 +110,11 @@ test('GET /api/filing answers the team labels, the repository keys and the work 
   await new Promise(r => srv.once('listening', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
   assert.deepEqual(await (await fetch(`${base}/api/filing?team=OPS`)).json(),
-    { team: 'OPS', labels: ['repo:web'], repos: ['web', 'api'], key: 'repo', streams: [{ id: 'site', values: ['web'] }], machines: ['dev Mac'] });
+    { team: 'OPS', labels: ['repo:web'], repos: ['web', 'api'], key: 'repo', streams: [{ id: 'site', values: ['web'] }], machines: ['engine Mac', 'dev Mac'] });
   srv.close();
   const plain = createApi(open(), {}).listen(0, '127.0.0.1');
   await new Promise(r => plain.once('listening', r));
-  assert.deepEqual(await (await fetch(`http://127.0.0.1:${plain.address().port}/api/filing`)).json(), { team: null, labels: null, repos: [], key: 'repo', streams: [], machines: [] });
+  assert.deepEqual(await (await fetch(`http://127.0.0.1:${plain.address().port}/api/filing`)).json(), { team: null, labels: null, repos: [], key: 'repo', streams: [], machines: ['engine Mac'] }, 'the Mac the engine runs on is always a machine');
   plain.close();
   const down = createApi(open(), { tracker: { async labels() { throw new Error('offline'); } }, log: () => {} }).listen(0, '127.0.0.1');
   await new Promise(r => down.once('listening', r));

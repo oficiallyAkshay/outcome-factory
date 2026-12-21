@@ -16,7 +16,7 @@
 import { writeFix, fixEnded } from './fixes.mjs';
 import { writeProofs, proofsFaults } from './proof-write.mjs';
 import { proveLines } from './proof-watch.mjs';
-import { meets, valueOf, sourceText } from './proof-typed.mjs';
+import { meets, valueOf, sourceText, withEngine } from './proof-typed.mjs';
 import { raise } from './questions.mjs';
 import { faultOf } from './stage.mjs';
 import { recheckOn } from './proof-look.mjs';
@@ -98,7 +98,7 @@ const note = (db, outcome, run, l, text) => db.addEntry({ ticket: outcome, kind:
 
 // The explain step. Returns { explained: [{ line, pick, filed?, edited?, asked? }] }.
 export async function explainRed(db, run, ticket, outputs, adapters = {}, rules = {}, sends) {
-  const red = outputs.count?.red ?? [], id = ticket.id, machines = rules.filing?.machines;
+  const red = outputs.count?.red ?? [], id = ticket.id, machines = withEngine(rules.filing?.machines);
   if (!red.length) return { explained: [] };
   let got;
   try { got = readWhy(outputs.why, red, { machines }); }
@@ -145,7 +145,7 @@ async function fileWork(db, adapters, outcome, run, l, r, t, reason) {
 // The corrected proof, saved by the edit route's writer. A looser one goes to the owner as one question; his answer saves it or not.
 async function fixProof(db, adapters, rules, outcome, run, l, w) {
   try {
-    writeProofs(db, outcome, [{ line: l.line, proof: w.proof }], { machines: rules.filing?.machines, by: 'proof-check' });
+    writeProofs(db, outcome, [{ line: l.line, proof: w.proof }], { machines: withEngine(rules.filing?.machines), by: 'proof-check' });
     note(db, outcome, run, l, `Line ${l.line}'s proof was wrong: ${w.reason}. The proof check saved the corrected proof.`);
     return { edited: true };
   } catch (e) {

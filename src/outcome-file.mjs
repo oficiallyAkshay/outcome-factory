@@ -16,6 +16,7 @@ import { ended } from './board-facts.mjs';
 import { doneWhenDetail, stampKeys } from './stage.mjs';
 import { writeProofs } from './proof-write.mjs';
 import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable, rootOf, filedKeys, isFiled, pathsOf } from './filing.mjs';
+import { withEngine } from './proof-typed.mjs';
 
 export const FALLBACK_DONE = 'The problem described above no longer occurs, and a check proves it';
 const text = x => String(x ?? '').trim();
@@ -61,7 +62,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
   if (!key || !parent || !text(plan?.title)) throw new Error('an outcome needs a key, a parent and a title');
   if (!isHeadNode(plan)) throw new Error('an outcome needs at least one child ticket');
   const hint = { title: planLeaves(plan).map(n => n.title).concat(plan.title).join(' '), goal: plan.goal ?? plan.why, lines: plan.lines, repo: plan.repo };
-  const machines = rules?.filing?.machines;
+  const machines = withEngine(rules?.filing?.machines);
   const allowed = new Set((candidates ?? candidatesFor(db, parent, hint, { parentJob: adapters.tracker?.parentJob ?? 'review' }).map(c => c.id)));
   // beside: the top head sits next to its source (parent = the source's parent, none when the source is top level), never under it, and
   // does not block it. into: the head an earlier filing from this source made; this filing extends it. approved: the owner's pick is
