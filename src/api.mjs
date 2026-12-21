@@ -21,9 +21,9 @@ import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
 import { tracked, doneWhenDetail } from './stage.mjs';
-import { proofsFaults, writeProofs, PROOF_ROW } from './proof-write.mjs';
+import { proofsFaults, writeProofs } from './proof-write.mjs';
 import { typedView } from './proof-typed.mjs';
-import { proveLines } from './proof-watch.mjs';
+import { proveLines, stateOf } from './proof-watch.mjs';
 import { isDocument, DOCUMENT_TYPE, withReplaced } from './documents.mjs';
 import { MODEL_MS } from './policy.mjs';
 import { createMeters } from './meters.mjs';
@@ -31,7 +31,8 @@ import { readImpact, liveReaders } from './impact.mjs';
 import { boardFacts, markPrivate } from './report.mjs';
 import { chat } from './chat.mjs';
 import { lineRow } from './db.mjs';
-import { lineTree, lineProofs } from './proof.mjs';
+import { lineTree } from './after.mjs';
+import { triggerOf, nextClock } from './proof-schedule.mjs';
 import { lockOn } from './proof-look.mjs';
 import { checkFiling } from './filing-check.mjs';
 import { fileFiling } from './filing-door.mjs';
@@ -47,7 +48,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.23';
+const API_VERSION = '0.10.0';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -338,10 +339,23 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     if (!l) throw httpError(404, 'no such Done-when line');
     return { l };
   };
+  // Each line of an outcome with its proof in one shape (GET /api/tickets/:id): `typedProof` (its proof with its state, lock, check-ins
+  // and edits: src/proof-typed.mjs typedView), `nextCheck` (ms: a clock proof's next time, else the stored next look of a line at
+  // wait; null for a met or locked line and an event proof, which is checked when its event comes), `parents` (the numbers of the lines
+  // its After row names), and `locked` and `waitsFor` (src/proof-look.mjs lockOn).
+  const lineViews = id => {
+    const lines = db.lines(id), tree = lineTree(lines), now = db.now();
+    return lines.map((l, i) => {
+      const { locked, waitsFor } = l.proof ? lockOn(db, id, l) : { locked: false, waitsFor: 0 }, clock = triggerOf(l)?.clock;
+      const nextCheck = l.state === 'met' || locked || (l.proof && !clock) ? null : clock ? nextClock(clock, now) : l.state === 'wait' ? l.next ?? null : null;
+      const v = { ...l, nextCheck, parents: tree[i].parents, locked, waitsFor };
+      const live = l.proof ? stateOf(db, id, l, { locked, waitsFor }, now) : null;
+      return { ...v, typedProof: typedView({ ...v, live, samples: l.proof ? db.checkIns(id, l.line) : [] }, now) };
+    });
+  };
   const proofLine = params => {
-    const { l } = lineOf(params);
-    const v = lineProofs(db.lines(params.id), x => db.checkIns(params.id, x.line), db.now(), x => lockOn(db, params.id, x)).find(x => x.line === l.line);
-    return { line: l.line, key: l.key ?? null, ...(typedView(v, db.now()) ?? { proof: null }) };
+    const { l } = lineOf(params), v = lineViews(params.id).find(x => x.line === l.line);
+    return { line: l.line, key: l.key ?? null, ...(v.typedProof ?? { proof: null }) };
   };
   const routes = [
     { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
@@ -395,12 +409,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      const lines = lineProofs(db.lines(t.id), l => db.checkIns(t.id, l.line), db.now(), l => lockOn(db, t.id, l));
+      const lines = lineViews(t.id);
       // An outcome's lines each carry why nothing of them runs (src/filing-check.mjs); one that fails the check says "Not fully filed".
       const check = lines.length && placeCtx().isHead(t) ? filingOf(t) : null, why = new Map((check?.lines ?? []).map(l => [l.line, l.reason]));
       const filing = check && !check.ok ? { text: check.text, lines: check.atFault } : null;
-      const now = db.now();
-      json(res, 200, { ...placed([t])[0], lines: lines.map(l => ({ ...l, reason: why.get(l.line) ?? null, typedProof: typedView(l, now) })), ...(check && { filing }), entries: db.entries(params.id), runs: db.runsOf(params.id) });
+      json(res, 200, { ...placed([t])[0], lines: lines.map(l => ({ ...l, reason: why.get(l.line) ?? null })), ...(check && { filing }), entries: db.entries(params.id), runs: db.runsOf(params.id) });
     } },
     // One line's typed proof (its number or key): GET reads it as typedView gives it; PUT saves { proof, by } through the one proof
     // writer, the filing check's faults first (400), and a loosening only from the owner (by "owner"; 403 owner_only from anyone else).
@@ -411,7 +424,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (typeof b.by !== 'string' || !b.by.trim()) throw httpError(400, 'by is required: "owner", or the name of the agent that edits', { code: 'no_by' });
       try { writeProofs(db, params.id, [{ line: l.line, proof: b.proof }], { machines: rules.filing?.machines, by: b.by.trim() }); }
       catch (e) { if (e.faults) throw httpError(e.code === 'owner_only' ? 403 : 400, e.message, { code: e.code ?? 'proof_refused', details: e.faults }); throw e; }
-      await proveLines(db, params.id, { tracker }, rules);
+      await proveLines(db, params.id);
       db.wake();
       json(res, 200, proofLine(params));
     } },
@@ -723,7 +736,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const evKey = ck ? `goal:key:${ck}` : null;
       const g = planGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos });
       // A goal's proofs are typed records on its lines (src/proof-write.mjs), checked here so a bad one is refused with its fault.
-      if (PROOF_ROW.test(g.body)) throw httpError(400, 'the text holds a Proof row: give each proof in proofs, as { line, proof }, never in the text');
       const faults = proofsFaults(b.proofs, doneWhenDetail(g.body).length, { machines: rules.filing?.machines });
       if (faults.length) throw httpError(400, faults.join('; '));
       const view = id => placed([db.ticket(id) ?? { id, source: 'local', title: g.title, body: g.body, repo: g.repo, kind: 'work', job: outcomeJob || REVIEW_JOB, parent: null, lane: null, rank: 0, blockers: [], stage: 'ready' }])[0];

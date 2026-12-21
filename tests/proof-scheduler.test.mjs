@@ -9,14 +9,22 @@ import { githubHook } from '../adapters/github.mjs';
 import { scheduleProofs, dueProofs, checkEnded, proofClockDue, typedEvent, triggerOf, clockAt } from '../src/proof-schedule.mjs';
 
 const MIN = 60_000, HOUR = 3_600_000, T0 = Date.UTC(2026, 11, 10, 12);
-const row = trigger => `Proof: Happen >= 1; the build log on the dev Mac; ${trigger}`;
+// A trigger written short: "Clock every 2 hours", "Event pr-merged" or "Event proof-met:<line key>", as its typed trigger.
+const typedTrigger = t => {
+  const [kind, ...w] = t.split(' ');
+  if (kind === 'Clock') return { type: 'clock', every: Number(w[1]), unit: w[2] };
+  const [event, line] = w[0].split(':');
+  return { type: 'event', event, ...(line ? { line } : {}) };
+};
+const proofOf = trigger => ({ target: 'yes', window: null, trigger: typedTrigger(trigger), source: { type: 'file', path: '/tmp/build.log', read: 'the build ran' }, readOn: 'dev Mac' });
 
-// An open outcome G whose lines carry these Proof triggers, each line served by a build ticket G-<line> (closed unless `locked` names it).
+// An open outcome G whose lines carry proofs with these triggers, each line served by a build ticket G-<line> (closed unless `locked` names it).
 function install(triggers, { locked = [] } = {}) {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
-  const lines = triggers.map((t, i) => `- Line ${i + 1} holds [line-${i + 1}]\n  ${row(t)}`).join('\n');
+  const lines = triggers.map((t, i) => `- Line ${i + 1} holds [line-${i + 1}]`).join('\n');
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: `Goal\n\n## Done when\n${lines}` });
+  triggers.forEach((t, i) => db.setTypedProof('G', i + 1, proofOf(t)));
   triggers.forEach((_, i) => db.upsertTicket({ id: `G-${i + 1}`, source: 's', parent: 'G', line: i + 1, job: 'build', title: `Build line ${i + 1}`, intent: locked.includes(i + 1) ? 'open' : 'closed' }));
   const pass = () => scheduleProofs(db).map(d => d.lines);
   return { db, clock, pass };
@@ -45,14 +53,13 @@ test('each typed event wakes its proof, and only after it arrives', async () => 
   }
 });
 
-test('a stored event reads as its typed event, and a Proof row trigger as a typed trigger', () => {
+test('a stored event reads as its typed event, and a proof\'s trigger as the scheduler reads it', () => {
   assert.equal(typedEvent({ type: 'ticket.upsert', payload: { intent: 'open' } }), null);
   assert.equal(typedEvent({ type: 'sync.done' }), null);
   assert.deepEqual(triggerOf({ proof: { trigger: { type: 'event', event: 'proof-met', line: 'a' } } }), { event: 'proof-met', line: 'a' });
   assert.deepEqual(triggerOf({ proof: { trigger: { type: 'clock', every: 2, unit: 'hours' } } }), { clock: { every: 2, unit: 'hour', at: null, day: null } });
   assert.deepEqual(triggerOf({ proof: { trigger: { type: 'clock', at: '09:00', day: 'Monday' } } }), { clock: { every: 7, unit: 'day', at: '09:00', day: 'Monday' } });
-  assert.equal(triggerOf({ proof: { trigger: { type: 'Event', event: 'switch.ran' } } }), null, 'a free event word is not scheduled');
-  assert.equal(triggerOf({ proof: { trigger: { type: 'Event', event: 'proof-met' } } }), null, 'proof met names its line');
+  assert.equal(triggerOf({ proof: { trigger: { type: 'event', event: 'switch.ran' } } }), null, 'an event the engine does not hear is not scheduled');
   assert.equal(triggerOf({ proof: { trigger: { type: 'webhook' } } }), null);
   assert.equal(clockAt({ every: 1, unit: 'day', at: '09:00', day: null }, T0, T0 + 22 * HOUR), T0 + 45 * HOUR, 'a daily 09:00 clock is due at the next 09:00 after the last check');
 });

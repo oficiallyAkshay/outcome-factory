@@ -16,12 +16,14 @@ const read = f => (existsSync(f) ? readFileSync(f, 'utf8') : null);
 export const RETIRED = [
   { file: 'review.md', old: '"met":true|false', now: 'RESULT: {"status":"done"' }, // the Done-when verdict is read only as "result" (pull request 295)
   // Proofs have no deadline and are checked as often as their evidence can change (owner, 2026-12-19).
-  { file: 'review.md', old: 'at its next scheduled time plus 30 minutes', now: 'A line with a `Proof:` row sets its own looks' },
   { file: 'review.md', old: 'Reach >= 15 merged PRs; 30 days', now: '- `addProof`: a line with no `proof`' },
   // A proof is a typed record written by one writer, never a row of text (owner, 2026-12-20).
   { file: 'review.md', old: '- `proofRow`: a line with no `proof`', now: '- `addProof`: a line with no `proof`' },
   { file: 'review.md', old: 'A `proofRow` nothing produces', now: 'The engine writes an `addProof` on the line' },
   { file: 'review.md', old: 'It never gets a Proof row or a `proofRow`', now: 'It never gets a proof or an `addProof`' },
+  // The old proof system is removed: nothing reads a proof as text any more.
+  { file: 'review.md', old: 'and a `proofRow` (the old text form) is sent back too', now: 'The engine writes an `addProof` on the line' },
+  { file: 'proof-why.md', old: '`late` (no reading came in time)', now: '- `state`: `not met` (its due date passed)' },
 ];
 const real = t => t.split('\n').filter(l => l.trim());
 const READ_ONLY = new Set(['EACCES', 'EPERM', 'EROFS']);

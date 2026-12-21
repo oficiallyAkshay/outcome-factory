@@ -31,7 +31,7 @@ The plan is JSON:
   says so. A ticket that waits on a ticket of another outcome is a fault that names the
   outcome link to use. A plan that fails writes nothing; the command prints each fault and exits 1.
 - A line that merged code alone cannot prove gets a typed proof in `outcome.proofs`, one `{ "line": <its number>, "proof": {...} }`
-  each, never a `Proof:` row in the line's text. The engine writes it on the line through its one proof writer. One check-in meets
+  each; nothing in the line's text is read as a proof. The engine writes it on the line through its one proof writer. One check-in meets
   it by default, and a window gives its reason. A proof with a missing field, a source whose fields are not filled, a `readOn`
   machine not in `filing.machines` or a window with no reason is refused with its fault. See [filing](../filing.md).
 - A plan with `"into": "<outcome id>"` in place of `outcome` adds its tickets to that open outcome, in the outcome's own team, with no

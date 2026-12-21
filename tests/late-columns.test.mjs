@@ -32,9 +32,9 @@ function lateParts() {
   return parts;
 }
 
-test('the late parts are found from the steps, typed among them', () => {
+test('the late parts are found from the steps, the proof columns among them', () => {
   const parts = lateParts();
-  assert.ok(parts.some(p => p.table === 'lines' && p.column === 'typed'), 'the typed proof column is a late part');
+  assert.ok(parts.some(p => p.table === 'lines' && p.column === 'proof'), 'the proof column is a late part');
   assert.ok(parts.some(p => p.table === 'tickets' && p.column === 'closedBlockers'));
   assert.ok(parts.some(p => p.table === 'layout' && !p.column), 'a late table counts too');
 });

@@ -15,6 +15,6 @@ The child tickets take the goal's repo.
 
 The same goal from a front end: `POST /api/goals` with `{ "text": "...", "repo": "...", "proofs": [{ "line": 1, "proof": {...} }] }`.
 `proofs` (optional) are typed proofs for the goal's Done-when lines, written on its lines by the engine's one proof writer. A bad
-proof, or a `Proof:` row in the text, is refused with its fault (400). See the [API](../api.md).
+proof is refused with its fault (400). See the [API](../api.md).
 
 Back to the [README](../../README.md) · [all commands](./)

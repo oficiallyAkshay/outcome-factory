@@ -115,7 +115,7 @@ model) and gives one check-in for each; the engine counts them, sets each line's
 `index/proof-check.md` (the engine's own copy when the config has none). A paused work stream, or one with 0 slots, starts no check
 and writes the check-in "skipped: stream paused"; a full one keeps the check in its queue.
 
-When the count leaves a proof red (failed, late, or unread), a second step, `why` (`index/proof-why.md`), runs in the same session on
+When the count leaves a proof red (not met, a check-in that misses after the one before it met, or unread), a second step, `why` (`index/proof-why.md`), runs in the same session on
 the work stream's build model. It finds out why and picks one of four for each red proof: not yet (nothing is filed), work (one build
 ticket under the line; the proof locks until it is done, then is checked again), cannot read (an unread check-in with the reason; a
 ticket only when the same reason repeats) or proof is wrong (the corrected proof is saved through the edit route; a looser target is

@@ -21,7 +21,6 @@ import { createController } from '../../src/controller.mjs';
 import { createApi } from '../../src/api.mjs';
 import { serial } from '../../src/intake.mjs';
 import { runbooks, waits } from './replay-engine.mjs';
-import { DONE_KEY } from '../../src/proof-audit.mjs';
 
 const IDLE_MIN = Number(process.env.OF_REPLAY_IDLE_MIN ?? 0.9);
 const WINDOW_MS = 10_000;
@@ -78,17 +77,15 @@ function board(path, outcomes = 30, jobs = 1, live = false) {
 }
 
 // The live board of 2026-12-20 besides its tickets: 3,156 runs (all but the running and waiting ones ended), 28,000 entries (about
-// eight a ticket), and one outcome whose Proof row the producer pass filled on every tick. Its source named two ended tickets first,
-// so the rule still found no producer after the fill ("produced by" its open child): each tick wrote the row again, and the tracker
-// read on the next tick put the tracker's own text back (the live outcome's text went 33,434, 33,456 and 33,478 bytes and back, its
-// ticket and line written 16 and 28 times in 30 s). The proof audit is done, so the producer pass runs, as on the live Mac.
-const LOOP = 'MV-0', LOOP_BODY = `${BODY}\n\n## Done when\n- The move plan is reviewed\n      Proof: Happen >= 1 owner review of the move plan; Linear state and comments of MV-1 and MV-2; Clock every 1 hours\n`;
+// eight a ticket), and one outcome whose text an old pass rewrote on every tick (live, 2026-12-20: the outcome's text went 33,434,
+// 33,456 and 33,478 bytes and back, its ticket and line written 16 and 28 times in 30 s). That pass is gone; the outcome stays, so an
+// idle engine is shown to write nothing for it.
+const LOOP = 'MV-0', LOOP_BODY = `${BODY}\n\n## Done when\n- The move plan is reviewed\n`;
 function liveBoard(db, tickets) {
   db.upsertTicket({ id: LOOP, source: 'test', title: 'The move', job: 'review', intent: 'open', body: LOOP_BODY });
   for (const id of ['MV-1', 'MV-2']) db.upsertTicket({ id, source: 'test', title: id, job: 'build', parent: LOOP, intent: 'closed', body: BODY });
   db.upsertTicket({ id: 'MV-3', source: 'test', title: 'Review the move plan', job: 'build', parent: LOOP, intent: 'open', body: '## Done when\n- The owner review of the move plan is recorded in Linear state and comments' });
   db.addEntry({ ticket: LOOP, kind: 'question', round: 1, key: `q:${LOOP}:1`, body: { text: 'Which one?' } });
-  db.kv(DONE_KEY, 'audited');
   for (let i = 0; i < 3_130; i++) {
     const id = `${tickets[i % tickets.length]}#e${i}`;
     db.startRun({ id, ticket: tickets[i % tickets.length], job: 'build', lane: 'm', ttl: DAY, owner: 'me' });

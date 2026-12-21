@@ -1,62 +1,58 @@
 {
  "date": "2026-12-21",
- "lines": 19702,
- "files": 105,
+ "lines": 18915,
+ "files": 104,
  "dependencies": 0,
  "node": "22.13",
  "license": "MIT",
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 1311
+   "lines": 1318
   },
   {
    "file": "src/api.mjs",
-   "lines": 957
-  },
-  {
-   "file": "src/controller.mjs",
-   "lines": 867
+   "lines": 969
   },
   {
    "file": "src/runner.mjs",
-   "lines": 861
+   "lines": 877
+  },
+  {
+   "file": "src/controller.mjs",
+   "lines": 853
   },
   {
    "file": "src/steps.mjs",
-   "lines": 799
+   "lines": 805
   },
   {
    "file": "src/questions.mjs",
-   "lines": 746
+   "lines": 745
   },
   {
    "file": "src/watch.mjs",
-   "lines": 679
+   "lines": 677
   },
   {
    "file": "adapters/github.mjs",
    "lines": 551
   },
   {
-   "file": "bin/of.mjs",
-   "lines": 536
-  },
-  {
    "file": "src/router.mjs",
    "lines": 535
   },
   {
+   "file": "bin/of.mjs",
+   "lines": 529
+  },
+  {
    "file": "src/filing.mjs",
-   "lines": 424
+   "lines": 415
   },
   {
    "file": "src/picks.mjs",
    "lines": 384
-  },
-  {
-   "file": "src/proof.mjs",
-   "lines": 357
   },
   {
    "file": "src/unstick.mjs",
@@ -71,16 +67,8 @@
    "lines": 333
   },
   {
-   "file": "src/proof-move.mjs",
-   "lines": 264
-  },
-  {
    "file": "src/report.mjs",
    "lines": 259
-  },
-  {
-   "file": "src/proof-typed.mjs",
-   "lines": 258
   },
   {
    "file": "adapters/agent/claude-env.mjs",
@@ -91,16 +79,16 @@
    "lines": 250
   },
   {
+   "file": "src/proof-typed.mjs",
+   "lines": 249
+  },
+  {
    "file": "adapters/tracker/linear.mjs",
    "lines": 245
   },
   {
    "file": "adapters/agent/cli.mjs",
    "lines": 241
-  },
-  {
-   "file": "src/proof-audit.mjs",
-   "lines": 231
   },
   {
    "file": "src/intake.mjs",
@@ -115,12 +103,8 @@
    "lines": 221
   },
   {
-   "file": "src/stage.mjs",
-   "lines": 215
-  },
-  {
    "file": "src/filing-door.mjs",
-   "lines": 205
+   "lines": 203
   },
   {
    "file": "adapters/platform/index.mjs",
@@ -129,6 +113,10 @@
   {
    "file": "src/meters.mjs",
    "lines": 193
+  },
+  {
+   "file": "src/stage.mjs",
+   "lines": 191
   },
   {
    "file": "adapters/agent/worktree.mjs",
@@ -152,11 +140,11 @@
   },
   {
    "file": "src/planner.mjs",
-   "lines": 173
+   "lines": 171
   },
   {
    "file": "src/proof-why.mjs",
-   "lines": 172
+   "lines": 171
   },
   {
    "file": "src/pictures.mjs",
@@ -188,11 +176,11 @@
   },
   {
    "file": "src/proof-schedule.mjs",
-   "lines": 132
+   "lines": 133
   },
   {
    "file": "src/proof-read.mjs",
-   "lines": 131
+   "lines": 129
   },
   {
    "file": "src/child.mjs",
@@ -219,10 +207,6 @@
    "lines": 111
   },
   {
-   "file": "src/proof-watch.mjs",
-   "lines": 106
-  },
-  {
    "file": "src/claim.mjs",
    "lines": 104
   },
@@ -236,10 +220,18 @@
   },
   {
    "file": "src/proof-check.mjs",
-   "lines": 102
+   "lines": 100
+  },
+  {
+   "file": "src/build-findings.mjs",
+   "lines": 92
   },
   {
    "file": "adapters/accounts/index.mjs",
+   "lines": 91
+  },
+  {
+   "file": "src/instructions.mjs",
    "lines": 91
   },
   {
@@ -247,12 +239,12 @@
    "lines": 91
   },
   {
-   "file": "src/instructions.mjs",
-   "lines": 90
-  },
-  {
    "file": "src/layout.mjs",
    "lines": 89
+  },
+  {
+   "file": "src/after.mjs",
+   "lines": 88
   },
   {
    "file": "src/job-process.mjs",
@@ -335,8 +327,8 @@
    "lines": 50
   },
   {
-   "file": "src/proof-look.mjs",
-   "lines": 47
+   "file": "src/proof-watch.mjs",
+   "lines": 46
   },
   {
    "file": "src/attachment-files.mjs",
@@ -351,10 +343,6 @@
    "lines": 43
   },
   {
-   "file": "src/proof-write.mjs",
-   "lines": 42
-  },
-  {
    "file": "src/lessons.mjs",
    "lines": 41
   },
@@ -364,6 +352,10 @@
   },
   {
    "file": "src/agent-push.mjs",
+   "lines": 39
+  },
+  {
+   "file": "src/proof-write.mjs",
    "lines": 39
   },
   {
@@ -381,6 +373,10 @@
   {
    "file": "src/webhooks.mjs",
    "lines": 29
+  },
+  {
+   "file": "src/proof-look.mjs",
+   "lines": 27
   },
   {
    "file": "src/scheduler.mjs",

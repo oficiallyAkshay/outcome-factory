@@ -13,7 +13,7 @@ import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReaso
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
-import { proofLooks, proofDue, proveLines } from './proof-watch.mjs';
+import { proofLooks, proveLines } from './proof-watch.mjs';
 import { scheduleProofs, proofClockDue, dueProofs, checkEnded, triggerOf } from './proof-schedule.mjs';
 import { PROOF_JOB, checkStarted, skipCheck } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
@@ -24,8 +24,6 @@ import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs
 import { waitsOnJoin, askFailure, holdFailure, heldFailure, failureAnswer } from './failure.mjs';
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
-import { proofAuditStep, producerPassStep, cadencePassStep, DONE_KEY } from './proof-audit.mjs';
-import { proofMoveStep, MOVE_KEY } from './proof-move.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
@@ -517,30 +515,14 @@ export function createController(db, cfg) {
     if (!ringsRead) { ringsRead = true; try { askRing(); } catch (e) { log(`outcome rings not checked: ${e.message ?? e}`); } }
     try { await bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed)); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
     try { await bound(sendDeadlines(db, adapters.tracker, { ...DEFAULT_POLICY, ...policy })); } catch (e) { log(`look deadlines not sent: ${e.message ?? e}`); }
-    // A proof line with no reading past its time plus grace is marked late and asks the owner once per gap (src/proof-watch.mjs).
-    try { await bound(proofLooks(db, adapters, rules, resumed)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
+    // Each proof line of a watched outcome is marked again: a lock that opened or a due date that passed shows with no check (src/proof-watch.mjs).
+    try { await bound(proofLooks(db)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
     // The proof scheduler lists each open outcome whose unlocked proofs fell due, one pending check each (src/proof-schedule.mjs).
     // The owner's answers to a loosened proof (src/proof-why.mjs) are saved before the scheduler reads the proofs.
     try { settleLoosens(db, { machines: rules.filing?.machines }); } catch (e) { log(`loosened proofs not saved: ${e.message ?? e}`); }
     try { for (const d of scheduleProofs(db)) log(`${d.outcome} proof check due: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`); } catch (e) { log(`proofs not scheduled: ${e.message ?? e}`); }
-    // Live Proof rows whose evidence nothing produces are asked about once, one question per outcome, after the proof audit is done,
-    // so the rows it wrote are checked too (src/proof-audit.mjs).
-    if (db.kv(DONE_KEY) !== null) try { await bound(producerPassStep(db, adapters, { parentJob: adapters.tracker?.parentJob, machines: rules.filing?.machines })); } catch (e) { log(`proof producers not checked: ${e.message ?? e}`); }
     // Once, the open outcomes not fully filed when the engine stopped writing first tickets are named in one question (src/unstick.mjs).
     try { await bound(unfiledPass(db, adapters, rules)); } catch (e) { log(`unfiled outcomes not named: ${e.message ?? e}`); }
-    // Once, the live Proof rows of every open outcome are rewritten by the short-check rules, each change listed on its outcome.
-    try { await bound(cadencePassStep(db, adapters, { parentJob: adapters.tracker?.parentJob })); } catch (e) { log(`proof rows not shortened: ${e.message ?? e}`); }
-    // The proof audit runs beside the tick, one outcome at a time, until every open outcome is audited once (src/proof-audit.mjs).
-    if (!chores.has(DONE_KEY) && adapters.agent?.complete && db.kv(DONE_KEY) === null) {
-      chores.set(DONE_KEY, proofAuditStep(db, adapters, { parentJob: adapters.tracker?.parentJob, machines: rules.filing?.machines })
-        .then(o => o && db.wake(), e => log(`proof audit not run: ${e.message ?? e}`)).finally(() => chores.delete(DONE_KEY)));
-    }
-    // The move of the live Proof rows to typed proofs runs beside the tick, one outcome at a time, until none is left (src/proof-move.mjs),
-    // after the proof audit, whose rows it moves too.
-    if (!chores.has(MOVE_KEY) && adapters.agent?.complete && db.kv(DONE_KEY) !== null && db.kv(MOVE_KEY) === null) {
-      chores.set(MOVE_KEY, proofMoveStep(db, adapters, { parentJob: adapters.tracker?.parentJob, machines: rules.filing?.machines })
-        .then(o => o && db.wake(), e => log(`proof rows not moved: ${e.message ?? e}`)).finally(() => chores.delete(MOVE_KEY)));
-    }
     db.setCapacityUntil(null);
     const wall = db.now(), m = mono();
     if (lastWall != null && (wall - lastWall) - (m - lastMono) > clockJump) {
@@ -822,8 +804,6 @@ export function createController(db, cfg) {
     // A watcher's look that counts as missed raises its alarm on this timer (src/watch.mjs), with no event to wake the loop.
     const missed = paused || idle ? null : missedDue(db, now, { ...DEFAULT_POLICY, ...policy }, resumed);
     if (missed != null) at.push(missed);
-    const proofLate = paused || idle ? null : proofDue(db, now, resumed);
-    if (proofLate != null) at.push(proofLate);
     const clock = paused || idle ? null : proofClockDue(db, now);
     if (clock != null) at.push(clock);
     const moves = mover();

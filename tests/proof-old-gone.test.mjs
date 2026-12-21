@@ -1,0 +1,47 @@
+// The old proof system is gone (owner, 2026-12-20): the typed proof (src/proof-typed.mjs) is the only proof. No source file holds the
+// old text row, its reader, the word lists that guessed a producer, the window and cadence checks, the old states or the passes and
+// repair loops built on them, and a line's text never becomes a proof again.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { open } from '../src/db.mjs';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const PLACES = ['src', 'bin', 'adapters', 'schemas', 'scripts', 'template', 'docs/openapi.json'];
+const files = p => (statSync(p).isDirectory() ? readdirSync(p).flatMap(f => files(join(p, f))) : /\.(mjs|js|json|md)$/.test(p) ? [p] : []);
+// What the old system was made of. A board copy's retired lines (src/instructions.mjs RETIRED) name the old forms they replace.
+const OLD = [
+  [/\bProof:\s*(?:Happen|Reach|Hold|Match)\b/, 'a text proof row'],
+  [/\b(?:Happen|Reach|Hold|Match)\s*(?:>=|<=|!=|=|<|>)\s*\d/, 'a text proof measure'],
+  [/\b(?:readProof|readRow|PROOF_ROW|PROOF_FORM|NEEDS_PROOF|withProofRow|changeProofRows|legacyOf|measureOf)\b/, 'the row reader and writers'],
+  [/\b(?:producerFault|cadenceFault|shortRow|POSTED|RUN_ON|PRODUCED_BY|producerPassStep|PRODUCERS_KEY|producerAsk)\b/, 'the producer word lists and the cadence checks'],
+  [/\b(?:lineState|lateAt|graceOf|GRACE_MS|proofDue|shortOfTarget|rowFaults|lineProofs)\b/, 'the old state machine'],
+  [/['"](?:needs proof|checking|late)['"]/, 'an old state'],
+  [/\b(?:prooflate|proofheal|prooflatefix|prooffix):/, 'the late and failed repair loops'],
+  [/\b(?:proofAuditStep|cadencePassStep|proofMoveStep|proof-audit\.mjs|proof-move\.mjs)\b/, 'the one-time passes'],
+];
+
+test('no source file holds the old proof system', () => {
+  const found = [];
+  for (const f of PLACES.flatMap(p => files(join(ROOT, p)))) {
+    const rel = relative(ROOT, f), text = readFileSync(f, 'utf8');
+    for (const [re, what] of OLD) {
+      const lines = text.split('\n').filter(l => re.test(l) && !(rel === 'src/instructions.mjs' && /\bold: /.test(l)));
+      for (const l of lines) found.push(`${rel}: ${what}: ${l.trim().slice(0, 120)}`);
+    }
+  }
+  assert.deepEqual(found, []);
+});
+
+test('a proof row written in a line\'s text is only text: the line has no proof and the text is kept as written', () => {
+  const db = open(':memory:');
+  const row = 'Proof: Reach >= 3 merged; merges on GitHub; Event pr-merged';
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: `## Done when\n- Three are merged [three]\n  ${row}\n- The page is shown` });
+  const [one, two] = db.lines('G');
+  assert.equal(one.proof, null, 'the text is never read as a proof');
+  assert.equal(one.mark, null);
+  assert.match(one.detail, /Proof: Reach >= 3 merged/, 'the line keeps its text');
+  assert.equal(two.proof, null);
+});

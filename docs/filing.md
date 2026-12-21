@@ -53,7 +53,7 @@ for each part ([file](reference/file.md)).
   `outcome.parent` names an open ticket. A blocker is an open ticket, or one that failed and still holds. Each rule is checked
   before any write, and the fault says which rule failed.
 - **Proofs.** A line that merged code alone cannot prove gets a typed proof in `outcome.proofs`: one `{ "line": <its number>,
-  "proof": {...} }` each, never a `Proof:` row in the line's text (a row there is refused). The engine writes it on the line
+  "proof": {...} }` each; nothing in the line's text is read as a proof. The engine writes it on the line
   through its one proof writer, the same one the planner and a review use. A proof is `{ target, window, trigger, source, readOn }`:
   `target` is `"yes"` or `{ comparison, number, unit }`; `window` is `null` (one check-in meets it, the default) or
   `{ count, unit, reason }`, and a window always gives its reason; `trigger` is an event the engine hears
@@ -64,7 +64,7 @@ for each part ([file](reference/file.md)).
   fault names the field.
 
 Before a reviewer reads the outcome, its text can be checked alone: `node scripts/check-filing.mjs --draft <file>` (`-` reads
-stdin). It names a line title that is too long or too short, a line with no sentence under it, a `Proof:` row in a line, each
+stdin). It names a line title that is too long or too short, a line with no sentence under it, each
 fault of the typed proofs in a fenced ` ```proofs ` block (the JSON list the plan's `outcome.proofs` takes, read by the same rule)
 and, for each `repo:` label the text names, a label the team lacks or a repository the engine does not run.
 

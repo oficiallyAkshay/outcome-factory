@@ -1,5 +1,5 @@
-// The why step of the proof check (owner, 2026-12-20): it runs only when the count leaves a proof red (its mark failed or late, or
-// its check-in of this run unread), in the same session as the read step, on the work stream's build model. The session finds out why
+// The why step of the proof check (owner, 2026-12-20): it runs only when the count leaves a proof red (its state not met, its
+// check-in of this run a miss after the target held, or unread), in the same session as the read step, on the work stream's build model. The session finds out why
 // and picks exactly one of four for each red proof; this file acts on the pick. The session investigates and files; it never writes
 // a fix itself: a fix goes through a build ticket, with a pull request and CI.
 //   - not-yet: the value still moves toward the target. Nothing is filed; the proof waits for its next trigger.
@@ -11,10 +11,11 @@
 //     (src/proof-write.mjs writeProofs, by `proof-check`). A tighter target saves; a looser one is one question to the owner, and his
 //     "Loosen it" saves it (settleLoosens).
 // At most one open ticket filed by a proof exists under a line at a time: a pick of work or a repeated unread while one is open files
-// nothing more. A failed proof's count starts again after the reading that failed, whatever the pick: that red is answered.
+// nothing more.
 import { writeFix, fixEnded } from './fixes.mjs';
 import { writeProofs, proofsFaults } from './proof-write.mjs';
 import { proveLines } from './proof-watch.mjs';
+import { meets, valueOf, sourceText } from './proof-typed.mjs';
 import { raise } from './questions.mjs';
 import { faultOf } from './stage.mjs';
 import { recheckOn } from './proof-look.mjs';
@@ -24,35 +25,35 @@ export const PICKS = ['not-yet', 'work', 'unread', 'wrong'];
 export const LOOSEN = 'Loosen it', KEEP = 'Keep it';
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
 const UNREAD = 'proofwhy:unread:', LOOSE = 'proofwhy:loosen:';
-// The records of every ticket a proof filed under a line: this step's, and the older fix and heal tickets.
-const FILED = ['proofwhy:', 'prooffix:', 'proofheal:', 'prooflatefix:'];
 
 // The open ticket a proof filed under line `l` of `outcome`, or null.
 export function openProofTicket(db, outcome, l) {
   const at = `${lid(outcome, l)}:`;
   for (const e of db.entries(outcome, 'made')) {
-    if (!FILED.some(p => e.key.startsWith(`${p}${at}`))) continue;
+    if (!e.key.startsWith(`proofwhy:${at}`)) continue;
     const id = e.body?.id;
     if (id && db.ticket(id) && !fixEnded(db, id)) return id;
   }
   return null;
 }
 
-// The red proofs a count left, for the why step: each with its state, the reason, its source and target, and its last check-ins.
-// got: the check-ins of this run, by line. A met line and a locked one are never red.
+// The red proofs a count left, for the why step: each with its state, the reason, its source and proof, and its last check-ins.
+// got: the check-ins of this run, by line. A proof is red when its state is not met, when this run's check-in could not be read, or
+// when it misses the target after the one before it met (a window that held broke). A met line and a locked one are never red.
 export function redOf(db, outcome, got) {
   const out = [];
   for (const l of db.lines(outcome)) {
     const c = got.get(l.line);
-    if (!c || !l.proof || l.proof.reason || l.state === 'met' || l.mark?.state === 'met' || l.mark?.lock || l.mark?.waits) continue;
-    const state = l.mark?.state;
-    if (state !== 'failed' && state !== 'late' && c.unread !== true) continue;
-    const ins = db.checkIns(outcome, l.line);
-    const missed = state === 'failed' ? ins.filter(x => x.unread !== true && typeof x.value === 'number').at(-1)?.made ?? null : null;
-    out.push({ line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, state: c.unread === true && state !== 'failed' && state !== 'late' ? 'unread' : state,
-      reason: c.unread === true ? c.reason ?? 'the source could not be read' : l.mark.reason, source: l.typed?.source ?? l.proof.source, proof: l.typed ?? null,
-      checkIns: ins.slice(-6).map(x => ({ ...(x.unread ? { unread: true, reason: x.reason ?? null } : { value: x.value }), made: new Date(x.made).toISOString() })),
-      ...(missed != null ? { missed } : {}) });
+    if (!c || !l.proof || l.state === 'met' || l.mark?.state === 'met' || l.mark?.state === 'locked') continue;
+    const from = l.mark?.from ?? null, ins = db.checkIns(outcome, l.line);
+    const values = ins.filter(x => (from == null || x.made > from) && x.unread !== true && x.value != null), hit = x => meets(l.proof.target, valueOf(l.proof.target, x.value));
+    const broke = c.unread !== true && values.length > 1 && !hit(values.at(-1)) && hit(values.at(-2));
+    const state = l.mark?.state === 'not met' ? 'not met' : c.unread === true ? 'unread' : broke ? 'broke' : null;
+    if (!state) continue;
+    out.push({ line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, state,
+      reason: state === 'unread' ? c.reason ?? 'the source could not be read' : state === 'broke' ? `the check-in gave ${values.at(-1).value} after the one before met the target` : l.mark.reason,
+      source: sourceText(l.proof), proof: l.proof,
+      checkIns: ins.slice(-6).map(x => ({ ...(x.unread ? { unread: true, reason: x.reason ?? null } : { value: x.value }), made: new Date(x.made).toISOString() })) });
   }
   return out;
 }
@@ -105,25 +106,23 @@ export async function explainRed(db, run, ticket, outputs, adapters = {}, rules 
   for (const r of red) {
     const l = db.lines(id).find(x => x.line === r.line), w = got.get(r.line);
     if (!l?.proof) continue;
-    // A failed proof's count starts again after the reading that failed: the why step answered that red.
-    if (r.missed != null && l.mark) db.markLine(id, l.line, { ...l.mark, from: Math.max(r.missed, l.mark.from ?? -Infinity) });
     if (w.pick !== 'unread') db.kvDelete(UNREAD + lid(id, l));
     const done = { line: l.line, pick: w.pick };
     if (w.pick === 'not-yet') note(db, id, run, l, `Line ${l.line} is red (${r.reason}), and its proof check found it is not yet met: ${w.reason}. It waits for its next trigger.`);
     if (w.pick === 'work') done.filed = await fileWork(db, adapters, id, run, l, r, w.ticket, w.reason);
     if (w.pick === 'unread') {
-      if (r.state !== 'unread' && !l.mark?.lock) db.addCheckIns(id, l.line, [{ unread: true, reason: w.reason, made: db.now(), source: l.proof.source }]);
+      if (r.state !== 'unread' && !l.mark?.lock) db.addCheckIns(id, l.line, [{ unread: true, reason: w.reason, made: db.now(), source: sourceText(l.proof) }]);
       const same = db.kv(UNREAD + lid(id, l)) === faultOf(w.reason);
       db.kv(UNREAD + lid(id, l), faultOf(w.reason));
       if (same) done.filed = await fileWork(db, adapters, id, run, l, r, { title: `Fix: ${l.text}: its source cannot be read`,
-        body: [`The proof of line ${l.line} ("${l.text}") reads ${r.source && typeof r.source === 'object' ? JSON.stringify(r.source) : r.source}, and two proof checks in a row could not read it for the same reason: ${w.reason}.`,
+        body: [`The proof of line ${l.line} ("${l.text}") reads ${r.source}, and two proof checks in a row could not read it for the same reason: ${w.reason}.`,
           'Find why the source cannot be read and fix that.', '', 'Done when:', `- The proof check of line ${l.line} reads its source again.`].join('\n') }, w.reason);
       else note(db, id, run, l, `Line ${l.line}'s source could not be read: ${w.reason}. The next trigger tries again; the same reason again files a ticket.`);
     }
     if (w.pick === 'wrong') Object.assign(done, await fixProof(db, adapters, rules, id, run, l, w));
     out.push(done);
   }
-  await proveLines(db, id, adapters, rules);
+  await proveLines(db, id);
   return { explained: out };
 }
 

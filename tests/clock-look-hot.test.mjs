@@ -13,16 +13,18 @@ import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { PROOF_JOB, PROOF_RUNBOOK } from '../src/proof-read.mjs';
 import { filed } from './fixtures/filed.mjs';
+import { typedProof } from './fixtures/proof.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 8, 23);
-const LINES = '## Done when\n- Posts have 3 reads [reads]\n  Proof: Reach >= 3; desk GET /api/reads; Clock every 6 hours';
+const LINES = '## Done when\n- Posts have 3 reads [reads]';
+const READS = typedProof({ target: { comparison: '>=', number: 3, unit: 'count' }, trigger: { type: 'clock', every: 6, unit: 'hours' } });
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
 const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise(r => setTimeout(r, 5)); } return false; };
 
 test('a due Clock look starts within one tick of its due time and finishes while the heat cap is at 1 and a build holds it', async () => {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES }); filed(db, 'G');
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES }); db.setTypedProof('G', 1, READS); filed(db, 'G');
   db.upsertTicket({ id: 'B', source: 's', job: 'review', intent: 'open', title: 'Goal B', body: '## Done when\n- The editor ships\n' });
   db.upsertTicket({ id: 'b1', source: 's', parent: 'B', outcome: 'B', job: 'build', intent: 'open', repo: 'r', line: 1, title: 'Build the editor' });
   const heat = join(mkdtempSync(join(tmpdir(), 'heat-')), 'verdict');
