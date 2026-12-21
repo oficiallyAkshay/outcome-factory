@@ -582,6 +582,14 @@ test('a merged pull request is held by its merge commit and the oldest version t
   assert.equal(await gh([['/tags?', [{ name: 'v2.0.0' }]], ['/compare/', { status: 'behind' }]]).g.releaseOf('c0ffee'), null);
 });
 
+test('the close step of page work reads a merge commit, whether a page commit holds it, and when it was made', async () => {
+  const { g } = gh([['mergeCommit', { mergeCommit: { oid: 'c0ffee' } }], ['/compare/', { status: 'ahead' }], ['/commits/c0ffee', { commit: { committer: { date: '2026-12-21T02:29:17Z' } } }]]);
+  assert.equal(await g.mergeCommit(12), 'c0ffee');
+  assert.equal(await g.holds('c0ffee', 'beef'), true);
+  assert.equal(await g.commitTime('c0ffee'), '2026-12-21T02:29:17Z');
+  assert.equal(await gh([['mergeCommit', { mergeCommit: null }]]).g.mergeCommit(12), null);
+});
+
 // The Mac app's repository has no tags: app.yml builds each change on main into the app release, and its log prints the feed it
 // writes ({"version": ..., "build": ...}), the version the app's fault reports carry. Builds 54 and 55 are both 0.44.8.
 const appRuns = { 4: ['d4', '0.44.11', '56'], 3: ['d3', '0.44.8', '55'], 2: ['d2', '0.44.8', '54'], 1: ['d1', '0.42.2', '53'] };
