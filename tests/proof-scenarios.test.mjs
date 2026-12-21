@@ -48,4 +48,6 @@ test('a typed chained proof keeps the line it waits for, so "proof met" can wake
   const p = { target: 'yes', window: null, trigger: { type: 'event', event: 'proof-met', line: 'reads' }, source: { type: 'board-query', query: 'q' }, readOn: 'anywhere' };
   assert.deepEqual(triggerOf({ proof: legacyOf(p) }), { event: 'proof-met', line: 'reads' });
   assert.deepEqual(triggerOf({ proof: legacyOf({ ...p, trigger: { type: 'event', event: 'pr-merged' } }) }), { event: 'pr-merged' });
+  // A line stored before the fix: its Proof row shape has no line, and the typed trigger is read first.
+  assert.deepEqual(triggerOf({ typed: p, proof: { ...legacyOf(p), trigger: { type: 'Event', event: 'proof-met' } } }), { event: 'proof-met', line: 'reads' });
 });
