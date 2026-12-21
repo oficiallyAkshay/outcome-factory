@@ -126,11 +126,11 @@ no copy. To add a fix kind, add an entry to the index.
 An engine fault is filed under the outcome of the ticket that broke (its nearest open outcome, or the ticket itself when it is the
 outcome), on that ticket's own line, in the repository of `filing.alarms.repo`. The ticket waits on it with a plain ticket link, so no
 outcome waits on another. Each outcome files its own fix, so two outcomes with the same fault file two tickets; inside one outcome an
-open fix is reused. The outcome `filing.alarms.under` holds a fix only for a ticket under no open outcome.
+open fix is reused. The outcome `filing.alarms.under` holds a fix only for a ticket under no open outcome; with none configured, the engine files no such fix and asks.
 
 That outcome holds small fixes and never takes an outcome link. When a wait the engine writes would cross two outcomes and one end
 sits under it, the ticket under it moves to the other end's outcome: its parent, its Done-when line and the line key in its title
-change, a note on the ticket says so, and the wait is a ticket link there. The blockers route and the filing door's `blocks` and
+change, the open tickets beside it that it is linked to move with it, a note on each says so, and the wait is a ticket link there. The blockers route and the filing door's `blocks` and
 `waits` fates refuse an outcome link with that outcome at either end.
 
 A build whose done report names part of its Done when as not built ("Not built:", "Not done in this run:", "Left out:",

@@ -212,3 +212,10 @@ test('after a tracker move, a link that crosses with the fix outcome moves the n
   assert.equal((await fixCrossings(db, tracker, HOME)).converted, 1);
   assert.deepEqual(db.ticket('O-1').blockers, ['O-2']);
 });
+
+test('the engine gives every filing the fix outcome of its config', async () => {
+  const { buildEngine } = await import('../src/engine.mjs');
+  const cfg = { runbooks: {}, port: 0, adapters: { agent: { command: 'true' } } }, db = open(':memory:');
+  assert.equal((await buildEngine({ ...cfg, filing: { alarms: { under: HOME } } }, { db })).adapters.home, HOME);
+  assert.equal((await buildEngine(cfg, { db })).adapters.home, undefined);
+});

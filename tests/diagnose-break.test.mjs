@@ -186,13 +186,13 @@ test('a branch that cannot update for conflicts goes back to the build to rebase
   assert.equal(fix.parent, 'O-1');
 });
 
-test('with no HOME configured, a ticket under an outcome still gets its fix there', async () => {
+test('with no HOME configured, no engine fix is filed on the user\'s board: it asks', async () => {
   const db = board();
   const run = start(db, 'N-0');
   like3042(db, run);
   await executeRun(db, run, { runbooks: { build }, adapters: { tracker: local({ db }), agent: { run: async () => { throw lacks(); } } } });
-  const [fix] = fixesUnder(db, 'O-1');
-  assert.deepEqual(db.ticket('N-0').blockers, [fix.id]);
+  assert.equal(fixesUnder(db, 'O-1').length, 0);
+  assert.notEqual(db.openQuestion('N-0'), null);
 });
 
 test('with no outcome to file engine fixes in, an engine cause asks, with the cause named', async () => {

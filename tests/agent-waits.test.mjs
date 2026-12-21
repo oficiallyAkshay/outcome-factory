@@ -7,6 +7,7 @@ import { runJob, executeRun } from '../src/runner.mjs';
 import { holdReason } from '../src/router.mjs';
 import { keyLines } from '../src/outcomes.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { planWait } from '../src/wait-link.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
 
 const MAKE = { id: 'make', kind: 'agent', index: '/b.md' };
@@ -201,4 +202,25 @@ test('with no fix outcome configured, a nit-like ticket still links the outcomes
   await go(db, { tracker: local({ db }), agent: { run: async () => waits(['A-1']) } }, {});
   assert.equal(db.ticket('T-1').parent, 'NITS');
   assert.deepEqual(db.ticket('NITS').blockers, ['A']);
+});
+
+test('the open nits a moved nit is linked to move with it, so no link is left across the two outcomes', async () => {
+  const { db } = withNits();
+  const nit = (id, more = {}) => db.upsertTicket({ id, source: 'local', title: id, job: 'build', parent: 'NITS', outcome: 'NITS', intent: 'open', ...more });
+  nit('N-2'); nit('N-3', { blockers: ['T-1'] }); nit('N-4');
+  db.upsertTicket({ id: 'T-1', source: 'local', blockers: ['N-2'] });
+  await go(db, { tracker: local({ db }), agent: { run: async () => waits(['A-1']) } });
+  for (const id of ['T-1', 'N-2', 'N-3']) assert.equal(db.ticket(id).parent, 'A', `${id} moved`);
+  assert.equal(db.ticket('N-4').parent, 'NITS', 'a nit with no link stays');
+  assert.deepEqual(db.ticket('N-3').blockers, ['T-1']);
+});
+
+test('the fix outcome itself never waits on another outcome, and no outcome waits on it', () => {
+  const { db } = withNits();
+  for (const [w, b] of [['NITS', 'A-1'], ['A-1', 'NITS'], ['NITS', 'A']]) {
+    const p = planWait(db, db.tickets(), 'NITS', w, b);
+    assert.match(p.problem ?? '', /never takes an outcome link/, `${w} on ${b}`);
+    assert.equal(p.move, null);
+  }
+  assert.equal(planWait(db, db.tickets(), 'NITS', 'NITS', 'T-1').problem, null, 'its own ticket is its own work');
 });

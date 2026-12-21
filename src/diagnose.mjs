@@ -63,15 +63,16 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
 // fix goes under the outcome of the ticket that broke (its nearest open outcome above, or the ticket itself when it is the outcome),
 // on that ticket's own line, and the ticket waits on it with a plain ticket link. An open fix of the same cause in that outcome is
 // reused; another outcome files its own. Only a ticket under no open outcome files under the config's `filing.alarms` outcome.
-// Returns the fix ticket's id, or null when nothing can be filed (no tracker, no open outcome to file under, a fix that no work stream
+// An engine with no `filing.alarms` outcome files no engine fix: its board holds the user's own project, not the engine's work.
+// Returns the fix ticket's id, or null when nothing can be filed (no tracker, no `filing.alarms`, no open outcome to file under, a fix that no work stream
 // runs) or the wait would close a loop between outcomes: the caller asks.
 export async function fileFix(db, { ticket, run, sid, error, found }, adapters = {}, rules = {}) {
-  const tracker = adapters.tracker, into = rules.filing?.alarms, home = into?.under ?? adapters.home ?? null, parentJob = tracker?.parentJob ?? 'review';
-  if (!tracker?.create) return null;
+  const tracker = adapters.tracker, into = rules.filing?.alarms, home = into?.under ?? null, parentJob = tracker?.parentJob ?? 'review';
+  if (!tracker?.create || !home) return null;
   const broke = db.ticket(ticket);
   let own = null;
   for (let x = broke, n = 0; x && !own && n < 50; x = x.parent ? db.ticket(x.parent) : null, n++) if (isOpenOutcome(db, x, parentJob)) own = x.id;
-  const fallback = home && !ended(db.ticket(home)) ? home : null, under = own ?? fallback;
+  const at = db.ticket(home), fallback = at && !ended(at) ? home : null, under = own ?? fallback;
   if (!under) return null;
   const { id: fix } = await writeFix(db, adapters, 'engine', { ticket, run, sid, error, found, into, under, line: own && own !== ticket ? broke.line ?? null : null, fault: faultOf(error) });
   if (inNoStream(db, rules.lanes, db.ticket(fix))) {
