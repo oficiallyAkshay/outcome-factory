@@ -71,6 +71,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     // The fix outcome, which never takes an outcome link (src/wait-link.mjs): every ticket filed through src/child.mjs reads it here.
     ...(cfg.filing?.alarms?.under && { home: cfg.filing.alarms.under }),
   };
+  db?.setTracker?.(adapters.tracker?.name ?? null); // with an outside tracker, the board holds only its tickets (src/db.mjs upsertTicket)
   const rules = {
     screen: cfg.screen ?? {},
     ...(cfg.filing && { filing: cfg.filing }),

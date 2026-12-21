@@ -48,7 +48,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, answer_conflict, ticket_owned, no_outcome, no_line, no_blocker, not_outcome (a stop sign on a ticket that is not an outcome), cycle, crossing (a link between tickets of two outcomes; details.link is the outcome link to use), layout_refused (a layout write that breaks a frame rule; details holds problems and the stored layout), proof_refused (a proof save the filing check refuses; details holds the faults), no_by (a proof save with no by), owner_only (a loosening of a proof from anyone but the owner, 403), busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, answer_conflict, ticket_owned, not_in_tracker (a new ticket while an outside tracker is connected), no_outcome, no_line, no_blocker, not_outcome (a stop sign on a ticket that is not an outcome), cycle, crossing (a link between tickets of two outcomes; details.link is the outcome link to use), layout_refused (a layout write that breaks a frame rule; details holds problems and the stored layout), proof_refused (a proof save the filing check refuses; details holds the faults), no_by (a proof save with no by), owner_only (a loosening of a proof from anyone but the owner, 403), busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
           },
           "details": {
             "description": "Extra fields where a route has them."
@@ -3525,7 +3525,7 @@
     },
     "/api/goals": {
       "post": {
-        "summary": "Type a goal: it becomes a parent ticket (G-<n>) that runs the outcome review, which writes its build tickets and closes it when met.",
+        "summary": "Type a goal: it becomes a parent ticket that runs the outcome review, which writes its build tickets and closes it when met. With the local board it is G-<n>; with an outside tracker connected it is filed in the tracker first and has the tracker's id, and a tracker that cannot be reached answers 502 with the reason and stores nothing.",
         "security": [
           {
             "bearer": []
@@ -3576,6 +3576,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "An outside tracker is connected and could not file the goal: the reason, and nothing is stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -4198,7 +4208,7 @@
     },
     "/api/events": {
       "post": {
-        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert or note, else 400 (restart, place and goal have their own routes). A note for a ticket that does not exist answers 404. A ticket.upsert for an id that a source other than ui, cli or local owns answers 409; a ticket.upsert may set intent (open, held, closed or cancelled), so an owner can hold or cancel a goal or a filed child (ticket_owned), and line (the Done-when line of its outcome it serves, from 1, or null).",
+        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert or note, else 400 (restart, place and goal have their own routes). A note for a ticket that does not exist answers 404. A ticket.upsert for an id that a source other than ui, cli or local owns answers 409; with an outside tracker connected, a ticket.upsert for a new id answers 409 (not_in_tracker), stores nothing and names POST /api/filing; a ticket.upsert may set intent (open, held, closed or cancelled), so an owner can hold or cancel a goal or a filed child (ticket_owned), and line (the Done-when line of its outcome it serves, from 1, or null).",
         "security": [
           {
             "bearer": []
@@ -4247,6 +4257,16 @@
           },
           "400": {
             "description": "Not a valid event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A ticket.upsert for a ticket another source owns (ticket_owned), or for a new ticket while an outside tracker is connected (not_in_tracker: file it through POST /api/filing). Nothing is stored.",
             "content": {
               "application/json": {
                 "schema": {

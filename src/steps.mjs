@@ -104,12 +104,8 @@ export function builtins(adapters, rules = {}) {
       return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim().slice(-2000);
     },
     'tracker.comment': async ({ db, run, ticket, outputs, step }) => {
-      const text = report(outputs, await pageLiveOf(db, run, ticket, outputs)), key = `report:${run}${step?.id ? `:${step.id}` : ''}`;
-      // A ticket of the engine's own doors (the app, the command line) is in no outside tracker: a comment there names an issue
-      // the tracker does not hold and is refused every time (Linear: "Argument Validation Error"). Its report stays on the ticket here.
-      const name = adapters.tracker?.name;
-      if (name && name !== 'local' && ['ui', 'cli', 'local'].includes(ticket.source)) { db?.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { text, by: 'engine' } }); return null; }
-      return adapters.tracker?.comment?.(ticket.id, text, key);
+      const text = report(outputs, await pageLiveOf(db, run, ticket, outputs));
+      return adapters.tracker?.comment?.(ticket.id, text, `report:${run}${step?.id ? `:${step.id}` : ''}`);
     },
     // The push, the pull request and the release name their ticket: the engine's outbound screen (src/engine.mjs) reads them.
     // A branch whose merge would change nothing (main already holds the work) is not pushed: no pull request, the build ends done.

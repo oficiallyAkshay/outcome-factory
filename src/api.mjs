@@ -11,7 +11,7 @@ import { readLayout, writeItem } from './layout.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
 import { attach as attachFile, MAX_BYTES as ATTACH_BYTES } from './attachments.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
-import { planGoal, REVIEW_JOB } from './outcomes.mjs';
+import { planGoal, fileGoal, REVIEW_JOB } from './outcomes.mjs';
 import { totals } from './totals.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
@@ -757,6 +757,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const view = id => placed([db.ticket(id) ?? { id, source: 'local', title: g.title, body: g.body, repo: g.repo, kind: 'work', job: outcomeJob || REVIEW_JOB, parent: null, lane: null, rank: 0, blockers: [], stage: 'ready' }])[0];
       const seen = evKey ? db.event(evKey) : null;
       if (seen?.ticket) return json(res, 200, view(seen.ticket));
+      // An outside tracker connected: the outcome is filed there first, under its id (src/outcomes.mjs fileGoal); the key is kept after.
+      if (db.tracker()) {
+        const job = tracker?.parentJob ?? outcomeJob;
+        const t = await fileGoal(db, tracker, g, { key: ck, job, proofs: b.proofs?.length ? b.proofs : null, machines: withEngine(rules.filing?.machines) });
+        if (evKey) db.addEvent({ key: evKey, source: 'ui', type: 'goal', ticket: t.id, payload: { text: g.body, repo: g.repo } }, { handled: true });
+        return json(res, 201, view(t.id));
+      }
       db.addEvent({ key: evKey ?? `goal:${g.id}`, source: 'ui', type: 'goal', ticket: g.id, payload: { text: g.body, repo: g.repo, ...(b.proofs?.length ? { proofs: b.proofs } : {}) } });
       json(res, 201, view(g.id));
     } },
@@ -860,6 +867,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         // A ticket a tracker (or any other source) owns is that source's truth: this door only makes and edits the app's own.
         const own = db.ticket(p.id);
         if (own && !['ui', 'cli', 'local'].includes(own.source)) throw httpError(409, `${p.id} is owned by ${own.source}`, { code: 'ticket_owned' });
+        // With an outside tracker connected, a new ticket is filed in it through the one ticket door, never made here.
+        if (!own && db.tracker()) throw httpError(409, `${p.id} is not in ${db.tracker()}, and this door makes no ticket while it is connected: file it through POST /api/filing`, { code: 'not_in_tracker' });
       }
       if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
       if (ev.type === 'note' && !db.ticket(ev.ticket)) throw httpError(404, 'no ticket');
