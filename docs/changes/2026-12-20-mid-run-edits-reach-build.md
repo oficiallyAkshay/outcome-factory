@@ -1,0 +1,1 @@
+A build now gets an edit or an owner comment that comes while it runs. When a build step ends done, the engine reads the ticket again, and a changed text or a new comment sends the step back with the ticket as it stands now. Before, a Done-when line added during a run and a comment that asked for bigger dates both came back unbuilt on 2026-12-20.
