@@ -155,12 +155,20 @@ async function profiler(file) {
 
 // Start the engine on the replay board, let it settle, start the load, and measure the engine's CPU over the window. `load` gets the
 // API's base address and the job's own database handle, and returns its stop function.
+// A replay that runs past its test's 60 s is stopped here, so the test fails with the reason: left running, the engine process and the
+// job timers kept the test file alive after its timeout, and the CI leg ran to its 15 minute limit with no failure shown.
+const REPLAY_LIMIT_MS = 55_000;
 async function replay(load, outcomes, jobs = 1, live = false) {
+  const began = Date.now();
   const dir = mkdtempSync(join(tmpdir(), 'of-replay-'));
   const path = join(dir, 'work.db');
   board(path, outcomes, jobs, live).close();
+  const spawned = Date.now();
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', fileURLToPath(import.meta.url)], { env: { ...process.env, OF_REPLAY_ENGINE: path, OF_REPLAY_JOBS: String(jobs), ...(live && { OF_REPLAY_LIVE: '1' }) }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
-  const reply = () => new Promise((ok, no) => { child.once('message', ok); child.once('exit', c => no(new Error(`the engine exited ${c}`))); });
+  child.on('error', () => {}); // a send to an engine the watchdog stopped fails with EPIPE: the exit below carries the reason
+  let late = false;
+  const watchdog = setTimeout(() => { late = true; child.kill('SIGKILL'); }, Math.max(REPLAY_LIMIT_MS - (Date.now() - began), 1000));
+  const reply = () => new Promise((ok, no) => { child.once('message', ok); child.once('exit', c => no(new Error(late ? `the replay ran past ${REPLAY_LIMIT_MS / 1000} s (the board took ${spawned - began} ms to build) and its engine was stopped` : `the engine exited ${c}`))); });
   const job = open(path, { log: () => {} });
   const timers = [];
   let stop = () => {};
@@ -189,9 +197,10 @@ async function replay(load, outcomes, jobs = 1, live = false) {
     const waiting = job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='waiting'`).get().n + job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='running'`).get().n - jobs;
     return { idle: 1 - busy, busy, ticks, waiting, builds, steps, writes };
   } finally {
+    clearTimeout(watchdog);
     for (const t of timers) { clearInterval(t); clearTimeout(t); }
     stop();
-    if (child.exitCode === null) {
+    if (child.exitCode === null && child.signalCode === null) {
       const gone = new Promise(r => child.once('exit', r));
       child.send({ stop: true });
       const kill = setTimeout(() => child.kill('SIGKILL'), 3000);
