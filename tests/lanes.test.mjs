@@ -83,6 +83,17 @@ test('the CLI lists lanes with their mode and sets one', () => {
   assert.equal(JSON.parse(readFileSync(join(dir, 'outcome-factory.json'), 'utf8')).pools.find(l => l.id === 'reviews').mode, 'off');
 });
 
+test('the CLI lists a work stream that takes tickets only by its stream label', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-'));
+  cpSync(join(root, 'template'), dir, { recursive: true });
+  const cli = (...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8', env: { ...process.env, OF_HOME: join(dir, 'home') } });
+  const f = join(dir, 'outcome-factory.json'), cfg = JSON.parse(readFileSync(f, 'utf8'));
+  cfg.lanes = [...cfg.lanes, { id: 'side-quests', slots: 1 }];
+  writeFileSync(f, JSON.stringify(cfg));
+  assert.match(cli('lanes'), /side-quests\s+lane live\s+1 slots\s+tickets labelled stream:side-quests/);
+  assert.ok(JSON.parse(cli('lanes', '--json')).some(r => r.id === 'side-quests' && r.kind === 'lane' && r.mode === 'live'));
+});
+
 test('status lists no next ticket for a lane that is off', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   cpSync(join(root, 'template'), dir, { recursive: true });
