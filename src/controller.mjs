@@ -777,7 +777,7 @@ export function createController(db, cfg) {
   function mayGo(r, held, dead) {
     if (r.job === FILING_JOB || r.job === REPORT_JOB || r.job === PROOF_JOB || !resumesIntoWork(db, r, held)) return true;
     const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
-    if (!why) return fits(db, heated(inMode('live')), r.ticket);
+    if (!why) return fits(db, heated(inMode('live')), r.ticket, { alone: held?.output?.kind === 'transient' });
     if (held || db.children(r.ticket).length > 0) return true;
     if (why.code === 'nojob' || why.code === 'tworepos' || why.code === 'gate') dead?.set(r.id, [r.ticket, why.text]);
     return false;

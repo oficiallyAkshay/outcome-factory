@@ -351,8 +351,11 @@ export function agentDone(db, r) {
 // working run, must pick its ticket ahead of the ready tickets. It never displaces a running build, so a wake, a retry or a redo
 // withdraws nothing (live, 2026-12-12: a review sent back to its apply step resumed into the slot a build had just started in, and
 // the fresh plan withdrew that build 18 s later).
-export function fits(db, L, ticket) {
-  return planState(db, L, { resuming: new Set([ticket]) }).picks.some(p => p.ticket.id === ticket);
+// alone: only the running work counts, no ready ticket competes. A run held by a short fault stops every start (the controller's
+// outage), so the ready tickets ranked above it could never take the slot it was refused: its retry waited for ever (live,
+// 2026-12-19: a git fetch fault held a build, and the engine started nothing for 45 minutes).
+export function fits(db, L, ticket, { alone = false } = {}) {
+  return planState(db, L, { resuming: new Set([ticket]), alone }).picks.some(p => p.ticket.id === ticket);
 }
 
 // The runs that hold a slot: running, except a run that only re-checks a wait. The planner, the withdraw check and the
@@ -414,7 +417,7 @@ export function holdContext(db, all = db.tickets()) {
 const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']); // FILING_JOB, REPORT_JOB, the watcher's look and the proof check (src/filing.mjs, src/report.mjs and src/proof-read.mjs import this file; src/posthog-watch.mjs JOB)
 
 // resuming: the tickets of waiting runs that ask the start plan for a free slot (fits); they compete like running work.
-function planState(db, L, { fresh = false, resuming = new Set() } = {}) {
+function planState(db, L, { fresh = false, resuming = new Set(), alone = false } = {}) {
   const working = workingRuns(db);
   // A withdrawn run holds its slot in the start plan until its job has ended (cancelling): its slot given at once ran two jobs in a
   // one-slot lane (live, 2026-12-12).
@@ -440,7 +443,7 @@ function planState(db, L, { fresh = false, resuming = new Set() } = {}) {
   const lend = (t, r) => { for (const b of t.blockers ?? []) { const bt = ctx.byId.get(b); if (bt && !settled(bt) && !(lent.get(b) >= r)) { lent.set(b, r); lend(bt, r); } } };
   for (const t of all) if (!settled(t) && B.route(t)) lend(t, rank[B.route(t)]);
   const rankOf = t => Math.max(rank[B.route(t)], lent.get(t.id) ?? -Infinity);
-  const ready = all.filter(t => can(t) && B.route(t) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || turn(a, b));
+  const ready = all.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   let room = shared ? L.total - Object.values(used).reduce((n, x) => n + x, 0) : Infinity;

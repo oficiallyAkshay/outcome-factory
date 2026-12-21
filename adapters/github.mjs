@@ -129,6 +129,8 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
   };
   // The oldest version tag (v1.2.3) whose commit holds `sha`, without its v; null when none does. The newest 50 tags are read,
   // newest first, until one does not hold it. A repository released by a workflow reads its runs instead.
+  // The merge commit of a merged pull request, else null.
+  const mergeCommit = async number => (await json('pr', 'view', String(number), '--json', 'mergeCommit'))?.mergeCommit?.oid ?? null;
   const releaseOf = async sha => {
     if (releaseWorkflow) return workflowRelease(sha);
     const tags = ((await json('api', `${api}/tags?per_page=50`)) ?? []).map(t => t.name).filter(n => /^v?\d+(\.\d+)+$/.test(n)).sort(newer);
@@ -278,13 +280,18 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // The state that holds a merged pull request: its merge commit, and the oldest released version that holds it (null when no
     // release holds it yet, or the release read fails). Null when the pull request has no merge commit.
     async mergedIn(number) {
-      const commit = (await json('pr', 'view', String(number), '--json', 'mergeCommit'))?.mergeCommit?.oid;
+      const commit = await mergeCommit(number);
       if (!commit) return null;
       let version = null;
       try { version = await releaseOf(commit); } catch { /* no version yet: the merge commit stands, and a later look asks again */ }
       return { commit, version };
     },
     releaseOf,
+    mergeCommit,
+    // Whether `ref` holds commit `sha` (it is that commit or comes after it), and the time a commit was made: the close step of page
+    // work reads them (src/page-source.mjs).
+    holds,
+    async commitTime(sha) { return (await json('api', `${api}/commits/${sha}`))?.commit?.committer?.date ?? null; },
     // The paths a pull request changes: a watch's fix that changes a screen waits for the owner's look (src/steps.mjs).
     async files(number) { return ((await json('pr', 'view', String(number), '--json', 'files'))?.files ?? []).map(f => f.path); },
     // Start the release workflow on the base branch now (releaseWorkflow, else release.yml): a watch's merged fix that no release

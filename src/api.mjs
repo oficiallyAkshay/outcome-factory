@@ -35,6 +35,7 @@ import { lineTree, lineProofs } from './proof.mjs';
 import { lockOn } from './proof-look.mjs';
 import { checkFiling } from './filing-check.mjs';
 import { fileFiling } from './filing-door.mjs';
+import { servedPage } from './page-source.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -47,7 +48,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.23';
+const API_VERSION = '0.9.24';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -344,7 +345,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     return { line: l.line, key: l.key ?? null, ...(typedView(v, db.now()) ?? { proof: null }) };
   };
   const routes = [
-    { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
+    // The page names the commit and branch the app shows (src/page-source.mjs), so a page that is not the shipped one is seen.
+    { method: 'GET', path: '/api/version', handler: async ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION, page: await servedPage(web) }) },
     // Updates, for the app: is a newer engine out, install it now (even when auto is off), and the auto switch.
     { method: 'GET', path: '/api/update', handler: async ({ res }) => json(res, 200, await updater().status()) },
     { method: 'POST', path: '/api/update', handler: async ({ res }) => json(res, 200, await updater().run()) },

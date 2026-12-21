@@ -77,6 +77,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     ...(cfg.classes && { classes: cfg.classes }),
     generated: a.github?.generated,
     ...(a.repos && { repos: names, repoInfo: repoMap }),
+    ...(cfg.web && { web: cfg.web }), // the app page it serves: the close step of page work checks it (src/page-source.mjs)
     agentBase: a.agent?.base, agentRemote: a.agent?.remote,
     ...(cfg.updaters?.length && { updaters: cfg.updaters }),
   };
