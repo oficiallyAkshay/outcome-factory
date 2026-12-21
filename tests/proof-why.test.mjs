@@ -1,0 +1,162 @@
+// The why step of the proof check (src/proof-why.mjs): only when the count leaves a proof red, the same session finds out why and
+// picks one of four; the engine acts on the pick. At most one open ticket filed by a proof exists under a line at a time.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { builtins } from '../src/steps.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+import { PROOF_JOB, PROOF_RUNBOOK } from '../src/proof-read.mjs';
+import { explainRed, readWhy, LOOSEN } from '../src/proof-why.mjs';
+import { writeProofs } from '../src/proof-write.mjs';
+import { answer } from '../src/questions.mjs';
+import { filed } from './fixtures/filed.mjs';
+import { cliAgent } from '../adapters/agent/cli.mjs';
+
+const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15);
+const LINES = '## Done when\n- Posts have 3 reads [reads]\n  Proof: Reach >= 3; desk GET /api/reads; Clock every 1 hours\n- Errors stay at 0 [errors]\n  Proof: Reach <= 0; error log on the desk; Clock every 1 hours';
+const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
+const SRC = { type: 'metric', provider: 'posthog', name: 'desk reads' };
+const typed = number => ({ target: { comparison: '>=', number, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'hours' }, source: SRC, readOn: 'anywhere' });
+
+// One open outcome; the read step reads line 1 as `read1` gives it (line 2 meets its target), and the why step answers `why`.
+function world({ read1, why }) {
+  const clock = { now: T0 };
+  const db = open(':memory:', { now: () => clock.now });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
+  filed(db, 'G');
+  const calls = [];
+  const adapters = { tracker: local({ db }) };
+  adapters.agent = {
+    run: async a => {
+      calls.push(a);
+      const n = calls.length, made = new Date(clock.now).toISOString();
+      if (a.step.id === 'read') return { status: 'done', result: 'read', proof: { sessionId: `s${n}`, turns: 2 }, checkIns: a.outputs.due.proofs.map(p => (p.line === 1 ? { line: 1, made, ...read1(n) } : { line: p.line, value: 0, made })) };
+      return { status: 'done', result: 'why', proof: { sessionId: `s${n}`, turns: 2 }, why: why(a, n) };
+    },
+  };
+  const { code, waits } = builtins(adapters);
+  const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], slots: 2, runbooks: { [PROOF_JOB]: structuredClone(PROOF_RUNBOOK), review: REVIEW }, code, waits: { ...waits, never: async () => false }, adapters, log: () => {} });
+  const pass = async (n = 3) => { for (let i = 0; i < n; i++) { await c.tick(); await c.settle(); } };
+  const hour = async () => { clock.now += HOUR; await pass(); };
+  return { db, clock, calls, pass, hour, adapters };
+}
+const down = () => ({ unread: true, reason: 'the desk answered 503' });
+const whys = w => w.calls.filter(a => a.step.id === 'why');
+const work = db => db.children('G').filter(t => t.job === 'build' && !/-s\d+$/.test(t.id));
+const notes = db => db.entries('G', 'note').filter(e => e.key.startsWith('proofwhy:')).map(e => e.body.text);
+
+test('no red proof: the why step does not run', async () => {
+  const w = world({ read1: () => ({ value: 1 }), why: () => { throw new Error('no why'); } });
+  await w.pass();
+  await w.hour();
+  assert.equal(w.calls.length, 1, 'one session read both proofs, and no why ran: 1 of 3 is not red');
+});
+
+test('not yet: the same session, on the build model, explains the red proof, and nothing is filed', async () => {
+  const w = world({ read1: down, why: () => [{ line: 1, pick: 'not-yet', reason: 'the desk restarts at the top of the hour' }] });
+  await w.pass();
+  await w.hour();
+  const [why] = whys(w);
+  assert.ok(why, 'the why step ran');
+  assert.equal(why.follows, 's1', 'it goes on in the read step\'s session');
+  assert.equal(why.step.purpose, undefined, 'no check purpose: it runs on the work stream\'s build model');
+  assert.deepEqual(why.outputs.count.red.map(r => [r.line, r.state]), [[1, 'unread']], 'only the red proof');
+  assert.equal(work(w.db).length, 0, 'nothing is filed');
+  assert.equal(w.db.entries('G', 'question').length, 0);
+  assert.match(notes(w.db).join('\n'), /not yet met: the desk restarts/);
+  assert.equal(w.db.lines('G')[0].mark.lock, undefined, 'the proof is not locked');
+});
+
+test('work: one build ticket under the line and a locked proof; a second red files nothing more; done unlocks and checks again at once', async () => {
+  const w = world({ read1: down, why: () => [{ line: 1, pick: 'work', reason: 'the reads route was removed', ticket: { title: 'Bring back the reads route', body: 'The reads route is gone.\n\nDone when:\n- GET /api/reads answers' } }] });
+  await w.pass();
+  await w.hour();
+  const [t, ...more] = work(w.db);
+  assert.ok(t, 'one build ticket is filed');
+  assert.equal(more.length, 0);
+  assert.equal(t.line, 1, 'under the red line');
+  assert.match(t.title, /Bring back the reads route/);
+  assert.equal(w.db.lines('G')[0].mark.lock, 1, 'the proof is locked until the ticket is done');
+  await w.hour();
+  assert.equal(whys(w).length, 1, 'a locked proof is not checked, so no second why');
+  // A second red on the same line while its ticket is open files nothing more.
+  const red = [{ line: 1, state: 'unread', reason: 'the desk answered 503', source: 'desk GET /api/reads' }];
+  const again = await explainRed(w.db, 'G#again', w.db.ticket('G'), { count: { red }, why: { why: [{ line: 1, pick: 'work', reason: 'still gone', ticket: { title: 'Again', body: 'x' } }] } }, w.adapters, {}, 0);
+  assert.equal(again.explained[0].filed, null);
+  assert.equal(work(w.db).length, 1, 'still one ticket');
+  assert.match(notes(w.db).join('\n'), new RegExp(`${t.id} is still open under the line, so nothing more is filed`));
+  // The ticket is done: the proof unlocks and is checked again at once, not at its next clock time.
+  w.db.upsertTicket({ id: t.id, source: t.source, intent: 'closed' });
+  const reads = w.calls.filter(a => a.step.id === 'read').length;
+  w.clock.now += MIN;
+  await w.pass();
+  assert.equal(w.calls.filter(a => a.step.id === 'read').length, reads + 1, 'checked again a minute after the ticket is done');
+});
+
+test('cannot read: an unread check-in with the reason; a ticket only when the same reason repeats', async () => {
+  const w = world({ read1: down, why: () => [{ line: 1, pick: 'unread', reason: `the desk answered 503 at ${new Date(w.clock.now).toISOString()}` }] });
+  await w.pass();
+  await w.hour();
+  assert.equal(whys(w).length, 1);
+  assert.deepEqual(w.db.checkIns('G', 1).map(x => [x.unread, x.reason]), [[true, 'the desk answered 503']], 'the check-in is unread, with the reason');
+  assert.equal(work(w.db).length, 0, 'the first time files nothing');
+  assert.match(notes(w.db).join('\n'), /The next trigger tries again/);
+  await w.hour();
+  assert.equal(whys(w).length, 2);
+  const [t, ...more] = work(w.db);
+  assert.ok(t, 'the same reason again (another time in it) files one ticket');
+  assert.equal(more.length, 0);
+  assert.equal(t.line, 1);
+  assert.match(t.body, /could not read it for the same reason/);
+});
+
+test('proof is wrong: a tighter source and target are saved through the edit route; a looser target is one question to the owner', async () => {
+  const better = { ...typed(4), source: { type: 'metric', provider: 'posthog', name: 'desk reads v2' } };
+  const w = world({ read1: down, why: (a, n) => [{ line: 1, pick: 'wrong', reason: n < 4 ? 'the metric was renamed' : 'the target is too high for a day', proof: n < 4 ? better : typed(1) }] });
+  writeProofs(w.db, 'G', [{ line: 1, proof: typed(3) }], { by: 'owner' });
+  await w.pass();
+  await w.hour();
+  const l = w.db.lines('G')[0];
+  assert.equal(l.typed.source.name, 'desk reads v2', 'the source is fixed');
+  assert.equal(l.typed.target.number, 4, 'a tighter target is saved');
+  assert.equal(l.edits.at(-1).by, 'proof-check', 'the edit names the proof check');
+  assert.equal(w.db.entries('G', 'question').length, 0, 'a tighter proof asks nothing');
+  await w.hour();
+  const qs = w.db.entries('G', 'question');
+  assert.equal(qs.length, 1, 'a looser target is one question');
+  assert.match(qs[0].body.text, /Loosen the proof of line 1/);
+  assert.equal(w.db.lines('G')[0].typed.target.number, 4, 'and is not saved before his answer');
+  answer(w.db, 'G', { round: qs[0].round, choice: LOOSEN });
+  await w.pass(1);
+  assert.equal(w.db.lines('G')[0].typed.target.number, 1, 'his "Loosen it" saves it');
+  assert.equal(w.db.lines('G')[0].edits.at(-1).by, 'owner');
+});
+
+test('a why answer the engine cannot read names its fault', () => {
+  const red = [{ line: 1 }];
+  assert.throws(() => readWhy({}, red), /no "why" list/);
+  assert.throws(() => readWhy({ why: [{ line: 1, pick: 'maybe', reason: 'x' }] }, red), /give one of not-yet, work, unread, wrong/);
+  assert.throws(() => readWhy({ why: [{ line: 1, pick: 'work', reason: 'x' }] }, red), /no "ticket"/);
+  assert.throws(() => readWhy({ why: [{ line: 1, pick: 'wrong', reason: 'x', proof: {} }] }, red), /the edit route refuses/);
+  assert.throws(() => readWhy({ why: [] }, red), /no pick for line 1/);
+});
+
+test('a why answer that never reads: sent back while sends are left, then each red proof waits for its next trigger', async () => {
+  const w = world({ read1: down, why: () => [] });
+  const red = [{ line: 1, state: 'unread', reason: 'down', source: 's' }];
+  await assert.rejects(explainRed(w.db, 'G#x', w.db.ticket('G'), { count: { red }, why: {} }, w.adapters, {}, 1), e => /no "why" list/.test(e.message) && /Send the whole RESULT line again/.test(e.reask));
+  const out = await explainRed(w.db, 'G#x', w.db.ticket('G'), { count: { red }, why: {} }, w.adapters, {}, 0);
+  assert.deepEqual(out.explained, [{ line: 1, pick: 'not-yet' }]);
+  assert.match(notes(w.db).join('\n'), /could not read the why answer/);
+  assert.equal(work(w.db).length, 0);
+});
+
+test('the CLI sends a step that follows an earlier step\'s session its whole prompt in that session', async () => {
+  const ok = `${JSON.stringify({ type: 'result', subtype: 'success', result: 'RESULT: {"status":"done","result":"why"}', session_id: 's1', total_cost_usd: 0, usage: {} })}\n`;
+  const calls = [];
+  const a = cliAgent({ run: async (cmd, args, opts) => { calls.push({ args, input: opts.input }); return ok; } });
+  await a.run({ step: { id: 'why', session: 'read' }, ticket: { id: 'G', title: 'g' }, outputs: {}, follows: 's1' });
+  assert.deepEqual(calls[0].args.slice(-2), ['--resume', 's1']);
+  assert.match(calls[0].input, /Work on ticket G/, 'the whole prompt, in the read step\'s session');
+});

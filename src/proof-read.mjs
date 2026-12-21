@@ -11,12 +11,15 @@
 //     Then each check-in is stored (a line locked while the run read takes none), each line's mark is set (src/proof-watch.mjs
 //     proveLines), and a line whose proof is met closes: its state is met (db.judgeLines, the same line state the outcome's stage,
 //     the live stream, the API and the done report read), the tracker's tick, and the "proof met" event.
+//   - why (agent) and explain (code): only when the count left a proof red, the same session finds out why and picks one of four for
+//     each red proof; the engine acts on the pick (src/proof-why.mjs).
 // A work stream that is paused or has 0 slots starts nothing: each due proof gets the check-in "skipped: stream paused". A stream with
 // no free slot keeps the check pending: it waits in the stream's queue and starts when a slot frees.
 import { dueProofs, checkEnded, PROOF_MET } from './proof-schedule.mjs';
 import { proveLines, lockOn, clearFaults } from './proof-watch.mjs';
 import { lookMethod, noteLook } from './proof-look.mjs';
 import { tickMet } from './outcomes.mjs';
+import { WHY_INDEX, redOf } from './proof-why.mjs';
 
 export const PROOF_JOB = 'proof-check';
 export const PROOF_INDEX = 'index/proof-check.md';
@@ -25,7 +28,10 @@ export const PROOF_RUNBOOK = { id: PROOF_JOB, description: 'Read every due proof
   steps: [
     { id: 'due', label: 'Listing the due proofs', kind: 'code', run: 'proofs.due' },
     { id: 'read', label: 'Reading the proofs', kind: 'agent', index: PROOF_INDEX, when: 'proofs.any', purpose: 'check', maxTurns: 40, retries: 1 },
-    { id: 'count', label: 'Counting the check-ins', kind: 'code', run: 'proofs.count', onFail: 'read', maxRedo: PROOF_SENDS }] };
+    { id: 'count', label: 'Counting the check-ins', kind: 'code', run: 'proofs.count', onFail: 'read', maxRedo: PROOF_SENDS },
+    // Only when the count left a proof red: the same session finds out why, on the work stream's build model (src/proof-why.mjs).
+    { id: 'why', label: 'Finding why a proof is red', kind: 'agent', index: WHY_INDEX, when: 'proofs.red', session: 'read', maxTurns: 80, retries: 1 },
+    { id: 'explain', label: 'Acting on why', kind: 'code', run: 'proofs.explain', onFail: 'why', maxRedo: PROOF_SENDS }] };
 
 export const PAUSED = 'stream paused';
 const PENDING = 'proofsched:pending:';
@@ -87,7 +93,7 @@ export function readCheckIns(answer, proofs, now) {
 
 const sent = (db, ticket, run) => db.entries(ticket, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`)).length;
 
-// The count step. Returns { checked, met }.
+// The count step. Returns { checked, met, red }: red lists the proofs the count left red, for the why step (src/proof-why.mjs).
 export async function countProofs(db, run, ticket, outputs, adapters = {}, rules = {}) {
   const due = outputs.due ?? proofsDue(db, ticket), now = db.now(), id = ticket.id;
   let got, refused = null;
@@ -119,7 +125,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
     await tickMet(db, db.ticket(id), adapters);
   }
   checkEnded(db, id);
-  return { checked: [...got.keys()], met };
+  return { checked: [...got.keys()], met, red: redOf(db, id, got) };
 }
 
 const lastValue = (db, id, l) => { const v = db.checkIns(id, l.line).filter(x => x.value != null).at(-1)?.value; return v == null ? null : String(v); };
