@@ -1,0 +1,133 @@
+// The edit route (PUT /api/tickets/:id/lines/:line/proof): a save runs the filing check, keeps every check-in, counts the line again
+// at once, records who changed what, and takes a loosening only from the owner. GET /api/tickets/:id gives each line's typed proof.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { createApi } from '../src/api.mjs';
+import { writeProofs } from '../src/proof-write.mjs';
+import { loosenings, proofChanges } from '../src/proof-typed.mjs';
+
+const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 0);
+const BODY = '## Done when\n- The desk reads 3 posts [desk-reads]\n- Ship the editor';
+const HOURLY = { type: 'clock', every: 1, unit: 'hours' };
+const SRC = { type: 'metric', provider: 'posthog', name: 'desk reads' };
+const proof = (more = {}) => ({ target: { comparison: '>=', number: 3, unit: 'count' }, window: null, trigger: HOURLY, source: SRC, readOn: 'anywhere', ...more });
+
+async function world(first) {
+  const clock = { now: T0 };
+  const db = open(':memory:', { now: () => clock.now });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Desk goal', body: BODY });
+  writeProofs(db, 'G', [{ line: 1, proof: first }]);
+  const srv = createApi(db, {}).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const save = async (p, by) => {
+    const r = await fetch(`${base}/api/tickets/G/lines/1/proof`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ proof: p, by }) });
+    return { status: r.status, body: await r.json() };
+  };
+  const card = async () => (await (await fetch(`${base}/api/tickets/G`)).json()).lines[0];
+  return { db, clock, srv, base, save, card };
+}
+
+test('a window cut from 12 check-ins to 3 meets a line whose last 3 pass, at once', async t => {
+  const w = await world(proof({ window: { count: 12, unit: 'hours', reason: 'a day of reads' } }));
+  t.after(() => w.srv.close());
+  // 12 hourly check-ins: 9 short of the target, then the last 3 pass.
+  w.db.addCheckIns('G', 1, Array.from({ length: 12 }, (_, i) => ({ value: i < 9 ? 1 : 4, made: T0 + i * HOUR })));
+  w.clock.now = T0 + 11 * HOUR + MIN;
+  assert.equal((await w.card()).typedProof.state, 'waiting', '3 of 12 in a row');
+  const r = await w.save(proof({ window: { count: 3, unit: 'hours', reason: 'three reads in a row' } }), 'owner');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.state, 'met', 'the save counts again from the stored check-ins');
+  assert.equal(w.db.lines('G')[0].mark.state, 'met', 'the engine\'s mark closes the line');
+  assert.equal(r.body.checkIns.length, 12, 'no check-in is deleted');
+});
+
+test('a target change judges the stored check-ins against the new target', async t => {
+  const w = await world(proof({ window: null, target: { comparison: '>=', number: 5, unit: 'count' } }));
+  t.after(() => w.srv.close());
+  w.db.addCheckIns('G', 1, [{ value: 4, made: T0 }, { value: 4, made: T0 + HOUR }]);
+  w.clock.now = T0 + HOUR + MIN;
+  assert.equal((await w.card()).typedProof.state, 'waiting');
+  const lower = await w.save(proof({ target: { comparison: '>=', number: 4, unit: 'count' } }), 'owner');
+  assert.equal(lower.body.state, 'met', 'the readings of 4 meet ">= 4"');
+  const higher = await w.save(proof({ target: { comparison: '>=', number: 6, unit: 'count' } }), 'agent:review');
+  assert.equal(higher.status, 200, 'an agent may tighten');
+  assert.equal(higher.body.state, 'waiting', 'the same readings miss ">= 6"');
+  assert.deepEqual(higher.body.checkIns.map(c => [c.value, c.counts]), [[4, true], [4, true]], 'kept, and they still count');
+});
+
+test('a source change keeps the check-ins as history and restarts the count', async t => {
+  const w = await world(proof());
+  t.after(() => w.srv.close());
+  w.db.addCheckIns('G', 1, [{ value: 4, made: T0 }, { unread: true, reason: 'the dashboard timed out', made: T0 + HOUR }, { skipped: 'the desk was paused', made: T0 + 2 * HOUR }]);
+  w.clock.now = T0 + 2 * HOUR + MIN;
+  const before = (await w.card()).typedProof;
+  assert.equal(before.state, 'met');
+  assert.deepEqual(before.checkIns.map(c => [c.kind, c.reason ?? c.value]), [['value', 4], ['unread', 'the dashboard timed out'], ['skipped', 'the desk was paused']], 'unread and skipped reasons');
+  const moved = await w.save(proof({ source: { type: 'metric', provider: 'posthog', name: 'desk reads v2' } }), 'agent:review');
+  assert.equal(moved.status, 200);
+  assert.equal(moved.body.state, 'waiting', 'the old reads no longer count');
+  assert.deepEqual(moved.body.checkIns.map(c => c.counts), [false, false, false], 'all three are kept, as history');
+  w.clock.now = T0 + 3 * HOUR;
+  w.db.addCheckIns('G', 1, [{ value: 3, made: T0 + 3 * HOUR }]);
+  const after = await (await fetch(`${w.base}/api/tickets/G/lines/desk-reads/proof`)).json();
+  assert.equal(after.state, 'met', 'a check-in from the new source counts');
+  assert.equal(after.checkIns.at(-1).counts, true);
+  const tighter = await w.save(proof({ source: { type: 'metric', provider: 'posthog', name: 'desk reads v2' }, target: { comparison: '>=', number: 4, unit: 'count' } }), 'agent:review');
+  assert.equal(tighter.body.state, 'waiting', 'a later target change judges again only the check-ins since the source change: the old 4 stays history');
+  assert.deepEqual(tighter.body.checkIns.map(c => c.counts), [false, false, false, true]);
+});
+
+test('an agent\'s loosening is refused and the owner\'s is accepted; a bad proof is refused with its fault', async t => {
+  const w = await world(proof({ window: { count: 6, unit: 'hours', reason: 'six reads' } }));
+  t.after(() => w.srv.close());
+  for (const loose of [proof({ window: null }), proof({ window: { count: 2, unit: 'hours', reason: 'two' } }), proof({ window: { count: 6, unit: 'hours', reason: 'six' }, target: { comparison: '>', number: 2, unit: 'count' } })]) {
+    const r = await w.save(loose, 'agent:review');
+    assert.equal(r.status, 403);
+    assert.equal(r.body.code, 'owner_only');
+  }
+  assert.equal(w.db.lines('G')[0].typed.window.count, 6, 'nothing was written');
+  const bad = await w.save(proof({ window: { count: 6, unit: 'hours' } }), 'owner');
+  assert.equal(bad.status, 400);
+  assert.equal(bad.body.code, 'proof_refused');
+  assert.match(bad.body.error, /window\.reason: missing/);
+  assert.equal((await w.save(proof(), undefined)).status, 400, 'a save names who makes it');
+  const ok = await w.save(proof({ window: null }), 'owner');
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.proof.window, null);
+});
+
+test('each edit is recorded on the line: who, when and what changed', async t => {
+  const w = await world(proof());
+  t.after(() => w.srv.close());
+  assert.deepEqual(w.db.lines('G')[0].edits, null, 'the first proof is no edit');
+  w.clock.now = T0 + HOUR;
+  await w.save(proof({ target: { comparison: '>=', number: 4, unit: 'count' } }), 'agent:review');
+  w.clock.now = T0 + 2 * HOUR;
+  await w.save(proof({ target: { comparison: '>=', number: 4, unit: 'count' }, readOn: 'anywhere', trigger: { type: 'event', event: 'pr-merged' } }), 'owner');
+  const card = await w.card();
+  assert.deepEqual(card.typedProof.edits, [
+    { by: 'agent:review', at: T0 + HOUR, changes: [{ field: 'target', from: { comparison: '>=', number: 3, unit: 'count' }, to: { comparison: '>=', number: 4, unit: 'count' } }] },
+    { by: 'owner', at: T0 + 2 * HOUR, changes: [{ field: 'trigger', from: HOURLY, to: { type: 'event', event: 'pr-merged' } }] },
+  ]);
+  assert.deepEqual(card.typedProof.lock, { locked: false, waitsFor: 0 });
+  w.db.upsertTicket({ id: 'B', source: 's', parent: 'G', job: 'build', intent: 'open', title: 'Build it', line: 1 });
+  assert.deepEqual((await w.card()).typedProof.lock, { locked: true, waitsFor: 1 }, 'the lock with its ticket count');
+  assert.equal((await w.card()).typedProof.state, 'locked');
+  w.db.upsertTicket({ id: 'G', source: 's', body: `${BODY}\n- A third line` });
+  assert.equal(w.db.lines('G')[0].edits.length, 2, 'a read of the text keeps the edits');
+});
+
+test('loosenings names each lower bar, and proofChanges each changed field', () => {
+  const p = proof({ window: { count: 3, unit: 'hours', reason: 'r' } });
+  assert.deepEqual(loosenings(p, p), []);
+  assert.deepEqual(loosenings(p, proof({ window: { count: 4, unit: 'hours', reason: 'r' }, target: { comparison: '>', number: 3, unit: 'count' } })), [], 'tighter on both');
+  assert.match(loosenings(p, proof({ window: { count: 3, unit: 'hours', reason: 'r' }, target: { comparison: '>=', number: 2, unit: 'count' } }))[0], /met by/);
+  assert.match(loosenings(proof({ target: { comparison: '<', number: 5, unit: 'seconds' } }), proof({ target: { comparison: '<', number: 9, unit: 'seconds' } }))[0], /met by/, 'a higher ceiling is lower bar');
+  assert.deepEqual(loosenings(proof({ target: { comparison: '<', number: 5, unit: 'seconds' } }), proof({ target: { comparison: '<=', number: 4, unit: 'seconds' } })), []);
+  assert.match(loosenings(proof({ target: 'yes' }), proof())[0], /kind or unit/);
+  assert.match(loosenings(p, proof({ window: { count: 120, unit: 'minutes', reason: 'r' } }))[0], /shorter/);
+  assert.deepEqual(loosenings(null, proof()), [], 'a first proof loosens nothing');
+  assert.deepEqual(proofChanges(p, proof()).map(c => c.field), ['window']);
+});

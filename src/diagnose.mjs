@@ -3,7 +3,7 @@
 //  - engine: the fault is in the engine or a runbook (a once-only send-back used up by an earlier round of the same run, a RESULT
 //    line of the wrong shape after its resends). One fix ticket is filed under the config's `filing.alarms` outcome, and the ticket
 //    waits on it. No question.
-//  - rebase: the pull request branch cannot be brought up to date because it conflicts. The fix is known: the build is sent back
+//  - rebase: the pull request branch cannot be brought up to date, or still conflicts after its resolve rounds. The fix is known: the build is sent back
 //    once with the rebase and the cause named. A repeat is an engine cause.
 //  - owner: the fault is in one of the owner's classes (money, client data, brand, security, release). The question is posted with
 //    the cause named.
@@ -14,7 +14,8 @@ import { writeFix } from './fixes.mjs';
 import { ringOf, ringText, waitLink } from './ring.mjs';
 import { ended } from './board-facts.mjs';
 
-const UPDATE_CONFLICT = /cannot update (?:the )?(?:pr|pull request) branch due to conflicts/i;
+// A branch the host cannot bring up to date, or a pull request that still conflicts after its resolve rounds (src/runner.mjs CONFLICT_ROUNDS).
+const UPDATE_CONFLICT = /cannot update (?:the )?(?:pr|pull request) branch due to conflicts|^merge conflict on pull request \d+/i;
 const SENT_BACK = /^([a-z][\w-]*):(.+)$/;
 
 // The send-backs that may be given once (refuse keys `<kind>:<run>:<sid>`) and the redo instructions of this run, in the order given.

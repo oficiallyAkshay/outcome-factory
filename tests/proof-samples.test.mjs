@@ -100,7 +100,7 @@ test('a source that cannot be read stores an unread sample', () => {
   assert.throws(() => db.addCheckIns('G', 9, [{ value: 3, made: T0 }]), /no Done-when line 9/);
 });
 
-test('a changed Proof row clears the count; the same row synced again keeps it', () => {
+test('a changed source restarts the count and keeps the check-ins; the same row synced again keeps it', () => {
   const { db } = world();
   db.addCheckIns('G', 1, [{ value: 0, made: T0 }, { value: 0, made: T0 + DAY }]);
   db.upsertTicket({ id: 'G', source: 's', body: `${body()}\n- A third line` });
@@ -109,7 +109,8 @@ test('a changed Proof row clears the count; the same row synced again keeps it',
   assert.equal(db.checkIns('G', 1).length, 2, 'a new window keeps the readings: they count against the same measure');
   assert.equal(db.lines('G')[0].proof.window.count, 2);
   db.upsertTicket({ id: 'G', source: 's', body: body(PROOF.replace('3 days', '2 days').replace('Sambandh daily report', 'Sambandh hourly report')) });
-  assert.deepEqual(db.checkIns('G', 1), [], 'a new source restarts the count');
+  assert.equal(db.checkIns('G', 1).length, 2, 'a new source deletes no check-in');
+  assert.equal(db.lines('G')[0].mark.from, db.now(), 'it restarts the count: the earlier check-ins are history');
 });
 
 test('a changed Proof row clears the stored next look, so the next look follows the new trigger at once', () => {

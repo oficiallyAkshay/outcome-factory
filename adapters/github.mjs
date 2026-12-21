@@ -517,7 +517,7 @@ function classify(c) {
 }
 
 // The webhook door at /hooks/github: GitHub signs the body in this header and names the event in another. A merged pull
-// request and a finished check become events, each with a stable key, so a delivery sent twice adds one event. The ticket
+// request, a finished check and a published release become events, each with a stable key, so a delivery sent twice adds one event. The ticket
 // of a branch: a branch the engine named (<prefix><ticket>) is its ticket; any other branch or a title is read for an id such as ENG-12.
 export function githubHook({ prefix = 'of/' } = {}) {
   const ticketFor = (branch, ...texts) => {
@@ -540,6 +540,10 @@ export function githubHook({ prefix = 'of/' } = {}) {
         const branch = c.pull_requests?.[0]?.head?.ref ?? c.check_suite?.head_branch;
         return { key: `github:${repo}:check:${c.id}:${c.conclusion}`, source: 'github', type: 'check.finished', ticket: ticketFor(branch),
           payload: { repo, name: c.name, conclusion: c.conclusion, sha: c.head_sha, branch, prs, url: c.html_url } };
+      }
+      if (kind === 'release' && body.action === 'published') {
+        const r = body.release;
+        return { key: `github:${repo}:release:${r?.id}`, source: 'github', type: 'release.published', ticket: null, payload: { repo, tag: r?.tag_name, url: r?.html_url } };
       }
       return null;
     },

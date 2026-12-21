@@ -1,7 +1,7 @@
 // The one writer of a Done-when line's proof (owner, 2026-12-20): the planner's goal, a filing plan and a review that adds a proof all
 // write through writeProofs, and the draft check reads the same faults. A proof is the typed record of src/proof-typed.mjs, stored on
 // the engine's line (src/db.mjs setTypedProof); no proof text goes into the outcome's description.
-import { proofFaults, faultText } from './proof-typed.mjs';
+import { proofFaults, faultText, loosenings } from './proof-typed.mjs';
 
 // A Proof row in a line's text: the old form, which the writer replaces.
 export const PROOF_ROW = /^[ \t]*(?:[-*][ \t]+)?Proof:/im;
@@ -25,11 +25,18 @@ export function proofsFaults(proofs, lines, { machines } = {}) {
   return out;
 }
 
-// Writes each proof on its line of `outcome`, all or none: a list with a fault throws, naming each, and writes nothing.
-export function writeProofs(db, outcome, proofs, { machines } = {}) {
+// Writes each proof on its line of `outcome`, all or none: a list with a fault throws, naming each, and writes nothing. by: who writes
+// ('owner', or an agent's name). An edit that loosens a line's proof (src/proof-typed.mjs loosenings) is the owner's only: from anyone
+// else it throws with code 'owner_only'. Each edit of a proof is recorded on its line (src/db.mjs setTypedProof).
+export function writeProofs(db, outcome, proofs, { machines, by = 'agent' } = {}) {
   if (!proofs?.length) return 0;
   const lines = db.lines(outcome), faults = proofsFaults(proofs, lines, { machines });
   if (faults.length) throw Object.assign(new Error(`${outcome}: ${faults.join('; ')}`), { faults });
-  db.tx(() => { for (const p of proofs) db.setTypedProof(outcome, lines.find(x => x.line === p.line || (x.key && x.key === p.line)).line, p.proof); });
+  const at = p => lines.find(x => x.line === p.line || (x.key && x.key === p.line));
+  if (by !== 'owner') {
+    const loose = proofs.flatMap(p => loosenings(at(p).typed, p.proof).map(r => `line ${at(p).line}: ${r}`));
+    if (loose.length) throw Object.assign(new Error(`${outcome}: only the owner loosens a proof: ${loose.join('; ')}`), { faults: loose, code: 'owner_only' });
+  }
+  db.tx(() => { for (const p of proofs) db.setTypedProof(outcome, at(p).line, p.proof, by); });
   return proofs.length;
 }

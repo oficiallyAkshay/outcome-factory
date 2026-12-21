@@ -21,7 +21,9 @@ import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
 import { tracked, doneWhenDetail } from './stage.mjs';
-import { proofsFaults, PROOF_ROW } from './proof-write.mjs';
+import { proofsFaults, writeProofs, PROOF_ROW } from './proof-write.mjs';
+import { typedView } from './proof-typed.mjs';
+import { proveLines } from './proof-watch.mjs';
 import { isDocument, DOCUMENT_TYPE, withReplaced } from './documents.mjs';
 import { MODEL_MS } from './policy.mjs';
 import { createMeters } from './meters.mjs';
@@ -45,7 +47,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.22';
+const API_VERSION = '0.9.23';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -328,6 +330,18 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const inStream = stream => [...B.place.values()].filter(p => p.lane === stream).map(p => p.id);
     return fileFiling(db, { tracker, repos: keys }, plan, { streamsFor, inStream, parentJob, repos: keys, labels: read.labels, team: read.team, screen: rules.screen, machines: rules.filing?.machines });
   };
+  // The ticket and Done-when line a proof route names (its number or key); 404 when either is missing.
+  const lineOf = ({ id, line }) => {
+    if (!db.ticket(id)) throw httpError(404, 'no ticket');
+    const l = db.lines(id).find(x => String(x.line) === line || (x.key && x.key === line));
+    if (!l) throw httpError(404, 'no such Done-when line');
+    return { l };
+  };
+  const proofLine = params => {
+    const { l } = lineOf(params);
+    const v = lineProofs(db.lines(params.id), x => db.checkIns(params.id, x.line), db.now(), x => lockOn(db, params.id, x)).find(x => x.line === l.line);
+    return { line: l.line, key: l.key ?? null, ...(typedView(v, db.now()) ?? { proof: null }) };
+  };
   const routes = [
     { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
     // Updates, for the app: is a newer engine out, install it now (even when auto is off), and the auto switch.
@@ -384,7 +398,21 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       // An outcome's lines each carry why nothing of them runs (src/filing-check.mjs); one that fails the check says "Not fully filed".
       const check = lines.length && placeCtx().isHead(t) ? filingOf(t) : null, why = new Map((check?.lines ?? []).map(l => [l.line, l.reason]));
       const filing = check && !check.ok ? { text: check.text, lines: check.atFault } : null;
-      json(res, 200, { ...placed([t])[0], lines: lines.map(l => ({ ...l, reason: why.get(l.line) ?? null })), ...(check && { filing }), entries: db.entries(params.id), runs: db.runsOf(params.id) });
+      const now = db.now();
+      json(res, 200, { ...placed([t])[0], lines: lines.map(l => ({ ...l, reason: why.get(l.line) ?? null, typedProof: typedView(l, now) })), ...(check && { filing }), entries: db.entries(params.id), runs: db.runsOf(params.id) });
+    } },
+    // One line's typed proof (its number or key): GET reads it as typedView gives it; PUT saves { proof, by } through the one proof
+    // writer, the filing check's faults first (400), and a loosening only from the owner (by "owner"; 403 owner_only from anyone else).
+    // A save keeps every check-in and counts the line again at once from them, so a shorter window or an easier target can meet it.
+    { method: 'GET', path: '/api/tickets/:id/lines/:line/proof', handler: ({ params, res }) => json(res, 200, proofLine(params)) },
+    { method: 'PUT', path: '/api/tickets/:id/lines/:line/proof', handler: async ({ params, req, res }) => {
+      const b = await body(req), { l } = lineOf(params);
+      if (typeof b.by !== 'string' || !b.by.trim()) throw httpError(400, 'by is required: "owner", or the name of the agent that edits', { code: 'no_by' });
+      try { writeProofs(db, params.id, [{ line: l.line, proof: b.proof }], { machines: rules.filing?.machines, by: b.by.trim() }); }
+      catch (e) { if (e.faults) throw httpError(e.code === 'owner_only' ? 403 : 400, e.message, { code: e.code ?? 'proof_refused', details: e.faults }); throw e; }
+      await proveLines(db, params.id, { tracker }, rules);
+      db.wake();
+      json(res, 200, proofLine(params));
     } },
     // An outcome's done report, its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache),
     // and its Work counts and building time read from the board, so a report saved before them shows them too.
