@@ -244,9 +244,10 @@ test('a handed-over job that dies resumes in the new engine, and a cancel stops 
   const { dir, db, controller, log, file, config } = install(t);
   const [runId] = engineA(dir, file, config, 'v');
   const pid = Number(readFileSync(join(dir, 'pid'), 'utf8'));
-  // A cancel while no engine holds the job: the job stops itself.
-  db.raw.prepare(`UPDATE runs SET state='cancelling' WHERE id=?`).run(runId);
-  await until(() => !alive(pid));
+  // A cancel while no engine holds the job: the job stops itself. The cancel is a committed write, as the app's cancel is, so
+  // it touches the wake file the job watches; a raw UPDATE did not, and left the job to its 30-second safety poll on a slow runner.
+  assert.ok(db.moveRun(runId, ['running'], 'cancelling'));
+  await until(() => !alive(pid), 20_000);
   db.raw.prepare(`UPDATE runs SET state='running', claim_until=0 WHERE id=?`).run(runId); // as if it had died
   writeFileSync(join(dir, 'release'), '');
   const second = controller();
