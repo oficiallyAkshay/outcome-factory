@@ -36,23 +36,17 @@ test('the planner asks for a typed proof, and its line for a watched count carri
   assert.deepEqual(chunks.find(c => c.toolName === 'proposeOutcome').input.proofs, [{ line: 1, proof }]);
 });
 
-test('the review prompt asks a proof line for readings and never a result of met', () => {
+test('the review prompt never judges or reads a proof line, and still asks for a typed proof on a line with none', () => {
   const md = readFileSync(new URL('../template/index/review.md', import.meta.url), 'utf8');
   const part = md.slice(md.indexOf('## Proof lines'), md.indexOf('## Filing'));
-  assert.match(part, /gives `readings` and `next`, and no `result`: never "met"/);
+  assert.match(part, /never yours to judge or read: give no entry for it/);
   assert.match(part, /`addProof`/);
   assert.ok(part.includes(PROOF_ASK), 'the review asks with the one prompt text');
-  // The answer the prompt asks for passes; a met on a proof line goes back.
-  const proofs = new Set([1]);
-  const reading = { line: 1, readings: [{ value: 9, made: '2026-12-01T09:00:00Z', source: 'GitHub' }], next: 1440 };
-  assert.deepEqual(shapeFaults({ verdict: 'wait', lines: [reading, { line: 2, result: 'met' }] }, 2, proofs), []);
-  assert.match(shapeFaults({ verdict: 'met', lines: [{ ...reading, result: 'met' }] }, 2, proofs)[0], /never "result": "met"/);
-  assert.match(shapeFaults({ lines: [{ line: 1, readings: [] }] }, 2, proofs)[0], /no "next"/);
-  assert.match(shapeFaults({ lines: [{ line: 2, result: 'met' }] }, 2, new Set())[0] ?? 'none', /none/);
+  assert.match(shapeFaults({ lines: [{ line: 2, result: 'met' }] }, 2)[0] ?? 'none', /none/);
   assert.match(shapeFaults({ lines: [{ line: 2, result: 'met', proofRow: 'Grow > 1; 1 days; x; Clock daily 09:00' }] })[0], /"proofRow": a proof is a typed record/);
-  // The line is held at wait with the newest reading, not judged.
-  const [row] = judgedRows({ lines: [{ ...reading, readings: [{ value: 9, made: T0 + 1 }, { value: 4, made: T0 }] }] }, [{ line: 1, proof: {}, due: T0 + 9e9 }], T0);
-  assert.deepEqual([row.state, row.value], ['wait', '9']);
+  // A proof line's row is the engine's: it waits, with no next look, whatever the review said.
+  const [row] = judgedRows({ lines: [{ line: 1, result: 'met', value: '9', next: 1440 }] }, [{ line: 1, proof: {}, due: T0 + 9e9 }], T0);
+  assert.deepEqual([row.state, row.value, row.next], ['wait', null, null]);
 });
 
 const REVIEW = { id: 'review', steps: [

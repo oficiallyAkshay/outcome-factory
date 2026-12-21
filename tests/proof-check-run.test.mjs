@@ -1,0 +1,164 @@
+// The proof check (src/proof-read.mjs): the scheduler names an outcome with due proofs, and the engine starts one run of the job
+// `proof-check` for it in its work stream. One session reads every due proof; plain code counts the check-ins and sets each state.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { builtins } from '../src/steps.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+import { PROOF_JOB, PROOF_RUNBOOK, PROOF_SENDS, readCheckIns } from '../src/proof-read.mjs';
+import { dueProofs } from '../src/proof-schedule.mjs';
+import { filed } from './fixtures/filed.mjs';
+
+const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15);
+const LINES = '## Done when\n- Posts have 3 reads [reads]\n  Proof: Reach >= 3; desk GET /api/reads; Clock every 1 hours\n- Errors stay at 0 [errors]\n  Proof: Reach <= 0; error log on the desk; Clock every 1 hours';
+// The outcome's own review waits (a watch, a merge): the proof check runs beside it.
+const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
+const proof = session => ({ sessionId: session, turns: 2 });
+
+// Open outcomes (each with both proof lines, every line's build ticket done), and an agent whose answer `answer` gives.
+function world({ ids = ['G'], slots = 2, answer, hold = false } = {}) {
+  const clock = { now: T0 };
+  const db = open(':memory:', { now: () => clock.now });
+  for (const id of ids) { db.upsertTicket({ id, source: 's', job: 'review', intent: 'open', title: `Goal ${id}`, body: LINES }); filed(db, id); }
+  const calls = [], waiting = [];
+  const adapters = { tracker: local({ db }) };
+  adapters.agent = {
+    run: async a => {
+      calls.push(a);
+      if (hold) await new Promise(ok => waiting.push(ok));
+      return { status: 'done', result: 'read', proof: proof(`s${calls.length}`), ...answer(a, calls.length) };
+    },
+  };
+  const { code, waits } = builtins(adapters);
+  const said = [];
+  const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots }], slots: Math.max(slots, 1), runbooks: { [PROOF_JOB]: structuredClone(PROOF_RUNBOOK), review: REVIEW }, code, waits: { ...waits, never: async () => false }, adapters, log: t => said.push(t) });
+  const pass = async (n = 3) => { for (let i = 0; i < n; i++) { await c.tick(); if (!hold) await c.settle(); } };
+  return { db, clock, c, calls, waiting, said, pass };
+}
+const checks = (db, id = 'G') => db.runsOf(id).filter(r => r.job === PROOF_JOB);
+const read = (values, made = T0 + HOUR) => a => ({ checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, value: values[p.line], made: new Date(made).toISOString(), method: `GET line ${p.line}` })) });
+
+test('one run per outcome reads every due proof, gives one check-in for each, and keeps its method for the next check', async () => {
+  const w = world({ answer: read({ 1: 1, 2: 0 }) });
+  await w.pass();
+  assert.deepEqual(w.calls, [], 'no proof is due before its clock');
+  w.clock.now = T0 + HOUR;
+  await w.pass();
+  assert.equal(checks(w.db).length, 1, 'one proof check run for the outcome');
+  assert.ok(w.db.runsOf('G').some(r => r.job === 'review' && r.state !== 'done'), 'beside the outcome\'s own review run');
+  assert.equal(w.calls.length, 1, 'one session read both proofs');
+  assert.deepEqual(w.calls[0].outputs.due.proofs.map(p => [p.line, p.source, p.readOn, p.method]), [[1, 'desk GET /api/reads', 'anywhere', null], [2, 'error log on the desk', 'anywhere', null]]);
+  assert.equal(w.calls[0].outputs.due.stronger, false, 'no judged text: the cheap model reads');
+  assert.equal(w.db.checkIns('G', 1)[0].value, 1);
+  assert.equal(w.db.checkIns('G', 2)[0].value, 0);
+  assert.deepEqual(dueProofs(w.db), [], 'the check ended');
+  w.clock.now = T0 + 2 * HOUR;
+  await w.pass();
+  assert.equal(checks(w.db).length, 2, 'the next clock starts the next check');
+  assert.equal(w.calls[1].outputs.due.proofs[0].method, 'GET line 1', 'the last good method goes to the next check');
+});
+
+test('a met proof closes its line and emits "proof met"; a proof short of its target keeps its line open', async () => {
+  const w = world({ answer: read({ 1: 1, 2: 0 }) });
+  await w.pass();
+  w.clock.now = T0 + HOUR;
+  await w.pass();
+  const [one, two] = w.db.lines('G');
+  assert.equal(two.state, 'met', 'Errors stay at 0 is met');
+  assert.equal(two.mark.state, 'met');
+  assert.notEqual(one.state, 'met', '1 read of 3 is not met');
+  const met = w.db.eventsOf(['G']).filter(e => e.type === 'proof.met');
+  assert.deepEqual(met.map(e => e.payload.key), ['errors'], 'one "proof met" event, for line 2');
+  assert.ok(w.db.entries('G', 'ticked').some(e => e.body.line === 2), 'the tracker ticks the met line');
+});
+
+test('a paused work stream starts nothing, and each due proof gets the check-in "skipped: stream paused"', async () => {
+  const w = world({ slots: 0, answer: read({ 1: 5, 2: 0 }) });
+  await w.pass();
+  w.clock.now = T0 + HOUR;
+  await w.pass(1);
+  assert.equal(checks(w.db).length, 0, 'no run starts');
+  assert.equal(w.calls.length, 0);
+  for (const n of [1, 2]) assert.deepEqual(w.db.checkIns('G', n).map(x => x.skipped), ['stream paused']);
+  assert.deepEqual(dueProofs(w.db), [], 'the check ended');
+  assert.ok(w.said.some(t => /G proof check skipped: its work stream is paused/.test(t)));
+});
+
+test('a full work stream keeps the check in its queue, and it starts when a slot frees', async () => {
+  const w = world({ ids: ['G', 'H'], slots: 1, hold: true, answer: read({ 1: 5, 2: 0 }) });
+  await w.pass();
+  w.clock.now = T0 + HOUR;
+  await w.pass(2);
+  assert.equal(checks(w.db, 'G').length + checks(w.db, 'H').length, 1, 'one slot: one check runs');
+  const queued = dueProofs(w.db).find(d => !d.run);
+  assert.ok(queued, 'the other check waits, not skipped');
+  assert.equal(w.db.checkIns(queued.outcome, 1).length, 0, 'no skipped check-in');
+  const release = async () => { while (!w.waiting.length) await new Promise(ok => setTimeout(ok, 1)); w.waiting.splice(0).forEach(ok => ok()); await w.c.settle(); };
+  await release();
+  await w.c.tick();
+  assert.equal(checks(w.db, queued.outcome).length, 1, 'the queued check starts in the freed slot');
+  await release();
+  assert.equal(w.db.checkIns(queued.outcome, 1)[0].value, 5);
+});
+
+test('an open question on another line stops nothing; a question on the proof\'s own line holds only that proof', async () => {
+  const ask = (db, watch) => db.addEntry({ ticket: 'G', kind: 'question', round: 1, body: { text: 'Keep watching?', choices: [{ label: 'Keep watching' }], ...(watch ? { watch } : {}) } });
+  const w = world({ answer: read({ 1: 1, 2: 0 }) });
+  ask(w.db);
+  await w.pass();
+  w.clock.now = T0 + HOUR;
+  await w.pass();
+  assert.ok(w.db.openQuestion('G'), 'the question is open');
+  assert.deepEqual(w.calls[0].outputs.due.proofs.map(p => p.line), [1, 2], 'a question on no proof line stops no check');
+  const v = world({ answer: read({ 1: 1, 2: 0 }) });
+  ask(v.db, [2]);
+  await v.pass();
+  v.clock.now = T0 + HOUR;
+  await v.pass();
+  assert.deepEqual(v.calls[0].outputs.due.proofs.map(p => p.line), [1], 'the proof of line 2 waits for the answer');
+  assert.deepEqual(v.calls[0].outputs.due.held, [2]);
+  assert.equal(v.db.checkIns('G', 2).length, 0);
+  assert.equal(v.db.checkIns('G', 1).length, 1);
+});
+
+test('an answer the engine cannot read goes back to the same session with the reason, and is never asked of the owner', async () => {
+  const w = world({ answer: (a, n) => (n === 1 ? { checkIns: [{ line: 1, value: 'many' }] } : read({ 1: 4, 2: 0 })(a)) });
+  await w.pass();
+  w.clock.now = T0 + HOUR;
+  await w.pass(4);
+  assert.equal(w.calls.length, 2);
+  assert.equal(w.calls[1].resume, 's1', 'the send-back resumes the session that answered');
+  assert.match(w.calls[1].instructions.join('\n'), /cannot read your answer: the check-in of line 1 has no number "value"/);
+  assert.equal(w.db.checkIns('G', 1)[0].value, 4);
+  assert.equal(w.db.entries('G', 'question').length, 0, 'the owner is asked nothing');
+  // An answer that never reads: after the send-backs each proof is stored unread with the reason, still with no question.
+  const v = world({ answer: () => ({ checkIns: 'none' }) });
+  await v.pass();
+  v.clock.now = T0 + HOUR;
+  await v.pass(6);
+  assert.equal(v.calls.length, PROOF_SENDS + 1);
+  assert.match(v.db.checkIns('G', 1)[0].reason, /could not read the answer: the answer has no "checkIns" list/);
+  assert.equal(v.db.entries('G', 'question').length, 0, 'the owner is asked nothing');
+  assert.equal(checks(v.db)[0].state, 'done');
+  assert.throws(() => readCheckIns({ checkIns: [{ line: 1, value: 1 }] }, [{ line: 1 }, { line: 2 }], T0), /no check-in for line 2/);
+});
+
+test('a review judges work only: its answer shape has no readings, and its entry for a proof line changes nothing', async () => {
+  const shape = JSON.parse(readFileSync(new URL('../schemas/result.json', import.meta.url), 'utf8'));
+  assert.equal(shape.properties.lines.items.properties.readings, undefined, 'a review line has no readings');
+  assert.doesNotMatch(readFileSync(new URL('../template/index/review.md', import.meta.url), 'utf8'), /"readings"|`readings`/, 'the review runbook asks for no readings');
+  const { db } = world({ answer: () => ({}) });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: `${LINES}\n- Ship the editor` });
+  filed(db, 'G');
+  const apply = builtins({ tracker: local({ db }) }).code['outcome.apply'];
+  const review = { verdict: 'wait', result: 'r', lines: [
+    { line: 1, result: 'met', readings: [{ value: 9, made: new Date(T0).toISOString() }] },
+    { line: 2, readings: 'garbage' },
+    { line: 3, result: 'wait', next: 60, value: 'no', method: 'look' }] };
+  await apply({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review } });
+  assert.deepEqual(db.checkIns('G', 1), [], 'no check-in comes from a review');
+  assert.deepEqual(db.lines('G').map(l => l.state), ['wait', 'wait', 'wait'], 'a proof line keeps the engine\'s state, never the review\'s met');
+  assert.equal(db.entries('G', 'instruction').length, 0, 'nothing about a proof line is sent back');
+});

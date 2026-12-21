@@ -17,6 +17,8 @@ It finds these faults:
 
 Each fault line has four parts, split by tabs: the outcome, the line (or `description`), the fault and its fix. The last line is the count of faults alone, so a proof can read it: `0` when every proof is clean. The exit code is 0 when the check ran, whatever the count.
 
+The proof check run (`proof-check`, `index/proof-check.md`) is the only reader of a proof: see the outcome section of the template README.
+
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)

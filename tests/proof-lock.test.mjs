@@ -5,7 +5,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { proveLines, proofDue } from '../src/proof-watch.mjs';
-import { dueLooks, lookLine, lockOn } from '../src/proof-look.mjs';
+import { lockOn } from '../src/proof-look.mjs';
+import { scheduleProofs } from '../src/proof-schedule.mjs';
+import { countProofs } from '../src/proof-read.mjs';
 import { lockOf } from '../src/proof-typed.mjs';
 import { lineProofs } from '../src/proof.mjs';
 import { local } from '../adapters/tracker/local.mjs';
@@ -24,7 +26,8 @@ const build = (db, id, line = 1) => db.upsertTicket({ id, source: 's', parent: '
 const finish = (db, id) => db.upsertTicket({ id, source: 's', intent: 'closed' });
 const line1 = db => db.lines('G')[0];
 const record = db => lineProofs(db.lines('G'), l => db.checkIns('G', l.line), db.now(), l => lockOn(db, 'G', l))[0];
-const look = value => ({ look: async () => ({ text: JSON.stringify({ readings: [{ value }], method: 'desk' }), session: null }) });
+// A proof check of line 1 whose session read `value`.
+const check = (db, value, adapters) => countProofs(db, 'G#proof-1', db.ticket('G'), { due: { proofs: [{ line: 1 }] }, read: { checkIns: [{ line: 1, value }] } }, adapters);
 
 test('lockOf counts the open build tickets under the line, never closed ones, other lines, non-build tickets or the excepted ids', () => {
   const k = (id, line, stage, intent, more = {}) => ({ id, line, stage, intent, job: 'build', ...more });
@@ -38,10 +41,12 @@ test('lockOf counts the open build tickets under the line, never closed ones, ot
 });
 
 test('a line with no build tickets under it is unlocked at once', async () => {
-  const { db, adapters } = world();
+  const { db, clock, adapters } = world();
   build(db, 'X', 2);
   assert.deepEqual(lockOn(db, 'G', line1(db)), { locked: false, waitsFor: 0 }, 'a ticket under another line does not lock it');
-  assert.equal(dueLooks(db).length, 1, 'its look is due');
+  scheduleProofs(db);
+  clock.now = T0 + HOUR;
+  assert.deepEqual(scheduleProofs(db).map(d => d.lines), [[1]], 'its proof is due on its clock');
   await proveLines(db, 'G', adapters);
   assert.equal(line1(db).mark.lock, undefined);
   assert.equal(record(db).locked, false);
@@ -56,15 +61,15 @@ test('a proof is locked while a build ticket under its line is open: never due, 
   assert.equal(m.lock, 2, 'the mark carries the count of tickets it waits for');
   assert.equal(m.state, 'needs proof');
   assert.match(m.reason, /waits for 2 build tickets under it to be done/);
-  assert.equal(dueLooks(db).length, 0, 'a locked proof is never due a look');
+  assert.deepEqual(scheduleProofs(db), [], 'a locked proof is never due');
   assert.equal(proofDue(db), null, 'nor late on the timer');
   const r = record(db);
   assert.equal(r.locked, true, 'the line record gives the lock');
   assert.equal(r.waitsFor, 2, 'and the count');
   assert.equal(r.nextCheck, null);
   assert.equal(r.proofState.state, 'needs proof');
-  await lookLine(db, look(5), 'G', line1(db));
-  assert.equal(db.checkIns('G', 1).length, 0, 'a look that ran while locked stores no check-in');
+  await check(db, 5, adapters);
+  assert.equal(db.checkIns('G', 1).length, 0, 'a check that read while locked stores no check-in');
   clock.now = T0 + 5 * HOUR;
   await proveLines(db, 'G', adapters);
   assert.notEqual(line1(db).mark.state, 'late', 'a locked line never turns late');
@@ -88,7 +93,9 @@ test('the proof unlocks when the last build ticket is done, and its count starts
   assert.equal(m.since, T0 + 2 * HOUR, 'its trigger starts from the moment it unlocked');
   assert.equal(m.from, T0 + MIN, 'a check-in made while locked never counts');
   assert.equal(m.count, 0);
-  assert.equal(dueLooks(db).length, 1, 'its look is due at once');
+  assert.deepEqual(scheduleProofs(db), [], 'its clock starts at the unlock');
+  clock.now = T0 + 3 * HOUR;
+  assert.deepEqual(scheduleProofs(db).map(d => d.lines), [[1]], 'one period after the unlock it is due');
   assert.deepEqual([record(db).locked, record(db).waitsFor], [false, 0]);
 });
 
@@ -100,7 +107,7 @@ test('a build ticket filed under the line later locks the proof again until it i
   build(db, 'LATE');
   await proveLines(db, 'G', adapters);
   assert.equal(line1(db).mark.lock, 1, 'locked again');
-  assert.equal(dueLooks(db).length, 0);
+  assert.deepEqual(scheduleProofs(db), []);
   assert.deepEqual([record(db).locked, record(db).waitsFor], [true, 1]);
   clock.now = T0 + 3 * HOUR;
   finish(db, 'LATE');
