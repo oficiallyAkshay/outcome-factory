@@ -2,7 +2,7 @@
   "steps": [
     { "id": "children", "label": "Reading the child tickets", "kind": "code", "run": "outcome.children" },
     { "id": "filing", "label": "Reading the filing context", "kind": "code", "run": "outcome.filing" },
-    { "id": "review", "label": "Judging the done-when lines", "kind": "agent", "index": "index/review.md", "retries": 1 },
+    { "id": "review", "label": "Judging the done-when lines", "kind": "agent", "index": "index/review.md", "retries": 1, "timeout": 3600 },
     { "id": "apply", "label": "Writing the verdict", "kind": "code", "run": "outcome.apply", "onFail": "review", "maxRedo": 1 }
   ]
 }
