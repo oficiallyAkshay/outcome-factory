@@ -31,7 +31,7 @@ import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT } from './error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isRepoFault } from './error-kind.mjs';
 
 // The four answers to a status question, and the meaning each saves for the status (adapters/tracker/core.mjs statusMap).
 export const STATUS_ASKED = 'status:asked:';
@@ -593,11 +593,15 @@ export function createController(db, cfg) {
       if (said?.text !== text) db.alarm({ key: 'engine:outage', text });
     } else if (said) db.clearAlarm('engine:outage');
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it (its words are the pause reason)
+    const heldRepos = new Set(); // a run held on a git fault in its own clone holds new starts in that repository only
     const dead = new Map(); // run id -> [ticket, why]: a run to go on that no plan will ever pick
     for (const r of db.runsIn('waiting')) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
-      if (held?.output?.kind === 'transient') outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
+      if (held?.output?.kind === 'transient') {
+        if (!held.output.auth && !held.output.credit && isRepoFault(held.output.error)) heldRepos.add(db.ticket(r.ticket)?.repo ?? '');
+        else outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
+      }
       const out = held?.output ?? {};
       // A run that waits on the same fault's question on another ticket goes on once that question is answered or closed.
       if (waitsOnJoin(db, out)) continue;
@@ -634,7 +638,7 @@ export function createController(db, cfg) {
     // Each outcome with due proofs gets one proof check run in its work stream, ahead of the builds that wait for the same slot
     // (src/proof-read.mjs). A paused stream skips them; a busy machine or a full stream keeps them pending.
     try { started += startProofChecks(load?.busy || !!room || outage); } catch (e) { log(`proof checks not started: ${e.message ?? e}`); }
-    const picks = schedule(db, heated(layoutOf(lanes, slots, pools)), { busy: load?.busy || !!room || outage });
+    const picks = schedule(db, heated(layoutOf(lanes, slots, pools)), { busy: load?.busy || !!room || outage, held: heldRepos });
     for (const { ticket, lane } of picks) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {

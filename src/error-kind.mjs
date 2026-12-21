@@ -46,6 +46,11 @@ const isGraphqlFault = e => /GraphQL/i.test(msg(e)) && !/could not resolve to|no
 
 export const isShortFault = e => !!e && (!!e.timedOut || isRateFault(e) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
 
+// A git lock in one clone (a ref or config lock another git process holds) is that repository's own fault: it holds new
+// starts in that repository only, whatever words of the failed command surround it (live: a fetch's "cannot lock ref").
+// A network, service, rate, login or local resource fault holds the whole machine.
+export const isRepoFault = e => GIT_LOCK_TEXT.test(msg(e));
+
 export const isRateFault = e => RATE_TEXT.test(msg(e)) || LIMIT_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
 export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
 
