@@ -7,7 +7,7 @@
 // A copy the engine cannot write (a read-only index folder, such as one linked to a pinned copy) is left as it is and
 // listed in `unwritable` with the shipped lines it lacks, so the engine raises an alarm instead of only a log line.
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const SHIPPED = fileURLToPath(new URL('../template/index', import.meta.url));
@@ -88,3 +88,41 @@ export const flagText = (flagged, unwritable = []) => [
   ...flagged.map(f => `${f.file} was edited, so these new shipped lines were not added: ${quote(f.lines)}`),
   ...unwritable.map(f => `${f.file} cannot be written (its index folder is read-only), so it lacks these shipped lines: ${quote(f.lines)}`),
 ].join('\n');
+
+// Owner rules (a shipped section whose heading ends "(owner, YYYY-MM-DD)") reach every agent, also from a board copy the
+// engine cannot write or that was edited: the agent's text of a board copy takes each such section of the shipped file of
+// the same name, in place of the copy's section of the same heading or at the end when the copy has none.
+const OWNER_HEADING = /^## .*\(owner, \d{4}-\d{2}-\d{2}\)\s*$/;
+const sections = text => {
+  const out = [], lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith('## ')) continue;
+    let end = i + 1;
+    while (end < lines.length && !lines[end].startsWith('## ')) end++;
+    out.push({ heading: lines[i].trimEnd(), start: i, end });
+  }
+  return out;
+};
+export const ownerSections = shipped => sections(shipped).filter(s => OWNER_HEADING.test(s.heading))
+  .map(s => ({ heading: s.heading, text: shipped.split('\n').slice(s.start, s.end).join('\n').trimEnd() }));
+
+export function carryOwnerRules(copy, shipped) {
+  let lines = copy.split('\n');
+  const tail = [];
+  for (const own of ownerSections(shipped)) {
+    const at = sections(lines.join('\n')).find(s => s.heading === own.heading);
+    if (!at) { tail.push(own.text); continue; }
+    const keep = lines.slice(at.start, at.end).join('\n').trimEnd();
+    if (keep === own.text) continue;
+    const gap = lines.slice(at.start, at.end).join('\n').slice(keep.length); // the blank lines after the section stay
+    lines = [...lines.slice(0, at.start), ...`${own.text}${gap}`.split('\n'), ...lines.slice(at.end)];
+  }
+  const body = lines.join('\n');
+  return tail.length ? `${body.trimEnd()}\n\n${tail.join('\n\n')}\n` : body;
+}
+
+// The text an agent reads for a board's index file: the copy, with the owner rules of the shipped file of its name.
+export function indexWithOwnerRules(file, text, shipped = SHIPPED) {
+  const own = read(join(shipped, basename(file)));
+  return own == null ? text : carryOwnerRules(text, own);
+}

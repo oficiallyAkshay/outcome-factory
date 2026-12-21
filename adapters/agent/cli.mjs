@@ -11,12 +11,13 @@ import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { join, resolve, sep, basename, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
 import { browserEnv } from '../../src/signed-in-browser.mjs';
+import { indexWithOwnerRules } from '../../src/instructions.mjs';
 
 export { PRESETS };
 
@@ -93,7 +94,13 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const folderOf = runId => (!wt && scratch && runId ? join(scratch, String(runId).replace(/[^\w.-]+/g, '-')) : null);
   // The index file lives in the install folder (home), outside the worktree the agent works in, so its text goes into
   // the prompt: the agent never needs leave to read it.
-  const indexText = index => { try { return readFileSync(resolve(home, index), 'utf8'); } catch { return null; } };
+  // A board's index copy (<config folder>/index/<name>.md) also carries the shipped owner rules it lacks (src/instructions.mjs).
+  const indexText = index => {
+    const file = resolve(home, index);
+    let text;
+    try { text = readFileSync(file, 'utf8'); } catch { return null; }
+    return basename(dirname(file)) === 'index' ? indexWithOwnerRules(file, text) : text;
+  };
   const p = PRESETS[preset];
   if (!p && !cfg.cmd) throw new Error(`unknown agent preset: ${preset}`);
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
