@@ -2,10 +2,10 @@
 // The restart hands running jobs over (controller.handoff): they keep running, and the new engine leaves them
 // alone while they hold their claim. Nothing waits for work to finish, and no finished step runs again.
 import { execFile, spawn } from 'node:child_process';
-import { readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync, renameSync, symlinkSync, existsSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync, renameSync, symlinkSync, existsSync, writeFileSync, lstatSync, readlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { tmpdir } from 'node:os';
+import { tmpdir, homedir } from 'node:os';
 import { join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validate } from './schema.mjs';
@@ -153,14 +153,35 @@ async function installManaged(home, { version, tarball, digest, fetchImpl = fetc
   return dir;
 }
 
+// The `outcome-factory` command of an app-managed engine: <dir>/outcome-factory links to <home>/current/bin/of.mjs, so it runs the
+// current version after every update. ~/.local/bin is on the engine's PATH and on the PATH the boards give their jobs.
+// A command there that is not a link into <home> (an npm global install, another program) is left as it is, and said.
+export const commandDir = () => join(homedir(), '.local', 'bin');
+export function linkCommand(home, dir = commandDir()) {
+  const target = join(home, 'current', 'bin', 'of.mjs'), link = join(dir, 'outcome-factory');
+  let was = null;
+  try { was = lstatSync(link).isSymbolicLink() ? readlinkSync(link) : ''; } catch {}
+  if (was === target) return null;
+  if (was !== null && !was.startsWith(home + sep)) return `${link} is another program's command: left as it is`;
+  try {
+    mkdirSync(dir, { recursive: true });
+    const next = join(dir, '.outcome-factory.next'); rmSync(next, { force: true }); symlinkSync(target, next); renameSync(next, link);
+    return null;
+  } catch (e) { return `${link}: ${e.message ?? e}`; }
+}
+
 // Either way the new code passes `check` before it replaces the running copy: a failed check changes nothing.
-// `db` is the live work database: the check opens a copy of it with the new code.
-export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, exec = run, fetchImpl = fetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe, db = null } = {}) {
+// `db` is the live work database: the check opens a copy of it with the new code. `bin` (app-managed only): link the command there.
+export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, bin = null, exec = run, fetchImpl = fetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe, db = null } = {}) {
   let rel;
   try { rel = await latest({ repo, fetchImpl }); } catch (e) { return { state: 'failed', error: `check: ${e.message ?? e}` }; }
   if (!rel || compare(rel.version, current) <= 0) return { state: 'current', version: current };
   if (install && managed) {
-    try { await installManaged(managed, { ...rel, fetchImpl, exec, check, db }); return { state: 'installed', version: rel.version }; }
+    try {
+      await installManaged(managed, { ...rel, fetchImpl, exec, check, db });
+      const command = bin ? linkCommand(managed, bin) : null; // bin: the folder of the outcome-factory command (null: tests, no link)
+      return { state: 'installed', version: rel.version, ...(command ? { command } : {}) };
+    }
     catch (e) { return { state: 'failed', version: rel.version, error: `${e.check ? 'check' : 'install'}: ${e.message ?? e}` }; }
   }
   if (!install || !await isGlobal()) return { state: 'available', version: rel.version };
