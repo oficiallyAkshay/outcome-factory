@@ -364,6 +364,16 @@ entry's `picture` links, as `image/svg+xml`. GitHub serves release files as octe
 app shows each picture through this route. It needs no token, reads only the repository's own release files, refuses a name that is no
 `.svg`, a file over 512 KB or one that is no svg (502), and keeps each picture in memory once read.
 
+## Version
+
+`GET /api/version` answers `version` (the engine package), `api` (the API version) and `page`, the app page the engine serves:
+`source` (`pinned`, a copy that a page release or update wrote; `checkout`, a git working checkout; `dev`, the app's dev link of a
+checkout), `commit` and `branch` (from the page's `page.json`, else from git), and `stamp` (the page release version, its commit time).
+`page` is `null` when the engine serves no page. A `checkout` page changes when any session switches that checkout's branch.
+
+After the merge of page work (a pull request that changes `web/` in the repository whose `web/page.json` holds the app page), the
+build's report says `Not live` in place of `Done` while the served page does not hold the merge commit, and names both.
+
 ## Engine restart
 
 `POST /api/engine/restart` answers `202 { restarting: true }`, then runs the same restart an update runs: running jobs are
