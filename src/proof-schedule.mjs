@@ -13,9 +13,11 @@
 //     from the stored unlock and last-check times, so a proof locked before this rule is checked too.
 //   - An unmet proof whose event cannot come again (a "proof met" the engine already wrote: one event per line) is due once a day
 //     after its last check, until it is met. One never checked waits for its event as any other.
+//   - An unmet proof whose stored method named a versioned engine folder (src/proof-look.mjs staleMethod) is due once when that
+//     method is dropped: on the first tick of an engine that drops it, so it is read again with its own command.
 //   - One pending check for each outcome: a proof that falls due while its outcome's check is pending adds nothing.
 import { EVENTS, DAYS } from './proof-typed.mjs';
-import { lockOn, recheckDue, rechecked } from './proof-look.mjs';
+import { lockOn, recheckDue, rechecked, recheckOn, dropStaleMethod } from './proof-look.mjs';
 
 export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
 const DAY = 86_400_000, PENDING = 'proofsched:pending:', UNLOCK = 'proofsched:unlock:', LAST = 'proofsched:last:';
@@ -150,6 +152,7 @@ export function scheduleProofs(db, now = db.now()) {
     const kids = db.children(outcome), ids = [outcome, ...kids.map(c => c.id)], due = [];
     for (const l of lines) {
       const t = triggerOf(l);
+      if (dropStaleMethod(db, outcome, l) && !met(l)) recheckOn(db, outcome, l);
       if (!t || met(l)) continue;
       const unlock = unlockOf(db, outcome, l, now);
       if (unlock == null) continue;

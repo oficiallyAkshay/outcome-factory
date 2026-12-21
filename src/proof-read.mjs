@@ -18,7 +18,7 @@
 import { dueProofs, checkEnded, PROOF_MET } from './proof-schedule.mjs';
 import { proveLines, lockOn } from './proof-watch.mjs';
 import { sourceText } from './proof-typed.mjs';
-import { lookMethod, noteLook } from './proof-look.mjs';
+import { lookMethod, noteLook, staleMethod } from './proof-look.mjs';
 import { tickMet } from './outcomes.mjs';
 import { WHY_INDEX, redOf } from './proof-why.mjs';
 
@@ -62,7 +62,7 @@ export function proofsDue(db, ticket) {
   const d = pending(db, ticket.id), all = db.lines(ticket.id), hold = asked(db, ticket.id);
   const lines = (d?.lines ?? []).map(n => all.find(l => l.line === n)).filter(l => l?.proof);
   const proofs = lines.filter(l => !hold.has(l.line)).map(l => ({ line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, source: l.proof.source, readOn: l.proof.readOn, target: l.proof.target,
-    method: lookMethod(db, ticket.id, l) ?? l.method ?? null }));
+    method: lookMethod(db, ticket.id, l) ?? (staleMethod(l.method) ? null : l.method) ?? null }));
   return { outcome: ticket.id, proofs, held: lines.filter(l => hold.has(l.line)).map(l => l.line), stronger: proofs.some(p => p.source?.type === 'judged-text') };
 }
 
