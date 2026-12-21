@@ -65,6 +65,9 @@ the question is answered.
 A fix round after failed checks that leaves the pull request's head commit unchanged takes no new agent round: the engine
 re-runs the failed jobs once (`gh run rerun --failed`) and adds a `finding` entry `{ rerun, before, after }` with the pull
 request number and the head before and after the round. The same head failing again takes a fix round.
+A fix round after failed checks carries the failing log: the last lines of each failed job (`gh run view --log-failed`, at
+most 3 runs and 6000 characters). Checks that still fail once the step's fix rounds (`maxRedo`) are used up are diagnosed
+as an engine cause (`checks-failed`): one fix ticket is filed under `filing.alarms` and the ticket waits on it, with no question.
 
 ## Outcomes
 

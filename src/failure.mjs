@@ -67,7 +67,7 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
     db.setStep(run, sid, 'waiting', { failure, asked: round });
     return { round };
   });
-  if (made.repeat) return holdFailure(db, { ticket, run, sid, error, kind, class: cls, failed }, `it failed the same way after your answer to question ${made.repeat}, and nothing changed since. Edit the ticket to ask again, or cancel it`);
+  if (made.repeat) return holdFailure(db, { ticket, run, sid, error, kind, class: cls, failed, cause }, `it failed the same way after your answer to question ${made.repeat}, and nothing changed since. Edit the ticket to ask again, or cancel it`);
   try { db.clearAlarm(`engine:ask:${run}`); } catch {} // the question is stored: an alarm that it could not be goes
   if (made.joins) {
     db.addEntry({ ticket, kind: 'note', key: `joins:${run}:${sid}:${made.joins.ticket}:${made.joins.round}`, body: { text: `The same fault stopped ${made.joins.ticket}. This ticket waits on question ${made.joins.round} there and takes its answer.` } });
@@ -98,10 +98,10 @@ export function failureAnswer(db, ticket, out) {
 
 // A failure whose question could not be stored never ends the run as failed (only "Drop it" cancels, owner, 2026-12-10): the step
 // waits with its failure and no question, the next pass asks again, and one engine alarm names the fault.
-export function holdFailure(db, { ticket, run, sid, error, kind, class: cls, failed }, why, alarms = db) {
+export function holdFailure(db, { ticket, run, sid, error, kind, class: cls, failed, cause }, why, alarms = db) {
   try { alarms.alarm({ key: `engine:ask:${run}`, ticket, text: `the failure of ${ticket} could not be asked, the run waits and asks again: ${String(why?.message ?? why).slice(0, 300)}` }); } catch {}
   const held = db.step(run, sid)?.output;
-  if (!(held?.failure && (held.asked != null || held.joins))) db.setStep(run, sid, 'waiting', { failure: { error: String(error ?? ''), kind: kind ?? null, class: cls ?? null, ...(failed ? { failed } : {}) } });
+  if (!(held?.failure && (held.asked != null || held.joins))) db.setStep(run, sid, 'waiting', { failure: { error: String(error ?? ''), kind: kind ?? null, class: cls ?? null, ...(failed ? { failed } : {}), ...(cause ? { cause } : {}) } });
   return { state: 'waiting', step: sid };
 }
 

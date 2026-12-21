@@ -322,6 +322,16 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       for (const id of ids) { try { found.push(...failedTestsIn(await gh('run', 'view', id, '--log-failed'))); } catch { /* the log is not there: the redo goes without names */ } }
       return dedupeTests(found);
     },
+    // The last lines of each failed job's log, for the fix round's prompt (OSS-3372): at most 3 runs are read, a read that fails
+    // is skipped, so the answer is only ever shorter, and '' when no log can be read.
+    async failedLog(number) {
+      const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
+      const { failing } = summarizeChecks(rollup);
+      const ids = [...new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean))].slice(0, 3);
+      const logs = [];
+      for (const id of ids) { try { logs.push(await gh('run', 'view', id, '--log-failed')); } catch { /* the log is not there: the round goes without it */ } }
+      return failedLogTail(logs.join('\n'));
+    },
     async rerunFailed(number) {
       const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
       const { failing } = summarizeChecks(rollup);
@@ -497,6 +507,21 @@ export function failedTestsIn(log) {
     out.push({ name: name.slice(0, 300), file: at });
   });
   return dedupeTests(out);
+}
+// The tail of a failed-jobs log, per job: the host's "job<TAB>step<TAB>time " prefix, colours and group marks dropped, each
+// job's last lines under its own name, the whole bounded to the last MAX_LOG characters, so the failing line stays in.
+export const LOG_LINES = 40, MAX_LOG = 6000;
+export function failedLogTail(log) {
+  const jobs = new Map();
+  for (const raw of String(log ?? '').split('\n')) {
+    const job = /^([^\t\n]*)\t[^\t\n]*\t/.exec(raw)?.[1] ?? '';
+    const l = raw.replace(/^[^\t\n]*\t[^\t\n]*\t/, '').replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '').replace(/(?:\x1b|\^\[)\[[0-9;]*m/g, '').trimEnd();
+    if (!l.trim() || /^##\[(?:end)?group\]/.test(l)) continue;
+    if (!jobs.has(job)) jobs.set(job, []);
+    jobs.get(job).push(l);
+  }
+  const text = [...jobs].map(([job, lines]) => [...(job ? [`== ${job}`] : []), ...lines.slice(-LOG_LINES)].join('\n')).join('\n');
+  return text.length > MAX_LOG ? text.slice(-MAX_LOG) : text;
 }
 function dedupeTests(list) {
   const seen = new Map();
