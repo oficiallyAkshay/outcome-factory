@@ -121,10 +121,16 @@ A whole review never says met on the lines alone. Lines can read met on merged p
 
 **Scope.** Only what the outcome built or touched: its merged pull requests, the data they write and the paths they replace. Another fault you pass is not a finding.
 
+**Three inventories first.** Write them out before judging anything, from the outcome's text, its tickets, its comments and its pull requests. Every row ends in a live observation or a finding; a row is never passed on a merged pull request, a test, a scenario run or reading the code.
+
+- **Lines.** Each done line, also one already met and one with no proof: what did you see happen, live, that shows it? "Merged" and "the code does it" are no answer.
+- **Promises.** Each thing the outcome says works or already exists, and each value of every list it offers (each trigger, event, source type, state, route, button): name the running code that produces it and the last time it happened live. A value nothing in production emits, or that has never happened, is a finding. A claim such as "arrives by polling every N seconds" is checked by finding the poller and seeing it run.
+- **Records.** Each kind of record the outcome writes: query all the live ones, not a sample. Count those that never did what they exist to do (never ran, never woke, never got a result, waiting with nothing that can end the wait), and those missing a field. Each such group is a finding until you show it is only not due yet, with the date it is due.
+
 **The five groups.**
 
 1. `works`: cause the thing for real, end to end, and watch the result (never a faked event, a seeded record or reading the code). Read the live data: every record valid and complete, every migration applied to every record. Look for a part the lines or the plan name that was never built. For each moving piece, say what notices when it stops.
-2. `trusted`: can "clean" be believed? Name what each test fakes, and whether anything runs the real path. Check each claim ("X already does Y", in a plan, a pull request or a comment) in the code and then live. Read all the merged changes together for two halves that do not meet.
+2. `trusted`: can "clean" be believed? For each test and scenario run the outcome relies on, list what it injects or fakes (an event, a record, a clock, a reply); for each, name the production code that really emits it. One with no emitter is a missing part, and a line that rests only on it is not met. Check each claim ("X already does Y", in a plan, a pull request or a comment) in the code and then live. Read all the merged changes together for two halves that do not meet.
 3. `finished`: the migration is done; the old path is gone and does not run; one concept has one writer and one parser (count every `file:function` that writes it); nothing is left that no one calls or reads.
 4. `lean`: what can be deleted, shrunk or left to the standard library; a platform feature, a config value or an open-source package in place of custom code.
 5. `holds`: what fails first under real use; how the build went wrong and what stops that next time; what it costs to run, and the load on the machine that runs it.
@@ -143,5 +149,5 @@ When the repository's own instructions name audit briefs (for example a section 
 - never a second ticket for what an open one covers, and never a new question to the owner that this review would not have asked anyway.
 
 **Evidence.** Every answer that ran an audit carries it, met or more:
-`"audit":{"reviewers":["<who audited what>"],"checks":[{"group":"works","did":"<the command, record or live run>","result":"<what it showed>"}]}`
-with at least one check for each of the five groups. The engine refuses a met without it on an outcome that merged work, and keeps it. The next review reads it in the `lines` item as `audit`: audit again only the lines that were reopened or added, and repeat the earlier check for them. Close when nothing that blocks is left.
+`"audit":{"reviewers":["<who audited what>"],"checks":[{"group":"works","lines":[1,2],"did":"<the command, record or live run>","result":"<what it showed>"}]}`
+with at least one check for each of the five groups, and every done line in the `lines` of a `works` check that observed it live. The engine refuses a met without it on an outcome that merged work, and keeps it. The next review reads it in the `lines` item as `audit`: audit again only the lines that were reopened or added, and repeat the earlier check for them. Close when nothing that blocks is left. A finding that came back after its fix was not fixed at the root: say so in the new ticket, name the fix that did not hold and aim at the cause. The engine's review round cap ends the loop: at the cap it asks the owner whether to go on.

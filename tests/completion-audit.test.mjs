@@ -11,7 +11,7 @@ const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
   { id: 'review', kind: 'agent', index: '/review.md' },
   { id: 'apply', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
-const AUDIT = { reviewers: ['one helper, all groups'], checks: ['works', 'trusted', 'finished', 'lean', 'holds'].map(group => ({ group, did: `ran the ${group} check`, result: 'clean' })) };
+const AUDIT = { reviewers: ['one helper, all groups'], checks: ['works', 'trusted', 'finished', 'lean', 'holds'].map(group => ({ group, lines: [1, 2], did: `ran the ${group} check`, result: 'clean' })) };
 const MET = { status: 'done', result: 'the line holds', verdict: 'met', lines: [{ line: 1, result: 'met', value: 'yes', evidence: 'merged' }] };
 
 // G has one line and one child outcome that was audited, so it built something. Each run of the review takes the next answer.
@@ -37,6 +37,12 @@ test('met on merged work with no audit goes back, and closes once every group ha
 
 test('an audit that skips a group never closes the outcome', async () => {
   const { db, run } = world({ ...MET, audit: { ...AUDIT, checks: AUDIT.checks.slice(1) } });
+  await run();
+  assert.notEqual(db.ticket('G').stage, 'done');
+});
+
+test('an audit whose live checks skip a done line never closes the outcome', async () => {
+  const { db, run } = world({ ...MET, audit: { ...AUDIT, checks: AUDIT.checks.map(c => ({ ...c, lines: [] })) } });
   await run();
   assert.notEqual(db.ticket('G').stage, 'done');
 });
