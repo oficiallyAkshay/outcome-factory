@@ -55,6 +55,11 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
       const t = db.ticket(id);
       if (t) db.upsertTicket({ id, source: t.source, title });
     },
+    // The ticket moved under another parent (src/wait-link.mjs).
+    async setParent(id, parent) {
+      const t = db.ticket(id);
+      if (t) db.upsertTicket({ id, source: t.source, parent, ...(t.outcome != null ? { outcome: parent } : {}) });
+    },
     async tick(id, line, text) {
       const t = db.ticket(id);
       const body = tickLine(t?.body, line, text);

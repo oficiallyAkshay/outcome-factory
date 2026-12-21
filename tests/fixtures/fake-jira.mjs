@@ -58,6 +58,7 @@ export function fakeJira({ project = 'PROJ', first = 'To Do' } = {}) {
     if (method === 'PUT' && !rest) {
       if (b.fields?.summary !== undefined) i.summary = b.fields.summary;
       if (b.fields?.description !== undefined) i.description = b.fields.description;
+      if (b.fields?.parent !== undefined) i.parent = b.fields.parent.key;
       for (const op of b.update?.labels ?? []) { if (op.remove) i.labels = i.labels.filter(l => l !== op.remove); if (op.add && !i.labels.includes(op.add)) i.labels.push(op.add); }
       touch(i); return {};
     }

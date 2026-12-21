@@ -122,6 +122,8 @@ export function githubIssues({
     },
     async updateBody(id, body) { await update(await nodeId(id), { body }); },
     async setTitle(id, title) { await update(await nodeId(id), { title }); },
+    // The issue moved under another parent: it is a sub-issue of that one, and of no other (src/wait-link.mjs).
+    async setParent(id, parent) { await gql(`mutation($i:AddSubIssueInput!){addSubIssue(input:$i){issue{id}}}`, { i: { issueId: await nodeId(parent), subIssueId: await nodeId(id), replaceParent: true } }); },
     async tick(id, line, text) {
       const i = await issue(id);
       const body = tickLine(i?.body, line, text);

@@ -27,6 +27,7 @@ export function fakeGithubIssues({ repo = 'o/r' } = {}) {
     if (/removeLabelsFromLabelable/.test(q)) { const x = find(i.labelableId), drop = i.labelIds.map(labelName); x.labels = x.labels.filter(l => !drop.includes(l)); touch(x); return { removeLabelsFromLabelable: {} }; }
     if (/updateIssueComment/.test(q)) { for (const x of issues) for (const c of x.comments) if (c.id === i.id) c.body = i.body; return { updateIssueComment: { issueComment: { id: i.id } } }; }
     if (/updateIssue/.test(q)) { const x = find(i.id); if (i.title !== undefined) x.title = i.title; if (i.body !== undefined) x.body = i.body; touch(x); return { updateIssue: { issue: { id: x.id } } }; }
+    if (/addSubIssue/.test(q)) { const x = find(i.subIssueId); x.parent = find(i.issueId).number; touch(x); return { addSubIssue: { issue: { id: x.id } } }; }
     if (/addBlockedBy/.test(q)) { const x = find(i.issueId); x.blockedBy.push(find(i.blockingIssueId).number); touch(x); return { addBlockedBy: { issue: { id: x.id } } }; }
     if (/removeBlockedBy/.test(q)) { const x = find(i.issueId), b = find(i.blockingIssueId).number; x.blockedBy = x.blockedBy.filter(y => y !== b); touch(x); return { removeBlockedBy: { issue: { id: x.id } } }; }
     if (/closeIssue/.test(q)) { const x = find(i.issueId); x.state = 'CLOSED'; x.stateReason = i.stateReason ?? 'COMPLETED'; touch(x); return { closeIssue: { issue: { id: x.id } } }; }

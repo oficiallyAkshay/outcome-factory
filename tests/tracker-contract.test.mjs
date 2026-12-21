@@ -17,7 +17,7 @@ import { OWED_INTENT } from '../src/stage.mjs';
 
 const REQUIRED = { name: 'string', stage: 'string', maintainer: 'string', parentJob: 'string', defaultJob: 'string', pull: 'function', comment: 'function', create: 'function' };
 const OPTIONAL = { pollSeconds: 'number', push: 'function', webhook: 'function', hook: 'object', toTicket: 'function', roles: 'function',
-  block: 'function', unblock: 'function', setRepo: 'function', setStream: 'function', updateBody: 'function', setTitle: 'function', tick: 'function', moveTo: 'function', read: 'function', include: 'function', forDb: 'function', repoFallback: 'function', statuses: 'function', setStates: 'function', attach: 'function', deadline: 'function', labels: 'function' };
+  block: 'function', unblock: 'function', setRepo: 'function', setStream: 'function', updateBody: 'function', setTitle: 'function', setParent: 'function', tick: 'function', moveTo: 'function', read: 'function', include: 'function', forDb: 'function', repoFallback: 'function', statuses: 'function', setStates: 'function', attach: 'function', deadline: 'function', labels: 'function' };
 
 // A fake Linear: one in-memory team answering the GraphQL calls the adapter makes, with real-shaped rate-limit headers.
 function fakeLinear() {
@@ -48,6 +48,7 @@ function fakeLinear() {
       const i = find(v.i);
       if (v.d !== undefined) i.description = v.d;
       if (v.t !== undefined) i.title = v.t;
+      if (v.p !== undefined) i.parentId = find(v.p).id;
       if (v.s !== undefined) i.state = STATES.find(s => s.id === v.s);
       touch(i); return { issueUpdate: { success: true } };
     }
@@ -96,6 +97,7 @@ const ADAPTERS = [
       return { adapter, db, api, clock, statusOf: id => api.find(id).state.name,
         parent: async () => (await adapter.create({ title: 'Parent: a goal', teamFrom: 'T', key: 'seed:parent' })).id,
         bodyOf: id => issue(id).description, titleOf: id => issue(id).title, commentsOf: id => api.comments.filter(c => c.issueId === issue(id).id).map(c => c.body),
+        parentOf: id => { const i = api.find(id); return i.parentId ? api.find(i.parentId).identifier : null; },
         blockersOf: async id => (await adapter.pull()).find(e => e.ticket === id).payload.blockers };
     },
   },
@@ -109,6 +111,7 @@ const ADAPTERS = [
       return { adapter, db, api, clock, statusOf: id => api.statusOf(id),
         parent: async () => api.add({ title: 'Parent: a goal', labels: ['ready'] }) && `GH-${api.issues.length}`,
         bodyOf: id => api.find(id).body, titleOf: id => api.find(id).title, commentsOf: id => api.find(id).comments.map(c => c.body),
+        parentOf: id => { const p = api.find(id).parent; return p ? `GH-${p}` : null; },
         blockersOf: async id => (await adapter.pull()).find(e => e.ticket === id).payload.blockers };
     },
   },
@@ -123,6 +126,7 @@ const ADAPTERS = [
       return { adapter, db, api, clock, statusOf: id => api.statusOf(id),
         parent: async () => api.add({ summary: 'Parent: a goal', type: 'Epic' }).key,
         bodyOf: id => adfText(api.find(id).description), titleOf: id => api.find(id).summary, commentsOf: id => api.find(id).comments.map(c => adfText(c.body)),
+        parentOf: id => api.find(id).parent,
         blockersOf: async id => (await adapter.pull()).find(e => e.ticket === id).payload.blockers };
     },
   },
@@ -133,6 +137,7 @@ const ADAPTERS = [
       return { adapter, db,
         parent: async () => { db.upsertTicket({ id: 'G-1', source: 'local', job: 'review', intent: 'open' }); return 'G-1'; },
         bodyOf: id => db.ticket(id).body, titleOf: id => db.ticket(id).title, commentsOf: id => db.entries(id, 'finding').map(e => e.body.text),
+        parentOf: id => db.ticket(id).parent,
         blockersOf: async id => db.ticket(id).blockers };
     },
   },
@@ -187,6 +192,16 @@ for (const A of ADAPTERS) {
     await h.adapter.setTitle(a.id, 'Load it [it-loads]');
     assert.equal(h.titleOf(a.id), 'Load it [it-loads]');
     assert.equal(h.bodyOf(a.id), 'kept');
+  });
+
+  it('moves a ticket under another parent', async () => {
+    const h = A.make(), parent = await h.parent();
+    const a = await h.adapter.create({ title: 'A', parent, key: 'k:p1' });
+    const other = h.api ? (A.name === 'linear' ? (await h.adapter.create({ title: 'Parent: other', teamFrom: 'T', key: 'seed:other' })).id
+      : A.name === 'jira' ? h.api.add({ summary: 'Parent: other', type: 'Epic' }).key : (h.api.add({ title: 'Parent: other', labels: ['ready'] }), `GH-${h.api.issues.length}`))
+      : (h.db.upsertTicket({ id: 'G-2', source: 'local', job: 'review', intent: 'open' }), 'G-2');
+    await h.adapter.setParent(a.id, other);
+    assert.equal(h.parentOf(a.id), other);
   });
 
   it('a comment repeated with the same key is posted once, and roles read as a list', async () => {

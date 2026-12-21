@@ -126,6 +126,8 @@ export function jira({
     },
     async updateBody(id, body) { await put(`/issue/${id}`, { fields: { description: toAdf(body) } }); },
     async setTitle(id, title) { await put(`/issue/${id}`, { fields: { summary: title } }); },
+    // The issue moved under another parent (src/wait-link.mjs).
+    async setParent(id, parent) { await put(`/issue/${id}`, { fields: { parent: { key: parent } } }); },
     async tick(id, line, text) {
       const body = tickLine(adfText((await issue(id))?.fields?.description), line, text);
       if (body !== null) await api.updateBody(id, body);
