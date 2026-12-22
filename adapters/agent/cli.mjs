@@ -125,8 +125,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   async function farSync(dir, branch, { push = false } = {}) {
     const at = remote ?? 'origin';
     const tip = String(await farGit(dir, 'ls-remote', at, `refs/heads/${branch}`)).split(/\s/)[0] || null;
-    if (!tip) { if (push) await farGit(dir, 'push', '-q', at, `HEAD:refs/heads/${branch}`); return; }
+    // The branch follows its copy on the remote (-u, --set-upstream-to): a job runner may ask that the branch it is given is pushed.
+    if (!tip) { if (push) await farGit(dir, 'push', '-q', '-u', at, `HEAD:refs/heads/${branch}`); return; }
     await farGit(dir, 'fetch', '-q', at, `+refs/heads/${branch}:refs/remotes/${at}/${branch}`);
+    await farGit(dir, 'branch', '-q', `--set-upstream-to=${at}/${branch}`).catch(() => {});
     const head = String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
     if (head === tip) return;
     const base = String(await farGit(dir, 'merge-base', 'HEAD', tip).catch(() => '')).trim();

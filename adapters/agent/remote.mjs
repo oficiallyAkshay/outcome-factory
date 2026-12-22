@@ -2,7 +2,8 @@
 // The command is a job runner with this shape (poolshark's `run --repo --branch` is one):
 //   <cmd...> run --kind judgment --repo <name> --branch <branch> --timeout <minutes> [--permission-mode <mode>] [--model <id>] [--caller <id>]
 //     the prompt on stdin, the agent's answer on stdout. It works in its own fresh checkout of <branch> and pushes only that branch.
-//     Exit 0: done. Exit 3: the job was not taken (no room, or the machine cannot be reached). Any other code: the job failed.
+//     Exit 0: done. Exit 2, 3 or 10: the job was not taken (a call the command does not accept, no room or no reach, a refusal).
+//     Any other code: the job failed.
 //     A stderr line "job <id> is queued" or "job <id> is running" names the job.
 //   <cmd...> cancel <id>
 //     stops that job on the other machine.
@@ -15,7 +16,7 @@ import { join } from 'node:path';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken
-export const EXIT_NOT_TAKEN = 3;
+export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a job that never started: a call it does not accept, no room, a refusal
 const KEEP = 4 * 1024 * 1024;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 
@@ -88,9 +89,11 @@ export function remoteCall({ cmd, cwd, repo, branch, prompt, model, timeoutMs, t
       }
     });
     child.on('close', code => {
-      const said = err.trim().split('\n').slice(-3).join(' ').slice(-600);
+      // The reason is the command's first line (a call it does not accept) or its last (no room): both are kept.
+      const told = err.trim().split('\n').map(l => l.trim()).filter(l => l && !JOB_LINE.test(l));
+      const said = [...new Set([told[0], told.at(-1)].filter(Boolean))].join(' | ').slice(0, 600);
       if (code === 0) return settle(resolve, out);
-      if (code === EXIT_NOT_TAKEN) return settle(reject, Object.assign(new Error(`the other machine took no job: ${said || 'no reason given'}`), { remoteDown: true }));
+      if (NOT_TAKEN.has(code)) return settle(reject, Object.assign(new Error(`the other machine took no job: ${said || 'no reason given'}`), { remoteDown: true }));
       settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, out: out.slice(-2000), err: err.slice(-2000), kind: 'transient' }));
     });
     child.stdin.on('error', () => {});
