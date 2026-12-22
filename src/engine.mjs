@@ -19,6 +19,7 @@ import { cleared, settleMergeAsks, settleRepicks, settleClosedAsks, settleScreen
 import { backfillPickLabels, mendCutPicks, reaskForPairs, backfillBodies } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
+import { remoteOf } from '../adapters/agent/remote.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
 import { cswapAccounts } from '../adapters/accounts/cswap.mjs';
@@ -249,6 +250,7 @@ export function routedAgent(repos, cfg) {
   return {
     name: cfg.preset ?? 'claude-code',
     branchPrefix: cfg.branchPrefix,
+    remoteSlots: remoteOf(cfg.remoteSlots),
     forget: names => { for (const n of names) delete made[n]; }, // a repository whose entry changed gets a new agent at its next run
     run: async ctx => forRepo(ctx.ticket?.repo).run(ctx),
     dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),

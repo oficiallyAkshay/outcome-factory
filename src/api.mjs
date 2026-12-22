@@ -4,6 +4,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf } from './router.mjs';
+import { cellView } from './place.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
 import { layoutOf, listed, modeOf, MODES } from './lanes.mjs';
@@ -652,6 +653,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       json(res, 200, await statusesNow());
     } },
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
+    // The cells runs take when remote slots are on (src/place.mjs): each local and remote cell, free or with its run and step.
+    { method: 'GET', path: '/api/cells', handler: ({ res }) => json(res, 200, cellView(db, { remote: agent?.remoteSlots ?? null, total: L.total })) },
     // What a draft outcome must find before it is filed (scripts/check-filing.mjs --draft): the repository keys of adapters.repos,
     // each work stream's values, the tracker's labels for the team (null: this tracker keeps no team labels), and the machines the
     // engine reads a proof source on (its own Mac, then filing.machines).

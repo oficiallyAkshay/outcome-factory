@@ -1,0 +1,179 @@
+// Remote slots (adapters.agent.remoteSlots): a run placed on another machine sends its agent steps through one plugged-in command,
+// and its work comes back over the ticket branch. A job that was not taken, a stop and a dead job process lose no work.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { open } from '../src/db.mjs';
+import { placeRun, cellView } from '../src/place.mjs';
+import { cliAgent } from '../adapters/agent/cli.mjs';
+import { remoteCall, remoteOf, PLACE, DOWN } from '../adapters/agent/remote.mjs';
+
+const tmp = () => mkdtempSync(join(tmpdir(), 'of-remote-test-'));
+const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
+const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return ok(); };
+
+// A job runner with the shape the engine asks for. FAKE_MODE: ok (works in a clone of FAKE_ORIGIN and pushes the branch),
+// busy (exit 3, nothing taken), fail (exit 1), hang (takes the job and never answers). `cancel <id>` writes FAKE_LOG.
+function fakeRunner(dir) {
+  const file = join(dir, 'runner.mjs');
+  writeFileSync(file, `import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+const [verb, ...rest] = process.argv.slice(2), e = process.env, log = l => appendFileSync(e.FAKE_LOG, l + '\\n');
+if (verb === 'cancel') { log('cancel ' + rest[0]); process.exit(0); }
+const arg = n => rest[rest.indexOf(n) + 1];
+const prompt = readFileSync(0, 'utf8');
+log('run ' + JSON.stringify({ repo: arg('--repo'), branch: arg('--branch'), timeout: arg('--timeout'), mode: arg('--permission-mode'), model: rest.includes('--model') ? arg('--model') : null, caller: arg('--caller'), cwd: process.cwd(), tag: e.OF_JOB_TAG ?? null, told: /another machine/.test(prompt) }));
+if (e.FAKE_MODE === 'usage') { process.stderr.write('[runner] branch has not been pushed; push it first\\nusage: runner run\\n'); process.exit(2); }
+if (e.FAKE_MODE === 'busy') { process.stderr.write('[runner] lane=none reason=no account has room\\n'); process.exit(3); }
+process.stderr.write('[runner] job abc12345 is queued on the job service\\n[runner] job abc12345 is running on the job service\\n');
+if (e.FAKE_MODE === 'fail') { process.stderr.write('the model call failed\\n'); process.exit(1); }
+if (e.FAKE_MODE === 'hang') setInterval(() => {}, 1000);
+else {
+  const g = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
+  const work = mkdtempSync(join(e.FAKE_TMP, 'far-'));
+  g(work, 'clone', '-q', '--branch', arg('--branch'), e.FAKE_ORIGIN, 'c');
+  writeFileSync(join(work, 'c', 'made-there.txt'), 'built on the other machine ' + Date.now() + '\\n');
+  g(join(work, 'c'), 'add', '.'); g(join(work, 'c'), 'commit', '-q', '-m', 'work from the other machine'); g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
+  process.stdout.write('I added the file.\\nRESULT: {"status":"done","result":"added made-there.txt"}\\n');
+}
+`);
+  return [process.execPath, file];
+}
+
+function world() {
+  const root = tmp(), origin = join(root, 'origin.git'), repo = join(root, 'repo'), log = join(root, 'log');
+  writeFileSync(log, '');
+  sh(root, 'init', '-q', '--bare', '-b', 'main', origin);
+  sh(root, 'clone', '-q', origin, repo);
+  writeFileSync(join(repo, 'a.txt'), 'a\n');
+  sh(repo, 'add', '.'); sh(repo, 'commit', '-q', '-m', 'first'); sh(repo, 'push', '-q', 'origin', 'HEAD:main');
+  const cmd = fakeRunner(root);
+  const env = mode => ({ ...process.env, FAKE_MODE: mode, FAKE_LOG: log, FAKE_ORIGIN: origin, FAKE_TMP: root });
+  const said = () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean);
+  return { root, origin, repo, cmd, env, said };
+}
+
+test('remote slots are off without a command or with 0 slots, and the settings get their defaults', () => {
+  assert.equal(remoteOf(undefined), null);
+  assert.equal(remoteOf({ cmd: ['x'], slots: 0 }), null);
+  assert.equal(remoteOf({ cmd: [], slots: 2 }), null);
+  assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300 });
+});
+
+test('placement: a listed repository takes a remote cell first, every other run needs a free local cell, and a full kind waits', () => {
+  let t = 1e12;
+  const db = open(':memory:', { now: () => t });
+  const remote = remoteOf({ cmd: ['x'], slots: 2, repos: ['priv'] }), total = 3; // 2 remote cells, 1 local cell
+  const add = (id, repo) => { db.upsertTicket({ id, source: 'test', job: 'build', repo }); return db.ticket(id); };
+  const start = (id, where) => { assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', owner: 'me' })); if (where === 'remote') db.kv(`${PLACE}${id}#1`, 'remote'); };
+  assert.equal(placeRun(db, add('P1', 'priv'), { remote: null, total }), 'local', 'off: every run is local and nothing limits it');
+  for (const id of ['P1', 'P2']) { assert.equal(placeRun(db, add(id, 'priv'), { remote, total }), 'remote'); start(id, 'remote'); }
+  assert.equal(placeRun(db, add('P3', 'priv'), { remote, total }), 'local', 'the remote cells are full: a listed repository may take the local cell');
+  assert.equal(placeRun(db, add('O1', 'open'), { remote, total }), 'local', 'a repository that is not listed never goes there');
+  start('O1', 'local');
+  assert.equal(placeRun(db, add('O2', 'open'), { remote, total }), null, 'the one local cell is taken: the run waits');
+  assert.equal(placeRun(db, db.ticket('P3'), { remote, total }), null, 'and a listed one waits too while both kinds are full');
+  const view = cellView(db, { remote, total });
+  assert.deepEqual([view.local.map(c => c?.ticket ?? null), view.remote.map(c => c?.ticket ?? null)], [['O1'], ['P1', 'P2']]);
+  // A run that ended frees its cell, and its place is dropped.
+  db.moveRun('P1#1', ['running'], 'done');
+  assert.equal(placeRun(db, db.ticket('P3'), { remote, total }), 'remote');
+  assert.equal(db.kv(`${PLACE}P1#1`), null);
+  // After a job that was not taken, no run is placed there until the hold ends.
+  db.kv(DOWN, t + 60_000);
+  assert.equal(placeRun(db, db.ticket('P3'), { remote, total }), null);
+  assert.equal(cellView(db, { remote, total }).remoteDownUntil, t + 60_000);
+  t += 61_000;
+  assert.equal(placeRun(db, db.ticket('P3'), { remote, total }), 'remote');
+});
+
+test('the command gets the job without the job tag, the answer comes back, and each kind of end is told apart', async () => {
+  const w = world();
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+  const base = { cmd: w.cmd, cwd: w.repo, repo: 'r', branch: 'of/T-1', prompt: 'do it on another machine', timeoutMs: 600_000, permissionMode: 'bypassPermissions', caller: 'of:T-1' };
+  const notes = [];
+  const text = await remoteCall({ ...base, env: { ...w.env('ok'), OF_JOB_TAG: 'tag-1' }, onNote: n => notes.push(n) });
+  assert.match(text, /RESULT: \{"status":"done"/);
+  assert.deepEqual(JSON.parse(w.said()[0].slice(4)), { repo: 'r', branch: 'of/T-1', timeout: '10', mode: 'bypassPermissions', model: null, caller: 'of:T-1', cwd: realpathSync(w.repo), tag: null, told: true });
+  assert.deepEqual(notes, ['Queued on the other machine (job abc12345)', 'Running on the other machine (job abc12345)']);
+  await assert.rejects(remoteCall({ ...base, env: w.env('busy') }), e => e.remoteDown === true && /no account has room/.test(e.message));
+  await assert.rejects(remoteCall({ ...base, env: w.env('usage') }), e => e.remoteDown === true && /push it first \| usage: runner/.test(e.message), 'a call the command does not accept starts no job: the step may run here');
+  await assert.rejects(remoteCall({ ...base, env: w.env('fail') }), e => !e.remoteDown && e.code === 1 && e.kind === 'transient' && /the model call failed/.test(e.message));
+  await assert.rejects(remoteCall({ ...base, cmd: [join(w.root, 'no-such-command')], env: w.env('ok') }), e => e.remoteDown === true);
+  assert.equal((await remoteCall({ ...base, timeoutMs: 9 * 3_600_000, timeoutMin: 120, model: 'm1', env: w.env('ok') }), JSON.parse(w.said().at(-1).slice(4)).timeout), '120', 'the step limit is cut to the most the other machine allows');
+});
+
+test('a stop here cancels the job there', async () => {
+  const w = world();
+  const stop = new AbortController();
+  const going = remoteCall({ cmd: w.cmd, repo: 'r', branch: 'b', prompt: 'p', timeoutMs: 600_000, signal: stop.signal, env: w.env('hang') });
+  assert.ok(await until(() => w.said().length === 1));
+  await new Promise(r => setTimeout(r, 300)); // the job line is read
+  stop.abort();
+  await assert.rejects(going, e => e.aborted === true);
+  assert.ok(await until(() => w.said().includes('cancel abc12345')), w.said().join('\n'));
+});
+
+test('a job process that dies leaves a guard that ends the command and cancels the job there', async () => {
+  const w = world();
+  const script = join(w.root, 'job.mjs');
+  writeFileSync(script, `import { remoteCall } from ${JSON.stringify(new URL('../adapters/agent/remote.mjs', import.meta.url).href)};
+remoteCall({ cmd: ${JSON.stringify(w.cmd)}, repo: 'r', branch: 'b', prompt: 'p', timeoutMs: 600000 }).catch(() => {});
+setTimeout(() => process.kill(process.pid, 'SIGKILL'), 1500);`);
+  try { execFileSync(process.execPath, [script], { env: w.env('hang'), stdio: 'ignore' }); } catch { /* it kills itself */ }
+  assert.ok(await until(() => w.said().includes('cancel abc12345'), 10_000), w.said().join('\n'));
+});
+
+function agentRig(w, mode) {
+  let t = 1e12;
+  const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'Add a file', body: 'Add made-there.txt' });
+  assert.ok(db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' }));
+  db.kv(`${PLACE}T-1#1`, 'remote');
+  const here = [];
+  const local = async (cmd, args, o) => { if (cmd !== 'git') { here.push(cmd); return 'RESULT: {"status":"done","result":"ran here"}\n'; } return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' }); };
+  const saved = { ...process.env };
+  Object.assign(process.env, w.env(mode));
+  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'] } });
+  const done = () => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); };
+  const go = () => agent.run({ db, run: 'T-1#1', step: { id: 's1' }, ticket: db.ticket('T-1'), outputs: {} });
+  return { db, agent, go, done, here, now: () => t };
+}
+
+test('a run placed there: the ticket branch goes out first, the step runs through the command, and its commits come into the worktree', async () => {
+  const w = world(), rig = agentRig(w, 'ok');
+  try {
+    const out = await rig.go();
+    assert.equal(out.status, 'done');
+    assert.equal(out.result, 'added made-there.txt');
+    assert.deepEqual(rig.here, [], 'no agent ran on this machine');
+    const dir = rig.agent.dir({ run: 'T-1#1' });
+    assert.ok(existsSync(join(dir, 'made-there.txt')), 'the commit made there is in the run worktree');
+    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', `refs/heads/${out.branch}`).trim());
+    assert.equal(sh(dir, 'rev-parse', '--abbrev-ref', '@{upstream}').trim(), `origin/${out.branch}`, 'the run branch follows its copy on the remote');
+    assert.equal(JSON.parse(w.said()[0].slice(4)).branch, out.branch);
+    assert.equal(JSON.parse(w.said()[0].slice(4)).repo, 'origin', 'the repository is named by the last part of its remote address');
+    assert.equal(realpathSync(JSON.parse(w.said()[0].slice(4)).cwd), realpathSync(dir), 'the command starts in the run worktree');
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the run keeps its place for its next step');
+  } finally { rig.done(); }
+});
+
+test('a job the other machine does not take: the run loses its place, placements hold, and the step waits as a fault that charges no try', async () => {
+  const w = world(), rig = agentRig(w, 'busy');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient');
+    assert.equal(e.remote, true);
+    assert.equal(e.retryAt, rig.now());
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), null);
+    assert.equal(Number(rig.db.kv(DOWN)), rig.now() + 300_000);
+    // Placed again as a local run, the same step runs here.
+    const out = await rig.go();
+    assert.equal(out.result, 'ran here');
+    assert.deepEqual(rig.here, ['claude']);
+  } finally { rig.done(); }
+});
