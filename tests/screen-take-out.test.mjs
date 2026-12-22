@@ -14,13 +14,13 @@ const STEPS = [MAKE, { id: 'push', kind: 'code', run: 'github.push', with: { bra
 const diffOf = (path, lines) => [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, '@@ -1 +1 @@', ...lines].join('\n');
 
 // One ticket, a build step and a push. The agent "takes the lines out" when told to: the branch then holds no change.
-function world({ title, body = '', diff, protect = ['.github/**'] }) {
+function world({ title, body = '', diff, protect = ['.github/**'], saysNoChange = false }) {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 's', title, body, job: 'build', intent: 'open' });
   let emptied = false;
   const pushed = [];
   const hub = { diff: async () => (emptied ? '' : diff), changed: async () => !emptied, named: async () => true, push: async a => { pushed.push(a.branch); return a.branch; } };
-  const agent = { run: async ({ instructions }) => { if (/Take the stopped lines out/.test(instructions.join('\n'))) emptied = true; return { status: 'done', result: 'x' }; } };
+  const agent = { run: async ({ instructions }) => { if (/Take the stopped lines out/.test(instructions.join('\n'))) emptied = true; return { status: 'done', result: 'x', ...(emptied && saysNoChange ? { noChange: true } : {}) }; } };
   const adapters = screened({ tracker: local({ db }), github: hub, agent }, { screen: { tracker: false, protected: protect }, db });
   const { code, waits } = builtins(adapters, { screen: { protected: protect } });
   db.startRun({ id: 'r', ticket: 'T-1', job: 'build' });
@@ -44,6 +44,19 @@ test('a change that is all lines in a protected file the ticket names is never s
   assert.equal(end.state, 'failed');
   assert.match(end.error, /the change was taken out/);
   assert.doesNotMatch(end.error, /main already held/);
+  assert.deepEqual(pushed, []);
+  assert.notEqual(db.ticket('T-1').stage, 'done');
+});
+
+test('taking the lines out stops the ticket, not done, also when the agent then says it changed nothing', async () => {
+  const path = '.github/workflows/ci.yml';
+  const { db, go, pushed } = world({ title: 'Tidy the build', diff: [diffOf(path, ['+on: push']), diffOf('src/a.js', ['+x'])].join('\n'), saysNoChange: true });
+  assert.equal((await go()).state, 'waiting');
+  answer(db, 'T-1', { round: db.openQuestion('T-1').round, choice: 'Take them out' });
+  assert.equal((await go()).redo, 'make');
+  const end = await go();
+  assert.equal(end.state, 'failed');
+  assert.match(end.error, /the change was taken out/);
   assert.deepEqual(pushed, []);
   assert.notEqual(db.ticket('T-1').stage, 'done');
 });
