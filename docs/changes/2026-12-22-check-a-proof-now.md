@@ -1,0 +1,1 @@
+The owner can check one proof now with `POST /api/tickets/:id/lines/:line/check`: code reads a command proof at once, and any other proof gets its proof check run on the next tick, in a paused or full work stream too. The check-in is shown as manual and never counts for or against the target, files nothing and moves no schedule (API 0.11.0).

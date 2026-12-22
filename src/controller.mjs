@@ -804,8 +804,9 @@ export function createController(db, cfg) {
       // A paused stream is not among the live ones: its own slots and the whole total bound its quiet reads.
       const full = quiet ? layoutOf(lanes, slots, pools) : null, of = full ?? L;
       const lane = B.route(t) ?? (full ? board(db, full).route(t) : null) ?? t.lane ?? null, cap = [...of.lanes, ...of.pools].find(x => x.id === lane)?.slots;
-      if (lane != null && cap === 0) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
-      if (lane != null && (room + (quiet ? full.total - L.total : clocked(d) ? set.total - L.total : 0) <= 0 || (used[lane] ?? 0) >= (cap ?? 0))) continue;
+      // A check the owner asked for (d.manual: src/proof-read.mjs checkNow) starts in a paused or full stream too.
+      if (lane != null && cap === 0 && !d.manual) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
+      if (lane != null && !d.manual && (room + (quiet ? full.total - L.total : clocked(d) ? set.total - L.total : 0) <= 0 || (used[lane] ?? 0) >= (cap ?? 0))) continue;
       const runId = `${d.outcome}#proof-${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: d.outcome, job: PROOF_JOB, lane, ttl, owner, runbook: runbookOf(PROOF_JOB) })) return false;
@@ -815,7 +816,7 @@ export function createController(db, cfg) {
       if (!began) continue;
       if (lane != null) used[lane] = (used[lane] ?? 0) + 1;
       room--;
-      log(`${d.outcome} proof check ${runId}: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`);
+      log(`${d.outcome} ${d.manual ? 'manual ' : ''}proof check ${runId}: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`);
       launch(runId); n++;
     }
     return n;
