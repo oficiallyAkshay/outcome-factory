@@ -535,10 +535,12 @@ agent, and one with fewer than 2 described choices is sent back once. The agent 
 with it. An agent whose ticket says no repository change ends its RESULT with `"noChange": true`: no push and no pull
 request follow, and a branch that holds commits is never pushed.
 
-A build whose change can be seen (it says `"seen": true`, or its branch changes a page, view or style file) ends a done with
+A build whose change can be seen (it says `"seen": true`, or its branch changes a page or style file, a file in a folder of
+views, or a Swift file that holds a view or a window; a tool or a data reader in Swift draws nothing) ends a done with
 `"images"` (screenshots of the built app, the audit's picture check) and, when the ticket or an outcome above it has a `Mock:`
-line, `"mock"` (one line per difference, or `["matches"]`). A done without them is sent back once; then the run fails as
-blocked. The screenshots go on the ticket and in the pull request body, never into the repository.
+line, `"mock"` (one line per difference, or `["matches"]`). A done without them is sent back once, naming the files that made
+it ask; then the run fails as blocked. When no changed file draws, the build may answer `"seen": false` with `"seenWhy"` (one
+line of reason): the engine keeps the reason on the ticket. On a branch that changes a view it is refused. The screenshots go on the ticket and in the pull request body, never into the repository.
 
 An outcome review's line about something seen (a `Mock:` row under it, `"seen": true` on its entry, or a line that names a
 screen part when the outcome has a mock) gives `"screens"`: one reading for each state of the mock, `{state, image, card:
