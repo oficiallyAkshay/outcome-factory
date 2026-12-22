@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { buildRelease, appNotes, rewritten, warning, REWRITES } from '../scripts/release-notes.mjs';
+import { buildRelease, appNotes, rewritten, warning, heldWarning, outcomeStates, outcomeOf, REWRITES } from '../scripts/release-notes.mjs';
 import { titleFaults, noteFaults, DEVELOPER } from '../scripts/plain-note.mjs';
 import { validate, SCHEMAS } from '../src/schema.mjs';
 
@@ -59,7 +59,7 @@ test('a committed picture missing from the checkout leaves the entry with no pic
 
 test('a patch release adds nothing to the feed and no notes to the release text', () => {
   const r = buildRelease({ repo: 'o/r', version: '0.4.1', date: '2026-12-11', pulls, appPulls, feed: old });
-  assert.deepEqual(r, { text: '', feed: { entries: carried }, assets: [] });
+  assert.deepEqual([r.text, r.feed, r.assets, r.held], ['', { entries: carried }, [], []]);
   assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.4.1', date: '2026-12-11' }).feed, { entries: [] });
 });
 
@@ -75,7 +75,7 @@ test('a line the feed repeats keeps only its oldest entry, the release that ship
 test('the feed shape is schemas/notes.json and the schema refuses a bad entry', () => {
   assert.equal(SCHEMAS.notes.$id, 'notes');
   const e = carried[1], step = { target: '#x', text: 'Open it.' };
-  for (const bad of [{ ...e, version: '0.4.1' }, { ...e, audience: 'app' }, { ...e, title: '' }, { ...e, date: '9 Dec' }, { ...e, sentence: '' },
+  for (const bad of [{ ...e, version: '0.4' }, { ...e, audience: 'app' }, { ...e, title: '' }, { ...e, date: '9 Dec' }, { ...e, sentence: '' },
     { ...e, line: 'x' }, { ...e, media: { kind: 'none' } }, { ...e, picture: '.github/notes/a.svg' }, { ...e, steps: [] },
     { ...e, steps: [{ target: '#x' }] }, { ...e, steps: [{ ...step, until: '' }] }, { ...e, steps: [{ ...step, extra: 1 }] }, { ...e, extra: 1 }])
     assert.ok(validate('notes', { entries: [bad] }).length > 0, JSON.stringify(bad));
@@ -313,4 +313,52 @@ test('the release after v0.32.1 gives every note before 0.12.0 a title, sentence
   }
   for (const f of ['stop-sign.gif', 'whats-new-page.png', 'whats-new-route.gif'])
     assert.ok(!existsSync(`.github/notes/${f}`), `the old ${f} is gone`);
+});
+
+// A feature's note waits for its outcome: the code ships at merge, the announcement in the first release after the outcome is done.
+const under = (number, outcome, title) => ({ number, merged_at: `2026-12-2${number % 10}T05:00:00Z`,
+  body: `Kind: feature\nTitle: ${title}\nNote: ${title} now\nPicture: .github/notes/${number}.svg\nSteps: [{"target": "#x", "text": "Open it."}]${outcome ? `\nOutcome: ${outcome}` : ''}` });
+
+test('a feature merged under an open outcome ships with no note in the release text or the feed, and is held with its picture and steps', () => {
+  const r = buildRelease({ repo: 'o/r', version: '0.66.0', date: '2026-12-22', pulls: [under(271, 'OSS-1', 'Use issues as tickets')], feed: old, states: { 'OSS-1': 'open' } });
+  assert.equal(r.text, '');
+  assert.deepEqual(r.feed, old);
+  assert.deepEqual(r.held, [{ outcome: 'OSS-1', merged: '2026-12-21T05:00:00Z', entry: { title: 'Use issues as tickets', sentence: 'Use issues as tickets now',
+    picture: 'https://github.com/o/r/releases/download/v0.66.0/note-271-271.svg', steps: [{ target: '#x', text: 'Open it.' }] } }]);
+  assert.deepEqual(r.assets, [{ path: '.github/notes/271.svg', name: 'note-271-271.svg' }], 'its picture goes up with the release that ships its code');
+});
+
+test('the first release after the outcome is done carries the held note once, with its picture and steps, also past several releases', () => {
+  let r = buildRelease({ repo: 'o/r', version: '0.66.0', date: '2026-12-22', pulls: [under(271, 'OSS-1', 'Use issues as tickets')], feed: old, states: { 'OSS-1': 'open' } });
+  r = buildRelease({ repo: 'o/r', version: '0.66.1', date: '2026-12-23', feed: r.feed, held: r.held, states: { 'OSS-1': 'open' } });
+  r = buildRelease({ repo: 'o/r', version: '0.67.0', date: '2026-12-24', pulls: [under(272, null, 'See runs')], feed: r.feed, held: r.held, states: { 'OSS-1': 'open' } });
+  assert.deepEqual(r.feed.entries.map(e => e.title), ['See runs', ...carried.map(e => e.title)]);
+  r = buildRelease({ repo: 'o/r', version: '0.67.1', date: '2026-12-25', feed: r.feed, held: r.held, states: { 'OSS-1': 'done' } });
+  assert.deepEqual(r.held, []);
+  assert.deepEqual(r.feed.entries[0], { version: '0.67.1', date: '2026-12-25', title: 'Use issues as tickets', sentence: 'Use issues as tickets now',
+    picture: 'https://github.com/o/r/releases/download/v0.66.0/note-271-271.svg', steps: [{ target: '#x', text: 'Open it.' }] });
+  assert.match(r.text, /^## What's new in v0\.67\.1\n\n- \*\*Use issues as tickets\.\*\* /);
+  assert.deepEqual(validate('notes', r.feed), []);
+  r = buildRelease({ repo: 'o/r', version: '0.67.2', date: '2026-12-26', feed: r.feed, held: r.held, states: {} });
+  assert.equal(r.feed.entries.filter(e => e.title === 'Use issues as tickets').length, 1, 'announced once');
+});
+
+test('a feature with no outcome is announced at merge, a cancelled outcome drops and names its note, and an unread state holds it with a warning', () => {
+  const r = buildRelease({ repo: 'o/r', version: '0.66.0', date: '2026-12-22', states: { 'OSS-2': 'cancelled' },
+    pulls: [under(273, null, 'Pick a lane'), under(274, 'OSS-2', 'Drop a board'), under(275, 'OSS-3', 'Read a log')] });
+  assert.deepEqual(r.feed.entries.map(e => e.title), ['Pick a lane']);
+  assert.deepEqual(r.dropped, [{ outcome: 'OSS-2', title: 'Drop a board' }]);
+  assert.deepEqual([r.unread, r.held.map(h => h.outcome)], [['OSS-3'], ['OSS-3']]);
+  assert.equal(heldWarning(r), '::warning::outcome OSS-2 was cancelled: its note "Drop a board" is dropped\n::warning::the state of outcome OSS-3 could not be read: its notes stay held');
+  assert.equal(outcomeOf('Kind: feature\nOutcome: junk'), null);
+});
+
+test('outcome states are read from the tracker by id, and no key or a failed read leaves the outcome out', async () => {
+  const types = { 'OSS-1': 'completed', 'OSS-2': 'canceled', 'OSS-3': 'started' }, seen = [];
+  const fetch = async (url, o) => { const { variables, query } = JSON.parse(o.body); seen.push([o.headers.authorization, variables.id]); assert.match(query, /issue\(id: \$id\)/);
+    if (variables.id === 'OSS-4') throw new Error('down');
+    return { ok: true, json: async () => ({ data: { issue: types[variables.id] ? { state: { type: types[variables.id] } } : null } }) }; };
+  assert.deepEqual(await outcomeStates(['OSS-1', 'OSS-2', 'OSS-3', 'OSS-4', 'OSS-5', 'OSS-1'], { key: 'k', fetch }), { 'OSS-1': 'done', 'OSS-2': 'cancelled', 'OSS-3': 'open' });
+  assert.equal(seen.length, 5);
+  assert.deepEqual(await outcomeStates(['OSS-1'], { fetch }), {});
 });
