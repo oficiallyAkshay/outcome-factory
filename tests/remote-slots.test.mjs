@@ -15,6 +15,7 @@ import { CELL, JOB } from '../src/burst.mjs';
 import { freeCell } from '../src/place.mjs';
 import { seenFaults } from '../src/seen-build.mjs';
 import { pictured } from '../src/pictures.mjs';
+import { runJob } from '../src/runner.mjs';
 import { remember, forget, MASK } from '../src/secrets.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-remote-test-'));
@@ -48,6 +49,8 @@ const otherPushes = ${otherPushes.toString()};
 const other = arg('--branch') ? otherPushes(prompt, arg('--branch')) : [];
 if (other.length) { log('refused ' + other[0]); process.stderr.write('usage: the brief asks to push to branch ' + other[0] + ', but this job may push only to ' + arg('--branch') + '\\n'); process.exit(2); }
 log('run ' + JSON.stringify({ repo: arg('--repo'), branch: arg('--branch'), timeout: arg('--timeout'), mode: arg('--permission-mode'), model: rest.includes('--model') ? arg('--model') : null, caller: rest.includes('--caller') ? arg('--caller') : null, cwd: process.cwd(), tag: e.OF_JOB_TAG ?? null, told: /another machine/.test(prompt), steps: rest.includes('--steps') }));
+const again = /ended done with no "commit" field/.test(prompt);
+if (again) log('again');
 if (e.FAKE_MODE === 'usage') { process.stderr.write('[runner] branch has not been pushed; push it first\\nusage: runner run\\n'); process.exit(2); }
 if (e.FAKE_MODE === 'busy') { process.stderr.write('[runner] lane=none reason=no account has room\\n'); process.exit(3); }
 if (e.FAKE_MODE === 'closed') { process.stderr.write('[runner] lane=none reason=credit: a judgment job without --text-only keeps its pool tools; pool: this machine sends pool jobs to the job service; remote service: unavailable (the job service is unreachable (ECONNREFUSED))\\n'); process.exit(3); }
@@ -121,6 +124,10 @@ else {
     try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"rebased","commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n'); process.exit(1); }
   } else if (e.FAKE_MODE === 'unpushed') process.stdout.write('NOT PUSHED: the push hook refused the branch.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n');
   else if (e.FAKE_MODE === 'unnamed') process.stdout.write('NOT PUSHED.\\nRESULT: {"status":"done","result":"added made-there.txt"}\\n');
+  // review: a step that reads only: no commit, no push, and no commit field. forgot: the same from a build, which names "commit": null
+  // once the engine sends the step there again for it.
+  else if (e.FAKE_MODE === 'review' || (e.FAKE_MODE === 'forgot' && !again)) process.stdout.write('RESULT: {"status":"done","result":"every line is met"}\\n');
+  else if (e.FAKE_MODE === 'forgot') process.stdout.write('RESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
   else if (e.FAKE_MODE === 'none') process.stdout.write('Main already holds it.\\nRESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
   else if (e.FAKE_MODE !== 'shots') {
     g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
@@ -485,6 +492,52 @@ test('a job there that made no commit and says so ends done: the branch did not 
     assert.equal(out.status, 'done');
     assert.equal(out.commit, null);
   } finally { rig.done(); }
+});
+
+// Live, 2026-12-22: the review of an outcome with a repository of its own ran on a burst cell, ended done, and was thrown away
+// for "no new commit, and the agent there named no commit"; the owner was asked "Try again, or drop it?".
+const REVIEW = { id: 'review', steps: [{ id: 'review', kind: 'agent', index: 'index/review.md' }, { id: 'apply', kind: 'code', run: 'outcome.apply' }] };
+const BUILD = { id: 'build', steps: [{ id: 's1', kind: 'agent', index: 'index/build.md' }, { id: 'push', kind: 'code', run: 'github.push' }] };
+
+test('a review on another machine that ends done with no commit field is applied, and no question opens', async () => {
+  const w = world(), rig = agentRig(w, 'review');
+  try {
+    const applied = [];
+    const res = await runJob(rig.db, { run: 'T-1#1', runbook: REVIEW, ticket: rig.db.ticket('T-1'), adapters: { agent: rig.agent }, code: { 'outcome.apply': ({ outputs }) => { applied.push(outputs.review); return 'applied'; } } });
+    assert.equal(res.state, 'done', JSON.stringify(res));
+    assert.deepEqual(applied.map(o => [o.status, o.result]), [['done', 'every line is met']], 'the verdict is applied');
+    assert.deepEqual(rig.db.openQuestionIds(), [], 'no question opens');
+    assert.deepEqual(w.said().filter(l => l.startsWith('run ')).length, 1, 'one job, not sent again');
+    assert.deepEqual(rig.here, [], 'no agent ran on this machine');
+  } finally { rig.done(); }
+});
+
+test('a commit a review on another machine names that the branch does not hold still fails the step', async () => {
+  const w = world(), rig = agentRig(w, 'unpushed');
+  try {
+    const e = await rig.agent.run({ db: rig.db, run: 'T-1#1', runbook: REVIEW, step: REVIEW.steps[0], ticket: rig.db.ticket('T-1'), outputs: {} }).catch(x => x);
+    assert.ok(e instanceof Error, 'the step does not end done');
+    assert.match(e.failed.reason, /did not reach the branch/);
+  } finally { rig.done(); }
+});
+
+test('a build on another machine that ends done with no commit field and an unmoved branch goes back once, then fails with the reason', async () => {
+  const w = world(), rig = agentRig(w, 'unnamed');
+  try {
+    const e = await rig.agent.run({ db: rig.db, run: 'T-1#1', runbook: BUILD, step: BUILD.steps[0], ticket: rig.db.ticket('T-1'), outputs: {} }).catch(x => x);
+    assert.ok(e instanceof Error, 'the step does not end done');
+    assert.deepEqual(w.said().map(l => l.split(' ')[0]), ['run', 'run', 'again'], 'the step went back once for the commit, and no more');
+    assert.equal(e.kind, 'fatal');
+    assert.equal(e.final, true);
+    assert.match(e.failed.reason, /came back from the other machine with no new commit, and the agent there named no commit/);
+  } finally { rig.done(); }
+  // A build that names its commit when it is asked ends done: one more job, and no failure.
+  const w2 = world(), named = agentRig(w2, 'forgot');
+  try {
+    const out = await named.agent.run({ db: named.db, run: 'T-1#1', runbook: BUILD, step: BUILD.steps[0], ticket: named.db.ticket('T-1'), outputs: {} });
+    assert.deepEqual([out.status, out.commit], ['done', null]);
+    assert.deepEqual(w2.said().map(l => l.split(' ')[0]), ['run', 'run', 'again']);
+  } finally { named.done(); }
 });
 
 test('a step on a burst cell that is stopped here leaves that cell unused, since its job may still run there; a step that ends there frees it', async () => {
