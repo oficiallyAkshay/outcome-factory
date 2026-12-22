@@ -1,8 +1,8 @@
 // The test run, made light for a machine that runs many sessions at once; CI runs it too, one shard a leg. Test files run
 // in one shared Node process, which saves a process start and a module load for each file; the files in tests/isolated.txt
 // change state the process shares or hang when shared, so they run in their own processes, at most 4 at once. Also: below
-// normal priority, one temp folder deleted at the end, compiled code kept between runs, and no repeat of a run that passed
-// on the same code.
+// normal priority, the files in tests/timed.txt last and one at a time, one temp folder deleted at the end, compiled code
+// kept between runs, and no repeat of a run that passed on the same code.
 // Run: npm test [-- tests/a.test.mjs ...] [-- --shard=1/3]. OF_TEST_AGAIN=1 repeats a run that already passed.
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -26,6 +26,9 @@ export function passKey(files) {
 }
 
 export const ISOLATED = 'tests/isolated.txt';
+// Files whose tests measure time or idle share on the machine: they run after every other file, one at a time, each in its
+// own process, so no other test's load counts against their limits. Same format as the isolated list.
+export const TIMED = 'tests/timed.txt';
 
 // The files of an isolated list: one path a line, with an optional "# why" after it.
 export function parseIsolated(text) {
@@ -45,7 +48,7 @@ export function splitTests(files, isolated) {
   return { shared: files.filter(f => !isolated.has(f)), alone: files.filter(f => isolated.has(f)) };
 }
 
-const readIsolated = () => { try { return parseIsolated(readFileSync(ISOLATED, 'utf8')); } catch { return new Set(); } };
+const readList = file => { try { return parseIsolated(readFileSync(file, 'utf8')); } catch { return new Set(); } };
 
 export async function runTests(files) {
   const cache = join(homedir(), '.cache', 'outcome-factory');
@@ -72,10 +75,12 @@ export async function runTests(files) {
   });
   try {
     const slots = Math.max(1, Math.min(MAX_PROCESSES, availableParallelism() - 1));
-    const { shared, alone } = splitTests(files, readIsolated());
+    const timedSet = readList(TIMED), timed = files.filter(f => timedSet.has(f));
+    const { shared, alone } = splitTests(files.filter(f => !timedSet.has(f)), readList(ISOLATED));
     // A file that leaves a timer or a socket open would keep the shared process alive after its tests end.
     let code = shared.length ? await node(['--test', '--experimental-test-isolation=none', '--test-force-exit', ...shared]) : 0;
     if (alone.length) code = (await node(['--test', `--test-concurrency=${slots}`, ...alone])) || code;
+    if (timed.length) code = (await node(['--test', '--test-concurrency=1', ...timed])) || code;
     if (!code && passed) { mkdirSync(join(cache, 'passed'), { recursive: true }); writeFileSync(passed, ''); }
     return code;
   } finally {

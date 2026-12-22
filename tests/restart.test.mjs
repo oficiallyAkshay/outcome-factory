@@ -61,3 +61,12 @@ test('a restart does not wait for an open API connection past the close timeout'
   assert.equal(cut, 1);
   assert.deepEqual(seen.exits, [0]);
 });
+
+test('the restart log line gives the time of the api close, the drain and the handoff, so a late restart names its slow step', async () => {
+  const lines = [];
+  const { args } = parts({ log: (...a) => lines.push(a.join(' ')), drain: () => new Promise(ok => setTimeout(ok, 60)) });
+  await restartEngine(args);
+  const m = /updated to 9\.9\.9; restarting, 0 running job\(s\) keep running \(api (\d+) ms, drain (\d+) ms, handoff (\d+) ms\)$/.exec(lines[0]);
+  assert.ok(m, lines[0]);
+  assert.ok(Number(m[2]) >= 50, `the drain took ${m[2]} ms`);
+});

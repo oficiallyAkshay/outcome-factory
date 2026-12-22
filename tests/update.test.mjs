@@ -291,3 +291,23 @@ test('update --check with no config and no release repository says this is the l
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /is the latest/);
 });
+
+test('the copy of the live work database runs off the engine thread: a locked database leaves the timers running and fails the check', async () => {
+  const { mkdtempSync, mkdirSync, symlinkSync, readlinkSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { DatabaseSync } = await import('node:sqlite');
+  const home = mkdtempSync(join(tmpdir(), 'of-home-'));
+  mkdirSync(join(home, '0.1.0')); symlinkSync('0.1.0', join(home, 'current'));
+  const live = join(mkdtempSync(join(tmpdir(), 'of-live-')), 'work.db');
+  const lock = new DatabaseSync(live); lock.exec('CREATE TABLE t (a); BEGIN EXCLUSIVE; INSERT INTO t VALUES (1)'); // a writer holds the file: the copy waits 5 s, then fails
+  let last = Date.now(), gap = 0;
+  const tick = setInterval(() => { const now = Date.now(); gap = Math.max(gap, now - last); last = now; }, 20);
+  try {
+    const r = await update({ current: '0.1.0', repo: 'o/r', managed: home, db: live, fetchImpl: await tarball() });
+    await new Promise(ok => setTimeout(ok, 100)); // a tick after the update, so a hold that ends with it is measured
+    assert.match(r.error, /^check: the work database could not be copied: .*locked/);
+    assert.equal(readlinkSync(join(home, 'current')), '0.1.0');
+    assert.ok(gap < 4000, `the engine thread was held ${gap} ms while the copy waited 5 s on the lock`);
+  } finally { clearInterval(tick); lock.exec('ROLLBACK'); lock.close(); }
+});

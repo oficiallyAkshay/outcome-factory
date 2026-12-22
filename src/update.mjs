@@ -4,7 +4,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync, renameSync, symlinkSync, existsSync, writeFileSync, lstatSync, readlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import { tmpdir, homedir } from 'node:os';
 import { join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -87,7 +86,10 @@ async function globalInstall({ root = ROOT, exec = run } = {}) {
 // `version`. With `db` (the live work database), it then opens a copy of it with that code and must answer the board's
 // reads (`probe-db`): a release that cannot read an existing database fails here, not after the switch (0.55.0 did).
 // Resolves to null when healthy, else the reason.
-async function probe(dir, version, { timeout = 30_000, db = null } = {}) {
+const COPY_DB = `const { DatabaseSync } = require('node:sqlite'); const [db, copy] = process.argv.slice(1);
+const live = new DatabaseSync(db, { readOnly: true });
+try { live.exec('PRAGMA busy_timeout=5000'); live.exec("VACUUM INTO '" + copy.replaceAll("'", "''") + "'"); } finally { live.close(); }`;
+async function probe(dir, version, { timeout = 30_000, db = null, copyTimeout = 5 * 60_000 } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'of-probe-')), bin = join(dir, 'bin', 'of.mjs');
   // A crash's last line is node's version, so the reason is the first line that names an error.
   const why = t => { const ls = String(t ?? '').trim().split('\n'); return ls.find(l => /Error\b/.test(l)) ?? ls.pop(); };
@@ -122,9 +124,10 @@ async function probe(dir, version, { timeout = 30_000, db = null } = {}) {
     }
     if (!db || !existsSync(db)) return null;
     // VACUUM INTO from a read-only connection: the copy holds every committed write (the WAL's too), and the live file is not written.
+    // It runs in a child process with a time limit: on the engine thread a large or locked database held every timer and request.
     const copy = join(tmp, 'work.db');
-    try { const live = new DatabaseSync(db, { readOnly: true }); try { live.exec('PRAGMA busy_timeout=5000'); live.exec(`VACUUM INTO '${copy.replaceAll("'", "''")}'`); } finally { live.close(); } }
-    catch (e) { return `the work database could not be copied: ${e.message}`; }
+    const made = await runKid(process.execPath, ['--no-warnings', '-e', COPY_DB, db, copy], { encoding: 'utf8', timeout: copyTimeout });
+    if (made.status !== 0) return `the work database could not be copied: ${made.error?.killed ? `no copy after ${copyTimeout / 1000} s` : why(made.stderr) || made.error?.message}`;
     const read = await runKid(process.execPath, [bin, 'probe-db', copy], { env, encoding: 'utf8', timeout });
     return read.status === 0 ? null : `the work database: ${why(read.stderr || read.stdout)}`;
   } finally { process.removeListener('exit', atExit); rmSync(tmp, { recursive: true, force: true }); }
