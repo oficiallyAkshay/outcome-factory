@@ -155,6 +155,11 @@ A build with no repository of its own files the part in the repository of the ti
 repository. A part that names none takes the repository the tickets on its Done-when line share; only with no answer there is the
 owner asked.
 
+A review's findings are filed once, by its plan: the engine files nothing from a review's summary. A review that names a part as
+open ("Still open:", "Left out:", its `leftOut` list) with no ticket for it in its plan is sent back once to add the ticket, with
+its line and its repository. A ticket of the plan holds a part when it names a ticket the part names or shares two of its words. A
+part still left out after that is noted on the outcome. A review that asks or waits is not sent back.
+
 An edit of a ticket's text or an owner comment on it while its build runs reaches the build before it ends. When a build step ends
 done, the engine reads the ticket from the tracker again. A changed text (line keys aside) or a comment written during the step sends
 the step back once with the ticket as it stands now, so a Done-when line added mid-run is built or named undone, never closed past.

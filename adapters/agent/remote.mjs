@@ -17,8 +17,7 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { parseResult } from './result.mjs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { mask } from '../../src/secrets.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
@@ -27,7 +26,7 @@ export const DOWN = 'remote:down'; // until this time (ms) no new run is placed 
 export const DOWN_WHY = 'remote:down:why'; // the reason line of that hold: what the command gave for that job, or the words of the failures (GET /api/cells remoteDownReason)
 export const FAILS = 'remote:fails'; // { words, n }: the jobs that failed there in a row with the same words (./cells.mjs farFailed)
 export const FAILS_IN_ROW = 3; // that many equal failures in a row: no new run is placed there for remoteSlots.downSec
-export const HERE = 'here:'; // here:<ticket id> = why the other machine could not run its step: the ticket's runs stay on this machine
+export const HERE = 'here:'; // here:<ticket id> = why the other machine could not run its step: the ticket's runs stay on this machine until it is finished (src/place.mjs cells)
 export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a job that never started: a call it does not accept, no room, a refusal
 const KEEP = 4 * 1024 * 1024;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
@@ -89,19 +88,6 @@ export const picturesNote = branch => `Pictures: each picture your RESULT names 
   `After your work is pushed and before you write the RESULT line, commit all of them at once and push them, from the top folder, with this command (<the paths> is the list of their paths): \`${PICTURES_PUSH(branch)}\`. ` +
   `The engine takes that commit off the branch again. Your RESULT's "commit" is still the last commit of your work, before the pictures. A picture that is not pushed this way does not come back.\n`;
 
-// The paths of the pictures a RESULT names, anywhere in it: relative paths inside the folder, never a data or web address.
-export function namedPictures(text) {
-  let r;
-  try { r = parseResult(String(text ?? '')); } catch { return []; }
-  const out = new Set();
-  const walk = v => {
-    if (typeof v === 'string') { const p = v.trim().replace(/^\.\//, ''); if (PICTURE.test(p) && !/^[a-z]+:/i.test(p) && !isAbsolute(p) && !p.split('/').includes('..')) out.add(p); }
-    else if (v && typeof v === 'object') Object.values(v).forEach(walk);
-  };
-  walk(r);
-  return [...out];
-}
-
 // The pictures commit at `tip` of the fetched branch, or null when `tip` is no such commit: one parent, the message PICTURES_MARK,
 // and only added picture files. Returns { parent, paths }.
 export async function picturesCommit(git, dir, tip) {
@@ -151,8 +137,8 @@ export function remoteCall(o) {
   const key = o.cmd.join('\0'), drop = DROPPED.get(key) ?? new Set();
   const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }) };
   return callOnce(call).catch(e => {
-    const flag = e.refused ? UNKNOWN_FLAG.exec(e.reason)?.[1] : null;
-    if (!flag || !OPTIONAL.has(flag) || !call[OPTIONAL.get(flag)]) throw e;
+    const flag = e.refused ? optionalFlagIn(e.reason) : null;
+    if (!flag || !call[OPTIONAL.get(flag)]) throw e;
     DROPPED.set(key, new Set([...drop, flag]));
     return remoteCall(o);
   });
@@ -160,6 +146,8 @@ export function remoteCall(o) {
 const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller']]); // flag: the call's field that adds it
 const DROPPED = new Map(); // the command line: the OPTIONAL flags it refused
 const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\w-]*)/i;
+// The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
+export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
 function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = 3 * 60_000, spawner = spawn }) {
   return new Promise((resolve, reject) => {
