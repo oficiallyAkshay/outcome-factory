@@ -132,7 +132,7 @@ the proof was made), and a check-in given again is kept once. A paused work stre
 After each check and on each engine tick, a proof line carries `mark` (src/proof-watch.mjs): `{ state, reason, since, from, lock? }`,
 its state (`locked`, `waiting`, `met` or `not met`, from `proofState`), when counting began, and the check-in its count restarted after.
 A line already met is never checked again. Neither the mark nor the tick files a ticket or asks the owner: a proof the count leaves red
-(not met, a check-in that misses after the one before it met the target, or an unread check-in of this check) gets the proof check's why
+(not met, a check-in that misses after the one before it met the target, a Clock proof that missed 3 check-ins in a row and never met, or an unread check-in of this check) gets the proof check's why
 step (src/proof-why.mjs), in the same session, on the work stream's build model (`models.build`, else `model`, else Claude's default:
 the CLI names it, so the resumed session does not keep the read step's small model). It answers `why: [{ line, pick, reason, ticket?,
 proof? }]`, one pick for each red proof: `not-yet` files nothing; `work` files one build ticket under the line (`ticket`: its title and
