@@ -258,11 +258,11 @@ engine's live count, `lock` is `{ locked, waitsFor }`, and each check-in is `{ k
 `reason` naming why a check-in was `skipped` or `unread`. A look stores a skipped check-in as `{ skipped: <reason> }`.
 
 **Check a proof now.** `POST /api/tickets/:id/lines/:line/check` reads one unmet, unlocked proof at once. A command proof with a
-number target read on the engine Mac is run by code: 200 with `{ read: "code", checkIn, proof }`. Any other proof (or a command that
+number target read on the engine Mac is run by code: 200 with `{ read: "code", proof }`, the new check-in the last of `proof.checkIns`. Any other proof (or a command that
 prints no number) is queued, and the next tick starts the proof check run for it, in a paused or full work stream too: 202 with
 `{ read: "queued", proof }`, its `next` `{ kind: "running", manual: true }`. The check-in is stored manual (`manual: true`, `counts:
 false`): it is shown, but it never counts for or against the target, files no why step or ticket, and moves no schedule. A line the
-outcome's pending check already holds is read by that check and counts as usual. A queued check whose run ends with no reading (it
+outcome's pending check already holds is read by that check and counts as usual: 202 with `read: "queued"`, and code reads nothing. A queued check whose run ends with no reading (it
 failed, was cancelled, or an open question came to watch the line) stores one unread manual check-in with the reason. 409 with code
 `no_proof`, `met`, `locked` (the message gives how many build tickets block it), `held` (an open question watches the line), `busy`
 (code reads the same line now), `closed`, or `engine_paused` (a run is needed while the engine starts nothing: the owner's pause, the
