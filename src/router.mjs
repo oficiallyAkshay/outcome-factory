@@ -9,6 +9,7 @@ import { unservedLines } from './filing-check.mjs';
 import { isGate } from './board-facts.mjs';
 import { isRepoFault } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
+import { HERE } from '../adapters/agent/remote.mjs';
 
 export { signOf };
 
@@ -539,7 +540,11 @@ export function explainer(db, L, { paused = false, all = null } = {}) {
     // A run sent back to an earlier step reads as running and holds no slot until it is picked again: say what it waits for.
     if (t.stage === 'running') {
       const back = db.runsOf(t.id).some(r => r.state === 'waiting' && !db.waitingStep(r.id)) && !db.runsOf(t.id).some(r => r.state === 'running');
-      return back ? `not running: ${holdReason(db, { ...t, stage: 'ready' }, holds())?.text ?? 'waits for a free slot to go on'}` : 'running now';
+      if (back) return `not running: ${holdReason(db, { ...t, stage: 'ready' }, holds())?.text ?? 'waits for a free slot to go on'}`;
+      // A ticket the other machine could not run (a repository its job service does not hold, a step past its limit) runs here: the
+      // card says why, not only that it runs (adapters/agent/remote.mjs HERE).
+      const here = db.kv(`${HERE}${t.id}`);
+      return here ? `running now on this machine: ${here}` : 'running now';
     }
     if (holdsWork(db, t.id)) return 'Waits for your answer';
     if (t.stage === 'waiting') return waitWhy(db, t);
