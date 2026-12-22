@@ -16,7 +16,7 @@
 //     the live stream, the API and the done report read), the tracker's tick, and the "proof met" event.
 //   - why (agent) and explain (code): only when the count left a proof red, the same session finds out why and picks one of four for
 //     each red proof; the engine acts on the pick (src/proof-why.mjs).
-// A work stream that is paused or has 0 slots starts nothing: each due proof gets the check-in "skipped: stream paused". A stream with
+// A paused work stream's proofs are still read, with no why step. A stream with 0 slots starts nothing: each due proof gets the check-in "skipped: stream paused". A stream with
 // no free slot keeps the check pending: it waits in the stream's queue and starts when a slot frees.
 import { dueProofs, checkEnded, holdEvent, PROOF_MET } from './proof-schedule.mjs';
 import { proveLines, lockOn } from './proof-watch.mjs';
@@ -44,9 +44,9 @@ const PENDING = 'proofsched:pending:';
 const pending = (db, outcome) => dueProofs(db).find(d => d.outcome === outcome) ?? null;
 
 // The run that reads an outcome's pending check, kept on the check so an ended run is seen.
-export function checkStarted(db, outcome, run) {
+export function checkStarted(db, outcome, run, { quiet = false } = {}) {
   const d = pending(db, outcome);
-  if (d) db.kv(PENDING + outcome, JSON.stringify({ at: d.at, lines: d.lines, run }));
+  if (d) db.kv(PENDING + outcome, JSON.stringify({ at: d.at, lines: d.lines, run, ...(d.extra ? { extra: d.extra } : {}), ...(quiet ? { quiet } : {}) }));
 }
 
 // A paused work stream: each due proof gets the check-in "skipped: stream paused", and the check ends. Nothing starts.
@@ -158,8 +158,9 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
     met.push(...closing.map(l => l.line));
     await tickMet(db, db.ticket(id), adapters);
   }
+  const { quiet, extra = [] } = pending(db, id) ?? {};
   checkEnded(db, id);
-  return { checked: [...got.keys()], met, red: redOf(db, id, new Map([...got].filter(([n]) => !older.has(n)))) };
+  return { checked: [...got.keys()], met, red: quiet ? [] : redOf(db, id, new Map([...got].filter(([n]) => !older.has(n) && !extra.includes(n)))) };
 }
 
 const lastValue = (db, id, l) => { const v = db.checkIns(id, l.line).filter(x => x.value != null).at(-1)?.value; return v == null ? null : String(v); };
