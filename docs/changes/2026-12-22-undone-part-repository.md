@@ -1,0 +1,1 @@
+A part that a build with no repository of its own leaves undone is now filed in the repository of the tickets the part names, with no question to the owner. A part that names tickets of two repositories gives one ticket in each.
