@@ -1,0 +1,1 @@
+`POST /api/tickets/:id/lines/:line/check` no longer answers `checkIn`: on 200 the new manual check-in is the last of `proof.checkIns`, in the documented check-in form. A check on a line the outcome's pending check already holds answers 202 for a command proof too, and code reads nothing: that check reads the line and counts as usual.

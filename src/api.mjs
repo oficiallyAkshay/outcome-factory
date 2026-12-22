@@ -448,12 +448,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       db.wake();
       json(res, 200, proofLine(params));
     } },
-    // The owner's check of one proof now (src/proof-read.mjs checkNow): 200 with the manual check-in code read, 202 when the line is
-    // queued for the next tick's proof check run; 409 for no proof, met, locked, held, busy, a closed outcome, or a run read while the
+    // The owner's check of one proof now (src/proof-read.mjs checkNow): 200 when code read it (its manual check-in is the last of the
+    // proof view's), 202 when the line is queued for a proof check run; 409 for no proof, met, locked, held, busy, a closed outcome, or a run read while the
     // engine starts nothing (isPaused: the owner's pause, the capacity wait or the guard).
     { method: 'POST', path: '/api/tickets/:id/lines/:line/check', handler: async ({ params, res }) => {
       const { l } = lineOf(params), r = await checkNow(db, params.id, l, { paused: isPaused() });
-      json(res, r.read === 'code' ? 200 : 202, { read: r.read, ...(r.checkIn ? { checkIn: r.checkIn } : {}), proof: proofLine(params) });
+      json(res, r.read === 'code' ? 200 : 202, { read: r.read, proof: proofLine(params) });
     } },
     // An outcome's done report, its repositories marked private or not from GitHub (an hour's cache), its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache),
     // and its Work counts and building time read from the board, so a report saved before them shows them too.
