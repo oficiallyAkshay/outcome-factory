@@ -17,7 +17,7 @@ import { homedir } from 'node:os';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
-import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, leaveFar } from './cells.mjs';
+import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, leaveFar, cellJob, cellStopped } from './cells.mjs';
 import { browserEnv } from '../../src/signed-in-browser.mjs';
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
 
@@ -301,8 +301,13 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           let got = was ? { text: was.text, raw: was.text } : null, before = was?.before ?? null;
           if (!got) {
             before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
-            try { got = await call(`${sent}${away.bare ? homeNote() : remoteNote(away.branch)}`, opts); farWorked(db, runId); if (!away.host) farUp(db); }
+            // A job on a burst cell is open there until the call ends with the job over (./cells.mjs cellJob).
+            if (away.host) cellJob(db, runId, true);
+            try { got = await call(`${sent}${away.bare ? homeNote() : remoteNote(away.branch)}`, opts); farWorked(db, runId); if (away.host) cellJob(db, runId, false); else farUp(db); }
             catch (e) {
+              // Stopped here (a cancel, the step's limit): the job may still run on its cell, so the cell is not used again.
+              const stopped = !!away.host && !!(e?.aborted || e?.timedOut);
+              if (away.host && !stopped) cellJob(db, runId, false);
               // The job was not taken, or its burst cell went down: the run is placed again, and counts where it ends (src/burst.mjs).
               // A call the command does not accept (a brief it refuses) is refused again as it is: the step runs here at once and the
               // ticket's later runs stay here (src/place.mjs farLost).
@@ -326,6 +331,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
                   e.message = `the push of the other machine to the branch ${away.branch} was refused: the job rewrote the branch. The branch still holds ${tip.slice(0, 12)}, the commit the job started from, and a rewritten branch needs a force push, which the other machine never makes. The next try runs on this machine. ${e.message}`;
                 } else e.message = `the push of the other machine to the branch ${away.branch} was refused: the branch moved to ${tip.slice(0, 12)} while the job ran, and its commit ${mine ? mine.slice(0, 12) : '(not named)'} is not on it. ${e.message}`;
               }
+              if (stopped) cellStopped(db, runId, 'its job was stopped here and may still run there');
               throw e;
             }
           }

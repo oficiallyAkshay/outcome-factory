@@ -1,7 +1,7 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
 import { PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS } from './remote.mjs';
-import { CELL, LIMIT, LOST, FAR, SLOT } from '../../src/burst.mjs';
+import { CELL, LIMIT, LOST, FAR, SLOT, JOB } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
 
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
@@ -31,6 +31,30 @@ export const limitOf = (db, kind, fallback) => { const v = db.kv(`${LIMIT}${kind
 
 // The burst cells (adapters/agent/railway.mjs) the engine knows, each { id, state, url, startedAt, upAt, idleSince, run }.
 export const burstCells = db => db.kvKeys(CELL).map(k => { try { return JSON.parse(db.kv(k)); } catch { return null; } }).filter(Boolean);
+
+// A job sent to a burst cell is open there until its call ends with the job over (an answer, or a fault the job runner gave back).
+// The job runner's cancel reaches only the production host, never a cell: a job stopped here (a cancelled run, a step past its
+// limit) or one whose job process was killed keeps running on its cell, and the cell takes no other job (live, 2026-12-22: the next
+// job there was refused "at capacity", read as a cell that did not take the job). So such a cell takes no new run (src/place.mjs
+// freeCell) and stops on the next tick (adapters/agent/railway.mjs): Railway's removal ends the job. A new cell starts on demand.
+const cellAt = (db, runId) => { const at = String(placeOf(db, runId) ?? ''); return at.startsWith('burst:') ? at.slice('burst:'.length) : null; };
+export function cellJob(db, runId, open) {
+  const id = cellAt(db, runId);
+  if (id === null) return;
+  if (open) db.kv(`${JOB}${id}`, runId);
+  else if (db.kv(`${JOB}${id}`) === runId) db.kvDelete(`${JOB}${id}`);
+}
+// The step's job was stopped here while it ran on its cell: the cell is not used again, and the run is placed again.
+export function cellStopped(db, runId, why) {
+  const id = cellAt(db, runId);
+  if (id === null) return false;
+  const c = burstCells(db).find(x => x.id === id);
+  leaveFar(db, runId);
+  if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why }));
+  return true;
+}
+// Is the cell's job still open with no running run to wait for it? Then the cell is busy for good.
+export const jobLeft = (db, id, holder) => { const r = db.kv(`${JOB}${id}`); return r !== null && r !== holder; };
 
 // A step on the other machine or a burst cell that must go back to the queue, or null when the fault `e` is the step's own: the job
 // was not taken (remoteDown), or its burst cell went down while it held the run (LOST, adapters/agent/railway.mjs). The run loses its

@@ -14,6 +14,7 @@ export const LIMIT = 'cells:limit:'; // cells:limit:remote|burst: the owner's li
 export const WANT = 'burst:want'; // the tickets that waited for a burst cell on the last tick (src/controller.mjs)
 export const LOST = 'burst:lost:'; // burst:lost:<run id> = the cell that went down while it held the run (src/place.mjs farLost)
 export const FAR = 'burst:far:'; // burst:far:<run id>: the run took a remote cell (src/controller.mjs); read once at its end
+export const JOB = 'burst:job:'; // burst:job:<cell id> = the run whose job was sent to that cell and has not ended there (adapters/agent/cells.mjs cellJob)
 export const SLOT = 'burst:slot:'; // burst:slot:<run id>: the run took a burst cell (src/place.mjs takeCell); read once at its end
 export const NO_CELL = 'burst:no-cell'; // the alarm of a burst that closed because no cell started in it
 const DONE = 'burst:done', COUNT = 'burst:count', STREAK = 'burst:streak', AT = 'burst:at', OPEN = 'burst:open', ROW = 'burst:row:';

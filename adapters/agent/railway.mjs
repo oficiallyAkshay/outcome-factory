@@ -22,8 +22,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { guardedReader, mask } from '../../src/secrets.mjs';
 import { runTree } from '../exec.mjs';
-import { openBurst, closeBurst, cellStarted, CELL, WANT, LOST } from '../../src/burst.mjs';
-import { burstCells, limitOf } from './cells.mjs';
+import { openBurst, closeBurst, cellStarted, CELL, WANT, LOST, JOB } from '../../src/burst.mjs';
+import { burstCells, limitOf, jobLeft } from './cells.mjs';
 import { PLACE } from './remote.mjs';
 
 export const API = 'https://backboard.railway.com/graphql/v2';
@@ -121,6 +121,7 @@ async function stop(db, api, c, why, say) {
   try { gone = await api.gone(c.id); } catch (e) { say(`burst cell ${c.id} not read after its stop: ${e.message}`); }
   if (gone) {
     db.kvDelete(`${CELL}${c.id}`);
+    db.kvDelete(`${JOB}${c.id}`);
     if (db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.clearAlarm(`${LEAK}${c.id}`);
     say(`burst cell ${c.id} stopped (${why})`);
     return true;
@@ -188,6 +189,9 @@ export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_
       await halt({ ...c, state: 'dead' }, `it went down${run ? ` while it held ${run}` : ''}`);
     }
   }
+  // A cell whose job is still open with no run here to wait for it (the run ended while the job ran there) is busy for good: it
+  // stops, and its removal ends the job (./cells.mjs cellJob).
+  for (const c of all().filter(c => c.state === 'up' && !runOn.has(c.id) && jobLeft(db, c.id, null))) await halt({ ...c, state: 'dead' }, 'its run ended while its job still ran there');
   // Idle cells stop; a cell that holds a run is not idle.
   for (const c of all().filter(c => c.state === 'up')) {
     if (runOn.has(c.id)) { if (c.idleSince !== null || c.run !== runOn.get(c.id)) save(db, { ...c, idleSince: null, run: runOn.get(c.id) }); continue; }

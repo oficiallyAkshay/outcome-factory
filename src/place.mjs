@@ -5,7 +5,7 @@
 // (the machine total less the remote slots). With remote slots off every run is local and nothing here limits it.
 import { workingRuns, cancelled } from './router.mjs';
 import { PLACE, DOWN, DOWN_WHY, HERE, STAYS, optionalFlagIn } from '../adapters/agent/remote.mjs';
-import { burstCells, limitOf, placeOf, isAway, farLost } from '../adapters/agent/cells.mjs';
+import { burstCells, limitOf, placeOf, isAway, farLost, jobLeft } from '../adapters/agent/cells.mjs';
 import { openBurst, SIDE_JOBS, CELL, SLOT } from './burst.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 
@@ -69,10 +69,11 @@ const farOk = (db, ticket, remote, longestMs) => !(longestMs > remote.timeoutMin
 // A ticket that may take a burst cell: its repository is in remoteSlots.repos (a run with no repository never does).
 export const burstOk = (db, ticket, remote, longestMs = 0) => !!remote && farOk(db, ticket, remote, longestMs) && !!ticket?.repo && remote.repos.includes(ticket.repo);
 
-// A burst cell that is up and holds no run, or null.
+// A burst cell that is up and holds no run, or null. A cell whose last job is still open there (its run ended with the job running,
+// adapters/agent/cells.mjs cellJob) takes no job: it is busy until it stops.
 export function freeCell(db) {
   const held = new Set(cells(db).burst.map(r => String(placeOf(db, r.id)).slice('burst:'.length)));
-  return burstCells(db).find(c => c.state === 'up' && !held.has(c.id)) ?? null;
+  return burstCells(db).find(c => c.state === 'up' && !held.has(c.id) && !jobLeft(db, c.id, null)) ?? null;
 }
 
 // The run takes the free cell: its place names the cell, the cell is no longer idle, and its end counts as a burst cell's (SLOT). False when no cell is free.

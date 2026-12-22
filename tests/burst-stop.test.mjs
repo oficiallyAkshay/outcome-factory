@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { burstCells, takeCell, placeRun, farLost } from '../src/place.mjs';
-import { openBurst, burstTick, burstDone, WANT, LIMIT, FAR } from '../src/burst.mjs';
+import { cellJob } from '../adapters/agent/cells.mjs';
+import { openBurst, burstTick, burstDone, WANT, LIMIT, FAR, JOB } from '../src/burst.mjs';
 import { remoteOf, PLACE, DOWN } from '../adapters/agent/remote.mjs';
 import { standIn, world, TOKEN, RAILWAY } from './fixtures/railway-stand-in.mjs';
 
@@ -139,6 +140,33 @@ test('a cell that dies with a run puts the run back in the queue', async () => {
     assert.equal(w.db.kv(DOWN), null);
     await p.tick(w.db, w.burst);
     assert.ok(!burstCells(w.db).some(c => c.id === cell), 'and it is removed on the next tick');
+  } finally { await s.close(); }
+});
+
+test('a cell whose run ended while its job still ran there takes no new run, and stops on the next tick', async () => {
+  const s = await standIn();
+  try {
+    const w = world(), p = provider(s);
+    await started(w, p, 2);
+    busy(w.db, 'B1#1', 'B1');
+    const held = w.db.kv(`${PLACE}B1#1`).slice('burst:'.length);
+    cellJob(w.db, 'B1#1', true);
+    // The run is cancelled and its job process killed: the call never ends here, and the job runs on there.
+    w.db.moveRun('B1#1', ['running'], 'cancelled');
+    busy(w.db, 'B2#1', 'B2');
+    assert.notEqual(w.db.kv(`${PLACE}B2#1`), `burst:${held}`, 'the next run takes the other cell');
+    w.db.upsertTicket({ id: 'B3', source: 'test', job: 'build', repo: 'priv' });
+    assert.ok(w.db.startRun({ id: 'B3#1', ticket: 'B3', job: 'build', lane: 'x', owner: 'me' }));
+    assert.equal(takeCell(w.db, 'B3#1'), false, 'the busy cell is no free cell');
+    await p.tick(w.db, w.burst);
+    assert.ok(!burstCells(w.db).some(c => c.id === held), 'it stopped');
+    assert.ok(!s.services.has(held), 'and Railway removed it, which ends its job');
+    assert.equal(w.db.kv(`${JOB}${held}`), null);
+    // A job that ended there leaves its cell free.
+    cellJob(w.db, 'B2#1', true);
+    cellJob(w.db, 'B2#1', false);
+    await p.tick(w.db, w.burst);
+    assert.ok(burstCells(w.db).some(c => c.state === 'up' && c.run === 'B2#1'));
   } finally { await s.close(); }
 });
 
