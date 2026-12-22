@@ -1,6 +1,6 @@
 // A fake GitHub GraphQL API holding one repository's issues, for the GitHub Issues adapter's tests. It answers the calls the
 // adapter makes, with real-shaped rate-limit headers (x-ratelimit-reset in epoch seconds).
-export function fakeGithubIssues({ repo = 'o/r' } = {}) {
+export function fakeGithubIssues({ repo = 'o/r', label = 'for-of' } = {}) {
   const issues = [], labels = [], calls = [];
   let clock = 0, n = 0, limitNext = null;
   const at = () => new Date(Date.UTC(2026, 11, 1) + ++clock * 1000).toISOString();
@@ -8,7 +8,7 @@ export function fakeGithubIssues({ repo = 'o/r' } = {}) {
   const labelName = id => labels.find(l => l.id === id).name;
   const touch = i => { i.updatedAt = at(); };
   const node = i => i && ({ id: i.id, number: i.number, title: i.title, body: i.body, state: i.state, stateReason: i.stateReason, createdAt: i.createdAt, updatedAt: i.updatedAt,
-    labels: { nodes: i.labels.map(name => ({ name })) }, parent: i.parent ? { number: i.parent, repository: { nameWithOwner: repo } } : null,
+    labels: { nodes: i.labels.map(name => ({ name })) }, parent: i.parent ? { number: i.parent, repository: { nameWithOwner: repo }, labels: { nodes: find(i.parent).labels.map(name => ({ name })) } } : null,
     subIssues: { totalCount: issues.filter(c => c.parent === i.number).length },
     blockedBy: { nodes: i.blockedBy.map(b => ({ number: b, state: find(b).state })) }, comments: { nodes: i.comments } });
   // add: an issue as a person files it on GitHub.
@@ -51,13 +51,13 @@ export function fakeGithubIssues({ repo = 'o/r' } = {}) {
     try { return new Response(JSON.stringify({ data: answer(query, variables) }), { status: 200, headers }); }
     catch (e) { return new Response(JSON.stringify({ errors: [{ message: e.message }] }), { status: 200, headers }); }
   };
-  // The adapter's status names: Ready (open, labeled ready), Open, Closed, Not planned, Duplicate.
-  const statusOf = x => { const i = find(x); return i.state === 'CLOSED' ? { NOT_PLANNED: 'Not planned', DUPLICATE: 'Duplicate' }[i.stateReason] ?? 'Closed' : i.labels.includes('ready') ? 'Ready' : 'Open'; };
+  // The adapter's status names: Ready (open, with the start label), Open, Closed, Not planned, Duplicate.
+  const statusOf = x => { const i = find(x); return i.state === 'CLOSED' ? { NOT_PLANNED: 'Not planned', DUPLICATE: 'Duplicate' }[i.stateReason] ?? 'Closed' : i.labels.includes(label) ? 'Ready' : 'Open'; };
   function setStatus(x, name) {
     const i = find(x);
     i.state = ['Ready', 'Open'].includes(name) ? 'OPEN' : 'CLOSED';
     i.stateReason = { Closed: 'COMPLETED', 'Not planned': 'NOT_PLANNED', Duplicate: 'DUPLICATE' }[name] ?? null;
-    i.labels = i.labels.filter(l => l !== 'ready').concat(name === 'Ready' ? ['ready'] : []);
+    i.labels = i.labels.filter(l => l !== label).concat(name === 'Ready' ? [label] : []);
     touch(i);
   }
   return { fetchImpl, calls, issues, find, add, statusOf, setStatus, limit: reset => { limitNext = { reset }; } };

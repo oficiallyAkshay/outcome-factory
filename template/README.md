@@ -138,7 +138,7 @@ says `kind: "gate"`.
 | `tracker.email` | Jira only: the email of the account the API token belongs to. Or set `JIRA_EMAIL`. |
 | `tracker.issueType`, `tracker.subtaskType` | Jira only: the issue type of a new ticket (`Task`) and of a new ticket under a task (`Subtask`). |
 | `tracker.repo` | GitHub Issues only: `owner/name` of the repository whose issues are the tickets. |
-| `tracker.readyLabel` | GitHub Issues only: the label that starts an open issue. `ready` by default. |
+| `tracker.readyLabel` | GitHub Issues only: the label that brings an open issue onto the board and starts it. `for-of` by default. |
 | `tracker.team` | Linear: the team key, or a list of keys. One install then reads every listed team. GitHub Issues: the ticket id prefix (`GH` by default: issue 12 is `GH-12`). Jira: the project key. |
 | `tracker.teamRepos` | Linear, GitHub Issues and Jira: `{ "<team key>": "<repo name>" }`, the repository a build ticket with no `repo:` label lands in. An outcome never takes it. |
 | `tracker.skipTitles` | Linear only: title patterns (regular expressions) never built. A skipped child still holds its outcome's review; a closing ticket is a gate instead. |

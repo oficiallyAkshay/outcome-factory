@@ -1,4 +1,4 @@
-// The GitHub Issues tracker, end to end against a fake GitHub API: only an issue labeled `ready` starts; it is read, run and
+// The GitHub Issues tracker, end to end against a fake GitHub API: only an issue labeled `for-of` starts; an unlabeled one never enters the board; it is read, run and
 // closed. Parents are sub-issues, blockers are "blocked by" links, and the engine's words go out as comments that are never read.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,16 +21,15 @@ function board() {
   return { api, db, tracker, ran, turn };
 }
 
-test('an issue labeled ready is read, run and closed; an issue without the label is never started', async () => {
+test('an issue labeled for-of is read, run and closed; an issue without the label never becomes a ticket', async () => {
   const b = board();
-  b.api.add({ title: 'Fix the typo', body: 'In the README.', labels: ['ready'] });
+  b.api.add({ title: 'Fix the typo', body: 'In the README.', labels: ['for-of'] });
   b.api.add({ title: 'Someday: a dark theme' });
   for (let k = 0; k < 4; k++) await b.turn();
   assert.deepEqual(b.ran, ['GH-1']);
   assert.equal(b.db.ticket('GH-1').stage, 'done');
   assert.deepEqual([b.api.find(1).state, b.api.find(1).stateReason], ['CLOSED', 'COMPLETED']);
-  assert.equal(b.db.ticket('GH-2').intent, 'held');
-  assert.deepEqual(b.db.runsOf('GH-2'), [], 'never started');
+  assert.ok(!b.db.ticket('GH-2'), 'never a ticket');
   assert.equal(b.api.find(2).state, 'OPEN', 'never written');
   b.api.setStatus(2, 'Ready'); // a person adds the label
   for (let k = 0; k < 3; k++) await b.turn();
@@ -41,17 +40,48 @@ test('an issue labeled ready is read, run and closed; an issue without the label
 test('a sub-issue names its parent and a blocked-by link names its blocker; a parent is an outcome reviewed, never built', async () => {
   const api = fakeGithubIssues();
   const t = githubIssues({ apiKey: 'k', repo: 'o/r', team: 'GH', fetchImpl: api.fetchImpl });
-  api.add({ title: 'Parent: a goal', labels: ['ready'] });
-  api.add({ title: 'Blocker', labels: ['ready'], parent: 1 });
-  const c = api.add({ title: 'Child', labels: ['ready', 'repo:app'], parent: 1 });
+  api.add({ title: 'Parent: a goal', labels: ['for-of'] });
+  api.add({ title: 'Blocker', labels: ['for-of'], parent: 1 });
+  const c = api.add({ title: 'Child', labels: ['for-of', 'repo:app'], parent: 1 });
   c.blockedBy.push(2);
   api.setStatus(2, 'Closed');
   const by = Object.fromEntries((await t.pull()).map(e => [e.ticket, e.payload]));
   assert.deepEqual([by['GH-1'].job, by['GH-1'].parent, by['GH-1'].outcome], ['review', null, 'GH-1']);
   assert.deepEqual([by['GH-3'].parent, by['GH-3'].outcome, by['GH-3'].blockers, by['GH-3'].closedBlockers, by['GH-3'].repo, by['GH-3'].job], ['GH-1', 'GH-1', ['GH-2'], ['GH-2'], 'app', 'build']);
+  // An unlabeled sub-issue of a labeled outcome enters the board, held until it has the label; an unlabeled one elsewhere does not.
+  api.add({ title: 'Child a person filed', parent: 1 });
+  api.add({ title: 'Loose idea' });
+  const more = Object.fromEntries((await t.pull()).map(e => [e.ticket, e.payload]));
+  assert.equal(more['GH-4'].intent, 'held');
+  assert.equal(more['GH-5'], undefined);
   // An open outcome without the label is parked: a stop sign on its tree.
   api.setStatus(1, 'Open');
-  assert.equal((await t.pull()).find(e => e.ticket === 'GH-1').payload.signed, true);
+  const db = open(); db.upsertTicket({ id: 'GH-1', source: 'github-issues' }); // the engine holds it
+  assert.equal((await t.pull(db)).find(e => e.ticket === 'GH-1').payload.signed, true);
+});
+
+test('removing the label parks a ticket the engine holds; it stays on the board and is still read', async () => {
+  const api = fakeGithubIssues(), db = open();
+  const t = githubIssues({ apiKey: 'k', repo: 'o/r', fetchImpl: api.fetchImpl });
+  api.add({ title: 'Later: a dark theme', labels: ['for-of'] });
+  const first = (await t.pull(db)).find(e => e.ticket === 'GH-1');
+  assert.equal(first.payload.intent, 'open');
+  db.upsertTicket({ id: 'GH-1', source: 'github-issues' }); // the engine holds it
+  api.setStatus(1, 'Open'); // a person takes the label off
+  api.find(1).labels.push('stream:ui');
+  const after = (await t.pull(db)).find(e => e.ticket === 'GH-1');
+  assert.equal(after?.payload.intent, 'held', 'parked, not dropped');
+  assert.ok(after.payload.labels.includes('stream:ui'), 'still read');
+});
+
+test('a renamed label is the one that admits and starts an issue, and the engine files with it', async () => {
+  const api = fakeGithubIssues({ label: 'agent-go' });
+  const t = githubIssues({ apiKey: 'k', repo: 'o/r', fetchImpl: api.fetchImpl, readyLabel: 'agent-go' });
+  api.add({ title: 'A', labels: ['agent-go'] });
+  api.add({ title: 'B', labels: ['for-of'] });
+  assert.deepEqual((await t.pull()).map(e => [e.ticket, e.payload.intent]), [['GH-1', 'open']]);
+  const made = await t.create({ title: 'C', key: 'k:c' });
+  assert.ok(api.find(made.id).labels.includes('agent-go'));
 });
 
 test('closed as completed is done, as not planned or duplicate is cancelled', async () => {
@@ -59,14 +89,14 @@ test('closed as completed is done, as not planned or duplicate is cancelled', as
   const t = githubIssues({ apiKey: 'k', repo: 'o/r', team: 'GH', fetchImpl: api.fetchImpl });
   for (const s of ['Ready', 'Open', 'Closed', 'Not planned', 'Duplicate']) api.setStatus(api.add({ title: s }).number, s);
   const db = open();
-  for (const n of [4, 5]) db.upsertTicket({ id: `GH-${n}`, source: 'github-issues' }); // a whole read skips cancelled ones the engine never held
+  for (const n of [2, 3, 4, 5]) db.upsertTicket({ id: `GH-${n}`, source: 'github-issues' }); // a whole read skips unlabeled ones the engine never held
   const intents = (await t.pull(db)).map(e => e.payload.intent);
   assert.deepEqual(intents, ['open', 'held', 'closed', 'cancelled', 'cancelled']);
 });
 
 test('a stop posts its reason as a comment and closes the issue as not planned; the pull never asks for comments', async () => {
   const b = board();
-  b.api.add({ title: 'Do a thing', labels: ['ready'] });
+  b.api.add({ title: 'Do a thing', labels: ['for-of'] });
   b.db.upsertTicket({ id: 'GH-1', source: 'github-issues', job: 'build', intent: 'open' });
   b.db.addEntry({ ticket: 'GH-1', kind: 'finding', body: { error: 'the build broke', kind: 'fatal' } });
   b.db.addEntry({ ticket: 'GH-1', kind: 'stage', body: { stage: 'stopped' } });
@@ -86,7 +116,7 @@ test('a rate limit answer sets the retry time from the reset header, which GitHu
 });
 
 test('the config takes kind github-issues with a repository, and the engine builds the adapter from it', async () => {
-  const tracker = { kind: 'github-issues', repo: 'o/r', team: 'GH', readyLabel: 'ready' };
+  const tracker = { kind: 'github-issues', repo: 'o/r', team: 'GH', readyLabel: 'for-of' };
   assert.deepEqual(validate(SCHEMAS.config, { adapters: { tracker } }).filter(e => /tracker/.test(e.path)), []);
   const e = await buildEngine({ adapters: { tracker }, db: '/nonexistent/x.db', runbooks: {} });
   assert.equal(e.adapters.tracker.name, 'github-issues');
