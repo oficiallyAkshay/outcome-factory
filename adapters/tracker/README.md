@@ -3,7 +3,7 @@
 A tracker holds what a ticket **is**: its title, text, parent, blockers and order. The engine holds
 what a ticket **does**: its stage, lane, runs, questions and answers. A tracker adapter carries
 the first into the engine as events, and carries the engine's stage changes, questions and answers back out
-as comments. It never reads a comment: a question is answered in the app or in chat, never on the tracker. It never rewrites a ticket's title or text, except to tick a met Done-when line's checkbox and to write
+as comments. It never reads a comment as input: a question is answered in the app or in chat, never on the tracker. The one comment it shows is the newest one on a ticket a person parked while in progress (`lastComment`), quoted in the parked-tickets question. It never rewrites a ticket's title or text, except to tick a met Done-when line's checkbox and to write
 line keys: a key at the end of each Done-when line of an outcome, and the key of the line a child serves in its title. Before it writes a key it reads the ticket (`read`): a title or text changed in the tracker since the engine's copy is
 kept and pulled, never written over.
 
@@ -77,6 +77,7 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `pull()` | yes | Returns new events since the last pull (see below). Must be safe to call again: every event has a stable `key`, and the engine ignores a key it has seen. |
 | `attach(ticketId, { name, type, data })` | no | Uploads a file the person added in the app (`POST /api/tickets/:id/attachments`, src/attachments.mjs) to the ticket and returns its address in the tracker. Linear: `fileUpload`, the bytes put at the signed address (`putFile` in core.mjs), then `attachmentCreate`. Without it the file is kept in the engine only; the agent gets it either way. |
 | `comment(ticketId, text, key)` | yes | Posts a comment. `key` is a stable id: a repeat with the same key posts once. |
+| `lastComment(ticketId, since)` | no | The newest comment a person wrote on the ticket at or after `since` (ms), the engine's own marked comments left out: `{ text, at }`, or `null`. Shown in the parked-tickets question for a ticket parked by hand (`src/hand-park.mjs`); never read as an answer. Without it, the newest note on the board is shown. |
 | `deadline(ticketId, at)` | no | Sets the time (ms) at which the tracker itself marks the ticket late, with no engine running; `null` clears it. The engine sets it on each watched outcome to the time its next look counts as missed (`src/watch.mjs` `sendDeadlines`). Linear: the issue's SLA. |
 | `push(db)` | no | Sends what the engine did since the last push (stage changes, questions) back to the tracker. Returns how many entries it sent. |
 | `webhook(url, secret)` | no | Registers a webhook with the tracker. `serve` calls it when webhooks are set up. |

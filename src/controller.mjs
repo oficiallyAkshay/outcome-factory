@@ -3,6 +3,7 @@
 // renews its claim with a heartbeat, and writes its own end state. A run whose job died resumes at its first
 // unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
 import { unstick, unfiledPass } from './unstick.mjs';
+import { markHandPark } from './hand-park.mjs';
 import { reapJob } from './proc-start.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -11,7 +12,7 @@ import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
-import { placeRun, roomHere, cells, takeCell, burstOk, limitOf, longestAgentMs } from './place.mjs';
+import { placeRun, roomHere, cells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, FAR, WANT } from './burst.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
@@ -92,12 +93,13 @@ export function freeBytes(path) {
 
 export function createController(db, cfg) {
   let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
-    minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir), heatFile = null, heatRiseMs = HEAT_RISE_MS } = cfg;
+    minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir), heatFile = null, heatRiseMs = HEAT_RISE_MS, remoteMeter = null } = cfg;
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
   const bound = p => withDeadline(() => p, pol('callTimeout'), 'call');
   const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); };
   const proc = cfg.process ?? null;
   const live = new Map(); // run id -> { done: Promise, child? }
+  let farWas = null; // the other machine's last hold, logged when it changes
   const chores = new Map(); // event key -> the note being read
   const owner = cfg.owner ?? `controller:${process.pid}:${randomUUID().slice(0, 8)}`;
   let seq = 0;
@@ -125,7 +127,7 @@ export function createController(db, cfg) {
       // (a whole ticket row) states its intent by a stage that differs from the stored one.
       // A ticket the adapter refuses (such as two repo labels) is kept with no job; the reason is a finding, once.
       const { stage, refused, unmapped, ...rest } = p;
-      const { stage: before, parent: was } = db.ticket(p.id) ?? {};
+      const prior = db.ticket(p.id), { stage: before, parent: was } = prior ?? {};
       // A move to another parent can make the ticket's links, and those of the tickets under it, cross two outcomes (fixCrossings).
       if (before !== undefined && p.parent !== undefined && (p.parent ?? null) !== (was ?? null)) moved = true;
       const said = stage !== undefined && (p.intent === undefined || stage !== before);
@@ -144,6 +146,7 @@ export function createController(db, cfg) {
       }
       if (isOutcomeHead({ ...db.ticket(p.id), ...t }, runbooks)) createOutcome(db, t, { job: adapters.tracker?.parentJob });
       else db.upsertTicket(t);
+      markHandPark(db, p.id, prior); // a started ticket a person moved to Backlog: asked about after a day only (src/hand-park.mjs)
       if (refused) db.addEntry({ ticket: p.id, kind: 'finding', body: { error: refused }, key: `refused:${p.id}:${refused}` });
       if (unmapped) askStatus(p.id, ev.source, unmapped);
       // A stopped ticket the tracker moves to a state mapped to 'ready' starts again; an "In Progress" echo does not.
@@ -637,6 +640,12 @@ export function createController(db, cfg) {
     } else if (said) db.clearAlarm('engine:outage');
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it (its words are the pause reason)
     let wanted = 0; // the runs and tickets that wait for a cell and may take a burst cell: the cells to start (adapters/agent/railway.mjs)
+    // The other machine over its guard (remoteSlots.guard) takes no new run this tick; its running runs go on (src/place.mjs). A meter
+    // that hangs or fails holds nothing.
+    const far = adapters.agent?.remoteSlots ?? null;
+    const farHeld = far?.guard && remoteMeter ? remoteHold(await bound(Promise.resolve().then(remoteMeter)).catch(e => { log(`remote meter not read, nothing held: ${e.message ?? e}`); return null; }), far.guard, db.now()) : null;
+    if (farHeld !== farWas) log(farHeld ? 'the other machine is over its guard: no new run goes there' : 'the other machine is under its guard again');
+    farWas = farHeld;
     const heldRepos = new Set(); // a run held on a git fault in its own clone holds new starts in that repository only
     const dead = new Map(); // run id -> [ticket, why]: a run to go on that no plan will ever pick
     for (const r of db.runsIn('waiting')) {
@@ -650,7 +659,7 @@ export function createController(db, cfg) {
       // A run whose job the other machine did not take has no place (adapters/agent/cli.mjs): it is placed again, there or in a
       // free local cell, and waits while neither has room.
       const who = db.ticket(r.ticket) ?? { id: r.ticket };
-      const again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, who, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r) }) : 'kept';
+      const again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld }) : 'kept';
       if (!again) { if (burstOk(db, who, adapters.agent?.remoteSlots, longestOf(r))) wanted++; continue; }
       if (again === 'kept' && !localCell(r, held)) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
@@ -698,7 +707,7 @@ export function createController(db, cfg) {
     for (const { ticket, lane } of picks) {
       // With remote slots on, the run takes a cell: on the other machine, or here; with no free cell of its kind it waits (src/place.mjs).
       const longestMs = longestAgentMs(runbookOf(ticket.job), adapters.agent?.limitMs);
-      const where = placeRun(db, ticket, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total, longestMs });
+      const where = placeRun(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld });
       if (!where) { if (burstOk(db, ticket, adapters.agent?.remoteSlots, longestMs)) wanted++; continue; }
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
