@@ -127,7 +127,8 @@ const sent = (db, ticket, run) => db.entries(ticket, 'instruction').filter(x => 
 // The count step. Returns { checked, met, red }: red lists the proofs the count left red, for the why step (src/proof-why.mjs).
 export async function countProofs(db, run, ticket, outputs, adapters = {}, rules = {}) {
   const due = outputs.due ?? proofsDue(db, ticket), now = db.now(), id = ticket.id, coded = due.coded ?? [];
-  // A check the owner asked for (checkNow) stores manual check-ins: shown, never counted, no line closes and nothing is filed.
+  // A check the owner asked for (checkNow) stores manual check-ins: shown, never counted, no line closes and nothing is filed. Each is
+  // made when it was read, never at the time of the evidence it read, so the fresh reading is its line's newest check-in.
   const { quiet, extra = [], manual = false } = pending(db, id) ?? {};
   let got, refused = null;
   try { got = due.proofs.length ? readCheckIns(outputs.read, due.proofs, now) : new Map(); }
@@ -153,7 +154,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
       // A line locked while the run read (a build ticket filed under it) takes no check-in, unless its proof is read while locked
       // (src/proof-typed.mjs readsLocked): that check-in is stored and shown, and never counts until the lock opens.
       if (manual && lockOn(db, id, l).locked && !readsLocked(l.proof)) db.addCheckIns(id, n, [{ unread: true, reason: LOCKED, manual }]);
-      else if (!lockOn(db, id, l).locked || readsLocked(l.proof)) db.addCheckIns(id, n, [{ ...checkIn, source: asked, ...(old ? { made: Math.min(checkIn.made, l.mark.from) } : {}), ...(manual ? { manual } : {}) }]);
+      else if (!lockOn(db, id, l).locked || readsLocked(l.proof)) db.addCheckIns(id, n, [{ ...checkIn, source: asked, ...(old ? { made: Math.min(checkIn.made, l.mark.from) } : {}), ...(manual ? { manual, made: now } : {}) }]);
       if (!manual) noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read && !old ? method : null);
     }
   });
