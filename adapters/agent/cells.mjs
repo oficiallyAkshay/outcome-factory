@@ -1,6 +1,6 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
-import { PLACE, DOWN, DOWN_WHY, HERE } from './remote.mjs';
+import { PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW } from './remote.mjs';
 import { CELL, LIMIT, LOST, FAR } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
 
@@ -43,3 +43,20 @@ export function farUp(db) {
   db.clearAlarm(HOLDS);
   healed(db, 'remote-down');
 }
+
+// A job on the other machine that failed (exit 1, no answer): FAILS_IN_ROW of them in a row with the same words is a fault of that
+// machine, not of one ticket, so no new run is placed there for `downSec` and new runs still start here, as after a job not taken
+// (farLost). The failed run keeps its place and its step is tried again as before. Words are equal apart from the branch and the
+// numbers and ids in them. A refused push is its branch's fault and a burst cell is not that machine: neither counts.
+// The hold keeps its reason line as a job not taken does (remoteDownReason); it is no hold of farDown's count, whose alarm is for jobs not taken.
+export function farFailed(db, runId, e, downSec, branch = null) {
+  if (!e?.remote || e.pushRefused || String(placeOf(db, runId) ?? '').startsWith('burst:')) return;
+  const words = (branch ? String(e.message ?? e).split(branch).join('') : String(e.message ?? e)).replace(/\b[0-9a-f]{7,64}\b|\d+/gi, '#').slice(0, 300);
+  const was = (() => { try { return JSON.parse(db.kv(FAILS) ?? 'null'); } catch { return null; } })();
+  const n = was?.words === words ? was.n + 1 : 1;
+  db.kv(FAILS, JSON.stringify({ words, n }));
+  if (n >= FAILS_IN_ROW) { db.kv(DOWN, db.now() + downSec * 1000); db.kv(DOWN_WHY, `${n} jobs in a row failed there with the same words: ${String(e.message ?? e)}`.slice(0, 600)); }
+}
+
+// A job there that answered ends the row of failures.
+export const farWorked = (db, runId) => { if (!String(placeOf(db, runId) ?? '').startsWith('burst:')) db.kvDelete(FAILS); };

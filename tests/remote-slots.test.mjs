@@ -9,8 +9,8 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { placeRun, cellView, longestAgentMs } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { remoteCall, remoteOf, namedPictures, remoteNote, homeNote, PLACE, DOWN, HERE } from '../adapters/agent/remote.mjs';
-import { HOLDS } from '../adapters/agent/cells.mjs';
+import { remoteCall, remoteOf, namedPictures, remoteNote, homeNote, PLACE, DOWN, HERE, FAILS_IN_ROW } from '../adapters/agent/remote.mjs';
+import { farFailed, HOLDS } from '../adapters/agent/cells.mjs';
 import { seenFaults } from '../src/seen-build.mjs';
 import { pictured } from '../src/pictures.mjs';
 import { remember, forget, MASK } from '../src/secrets.mjs';
@@ -624,9 +624,48 @@ test('a job that fails there is a fault that waits, and the place is kept', asyn
   try {
     const e = await rig.go().catch(x => x);
     assert.equal(e.kind, 'transient');
-    assert.equal(e.remote, undefined);
+    assert.equal(e.remote, true, 'the fault of that job, not of this machine');
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote');
+    assert.equal(rig.db.kv(DOWN), null, 'one failed job holds no placement');
   } finally { rig.done(); }
+});
+
+test('jobs that fail there in a row with the same words: new runs stop going there and still start here, and a job that works ends the row', async () => {
+  const w = world(), rig = agentRig(w, 'fail');
+  const other = { id: 'T-2', repo: 'r' }, at = { remote: remoteOf({ cmd: w.cmd, slots: 2, repos: ['r'] }), total: 4 };
+  try {
+    for (let i = 1; i < FAILS_IN_ROW; i++) await rig.go().catch(x => x);
+    assert.equal(rig.db.kv(DOWN), null);
+    assert.equal(placeRun(rig.db, other, at), 'remote', 'under the count a new run still goes there');
+    // A job that works ends the row: the count starts again.
+    process.env.FAKE_MODE = 'ok';
+    assert.equal((await rig.go()).status, 'done');
+    process.env.FAKE_MODE = 'fail';
+    for (let i = 1; i < FAILS_IN_ROW; i++) await rig.go().catch(x => x);
+    assert.equal(rig.db.kv(DOWN), null, 'the earlier failures no longer count');
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.remote, true);
+    assert.equal(Number(rig.db.kv(DOWN)), rig.now() + 300_000);
+    assert.equal(placeRun(rig.db, other, at), 'local', 'a new run starts here, not there');
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the failed run keeps its place for its next try');
+  } finally { rig.done(); }
+});
+
+test('failures there with different words, or of a refused push, are no row: placements go on', () => {
+  const db = open(':memory:', { now: () => 1e12 });
+  const fault = (words, more = {}) => Object.assign(new Error(`the job on the other machine failed (exit 1): ${words}`), { kind: 'transient', remote: true, ...more });
+  for (const words of ['the model call failed', 'no room on the disk', 'the model call failed']) farFailed(db, 'T-1#1', fault(words), 300, 'of/T-1');
+  assert.equal(db.kv(DOWN), null, 'different words in between');
+  for (let i = 0; i < FAILS_IN_ROW + 1; i++) farFailed(db, 'T-1#1', fault('failed to push some refs', { pushRefused: true }), 300, 'of/T-1');
+  assert.equal(db.kv(DOWN), null, 'a refused push is its branch\'s fault');
+  // The same words from jobs of different tickets are equal: the branch and the numbers in them are not compared.
+  farFailed(db, 'T-1#1', fault('the model call failed'), 300, 'of/T-1');
+  for (let i = 2; i <= FAILS_IN_ROW; i++) farFailed(db, `T-${i}#1`, fault(`job ${i}00${i} on of/T-${i}: the model call failed`), 300, `of/T-${i}`);
+  assert.equal(db.kv(DOWN), null, 'the first of these had other words');
+  farFailed(db, 'T-9#1', fault('job 9009 on of/T-9: the model call failed'), 300, 'of/T-9');
+  assert.equal(Number(db.kv(DOWN)), 1e12 + 300_000);
+  assert.match(cellView(db, { remote: remoteOf({ cmd: ['job'], slots: 1, repos: ['r'] }), total: 2 }).remoteDownReason, /^3 jobs in a row failed there with the same words: .*the model call failed/);
+  assert.equal(db.kv(HOLDS), null, 'no hold for a job not taken is counted');
 });
 
 test('a branch that moved while the job ran: the job\'s commits land on top of it, and the commit already there stays', async () => {
