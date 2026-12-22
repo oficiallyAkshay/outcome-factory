@@ -2653,6 +2653,133 @@
         }
       }
     },
+    "/api/cells": {
+      "get": {
+        "summary": "The cells that runs take: each local cell and each remote cell (adapters.agent.remoteSlots), free or with its run and the step that runs now.",
+        "responses": {
+          "200": {
+            "description": "Local and remote cells.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "local",
+                    "remote"
+                  ],
+                  "properties": {
+                    "local": {
+                      "type": "array",
+                      "items": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "description": "null: the cell is free.",
+                        "properties": {
+                          "run": {
+                            "type": "string"
+                          },
+                          "ticket": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "repo": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "lane": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "step": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "The step that runs now."
+                          },
+                          "since": {
+                            "type": [
+                              "string",
+                              "integer",
+                              "null"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "remote": {
+                      "type": "array",
+                      "items": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "description": "null: the cell is free.",
+                        "properties": {
+                          "run": {
+                            "type": "string"
+                          },
+                          "ticket": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "repo": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "lane": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "step": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "The step that runs now."
+                          },
+                          "since": {
+                            "type": [
+                              "string",
+                              "integer",
+                              "null"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "remoteDownUntil": {
+                      "type": "integer",
+                      "description": "Set while no run is placed on the other machine: its last job was not taken. Milliseconds since 1970."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/lanes": {
       "get": {
         "summary": "The lanes and pools, with the slots each has and how many run now.",

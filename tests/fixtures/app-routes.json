@@ -2,6 +2,10 @@
   "routes": [
     {
       "method": "GET",
+      "path": "/api/cells"
+    },
+    {
+      "method": "GET",
       "path": "/api/config"
     },
     {

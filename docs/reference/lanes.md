@@ -13,3 +13,18 @@ Lists the lanes with their mode, slots and what each one takes (the repositories
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
+
+## Remote slots
+
+`adapters.agent.remoteSlots` lets some runs do their agent steps on another machine. It names one job-runner command and how many runs may be there at once:
+
+```json
+"agent": { "remoteSlots": { "cmd": ["poolshark"], "slots": 6, "repos": ["my-private-repo"], "timeoutMin": 120 } }
+```
+
+- `cmd`: the command and its first arguments. The engine calls `<cmd> run --kind judgment --repo <name> --branch <branch> --timeout <minutes>` with the prompt on stdin and reads the answer on stdout, and `<cmd> cancel <id>` to stop a job. Exit 0 is done; exit 2, 3 or 10 means the job never started; any other code is a failed job. `<name>` is the last part of the repository's remote address.
+- `slots`: the remote cells. The local cells are the machine total less this number.
+- `repos`: the repositories (their names in `adapters.repos`) whose runs may go there. List only private repositories: the check for private words does not run on the other machine.
+- `timeoutMin`: the longest job the command accepts (default 120). `downSec`: how long no run is placed there after a job that was not taken (default 300).
+
+A new run of a listed repository takes a remote cell while one is free, else a local cell. Before each agent step the engine pushes the ticket branch; the command runs the agent in its own checkout of that branch and pushes its commits; the engine then fast-forwards the run's worktree, so the checks, the push and the pull request work as for a local run. A step with 1Password items, or with edits no commit holds, runs on this machine. A remote step starts a fresh agent session each time, and shows no live steps, cost or model. A job that was not taken frees the run's place, and the engine places the run again in any free cell. A stop cancels the job on the other machine. `GET /api/cells` lists every cell with its run and step.
