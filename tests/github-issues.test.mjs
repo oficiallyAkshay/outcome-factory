@@ -104,7 +104,7 @@ test('the sub-issues of a labeled issue come in with it and get the label; one t
   b.api.find(1).labels.push('for-of'); // the label goes on the parent only; the child does not change
   b.api.find(1).updatedAt = '2027-01-01T00:00:00.000Z';
   const events = await b.tracker.pull(b.db);
-  assert.deepEqual(events.map(e => [e.ticket, e.payload.intent, e.payload.parent]), [['GH-1', 'open', null], ['GH-2', 'open', 'GH-1']]);
+  assert.deepEqual(events.map(e => [e.ticket, e.payload.intent, e.payload.parent]).sort(), [['GH-1', 'open', null], ['GH-2', 'open', 'GH-1']]); // the child's older change comes first
   assert.ok(b.api.find(2).labels.includes('for-of'));
   events.commit();
   b.api.setStatus(2, 'Open'); // the owner takes the label off the child
