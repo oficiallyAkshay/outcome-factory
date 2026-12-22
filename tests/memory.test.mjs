@@ -82,3 +82,59 @@ test('memory reads the live tree through ps and launchctl, with no app when serv
   assert.equal(kib(g, 'app window'), undefined);
   assert.deepEqual(calls, ['ps']);
 });
+
+// The memory log and the two numbers read from it.
+import { mkdtempSync, readFileSync as readF, writeFileSync as writeF } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { reading, append, mark, readLog, windowMax, overheadMax, KEEP_MS } from '../src/memory-log.mjs';
+
+const H = 3600_000, NOW = 1_800_000_000_000;
+const rowsOf = (hours, jobs, web, rest = 100) => Array.from({ length: hours * 12 + 1 }, (_, i) => ({ t: NOW - (hours * H) + i * 300_000, jobs, agents: 5, parts: { 'app web view': web, serve: rest } }));
+
+test('reading sums the parts by name in bytes and keeps agents apart', () => {
+  const r = reading(groupMemory(parsePs(PS), { serve: 200, web: [110, 111] }), 5);
+  assert.equal(r.jobs, 2);
+  assert.equal(r.parts['app web view'], (102400 + 10240) * 1024);
+  assert.equal(r.parts.serve, 307200 * 1024);
+  assert.ok(r.agents >= 256000 * 1024 && !('agent (claude)' in r.parts));
+});
+
+test('window prints the highest web view of the last 24 hours', () => {
+  const rows = rowsOf(22, 1, 500); rows[40].parts['app web view'] = 900;
+  assert.equal(windowMax(rows, NOW), 900);
+});
+
+test('under 20 hours of readings each prints an error and no number', () => {
+  const rows = rowsOf(10, 9, 500);
+  assert.throws(() => windowMax(rows, NOW), /at least 20/);
+  assert.throws(() => overheadMax(rows, NOW), /at least 20/);
+  assert.throws(() => windowMax([], NOW), /at least 20/);
+});
+
+test('overhead reads only readings with eight or more jobs and errors with none', () => {
+  const rows = rowsOf(22, 3, 500);
+  assert.throws(() => overheadMax(rows, NOW), /8 or more jobs/);
+  rows[5].jobs = 8; rows[5].parts.serve = 7000;
+  rows[6].jobs = 7; rows[6].parts.serve = 99999;
+  assert.equal(overheadMax(rows, NOW), 7500);
+});
+
+test('overhead looks back to the last switch: a switch 5 hours ago leaves too little to read', () => {
+  const rows = rowsOf(30, 9, 500); rows[10].parts.serve = 50000;
+  const sw = [...rows, { t: NOW - 5 * H, mark: 'x' }].sort((a, b) => a.t - b.t);
+  assert.throws(() => overheadMax(sw, NOW), /at least 20/);
+  assert.equal(overheadMax([...rows, { t: NOW - 25 * H, mark: 'x' }], NOW), 600); // the 50000 reading is before the switch
+  assert.equal(overheadMax(rows, NOW), 50500); // no switch: 7 days back
+});
+
+test('the log appends, keeps 14 days and stays small', () => {
+  const f = join(mkdtempSync(join(tmpdir(), 'ml-')), 'memory-log.jsonl');
+  writeF(f, `${JSON.stringify({ t: NOW - KEEP_MS - 1, jobs: 0, parts: {} })}\nnot json\n`);
+  append(f, { t: NOW, jobs: 1, agents: 0, parts: { serve: 1 } }, NOW);
+  mark(f, 'cut', NOW + 1);
+  const rows = readLog(f);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].mark, 'cut');
+  assert.ok(readF(f, 'utf8').length < 300);
+});
