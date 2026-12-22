@@ -144,7 +144,7 @@ export function builtins(adapters, rules = {}) {
     },
     'github.pr.open': async ({ db, run, ticket, outputs, step }) => {
       if (noPr(outputs)) return NO_CHANGE;
-      const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
+      const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `${Object.values(outputs).some(v => v?.lookAfter) ? 'Part of' : 'Closes'} ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge; a build that looks again after the merge closes at that look */, base: step.base };
       // Its kind, from the agent's result: the gate check fails a pull request without one, and the release sets the version from it.
       const kind = Object.values(outputs).findLast(v => v?.prKind)?.prKind;
       // A feature's note, in lines the gate check (scripts/pr-kind.mjs) and the release read by pull request.
