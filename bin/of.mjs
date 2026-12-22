@@ -16,7 +16,7 @@ import { createController, verdictFiles } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { createMeters } from '../src/meters.mjs';
 import { schedule, noLineStatus } from '../src/router.mjs';
-import { openBurst, stopBurst, startBurst, burstStopped, burstOf, burstStreak, burstDone } from '../src/burst.mjs';
+import { openBurst, stopBurst, startBurst, burstStopped, burstOf, burstDone } from '../src/burst.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { opReader } from '../src/secrets.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
@@ -466,12 +466,11 @@ const commands = {
     const failing = Object.entries(tracker ?? {}).filter(([, v]) => v.error).map(([c, v]) => `tracker ${c} failing x${v.failures}: ${v.error} (last ok ${v.ok ? new Date(v.ok).toISOString() : 'never'})`);
     const faults = engineFaults(cfg.db), age = tickAge(db);
     const line = engine ? `engine ${engine.url} pid ${engine.pid} version ${engine.version} since ${engine.startedAt}` : 'engine not running';
-    // A burst of more cells (adapters.agent.burst, src/burst.mjs): the open one, or why it is stopped, and the streak of
-    // production remote runs in a row that ended well, and the runs that ended done on a burst cell
-    // ({ streak, open, stopped, cellDone: { count, last } } in --json).
-    const burstOn = !!cfg.adapters?.agent?.burst, shown = burstOn ? openBurst(db) : null, burst = burstOn ? { streak: burstStreak(db), open: shown, stopped: burstStopped(db), cellDone: burstDone(db) } : null;
+    // A burst of more cells (adapters.agent.burst, src/burst.mjs): the open one, or why it is stopped, and the runs that ended done on a
+    // burst cell ({ open, stopped, cellDone: { count, last } } in --json).
+    const burstOn = !!cfg.adapters?.agent?.burst, shown = burstOn ? openBurst(db) : null, burst = burstOn ? { open: shown, stopped: burstStopped(db), cellDone: burstDone(db) } : null;
     const burstLine = !burstOn ? [] : [shown ? `burst ${shown.state}: ${shown.cells} cells asked, ${shown.running} running, opened ${new Date(shown.openedAt).toISOString()}`
-      : burst.stopped ? `burst: stopped (${burst.stopped}); outcome-factory burst start starts it again` : 'burst: none open', `burst streak: ${burst.streak} remote runs in a row ended done`, `burst cells: ${burst.cellDone.count} runs ended done on a burst cell${burst.cellDone.last.length ? ` (last ${burst.cellDone.last.at(-1)})` : ''}`];
+      : burst.stopped ? `burst: stopped (${burst.stopped}); outcome-factory burst start starts it again` : 'burst: none open', `burst cells: ${burst.cellDone.count} runs ended done on a burst cell${burst.cellDone.last.length ? ` (last ${burst.cellDone.last.at(-1)})` : ''}`];
     console.log(o.json ? JSON.stringify({ engine, paused: cfg.paused, stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, noLine, ...(tracker && { tracker }), ...(burstOn && { burst }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${total} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...(cfg.paused ? ['paused: no job starts until the pause is lifted'] : []), ...failing, ...faults.map(f => `fault: ${f}`), ...burstLine, ...noLine].join('\n'));
   },
   // The owner's off switch for a burst (docs/reference/burst.md): the open burst closes and every Railway cell stops now, a busy one

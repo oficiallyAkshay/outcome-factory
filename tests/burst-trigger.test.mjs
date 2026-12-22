@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { burstOf, burstTick, burstStreak, burstStopped, openBurst, closeBurst, stopBurst, startBurst, cellStarted, FAR, SLOT } from '../src/burst.mjs';
+import { burstOf, burstTick, burstDone, burstStopped, openBurst, closeBurst, stopBurst, startBurst, cellStarted, SLOT } from '../src/burst.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -16,13 +16,12 @@ function rig(settings = {}) {
   let t = 1e12, n = 0;
   const db = open(':memory:', { now: () => t });
   const burst = burstOf(settings, t);
-  // One run that ends: far (it took a remote cell), its end state and its job; a build pushed its branch unless pushed is false.
-  const end = ({ far = true, state = 'done', job = 'build', pushed = true } = {}) => {
+  // One run that ends: cell (the burst cell it took, or none), its end state and its job.
+  const end = ({ cell = null, state = 'done', job = 'build' } = {}) => {
     const id = `T-${++n}`, run = `${id}#1`;
     db.upsertTicket({ id, source: 'test', job, repo: 'priv' });
     assert.ok(db.startRun({ id: run, ticket: id, job, lane: 'x', owner: 'me' }));
-    if (far) db.kv(`${FAR}${run}`, 1);
-    if (job === 'build') db.setStep(run, 'push', 'done', pushed ? `of/${id}` : 'no-change');
+    if (cell) db.kv(`${SLOT}${run}`, cell);
     t += 1000;
     assert.ok(db.moveRun(run, ['running'], state));
     t += 1000;
@@ -42,7 +41,7 @@ test('with a burst block and no finished run, the first tick opens one burst', (
   assert.equal(r.opened().length, 1, 'the event burst-opened is raised once');
   assert.equal(r.opened()[0].payload.cells, 4);
   // Runs that end, well or not, open no second burst and close nothing.
-  for (const how of [{}, { state: 'failed' }, { far: false }, { job: 'filing' }, {}]) assert.equal(r.end(how).id, b.id);
+  for (const how of [{}, { state: 'failed' }, { cell: 'svc-1' }, { job: 'filing' }, {}]) assert.equal(r.end(how).id, b.id);
   assert.equal(r.opened().length, 1);
   // An `after` left in a block from an earlier version is not read.
   assert.equal('after' in burstOf({ after: 5 }, r.now()), false);
@@ -63,25 +62,15 @@ test('a time with no cell does not close the burst', () => {
   assert.equal(r.db.alarms().length, 0);
 });
 
-test('the streak counts done remote runs in a row; a failed, stopped or local run, a side job and an unpushed build set it back', () => {
+test('no count of runs is kept: only the runs that ended done on a burst cell are read, and the rows of the old count go', () => {
   const r = rig();
   r.db.kv('burst:at', `${r.now() - 1}:0`);
-  for (let i = 0; i < 4; i++) r.end();
-  assert.equal(burstStreak(r.db), 4);
-  for (const how of [{ state: 'failed' }, { state: 'cancelled' }, { far: false }, { job: 'filing' }, { pushed: false }]) {
-    r.end();
-    assert.ok(burstStreak(r.db) >= 1);
-    r.end(how);
-    assert.equal(burstStreak(r.db), 0, JSON.stringify(how));
-  }
-  r.end({ job: 'review' });
-  assert.equal(burstStreak(r.db), 1, 'a run of another job needs no push');
-  // A run still working counts for nothing.
-  r.db.upsertTicket({ id: 'W-1', source: 'test', job: 'build', repo: 'priv' });
-  assert.ok(r.db.startRun({ id: 'W-1#1', ticket: 'W-1', job: 'build', lane: 'x', owner: 'me' }));
-  r.db.kv(`${FAR}W-1#1`, 1);
-  burstTick(r.db, r.burst);
-  assert.equal(burstStreak(r.db), 1);
+  r.db.kv('burst:streak', 4);
+  r.db.kv('burst:far:X-1#1', 1);
+  for (const how of [{}, { state: 'failed' }, { cell: 'svc-1' }, { cell: 'svc-1', state: 'failed' }, { cell: 'svc-2' }]) r.end(how);
+  assert.deepEqual(burstDone(r.db), { count: 2, last: ['T-3#1', 'T-5#1'] });
+  assert.deepEqual(r.db.kvKeys('burst:streak'), []);
+  assert.deepEqual(r.db.kvKeys('burst:far:'), []);
 });
 
 test('a burst closes at endsAt and none opens after it', () => {
@@ -119,7 +108,7 @@ test('a stopped burst stays stopped until the owner starts it again', () => {
   assert.equal(burstTick(r.db, r.burst).id, next.id);
 });
 
-test('status --json reports the open burst, why it is stopped, burst.streak and burst.cellDone', () => {
+test('status --json reports the open burst, why it is stopped and burst.cellDone, and no count of runs in a row', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   cpSync(join(root, 'template'), dir, { recursive: true });
   const f = join(dir, 'outcome-factory.json'), cfg = JSON.parse(readFileSync(f, 'utf8'));
@@ -136,7 +125,6 @@ test('status --json reports the open burst, why it is stopped, burst.streak and 
     const id = `T-${++n}`, run = `${id}#1`;
     db.upsertTicket({ id, source: 'test', job: 'build', repo: 'priv' });
     db.startRun({ id: run, ticket: id, job: 'build', lane: 'x', owner: 'me' });
-    db.kv(`${FAR}${run}`, 1);
     db.setStep(run, 'push', 'done', `of/${id}`);
     t += 1000; db.moveRun(run, ['running'], 'done'); t += 1000;
     burstTick(db, settings);
@@ -144,15 +132,16 @@ test('status --json reports the open burst, why it is stopped, burst.streak and 
   end(); end();
   db.raw.close();
   const first = status();
-  assert.deepEqual({ ...first, open: first.open.state }, { streak: 2, open: 'starting', stopped: null, cellDone: { count: 0, last: [] } });
-  assert.equal('count' in first || 'after' in first, false, 'no count of runs is reported');
+  assert.deepEqual({ ...first, open: first.open.state }, { open: 'starting', stopped: null, cellDone: { count: 0, last: [] } });
+  assert.equal('streak' in first || 'count' in first || 'after' in first, false, 'no count of runs is reported');
   db = open(join(dir, 'state/work.db'), { now: () => t });
   stopBurst(db, 'by hand');
   for (let i = 0; i < 4; i++) end();
   db.raw.close();
   const s = status();
-  assert.deepEqual([s.streak, s.open, s.stopped], [6, null, 'by hand'], 'a stopped burst names why');
-  assert.match(text(), /burst: stopped \(by hand\); outcome-factory burst start starts it again\nburst streak: 6 remote runs in a row ended done/);
+  assert.deepEqual([s.open, s.stopped], [null, 'by hand'], 'a stopped burst names why');
+  assert.match(text(), /burst: stopped \(by hand\); outcome-factory burst start starts it again\nburst cells: 0 runs ended done on a burst cell/);
+  assert.doesNotMatch(text(), /streak|in a row/);
   db = open(join(dir, 'state/work.db'), { now: () => t });
   startBurst(db);
   burstTick(db, settings);

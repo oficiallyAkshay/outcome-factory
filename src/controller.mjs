@@ -13,7 +13,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, roomHere, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
-import { burstTick, openBurst, FAR, WANT } from './burst.mjs';
+import { burstTick, openBurst, WANT } from './burst.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
@@ -672,7 +672,7 @@ export function createController(db, cfg) {
       if (!again) { if (burstOk(db, who, adapters.agent?.remoteSlots, longestOf(r))) wanted++; continue; }
       if (again === 'kept' && !localCell(r, held)) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
-      if (again === 'remote') { db.kv(`${PLACE}${r.id}`, 'remote'); if (adapters.agent?.burst) db.kv(`${FAR}${r.id}`, 1); }
+      if (again === 'remote') db.kv(`${PLACE}${r.id}`, 'remote');
       if (again === 'burst') takeCell(db, r.id);
       saidResume(r, 'waiting');
       launch(r.id); started++;
@@ -724,7 +724,7 @@ export function createController(db, cfg) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job) })) return false;
-        if (where === 'remote') { db.kv(`${PLACE}${runId}`, 'remote'); if (adapters.agent?.burst) db.kv(`${FAR}${runId}`, 1); }
+        if (where === 'remote') db.kv(`${PLACE}${runId}`, 'remote');
         if (where === 'burst') takeCell(db, runId); // placeRun saw the cell free, in this same pass
         db.upsertTicket({ id: ticket.id, source: ticket.source, lane });
         return true;
