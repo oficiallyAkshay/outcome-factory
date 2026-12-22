@@ -49,5 +49,23 @@ const ASKS = [
 const unquoted = s => String(s ?? '').replace(/^##\s*Today\b[\s\S]*?(?=^##\s|(?![\s\S]))/gim, '').replace(/^\s*>.*$/gm, ' ').replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g, ' ');
 export const asksOwner = t => ASKS.some(re => re.test(unquoted(`${t?.title ?? ''}\n${t?.body ?? ''}`)));
 
+// Does an audit's own text rule that the owner gets no pick ("The owner gets no pick for this audit (ruled 2026-12-22): fix every
+// finding", "Owner review: no")? Such an audit is not for his look, whatever its role record or its parent says: a round filed with
+// the owner-review role asked him "Merge it?" for code, docs and tests with no picture. A change of it that shows a new look still
+// asks, with its pictures (src/steps.mjs ownerYes). Quoted text and the "## Today" part do not rule, as in asksOwner. Pure.
+const NO_PICK = [
+  /^\s*Owner review:\s*no\b/im,
+  /\b(?:the owner|he) gets no pick\b/i,
+  /\bno pick (?:for|by|from) (?:the owner|him)\b/i,
+  /\bno owner pick\b/i,
+  /\b(?:the owner|he) (?:does not|is not asked to|never) picks?\b/i,
+];
+export const rulesNoPick = t => { const s = unquoted(`${t?.title ?? ''}\n${t?.body ?? ''}`); return /\baudit/i.test(s) && NO_PICK.some(re => re.test(s)); };
+// Is this ticket kept from the owner-review role? Its own text rules no pick, or its parent's does (a schedule files the next round
+// of an audit from its parent) and its own text does not ask the owner.
+export const noPick = (t, parent = null) => rulesNoPick(t) || (rulesNoPick(parent) && !asksOwner(t));
+
 // The roles a ticket carries: its role record's, plus owner-review when its text asks the owner (asksOwner). A gate gets none.
-export const withAsked = (roles = [], t) => roles.includes('owner-review') || t?.kind === 'gate' || !asksOwner(t) ? roles : [...roles, 'owner-review'];
+// An audit ruled no pick (noPick) loses owner-review, also from its record.
+export const withAsked = (roles = [], t, parent = null) => noPick(t, parent) ? roles.filter(r => r !== 'owner-review')
+  : roles.includes('owner-review') || t?.kind === 'gate' || !asksOwner(t) ? roles : [...roles, 'owner-review'];

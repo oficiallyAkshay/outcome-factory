@@ -163,3 +163,8 @@ Every ticket the engine files by itself (a review's fix, a proof or watch fix, a
 role, kept by the engine and shown in the tracker, and names the Done-when line it serves. The filing check counts only the
 tickets a session filed, so an engine ticket never fills an empty line. A review files its fix tickets only on an outcome that
 passes the filing check.
+
+An audit whose text rules that the owner gets no pick ("The owner gets no pick for this audit", or a line `Owner review: no`) does
+not carry the `owner-review` role, whatever its role record says. A round filed under it, by a schedule or by the engine, does not
+take the role either, unless its own text asks the owner. Its pull request merges with no question when it names no picture, and
+the ticket gets a note that says why. A change that names a picture of a new look still asks him, with the pictures.
