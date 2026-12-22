@@ -26,6 +26,7 @@ import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey,
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
+import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -173,6 +174,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       }
       retryInstruction(db, { ticket: ticket.id, run, sid, failure, where: said.where }); // names the fault, and opens fresh send-backs
       db.setStep(run, sid, 'redo'); // its retry and cut-off counts start again
+      prior = db.step(run, sid);
+    }
+    // A step held because its repository is archived (src/archived-wait.mjs) looks again: it stays held while GitHub says archived.
+    if (prior?.state === 'waiting' && prior.output?.archived) {
+      const hub = (() => { try { return adapters.githubFor?.(ticket) ?? adapters.github; } catch { return null; } })();
+      if (await stillArchived(hub)) { db.setStep(run, sid, 'waiting', { ...prior.output, until: archivedUntil(db) }); return { state: 'waiting', step: sid, archived: true }; }
+      db.setStep(run, sid, 'redo');
       prior = db.step(run, sid);
     }
     // The once-only send-backs of this try (src/diagnose.mjs retryTag): each "Try again" of the owner gives them once more.
@@ -861,6 +869,7 @@ const ONE_COMMIT = 'Make this branch one commit on top of the newest main with t
 // Null when it cannot act (an owner's cause, no tracker or no outcome to file in): the caller asks him.
 async function actOn(db, { ticket, run, sid, error, runbook, found }, adapters, rules) {
   if (found.where === 'owner') return null;
+  if (found.where === 'archived') return holdArchived(db, { ticket, run, sid, error });
   if (found.where === 'rebase') {
     const step = runbook.steps.find(s => `${runbook.id}/${s.id}` === sid);
     const to = step && (step.onConflict ?? runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent')?.id);

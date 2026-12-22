@@ -326,3 +326,55 @@ test('with no outcome to file engine fixes in, an engine cause asks, with the ca
   await executeRun(db, run, { runbooks: { build }, adapters: { tracker: local({ db }), agent: { run: async () => { throw lacks(); } } } });
   assert.match(db.openQuestion('N-1').body.body, /Cause: The seen-build send-back is given once/);
 });
+
+// The run record of an outcome's look on a repository that was archived on GitHub: the step's push was refused with a 403. It ran
+// again 3 times as a fault with no cause found, then filed an engine fix with the cause "unknown".
+const ARCHIVED = "git exited 128: remote: This repository was archived so it is read-only.\nfatal: unable to access 'https://github.com/someone/old-tool.git/': The requested URL returned error: 403";
+const look = { id: 'review', steps: [{ id: 'review', kind: 'agent', index: 'review.md' }] };
+
+test('a look refused because its repository is archived is held with that reason: no retry, no fix ticket, no question', async () => {
+  const db = board();
+  db.upsertTicket({ id: 'A-1', source: 'local', title: 'An audit round', job: 'review', parent: 'O-1', outcome: 'O-1' });
+  const run = 'A-1#1';
+  assert.ok(db.startRun({ id: run, ticket: 'A-1', job: 'review', runbook: bundleOf({ review: look }, 'review') }));
+  let ran = 0;
+  const engine = { runbooks: { review: look }, rules, adapters: { tracker: local({ db }), agent: { run: async () => { ran++; throw Object.assign(new Error(ARCHIVED), { kind: 'fatal' }); } } } };
+  const res = await executeRun(db, run, engine);
+  assert.equal(res.archived, true, JSON.stringify(res));
+  assert.equal(db.run(run).state, 'waiting');
+  assert.equal(db.keyed(`unknown:${run}:`).length, 0, 'no retry as a fault with no cause found');
+  assert.equal(db.tickets().filter(t => /^Fix the engine fault/.test(t.title ?? '')).length, 0, 'no engine fix ticket');
+  assert.equal(db.entries('A-1', 'question').length, 0, 'no question to the owner');
+  assert.equal(ran, 1);
+  assert.match(explainer(db, layoutOf([{ id: 'all', catchAll: true, slots: 1 }]))(db.ticket('A-1')), /its repository is archived/);
+});
+
+test('a build on an archived repository is held with that reason, with no retry and no fix ticket, and starts again by itself once it is open', async () => {
+  const db = board();
+  const ship = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'push', kind: 'code', run: 'push' }] };
+  db.upsertTicket({ id: 'B-1', source: 'local', title: 'B-1', job: 'build', parent: 'O-1', outcome: 'O-1' });
+  const run = 'B-1#1';
+  assert.ok(db.startRun({ id: run, ticket: 'B-1', job: 'build', runbook: bundleOf({ build: ship }, 'build') }));
+  let archived = true, made = 0, pushes = 0;
+  const engine = { runbooks: { build: ship }, rules, code: { push: () => { pushes++; if (archived) throw Object.assign(new Error(`push of of/B-1 failed: ${ARCHIVED}`), { kind: 'fatal' }); return 'of/B-1'; } },
+    adapters: { tracker: local({ db }), github: { archived: async () => archived }, agent: { run: async () => { made++; return { status: 'done', result: 'built' }; } } } };
+  const res = await executeRun(db, run, engine);
+  assert.equal(res.archived, true, JSON.stringify(res));
+  const card = () => explainer(db, layoutOf([{ id: 'all', catchAll: true, slots: 1 }]))(db.ticket('B-1'));
+  assert.match(card(), /held: its repository is archived/);
+  assert.equal(db.keyed(`unknown:${run}:`).length, 0, 'no retry');
+  assert.equal(db.tickets().filter(t => /^Fix the engine fault/.test(t.title ?? '')).length, 0, 'no fix ticket');
+  assert.equal(db.entries('B-1', 'question').length, 0, 'no question');
+  assert.equal(db.waitingStep(run).output.until.recheck, false, 'only the hourly look ends the hold');
+  // Still archived at the next look: it stays held and pushes nothing.
+  again(db, run);
+  assert.equal((await executeRun(db, run, engine)).archived, true);
+  assert.equal(pushes, 1, 'no push while it is archived');
+  // Open again: the step runs again by itself and the build goes on.
+  archived = false;
+  again(db, run);
+  const after = await executeRun(db, run, engine);
+  assert.equal(after.state, 'done', JSON.stringify(after));
+  assert.equal(pushes, 2);
+  assert.equal(made, 1, 'the build is not made again');
+});

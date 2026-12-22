@@ -51,7 +51,8 @@ export const isMergeRefusal = e => /\((mergePullRequest|enablePullRequestAutoMer
 // A GraphQL error (GitHub's or Linear's) is the server's own fault unless it names a thing that is not there, or refuses one merge.
 const isGraphqlFault = e => /GraphQL/i.test(msg(e)) && !isMergeRefusal(e) && !/could not resolve to|not found|not exist|forbidden|unauthori[sz]ed|permission|invalid|validation/i.test(msg(e));
 
-export const isShortFault = e => !!e && (!!e.timedOut || isRateFault(e) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
+// A refusal for an archived repository is never short: no try clears it (src/archived-wait.mjs holds the step).
+export const isShortFault = e => !!e && !ARCHIVED_TEXT.test(msg(e)) && (!!e.timedOut || isRateFault(e) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
 
 // A git lock in one clone (a ref or config lock another git process holds) is that repository's own fault: it holds new
 // starts in that repository only, whatever words of the failed command surround it (live: a fetch's "cannot lock ref").
