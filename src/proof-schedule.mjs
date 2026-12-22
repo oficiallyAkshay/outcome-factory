@@ -168,7 +168,7 @@ const firstDue = (t, unlock, last, now) => !!t.event && t.event !== 'proof-met' 
 // When line `l` of `outcome` is checked next, by the scheduler's own rule (scheduleProofs): the one answer GET /api/tickets and
 // GET /api/tickets/:id give. Null for a line with no trigger the scheduler reads, a met or locked line, and a closed outcome. Else
 // { kind, at, event?, line? }:
-//   - running: its outcome's pending check holds the line; `at` is when the check was taken.
+//   - running: its outcome's pending check holds the line, or the owner asked to check it (`manual`); `at` is when the check was taken.
 //   - due: due now, waiting for its outcome's check; `at` is the clock time it fell due, else now.
 //   - clock: `at` is the next clock time, counted from the unlock and the last check (clockAt), so a second read gives the same time.
 //   - daily: an event that cannot come again; `at` is a day after the last check.
@@ -178,7 +178,8 @@ export function nextCheckOf(db, outcome, l, { locked = lockOn(db, outcome, l).lo
   const t = triggerOf(l);
   if (!t || met(l) || locked || !open(db, outcome)) return null;
   const pending = db.kv(PENDING + outcome), p = pending && JSON.parse(pending);
-  if (p?.lines?.includes(l.line)) return { kind: 'running', at: p.at };
+  if (p?.lines?.includes(l.line)) return { kind: 'running', at: p.at, ...(p.manual ? { manual: true } : {}) };
+  if (askedLines(db, outcome).includes(l.line)) return { kind: 'running', at: now, manual: true };
   const unlock = num(db.kv(UNLOCK + lid(outcome, l))) ?? now, last = num(db.kv(LAST + lid(outcome, l)));
   const ev = t.event ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : {};
   if (recheckDue(db, outcome, l)) return { kind: 'due', at: now, ...ev };
@@ -204,7 +205,7 @@ export function listReads(db, tickets, lines) {
     ticket: id => byId.get(id) ?? null,
     children: id => kids.get(id) ?? [],
     kv: name => (PREFIXES.some(x => name.startsWith(x)) ? kvOf(name) : db.kv(name)),
-    checkIns: (outcome, line) => { const l = lines.get(outcome)?.find(x => x.line === line); return l ? (checkIns ??= db.allCheckIns())(outcome, l) : []; },
+    checkIns: (outcome, line, opts) => { const l = lines.get(outcome)?.find(x => x.line === line); return l ? (checkIns ??= db.allCheckIns())(outcome, l, opts) : []; },
     eventsOf: (ids, since = -Infinity) => {
       if (!ids) return (released ??= db.eventsOf(null, floor())).filter(e => e.at > since);
       const want = new Set(ids);
@@ -252,10 +253,33 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
       }
       for (const l of due) { db.kv(LAST + lid(outcome, l), String(now)); db.kvDelete(HELD + lid(outcome, l)); rechecked(db, outcome, l); }
       db.kv(PENDING + outcome, JSON.stringify({ at: now, lines: due.map(l => l.line), ...(extra.length ? { extra } : {}) }));
+      // A line the owner asked to check that fell due here is read by this check and counts as usual.
+      const left = askedLines(db, outcome).filter(n => !due.some(l => l.line === n));
+      if (left.length) db.kv(ASKED + outcome, JSON.stringify(left)); else db.kvDelete(ASKED + outcome);
     });
     added.push({ outcome, at: now, lines: due.map(l => l.line) });
   }
+  // The checks the owner asked for (askCheck) start once their outcome has no pending check: a manual check, whose check-ins never
+  // count, moves no schedule and files nothing (src/proof-read.mjs).
+  for (const k of db.kvKeys(ASKED)) {
+    const outcome = k.slice(ASKED.length), lines = askedLines(db, outcome);
+    if (!open(db, outcome) || !lines.length) { db.kvDelete(k); continue; }
+    if (db.kv(PENDING + outcome) !== null) continue;
+    db.tx(() => { db.kv(PENDING + outcome, JSON.stringify({ at: now, lines, manual: true })); db.kvDelete(k); });
+    added.push({ outcome, at: now, lines, manual: true });
+  }
   return added;
+}
+
+// The owner asked to check line `line` of `outcome` now (POST /api/tickets/:id/lines/:line/check): it waits here for the next tick.
+// A line its outcome's pending check already holds is read by that check, and counts as usual.
+const ASKED = 'proofsched:asked:';
+const askedLines = (db, outcome) => { try { return JSON.parse(db.kv(ASKED + outcome) ?? '[]'); } catch { return []; } };
+export function askCheck(db, outcome, line) {
+  const p = db.kv(PENDING + outcome);
+  if (p && JSON.parse(p).lines?.includes(line)) return;
+  const had = askedLines(db, outcome);
+  if (!had.includes(line)) db.kv(ASKED + outcome, JSON.stringify([...had, line]));
 }
 
 // A skipped check of an event proof: its event is not used up, so it is read once when the stream is live again.
