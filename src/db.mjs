@@ -417,6 +417,19 @@ function reportTitles(db) {
   db.exec('COMMIT');
 }
 
+// An audit ruled no pick is not for the owner's look (src/roles.mjs noPick). A ticket stored with the owner-review role before
+// that rule, or before its text got the ruling, loses the role at open while one is left (a cheap read when none is).
+function noPickRoles(db) {
+  const text = db.prepare('SELECT title, body FROM tickets WHERE id=?');
+  const old = db.prepare(`SELECT id, title, body, kind, parent, roles FROM tickets WHERE roles LIKE '%owner-review%'`).all()
+    .map(t => ({ id: t.id, had: t.roles, now: JSON.stringify(withAsked(JSON.parse(t.roles), t, t.parent ? text.get(t.parent) ?? null : null)) })).filter(t => t.now !== t.had);
+  if (!old.length) return;
+  db.exec('BEGIN IMMEDIATE');
+  const set = db.prepare('UPDATE tickets SET roles=? WHERE id=?');
+  for (const t of old) set.run(t.now, t.id);
+  db.exec('COMMIT');
+}
+
 const WAKES = new Set(['event', 'run', 'ticket']);
 // What a running agent does now ('act') is a run change for the stream, but no tick plans from it: it wakes nothing.
 const shown = kind => (kind === 'act' ? 'run' : kind);
@@ -432,6 +445,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (path !== ':memory:') { checkWhole(db, path, existed); db.exec('PRAGMA journal_mode=WAL'); }
     migrate(db, path !== ':memory:' ? path : null);
     reportTitles(db);
+    noPickRoles(db);
   } catch (e) { try { db.close(); } catch {} throw e; }
   let ticketsCache = null, tracker;
   const deepFreeze = t => { for (const v of Object.values(t)) if (v && typeof v === 'object') Object.freeze(v); return Object.freeze(t); };
@@ -632,7 +646,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, priority=excluded.priority,
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated, labels=excluded.labels, roles=excluded.roles, signed=excluded.signed, closedBlockers=excluded.closedBlockers`)
-        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, lineStore(line), now(), JSON.stringify(m.labels), JSON.stringify(withAsked(m.roles ?? [], m)) /* a ticket whose text asks the owner is his to review, however it was filed */, m.signed ? 1 : 0, JSON.stringify(m.closedBlockers ?? []));
+        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, lineStore(line), now(), JSON.stringify(m.labels), JSON.stringify(withAsked(m.roles ?? [], m, m.parent ? api.ticket(m.parent) : null)) /* a ticket whose text asks the owner is his to review, however it was filed; an audit ruled no pick is not */, m.signed ? 1 : 0, JSON.stringify(m.closedBlockers ?? []));
       if ((cur.tie ?? null) !== tie.flag) st('UPDATE tickets SET tie=? WHERE id=?').run(tie.flag, m.id);
       if (o && !['done', 'stopped'].includes(cur.stage ?? first)) api.reopenLines(o, lineList(line).filter(n => !lineList(cur.line).includes(n)));
       if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body, { rows: true }));

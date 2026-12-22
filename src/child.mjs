@@ -1,6 +1,6 @@
 // One way to file a child ticket, for a review that wants more work and for a workflow that files tickets.
 import { ringOf, ringText, crossingOf, crossingText } from './ring.mjs';
-import { asksOwner } from './roles.mjs';
+import { asksOwner, noPick } from './roles.mjs';
 import { approvedPlan, followsLine } from './documents.mjs';
 import { titleKeys, withKey, doneWhenDetail } from './stage.mjs';
 import { streamOf } from './lanes.mjs';
@@ -55,8 +55,11 @@ export async function fileChild(db, adapters, parent, spec) {
   // Its work stream: the stream:<id> label of the source outcome, or of the nearest outcome above it, as the repository is carried
   // (src/router.mjs places an outcome by it). A gate has none.
   const stream = t.kind === 'gate' ? null : t.stream ?? streamAbove(db, parent);
-  const reviewed = asksOwner(t) || db.ticket(parent)?.roles?.includes('owner-review');
-  const own = t.roles?.length ? t.roles : reviewed && t.kind !== 'gate' ? ['owner-review'] : [];
+  // An audit ruled no pick is filed without that role, also when the round comes from its parent with the role named (src/roles.mjs noPick).
+  const ruled = noPick(t, db.ticket(parent));
+  const reviewed = !ruled && (asksOwner(t) || db.ticket(parent)?.roles?.includes('owner-review'));
+  const given = ruled ? (t.roles ?? []).filter(r => r !== 'owner-review') : t.roles ?? [];
+  const own = given.length ? given : reviewed && t.kind !== 'gate' ? ['owner-review'] : [];
   const engine = !session && t.kind !== 'gate';
   const roles = engine && !own.includes(ENGINE_ROLE) ? [...own, ENGINE_ROLE] : own;
   // line: the parent's Done-when line the child serves. Its key goes in the title, which is where the tie lives (a rebuilt
