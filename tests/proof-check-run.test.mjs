@@ -274,3 +274,15 @@ test('a live limit that breaks after it held: code reads it, and a model runs on
     assert.deepEqual(w.calls[0].outputs.count.red.map(r => r.line), [1]);
   } finally { rmSync(process.env.FREE_FILE, { force: true }); delete process.env.FREE_FILE; }
 });
+
+test('a check-in whose reader says what it saw is stored with it, and the line it meets keeps the words', async () => {
+  const saw = { 1: 'the reads page shows 1 read', 2: 'the error page shows 0 errors' };
+  const w = world({ answer: a => ({ checkIns: read({ 1: 1, 2: 0 })(a).checkIns.map(c => ({ ...c, saw: saw[c.line] })) }) });
+  await w.pass();
+  w.clock.now = T0 + HOUR;
+  await w.pass();
+  assert.deepEqual(w.db.entries('G', 'instruction').filter(e => e.key.startsWith('redo:')), [], 'the answer is read the first time');
+  assert.equal(w.db.checkIns('G', 1)[0].saw, saw[1]);
+  assert.equal(w.db.checkIns('G', 2)[0].saw, saw[2]);
+  assert.match(w.db.lines('G')[1].evidence, /the error page shows 0 errors/);
+});

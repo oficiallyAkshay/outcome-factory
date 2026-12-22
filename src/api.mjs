@@ -4,7 +4,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf } from './router.mjs';
-import { cellView, remoteHold } from './place.mjs';
+import { cellView, remoteHold, seats } from './place.mjs';
 import { LIMIT, stopBurst, startBurst } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
@@ -209,6 +209,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   const watcher = createWatcher(db, { ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)) });
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   let L = layoutOf(lanes, slots, pools);
+  // The free places a reason line counts with (src/place.mjs seats): a ticket passed over for a place says so, not "starts next".
+  const seat = () => seats(db, { remote: agent?.remoteSlots ?? null, total: L.total });
   let order = laneOrder ?? []; // the saved list order of the work streams (PUT /api/lanes/order): reads only, never the scheduler
   const capacityUntil = () => { const t = db.capacityUntil(); return t > db.now() ? t : null; };
   // The one pause is the controller's: the engine passes `paused`, a function that asks it. A file the watcher has not accepted is no pause.
@@ -263,7 +265,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       }
     }
     const all = db.tickets();
-    const ctx = { all, byId: new Map(all.map(t => [t.id, t])), B: board(db, L, all), isHead: headTest(), why: explainer(db, L, { paused, all }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
+    const ctx = { all, byId: new Map(all.map(t => [t.id, t])), B: board(db, L, all), isHead: headTest(), why: explainer(db, L, { paused, all, seat }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
     placeMemo = { change, paused, L, at, ctx, runs: new Map(db.openRuns().map(r => [r.id, runSig(r)])), steps: stepSig() };
     return ctx;
   };
@@ -282,10 +284,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   // A page of the list as sent, kept with the memo: the pages and the windows that read the board after one change send the same
   // bytes, so the list is written to JSON once per change and page, not once per read (live 2026-12-20: three app pages each read
   // the whole board, seven pages of 500, after each agent step).
-  const listPage = (offset, limit) => {
-    const ctx = placeCtx(), list = placedAll(), key = `${offset}:${limit}`;
+  // With `short` (?closed=short), a closed ticket (done or stopped) is sent as a short row: the board draws a closed card, counts it and
+  // reads it as a blocker from these fields alone, and its text, lines and reasons are most of the list's bytes (a board of 3,200
+  // tickets, most of them closed, is about 12.5 MB whole). Every ticket stays in the list at its place, so the total and the pages
+  // are the same; GET /api/tickets/:id gives the whole ticket. A closed ticket a run works on now keeps its whole row.
+  const closedRow = t => (!['done', 'stopped'].includes(t.stage) || t.now ? t
+    : { id: t.id, title: t.title, stage: t.stage, intent: t.intent, parent: t.parent, line: t.line, created: t.created, opened: t.opened, updated: t.updated, short: true });
+  const listPage = (offset, limit, short = false) => {
+    const ctx = placeCtx(), list = placedAll(), key = `${offset}:${limit}${short ? ':short' : ''}`;
     const pages = (ctx.pages ??= new Map());
-    if (!pages.has(key)) pages.set(key, Buffer.from(JSON.stringify(list.slice(offset, offset + limit)))); // bytes, so a send encodes nothing
+    if (!pages.has(key)) { const rows = list.slice(offset, offset + limit); pages.set(key, Buffer.from(JSON.stringify(short ? rows.map(closedRow) : rows))); } // bytes, so a send encodes nothing
     return { total: list.length, body: pages.get(key) };
   };
   // A sign holds work when nothing before it is still open: no card that links into the signed outcome (a blocker of it or of a
@@ -421,8 +429,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       setTimeout(() => u.restart(), 200);
     } },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
-      const { limit, offset } = page(url, 100);
-      const { total, body } = listPage(offset, limit);
+      const { limit, offset } = page(url, 100), closed = url.searchParams.get('closed');
+      if (closed !== null && closed !== 'short') throw httpError(400, 'closed must be short');
+      const { total, body } = listPage(offset, limit, closed === 'short');
       res.writeHead(200, { 'content-type': 'application/json', 'x-total-count': total });
       res.end(body);
     } },
@@ -466,7 +475,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
-      const why = explainer(db, L, { paused: isPaused() })(db.ticket(params.id));
+      const why = explainer(db, L, { paused: isPaused(), seat })(db.ticket(params.id));
       json(res, 200, { ticket: params.id, why, explain: why });
     } },
     { method: 'POST', path: '/api/tickets/:id/notes', handler: async ({ params, req, res }) => {

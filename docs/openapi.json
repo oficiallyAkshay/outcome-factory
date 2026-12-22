@@ -83,6 +83,23 @@
       "ListLine": {"description": "A Done-when line as GET /api/tickets gives it: the Line fields and, for a line with a proof, what its card draws, as GET /api/tickets/{id} gives it, with the newest 7 check-ins.", "allOf": [{"$ref": "#/components/schemas/Line"}, {"type": "object", "properties": {"nextCheck": {"type": ["integer", "null"], "description": "As LineProof.nextCheck."}, "typedProof": {"$ref": "#/components/schemas/TypedProofView"}}}]},
       "NextCheck": {"description": "A proof line's next check (src/proof-schedule.mjs nextCheckOf), the same in GET /api/tickets and GET /api/tickets/{id}.", "type": "object", "required": ["kind", "at"], "properties": {"kind": {"type": "string", "enum": ["running", "due", "clock", "daily", "event"], "description": "running: its outcome's check holds the line now; due: due now, waiting for its outcome's check; clock: at its next clock time; daily: an event that cannot come again, a day after the last check; event: when its event comes."}, "at": {"type": ["integer", "null"], "description": "ms since the epoch: when the running check was taken, when it fell due (else now), its next clock time, or a day after the last check; null for kind event."}, "event": {"type": "string", "enum": ["ticket-done", "pr-merged", "ci-finished", "release-published", "run-ended", "report-landed", "proof-met"], "description": "The event an event proof waits for."}, "line": {"type": "string", "description": "The line a proof-met event names."}, "manual": {"type": "boolean", "description": "True when the check running is one the owner asked for (POST /api/tickets/{id}/lines/{line}/check): its check-in never counts."}}},
       "TypedProofView": {"description": "A line's typed proof as the engine judges it now (src/proof-typed.mjs typedView).", "type": "object", "required": ["proof", "state", "reason", "lock", "checkIns", "edits", "next"], "properties": {"next": {"anyOf": [{"type": "null"}, {"$ref": "#/components/schemas/NextCheck"}], "description": "The next check by the proof scheduler's own rule (src/proof-schedule.mjs nextCheckOf); null for a met proof, and for a locked one not read while locked."}, "proof": {"type": "object", "description": "The typed proof: { target, window, trigger, source, readOn, measure? } (docs/api.md, Typed proof)."}, "state": {"type": "string", "enum": ["locked", "waiting", "met", "not met"], "description": "Read from the engine's live count: locked while a build ticket under the line is open, met when the count or a review met it, not met when its due date passed, else waiting."}, "reason": {"type": ["string", "null"], "description": "Why it is in that state, as the count gives it."}, "lock": {"type": "object", "required": ["locked", "waitsFor"], "properties": {"locked": {"type": "boolean"}, "waitsFor": {"type": "integer", "minimum": 0, "description": "The count of open build tickets under the line."}}}, "checkIns": {"type": "array", "description": "Every stored check-in, oldest first; none is ever deleted.", "items": {"type": "object", "required": ["kind", "made", "counts"], "properties": {"kind": {"type": "string", "enum": ["value", "skipped", "unread"]}, "value": {"type": ["boolean", "number"], "description": "kind value only."}, "reason": {"type": "string", "description": "Why it was skipped or could not be read (kind skipped or unread)."}, "made": {"type": "integer", "description": "When its proof was made (ms since the epoch)."}, "source": {"type": "string"}, "manual": {"type": "boolean", "description": "True for a check-in the owner asked for (POST /api/tickets/{id}/lines/{line}/check): shown, never counted."}, "counts": {"type": "boolean", "description": "False for a check-in made at or before the count restarted (after a source change, or while the proof was locked), and for a manual one."}}}}, "edits": {"type": "array", "description": "Each edit of the proof, oldest first; a first proof is no edit.", "items": {"type": "object", "required": ["by", "at", "changes"], "properties": {"by": {"type": "string", "description": "owner, or an agent's name."}, "at": {"type": "integer"}, "changes": {"type": "array", "items": {"type": "object", "required": ["field", "from", "to"], "properties": {"field": {"type": "string"}, "from": {}, "to": {}}}}}}}}},
+      "ShortTicket": {
+        "type": "object",
+        "description": "A closed ticket in the list read with closed=short. GET /api/tickets/{id} gives the whole ticket.",
+        "required": ["id", "stage", "intent", "updated", "short"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": ["string", "null"] },
+          "stage": { "type": "string", "enum": ["done", "stopped"] },
+          "intent": { "type": "string" },
+          "parent": { "type": ["string", "null"] },
+          "line": { "type": ["integer", "null"], "description": "The Done-when line of its outcome that it serves." },
+          "created": { "type": ["integer", "null"] },
+          "opened": { "type": ["integer", "null"] },
+          "updated": { "type": "integer" },
+          "short": { "const": true }
+        }
+      },
       "Ticket": {
         "type": "object",
         "required": [
@@ -1179,6 +1196,15 @@
               "default": 0
             },
             "description": "Items to skip."
+          },
+          {
+            "name": "closed",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["short"]
+            },
+            "description": "`short` gives each closed ticket (stage done or stopped) as a short row (ShortTicket). Every ticket stays in the list."
           }
         ],
         "responses": {
@@ -1189,7 +1215,10 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/Ticket"
+                    "anyOf": [
+                      { "$ref": "#/components/schemas/Ticket" },
+                      { "$ref": "#/components/schemas/ShortTicket" }
+                    ]
                   }
                 }
               }
@@ -1204,7 +1233,7 @@
             }
           },
           "400": {
-            "description": "Bad limit or offset.",
+            "description": "Bad limit, offset or closed.",
             "content": {
               "application/json": {
                 "schema": {
