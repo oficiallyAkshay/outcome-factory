@@ -5,6 +5,7 @@ import { approvalKey, refusal, refusalLines, KEY_SHAPES } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 import { OPEN_RUN, stageFacts, stageOf, holdsNoWork } from './stage.mjs';
 import { choiceFaults } from './choice-rules.mjs';
+import { time } from './until.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
 
 // The owner's classes: only a question of one of these reaches him ('other' is settled by the engine, settleChoice below).
@@ -518,6 +519,33 @@ export function settleMergeAsks(db) {
     db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: your pick on ${yes.ticket ? `${yes.ticket} ` : ''}question ${yes.round} (${yes.picked.join(', ')}) is your yes to this merge.` } });
     db.refreshStage(ticket);
     settled++;
+  }
+  return settled;
+}
+
+// A failed line review held on its question only because it named a line with a proof ("the line review did not judge line 3"):
+// such a line is the proof check's now (src/steps.mjs applyReview), so no answer can be wrong. The question closes with a note and
+// the step runs again by itself. Safe at every start.
+const PROOF_MISS = /the line review did not judge lines? ([\d, ]+)/;
+export function settleProofLineAsks(db) {
+  let settled = 0;
+  for (const ticket of db.openQuestionIds()) {
+    const q = db.openQuestion(ticket);
+    for (const r of db.runsOf(ticket).filter(r => r.state === 'waiting')) {
+      const held = db.waitingStep(r.id), out = held?.output ?? {};
+      const named = String(out.failure?.error ?? '').match(PROOF_MISS)?.[1].split(',').map(Number).filter(Number.isInteger);
+      if (out.asked !== q.round || out.joins || !named?.length) continue;
+      const proven = new Set(db.lines(ticket).filter(l => l.proof).map(l => l.line));
+      if (!named.every(n => proven.has(n))) continue;
+      const { asked: _a, until: _u, ...rest } = out;
+      db.tx(() => {
+        db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: line${named.length > 1 ? 's' : ''} ${named.join(', ')} ${named.length > 1 ? 'have' : 'has'} a proof, which the proof check reads, so the review goes on.` } });
+        db.setStep(r.id, held.id, 'waiting', { ...rest, until: time(db.now()) });
+        db.refreshStage(ticket);
+      });
+      settled++;
+      break;
+    }
   }
   return settled;
 }

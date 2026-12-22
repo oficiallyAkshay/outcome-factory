@@ -391,7 +391,15 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   const now = db.now(), policy = rules.policy ?? DEFAULT_POLICY;
   // A line review judges only the lines its children step named: an answer for another line is left out, and a named line left
   // unjudged goes back once (the line would stay finished and unjudged, and start the same review again).
-  const part = only ? null : lineReviewOf(outputs);
+  // A line with a proof is the proof check's, also when the run names it (it took its proof after the run began): its state stays
+  // the engine's and it is never missed. A line review left with no line of its own ends with no question, and the outcome waits
+  // for the proof check (one was refused "did not judge line 3" on every try, 2026-12-22).
+  const named = only ? null : lineReviewOf(outputs);
+  const part = named && new Set([...named].filter(n => !proven.has(n)));
+  if (named && !part.size) {
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: lineReviewKey(run), body: { text: `Line review of line${named.size > 1 ? 's' : ''} ${[...named].join(', ')}: each has a proof, so the proof check reads ${named.size > 1 ? 'them' : 'it'}.` } });
+    return { verdict: 'proof', lines: [], keepOpen: true };
+  }
   if (part) {
     const missed = [...part].filter(n => !(r.lines ?? []).some(l => l?.line === n));
     if (missed.length) throw reask(`the line review did not judge line${missed.length > 1 ? 's' : ''} ${missed.join(', ')}`, `This is a line review: judge only line${part.size > 1 ? 's' : ''} ${[...part].join(', ')}, and give a result for each. Send the whole RESULT line again.`);
