@@ -850,9 +850,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         for (const n of line === null ? [] : list) if (!api.lines(o).some(l => l.line === n)) throw httpError(400, `${o} has no Done-when line ${n}`, { code: 'no_line' });
         st('UPDATE tickets SET line=?, updated=? WHERE id=?').run(lineStore(line), now(), id);
         if (!['done', 'stopped'].includes(t.stage)) api.reopenLines(o, list.filter(n => !lineList(t.line).includes(n)));
-        // The tie lives in the title: one line puts its key there, none takes the keys off; several are kept here and flagged.
-        const key = list.length === 1 ? api.lines(o).find(l => l.line === list[0])?.key : null;
+        // The tie lives in the title: one line puts its key there, none takes the keys off; several are kept here and flagged, and
+        // the title names each of their keys (one key alone would tie the ticket back to that one line on the next read).
+        const keys = list.map(n => api.lines(o).find(l => l.line === n)?.key).filter(Boolean), key = list.length === 1 ? keys[0] : null;
         if (line === null || key) api.retitle(id, withKey(t.title, key));
+        else if (keys.length > 1) api.retitle(id, withKey(t.title, keys.join('] [')));
         changed('ticket');
         return api.ticket(id);
       });
