@@ -6,7 +6,7 @@
 import { workingRuns, cancelled } from './router.mjs';
 import { PLACE, DOWN, DOWN_WHY, HERE, STAYS, optionalFlagIn } from '../adapters/agent/remote.mjs';
 import { burstCells, limitOf, placeOf, isAway, farLost, jobLeft } from '../adapters/agent/cells.mjs';
-import { openBurst, SIDE_JOBS, CELL, SLOT } from './burst.mjs';
+import { openBurst, railwayHeld, SIDE_JOBS, CELL, SLOT } from './burst.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 
 export { SIDE_JOBS, burstCells, limitOf, farLost };
@@ -162,9 +162,10 @@ export function goOn(db, run, at, go, away = false) {
 
 // The cells as a person reads them (GET /api/cells): each cell is free or holds one run, with the step that run is in. With a
 // burst block (src/burst.mjs) it also gives the open burst, or null, the third row `burstCells` (each cell that is up or starting,
-// with its run or null) and the limits the owner may change; while the other machine's meter holds new runs (remoteHold), why.
+// with its run or null) and the limits the owner may change; while the other machine's meter holds new runs (remoteHold), why; while
+// Railway limits the engine's calls, when the next one goes and why (burstHeldUntil, burstHeldReason).
 export function cellView(db, { remote, total, burst = null, held = null }) {
-  const used = cells(db);
+  const used = cells(db), hold = burst && railwayHeld(db);
   const one = r => { const t = db.ticket(r.ticket); return { run: r.id, ticket: r.ticket, title: t?.title ?? null, repo: t?.repo ?? null, lane: r.lane ?? null, step: db.runSteps(r.id).filter(s => s.state === 'running').at(-1)?.id ?? null, since: r.started ?? null }; };
   const row = (runs, n) => [...runs.map(one), ...Array.from({ length: Math.max(0, n - runs.length) }, () => null)];
   const downUntil = Number(db.kv(DOWN) ?? 0);
@@ -172,5 +173,6 @@ export function cellView(db, { remote, total, burst = null, held = null }) {
   const byId = new Map(used.burst.map(r => [String(placeOf(db, r.id)).slice('burst:'.length), r]));
   const third = () => burstCells(db).filter(c => c.state === 'up' || c.state === 'starting').map(c => ({ cell: c.id, state: c.state, run: byId.has(c.id) ? one(byId.get(c.id)) : null }));
   return { local: row(used.local, remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil, remoteDownReason: db.kv(DOWN_WHY) } : {}), ...(remote && held && { remoteHeldFor: held }),
-    ...(burst && { burst: openBurst(db), burstCells: third(), limits: { remote: slots, burst: Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells)), maxCells: burst.maxCells } }) };
+    ...(burst && { burst: openBurst(db), burstCells: third(), limits: { remote: slots, burst: Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells)), maxCells: burst.maxCells } }),
+    ...(hold && { burstHeldUntil: hold.until, burstHeldReason: hold.why }) };
 }

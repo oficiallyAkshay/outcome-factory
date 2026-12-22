@@ -507,7 +507,7 @@ const commands = {
     }
     const left = r.cells.filter(c => !c.gone);
     console.log([r.closed ? 'the burst is closed; outcome-factory burst start starts it again' : 'no burst was open', `${r.cells.length - left.length} of ${r.cells.length} cell${r.cells.length === 1 ? '' : 's'} confirmed gone by Railway`,
-      ...left.map(c => `cell ${c.id} is NOT confirmed gone: it may still cost money; check the Railway project (the engine asks again on each tick)`)].join('\n'));
+      ...left.map(c => `cell ${c.id} is NOT confirmed gone: it may still cost money; check the Railway project (the engine asks again after a growing wait)`), ...(r.held ? [r.held] : [])].join('\n'));
     if (left.length) process.exitCode = 1;
   },
   schema([sub, ...files]) {
