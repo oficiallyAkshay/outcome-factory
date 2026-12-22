@@ -219,6 +219,9 @@ export function linear({
         async () => (await gql(`query($id:String!){comment(id:$id){id}}`, { id }))?.comment,
         () => gql(`mutation($id:String!,$b:String!){commentUpdate(id:$id,input:{body:$b}){success}}`, { id, b: text }));
     },
+    // The newest comment a person wrote since `since` (ms), the engine's marked ones left out: only shown (src/hand-park.mjs), never read as input.
+    async lastComment(issueId, since) { const c = ((await issueOf(issueId, 'comments(last:50){nodes{body createdAt}}'))?.comments?.nodes ?? []).filter(c => !String(c.body ?? '').startsWith(MARKER) && Date.parse(c.createdAt) >= since)
+      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)).at(-1); return c ? { text: c.body, at: Date.parse(c.createdAt) } : null; },
     // The roles of a ticket, read now from its role-record links (src/roles.mjs). A read that fails throws: the caller never
     // takes a ticket that was not read for one with no role. A ticket filed by hand whose text asks the owner has owner-review too.
     async roles(issueId) {
