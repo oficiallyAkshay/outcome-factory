@@ -201,8 +201,10 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
       const told = err.trim().split('\n').map(l => l.trim()).filter(l => l && !JOB_LINE.test(l) && !(steps && STEP_LINE.test(l)));
       const said = [...new Set([told[0], told.at(-1)].filter(Boolean))].join(' | ').slice(0, 600);
       if (code === 0) return settle(resolve, out);
+      // A job the service refused (exit 1 with its words): its reason is the service's own line, not the command's lane line before it.
+      const rejected = code === 1 && told.find(l => REJECTED.test(l))?.slice(0, 600);
+      if (rejected) return settle(reject, Object.assign(new Error(`the other machine took no job: ${rejected}`), { remoteDown: true, reason: rejected, refused: rejected }));
       // Exit 2: the command does not accept this call (a brief it refuses): the same call is refused again, so it is not tried again.
-      if (code === 1 && REJECTED.test(said)) return settle(reject, Object.assign(new Error(`the other machine took no job: ${said}`), { remoteDown: true, reason: said, refused: said }));
       if (NOT_TAKEN.has(code)) return settle(reject, Object.assign(new Error(`the other machine took no job: ${said || 'no reason given'}`), { remoteDown: true, reason: said || 'no reason given', ...(code === 2 && { refused: said || 'the command does not accept the call' }) }));
       // Every failure of a job there is marked remote, whatever its exit code or words: it holds this ticket alone, never every new
       // run as a fault of this machine would (src/controller.mjs). A refused push is told apart: its fault is the ticket's branch.

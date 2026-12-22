@@ -558,6 +558,9 @@ test('a job for a repository the other machine does not hold: the card gives its
     assert.match(e.message, /the job service rejected the job: repo must be one of alpha, beta, gamma/);
     assert.doesNotMatch(e.message, /no lane/);
     assert.match(rig.db.kv(`${HERE}T-1`), /refused the step \(.*repo must be one of alpha, beta, gamma/);
+    // The reason is the job service's own line, not the command's lane line before it (live, 2026-12-22).
+    assert.equal(e.message, 'the other machine took no job: [runner] job failed: the job service rejected the job: repo must be one of alpha, beta, gamma');
+    assert.doesNotMatch(rig.db.kv(`${HERE}T-1`), /lane=/);
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), null, 'the run is placed again');
     assert.equal(rig.db.kv(DOWN), null, 'the other machine still takes the other tickets');
     assert.equal(rig.db.kv(OUT), null);
