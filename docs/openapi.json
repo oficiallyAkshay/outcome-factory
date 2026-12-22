@@ -2772,6 +2772,13 @@
                     "remoteDownUntil": {
                       "type": "integer",
                       "description": "Set while no run is placed on the other machine: its last job was not taken. Milliseconds since 1970."
+                    },
+                    "burst": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "With adapters.agent.burst only: the open burst (id, openedAt, cells asked, running, state), or null when none is open."
                     }
                   }
                 }

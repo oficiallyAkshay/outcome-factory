@@ -253,6 +253,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // with whether the branch came back with a new commit, so the next try brings the pictures again and does not redo the step.
         let moved = null; // a step there: whether the branch came back with a new commit
         const farStep = async () => {
+<<<<<<< HEAD
           const was = (() => { try { return JSON.parse(db.kv(kept) ?? 'null'); } catch { return null; } })();
           let got = was ? { text: was.text, raw: was.text } : null;
           if (got) moved = was.moved ?? null;
@@ -267,6 +268,17 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               }
               if (!away.bare) await farSync(dir, away.branch).catch(() => {});
               throw e;
+=======
+          const before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
+          let got;
+          try { got = await call(`${sent}${away.bare ? homeNote : remoteNote(away.branch)}`, opts); }
+          catch (e) {
+            if (e?.remoteDown) {
+              db.kvDelete(`${PLACE}${runId}`);
+              db.kvDelete(`burst:far:${runId}`); // the run is placed again: it counts where it ends (src/burst.mjs)
+              db.kv(DOWN, db.now() + far.downSec * 1000);
+              throw Object.assign(new Error(e.message), { kind: 'transient', remote: true, retryAt: db.now() });
+>>>>>>> adeeff5d (Open a burst of more cells after five done runs in a row on the remote host)
             }
             if (!away.bare) { await farSync(dir, away.branch); moved = String(await farGit(dir, 'rev-parse', 'HEAD')).trim() !== before; }
           }

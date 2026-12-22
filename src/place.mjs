@@ -4,8 +4,9 @@
 // is local and nothing here limits it.
 import { workingRuns } from './router.mjs';
 import { PLACE, DOWN, HERE } from '../adapters/agent/remote.mjs';
+import { openBurst } from './burst.mjs';
 
-const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']); // an outcome's side work: it runs here and holds no cell
+export const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']); // an outcome's side work: it runs here and holds no cell
 const KEPT = ['running', 'waiting', 'interrupted', 'cancelling']; // a run in one of these may go on: its place stays
 
 // The runs that hold a cell now: { remote: [run], local: [run] }. A place of a run that has ended is dropped.
@@ -29,11 +30,12 @@ export function placeRun(db, ticket, { remote, total }) {
   return used.local.length < Math.max(0, total - remote.slots) ? 'local' : null;
 }
 
-// The cells as a person reads them (GET /api/cells): each cell is free or holds one run, with the step that run is in.
-export function cellView(db, { remote, total }) {
+// The cells as a person reads them (GET /api/cells): each cell is free or holds one run, with the step that run is in. With a
+// burst block (src/burst.mjs) it also gives the open burst, or null.
+export function cellView(db, { remote, total, burst = null }) {
   const used = cells(db);
   const one = r => { const t = db.ticket(r.ticket); return { run: r.id, ticket: r.ticket, title: t?.title ?? null, repo: t?.repo ?? null, lane: r.lane ?? null, step: db.runSteps(r.id).filter(s => s.state === 'running').at(-1)?.id ?? null, since: r.started ?? null }; };
   const row = (runs, n) => [...runs.map(one), ...Array.from({ length: Math.max(0, n - runs.length) }, () => null)];
   const downUntil = Number(db.kv(DOWN) ?? 0);
-  return { local: row(used.local, remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, remote.slots) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil } : {}) };
+  return { local: row(used.local, remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, remote.slots) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil } : {}), ...(burst && { burst: openBurst(db) }) };
 }
