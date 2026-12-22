@@ -74,6 +74,8 @@ request number and the head before and after the round. The same head failing ag
 A fix round after failed checks carries the failing log: the last lines of each failed job (`gh run view --log-failed`, at
 most 3 runs and 6000 characters). Checks that still fail once the step's fix rounds (`maxRedo`) are used up are diagnosed
 as an engine cause (`checks-failed`): one fix ticket is filed under the outcome of the ticket that broke (`filing.alarms.under` only when the ticket has no open outcome) and the ticket waits on it, with no question.
+A failed check whose newest run on the base branch's head failed too is red on main, not the branch's fault: it starts no fix round
+and does not hold the merge. A check still running on main, or one with no run there, counts as usual.
 
 ## Outcomes
 
