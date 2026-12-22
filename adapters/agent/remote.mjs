@@ -79,11 +79,25 @@ const NO_PICTURES = 'A picture does not come back from this machine: when the st
 // (remoteSlots.timeoutMin); a step with no limit of its own gets that longest job. The command gets it (--timeout), the agent there is
 // told it (remoteNote), and the job service stops the job at it: one number on both sides.
 export const jobMinutes = (timeoutMs, timeoutMin = 120) => Math.max(1, Math.min(timeoutMin, Math.ceil((timeoutMs || timeoutMin * 60_000) / 60_000)));
-// What the agent there must know of that limit (live, 2026-12-22: two jobs in a row were stopped at 60 minutes, and the second left
-// nothing on the branch).
-const limitNote = minutes => (minutes ? ` This job is stopped ${minutes} minutes after it starts, and edits with no commit are lost then: commit and push after each part of the work, with the same command, so a job that is stopped goes on from what the branch holds.` : '');
+// A job that is stopped at its limit loses its checkout, and with it the edits no commit holds (live, 2026-12-22: two jobs in a row
+// were stopped at 60 minutes, and the second left nothing on the branch). So the agent there starts a saver first: SAVE_LEAD before
+// the stop (half the job, when the job is shorter than twice that) it commits every edit as one commit with the message
+// UNFINISHED_MARK and pushes it to the ticket branch, the one push a job runner takes. It skips the commit hooks (a check there
+// would refuse half-done work, and the commit never stays), never the push's. The engine takes that commit off the branch again
+// and leaves its edits in the run's worktree with no commit (./cli.mjs), so the next try, here, goes on from them.
+export const UNFINISHED_MARK = 'of: unfinished';
+const SAVE_LEAD = 240; // seconds
+export const saveLead = minutes => Math.min(SAVE_LEAD, minutes * 30);
+export const SAVE_EDITS = (branch, minutes) => `nohup sh -c 'sleep ${minutes * 60 - saveLead(minutes)}; git add -A; git commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:${branch} ;' >/dev/null 2>&1 &`;
+const limitNote = (branch, minutes) => (minutes ? ` This job is stopped ${minutes} minutes after it starts, and its checkout is removed then. Before any other work, start this command in the checkout's top folder and leave it running: \`${SAVE_EDITS(branch, minutes)}\`. Shortly before the stop it saves the edits that no commit holds as one commit "${UNFINISHED_MARK}" on the branch, and the next run goes on from them; what you change after that is lost. Still commit and push after each part of the work, with the first command, so a job that is stopped goes on from what the branch holds.` : '');
+// The saver's commit at `tip` (one parent, the message UNFINISHED_MARK): its parent, else null.
+export async function unfinishedCommit(git, dir, tip) {
+  const [subject, parents = ''] = String(await git(['-C', dir, 'log', '-1', '--format=%s%x00%P', tip])).replace(/\n$/, '').split('\0');
+  const parent = parents.trim().split(' ');
+  return subject === UNFINISHED_MARK && parent.length === 1 && parent[0] ? parent[0] : null;
+}
 export const PUSH_WORK = branch => `git fetch origin ${branch} && git rebase origin/${branch} && git push origin HEAD:${branch}`;
-export const remoteNote = (branch, minutes = 0) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`${PUSH_WORK(branch)}\` before you write the RESULT line: work that is not pushed is lost.${limitNote(minutes)} The branch may have moved while you worked: that command puts your commits on top of it. Never force a push and never drop a commit the branch holds. When the rebase conflicts, run \`git rebase --abort\` and end with status "failed" and "conflict": the conflicting files, the branch and both commits (yours and the branch's). A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${needsHere}\n${picturesNote(branch)}`;
+export const remoteNote = (branch, minutes = 0) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`${PUSH_WORK(branch)}\` before you write the RESULT line: work that is not pushed is lost. The branch may have moved while you worked: that command puts your commits on top of it. Never force a push and never drop a commit the branch holds. When the rebase conflicts, run \`git rebase --abort\` and end with status "failed" and "conflict": the conflicting files, the branch and both commits (yours and the branch's). A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${limitNote(branch, minutes)}${needsHere}\n${picturesNote(branch)}`;
 
 // The same for a run with no repository of its own: it works there in a checkout of the home repository and pushes nothing.
 export const homeNote = () => `\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there. Your answer is the text you write, ending with the RESULT line.${needsHere}\n${NO_PICTURES}`;
