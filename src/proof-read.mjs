@@ -4,8 +4,11 @@
 // then counts the check-ins against each target and sets the state.
 //   - due (code): the due proofs, each with its typed source, where it is read ("read on"), its target and the method its last good
 //     check-in used. A proof whose line an open owner question names is left out: a question on another line stops nothing.
+//     A command proof with a number target, read on the engine's own Mac, is run and read here by code (readByCode): its command
+//     prints one number, and that number is its check-in. No model session reads it, so a live limit (free disk, memory, CPU) can be
+//     read every few minutes at no model cost. One whose command fails or prints anything but one number goes to the read step.
 //   - read (agent): the cheapest model that passes; a judged-text source asks for the stronger one (`stronger`, src/agent adapter).
-//     It changes nothing, and starts only when a proof is left to read (`proofs.any`).
+//     It changes nothing, and starts only when a proof is left to read (`proofs.any`): when code read every due proof, none starts.
 //   - count (code): an answer the engine cannot read goes back to the same session with the reason (the runner's send-back). Once the
 //     send-backs are used up, each proof gets an unread check-in with that reason: the owner is never asked about an answer's shape.
 //     Then each check-in is stored (a line locked while the run read takes none), each line's mark is set (src/proof-watch.mjs
@@ -17,7 +20,9 @@
 // no free slot keeps the check pending: it waits in the stream's queue and starts when a slot frees.
 import { dueProofs, checkEnded, holdEvent, PROOF_MET } from './proof-schedule.mjs';
 import { proveLines, lockOn } from './proof-watch.mjs';
-import { sourceText } from './proof-typed.mjs';
+import { homedir } from 'node:os';
+import { runTree } from '../adapters/exec.mjs';
+import { sourceText, ENGINE_MACHINE } from './proof-typed.mjs';
 import { lookMethod, noteLook, staleMethod } from './proof-look.mjs';
 import { tickMet } from './outcomes.mjs';
 import { WHY_INDEX, redOf } from './proof-why.mjs';
@@ -92,11 +97,33 @@ export function readCheckIns(answer, proofs, now) {
   return out;
 }
 
+// Whether code reads a due proof: a command source with a number target, read on the engine's own Mac.
+export const byCode = p => p.source?.type === 'command' && p.target !== null && typeof p.target === 'object' && p.readOn === ENGINE_MACHINE;
+export const CODE_TIMEOUT = 60_000;
+// A command's output as its one number ("42", "-1.5", "87%"), or null when it prints anything else.
+export function numberOf(out) {
+  const m = /^(-?\d+(?:\.\d+)?)%?$/.exec(String(out ?? '').trim());
+  return m ? Number(m[1]) : null;
+}
+const shell = command => runTree('/bin/sh', ['-c', command], { cwd: homedir(), timeout: CODE_TIMEOUT });
+
+// The due step: proofsDue, then each proof code reads (byCode) is run here. One that printed one number moves from `proofs` (what the
+// read step gets) to `coded`, with its check-in; one that failed or printed something else stays for the read step.
+export async function readDue(db, ticket, { run = shell } = {}) {
+  const due = proofsDue(db, ticket), coded = [], rest = [];
+  for (const p of due.proofs) {
+    const value = byCode(p) ? await run(p.source.command).then(numberOf, () => null) : null;
+    if (value === null) rest.push(p);
+    else coded.push({ ...p, checkIn: { value, made: db.now(), method: p.source.command } });
+  }
+  return { ...due, proofs: rest, coded, stronger: rest.some(p => p.source?.type === 'judged-text') };
+}
+
 const sent = (db, ticket, run) => db.entries(ticket, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`)).length;
 
 // The count step. Returns { checked, met, red }: red lists the proofs the count left red, for the why step (src/proof-why.mjs).
 export async function countProofs(db, run, ticket, outputs, adapters = {}, rules = {}) {
-  const due = outputs.due ?? proofsDue(db, ticket), now = db.now(), id = ticket.id;
+  const due = outputs.due ?? proofsDue(db, ticket), now = db.now(), id = ticket.id, coded = due.coded ?? [];
   let got, refused = null;
   try { got = due.proofs.length ? readCheckIns(outputs.read, due.proofs, now) : new Map(); }
   catch (e) {
@@ -104,6 +131,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
     refused = e.message;
     got = new Map(due.proofs.map(p => [p.line, { unread: true, reason: `the engine could not read the answer: ${e.message}`, made: now }]));
   }
+  for (const p of coded) got.set(p.line, p.checkIn);
   const lines = db.lines(id), met = [], older = new Set();
   db.tx(() => {
     for (const [n, c] of got) {
@@ -112,7 +140,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
       const read = c.unread !== true, { method, ...checkIn } = c;
       // The source (a judged proof's question) changed while the run read: the check-in answered the old one. It is kept with the
       // source it read, before the count restarted, so it never counts; its method is not kept for the new source.
-      const p = due.proofs.find(q => q.line === n), asked = p?.source ? sourceText({ source: p.source, readOn: p.readOn ?? l.proof.readOn }) : sourceText(l.proof);
+      const p = [...due.proofs, ...coded].find(q => q.line === n), asked = p?.source ? sourceText({ source: p.source, readOn: p.readOn ?? l.proof.readOn }) : sourceText(l.proof);
       const old = asked !== sourceText(l.proof) && Number.isFinite(l.mark?.from);
       if (old) older.add(n);
       // A line locked while the run read (a build ticket filed under it) takes no check-in.

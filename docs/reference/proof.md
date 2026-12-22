@@ -18,7 +18,7 @@ It finds these faults:
 
 Each fault line has four parts, split by tabs: the outcome, the line, the fault and its fix. The last line is the count of faults alone, so a proof can read it: `0` when every proof is clean. The exit code is 0 when the check ran, whatever the count.
 
-The proof check run (`proof-check`, `index/proof-check.md`) is the only reader of a proof, and its why step (`index/proof-why.md`) the only one that files for a red proof: see the outcome section of the template README.
+The proof check run (`proof-check`, `index/proof-check.md`) is the only reader of a proof. Its first step runs a command proof with a number target that is read on `engine Mac` itself: when the command prints one number (`42` or `42%`), that number is the check-in and no model reads it. So a live limit (free disk, memory, CPU) can be read every few minutes at no model cost. Its why step (`index/proof-why.md`) is the only one that files for a red proof: see the outcome section of the template README.
 
 ## proof scenarios
 
