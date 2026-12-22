@@ -446,8 +446,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     return !names.length || /'now'|\brandom\(|changes\(|last_insert_rowid|pragma_|sqlite_/i.test(sql) ? [...names, ANY] : names;
   };
   const sigOf = deps => deps.map(d => (d === ANY ? view.at : view.tabs.get(d))).join(',');
-  let view;
-  const dropView = () => { view = { at: null, tabs: new Map(), rows: new Map(), memo: new Map(), n: 0 }; ticketsCache = null; };
+  let view, proofEvents;
+  const dropView = () => { proofEvents = { to: 0, list: [] }; view = { at: null, tabs: new Map(), rows: new Map(), memo: new Map(), n: 0 }; ticketsCache = null; };
   dropView();
   const fresh = () => {
     const t = ownWrites.get()[0], d = otherWrites.get()[0];
@@ -464,6 +464,18 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     let e = view.memo.get(name);
     if (!e || e.sig !== sigOf(deps)) view.memo.set(name, e = { deps, sig: sigOf(deps), value: build() });
     return e.value;
+  };
+  // The events a proof can wait for (src/proof-schedule.mjs typedEvent), without the ticket copies most events carry. Events are append
+  // only, so each read adds the new rows to the list: a read of all of them parsed 147 MB on a live board and emptied the view of
+  // every other read (2026-12-22), which held up every other answer of the engine.
+  const newestEvent = db.prepare('SELECT MAX(rowid) AS id FROM events');
+  const eventsPast = db.prepare(`SELECT type, ticket, at, CASE type WHEN 'ticket.upsert' THEN '{"intent":"closed"}' ELSE payload END AS payload FROM events
+    WHERE rowid > ? AND rowid <= ? AND (type IN ('pr.merged','check.finished','release.published','proof.met','report.landed','note')
+      OR (type='ticket.upsert' AND json_extract(payload,'$.intent')='closed')) ORDER BY rowid`);
+  const proofEventList = () => {
+    const to = newestEvent.get().id ?? 0;
+    if (to > proofEvents.to) proofEvents = { to, list: [...proofEvents.list, ...eventsPast.all(proofEvents.to, to).map(r => ({ ...r, payload: JSON.parse(r.payload) }))].sort((a, b) => a.at - b.at) };
+    return proofEvents.list;
   };
   const openByTicket = () => memo('openBy', ['entries'], () => new Map(openQuestionRows(reads).map(r => [r.ticket, r])));
   const inView = (sql, p) => {
@@ -1091,9 +1103,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return r.changes === 1;
     },
     event: key => { const r = st('SELECT * FROM events WHERE key=?').get(key); return r && { ...r, payload: JSON.parse(r.payload) }; },
-    // The stored events of these tickets (null: of every ticket) that arrived after `since`, oldest first (src/proof-schedule.mjs).
-    eventsOf: (tickets, since = -Infinity) => st(`SELECT type, ticket, payload, at FROM events WHERE at > ? AND (? IS NULL OR ticket IN (SELECT value FROM json_each(?))) ORDER BY at, rowid`)
-      .all(Number.isFinite(since) ? since : -1, tickets ? 1 : null, JSON.stringify(tickets ?? [])).map(r => ({ ...r, payload: JSON.parse(r.payload) })),
+    // The stored events a proof can wait for, of these tickets (null: of every ticket), that arrived after `since`, oldest first (src/proof-schedule.mjs).
+    eventsOf(tickets, since = -Infinity) {
+      const want = tickets && new Set(tickets);
+      return proofEventList().filter(e => e.at > since && (!want || want.has(e.ticket)));
+    },
     eventSeen: (ticket, since, types) => !!st(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`).get(ticket, since, JSON.stringify(types)),
     // A pull request of another ticket of the same repository merged since `since`: main moved, so this ticket's pull request may now
     // conflict or be behind, and a conflicting one runs no checks that would wake its merge wait.
