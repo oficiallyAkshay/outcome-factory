@@ -120,3 +120,20 @@ test('the next fix is filed under the line, and never one that repeats an open t
   assert.equal(again.explained[0].filed, null, 'the proof\'s own fix is still open: nothing more');
   checkEnded(db, 'G');
 });
+
+test('a manual read of a line that locked while it was read stores one unread manual check-in, and a scheduled read stays skipped', async () => {
+  const { db } = world({ ...DISK, source: { type: 'web-page', url: 'https://example.com/disk', read: 'the free disk' }, readOn: 'anywhere' });
+  build(db, 'B1');
+  await proveLines(db, 'G');
+  const run = manual => {
+    db.kv('proofsched:pending:G', JSON.stringify({ at: db.now(), lines: [1], ...(manual ? { manual: true } : {}) }));
+    return countProofs(db, 'G#m', db.ticket('G'), { due: { proofs: [{ line: 1 }] }, read: { checkIns: [{ line: 1, value: 3 }] } }, {});
+  };
+  await run(false);
+  assert.equal(db.checkIns('G', 1).length, 0, 'a scheduled read stays skipped');
+  await run(true);
+  const got = db.checkIns('G', 1, { manual: true });
+  assert.deepEqual(got.map(c => [c.unread, c.manual, c.value ?? null]), [[true, true, null]]);
+  assert.match(got[0].reason, /locked while it was being read/);
+  assert.equal(db.kv('proofsched:pending:G'), null, 'the check ended');
+});
