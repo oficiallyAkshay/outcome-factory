@@ -286,12 +286,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   // reads it as a blocker from these fields alone, and its text, lines and reasons are most of the list's bytes (a board of 3,200
   // tickets, most of them closed, is about 12.5 MB whole). Every ticket stays in the list at its place, so the total and the pages
   // are the same; GET /api/tickets/:id gives the whole ticket. A closed ticket a run works on now keeps its whole row.
-  const shortRow = t => (!['done', 'stopped'].includes(t.stage) || t.now ? t
+  const closedRow = t => (!['done', 'stopped'].includes(t.stage) || t.now ? t
     : { id: t.id, title: t.title, stage: t.stage, intent: t.intent, parent: t.parent, line: t.line, created: t.created, opened: t.opened, updated: t.updated, short: true });
   const listPage = (offset, limit, short = false) => {
     const ctx = placeCtx(), list = placedAll(), key = `${offset}:${limit}${short ? ':short' : ''}`;
     const pages = (ctx.pages ??= new Map());
-    if (!pages.has(key)) { const rows = list.slice(offset, offset + limit); pages.set(key, Buffer.from(JSON.stringify(short ? rows.map(shortRow) : rows))); } // bytes, so a send encodes nothing
+    if (!pages.has(key)) { const rows = list.slice(offset, offset + limit); pages.set(key, Buffer.from(JSON.stringify(short ? rows.map(closedRow) : rows))); } // bytes, so a send encodes nothing
     return { total: list.length, body: pages.get(key) };
   };
   // A sign holds work when nothing before it is still open: no card that links into the signed outcome (a blocker of it or of a
