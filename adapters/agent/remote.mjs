@@ -9,6 +9,7 @@
 //     Any other code: the job failed.
 //     A stderr line "job <id> is queued" or "job <id> is running" names the job.
 //     --steps (see stepsOf): each step the agent there takes is one stderr line "step <text>", for the card.
+//     A command that refuses --steps or --caller as an unknown argument (exit 2) gets the same job again without it (remoteCall).
 //   <cmd...> cancel <id>
 //     stops that job on the other machine.
 // The engine keeps the ticket's branch on the remote before the step and fast-forwards its own worktree after it, so every later
@@ -144,7 +145,23 @@ setInterval(() => {
 // A job that failed or gave no answer carries `remote`: the fault of that job, not of this machine.
 // cwd: the run's worktree, a clone of the repository (a runner may read the repository and its remote from it).
 // onNote(line): each line the command says while it waits (queued, running) and, with `steps`, each step line, for the card.
-export function remoteCall({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = 3 * 60_000, spawner = spawn }) {
+// A flag the engine adds by itself (OPTIONAL) that the command refuses as an unknown argument (exit 2) is no fault: the same job
+// goes again at once without it, and that command gets the flag no more until the engine starts again.
+export function remoteCall(o) {
+  const key = o.cmd.join('\0'), drop = DROPPED.get(key) ?? new Set();
+  const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }) };
+  return callOnce(call).catch(e => {
+    const flag = e.refused ? UNKNOWN_FLAG.exec(e.reason)?.[1] : null;
+    if (!flag || !OPTIONAL.has(flag) || !call[OPTIONAL.get(flag)]) throw e;
+    DROPPED.set(key, new Set([...drop, flag]));
+    return remoteCall(o);
+  });
+}
+const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller']]); // flag: the call's field that adds it
+const DROPPED = new Map(); // the command line: the OPTIONAL flags it refused
+const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\w-]*)/i;
+
+function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = 3 * 60_000, spawner = spawn }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = Math.max(1, Math.min(timeoutMin, Math.ceil((timeoutMs || timeoutMin * 60_000) / 60_000)));
