@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { proveLines } from '../src/proof-watch.mjs';
+import { proveLines, proofLooks } from '../src/proof-watch.mjs';
 import { lockOn } from '../src/proof-look.mjs';
 import { scheduleProofs } from '../src/proof-schedule.mjs';
 import { countProofs } from '../src/proof-read.mjs';
@@ -128,4 +128,30 @@ test('an unlocked proof is marked waiting, met by a check-in that meets its targ
   db.addCheckIns('G', 1, [{ value: 3, made: clock.now }]);
   await proveLines(db, 'G', adapters);
   assert.equal(line1(db).mark.state, 'met', 'a check-in that meets the target meets it, also after the date');
+});
+
+test('a met line a new ticket opens again forgets the old mark: the old readings never count again', async () => {
+  const { db, clock, adapters } = world();
+  await check(db, 3, adapters);
+  assert.equal(line1(db).state, 'met');
+  clock.now += HOUR;
+  build(db, 'X');
+  await proveLines(db, 'G');
+  assert.equal(line1(db).state, 'open', 'the new ticket opens the line');
+  assert.deepEqual(record(db), { locked: true, waitsFor: 1, state: 'locked' });
+  finish(db, 'X');
+  await proveLines(db, 'G');
+  assert.notEqual(line1(db).mark.state, 'met', 'it waits for a new reading');
+  scheduleProofs(db);
+  clock.now += 6 * HOUR;
+  assert.deepEqual(scheduleProofs(db).map(d => d.lines), [[1]], 'and is checked again');
+});
+
+test('an opened line with a stale met mark is marked again on the tick, though no line of its outcome waits', async () => {
+  const { db, clock } = world();
+  build(db, 'X');
+  db.judgeLines('G', 'r1', [1, 2].map(line => ({ line, state: line === 1 ? 'open' : 'met' })));
+  db.markLine('G', 1, { state: 'met', reason: 'stale', since: clock.now });
+  await proofLooks(db);
+  assert.equal(line1(db).mark.state, 'locked');
 });

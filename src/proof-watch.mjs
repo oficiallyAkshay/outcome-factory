@@ -42,5 +42,9 @@ export async function proveLines(db, outcome) {
 
 // On each tick: the proof lines of every watched outcome, so a lock that opened or a due date that passed shows with no check.
 export async function proofLooks(db) {
-  for (const [id, lines] of db.watched()) if (db.ticket(id)?.intent === 'open' && lines.some(l => l.proof)) await proveLines(db, id);
+  const ids = new Set();
+  for (const [id, lines] of db.watched()) if (lines.some(l => l.proof)) ids.add(id);
+  // A line opened again whose mark still says met reads as met, so nothing would check it: its mark is read again too.
+  for (const [id, lines] of db.proofLines()) if (lines.some(l => l.state === 'open' && l.mark?.state === 'met')) ids.add(id);
+  for (const id of ids) if (db.ticket(id)?.intent === 'open') await proveLines(db, id);
 }

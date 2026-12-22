@@ -838,6 +838,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     reopenLines(outcome, joined) {
       for (const l of api.lines(outcome).filter(x => x.state === 'met' && joined.includes(x.line))) {
         st(`UPDATE lines SET state='open', value=NULL, evidence=NULL, run=NULL, at=NULL WHERE outcome=? AND line=?`).run(outcome, l.line);
+        // A proof line's mark is forgotten too, or it still reads as met and is never checked again; the old readings never count.
+        const made = api.checkIns(outcome, l.line).map(x => x.made).filter(Number.isFinite);
+        if (l.proof) api.markLine(outcome, l.line, { since: now(), ...(made.length ? { from: Math.max(...made) } : {}) });
         const body = tickLine(api.ticket(outcome)?.body, l.line, l.text, false);
         if (body !== null) api.rebody(outcome, body);
         changed('line');

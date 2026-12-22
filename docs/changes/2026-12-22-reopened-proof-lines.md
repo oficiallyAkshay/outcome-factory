@@ -1,0 +1,1 @@
+A proof line that a new ticket opens again no longer reads as met: its mark is cleared, its old readings never count, and it is checked again. Before, it could stay open for good with no further check.
