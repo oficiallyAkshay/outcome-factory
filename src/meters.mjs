@@ -1,5 +1,6 @@
 // The machine meters (GET /api/meters): processor, load, memory and disk of the machine the engine runs on, whether it
-// is hot or cool, and, when the config names a source, the subscription units and the API credit left.
+// is hot or cool, and, when the config names a source, the subscription units, the API credit left and the same
+// machine numbers of the other machine that takes remote slots.
 // Nothing runs on a timer: a value is read when someone asks and then kept for its period, so no reader means no work.
 // A source is a command or a file the owner names in `meters`. Only whitelisted numbers and short labels of what it
 // prints leave this module, and a failure is told in a fixed sentence: a command's own words may hold a key or an address.
@@ -12,7 +13,7 @@ import { cswapUnits } from '../adapters/accounts/cswap.mjs';
 
 const MACHINE_MS = 4000;      // processor, memory and disk are read at most this often
 const PROCS_MS = 15_000;      // the list of programs
-const EVERY = { thermal: 10, units: 120, credit: 600 }; // seconds between reads of a source, unless it says
+const EVERY = { thermal: 10, units: 120, credit: 600, remote: 15 }; // seconds between reads of a source, unless it says
 const RETRY_SEC = 60;         // a failed read is tried again after this, or after its period when that is shorter
 const WAIT_MS = 1500;         // how long one answer waits for a source before it says "reading"
 const WATCH_GAP_MS = 60_000;  // with no reader this long, a change of hot or cool may have been missed
@@ -55,7 +56,16 @@ function readCredit(text, now) {
   return { usd: Math.round(usd * 100) / 100, keys, at: timeOf(v.at) };
 }
 
-const READ = { thermal: readThermal, units: readUnits, credit: readCredit };
+// The other machine: the numbers its own command prints, { cores, load, busy, memory: { total, free } }. Nothing else leaves.
+function readRemote(text) {
+  const v = json(text);
+  const cores = finite(v.cores), one = finite(v.load), total = finite(v.memory?.total), free = finite(v.memory?.free);
+  if (cores === null || cores < 1 || one === null || total === null || free === null) throw fault('the output has no machine numbers');
+  const busy = finite(v.busy);
+  return { host: { cores }, cpu: busy === null ? null : { busy: Math.max(0, Math.min(100, Math.round(busy))) }, load: { one }, memory: { total, free } };
+}
+
+const READ = { thermal: readThermal, units: readUnits, credit: readCredit, remote: readRemote };
 
 export function createMeters({
   config = {}, base = process.cwd(), guard = {}, sys = nodeOs, platform = createPlatform(), run = exec,
@@ -186,8 +196,8 @@ export function createMeters({
     configure(next = {}, nextGuard = {}) { sources = next ?? {}; limits = nextGuard ?? {}; },
     async read() {
       const [m, p] = await Promise.all([machineNow(), programs()]);
-      const [heatNow, units, credit] = await Promise.all([thermal(m), sources.units ? sourced('units') : null, sources.credit ? sourced('credit') : null]);
-      return { at: now(), ...m, ...(p && { procs: p }), thermal: heatNow, ...(units && { units }), ...(credit && { credit }) };
+      const [heatNow, units, credit, remote] = await Promise.all([thermal(m), ...['units', 'credit', 'remote'].map(n => (sources[n] ? sourced(n) : null))]);
+      return { at: now(), ...m, ...(p && { procs: p }), thermal: heatNow, ...(units && { units }), ...(credit && { credit }), ...(remote && { remote }) };
     },
   };
 }
