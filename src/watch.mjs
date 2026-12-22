@@ -600,10 +600,16 @@ export const holdsWork = (db, id) => { const q = db.openQuestion(id); return !!q
 const missedKey = (id, last) => `missed:${id}:${last}`;
 const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 
-// When the look of a watched outcome counts as missed, as { last, next, late } (ms); null when it is not watched or its date has come
-// (the look at the date asks its own question). A pause counts nothing late: a look that fell due before the engine resumed (at
-// `resumed`) falls due at the resume, and the look then catches up from the dated readings.
+// A watcher's work stream, as missedLooks last read it: 'off' while the stream is off or has 0 slots, then the time it came back on.
+const streamKey = id => `lookStream:${id}`;
+
+// When the look of a watched outcome counts as missed, as { last, next, late } (ms); null when it is not watched, its date has come
+// (the look at the date asks its own question), or its work stream is off (nothing there can look). A pause counts nothing late: a look
+// that fell due before the engine resumed (at `resumed`) or its stream came back on falls due then, and catches up from the dated readings.
 export function lookLate(db, id, lines, now = db.now(), policy = DEFAULT_POLICY, resumed = 0) {
+  const stream = db.kv(streamKey(id));
+  if (stream === 'off') return null;
+  resumed = Math.max(resumed, Number(stream) || 0);
   const wait = lines.filter(l => l.state === 'wait');
   if (!wait.length || lines.some(l => l.state === 'open' || l.state === 'not met')) return null;
   if (now >= Math.min(...wait.map(l => l.due ?? Infinity))) return null;
@@ -612,21 +618,29 @@ export function lookLate(db, id, lines, now = db.now(), policy = DEFAULT_POLICY,
   return { last, next, late: Math.max(next, gate, last < resumed ? resumed : 0) + Math.max(next - last, policy.watchFloor) };
 }
 
-// Run on each tick of the engine, the first one at its start: close each alarm whose gap a good look ended, then raise one for each
-// watcher whose look is late and has no alarm yet for this gap. A watcher with another question open is asked nothing more.
-export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAULT_POLICY, resumed = 0) {
-  const now = db.now();
+// Run on each tick of the engine, the first one at its start: note which watchers' work streams are off (`paused`, the controller's
+// pausedLanes: off or 0 slots, owner 2026-12-20), close each alarm whose gap a good look ended or whose stream went off, then raise one
+// for each watcher whose look is late and has no alarm yet for this gap. A watcher with another question open is asked nothing more.
+export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAULT_POLICY, resumed = 0, paused = () => false) {
+  const now = db.now(), watched = db.watched();
+  for (const [id] of watched) {
+    const off = paused(db.ticket(id) ?? { id }), was = db.kv(streamKey(id));
+    if (off && was !== 'off') db.kv(streamKey(id), 'off');
+    else if (!off && was === 'off') db.kv(streamKey(id), now);
+  }
+  for (const k of db.kvKeys(streamKey(''))) if (!watched.has(k.slice(streamKey('').length))) db.kvDelete(k);
   for (const e of db.keyed('missed:')) {
     const q = db.openQuestion(e.ticket);
     if (!q?.body?.missed || q.round !== e.round) continue;
     if (lookLate(db, e.ticket, db.lines(e.ticket), now, policy, resumed)?.last === q.body.missed) continue;
+    const why = db.kv(streamKey(e.ticket)) === 'off' ? 'its work stream is off, so a missed look is not late' : 'the watcher looked again';
     db.tx(() => {
-      db.addEntry({ ticket: e.ticket, kind: 'note', round: q.round, key: `settled:${e.ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the watcher looked again.` } });
+      db.addEntry({ ticket: e.ticket, kind: 'note', round: q.round, key: `settled:${e.ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${why}.` } });
       db.refreshStage(e.ticket);
     });
   }
   let raised = 0;
-  for (const [id, lines] of db.watched()) {
+  for (const [id, lines] of watched) {
     const t = db.ticket(id), d = t?.intent === 'open' && lookLate(db, id, lines, now, policy, resumed);
     if (!d || now <= d.late || db.entrySeq(missedKey(id, d.last)) || db.openQuestion(id)) continue;
     const failing = db.runsOf(id).some(r => r.started >= d.next);
