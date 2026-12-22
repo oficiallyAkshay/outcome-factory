@@ -117,7 +117,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}) }) : null;
 
   // Remote slots (./remote.mjs): the settings. The repository's name on the other machine is the last part of its remote's address.
-  const far = remoteOf(cfg.remoteSlots);
+  // A config reload sets them again (setRemote): the next placement and the next step read the new ones.
+  let far = remoteOf(cfg.remoteSlots);
   const farName = async dir => basename(String(await farGit(dir, 'remote', 'get-url', remote ?? 'origin')).trim()).replace(/\.git$/, '');
   const farRun = a => run('git', a, { timeout: policy.pushTimeout });
   const farGit = (dir, ...a) => farRun(['-C', dir, ...a]);
@@ -226,7 +227,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     name: preset,
     branchPrefix,
     limitMs,
-    remoteSlots: far,
+    get remoteSlots() { return far; },
+    setRemote: r => { far = remoteOf(r); },
     // A code step's own vault read (the PostHog watcher): the same guard as an agent step's `secrets`, and the values are masked.
     secrets: list => secretEnv(list, { vaults: cfg.secretVaults ?? [], reader: secretReader }),
     async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], resume, follows, lessons = [], merges = [], signal }) {
