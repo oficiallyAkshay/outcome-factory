@@ -1,0 +1,1 @@
+The engine no longer reads every stored event, with the ticket text most of them carry, each time it answers the ticket list. It needs them to say when a proof is checked next: it now reads each event once and keeps only what a proof can wait for, so other answers, such as the machine meters, wait less.

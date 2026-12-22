@@ -550,7 +550,7 @@ Claim-to-done is `ended - started` of runs that ended `done`, newest first: the 
 
 ## Meters
 
-`GET /api/meters` reads the machine the engine runs on. Values are read when asked and kept for a few seconds; nothing runs on a timer.
+`GET /api/meters` reads the machine the engine runs on. This machine's figures are at most about a second old; nothing runs on a timer.
 
 ```json
 {
@@ -566,7 +566,7 @@ Claim-to-done is `ended - started` of runs that ended `done`, newest first: the 
 }
 ```
 
-`thermal` comes from the load guard unless the config names a source. `units`, `credit` and `remote` are present only with a source under `meters` in the config (see the template README); until the first answer they say `{ "reading": true }`, and a source that cannot be read says `{ "error": "..." }` in a fixed sentence. A source's period is `everySec` (units 120 s, credit 600 s, thermal 10 s, remote 15 s). `remote` is the machine that takes remote slots: its source prints `{ "cores": 10, "load": 3.2, "busy": 40, "memory": { "total": 0, "free": 0 } }` (`busy` is optional), and only those numbers are shown. `procs` lists the five programs using the most processor and memory, by name only.
+`thermal` comes from the load guard unless the config names a source. `units`, `credit` and `remote` are present only with a source under `meters` in the config (see the template README); until the first answer they say `{ "reading": true }`, and a source that cannot be read says `{ "error": "..." }` in a fixed sentence. A source's period is `everySec` (units 120 s, credit 600 s, thermal 10 s, remote 15 s). `remote` is the machine that takes remote slots: its source prints `{ "cores": 10, "load": 3.2, "busy": 40, "memory": { "total": 0, "free": 0 } }` (`busy` is optional). It can add `name` (what you call that machine, up to 24 characters), `disk` (`{ "total": 0, "free": 0 }`), `thermal` (`"hot"` or `"cool"`), `load5` and `load15`. Nothing else it prints is shown. With `"stream": true` a source's command stays running and prints one reading per line, and the newest line is the value: use it for `remote` to see a new figure each second. It starts with the first reader and stops 30 seconds after the last. `procs` lists the five programs using the most processor and memory, by name only.
 
 ## Stream
 
