@@ -31,7 +31,7 @@ const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok
 // A job runner with the shape the engine asks for. FAKE_MODE: ok (works in a clone of FAKE_ORIGIN and pushes the branch),
 // unpushed, unnamed and none (it does not push: see below), limit and saved (it is stopped at its limit: see below), late and lateTop (it finishes after its saver ran: see below), moved, clash and refused (the branch moves while it works: see below), rewrote (it rewrites the branch: see below), busy (exit 3, nothing taken), fail (exit 1),
 // closed, unreachable and rejected (the live job runner's words, 2026-12-22, its name made up: its service port refuses the connection,
-// exit 3; its service address does not answer, exit 5; its service refuses a repository it does not hold, exit 1), hang (takes the job and never answers),
+// exit 3; its service address does not answer, exit 5; its service refuses a repository it does not hold, exit 1), laneOnly (exit 7 with its lane line alone), hang (takes the job and never answers),
 // shots (it also pushes two pictures as the note tells). With --steps it says two step lines in a real runner's form ('[runner] step <text>'), the second with FAKE_STEP_TEXT. Like a real one it refuses a brief that names a push to another branch (exit 2), and each flag FAKE_UNKNOWN names as an unknown argument (exit 2). `cancel <id>` writes FAKE_LOG.
 function fakeRunner(dir) {
   const file = join(dir, 'runner.mjs');
