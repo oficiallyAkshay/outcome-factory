@@ -2,7 +2,8 @@
 // Each started instance is a service with a deployment status. It has Railway's live shape (read 2026-12-22): serviceDuplicate
 // answers with the template's own id, the copy shows in the project's list only after `lag` more list calls, it has no address until
 // a domain is made, and the project lists the template too. Knobs: `slow` (new instances stay DEPLOYING), `keep` (a delete
-// removes nothing), `echo` (every answer is an error that quotes the Authorization header back), `lag` (list calls before a copy shows).
+// removes nothing), `echo` (every answer is an error that quotes the Authorization header back), `lag` (list calls before a copy shows),
+// `limit` (every answer is a 429 with this Retry-After, in seconds, as Railway answers past its hourly limit).
 import { createServer } from 'node:http';
 import { open } from '../../src/db.mjs';
 import { openBurst, burstOf, burstTick } from '../../src/burst.mjs';
@@ -18,6 +19,7 @@ export async function standIn() {
       s.calls.push({ op, v });
       s.auth.add(req.headers.authorization);
       const send = (body, code = 200) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+      if (s.limit) { res.writeHead(429, { 'content-type': 'application/json', 'retry-after': String(s.limit) }); return res.end('{}'); }
       if (s.echo) return send({ errors: [{ message: `bad header ${req.headers.authorization}` }] }, 401);
       if (op === 'cellStart') {
         s.pending.push({ id: `svc-${++s.n}`, n: s.n, after: s.lag });
