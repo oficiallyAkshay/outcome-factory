@@ -1,1 +1,1 @@
-The factory's scripts drive Chrome for Testing, or the Chrome that `CHROME` names, and never the Google Chrome app in `/Applications`, so opening Chrome on the factory's Mac opens the owner's own.
+The repository's scripts drive the Chrome that `CHROME` names, else Chrome for Testing or a Chrome or Chromium on the PATH, and never the Google Chrome app in `/Applications`: macOS takes a headless copy of it for your own Chrome, so opening Chrome could land in the copy.

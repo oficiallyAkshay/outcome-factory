@@ -1,7 +1,7 @@
 #!/bin/sh
 # Render each screen of screens.html to png/<nn>-<id>.png (1920 x 1200) with headless Chrome.
 cd "$(dirname "$0")"; D=$(pwd); mkdir -p png
-C="${CHROME:-$HOME/.outcome-factory/browser/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing}"
+C="${CHROME:?set CHROME to a Chrome for Testing or Chromium binary}"
 i=1
 for id in notes-app notes-dev open-toast open-window notification entry-button tab-app tab-dev note-open show-me web-timeline web-filter web-note; do
   n=$(printf "%02d" $i)
