@@ -78,6 +78,11 @@ export function planTeam(db, plan, { streamsFor = () => () => null, inStream = (
   return best;
 }
 
+// The fates as the rows the filing check reads in the outcome's text (src/filing-check.mjs fatesOf), one for each other open outcome of
+// the work stream: a keep row, since the plan leaves each one open (a blocks or waits fate is an outcome link beside its row). With
+// them the filed outcome passes the check at once.
+export const fateRows = (body, fates) => (fates.length ? `${body.trimEnd()}\n\n## Other outcomes\n\n${[...new Set(fates.map(f => f.outcome))].map(id => `- ${id}: keep`).join('\n')}\n` : body);
+
 // The order to file the tickets in: each after the plan tickets it waits on. A ring among them is a fault, never filed.
 function order(tickets, fault) {
   const byKey = new Map(tickets.map(t => [t.key, t])), out = [], state = new Map();
@@ -96,7 +101,8 @@ function order(tickets, fault) {
 // The check of a plan before any write: the filing check on the plan's tickets as they would be filed, and the plan's own rules
 // (a ticket with no title, two tickets with one key, a blocker that is no plan ticket and no open ticket, a fate that names no open
 // outcome, the private-word screen). Another open outcome of the work stream the plan names no fate for is kept, and its fate row
-// says so (defaulted), so the receipt lists each one the plan should perhaps block on or wait on. ctx:
+// says so (defaulted), so the receipt lists each one the plan should perhaps block on or wait on. Every fate is written into the
+// outcome's text as a keep row (fateRows). ctx:
 //  - streamsFor(outcome, tickets): the streamOf function of the board with those tickets added (src/filing-check.mjs ctx.streamOf).
 //  - inStream(stream): the ids placed in that work stream; those that pass isOpenOutcome each need a fate, and the open children of a
 //    closed one there are named in a note.
@@ -154,6 +160,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
     else if (t && closed(t)) for (const c of db.children(id)) if (!isGate(c) && !closed(c))
       seen.push({ ticket: c.id, rule: 'fate', text: `${c.id} is open under ${id}, which is closed: it needs no fate, read it` });
   }
+  p.body = fateRows(p.body, p.fates.filter(f => f.defaulted || fated.has(f.outcome)));
   const ordered = order(p.tickets, fault);
   // One screen over every text the filing writes; the owner's own tracker (screen.tracker false) is not screened.
   if (screen?.tracker !== false) {
