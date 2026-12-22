@@ -7,6 +7,7 @@ import { workingRuns } from './router.mjs';
 import { PLACE, DOWN, HERE } from '../adapters/agent/remote.mjs';
 import { burstCells, limitOf, placeOf, farLost } from '../adapters/agent/cells.mjs';
 import { openBurst, SIDE_JOBS, CELL } from './burst.mjs';
+import { busyReason } from '../adapters/platform/index.mjs';
 
 export { SIDE_JOBS, burstCells, limitOf, farLost };
 const KEPT = ['running', 'waiting', 'interrupted', 'cancelling']; // a run in one of these may go on: its place stays
@@ -32,6 +33,16 @@ export function longestAgentMs(runbook, limitMs) {
   return Math.max(0, ...books.flatMap(rb => (rb.steps ?? []).filter(s => s.kind === 'agent').map(s => Number(limitMs(s)) || 0)));
 }
 
+// Why no new run goes to the other machine now: 'load' when its last meter (meters.remote, src/meters.mjs) is past the guard
+// (remoteSlots.guard: loadPerCore is its load for each core, freeRatio its free memory of the total, as the local load guard), else
+// null. No guard, no meter, a meter that says no numbers, or one older than three of its periods holds nothing.
+export function remoteHold(meter, guard, now) {
+  if (!guard || !meter?.host?.cores || !meter.load || !meter.memory?.total) return null;
+  if (!(now - meter.asOf <= 3 * (meter.everySec ?? 15) * 1000)) return null;
+  const why = busyReason({ load: meter.load.one / meter.host.cores, freeRatio: meter.memory.free / meter.memory.total }, { maxLoad: guard.loadPerCore ?? Infinity, minFree: guard.freeRatio ?? 0 });
+  return why ? 'load' : null;
+}
+
 // May this ticket run on the other machine's kind of cell at all: no side job, not held here, and no agent step longer than the
 // longest job that machine takes (that step runs here, so a far cell would be held for nothing).
 const farOk = (db, ticket, remote, longestMs) => !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null;
@@ -54,12 +65,14 @@ export function takeCell(db, runId) {
 }
 
 // 'remote', 'burst', 'local', or null when no cell of the kind this ticket may take is free. A ticket whose step the other machine
-// could not run (HERE, adapters/agent/cli.mjs) stays here. A side job never takes a remote or burst cell.
-export function placeRun(db, ticket, { remote, total, longestMs = 0 }) {
+// could not run (HERE, adapters/agent/cli.mjs) stays here. A side job never takes a remote or burst cell. Every new run also stays off
+// the other machine while `held` (remoteHold) says it is over its guard; a run already there keeps its place. A burst cell runs on
+// Railway, not on that machine, so the guard does not hold it.
+export function placeRun(db, ticket, { remote, total, longestMs = 0, held = null }) {
   if (!remote) return 'local';
   const used = cells(db);
   const down = Number(db.kv(DOWN) ?? 0) > db.now();
-  if (!down && farOk(db, ticket, remote, longestMs) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && remote.home)) && used.remote.length < limitOf(db, 'remote', remote.slots)) return 'remote';
+  if (!down && !held && farOk(db, ticket, remote, longestMs) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && remote.home)) && used.remote.length < limitOf(db, 'remote', remote.slots)) return 'remote';
   if (burstOk(db, ticket, remote, longestMs) && freeCell(db)) return 'burst';
   return used.local.length < Math.max(0, total - remote.slots) ? 'local' : null;
 }
@@ -76,8 +89,8 @@ export function roomHere(db, run, { remote, total }) {
 
 // The cells as a person reads them (GET /api/cells): each cell is free or holds one run, with the step that run is in. With a
 // burst block (src/burst.mjs) it also gives the open burst, or null, the third row `burstCells` (each cell that is up or starting,
-// with its run or null) and the limits the owner may change.
-export function cellView(db, { remote, total, burst = null }) {
+// with its run or null) and the limits the owner may change; while the other machine's meter holds new runs (remoteHold), why.
+export function cellView(db, { remote, total, burst = null, held = null }) {
   const used = cells(db);
   const one = r => { const t = db.ticket(r.ticket); return { run: r.id, ticket: r.ticket, title: t?.title ?? null, repo: t?.repo ?? null, lane: r.lane ?? null, step: db.runSteps(r.id).filter(s => s.state === 'running').at(-1)?.id ?? null, since: r.started ?? null }; };
   const row = (runs, n) => [...runs.map(one), ...Array.from({ length: Math.max(0, n - runs.length) }, () => null)];
@@ -85,6 +98,6 @@ export function cellView(db, { remote, total, burst = null }) {
   const slots = remote ? limitOf(db, 'remote', remote.slots) : 0;
   const byId = new Map(used.burst.map(r => [String(placeOf(db, r.id)).slice('burst:'.length), r]));
   const third = () => burstCells(db).filter(c => c.state === 'up' || c.state === 'starting').map(c => ({ cell: c.id, state: c.state, run: byId.has(c.id) ? one(byId.get(c.id)) : null }));
-  return { local: row(used.local, remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil } : {}),
+  return { local: row(used.local, remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil } : {}), ...(remote && held && { remoteHeldFor: held }),
     ...(burst && { burst: openBurst(db), burstCells: third(), limits: { remote: slots, burst: Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells)), maxCells: burst.maxCells } }) };
 }
