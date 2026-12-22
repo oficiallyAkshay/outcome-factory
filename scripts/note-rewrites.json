@@ -1,5 +1,8 @@
 {"about": "Rewrites of notes the feed carries over from older releases, applied by scripts/release-notes.mjs at release. Each is keyed by the entry's old line (its sentence once read in today's shape) and its version, or, for a new app note recorded with no title, its app pull request number (app). A rewrite with title and sentence replaces them, and one with picture (a committed .svg, uploaded as a release asset) and steps gives the entry its drawing and walkthrough; one with drop takes the entry out of the feed and says why. Written to docs/design/illustrations.md.",
  "rewrites": [
+  {"version": "0.65.0", "line": "Turn on one switch in setup and the issues you label for-of in your private repository get built.",
+   "sentence": "Pick one private repository on the GitHub Issues card in setup, and the issues you label for-of there get built.",
+   "steps": [{"target":"[data-act=\"setup:statuses\"]","text":"Open the setup guide from Settings, App. On Connect your tools, pick one private repository on the GitHub Issues card under Linear. Statuses then shows your GitHub issue statuses.","until":"click"}]},
   {"app": 151, "line": "Press Cmd+Z on a work stream's graph to undo frame, note, size and card changes, one step at a time, with a removed frame coming back with its cards.",
    "title": "Undo changes on the graph", "sentence": "Press Cmd+Z on a work stream graph to undo each frame, note, size or card change, and a removed frame returns with its cards.",
    "picture": "docs/design/illustrations/undo.svg", "steps": [{"target":".gcanvas","text":"Press Cmd+Z on a work stream graph to undo the last frame, note, size or card change, one step at a time.","until":"[data-did~=\"undo\"]"}]},
