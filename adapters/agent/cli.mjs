@@ -9,7 +9,7 @@ import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
-import { remoteOf, remoteCall, remoteNote, homeNote, jobMinutes, saveLead, unfinishedCommit, picturesCommit, liftPictures, PLACE, HERE } from './remote.mjs';
+import { remoteOf, remoteCall, remoteNote, homeNote, jobMinutes, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
@@ -173,10 +173,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   }
   // A step on the other machine comes back only through what it pushed. A commit it names that the fetched branch does not hold,
   // or no new commit and none named, is work left there: the step fails with the reason, never closed as "main already held the work".
-  async function farHeld(dir, r, moved, branch) {
+  // `now`: the commit that stands for one the engine wrote again when it took a saver's commit out (./remote.mjs dropUnfinished).
+  async function farHeld(dir, r, moved, branch, now = null) {
     let named = typeof r.commit === 'string' && /^[0-9a-f]{7,64}$/i.test(r.commit.trim()) ? r.commit.trim() : r.commit === null ? null : undefined;
     // An agent that names its pictures commit, which the engine took off the branch: its work is the commit before it.
     if (named) named = (await picturesCommit(farRun, dir, named).catch(() => null))?.parent ?? named;
+    if (named && now) named = now(await farGit(dir, 'rev-parse', '--verify', '-q', `${named}^{commit}`).then(o => String(o).trim(), () => named));
     if (named === undefined ? moved : named === null || await farGit(dir, 'merge-base', '--is-ancestor', named, 'HEAD').then(() => true, () => false)) return null;
     return named ? `the other machine made commit ${named.slice(0, 12)}, and it did not reach the branch ${branch} on ${remote ?? 'origin'}: its push was refused or never made, so the work stays on that machine`
       : `the branch ${branch} came back from the other machine with no new commit, and the agent there named no commit: its work, if any, did not reach ${remote ?? 'origin'}`;
@@ -296,6 +298,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // The pictures it pushed as a last commit come into the run's folder, and that commit leaves the branch (farSync). A fetch or
         // push that fails then keeps the answer, so the next try brings the branch back again and does not redo the step.
         let moved = null; // a step there: whether the branch came back with a new commit
+        let took = null; // a step there: the saver's commit the engine took out of the branch (./remote.mjs dropUnfinished)
         const farStep = async () => {
           const was = (() => { try { return JSON.parse(db.kv(kept) ?? 'null'); } catch { return null; } })();
           let got = was ? { text: was.text, raw: was.text } : null, before = was?.before ?? null;
@@ -333,30 +336,29 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               }
               // The job service stopped the job at its limit and removed its checkout. The commits the job made are on the branch (the
               // agent pushed them, or the job service did when it stopped the job) and now in this worktree. The edits no commit held
-              // came with them when the job's saver ran (./remote.mjs SAVE_EDITS): its commit on top leaves the branch again (only
-              // while the remote still holds it) and its edits stay in this worktree with no commit, as a step stopped here leaves
-              // them. With no such commit the fault says that those edits are lost. The same step there would be stopped at the
+              // came with them when the job's saver ran (./remote.mjs SAVE_EDITS): its commit leaves the branch again (only while
+              // the remote still holds it) and its edits stay in this worktree with no commit, as a step stopped here leaves
+              // them, or in the commit the job made after them. With no such commit the fault says that those edits are lost. The same step there would be stopped at the
               // same minute again (live, 2026-12-22: a second hour there left nothing on the branch, and a third job began), so the
               // next try runs here, at once, from what the worktree holds, and so does every later run of the ticket (HERE).
+              // A job that failed any other way after its saver ran leaves that commit too: it is taken out the same way.
+              const saved = away.bare ? null : await dropUnfinished(farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch }).catch(() => null);
               if (e?.limitHit) {
-                let saved = false;
-                if (!away.bare) {
-                  const tip = String(await farGit(dir, 'rev-parse', 'HEAD')).trim(), under = tip === before ? null : await unfinishedCommit(farRun, dir, tip).catch(() => null);
-                  if (under) saved = await farGit(dir, 'push', '-q', `--force-with-lease=refs/heads/${away.branch}:${tip}`, remote ?? 'origin', `${under}:refs/heads/${away.branch}`).then(() => farGit(dir, 'reset', '-q', under)).then(() => true, () => false);
-                }
                 const n = away.bare ? 0 : Number(String(await farGit(dir, 'rev-list', '--count', `${before}..HEAD`).catch(() => '')).trim()) || 0;
                 stayHere(db, runId);
-                if (ticket?.id) db.kv(`${HERE}${ticket.id}`, `its job there was stopped at the ${e.minutes}-minute limit of the step, and its checkout there was removed; this worktree holds the commits it made${saved ? ' and, with no commit, the edits it had not committed' : ''}`);
+                if (ticket?.id) db.kv(`${HERE}${ticket.id}`, `its job there was stopped at the ${e.minutes}-minute limit of the step, and its checkout there was removed; this worktree holds the commits it made${saved ? ` and, ${saved.edits ? 'with no commit' : 'in the commit it made after them'}, the edits it had not committed` : ''}`);
                 e.retryAt = db.now();
-                const edits = saved ? `the edits it had not committed ${Math.round(saveLead(e.minutes) / 60)} minutes before the stop are in this worktree, with no commit` : 'edits it had not committed are lost with its checkout there';
+                const edits = saved ? `the edits it had not committed ${Math.round(saveLead(e.minutes) / 60)} minutes before the stop are in this worktree, ${saved.edits ? 'with no commit' : 'in the commit it made after them'}` : 'edits it had not committed are lost with its checkout there';
                 e.message = `the job on the other machine was stopped at its limit of ${e.minutes} minutes. ${away.bare ? 'It works in no branch of its own, so nothing of it is kept' : `${n ? `${n} commit${n === 1 ? '' : 's'} of it ${n === 1 ? 'is' : 'are'} on the branch ${away.branch} and in this worktree` : `It left no commit on the branch ${away.branch}`}; ${edits}`}. The next try runs on this machine. ${e.message}`;
               }
               if (stopped) cellStopped(db, runId, 'its job was stopped here and may still run there');
               throw e;
             }
           }
+          // A job that finished after its saver ran pushed its own commits on top of the saver's: that commit leaves the branch here
+          // too, and the commit the agent names is read as the one that now stands for it (farHeld).
           if (!away.bare) {
-            try { await farSync(dir, away.branch); }
+            try { await farSync(dir, away.branch); took = await dropUnfinished(farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch }).catch(() => null); }
             catch (e) {
               if (e?.kind === 'fatal') { db.kvDelete(kept); throw e; }
               db.kv(kept, JSON.stringify({ text: got.text, before }));
@@ -418,7 +420,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             sendBack: `Your step ran on another machine, and the branch ${away.branch} moved while it ran. Its commits conflict with the branch, so they were not pushed. The conflict: ${what}. This worktree holds the branch as it is now: build the change on top of it, keep the intent of the commits the branch already holds, never drop one, and commit.` });
         }
         if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'waiting' ? { waiting: { on: [r.waitsOn ?? []].flat(), reason: r.result ?? '' } } : {}), ...(r.status === 'moved' ? { moved: { repo: typeof r.repo === 'string' ? r.repo.trim() : '', reason: r.result ?? '' } } : {}), ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, ...(typeof r.body === 'string' && r.body.trim() ? { body: r.body } : {}), choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.multi ? { multi: true } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
-        const left = moved !== null && !r.noChange ? await farHeld(dir, r, moved, away.branch) : null;
+        const left = moved !== null && !r.noChange ? await farHeld(dir, r, moved, away.branch, took?.now) : null;
         if (left) throw Object.assign(new Error(`agent done, but ${left}`), { kind: 'fatal', final: true, proof, failed: { reason: left, tried: 'the step ran on the other machine, and the engine fetched the branch back after it', suggestion: 'Make the push from the other machine possible for this repository (its push rules), or run the ticket on this machine, then try again.' } });
         // The run's worktree branch holds the commits, whatever branch the agent names. One the agent moved to another branch stops the run:
         // the engine pushes only the branch it made. With no worktree only the engine's own branch name stands.
