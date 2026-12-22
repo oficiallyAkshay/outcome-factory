@@ -99,7 +99,7 @@ export function githubIssues({
       const blocks = (i.blockedBy?.nodes ?? []), blockers = blocks.map(b => idOfNum(b.number)), closedBlockers = blocks.filter(b => b.state === 'CLOSED').map(b => idOfNum(b.number));
       const parent = parentOf(i), kids = (i.subIssues?.totalCount ?? 0) > 0;
       const { repo: tRepo, job, head, tail } = ticketParts({ title: i.title, body: i.body, labels, kids, parent, teamRepo: fallbackRepo, state, rules, map, repos, parentJob });
-      return { id, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team, ...(tRepo ? { repo: tRepo } : {}), ...(i.body != null ? { body: String(i.body).slice(0, 100_000) } : {}),
+      return { id, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), ...(Number.isFinite(Date.parse(i.createdAt)) ? { created: Date.parse(i.createdAt) } : {}), team, ...(tRepo ? { repo: tRepo } : {}), ...(i.body != null ? { body: String(i.body).slice(0, 100_000) } : {}),
         parent, blockers, closedBlockers, labels, roles: labels.filter(l => l.startsWith('role:')).map(l => l.slice(5)), rank: -i.number, priority: 0,
         outcome: parent ?? id, job, signed: i.state !== 'CLOSED' && isBacklog(state) && head /* an open outcome without the ready label holds its tree */, ...tail };
     },

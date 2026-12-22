@@ -31,8 +31,8 @@ const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok
 // A job runner with the shape the engine asks for. FAKE_MODE: ok (works in a clone of FAKE_ORIGIN and pushes the branch),
 // unpushed, unnamed and none (it does not push: see below), limit and saved (it is stopped at its limit: see below), late and lateTop (it finishes after its saver ran: see below), moved, clash and refused (the branch moves while it works: see below), rewrote (it rewrites the branch: see below), busy (exit 3, nothing taken), fail (exit 1),
 // closed, unreachable and rejected (the live job runner's words, 2026-12-22, its name made up: its service port refuses the connection,
-// exit 3; its service address does not answer, exit 5; its service refuses a repository it does not hold, exit 1), hang (takes the job and never answers),
-// shots (it also pushes two pictures as the note tells). With --steps it says two step lines, the second with FAKE_STEP_TEXT. Like a real one it refuses a brief that names a push to another branch (exit 2), and each flag FAKE_UNKNOWN names as an unknown argument (exit 2). `cancel <id>` writes FAKE_LOG.
+// exit 3; its service address does not answer, exit 5; its service refuses a repository it does not hold, exit 1), laneOnly (exit 7 with its lane line alone), hang (takes the job and never answers),
+// shots (it also pushes two pictures as the note tells). With --steps it says two step lines in a real runner's form ('[runner] step <text>'), the second with FAKE_STEP_TEXT. Like a real one it refuses a brief that names a push to another branch (exit 2), and each flag FAKE_UNKNOWN names as an unknown argument (exit 2). `cancel <id>` writes FAKE_LOG.
 function fakeRunner(dir) {
   const file = join(dir, 'runner.mjs');
   writeFileSync(file, `import { execFileSync } from 'node:child_process';
@@ -52,9 +52,10 @@ if (e.FAKE_MODE === 'usage') { process.stderr.write('[runner] branch has not bee
 if (e.FAKE_MODE === 'busy') { process.stderr.write('[runner] lane=none reason=no account has room\\n'); process.exit(3); }
 if (e.FAKE_MODE === 'closed') { process.stderr.write('[runner] lane=none reason=credit: a judgment job without --text-only keeps its pool tools; pool: this machine sends pool jobs to the job service; remote service: unavailable (the job service is unreachable (ECONNREFUSED))\\n'); process.exit(3); }
 if (e.FAKE_MODE === 'unreachable') { process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] settled: no answer from the job service after the request left (UND_ERR_CONNECT_TIMEOUT); the job may be running there. It may be billed; do not re-run\\n'); process.exit(5); }
+if (e.FAKE_MODE === 'laneOnly') { process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n'); process.exit(7); }
 if (e.FAKE_MODE === 'rejected') { process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: the job service rejected the job: repo must be one of alpha, beta, gamma\\n'); process.exit(1); }
 process.stderr.write('[runner] job abc12345 is queued on the job service\\n[runner] job abc12345 is running on the job service\\n');
-if (rest.includes('--steps')) process.stderr.write('step Reading src/app.mjs\\nstep ' + (e.FAKE_STEP_TEXT ?? 'Running the tests') + '\\n');
+if (rest.includes('--steps')) process.stderr.write('[runner] step Reading src/app.mjs\\n[runner] step ' + (e.FAKE_STEP_TEXT ?? 'Running the tests') + '\\n');
 if (e.FAKE_MODE === 'fail') { process.stderr.write('the model call failed\\n'); process.exit(1); }
 if (e.FAKE_MODE === 'hang') setInterval(() => {}, 1000);
 else if (e.FAKE_MODE === 'needs') process.stdout.write('No 1Password sign-in here.\\nRESULT: {"status":"blocked","needs":"engine","result":"it needs the 1Password sign-in"}\\n');
@@ -218,6 +219,7 @@ test('the command gets the job without the job tag, the answer comes back, and e
   await assert.rejects(remoteCall({ ...base, env: w.env('busy') }), e => e.remoteDown === true && /no account has room/.test(e.message));
   await assert.rejects(remoteCall({ ...base, env: w.env('usage') }), e => e.remoteDown === true && /push it first \| usage: runner/.test(e.message), 'a call the command does not accept starts no job: the step may run here');
   await assert.rejects(remoteCall({ ...base, env: w.env('fail') }), e => !e.remoteDown && e.code === 1 && e.kind === 'transient' && /the model call failed/.test(e.message));
+  await assert.rejects(remoteCall({ ...base, steps: true, env: w.env('fail') }), e => /the model call failed/.test(e.message) && !/Reading src\/app\.mjs/.test(e.message), 'a step line is no part of the reason');
   await assert.rejects(remoteCall({ ...base, cmd: [join(w.root, 'no-such-command')], env: w.env('ok') }), e => e.remoteDown === true);
   assert.equal((await remoteCall({ ...base, timeoutMs: 9 * 3_600_000, timeoutMin: 120, model: 'm1', env: w.env('ok') }), JSON.parse(w.said().at(-1).slice(4)).timeout), '120', 'the step limit is cut to the most the other machine allows');
 });
@@ -590,17 +592,44 @@ test('an outage that ends within downSec raises nothing, and the count starts ag
 test('a machine that does not answer at all (the job runner exits 5): its failures hold it, and once out for longer than downSec, one alarm', async () => {
   const w = world(), rig = agentRig(w, 'unreachable');
   try {
-    for (let i = 0; i < FAILS_IN_ROW; i++) { const e = await rig.go().catch(x => x); assert.equal(e.remote, true, e.message); }
+    // Each failed run's next try runs here (the next test), so each failure there is a run placed there anew.
+    for (let i = 0; i < FAILS_IN_ROW; i++) { const e = await holdThere(rig); assert.equal(e.remote, true, e.message); }
     assert.equal(Number(rig.db.kv(DOWN)), rig.now() + 300_000, 'no new run goes there');
     assert.equal(downAlarms(rig.db).length, 0);
     rig.wait(330_000);
-    await rig.go().catch(x => x);
+    await holdThere(rig);
     assert.equal(downAlarms(rig.db).length, 1, 'out for longer than downSec: one alarm');
     assert.match(downAlarms(rig.db)[0].text, /has taken no job for 6 minutes: .*UND_ERR_CONNECT_TIMEOUT/);
     process.env.FAKE_MODE = 'ok';
+    rig.db.kv(`${PLACE}T-1#1`, 'remote');
     assert.equal((await rig.go()).result, 'added made-there.txt');
     assert.equal(downAlarms(rig.db).length, 0, 'back: the alarm is closed');
   } finally { rig.done(); }
+});
+
+test('a job with no answer (exit 5): the next try runs here at once with no try charged, since the job runner never sends the same job again; the reason is not the lane line', async () => {
+  const w = world(), rig = agentRig(w, 'unreachable');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient', e.message);
+    assert.equal(e.remote, true);
+    assert.equal(e.retryAt, rig.now(), 'tried again at once: a fault with its own retry time charges no try');
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the next try runs on this machine');
+    assert.equal(rig.db.kv(`${HERE}T-1`), null, 'the ticket\'s later runs may go there again');
+    // The card shows the first 120 characters (src/router.mjs waitWhy): they say what happened and where the step goes.
+    assert.match(e.message.slice(0, 120), /^the other machine gave no answer, .* the next try runs here: /);
+    assert.match(e.message, /\(exit 5\): \[runner\] settled: no answer from the job service/, 'the job runner\'s lane line is left out');
+    assert.equal((await rig.go()).result, 'ran here');
+    assert.deepEqual(rig.here, ['claude']);
+    assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'one job there, never the same job again');
+  } finally { rig.done(); }
+});
+
+test('the job runner\'s lane line alone is still the reason', async () => {
+  const w = world();
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+  const call = { cmd: w.cmd, cwd: w.repo, repo: 'r', branch: 'of/T-1', prompt: 'p', timeoutMs: 600_000, env: { ...w.env('unreachable'), FAKE_MODE: 'laneOnly' } };
+  await assert.rejects(remoteCall(call), e => /\(exit 7\): \[runner\] lane=remote account=service model=default cost=not reported$/.test(e.message));
 });
 
 test('a job for a repository the other machine does not hold: the card gives its reason, the step runs here at once, and nothing else is held', async () => {
@@ -613,7 +642,9 @@ test('a job for a repository the other machine does not hold: the card gives its
     assert.doesNotMatch(e.message, /no lane/);
     assert.match(rig.db.kv(`${HERE}T-1`), /refused the step \(.*repo must be one of alpha, beta, gamma/);
     // The reason is the job service's own line, not the command's lane line before it (live, 2026-12-22).
-    assert.equal(e.message, 'the other machine took no job: [runner] job failed: the job service rejected the job: repo must be one of alpha, beta, gamma');
+    // The card's 120 characters name the repository and where the step runs before the service's list (live, 2026-12-22).
+    assert.equal(e.message, 'the other machine took no job for the repository origin, so the step runs on this machine: [runner] job failed: the job service rejected the job: repo must be one of alpha, beta, gamma');
+    assert.match(rig.db.kv(`${HERE}T-1`), /^its job runner refused the step \(origin: \[runner\] job failed/);
     assert.doesNotMatch(rig.db.kv(`${HERE}T-1`), /lane=/);
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), null, 'the run is placed again');
     assert.equal(rig.db.kv(DOWN), null, 'the other machine still takes the other tickets');
@@ -643,6 +674,29 @@ test('a step there that needs the engine machine: the run loses its place, asks 
     assert.equal(placeRun(rig.db, rig.db.ticket('T-1'), { remote, total: 3 }), 'local');
     rig.db.upsertTicket({ id: 'T-2', source: 'test', job: 'build', repo: 'r', title: 'Another' });
     assert.equal(placeRun(rig.db, rig.db.ticket('T-2'), { remote, total: 3 }), 'remote');
+  } finally { rig.done(); }
+});
+
+// Replays a run record: an outcome review of a repository that was archived on GitHub was placed on the other machine. The branch
+// it pushes first was refused ("This repository was archived so it is read-only", a 403), and the step broke 4 times alike.
+test('a run placed there for an archived repository runs its step here, asks nobody, and the ticket stays here', async () => {
+  const w = world(), rig = agentRig(w, 'ok');
+  const archived = 'git exited 128: remote: This repository was archived so it is read-only.\nfatal: unable to access \'https://github.com/someone/old-tool.git/\': The requested URL returned error: 403';
+  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'] },
+    run: async (cmd, args, o) => {
+      if (cmd !== 'git') { rig.here.push(cmd); rig.prompts.push(o?.input); return 'RESULT: {"status":"done","result":"ran here"}\n'; }
+      if (args.includes('push')) throw Object.assign(new Error(archived), { code: 128 });
+      return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
+    } });
+  try {
+    const out = await agent.run({ db: rig.db, run: 'T-1#1', step: { id: 'review' }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    assert.equal(out.status, 'done', 'no fault and no question to the owner');
+    assert.equal(out.result, 'ran here');
+    assert.deepEqual(w.said(), [], 'no job went to the other machine');
+    assert.deepEqual(rig.here, ['claude'], 'the agent ran on this machine');
+    assert.match(rig.db.kv(`${HERE}T-1`), /archived/);
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
+    assert.equal(placeRun(rig.db, rig.db.ticket('T-1'), { remote: remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] }), total: 3 }), 'local', 'a later run of the ticket is placed here');
   } finally { rig.done(); }
 });
 
@@ -904,10 +958,9 @@ test('a job the command settled (exit 5, do not re-run) is not sent there again:
     assert.equal(e.settled, true, e.message);
     assert.equal(e.kind, 'transient');
     assert.equal(e.remote, true, 'no outage of either machine');
-    assert.match(e.message, /^the job runner settled the job on the other machine and will not run it again: .*do not re-run.*\. The next try runs on this machine/);
+    assert.match(e.message, /^the other machine gave no answer, and its job runner never sends the same job again, so the next try runs here: .*do not re-run/);
     assert.equal(e.retryAt, rig.now(), 'the next try waits for nothing');
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
-    assert.match(rig.db.kv(`${HERE}T-1`), /^its job runner settled its job there and will not run it again/);
     const out = await rig.go();
     assert.equal(out.result, 'ran here');
     assert.deepEqual(rig.here, ['claude'], 'the next try ran on this machine');

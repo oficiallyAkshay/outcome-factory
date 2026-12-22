@@ -94,7 +94,7 @@ export function linear({
       const gone = !!(i.archivedAt || i.removed), labels = labelsOf(i);
       const { repo, job, head, tail } = ticketParts({ title: i.title, body: i.description, labels, kids: i.children?.nodes?.length, parent: i.parent,
         teamRepo: teamRepos[teamOfId(i.identifier)], state: i.state, gone, rules, map, repos, parentJob });
-      return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}),
+      return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), ...(Number.isFinite(Date.parse(i.createdAt)) ? { created: Date.parse(i.createdAt) } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}),
         ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */,
         parent: i.parent?.identifier ?? null, blockers, closedBlockers, labels,
         ...(i.attachments ? { roles: rolesOf(i.attachments.nodes) } : {}) /* a read with no links (a webhook) leaves the stored roles */,

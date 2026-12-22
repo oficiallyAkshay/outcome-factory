@@ -1,6 +1,8 @@
 {"$id":"result","version":1,"type":"object","required":["status"],"properties":{
  "status":{"type":"string","enum":["done","blocked","failed","waiting","moved"]},
  "waitsOn":{"type":"array","items":{"type":"string"}},
+ "withdrawn":{"type":"array","items":{"type":"string"}},
+ "waitsFor":{"type":"string","description":"A waiting answer that needs a condition, not the result of tickets: \"no-remote-run\" is a moment with no run in progress on the other machine (src/quiet-wait.mjs). The engine holds that run alone and links nothing."},
  "repo":{"type":"string"},
  "needs":{"type":"string","enum":["engine"],"description":"A blocked answer from the other machine (remote slots): the step needs an app, sign-in or file only the engine machine has, so it runs there instead (adapters/agent/cli.mjs)."},
  "result":{"type":"string"},
@@ -30,7 +32,7 @@
  "verdict":{"type":"string","enum":["met","more","ask","files","wait"]},
  "checkIns":{"type":"array","items":{"type":"object"},"description":"A proof check's answer: one check-in for each due proof (src/proof-read.mjs)."},
  "why":{"type":"array","items":{"type":"object"},"description":"The why step of a proof check: one pick for each red proof (src/proof-why.mjs readWhy)."},
- "lines":{"type":"array","items":{"type":"object","required":["line"],"properties":{"line":{"type":"integer"},"result":{"enum":["met","wait","not met"]},"next":{},"wakeOn":{},"value":{},"method":{},"evidence":{},"waits":{}}}},
+ "lines":{"type":"array","items":{"type":"object","required":["line"],"properties":{"line":{"type":"integer"},"result":{"enum":["met","wait","not met"]},"next":{},"wakeOn":{},"value":{},"method":{},"evidence":{},"waits":{},"look":{"type":"number","minimum":0,"description":"A proof line only: the minutes to the review's next look for standing work on a clock; 0 ends the clock."}}}},
  "tickets":{"type":"array","items":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"body":{"type":["string","null"]},"blockedBy":{"type":"array","items":{"type":"string"}},"job":{"type":"string"},"kind":{"type":"string"},"line":{},"repo":{},"roles":{},"covers":{"type":"array","items":{"type":"string"}},"outcome":{"type":"string"}}}},
  "files":{"type":"array","items":{"$ref":"plan#/$defs/node"}},
  "fixOutcome":{"type":"string","description":"The outcome a watch files its findings under (src/watch.mjs)."},

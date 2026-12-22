@@ -10,6 +10,8 @@
 //  - engine, too: a pull request's checks that still fail after the build's fix rounds, each sent with the failing log (OSS-3372:
 //    the answer to a failed check is always to retry, never "Try again or drop it").
 //  - engine, too: a private word the build kept after its send-backs (src/questions.mjs cleared): a private word never goes out.
+//  - archived: GitHub refused the step because the repository is archived (read only). No try clears it and the engine is not at
+//    fault: the step is held with that reason, no fix ticket, no question, and runs again by itself once the repository is open.
 //  - owner: the fault is in one of the owner's classes (money, client data, brand, security, release). The question is posted with
 //    the cause named.
 // Any other fault (no cause found) runs its step again (limits.unknownTries in src/runner.mjs unknownFault), then files an engine fix like an engine cause.
@@ -20,7 +22,8 @@ import { planWait, applyMove } from './wait-link.mjs';
 import { inNoStream } from './router.mjs';
 import { WORD_TRIES, WORDS_KEPT } from './questions.mjs';
 import { ended, isOpenOutcome } from './board-facts.mjs';
-import { NO_REBASE_TEXT } from './error-kind.mjs';
+import { NO_REBASE_TEXT, ARCHIVED_TEXT } from './error-kind.mjs';
+import { ARCHIVED_REASON } from './archived-wait.mjs';
 
 // A branch the host cannot bring up to date, or a pull request that still conflicts after its resolve rounds (src/runner.mjs CONFLICT_ROUNDS).
 const UPDATE_CONFLICT = /cannot update (?:the )?(?:pr|pull request) branch due to conflicts|^merge conflict on pull request \d+/i;
@@ -85,6 +88,7 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
       return { where: 'engine', kind: `once-only:${first.kind}`, cause: `The ${first.kind} send-back is given once in a run. It was used in an earlier round of this run, and then a redo ran the build again ("${redo.text.slice(0, 120)}"). The same fault in the redo found the send-back used up, so the run stopped${screens ? `, though the build gave its screenshots ${screens} time${screens > 1 ? 's' : ''} earlier in this run` : ''}.` };
     }
   }
+  if (ARCHIVED_TEXT.test(text)) return { where: 'archived', kind: 'archived', cause: `${ARCHIVED_REASON} on GitHub, so it is read only: ${text.slice(0, 300)}` };
   if (isShapeFault(text)) return { where: 'engine', kind: 'result-shape', cause: `The agent's RESULT line had the wrong shape after every resend: ${text.slice(0, 300)}. The runbook or the result check does not get the agent to a valid line.` };
   if (kind === 'checks-failed' || CHECKS_FAILED.test(text)) {
     const rounds = record(db, ticket, run, sid).redos.filter(r => r.text.startsWith("The pull request's checks failed")).length;

@@ -81,7 +81,7 @@ export function jira({
       const parent = f.parent?.key ?? null, kids = (f.issuetype?.hierarchyLevel ?? 0) > 0 || (f.subtasks?.length ?? 0) > 0; // an epic, or a task with sub-tasks
       const body = adfText(f.description);
       const { repo: tRepo, job, head, tail } = ticketParts({ title: f.summary, body, labels, kids, parent, teamRepo: teamRepos[team], state, rules, map, repos, parentJob });
-      return { id, title: f.summary, ...(f.updated ? { seen: iso(f.updated) } : {}), team, ...(tRepo ? { repo: tRepo } : {}), ...(body != null ? { body: body.slice(0, 100_000) } : {}),
+      return { id, title: f.summary, ...(f.updated ? { seen: iso(f.updated) } : {}), ...(Number.isFinite(Date.parse(f.created)) ? { created: Date.parse(f.created) } : {}), team, ...(tRepo ? { repo: tRepo } : {}), ...(body != null ? { body: body.slice(0, 100_000) } : {}),
         parent, blockers, closedBlockers, labels, roles: labels.filter(l => l.startsWith('role:')).map(l => l.slice(5)), rank: -Number(id.split('-').at(-1)), priority: 0,
         outcome: parent ?? id, job, signed: isBacklog(state) && head /* an outcome in Backlog holds its tree */, ...tail };
     },

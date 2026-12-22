@@ -3,7 +3,7 @@
 // the command line: a prompt of any size fits (a long one made the spawn fail with E2BIG).
 import { PRESETS, childEnv } from './presets.mjs';
 import { findClaude, putOnPath, sideKeys, authLost } from './claude-env.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT } from '../../src/error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, ARCHIVED_TEXT } from '../../src/error-kind.mjs';
 import { parseStream, actWatcher } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
@@ -282,7 +282,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A burst cell (adapters/agent/railway.mjs): the same job runner sends the job to that cell's address (--host).
       const host = placed && at.startsWith('burst:') ? burstCells(db).find(c => c.id === at.slice('burst:'.length))?.url ?? null : null;
       const homeBranch = placed && !dir && !wt && far.homeDir ? await farGit(far.homeDir, 'rev-parse', '--abbrev-ref', `${remote ?? 'origin'}/HEAD`).then(b => String(b).trim().split('/').slice(1).join('/') || null, () => null) : null;
-      const away = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id)) ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}`, ...(host && { host }) }
+      // A repository archived on GitHub is read only: its branch can never go out, so the step runs here, and so does every later
+      // run of the ticket (live, 2026-12-22: an outcome review broke 4 times alike on the refused push).
+      const ready = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id)).catch(e => {
+        if (!ARCHIVED_TEXT.test(String(e?.message ?? e))) throw e;
+        stayHere(db, runId);
+        if (ticket?.id) db.kv(`${HERE}${ticket.id}`, 'its repository is archived on GitHub, so its branch cannot go to the other machine');
+        return false;
+      });
+      const away = ready ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}`, ...(host && { host }) }
         : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true } : null;
       // The answer of a remote step whose branch did not come back (a fetch or push that failed): the next try fetches it again and
       // does not redo the step.
@@ -351,13 +359,14 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
                 const edits = saved ? `the edits it had not committed ${Math.round(saveLead(e.minutes) / 60)} minutes before the stop are in this worktree, ${saved.edits ? 'with no commit' : 'in the commit it made after them'}` : 'edits it had not committed are lost with its checkout there';
                 e.message = `the job on the other machine was stopped at its limit of ${e.minutes} minutes. ${away.bare ? 'It works in no branch of its own, so nothing of it is kept' : `${n ? `${n} commit${n === 1 ? '' : 's'} of it ${n === 1 ? 'is' : 'are'} on the branch ${away.branch} and in this worktree` : `It left no commit on the branch ${away.branch}`}; ${edits}`}. The next try runs on this machine. ${e.message}`;
               }
-              // The command settled the job (exit 5: it may have run there, so it is never sent again): every later try there gets the
-              // same refusal at once (live, 2026-12-22, the Poolshark command). The next try runs here, from what the worktree holds.
-              if (e?.settled && !e.limitHit) {
+              // No answer came after the request left (exit 5). The job runner gives that answer again, sending nothing, to the same
+              // job for 24 hours, so every later try there failed alike and the step failed with its tries used up while the machine
+              // was out (live, 2026-12-22). The next try runs on this machine, at once and with no try charged; the ticket's later
+              // runs may go there again. The failure still counts in the row that holds the machine (farFailed).
+              if (e?.settled && !stopped) {
                 stayHere(db, runId);
-                if (ticket?.id) db.kv(`${HERE}${ticket.id}`, `its job runner settled its job there and will not run it again (${String(e.message).slice(0, 300)})`.slice(0, 500));
                 e.retryAt = db.now();
-                e.message = `the job runner settled the job on the other machine and will not run it again: ${e.message}. The next try runs on this machine.`;
+                e.message = `the other machine gave no answer, and its job runner never sends the same job again, so the next try runs here: ${e.message}`;
               }
               if (stopped) cellStopped(db, runId, 'its job was stopped here and may still run there');
               throw e;
@@ -427,7 +436,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           throw Object.assign(new Error(`the work of the other machine conflicts with the branch ${away.branch}, which moved while it ran: ${what}`), { kind: 'fatal', proof,
             sendBack: `Your step ran on another machine, and the branch ${away.branch} moved while it ran. Its commits conflict with the branch, so they were not pushed. The conflict: ${what}. This worktree holds the branch as it is now: build the change on top of it, keep the intent of the commits the branch already holds, never drop one, and commit.` });
         }
-        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'waiting' ? { waiting: { on: [r.waitsOn ?? []].flat(), reason: r.result ?? '' } } : {}), ...(r.status === 'moved' ? { moved: { repo: typeof r.repo === 'string' ? r.repo.trim() : '', reason: r.result ?? '' } } : {}), ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, ...(typeof r.body === 'string' && r.body.trim() ? { body: r.body } : {}), choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.multi ? { multi: true } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
+        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'waiting' ? { waiting: { on: [r.waitsOn ?? []].flat(), reason: r.result ?? '', ...(r.waitsFor != null && { condition: r.waitsFor }) } } : {}), ...(r.status === 'moved' ? { moved: { repo: typeof r.repo === 'string' ? r.repo.trim() : '', reason: r.result ?? '' } } : {}), ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, ...(typeof r.body === 'string' && r.body.trim() ? { body: r.body } : {}), choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.multi ? { multi: true } : {}), ...(Array.isArray(r.withdrawn) && r.withdrawn.length ? { withdrawn: r.withdrawn } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
         const left = moved !== null && !r.noChange ? await farHeld(dir, r, moved, away.branch, took?.now) : null;
         if (left) throw Object.assign(new Error(`agent done, but ${left}`), { kind: 'fatal', final: true, proof, failed: { reason: left, tried: 'the step ran on the other machine, and the engine fetched the branch back after it', suggestion: 'Make the push from the other machine possible for this repository (its push rules), or run the ticket on this machine, then try again.' } });
         // The run's worktree branch holds the commits, whatever branch the agent names. One the agent moved to another branch stops the run:

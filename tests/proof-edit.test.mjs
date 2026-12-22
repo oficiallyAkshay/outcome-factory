@@ -1,3 +1,4 @@
+import { readCheckIns } from '../src/proof-read.mjs';
 // The edit route (PUT /api/tickets/:id/lines/:line/proof): a save runs the filing check, keeps every check-in, counts the line again
 // at once, records who changed what, and takes a loosening only from the owner. GET /api/tickets/:id gives each line's typed proof.
 import { test } from 'node:test';
@@ -154,4 +155,10 @@ test('a source change opens a line its proof met; a line a review met stays met'
     db.setTypedProof('G', 1, proof({ source: other }));
     assert.equal(db.lines('G')[0].state, state);
   }
+});
+
+test('a check-in keeps what the reader saw', () => {
+  const got = readCheckIns({ checkIns: [{ line: 1, value: 1, saw: ' README line 4\n names the guide ' }] }, [{ line: 1 }], T0);
+  assert.equal(got.get(1).saw, 'README line 4 names the guide');
+  assert.equal('saw' in readCheckIns({ checkIns: [{ line: 1, value: 1 }] }, [{ line: 1 }], T0).get(1), false);
 });

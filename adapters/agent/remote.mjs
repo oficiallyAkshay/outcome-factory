@@ -8,7 +8,7 @@
 //     Exit 2 is the same answer to the same call: the step runs on this machine and the ticket's later runs stay here.
 //     Any other code: the job failed.
 //     A stderr line "job <id> is queued" or "job <id> is running" names the job.
-//     --steps (see stepsOf): each step the agent there takes is one stderr line "step <text>", for the card.
+//     --steps (see stepsOf): each step the agent there takes is one stderr line "[<name>] step <text>" or "step <text>", for the card.
 //     A command that refuses --steps or --caller as an unknown argument (exit 2) gets the same job again without it (remoteCall).
 //   <cmd...> cancel <id>
 //     stops that job on the other machine.
@@ -29,9 +29,6 @@ export const DOWN_WHY = 'remote:down:why'; // the reason line of that hold: what
 export const FAILS = 'remote:fails'; // { words, n }: the jobs that failed there in a row with the same words (./cells.mjs farFailed)
 export const FAILS_IN_ROW = 3; // that many equal failures in a row: no new run is placed there for remoteSlots.downSec
 export const HERE = 'here:'; // here:<ticket id> = why the other machine could not run its step: the ticket's runs stay on this machine until it is finished (src/place.mjs cells)
-// The command's refusal of a job it settled before (exit 5 "settled, may be billed" is kept 24 hours by the request's hash): it
-// never sends that job again, so a try there can never run.
-export const SETTLED_BEFORE = /\ban identical request settled\b/i;
 export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a job that never started: a call it does not accept, no room, a refusal
 // The job service there answered the job itself with a refusal (a repository it does not hold, a prompt too large): the job never
 // started, and the same job is refused again, so it is a refused call (as exit 2), though the command exits 1 (live, 2026-12-22).
@@ -39,9 +36,15 @@ const REJECTED = /the job service rejected the job/i;
 // The job service stopped the job at its limit: the command's reason line is "timed out", alone or before what it says of the job's
 // commits (exit 1). The same step there would be stopped again at the same minute, with its checkout removed.
 const LIMIT_HIT = /(?:^|[:\]] ?)timed out(?:;|$)/i;
+// The job runner's report of the lane it picked ("[name] lane=remote account=service model=default cost=not reported"): no reason.
+// It comes first, so it took the card's whole reason line (live, 2026-12-22); it is left out of the reason when another line follows.
+const LANE_LINE = /^(?:\[[^\]\s]+\] )?lane=\S+ account=\S+ model=\S+ cost=/;
+// Exit 5: no answer came after the request left, so the job may run there. The job runner keeps that answer for 24 hours and gives
+// it again, sending nothing, to the same request (live, 2026-12-22: "an identical request settled"), so the same step there cannot run.
+export const SETTLED = 5;
 const KEEP = 4 * 1024 * 1024;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
-const STEP_LINE = /^step (\S.*)$/; // with --steps: what the agent there does now
+const STEP_LINE = /^(?:\[[^\]\s]+\] )?step (\S.*)$/; // with --steps: what the agent there does now, after the command's own "[<name>] " when it writes one
 // A push the remote refused (not a fast-forward, a hook): the fault of that ticket's branch, never of either machine.
 export const PUSH_REFUSED = /! \[(?:remote )?rejected\]|failed to push some refs|Updates were rejected/i;
 
@@ -83,8 +86,6 @@ const NO_PICTURES = 'A picture does not come back from this machine: when the st
 // The limit, in whole minutes, of one job there: the step's own limit, never more than the longest job the other machine takes
 // (remoteSlots.timeoutMin); a step with no limit of its own gets that longest job. The command gets it (--timeout), the agent there is
 // told it (remoteNote), and the job service stops the job at it: one number on both sides.
-// How long after a job's limit the engine still waits for its answer: the job service stops it there, saves its edits and pushes.
-export const REMOTE_GRACE = 3 * 60_000;
 export const jobMinutes = (timeoutMs, timeoutMin = 120) => Math.max(1, Math.min(timeoutMin, Math.ceil((timeoutMs || timeoutMin * 60_000) / 60_000)));
 // A job that is stopped at its limit loses its checkout, and with it the edits no commit holds (live, 2026-12-22: two jobs in a row
 // were stopped at 60 minutes, and the second left nothing on the branch). So the agent there starts a saver first: SAVE_LEAD before
@@ -193,7 +194,7 @@ setInterval(() => {
 // One agent step on the other machine. Resolves with the answer text. Rejects with `remoteDown` when the job was not taken (the
 // step may run anywhere), `aborted` or `timedOut` when it was stopped here (the job there is cancelled), else with the fault:
 // `pushRefused` when the remote refused the job's push, `limitHit` (with `minutes`) when the job service stopped the job at its limit,
-// `settled` when the command refuses the job as one it settled before (exit 5): it never sends it again.
+// `settled` when no answer came after the request left (exit 5).
 // A job that failed or gave no answer carries `remote`: the fault of that job, not of this machine.
 // cwd: the run's worktree, a clone of the repository (a runner may read the repository and its remote from it).
 // onNote(line): each line the command says while it waits (queued, running) and, with `steps`, each step line, for the card.
@@ -215,7 +216,7 @@ const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
-function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = REMOTE_GRACE, spawner = spawn }) {
+function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = 3 * 60_000, spawner = spawn }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = jobMinutes(timeoutMs, timeoutMin);
@@ -261,12 +262,15 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
     });
     child.on('close', code => {
       // The reason is the command's first line (a call it does not accept) or its last (no room): both are kept.
-      const told = err.trim().split('\n').map(l => l.trim()).filter(l => l && !JOB_LINE.test(l) && !(steps && STEP_LINE.test(l)));
+      const lines = err.trim().split('\n').map(l => l.trim()).filter(l => l && !JOB_LINE.test(l) && !(steps && STEP_LINE.test(l)));
+      const told = lines.some(l => !LANE_LINE.test(l)) ? lines.filter(l => !LANE_LINE.test(l)) : lines;
       const said = [...new Set([told[0], told.at(-1)].filter(Boolean))].join(' | ').slice(0, 600);
       if (code === 0) return settle(resolve, out);
       // A job the service refused (exit 1 with its words): its reason is the service's own line, not the command's lane line before it.
       const rejected = code === 1 && told.find(l => REJECTED.test(l))?.slice(0, 600);
-      if (rejected) return settle(reject, Object.assign(new Error(`the other machine took no job: ${rejected}`), { remoteDown: true, reason: rejected, refused: rejected }));
+      // The card shows the first 120 characters (src/router.mjs waitWhy), and the service's line may list every repository it holds
+      // first: the repository and where the step goes come before it.
+      if (rejected) return settle(reject, Object.assign(new Error(`the other machine took no job for the repository ${repo}, so the step runs on this machine: ${rejected}`), { remoteDown: true, reason: rejected, refused: `${repo}: ${rejected}` }));
       // Exit 2: the command does not accept this call (a brief it refuses): the same call is refused again, so it is not tried again.
       if (NOT_TAKEN.has(code)) return settle(reject, Object.assign(new Error(`the other machine took no job: ${said || 'no reason given'}`), { remoteDown: true, reason: said || 'no reason given', ...(code === 2 && { refused: said || 'the command does not accept the call' }) }));
       // Every failure of a job there is marked remote, whatever its exit code or words: it holds this ticket alone, never every new
@@ -274,7 +278,7 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
       const refused = PUSH_REFUSED.test(err) || PUSH_REFUSED.test(out.slice(-4000));
       // A job the service stopped at its limit is told apart too: the next try runs on this machine (./cli.mjs).
       const limitHit = code === 1 && !refused && told.some(l => LIMIT_HIT.test(l));
-      settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, out: out.slice(-2000), err: err.slice(-2000), kind: 'transient', remote: true, ...(refused && { pushRefused: true }), ...(limitHit && { limitHit: true, minutes }), ...(code === 5 && told.some(l => SETTLED_BEFORE.test(l)) && { settled: true }) }));
+      settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, out: out.slice(-2000), err: err.slice(-2000), kind: 'transient', remote: true, ...(refused && { pushRefused: true }), ...(limitHit && { limitHit: true, minutes }), ...(code === SETTLED && { settled: true }) }));
     });
     child.stdin.on('error', () => {});
     child.stdin.end(prompt ?? '');
