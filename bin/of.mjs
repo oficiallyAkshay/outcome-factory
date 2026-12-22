@@ -12,7 +12,7 @@ import { open } from '../src/db.mjs';
 import { sweepCodePictures } from '../src/pictures.mjs';
 import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
-import { createController } from '../src/controller.mjs';
+import { createController, verdictFiles } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { schedule, noLineStatus } from '../src/router.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
@@ -79,7 +79,7 @@ async function bootOne(cfg) {
   const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, workDir: resolve(cfg.adapters?.agent?.worktrees ?? join(dirname(cfg.db), 'worktrees.noindex')), runbooks: cfg.runbooks, code, waits, adapters, rules, policy: cfg.policy, process: proc,
     onGate: () => b?.gate?.(), // the pause or a guard reason changed: the API tells its stream
     guard: () => platform.busy(b.cfg.guard), // read on use: a reload changes the limits
-    heatFile: () => (b.cfg.guard?.verdict === undefined ? join(homedir(), '.virama', 'verdict') : b.cfg.guard.verdict), // Virama's verdict; null turns the heat cap off
+    heatFile: () => (b.cfg.guard?.verdict === undefined ? verdictFiles() : b.cfg.guard.verdict), // the heat verdict; null turns the heat cap off
     mapStatus: (name, meaning) => adapters.tracker?.setStates?.(saveStatus(o.config, name, meaning)), // a status question's answer, saved as Settings > Statuses saves it
     awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback

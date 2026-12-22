@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { statfsSync, existsSync, statSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
@@ -58,9 +59,17 @@ const VERDICT_FRESH = 30_000;
 // 18 runs withdrawn in three cuts within 7 minutes.
 export const HEAT_RISE_MS = 30_000;
 
-// Virama's live verdict for the Mac, { verdict: 'hot' | 'cool', stamp: the write's mtime }, or null when the file is unset,
-// missing, unreadable, stale or says something else.
+// Where the heat verdict is read, in order: SwarmJanitor's file, then Virama's until the swap.
+export const verdictFiles = (home = homedir()) => [join(home, '.swarmjanitor', 'verdict'), join(home, '.virama', 'verdict')];
+
+// The live heat verdict for the Mac, { verdict: 'hot' | 'cool', stamp: the write's mtime }, or null when the file is unset,
+// missing, unreadable, stale or says something else. A list of files is read in order and the first usable verdict wins:
+// SwarmJanitor's file first, Virama's old one as the fallback until the swap, so a stale new file never hides a live old one.
 export function readVerdict(file, now = Date.now()) {
+  if (Array.isArray(file)) {
+    for (const f of file) { const v = readVerdict(f, now); if (v) return v; }
+    return null;
+  }
   if (!file) return null;
   try {
     const { mtimeMs } = statSync(file);
