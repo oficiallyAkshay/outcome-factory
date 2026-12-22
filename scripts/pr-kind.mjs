@@ -21,6 +21,8 @@ import { noteFaults, titleFaults } from './plain-note.mjs';
 export const KINDS = ['feature', 'fix'];
 export const STILL = /\.(png|jpe?g|webp)$/i;
 export const PICTURE = /\.svg$/i;
+// The id of the outcome a feature's note waits for ("Outcome: <id>"), a tracker key such as T-12 (scripts/release-notes.mjs).
+export const OUTCOME = /^[A-Z][A-Z0-9]*-\d+$/;
 
 // The walkthrough steps of a "Steps:" value, each { target, text, until? }, or null when it is no such non-empty JSON list.
 const said = v => typeof v === 'string' && v.trim() !== '';

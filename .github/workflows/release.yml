@@ -25,6 +25,7 @@ jobs:
       - name: Tag and release the next version
         env:
           GH_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }} # read only: whether a held note's outcome is done (scripts/release-notes.mjs)
         run: |
           refs="$(git ls-remote --tags --refs origin 'refs/tags/v*')"
           if printf '%s\n' "$refs" | grep -q "^$GITHUB_SHA"; then echo "this commit is already released"; exit 0; fi # a re-run
@@ -37,14 +38,14 @@ jobs:
           npm test
           printf '{"repo":"%s"}\n' "$GITHUB_REPOSITORY" > release.json # tells the installed engine where its updates come from
           npm pack
-          node scripts/release-notes.mjs --repo "$GITHUB_REPOSITORY" --version "$ver" "${tagv[@]}" # release-notes.md, notes.json, notes-assets/
+          node scripts/release-notes.mjs --repo "$GITHUB_REPOSITORY" --version "$ver" "${tagv[@]}" # release-notes.md, notes.json, held.json, notes-assets/
           # The Mac app has its own release (tag "app"). App builds that read releases/latest/download/... still find it,
           # and so does the README download link: carry the files over.
           shopt -s nullglob; mkdir -p mac
           gh release download app --pattern 'OutcomeFactory.*' --dir mac 2>/dev/null || {
             prev="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
             if [ -n "$prev" ]; then gh release download "$prev" --pattern 'OutcomeFactory.*' --dir mac || true; fi; }
-          gh release create "$v" ./*.tgz mac/* notes.json notes-assets/* --target "$GITHUB_SHA" --title "$v" --notes-file release-notes.md --generate-notes --latest # the notes first, the generated list below
+          gh release create "$v" ./*.tgz mac/* notes.json notes-assets/* held.json --target "$GITHUB_SHA" --title "$v" --notes-file release-notes.md --generate-notes --latest # the notes first, the generated list below
           # The app workflow may have put a newer app on "app" while this ran (it uploads to the latest release it sees, which
           # was the one before this): carry the newer files over, so releases/latest/download never serves an older app.
           app="$(gh release view app --json assets -q '.assets[] | select(.name=="OutcomeFactory.dmg") | .digest' 2>/dev/null || true)"

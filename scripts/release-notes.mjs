@@ -18,18 +18,19 @@
 // entry carried from the feed before stops the release.
 // The app repository is private: on each merged feature its workflow records the note here as an annotated tag, the ref
 // refs/app-notes/<merged at>-<number> (merged at as 20261211T031254Z), whose message holds the same lines (a motion as a link).
-// Usage (the release workflow): node scripts/release-notes.mjs --repo <owner/name> --version <x.y.z> [tag ...]
-//   writes release-notes.md, notes.json and notes-assets/ (the files to upload) in the working folder.
+// Usage (the release workflow): LINEAR_API_KEY=<read-only key> node scripts/release-notes.mjs --repo <owner/name> --version <x.y.z> [tag ...]
+//   writes release-notes.md, notes.json, held.json and notes-assets/ (the files to upload) in the working folder.
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { kindOf, noteOf, stepsOf, PICTURE, STILL } from './pr-kind.mjs';
+import { kindOf, noteOf, stepsOf, PICTURE, STILL, OUTCOME } from './pr-kind.mjs';
 import { mergedPulls, newestTag, released } from './next-version.mjs';
 import { validate } from '../src/schema.mjs';
 
 export const FEED = 'notes.json';
+export const HELD = 'held.json';
 export const REWRITES = JSON.parse(readFileSync(new URL('./note-rewrites.json', import.meta.url), 'utf8')).rewrites;
 const LINK = /^https:\/\//;
 
@@ -50,7 +51,13 @@ export function noteEntry(pr, { version, date, from, download }) {
     picture = `${download}/${name}`;
   }
   const entry = { version, date, ...(n.title && { title: n.title }), sentence: n.note, ...(picture && { picture }), ...(steps && { steps }) };
-  return { entry, asset, merged: pr.merged_at };
+  return { entry, asset, merged: pr.merged_at, outcome: outcomeOf(pr.body) };
+}
+// The outcome a feature's ticket belongs to, from its "Outcome: <id>" line (the engine writes it on a feature whose ticket sits
+// under an outcome other than the standing fix outcome), or null: a note with no outcome is announced at merge.
+export function outcomeOf(body) {
+  const v = [...String(body ?? '').replace(/<!--[\s\S]*?-->/g, '').matchAll(/^[ \t]*Outcome:[ \t]*(\S+)[ \t]*\r?$/gim)].map(m => m[1]);
+  return v.length === 1 && OUTCOME.test(v[0]) ? v[0] : null;
 }
 
 // The release text and the new feed. pulls and appPulls: the pull requests merged since the newest tag. feed: the feed of
@@ -74,7 +81,10 @@ export function rewritten(e, rewrites = REWRITES, app = null) {
   return { ...e, ...(r.title && { title: r.title }), ...(r.sentence && { sentence: r.sentence }), ...(r.picture && { picture: r.picture }),
     ...(r.steps && { steps: r.steps }) };
 }
-export function buildRelease({ repo, version, date, pulls = [], appPulls = [], feed = null, exists = () => true, rewrites = REWRITES }) {
+// A note whose outcome is still open is held: it ships with its code but is announced only in the first release after its
+// outcome is done (a cancelled outcome drops it). held: the notes the release before held ({ outcome, merged, entry }, from its
+// held.json asset); states: outcome id -> 'done', 'cancelled' or 'open', missing when it could not be read (held, with a warning).
+export function buildRelease({ repo, version, date, pulls = [], appPulls = [], feed = null, exists = () => true, rewrites = REWRITES, held = [], states = {} }) {
   const download = `https://github.com/${repo}/releases/download/v${version}`, drawn = [], skipped = [];
   // A picture a rewrite set (a committed path) becomes an asset of this release, on a patch release too; a missing file, none.
   const linked = e => {
@@ -86,19 +96,49 @@ export function buildRelease({ repo, version, date, pulls = [], appPulls = [], f
     return { ...out, picture: `${download}/${name}` };
   };
   const before = { entries: once((feed?.entries ?? []).map(e => rewritten(e, rewrites)).filter(Boolean)).map(linked) };
-  if (!/^\d+\.\d+\.0$/.test(version)) return { text: '', feed: before, assets: drawn }; // a patch release: no feature, no note
-  const made = [...pulls.map(p => noteEntry(p, { version, date, from: 'engine', download })),
+  const patch = !/^\d+\.\d+\.0$/.test(version); // a patch release has no feature: it announces only held notes whose outcome is now done
+  const made = patch ? [] : [...pulls.map(p => noteEntry(p, { version, date, from: 'engine', download })),
     ...appPulls.map(p => {
       const m = noteEntry(p, { version, date, from: 'app', download }), entry = m && linked(rewritten(m.entry, rewrites, p.number));
       if (entry && !entry.title) { skipped.push(p.number); return null; }
       return entry && { ...m, entry };
     })].filter(Boolean);
   for (const m of made) if (m.asset && !exists(m.asset.path)) { m.asset = null; delete m.entry.picture; }
-  made.sort((a, b) => String(b.merged).localeCompare(String(a.merged)));
-  const entries = made.map(m => m.entry);
+  // A held note keeps its picture link (its asset went up with the release that held it) and takes the version that announces it.
+  const keep = [], dropped = [], unread = new Set(), now = [];
+  for (const m of [...held.map(h => ({ ...h, entry: { ...h.entry, version, date } })), ...made]) {
+    const state = m.outcome ? states[m.outcome] : 'done';
+    if (state === 'done') now.push(m);
+    else if (state === 'cancelled') dropped.push({ outcome: m.outcome, title: m.entry.title });
+    else { if (!state) unread.add(m.outcome); const { version: _v, date: _d, ...entry } = m.entry; keep.push({ outcome: m.outcome, merged: m.merged, entry }); }
+  }
+  now.sort((a, b) => String(b.merged).localeCompare(String(a.merged)));
+  const entries = now.map(m => m.entry);
   const shown = e => `- ${e.title ? `**${e.title}.** ` : ''}${e.sentence}${e.picture ? ` [Picture](${e.picture})` : ''}`;
   const text = entries.length ? `## What's new in v${version}\n\n${entries.map(shown).join('\n')}\n` : '';
-  return { text, feed: { entries: once([...entries, ...before.entries]) }, assets: [...made.map(m => m.asset).filter(Boolean), ...drawn], skipped };
+  return { text, feed: { entries: once([...entries, ...before.entries]) }, assets: [...made.map(m => m.asset).filter(Boolean), ...drawn], skipped,
+    held: keep, dropped, unread: [...unread] };
+}
+// The warnings of the held notes: a cancelled outcome's dropped note (named by its outcome and title), and an outcome whose state
+// could not be read (its notes stay held). Ids and titles only: the release log is public.
+export const heldWarning = ({ dropped = [], unread = [] }) => [
+  ...dropped.map(d => `::warning::outcome ${d.outcome} was cancelled: its note "${d.title ?? ''}" is dropped`),
+  ...unread.map(id => `::warning::the state of outcome ${id} could not be read: its notes stay held`)].join('\n');
+
+// The state of each outcome ('done', 'cancelled' or 'open'), read from Linear with a read-only key; an outcome it cannot read is
+// left out. No key, a failed request or an unknown id: left out, never a stop. The key and the response stay out of the log.
+export async function outcomeStates(ids, { key, fetch = globalThis.fetch } = {}) {
+  const states = {};
+  if (!key) return states;
+  for (const id of new Set(ids)) {
+    try {
+      const r = await fetch('https://api.linear.app/graphql', { method: 'POST', headers: { 'content-type': 'application/json', authorization: key },
+        body: JSON.stringify({ query: 'query($id: String!) { issue(id: $id) { state { type } } }', variables: { id } }), signal: AbortSignal.timeout(20000) });
+      const type = r.ok ? (await r.json())?.data?.issue?.state?.type : null;
+      if (type) states[id] = type === 'completed' ? 'done' : ['canceled', 'duplicate'].includes(type) ? 'cancelled' : 'open';
+    } catch { /* left out: held */ }
+  }
+  return states;
 }
 // The warning for the app notes left out (their app pull request numbers), a GitHub Actions annotation; '' for none.
 export const warning = skipped => skipped.map(n => `::warning::app pull request ${n} has a note with no title and no rewrite in scripts/note-rewrites.json: left out of the feed`).join('\n');
@@ -121,15 +161,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!repo || !version) { console.error('usage: release-notes.mjs --repo <owner/name> --version <x.y.z> [tag ...]'); process.exit(2); }
   const gh = a => execFileSync('gh', a, { encoding: 'utf8', maxBuffer: 64 << 20 });
   const tag = newestTag(args);
-  let feed = null, pulls = [], appPulls = [];
+  let feed = null, pulls = [], appPulls = [], held = [];
   if (tag) {
     // The feed of the release before: a release with no feed asset (made before feeds) starts it; a failed read stops the release.
     const assets = JSON.parse(gh(['release', 'view', `v${tag}`, '--repo', repo, '--json', 'assets'])).assets.map(a => a.name);
-    if (assets.includes(FEED)) {
+    const asset = name => {
+      if (!assets.includes(name)) return null;
       const dir = mkdtempSync(join(tmpdir(), 'feed-'));
-      gh(['release', 'download', `v${tag}`, '--repo', repo, '--pattern', FEED, '--dir', dir]);
-      feed = JSON.parse(readFileSync(join(dir, FEED), 'utf8'));
-    }
+      gh(['release', 'download', `v${tag}`, '--repo', repo, '--pattern', name, '--dir', dir]);
+      return JSON.parse(readFileSync(join(dir, name), 'utf8'));
+    };
+    feed = asset(FEED);
+    held = asset(HELD)?.held ?? []; // the notes the release before held for their outcome
     const { sha, since } = released(repo, tag, gh);
     pulls = mergedPulls(repo, since, gh, sha);
     const refs = gh(['api', '--paginate', `repos/${repo}/git/matching-refs/app-notes/`, '--jq', '.[] | select(.object.type == "tag") | [.ref, .object.sha] | @tsv'])
@@ -137,13 +180,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     appPulls = appNotes(refs, since, sha => gh(['api', `repos/${repo}/git/tags/${sha}`, '--jq', '.message']));
   }
   const date = new Date().toISOString().slice(0, 10);
-  const r = buildRelease({ repo, version, date, pulls, appPulls, feed, exists: existsSync });
+  const outcomes = [...held.map(h => h.outcome), ...[...pulls, ...appPulls].map(p => kindOf(p.body) === 'feature' ? outcomeOf(p.body) : null)].filter(Boolean);
+  const states = await outcomeStates(outcomes, { key: process.env.LINEAR_API_KEY });
+  const r = buildRelease({ repo, version, date, pulls, appPulls, feed, exists: existsSync, held, states });
   if (r.skipped?.length) console.error(warning(r.skipped));
+  if (r.dropped.length || r.unread.length) console.error(heldWarning(r));
   const errors = validate('notes', r.feed);
   if (errors.length) { console.error(`the notes feed does not fit schemas/notes.json:\n${errors.map(e => `  ${e.path}: ${e.message}`).join('\n')}`); process.exit(1); }
   writeFileSync('release-notes.md', r.text);
   writeFileSync(FEED, `${JSON.stringify(r.feed, null, 1)}\n`);
+  writeFileSync(HELD, `${JSON.stringify({ held: r.held }, null, 1)}\n`);
   mkdirSync('notes-assets', { recursive: true });
   for (const a of r.assets) copyFileSync(a.path, join('notes-assets', a.name));
-  console.error(`notes for v${version}: ${r.feed.entries.length - (feed?.entries?.length ?? 0)} new, ${r.feed.entries.length} in the feed`);
+  console.error(`notes for v${version}: ${r.feed.entries.length - (feed?.entries?.length ?? 0)} new, ${r.feed.entries.length} in the feed, ${r.held.length} held for their outcome`);
 }
