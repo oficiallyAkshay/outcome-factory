@@ -17,7 +17,7 @@ import { homedir } from 'node:os';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
-import { burstCells, farLost } from './cells.mjs';
+import { burstCells, farLost, farUp } from './cells.mjs';
 import { browserEnv } from '../../src/signed-in-browser.mjs';
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
 
@@ -298,7 +298,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           let got = was ? { text: was.text, raw: was.text } : null, before = was?.before ?? null;
           if (!got) {
             before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
-            try { got = await call(`${sent}${away.bare ? homeNote() : remoteNote(away.branch)}`, opts); }
+            try { got = await call(`${sent}${away.bare ? homeNote() : remoteNote(away.branch)}`, opts); if (!away.host) farUp(db); }
             catch (e) {
               // The job was not taken, or its burst cell went down: the run is placed again, and counts where it ends (src/burst.mjs).
               // A call the command does not accept (a brief it refuses) is refused again as it is: the step runs here at once and the

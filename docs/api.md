@@ -666,7 +666,9 @@ nothing until it has a slot again.
 `GET /api/cells` gives the cells that runs take as two lists, `local` and `remote`. A cell is `null` when it is free; else it
 holds its `run`, `ticket`, `title`, `repo`, `lane` and the `step` that runs now. Without remote slots (`adapters.agent.remoteSlots`)
 `remote` is empty and `local` has one cell for each slot. `remoteDownUntil` is set while no run is placed on the other machine,
-because its last job was not taken. `remoteHeldFor` is `"load"` while no new run is placed there because its last meter is past
+because its last job was not taken, with `remoteDownReason`, the reason line the job runner gave. Three such holds in a row with no
+finished step there between them raise one engine alarm (`engine:remote-down`) with that reason; a finished step there closes it.
+`remoteHeldFor` is `"load"` while no new run is placed there because its last meter is past
 `adapters.agent.remoteSlots.guard`; runs already there go on. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
 `state`), or `null` when none is open, `burstCells` is the third row (each Railway cell that is `up` or `starting`, with its `run` or
 `null` when free), and `limits` gives the cell limit of each source now (`remote`, `burst`) and `maxCells`. `PUT /api/cells/limits` with

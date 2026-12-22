@@ -22,6 +22,7 @@ import { mask } from '../../src/secrets.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken
+export const DOWN_WHY = 'remote:down:why'; // the reason line the command gave for that job (GET /api/cells remoteDownReason)
 export const HERE = 'here:'; // here:<ticket id> = why the other machine could not run its step: the ticket's runs stay on this machine
 export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a job that never started: a call it does not accept, no room, a refusal
 const KEEP = 4 * 1024 * 1024;
@@ -181,7 +182,7 @@ export function remoteCall({ cmd, cwd, repo, branch, prompt, model, timeoutMs, t
       const said = [...new Set([told[0], told.at(-1)].filter(Boolean))].join(' | ').slice(0, 600);
       if (code === 0) return settle(resolve, out);
       // Exit 2: the command does not accept this call (a brief it refuses): the same call is refused again, so it is not tried again.
-      if (NOT_TAKEN.has(code)) return settle(reject, Object.assign(new Error(`the other machine took no job: ${said || 'no reason given'}`), { remoteDown: true, ...(code === 2 && { refused: said || 'the command does not accept the call' }) }));
+      if (NOT_TAKEN.has(code)) return settle(reject, Object.assign(new Error(`the other machine took no job: ${said || 'no reason given'}`), { remoteDown: true, reason: said || 'no reason given', ...(code === 2 && { refused: said || 'the command does not accept the call' }) }));
       // A refused push is marked remote: it holds this ticket alone, never every new run as a machine-wide fault would (src/controller.mjs).
       const refused = PUSH_REFUSED.test(err) || PUSH_REFUSED.test(out.slice(-4000));
       settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, out: out.slice(-2000), err: err.slice(-2000), kind: 'transient', ...(refused && { remote: true, pushRefused: true }) }));

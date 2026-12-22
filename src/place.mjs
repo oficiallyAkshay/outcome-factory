@@ -4,7 +4,7 @@
 // listed repository takes a free burst cell (a Railway instance, adapters/agent/railway.mjs); every other run needs a free local slot
 // (the machine total less the remote slots). With remote slots off every run is local and nothing here limits it.
 import { workingRuns } from './router.mjs';
-import { PLACE, DOWN, HERE } from '../adapters/agent/remote.mjs';
+import { PLACE, DOWN, DOWN_WHY, HERE } from '../adapters/agent/remote.mjs';
 import { burstCells, limitOf, placeOf, farLost } from '../adapters/agent/cells.mjs';
 import { openBurst, SIDE_JOBS, CELL } from './burst.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
@@ -98,6 +98,6 @@ export function cellView(db, { remote, total, burst = null, held = null }) {
   const slots = remote ? limitOf(db, 'remote', remote.slots) : 0;
   const byId = new Map(used.burst.map(r => [String(placeOf(db, r.id)).slice('burst:'.length), r]));
   const third = () => burstCells(db).filter(c => c.state === 'up' || c.state === 'starting').map(c => ({ cell: c.id, state: c.state, run: byId.has(c.id) ? one(byId.get(c.id)) : null }));
-  return { local: row(used.local, remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil } : {}), ...(remote && held && { remoteHeldFor: held }),
+  return { local: row(used.local, remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil, remoteDownReason: db.kv(DOWN_WHY) } : {}), ...(remote && held && { remoteHeldFor: held }),
     ...(burst && { burst: openBurst(db), burstCells: third(), limits: { remote: slots, burst: Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells)), maxCells: burst.maxCells } }) };
 }
