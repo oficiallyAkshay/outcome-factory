@@ -2,11 +2,11 @@
 // says cool, it rises by 1 once cool has held heatRiseMs since the cap last moved, back to the Settings total. No verdict or a stale one applies no cap.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
-import { createController, readVerdict } from '../src/controller.mjs';
+import { createController, readVerdict, verdictFiles } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 
 const lanes = [{ id: 'main', catchAll: true, slots: 3 }]; // Settings total 3
@@ -98,4 +98,19 @@ test('the stats show the Settings total, the heat-capped total and the reason', 
     db.setHeat({ total: 1, reason: 'hot' });
     assert.deepEqual(await stats(), { settings: 3, total: 1, reason: 'hot' });
   } finally { srv.close(); }
+});
+
+test('SwarmJanitor\'s verdict is read first, and Virama\'s old one is the fallback while the new one is missing or stale', () => {
+  const home = mkdtempSync(join(tmpdir(), 'heat-home-'));
+  const files = verdictFiles(home);
+  assert.deepEqual(files, [join(home, '.swarmjanitor', 'verdict'), join(home, '.virama', 'verdict')]);
+  const [fresh, old] = files;
+  const put = (file, v, age = 0) => { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, `${v}\n`); const at = (Date.now() - age) / 1000; utimesSync(file, at, at); };
+  assert.equal(readVerdict(files), null, 'neither file: no verdict');
+  put(old, 'hot');
+  assert.equal(readVerdict(files)?.verdict, 'hot', 'only the old file: it is read');
+  put(fresh, 'cool');
+  assert.equal(readVerdict(files)?.verdict, 'cool', 'both files: the new one wins');
+  put(fresh, 'cool', 60_000);
+  assert.equal(readVerdict(files)?.verdict, 'hot', 'a stale new file falls back to the live old one');
 });

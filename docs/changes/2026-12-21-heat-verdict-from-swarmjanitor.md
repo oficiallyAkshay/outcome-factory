@@ -1,0 +1,1 @@
+The engine reads the heat verdict from SwarmJanitor first (`~/.swarmjanitor/verdict`) and from Virama (`~/.virama/verdict`) when that file is missing, stale or unreadable, until SwarmJanitor takes over from Virama. A stale new file never hides a live old one. `guard.verdict` still sets one file, or now a list read in order; `null` still turns the heat cap off.
