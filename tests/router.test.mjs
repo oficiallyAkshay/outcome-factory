@@ -131,6 +131,14 @@ test('a running ticket takes a slot of the lane it routes to', () => {
   assert.equal(explain(db, 'ABC-2', L()), 'running now');
 });
 
+test('a running ticket the other machine could not run says why it runs here', () => {
+  const db = fresh();
+  goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1');
+  db.startRun({ id: 'ABC-2#1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setIntent('ABC-2', 'open');
+  db.kv('here:ABC-2', 'its job runner refused the step (web-app: the job service rejected the job: repo must be one of alpha, beta)');
+  assert.equal(explain(db, 'ABC-2', L()), 'running now on this machine: its job runner refused the step (web-app: the job service rejected the job: repo must be one of alpha, beta)');
+});
+
 test('outcomeKey: the outcome, else the parent, else the ticket', () => {
   assert.equal(outcomeKey({ id: 'ABC-2', outcome: 'ABC-1', parent: 'ABC-9' }), 'ABC-1');
   assert.equal(outcomeKey({ id: 'ABC-2', outcome: null, parent: 'ABC-1' }), 'ABC-1');
