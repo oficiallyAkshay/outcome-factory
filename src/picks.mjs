@@ -395,7 +395,7 @@ export function reaskForPairs(db) {
     db.tx(() => {
       db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is asked again with Before and After pictures of ${names.join('; ')}`.slice(0, 1500) } });
       db.addEntry({ ticket, kind: 'instruction', key: `pick-pairs:${holder.id}:${step.id}`, body: {
-        text: `${ASK_PAIR(names)} Your list was: ${JSON.stringify(picks.map(({ key, title, plain, text, detail, done, line, repo }) => ({ key, title, problem: plain ?? text, ...(detail ? { detail } : {}), ...(done ? { done } : {}), ...(line ? { line } : {}), ...(repo ? { repo } : {}) }))).slice(0, 8000)}`,
+        text: `${ASK_PAIR(names)} Your list was: ${backList(picks, lacking, { show: ({ key, title, plain, text, detail, done, line, repo }) => ({ key, title, problem: plain ?? text, ...(detail ? { detail } : {}), ...(done ? { done } : {}), ...(line ? { line } : {}), ...(repo ? { repo } : {}) }) })}`,
         note: JSON.stringify({ found: picks, out: held.out ?? {}, shots: files }), ...(typeof session === 'string' && session ? { session } : {}) } });
       db.setStep(holder.id, step.id, 'redo');
     });
@@ -404,4 +404,33 @@ export function reaskForPairs(db) {
   }
   db.kv('pick-pairs-swept', String(Date.now()));
   return n;
+}
+
+// ---- A list that goes back to its agent --------------------------------------------------------------------------------------
+// A findings list or a set of choices that goes back (for a picture, a pair, a split) is never cut in the middle: an audit's 13
+// findings were once cut inside the eighth, the agent gave back the 9 it could read, and the owner was asked about 9. Only the
+// things the send-back names go in the instruction, each whole; the others are named and held as they were given.
+const sameAs = x => slug(typeof x === 'string' ? x : x?.key ?? x?.label ?? x?.title);
+export function backList(list, needs, { what = 'finding', name = x => x.key, show = x => x } = {}) {
+  const need = list.filter(x => needs.includes(x)), rest = list.filter(x => !needs.includes(x));
+  const many = n => `${n} ${what}${n === 1 ? '' : 's'}`;
+  return `${many(list.length)}. ${need.length === list.length ? 'In full' : `The ${many(need.length)} named above, in full`}: ${JSON.stringify(need.map(show))}.` +
+    (rest.length ? ` The engine holds the other ${many(rest.length)} as you gave ${rest.length === 1 ? 'it' : 'them'}: ${rest.map(name).join('; ')}. Give ${rest.length === 1 ? 'it' : 'them'} again unchanged or leave ${rest.length === 1 ? 'it' : 'them'} out: one you leave out is asked as you first gave it. To take one back, name it in "withdrawn": ["<its name here>"].` : '');
+}
+// The word a send-back for something else (a part not done, a cut finding) gives about the list its result held: no list is sent,
+// each finding is named, and the engine keeps them.
+export const heldWord = list => `The engine holds the ${list.length} finding${list.length === 1 ? '' : 's'} you gave: ${list.map(f => f.key).join('; ')}. In your next result, give ${list.length === 1 ? 'it' : 'them'} again or leave ${list.length === 1 ? 'it' : 'them'} out: one you leave out is asked as you first gave it. To take one back, name it in "withdrawn": ["<its key here>"].`;
+// What the agent takes back by name in its second pass: "withdrawn" on its result (schemas/result.json).
+export const withdrawnOf = out => new Set((Array.isArray(out?.withdrawn) ? out.withdrawn : []).map(sameAs).filter(Boolean));
+// A set of choices as it goes back: each whole, less a picture given as a data address (as long as the picture itself).
+const noData = v => (typeof v === 'string' && v.startsWith('data:') ? '(a data address)' : v);
+export const CHOICES = { what: 'choice', name: c => (typeof c === 'string' ? c : c.label),
+  show: c => (typeof c === 'string' ? c : { ...c, ...(c.image ? { image: noData(c.image) } : {}), ...(Array.isArray(c.images) ? { images: c.images.map(x => ({ ...x, image: noData(x?.image) })) } : {}) }) };
+// The second list matched to the held one by key (a choice by its label): a thing the second list leaves out, and does not
+// withdraw, keeps its first form and its place; a new one goes last.
+export function keepHeld(held, again, gone = new Set()) {
+  const next = new Map(again.map(x => [sameAs(x), x])), first = new Set(held.map(sameAs));
+  const kept = held.filter(x => !next.has(sameAs(x)) && !gone.has(sameAs(x)));
+  const list = [...held.filter(x => !gone.has(sameAs(x))).map(x => next.get(sameAs(x)) ?? x), ...again.filter(x => !first.has(sameAs(x)) && !gone.has(sameAs(x)))];
+  return { list, kept, withdrawn: held.filter(x => gone.has(sameAs(x))) };
 }

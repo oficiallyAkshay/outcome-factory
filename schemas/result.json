@@ -1,6 +1,7 @@
 {"$id":"result","version":1,"type":"object","required":["status"],"properties":{
  "status":{"type":"string","enum":["done","blocked","failed","waiting","moved"]},
  "waitsOn":{"type":"array","items":{"type":"string"}},
+ "withdrawn":{"type":"array","items":{"type":"string"}},
  "waitsFor":{"type":"string","description":"A waiting answer that needs a condition, not the result of tickets: \"no-remote-run\" is a moment with no run in progress on the other machine (src/quiet-wait.mjs). The engine holds that run alone and links nothing."},
  "repo":{"type":"string"},
  "needs":{"type":"string","enum":["engine"],"description":"A blocked answer from the other machine (remote slots): the step needs an app, sign-in or file only the engine machine has, so it runs there instead (adapters/agent/cli.mjs)."},
