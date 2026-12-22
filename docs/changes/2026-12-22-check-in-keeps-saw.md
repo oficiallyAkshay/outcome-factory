@@ -1,0 +1,1 @@
+A proof check whose reader says what it saw now stores its check-in the first time: the sample entry schema takes the `saw` note, and a test keeps every field the check-in writer stores in that schema.
