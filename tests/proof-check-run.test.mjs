@@ -8,7 +8,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
-import { PROOF_JOB, PROOF_RUNBOOK, PROOF_SENDS, readCheckIns } from '../src/proof-read.mjs';
+import { PROOF_JOB, PROOF_RUNBOOK, PROOF_SENDS, readCheckIns, proofsDue, countProofs } from '../src/proof-read.mjs';
 import { dueProofs } from '../src/proof-schedule.mjs';
 import { lookMethod, noteLook } from '../src/proof-look.mjs';
 import { filed } from './fixtures/filed.mjs';
@@ -190,4 +190,25 @@ test('a stored method that names a versioned engine folder is dropped, and its u
   assert.equal(w.calls.length, 1, 'due once: the next tick starts nothing');
   noteLook(w.db, 'G', line1(), { at: T0, run: 'later', result: 'read 0', refusals: [] }, OLD);
   assert.equal(lookMethod(w.db, 'G', line1()), 'outcome-factory audit --count', 'a method that names a versioned engine folder is never stored');
+});
+
+test('a check that read a judged proof\'s old question is kept as history and never counts once the question changed', async () => {
+  const ask = question => typedProof({ target: 'yes', source: { type: 'judged-text', text: 'the help page', question } });
+  const clock = { now: T0 };
+  const db = open(':memory:', { now: () => clock.now });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
+  db.setTypedProof('G', 1, ask('Is the page plain?'));
+  db.kv('proofsched:pending:G', JSON.stringify({ at: T0, lines: [1] }));
+  const due = proofsDue(db, db.ticket('G'));
+  assert.equal(due.proofs[0].source.question, 'Is the page plain?', 'the read is asked the old question');
+  clock.now = T0 + HOUR;
+  db.setTypedProof('G', 1, ask('Is the page short?'));
+  clock.now = T0 + 2 * HOUR;
+  const r = await countProofs(db, 'G#proof-1', db.ticket('G'), { due, read: { checkIns: [{ line: 1, value: true, method: 'read the page' }] } });
+  const [kept] = db.checkIns('G', 1);
+  assert.equal(kept.source, 'judged-text the help page Is the page plain?', 'kept, with the question it answered');
+  assert.ok(kept.made <= db.lines('G')[0].mark.from, 'it falls before the count restarted, so it does not count');
+  assert.notEqual(db.lines('G')[0].mark.state, 'met', 'an answer to the old question does not meet the new one');
+  assert.deepEqual(r.met, []);
+  assert.equal(lookMethod(db, 'G', db.lines('G')[0]), null, 'the old question\'s method is not kept for the new one');
 });
