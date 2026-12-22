@@ -3,8 +3,9 @@
 // README.md next to this file; what every tracker does the same way (rate limits, read position, statuses, write-once, push, ticket rules) is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, roleLink } from '../../src/roles.mjs';
+import { FIELDS, issuesQuery, LINKS } from './linear-queries.mjs';
 import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, keyedClient, writeOnce, writeOrUpdate, outcomeScope, pullChanged, wholeEvery,
-  pushStages, isBacklog, fitsOf, statusView, unpark, putFile } from './core.mjs';
+  pushStages, recentStates, isBacklog, fitsOf, statusView, unpark, putFile } from './core.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
@@ -42,21 +43,13 @@ export function linear({
   const mustIssue = async (id, fields) => (await issueOf(id, fields)) ?? (() => { throw new Error(`linear: no issue ${id}`); })();
   // A write with a stable id: a failure because an earlier try already made it (its answer was lost) counts as done (core.mjs writeOnce).
   const once = (mutation, variables, lookup, id) => writeOnce(() => gql(mutation, variables), async () => (await gql(`query($id:String!){${lookup}(id:$id){id}}`, { id }))?.[lookup]);
-  // With a cursor the pull asks only for issues updated at or after it. Canceled issues come too, to map their stage.
-  const FIELDS = `id identifier previousIdentifiers title description sortOrder priority createdAt updatedAt archivedAt state{name type} parent{identifier} project{name}
-    labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier state{type}}}}`;
-  const ISSUES = `query($filter:IssueFilter,$after:String){issues(first:100,after:$after,orderBy:updatedAt,filter:$filter,includeArchived:true){
-    pageInfo{hasNextPage endCursor} nodes{${FIELDS}
-    attachments(first:50){nodes{url createdAt}}}}}`; // the role-record links (src/roles.mjs) come with each issue the pull reads
-  // A link added or edited does not move its issue's updatedAt: the links changed since their own position name the issues to read again.
-  const LINKS = `query($filter:AttachmentFilter,$after:String){attachments(first:100,after:$after,filter:$filter){pageInfo{hasNextPage endCursor}
-    nodes{updatedAt issue{id}}}}`;
   // A change that moves no updatedAt (a rename, drag order, a removed link) is read within 15 minutes and at start.
-  const whole = wholeEvery(15 * 60_000, now), made = new Map();
+  const whole = wholeEvery(15 * 60_000, now, 'linear:whole-at'), made = new Map();
   // A ticket the engine holds is in scope, and so is a ticket under one: an outcome the engine files (and its whole tree) is its own
   // work, listed in `outcomes` or not. A top-level issue made since the scope started is a new outcome, in scope with its tree.
   const scope = outcomeScope(outcomes, async id => {
     const i = await issueOf(id, 'parent{identifier} createdAt'); if (i?.createdAt) made.set(id, i.createdAt); return i?.parent?.identifier; }, id => made.get(id));
+  const recent = recentStates(now); // the state a read or write just saw: a write to that same state sends nothing, and the read after a write is its answer
   const teamStates = {}, teamIds = {}, lastState = new Map(); // lastState: each issue's state at its newest read, for the push's stop sign
   // A label's id by name, created in the team when it is missing. Linear keeps one label of a name, whatever its case, across the
   // team and the whole workspace: a workspace label is used, because creating a team one beside it is refused as a duplicate.
@@ -67,7 +60,7 @@ export function linear({
     ?? (() => { throw new Error(`linear: no team ${key}`); })();
   const statesOf = async key => (teamStates[key] ??= (await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type position}}}`,
     { team: key })).workflowStates.nodes.sort((a, b) => (a.position ?? 0) - (b.position ?? 0)));
-  async function stateId(name, key = teams[0]) { const all = await statesOf(key), f = fitsOf(all, name, alike); return f.length === 1 ? all.find(s => s.name === f[0]).id : undefined; }
+  async function stateFor(name, key = teams[0]) { const all = await statesOf(key), f = fitsOf(all, name, alike); return f.length === 1 ? all.find(s => s.name === f[0]) : undefined; }
   // One label of a kind (repo:, stream:) on an issue: made when missing; any other label of that kind goes.
   async function setOne(issueId, kind, value) {
     const issue = await mustIssue(issueId, 'id team{id} labels{nodes{id name}}');
@@ -110,16 +103,19 @@ export function linear({
     },
     async pull(db) {
       const at = new Date(now()).toISOString(); scope.start(db, 'linear', at); if (db && db.kv('linear:unpark-from') === null) db.kv('linear:unpark-from', at);
-      const missing = scope.missing(db), full = whole.due() || scope.whole(missing);
+      const missing = scope.missing(db), full = whole.due(db) || scope.whole(missing);
+      let early = null, thin = full && db?.kv('linear:since') != null; // after the first, a whole read covers open tickets only: a closed one moved its updatedAt
       return pullChanged({ db, name: 'linear', full,
         async page(since, after, ids) { // ids: the issues whose links changed
-          const { issues } = await gql(ISSUES, { after, filter: { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } },
-            ...(ids ? { id: { in: ids } } : since ? { updatedAt: { gte: since } } : {}) } });
-          return { items: issues.nodes, next: issues.pageInfo.hasNextPage ? issues.pageInfo.endCursor : null };
+          const first = !!since && !after && !ids, from = first ? db?.kv('linear:links-since') ?? since : null, data = await gql(issuesQuery(thin ? 250 : 100, first), { after, ...(first ? { lf: from } : {}), filter: { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } },
+            ...(ids ? { id: { in: ids } } : since ? { updatedAt: { gte: since } } : thin ? { state: { type: { nin: ['completed', 'canceled'] } } } : {}) } });
+          if (first && data.links && !data.links.pageInfo?.hasNextPage) early = { from, links: data.links.nodes ?? [] };
+          return { items: data.issues.nodes, next: data.issues.pageInfo.hasNextPage ? data.issues.pageInfo.endCursor : null };
         },
         async linked(from) {
           const links = []; let after = null;
-          do { const a = (await gql(LINKS, { filter: { updatedAt: { gte: from } }, after }))?.attachments; links.push(...(a?.nodes ?? []));
+          if (early && early.from === from) { links.push(...early.links); early = null; } // came with the first page: no second call
+          else do { const a = (await gql(LINKS, { filter: { updatedAt: { gte: from } }, after }))?.attachments; links.push(...(a?.nodes ?? []));
             after = a?.pageInfo?.hasNextPage ? a.pageInfo.endCursor : null; } while (after);
           return { newest: links.map(l => l.updatedAt).sort().at(-1) ?? null, ids: [...new Set(links.map(l => l.issue?.id).filter(Boolean))] };
         },
@@ -135,7 +131,7 @@ export function linear({
             moved: async () => (await issueOf(i.id, 'history(first:50){nodes{fromState{id}}}')).history.nodes.some(h => h.fromState) });
           return [{ source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) }]; // the key is its content (core.mjs)
         },
-        onCommit() { if (full) { whole.done(); scope.read(missing); } },
+        onCommit() { if (full) { whole.done(db); scope.read(missing); } },
       });
     },
     // The webhook door at /hooks/linear: Linear signs the body in this header, and a timestamp in the body (an old one is a replay). The issue
@@ -170,7 +166,7 @@ export function linear({
       // repo: the repository the ticket belongs to, as the `repo:` label toTicket reads back (a gate has none); stream: its work stream.
       const labelIds = []; for (const name of fileLabels({ kind, job, repo, stream, defaultJob, gateLabels })) labelIds.push(await labelId(teamId, name));
       // Only the owner parks (2026-12-13): every ticket is filed in To Do, so it starts; a team with no such state refuses.
-      const startId = await stateId(map.out.ready ?? 'Todo', team);
+      const startId = (await stateFor(map.out.ready ?? 'Todo', team))?.id;
       if (!startId) throw Object.assign(new Error(`linear: team ${team} has no To Do state to file ${title} in`), { kind: 'fatal' });
       const input = { teamId, title, stateId: startId, ...(labelIds.length ? { labelIds } : {}), ...(body ? { description: body } : {}),
         ...(parent ? { parentId: await uuid(parent) } : {}) }, id = idOf(key);
@@ -234,12 +230,16 @@ export function linear({
     // The ticket's work stream as its stream:<id> label (src/unstick.mjs: the owner's answer, or a moved config list), the same way.
     async setStream(issueId, stream) { await setOne(issueId, 'stream:', stream); },
     async moveTo(issueId, stateName) {
-      const s = await stateId(stateName, teamOfId(issueId));
-      if (s) await gql(`mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s}){success}}`, { i: issueId, s });
-      return !!s;
+      const st = await stateFor(stateName, teamOfId(issueId)); if (!st || recent.same(issueId, st.name)) return !!st; // read a moment ago in that state: not written again
+      const i = (await gql(`mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s}){success issue{${FIELDS} attachments(first:50){nodes{url createdAt}}}}}`, { i: issueId, s: st.id }))?.issueUpdate?.issue;
+      if (i?.state) { lastState.set(issueId, i.state); recent.wrote(issueId, i.state.name, api.toTicket(i)); } // the write answers with the issue: no read after it
+      return true;
     },
     // One issue read now, as a pull reads it: a status write reads its ticket before and after (core.mjs). Null when there is none.
-    async read(id) { const i = await issueOf(id, `${FIELDS} attachments(first:50){nodes{url createdAt}}`); lastState.set(id, i?.state ?? null); return i ? api.toTicket(i) : null; },
+    async read(id) {
+      const w = recent.answer(id), i = w ? null : await issueOf(id, `${FIELDS} attachments(first:50){nodes{url createdAt}}`), t = w ?? (i ? api.toTicket(i) : null);
+      if (!w) { lastState.set(id, i?.state ?? null); if (i?.state) recent.saw(id, i.state.name, t); } return t;
+    },
     push(db) { // the stop comment goes through `this`, so a wrapper on comment (the outbound screen) sees it
       return pushStages({ db, name: 'linear', out: map.out, intentOut: DEFAULT_STATES.out, pushFrom, scopeOf: teamOfId, moveTo: api.moveTo, read: api.read,
         comment: (...a) => this.comment(...a), fits: async (id, st) => fitsOf(await statesOf(teamOfId(id)), st, alike), statusOf: async id => (await issueOf(id, 'state{name}'))?.state?.name,

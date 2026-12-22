@@ -66,11 +66,16 @@ test('a change that does not move updatedAt is applied at start and on the whole
   assert.equal(f.calls.at(-1).variables.filter.updatedAt, undefined, 'the read every 15 minutes is whole');
   assert.deepEqual(upserts(whole).map(e => [e.payload.labels, e.payload.rank, e.payload.roles]), [[['defect'], 5, []]]);
   store(db, whole);
-  // At start: a new process reads the whole tracker on its first pull.
+  // A restart inside 15 minutes of the last whole read does not read everything again: the time of that read is kept in the database.
   t1.labels.nodes = [{ name: 'regression' }];
   t = make();
+  assert.equal(upserts(await t.pull(db)).length, 0);
+  assert.notEqual(f.calls.at(-1).variables.filter.updatedAt, undefined, 'a restart soon after a whole read is not whole');
+  // A restart 15 minutes after it reads everything, so the limit of 15 minutes holds across restarts.
+  clock += 15 * 60_000;
+  t = make();
   const start = await t.pull(db);
-  assert.equal(f.calls.at(-1).variables.filter.updatedAt, undefined, 'the first pull of a process is whole');
+  assert.equal(f.calls.at(-1).variables.filter.updatedAt, undefined, 'the first pull of a process 15 minutes on is whole');
   assert.deepEqual(upserts(start).map(e => e.payload.labels), [['regression']]);
 });
 
@@ -86,14 +91,16 @@ test('an unchanged ticket on a whole read writes nothing', async () => {
 });
 
 test('content that comes back to an earlier state is a change again', async () => {
+  let clock = 0;
   const t1 = issue('T-1');
   const f = fakeLinear([t1]);
-  const db = open(), t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
+  const db = open(), t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, now: () => clock });
   store(db, await t.pull(db));
   t1.attachments.nodes = [roleLink('owner-review', '2026-12-02T00:00:00.000Z')];
   store(db, await t.pull(db));
   t1.attachments.nodes = []; // removed: back to the first content, with the same updatedAt
-  const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl }).pull(db);
+  clock += 15 * 60_000; // a whole read is due again
+  const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, now: () => clock }).pull(db);
   assert.deepEqual(upserts(evs).map(e => e.payload.roles), [[]]);
   const keys = new Set(db.pendingEvents().map(e => e.key));
   assert.ok(!keys.has(evs[0].key), 'its key is new, so the store keeps it');
