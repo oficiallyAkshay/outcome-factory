@@ -640,6 +640,13 @@ writes the lane's config key; the scheduler and the `slots` of `/api/stats` use 
 the live lanes that add up to more than `cap` are not refused: higher-ranked work goes first. A lane with `0` slots starts
 nothing until it has a slot again.
 
+`PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in, as the config
+key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It
+writes `laneOrder` alone, so every field of every lane stays, lanes by label too. `GET /api/lanes`, `GET /api/filing` and
+`GET /api/stats` list the lanes in that order; a lane the order does not name (one added later) comes after the named ones, in
+config order. The order changes only how lanes are listed: never which lane a ticket goes to, the slots, or the order the
+scheduler gives slots.
+
 `GET /api/filing?team=<key>` answers what a draft outcome must find before it is filed: `{ team, labels, repos, key, streams }`.
 `labels` is the tracker's labels for the team and the workspace, read now (`null` when the tracker keeps no team labels), `repos`
 the keys of `adapters.repos`, and `streams` each work stream's `values`. With no `team`, it is the tracker's first team. 502 when

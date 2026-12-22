@@ -41,6 +41,13 @@ export function checkLanes(lanes = [], pools = []) {
   return out;
 }
 
+// The lanes as the app lists them (laneOrder, PUT /api/lanes/order): the named ones in the saved order, then the rest in config order.
+// Only reads use it: routing, slots and the scheduler keep the config order.
+export function listed(lanes = [], order = []) {
+  const at = new Map((order ?? []).map((id, i) => [id, i])), pos = l => at.get(l.id) ?? at.size;
+  return [...lanes].sort((a, b) => pos(a) - pos(b));
+}
+
 export function layoutOf(lanes = [], slots = 2, pools = []) {
   const problems = checkLanes(lanes, pools);
   if (problems.length) throw httpError(400, `lanes: ${problems.join('; ')}`, { details: problems });

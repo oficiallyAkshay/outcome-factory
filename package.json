@@ -9,7 +9,7 @@
   "files": ["bin/", "src/", "adapters/", "template/", "schemas/", "scripts/pr-kind.mjs", "scripts/plain-note.mjs", "scripts/leak-scan.mjs", "release.json"],
   "publishConfig": { "access": "public" },
   "scripts": {
-    "test": "node --no-warnings --test tests/*.test.mjs",
+    "test": "node scripts/test.mjs",
     "prepush": "node scripts/prepush.mjs",
     "leak-scan": "node scripts/leak-scan.mjs"
   }

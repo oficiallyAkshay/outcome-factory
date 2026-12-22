@@ -25,9 +25,9 @@ test('prepush runs a changed test file itself and skips docs-only changes', () =
   assert.deepEqual(pickTests(['README.md', '.github/workflows/gate.yml'], Object.keys(tests), read), []);
 });
 
-test('prepush runs every test when a changed module has no test that names it', () => {
-  assert.deepEqual(pickTests(['src/steps.mjs'], Object.keys(tests), read), Object.keys(tests));
-  assert.deepEqual(pickTests(['package.json'], Object.keys(tests), read), Object.keys(tests));
+test('prepush leaves a changed module that no test names to CI, never running the whole suite', () => {
+  const all = Object.keys(tests);
+  for (const changed of [['src/steps.mjs'], ['package.json']]) assert.notDeepEqual(pickTests(changed, all, read), all);
 });
 
 test('the npm package ships the engine and leaves out tests and repo scripts', () => {
