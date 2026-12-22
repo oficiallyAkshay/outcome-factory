@@ -164,7 +164,7 @@ function shipping(answers, { commits = true } = {}) {
     pr: async n => { const p = s.prs.find(x => x.n === n); p.merged = true; s.ahead = false; return { state: 'merged', checks: { pending: [], failing: [], cancelled: [] }, branch: null, head: 'h' }; },
   };
   const adapters = { tracker: local({ db }), githubFor: () => hub,
-    agent: { run: async ({ instructions }) => { s.told.push(instructions.join('\n')); const a = answers[Math.min(s.starts++, answers.length - 1)]; return typeof a === 'function' ? a(s) : { status: 'done', result: a }; } } };
+    agent: { run: async ({ instructions }) => { s.told.push(instructions.join('\n')); const a = answers[Math.min(s.starts++, answers.length - 1)]; return typeof a === 'function' ? a(s) : { status: 'done', ...(typeof a === 'string' ? { result: a } : a) }; } } };
   const { code, waits } = builtins(adapters);
   db.startRun({ id: 'L-1#1', ticket: 'L-1', job: 'build' });
   s.go = () => runJob(db, { run: 'L-1#1', runbook: SHIPS, ticket: db.ticket('L-1'), code, waits, adapters });
