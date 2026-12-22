@@ -1,0 +1,1 @@
+An agent step whose limit is longer than the other machine allows (`timeoutMin`) now runs on this machine, in the run's worktree, so the other machine never kills it with its work half done. A run whose runbook holds such a step is placed in a local cell, so it holds no remote cell it cannot use.

@@ -1,0 +1,1 @@
+A run placed on the other machine no longer stops when the ticket branch an earlier run left on the remote conflicts with the fresh worktree. When the worktree has no work of its own, it takes the remote copy, so the earlier work goes on and the agent settles the conflict with main. Only a conflict with work the worktree alone holds stops the step.
