@@ -10,6 +10,10 @@ The first line of the text is its title; the whole text is its body. Say what th
 `serve` then runs it: the outcome review writes the build tickets under it (`G-<n>-1`, `G-<n>-2`, ...),
 they build and merge, and a second review closes the goal or writes the next round.
 
+A goal with a `## Done when` list starts nothing until each line has a ticket: it reads "Not fully filed". File its first
+tickets with a filing plan that has `"into": "<goal id>"` and one ticket on each line, and run `outcome-factory file <plan file>`
+([file](file.md)).
+
 `--repo` names a repo from `adapters.repos`. With one repo in the config the goal takes it; with several, name one.
 The child tickets take the goal's repo.
 
