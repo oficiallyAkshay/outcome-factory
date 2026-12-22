@@ -87,7 +87,7 @@ test('a plan that fails the check writes nothing and returns each fault', async 
 
 test('an open outcome of the work stream the plan names no fate for is kept, and the receipt lists each kept by default', async () => {
   const other = id => ({ id, source: 't', title: `Parent: other work ${id}`, body: '## Done when\n\n- Other work done\n      It is done.\n', job: 'review', intent: 'open', labels: ['stream:of'], repo: 'r' });
-  const { db, srv, send } = await engine({ seed: db => { db.upsertTicket(other('O-8')); db.upsertTicket(other('O-9')); } });
+  const { db, srv, send, base } = await engine({ seed: db => { db.upsertTicket(other('O-8')); db.upsertTicket(other('O-9')); } });
   try {
     const r = await send(plan({ key: 'kept', outcome: { ...plan().outcome, stream: 'of' }, fates: [{ outcome: 'O-8', fate: 'waits' }] }));
     assert.equal(r.http, 200, JSON.stringify(r.faults));
@@ -100,6 +100,10 @@ test('an open outcome of the work stream the plan names no fate for is kept, and
     assert.match(text, /^done  fate O-8 waits$/m);
     assert.match(text, /^done  fate O-9 keep \(by default: the plan names no fate\)$/m);
     assert.deepEqual(db.ticket('O-9').blockers ?? [], [], 'a kept outcome gets no link');
+    // The door writes a keep row for each into the outcome's text, so the filed outcome passes the filing check at once.
+    assert.match(db.ticket(r.receipt.outcome).body, /\n## Other outcomes\n\n- O-8: keep\n- O-9: keep\n$/);
+    const check = await (await fetch(`${base}/api/filing/check/${r.receipt.outcome}`, { headers: auth })).json();
+    assert.deepEqual(check.faults.filter(f => /^fate/.test(f.rule)), [], 'each other open outcome has its fate');
   } finally { srv.close(); }
 });
 
