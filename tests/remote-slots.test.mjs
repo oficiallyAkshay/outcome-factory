@@ -92,6 +92,7 @@ else {
     }
     process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: timed out\\n'); process.exit(1);
   }
+  if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none account=null model=default cost=not reported\\n[poolshark] settled: an identical request settled at 2026-12-22T19:42:26.331Z. It may be billed; do not re-run\\n'); process.exit(5); }
   if (e.FAKE_MODE === 'limit') { writeFileSync(join(work, 'c', 'half-done.txt'), 'no commit holds this\\n'); g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch')); process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: timed out\\n'); process.exit(1); }
   if (['moved', 'clash', 'refused'].includes(e.FAKE_MODE)) {
     const m = join(mkdtempSync(join(e.FAKE_TMP, 'mover-')), 'm');
@@ -945,6 +946,25 @@ test('a refused push to a branch that did not move says the job rewrote the bran
     assert.equal(out.result, 'ran here');
     assert.deepEqual(rig.here, ['claude'], 'the next try ran on this machine');
     assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the same job did not run there again');
+  } finally { rig.done(); }
+});
+
+test('a job the command settled (exit 5, do not re-run) is not sent there again: the next try runs here at once', async () => {
+  // Live, 2026-12-22, with the Poolshark command: a job it could not read back was settled, and each try after it got the same
+  // refusal at once, five times, with the ticket waiting between them.
+  const w = world(), rig = agentRig(w, 'settled');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.settled, true, e.message);
+    assert.equal(e.kind, 'transient');
+    assert.equal(e.remote, true, 'no outage of either machine');
+    assert.match(e.message, /^the other machine gave no answer, and its job runner never sends the same job again, so the next try runs here: .*do not re-run/);
+    assert.equal(e.retryAt, rig.now(), 'the next try waits for nothing');
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
+    const out = await rig.go();
+    assert.equal(out.result, 'ran here');
+    assert.deepEqual(rig.here, ['claude'], 'the next try ran on this machine');
+    assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the settled job was not sent again');
   } finally { rig.done(); }
 });
 
