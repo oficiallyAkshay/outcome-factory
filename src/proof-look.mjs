@@ -1,7 +1,8 @@
 // What a proof line's readers share (owner, 2026-12-20): the lock and the record of a line's last proof check. The proof check run
 // (src/proof-read.mjs) is the only reader of a proof; this file keeps, per line (kv), the record of its last check and the method
 // note of its last good check-in.
-import { lockOf } from './proof-typed.mjs';
+import { lockOf, readsLocked } from './proof-typed.mjs';
+export { readsLocked };
 
 const METHOD = 'prooflook:method:', LAST = 'prooflook:last:';
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;

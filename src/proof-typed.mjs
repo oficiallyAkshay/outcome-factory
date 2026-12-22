@@ -183,6 +183,18 @@ export function lockOf(children, line, except = new Set()) {
 }
 const isBuild = t => typeof t.job === 'string' && t.job !== '' && !NOT_BUILD.includes(t.job) && t.kind !== 'gate';
 const shut = t => ['done', 'stopped'].includes(t.stage) || ['closed', 'cancelled'].includes(t.intent);
+// The build tickets under line `line` that are done (merged), never stopped or cancelled ones: the fixes that landed under it.
+export const fixesDone = (children, line) => (children ?? []).filter(t => t && isBuild(t) && [t.line].flat().includes(line)
+  && (t.stage === 'done' || t.intent === 'closed') && t.intent !== 'cancelled' && t.stage !== 'stopped');
+
+// Whether a proof is still read while its line is locked: a Clock proof whose source costs no model (a command) or that runs at most
+// once a day. Its check-ins are stored and shown, but never count: a locked line is never met and never closed (src/proof-watch.mjs).
+export function readsLocked(proof) {
+  const t = proof?.trigger;
+  if (t?.type !== 'clock') return false;
+  if (proof.source?.type === 'command') return true;
+  return 'every' in t ? t.every * (MS[t.unit] ?? MS[`${t.unit}s`] ?? 0) >= MS.days : true;
+}
 
 // The proof's state from its check-ins and the time now. Pure. Options: locked (the build tickets under the line are not done) and
 // due (ms, the line's due date). Returns { state, reason, at? }: at is the check-in that met it, or that started the run that holds.
