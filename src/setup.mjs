@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { checkBrowser } from './signed-in-browser.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { PRESETS } from '../adapters/agent/cli.mjs';
+import { ghToken, READY_LABEL } from '../adapters/tracker/github-issues.mjs';
 import { claudeStatus } from '../adapters/agent/claude-env.mjs';
 import * as platform from '../adapters/platform/index.mjs';
 import { loadConfig, DEFAULTS } from './config.mjs';
@@ -82,7 +83,7 @@ function missingIndexFiles(cfg) {
     .map(s => (isAbsolute(s.index) ? s.index : join(cfg.base, s.index))).filter(p => !existsSync(p)));
 }
 
-export async function doctor(configPath, { run = exec, env = process.env, node = process.versions.node, home = homedir(), exists = existsSync, live = false } = {}) {
+export async function doctor(configPath, { run = exec, env = process.env, node = process.versions.node, home = homedir(), exists = existsSync, live = false, tokenOf = ghToken } = {}) {
   const lines = [];
   const line = (name, ok, detail, fix) => lines.push({ name, ok, detail, ...(ok ? {} : { fix }) });
   const [maj, min] = node.split('.').map(Number);
@@ -116,13 +117,20 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
     if (tracker.kind !== 'github-issues') line('tracker key', !!key, key ? `${name} found` : `${name} not found`, `export ${name}`);
     else {
       // GitHub Issues: with no key the adapter uses the gh sign-in. The issues hold the work, so the repository must be private.
-      let gh = '';
-      if (!key) try { gh = String(await run('gh', ['auth', 'token'])).trim(); } catch {}
+      const gh = key ? '' : tokenOf();
       line('tracker key', !!(key || gh), key ? `${name} found` : gh ? `${name} not set: the gh sign-in is used` : `${name} not found and gh is not signed in`, `run: gh auth login, or export ${name}`);
       let seen = null;
       try { seen = JSON.parse(await run('gh', ['repo', 'view', tracker.repo, '--json', 'visibility'])).visibility; } catch {}
       line('tracker repo', seen === 'PRIVATE', !seen ? `${tracker.repo} cannot be reached` : `${tracker.repo} is ${seen.toLowerCase()}`,
         !seen ? `check the name in adapters.tracker.repo and that the gh sign-in can read it` : `make ${tracker.repo} private: its issues hold your work`);
+      // A renamed or deleted label parks every held ticket at the next full read, with nothing on the board to say why.
+      const label = tracker.readyLabel ?? READY_LABEL;
+      if (seen) {
+        let has = true;
+        try { await run('gh', ['api', `repos/${tracker.repo}/labels/${encodeURIComponent(label)}`]); } catch { has = false; }
+        line('tracker label', has, has ? `${tracker.repo} has the ${label} label` : `${tracker.repo} has no ${label} label: no issue starts, and the held tickets are parked`,
+          `make the label again: gh label create ${label} --repo ${tracker.repo}`);
+      }
     }
   }
 
