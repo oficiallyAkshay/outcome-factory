@@ -518,7 +518,7 @@ function repoFaults(db) {
   const out = new Map();
   for (const r of db.runsIn('waiting')) {
     const o = db.waitingStep(r.id)?.output;
-    if (o?.kind !== 'transient' || o.auth || o.credit || !isRepoFault(o.error)) continue;
+    if (o?.kind !== 'transient' || o.auth || o.credit || o.remote || !isRepoFault(o.error)) continue;
     const repo = db.ticket(r.ticket)?.repo ?? '';
     if (!out.has(repo)) out.set(repo, r.ticket);
   }

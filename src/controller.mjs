@@ -633,7 +633,7 @@ export function createController(db, cfg) {
       if (on && !said) db.alarm({ key, text });
       else if (!on && said) db.clearAlarm(key);
     }
-    const stuck = waits.filter(o => o?.faults >= OUTAGE_HOLDS && !lost(o) && !broke(o));
+    const stuck = waits.filter(o => o?.faults >= OUTAGE_HOLDS && !o.remote && !lost(o) && !broke(o)); // a remote job's fault is its ticket's alone
     const said = db.alarms().find(a => a.key === 'engine:outage');
     if (stuck.length) {
       const text = `${stuck.length} run${stuck.length === 1 ? ' is' : 's are'} held by a fault that keeps coming back: ${String(stuck[0].error).slice(0, 200)}`;
@@ -656,9 +656,11 @@ export function createController(db, cfg) {
     for (const r of db.runsIn('waiting')) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
-      if (held?.output?.kind === 'transient') {
+      // A fault of a job on the other machine (a refused push of its branch, a job not taken) holds that run alone: its words are
+      // no lock in this machine's clone and no outage here.
+      if (held?.output?.kind === 'transient' && !held.output.remote) {
         if (!held.output.auth && !held.output.credit && isRepoFault(held.output.error)) heldRepos.add(db.ticket(r.ticket)?.repo ?? '');
-        else if (!held.output.remote && !onTracker(held.output)) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
+        else if (!onTracker(held.output)) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
       }
       if (!ended(r, held) || !mayGo(r, held, dead)) continue;
       // A run whose job the other machine did not take has no place (adapters/agent/cli.mjs): it is placed again, there or in a

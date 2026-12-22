@@ -274,13 +274,13 @@ export function builtins(adapters, rules = {}) {
         try { failedLog = String((await hub(ticket).failedLog?.(n)) ?? ''); } catch { failedLog = ''; }
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failedTests, failedLog });
       }
-      // A repository that wants branches up to date never merges one that is behind main: bring it up to date.
-      // One that falls behind again and again (other pull requests merge first, each update starts the checks again) is
-      // updated at most limits.transientTries times in a run: the policy count of short faults a step waits out.
+      // A repository that wants branches up to date never merges one that is behind main: bring it up to date, every time.
+      // Falling behind is no fault of the run (other pull requests merged first, and each update starts the checks again):
+      // no rebuild cures it, so it never fails the step. Past limits.transientTries updates in a run it is said as an alarm
+      // on the ticket, since each update gives the pull request a new head and the held alarm below never comes due.
       if (behind) {
-        const done = db.alarmed(`behind:${run}`).count;
-        if (done >= (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) throw Object.assign(new Error(`pull request ${n} fell behind its base ${done} times: it is not updated again`), { kind: 'fatal' });
-        db.alarm({ key: `behind:${run}` });
+        const done = db.alarm({ key: `behind:${run}` });
+        if (done > (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} fell behind its base ${done} times: other merges keep moving it, and it is brought up to date each time` });
         await hub(ticket).updateBranch?.(n);
         ctx.said.on = 'checks'; // the update starts the checks again
         return false;
