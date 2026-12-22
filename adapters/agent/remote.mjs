@@ -80,6 +80,8 @@ const NO_PICTURES = 'A picture does not come back from this machine: when the st
 // The limit, in whole minutes, of one job there: the step's own limit, never more than the longest job the other machine takes
 // (remoteSlots.timeoutMin); a step with no limit of its own gets that longest job. The command gets it (--timeout), the agent there is
 // told it (remoteNote), and the job service stops the job at it: one number on both sides.
+// How long after a job's limit the engine still waits for its answer: the job service stops it there, saves its edits and pushes.
+export const REMOTE_GRACE = 3 * 60_000;
 export const jobMinutes = (timeoutMs, timeoutMin = 120) => Math.max(1, Math.min(timeoutMin, Math.ceil((timeoutMs || timeoutMin * 60_000) / 60_000)));
 // A job that is stopped at its limit loses its checkout, and with it the edits no commit holds (live, 2026-12-22: two jobs in a row
 // were stopped at 60 minutes, and the second left nothing on the branch). So the agent there starts a saver first: SAVE_LEAD before
@@ -209,7 +211,7 @@ const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
-function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = 3 * 60_000, spawner = spawn }) {
+function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = REMOTE_GRACE, spawner = spawn }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = jobMinutes(timeoutMs, timeoutMin);

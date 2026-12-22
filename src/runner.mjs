@@ -11,7 +11,8 @@ import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
-import { stayHere } from '../adapters/agent/cells.mjs';
+import { stayHere, isAway } from '../adapters/agent/cells.mjs';
+import { REMOTE_GRACE } from '../adapters/agent/remote.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault, isTrackerLimit } from './error-kind.mjs';
@@ -376,6 +377,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const merges = await Promise.resolve(hub?.recentMerges?.(namedPaths(`${live.title ?? ''}\n${live.body ?? ''}`))).catch(() => []) ?? [];
           const own = adapters.agent.limitMs?.(step);
           const agentLimit = Number.isFinite(own) ? own : step.timeout ? step.timeout * 1000 : policy.stepTimeout;
+          // A run placed on the other machine waits past the limit as long as its remote call does, and a minute more: the job service
+          // there stops the job at the same limit, saves its edits and pushes them, and only then does the step go on here from them.
+          // Cut at the limit here, the job was cancelled first and the run went back there (live, 2026-12-22).
+          const farGrace = isAway(db, run) ? REMOTE_GRACE + 60_000 : 0;
           // A deadline that fires aborts the agent's process group, so a retry never runs beside a live agent.
           const stop = new AbortController();
           // The base branch tip on the remote before and after the step: a move with no merged pull request is an agent's
@@ -383,7 +388,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const baseAt = await Promise.resolve(hub?.baseHead?.()).catch(() => null);
           let threw = null;
           const since = db.entrySeq();
-          try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket: live, run, outputs, instructions, resume, follows, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) : 0, `agent step ${step.id}`, () => stop.abort()); }
+          try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket: live, run, outputs, instructions, resume, follows, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) + farGrace : 0, `agent step ${step.id}`, () => stop.abort()); }
           catch (err) { threw = err; }
           const baseNow = baseAt ? await Promise.resolve(hub.baseHead()).catch(() => baseAt) : baseAt;
           const stray = baseNow !== baseAt ? await Promise.resolve(hub.strayOnBase?.(baseAt, baseNow)).catch(() => []) ?? [] : [];

@@ -1,0 +1,1 @@
+A step on the other machine that reaches its time limit is now stopped there by the job service, which saves its edits, and goes on here from them: before, this machine cut the step at the same limit first, cancelled the job and sent the step back to the other machine.

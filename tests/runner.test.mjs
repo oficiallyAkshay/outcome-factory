@@ -657,3 +657,21 @@ test('a step sent back to its agent twice is still one start: the board watch re
   release(true);
   assert.equal((await job).state, 'done');
 });
+
+test('an agent step on the other machine outlives its own limit until the job service stops the job there; a local one ends at it', async () => {
+  // Live, 2026-12-22: a canary step of 6 minutes on the other machine was cut here at 6 minutes and 10 seconds, so its job was
+  // cancelled ("cancelled by the caller") before the job service could stop it at its limit; the run went back there instead of
+  // going on here from the saved edits.
+  const slow = { limitMs: () => 50, run: ({ signal }) => new Promise((ok, no) => { const t = setTimeout(() => ok({ status: 'done', result: 'ok' }), 300); signal.addEventListener('abort', () => { clearTimeout(t); no(new Error('stopped here at the limit')); }); }) };
+  const runbook = { id: 'b', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
+  const far = open(':memory:');
+  far.kv('place:r', 'remote');
+  const res = await runJob(far, { run: 'r', runbook, ticket: T('a', 'b'), adapters: { agent: slow }, policy: { killGrace: 1 } });
+  assert.equal(res.state, 'done', far.step('r', 'b/make').output?.error);
+  far.close();
+  const here = open(':memory:');
+  const local = await runJob(here, { run: 'r', runbook, ticket: T('a', 'b'), adapters: { agent: slow }, policy: { killGrace: 1 } });
+  assert.notEqual(local.state, 'done');
+  assert.match(here.step('r', 'b/make').output.error, /stopped here at the limit/);
+  here.close();
+});
