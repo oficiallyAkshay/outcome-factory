@@ -111,6 +111,19 @@ test('an outcome nothing waits on, with only parked tickets left, is asked about
   assert.equal(db.entries('P', 'question').length, 2, 'a new set of parked tickets asks again');
 });
 
+test('a parked ticket that deletes or cannot be undone turns the suggestion to leave them parked, and the question names it', async () => {
+  const db = board(['P', null, { job: 'review', repo: 'web' }], ['P-1', 'P', { repo: 'web', intent: 'held', title: 'Tidy the log folder' }],
+    ['P-2', 'P', { repo: 'web', intent: 'held', title: 'Clear old snapshots', body: 'Permanently deletes the backup copies older than a week.' }]);
+  await unstick(db, L, {}, rules);
+  const q = db.openQuestion('P').body;
+  assert.equal(q.suggestion, 'Leave them parked');
+  assert.match(q.body, /P-2 deletes data or cannot be undone, so the suggestion is to leave them parked\./);
+  assert.doesNotMatch(q.body, /P-1 deletes/);
+  const safe = board(['S', null, { job: 'review', repo: 'web' }], ['S-1', 'S', { repo: 'web', intent: 'held', title: 'Tidy the log folder' }]);
+  await unstick(safe, L, {}, rules);
+  assert.equal(safe.openQuestion('S').body.suggestion, 'Do them now', 'with no such ticket the suggestion stays to start them');
+});
+
 test('an outcome inside an outcome asks one question, on the outer one', async () => {
   const db = board(['P', null, { job: 'review', repo: 'web' }], ['S', 'P', { job: 'review', repo: 'web' }], ['S-1', 'S', { repo: 'web', intent: 'held' }], ['P-1', 'P', { repo: 'web', intent: 'held' }]);
   await unstick(db, L, {}, rules);
