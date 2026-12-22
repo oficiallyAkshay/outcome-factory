@@ -257,7 +257,7 @@ export function routedAgent(repos, cfg) {
   const made = {};
   const forRepo = name => {
     // An outcome review has no repository of its own: it runs in a plain folder, one for each run, where it may write its report.
-    if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined }, cfg.cwd ? {} : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo') }));
+    if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, ...(cfg.remoteSlots?.home && { remoteSlots: { ...cfg.remoteSlots, homeDir: repoOf(repos, cfg.remoteSlots.home)?.path } }) }, cfg.cwd ? {} : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo') }));
     const r = repoOf(repos, name);
     if (!r) throw new Error(`no repo ${name ?? '(none)'} in adapters.repos`);
     return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined }));

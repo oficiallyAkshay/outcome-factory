@@ -9,7 +9,7 @@ import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
-import { remoteOf, remoteCall, remoteNote, PLACE, DOWN } from './remote.mjs';
+import { remoteOf, remoteCall, remoteNote, homeNote, PLACE, DOWN } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
@@ -160,7 +160,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     if (away) {
       // The other machine's own login and model defaults serve the step; a model the step names goes with it.
       const model = step.model ?? cfg.models?.[purpose] ?? cfg.model;
-      const text = await remoteCall({ cmd: far.cmd, cwd: dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, permissionMode: set('permissionMode'), caller: away.caller, signal, onNote: onAct });
+      const text = await remoteCall({ cmd: far.cmd, cwd: away.cwd ?? dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, permissionMode: set('permissionMode'), caller: away.caller, signal, onNote: onAct });
       return { text, raw: text };
     }
     const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model, resume });
@@ -223,8 +223,11 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const secrets = await secretEnv(step.secrets, { vaults: cfg.secretVaults ?? [], reader: secretReader });
       // A run the engine placed on the other machine (src/place.mjs) sends this step there. A step with 1Password items, or with
       // edits in the worktree that no commit holds, runs here: neither reaches the other machine.
-      const placed = !!(far && db && runId && dir && db.kv(`${PLACE}${runId}`) === 'remote');
-      const away = placed && !Object.keys(secrets ?? {}).length && await farReady(dir, wt.branch(runId, ticket?.id)) ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}` } : null;
+      // A run with no repository works there in the home repository's default branch and pushes nothing (remoteSlots.home).
+      const placed = !!(far && db && runId && db.kv(`${PLACE}${runId}`) === 'remote') && !Object.keys(secrets ?? {}).length;
+      const homeBranch = placed && !dir && !wt && far.homeDir ? await farGit(far.homeDir, 'rev-parse', '--abbrev-ref', `${remote ?? 'origin'}/HEAD`).then(b => String(b).trim().split('/').slice(1).join('/') || null, () => null) : null;
+      const away = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id)) ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}` }
+        : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true } : null;
       return env(async (vars, account) => {
         const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...secrets }, account, signal, ...(away && { away }), onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
@@ -234,17 +237,17 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // places the run again, there or in a free local cell. Whatever the job pushed comes into the worktree, also after a fault.
         const farStep = async () => {
           let got;
-          try { got = await call(`${sent}${remoteNote(away.branch)}`, opts); }
+          try { got = await call(`${sent}${away.bare ? homeNote : remoteNote(away.branch)}`, opts); }
           catch (e) {
             if (e?.remoteDown) {
               db.kvDelete(`${PLACE}${runId}`);
               db.kv(DOWN, db.now() + far.downSec * 1000);
               throw Object.assign(new Error(e.message), { kind: 'transient', remote: true, retryAt: db.now() });
             }
-            await farSync(dir, away.branch).catch(() => {});
+            if (!away.bare) await farSync(dir, away.branch).catch(() => {});
             throw e;
           }
-          await farSync(dir, away.branch);
+          if (!away.bare) await farSync(dir, away.branch);
           return got;
         };
         let said = !away && resume && spec.resume ? await call(sendBackPrompt(instructions), { ...opts, resume }) : null, r, proof;
