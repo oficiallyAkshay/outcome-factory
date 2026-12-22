@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { placeRun, cellView, longestAgentMs } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { remoteCall, remoteOf, namedPictures, remoteNote, homeNote, PLACE, DOWN, HERE, FAILS_IN_ROW, STAYS } from '../adapters/agent/remote.mjs';
+import { remoteCall, remoteOf, remoteNote, homeNote, PLACE, DOWN, HERE, FAILS_IN_ROW, STAYS } from '../adapters/agent/remote.mjs';
 import { farFailed, HOLDS } from '../adapters/agent/cells.mjs';
 import { seenFaults } from '../src/seen-build.mjs';
 import { pictured } from '../src/pictures.mjs';
@@ -659,9 +659,39 @@ test('a brief the job runner refuses: the step runs here at once, the ticket sta
   } finally { rig.done(); }
 });
 
-test('the pictures a RESULT names: relative paths of picture files, anywhere in it', () => {
-  assert.deepEqual(namedPictures('RESULT: ' + JSON.stringify({ status: 'blocked', result: 'Which?', attachments: ['shots/a.png', 'notes.md'], choices: [{ label: 'A', description: 'd', images: [{ label: 'Before', image: './b.jpg' }] }, { label: 'B', description: 'd', image: 'data:image/png;base64,AA' }], evidence: '/tmp/x.png ../up.png' })), ['shots/a.png', 'b.jpg']);
-  assert.deepEqual(namedPictures('no result line'), []);
+test('the mark that keeps a ticket here ends with its ticket: done, cancelled or gone drops it, an open or failed ticket keeps it', () => {
+  let t = 1000;
+  const db = open(':memory:', { now: () => ++t });
+  try {
+    const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] }), T = (id, intent = 'open') => ({ id, source: 'test', job: 'build', repo: 'r', title: id, intent });
+    for (const [id, intent] of [['T-open'], ['T-done', 'closed'], ['T-off', 'cancelled'], ['T-failed']]) { db.upsertTicket(T(id, intent)); db.kv(`${HERE}${id}`, 'it needs the sign-in'); }
+    assert.ok(db.startRun({ id: 'T-failed#1', ticket: 'T-failed', job: 'build', lane: 'x', owner: 'me' })); // a failed run stops its ticket: it may be tried again, so its mark stays
+    db.moveRun('T-failed#1', ['running'], 'failed');
+    db.kv(`${HERE}T-gone`, 'it needs the sign-in'); // no such ticket
+    assert.deepEqual([db.ticket('T-done').stage, db.ticket('T-off').stage, db.ticket('T-failed').stage], ['done', 'stopped', 'stopped']);
+    assert.equal(placeRun(db, db.ticket('T-open'), { remote, total: 3 }), 'local', 'an open ticket stays here');
+    assert.deepEqual(db.kvKeys(HERE), [`${HERE}T-failed`, `${HERE}T-open`]);
+    // Closed, then opened again: its mark went with the close, so its next run is tried on the other machine.
+    db.upsertTicket(T('T-open', 'closed'));
+    cellView(db, { remote, total: 3 });
+    assert.equal(db.kv(`${HERE}T-open`), null);
+    db.upsertTicket(T('T-open'));
+    assert.equal(placeRun(db, db.ticket('T-open'), { remote, total: 3 }), 'remote');
+  } finally { db.close(); }
+});
+
+test('a mark for a flag the job runner did not know is dropped on an open ticket; a refused brief keeps the ticket here', () => {
+  let t = 1000;
+  const db = open(':memory:', { now: () => ++t });
+  try {
+    const remote = remoteOf({ cmd: ['x'], slots: 2, repos: ['r'] });
+    for (const id of ['T-flag', 'T-brief']) db.upsertTicket({ id, source: 'test', job: 'build', repo: 'r', title: id, intent: 'open' });
+    db.kv(`${HERE}T-flag`, 'its job runner refused the step ([runner] unknown argument --steps)');
+    db.kv(`${HERE}T-brief`, 'its job runner refused the step (usage: the brief asks to push to branch pages, but this job may push only to of/T-brief)');
+    assert.equal(placeRun(db, db.ticket('T-flag'), { remote, total: 3 }), 'remote', 'the engine sends that job again without the flag');
+    assert.equal(placeRun(db, db.ticket('T-brief'), { remote, total: 3 }), 'local');
+    assert.deepEqual(db.kvKeys(HERE), [`${HERE}T-brief`]);
+  } finally { db.close(); }
 });
 
 test('a job that fails there is a fault that waits, and the place is kept', async () => {
