@@ -199,7 +199,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     if (away) {
       // The other machine's own login and model defaults serve the step; a model the step names goes with it.
       const model = step.model ?? cfg.models?.[purpose] ?? cfg.model;
-      const text = await remoteCall({ cmd: far.cmd, cwd: away.cwd ?? dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, signal, onNote: onAct });
+      const text = await remoteCall({ cmd: far.cmd, cwd: away.cwd ?? dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: far.steps, signal, onNote: onAct });
       return { text, raw: text };
     }
     const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model, resume });

@@ -8,6 +8,7 @@
 //     Exit 2 is the same answer to the same call: the step runs on this machine and the ticket's later runs stay here.
 //     Any other code: the job failed.
 //     A stderr line "job <id> is queued" or "job <id> is running" names the job.
+//     --steps (only with remoteSlots.steps: true): each step the agent there takes is one stderr line "step <text>", for the card.
 //   <cmd...> cancel <id>
 //     stops that job on the other machine.
 // The engine keeps the ticket's branch on the remote before the step and fast-forwards its own worktree after it, so every later
@@ -17,6 +18,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parseResult } from './result.mjs';
+import { mask } from '../../src/secrets.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken
@@ -24,13 +26,14 @@ export const HERE = 'here:'; // here:<ticket id> = why the other machine could n
 export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a job that never started: a call it does not accept, no room, a refusal
 const KEEP = 4 * 1024 * 1024;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
+const STEP_LINE = /^step (\S.*)$/; // with --steps: what the agent there does now
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 
 // The settings as the engine uses them, or null when remote slots are off (none, or 0 slots).
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots > 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...guardOf(r.guard) };
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(r.steps === true && { steps: true }), ...guardOf(r.guard) };
 }
 
 // The load guard on the other machine (src/place.mjs remoteHold): the documented limits when the settings name none; false or an
@@ -122,13 +125,13 @@ setInterval(() => {
 // One agent step on the other machine. Resolves with the answer text. Rejects with `remoteDown` when the job was not taken (the
 // step may run anywhere), `aborted` or `timedOut` when it was stopped here (the job there is cancelled), else with the fault.
 // cwd: the run's worktree, a clone of the repository (a runner may read the repository and its remote from it).
-// onNote(line): each line the command says while it waits (queued, running), for the card.
-export function remoteCall({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, host, signal, onNote, env = process.env, grace = 3 * 60_000, spawner = spawn }) {
+// onNote(line): each line the command says while it waits (queued, running) and, with `steps`, each step line, for the card.
+export function remoteCall({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = 3 * 60_000, spawner = spawn }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = Math.max(1, Math.min(timeoutMin, Math.ceil((timeoutMs || timeoutMin * 60_000) / 60_000)));
     const args = [...cmd.slice(1), 'run', '--kind', 'judgment', '--repo', repo, '--branch', branch, '--timeout', String(minutes),
-      ...(permissionMode ? ['--permission-mode', permissionMode] : []), ...(model ? ['--model', String(model)] : []), ...(caller ? ['--caller', caller] : []), ...(host ? ['--host', host] : [])];
+      ...(permissionMode ? ['--permission-mode', permissionMode] : []), ...(model ? ['--model', String(model)] : []), ...(caller ? ['--caller', caller] : []), ...(host ? ['--host', host] : []), ...(steps ? ['--steps'] : [])];
     // Not the job's tag: the job's end must not kill the command before the guard has cancelled the job there.
     const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
     const dir = mkdtempSync(join(tmpdir(), 'of-remote-')), idFile = join(dir, 'job');
@@ -162,11 +165,14 @@ export function remoteCall({ cmd, cwd, repo, branch, prompt, model, timeoutMs, t
         const m = JOB_LINE.exec(l);
         if (m && m[1] !== id) { id = m[1]; try { writeFileSync(idFile, id); } catch {} }
         if (m) { try { onNote?.(`${m[2] === 'queued' ? 'Queued' : 'Running'} on the other machine (job ${id})`); } catch {} }
+        // A step line holds what the agent there read or ran: masked as a local step's act is.
+        const s = steps && !m ? STEP_LINE.exec(l.trim()) : null;
+        if (s) { try { onNote?.(mask(s[1])); } catch {} }
       }
     });
     child.on('close', code => {
       // The reason is the command's first line (a call it does not accept) or its last (no room): both are kept.
-      const told = err.trim().split('\n').map(l => l.trim()).filter(l => l && !JOB_LINE.test(l));
+      const told = err.trim().split('\n').map(l => l.trim()).filter(l => l && !JOB_LINE.test(l) && !(steps && STEP_LINE.test(l)));
       const said = [...new Set([told[0], told.at(-1)].filter(Boolean))].join(' | ').slice(0, 600);
       if (code === 0) return settle(resolve, out);
       // Exit 2: the command does not accept this call (a brief it refuses): the same call is refused again, so it is not tried again.

@@ -12,6 +12,7 @@ import { cliAgent } from '../adapters/agent/cli.mjs';
 import { remoteCall, remoteOf, namedPictures, remoteNote, homeNote, PLACE, DOWN, HERE } from '../adapters/agent/remote.mjs';
 import { seenFaults } from '../src/seen-build.mjs';
 import { pictured } from '../src/pictures.mjs';
+import { remember, forget, MASK } from '../src/secrets.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-remote-test-'));
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex'); // a picture's first bytes: enough to keep
@@ -26,7 +27,7 @@ const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok
 
 // A job runner with the shape the engine asks for. FAKE_MODE: ok (works in a clone of FAKE_ORIGIN and pushes the branch),
 // unpushed, unnamed and none (it does not push: see below), busy (exit 3, nothing taken), fail (exit 1), hang (takes the job and never answers),
-// shots (it also pushes two pictures as the note tells). Like a real one it refuses a brief that names a push to another branch (exit 2). `cancel <id>` writes FAKE_LOG.
+// shots (it also pushes two pictures as the note tells). With --steps it says two step lines, the second with FAKE_STEP_TEXT. Like a real one it refuses a brief that names a push to another branch (exit 2). `cancel <id>` writes FAKE_LOG.
 function fakeRunner(dir) {
   const file = join(dir, 'runner.mjs');
   writeFileSync(file, `import { execFileSync } from 'node:child_process';
@@ -39,10 +40,11 @@ const prompt = readFileSync(0, 'utf8');
 const otherPushes = ${otherPushes.toString()};
 const other = arg('--branch') ? otherPushes(prompt, arg('--branch')) : [];
 if (other.length) { log('refused ' + other[0]); process.stderr.write('usage: the brief asks to push to branch ' + other[0] + ', but this job may push only to ' + arg('--branch') + '\\n'); process.exit(2); }
-log('run ' + JSON.stringify({ repo: arg('--repo'), branch: arg('--branch'), timeout: arg('--timeout'), mode: arg('--permission-mode'), model: rest.includes('--model') ? arg('--model') : null, caller: arg('--caller'), cwd: process.cwd(), tag: e.OF_JOB_TAG ?? null, told: /another machine/.test(prompt) }));
+log('run ' + JSON.stringify({ repo: arg('--repo'), branch: arg('--branch'), timeout: arg('--timeout'), mode: arg('--permission-mode'), model: rest.includes('--model') ? arg('--model') : null, caller: arg('--caller'), cwd: process.cwd(), tag: e.OF_JOB_TAG ?? null, told: /another machine/.test(prompt), steps: rest.includes('--steps') }));
 if (e.FAKE_MODE === 'usage') { process.stderr.write('[runner] branch has not been pushed; push it first\\nusage: runner run\\n'); process.exit(2); }
 if (e.FAKE_MODE === 'busy') { process.stderr.write('[runner] lane=none reason=no account has room\\n'); process.exit(3); }
 process.stderr.write('[runner] job abc12345 is queued on the job service\\n[runner] job abc12345 is running on the job service\\n');
+if (rest.includes('--steps')) process.stderr.write('step Reading src/app.mjs\\nstep ' + (e.FAKE_STEP_TEXT ?? 'Running the tests') + '\\n');
 if (e.FAKE_MODE === 'fail') { process.stderr.write('the model call failed\\n'); process.exit(1); }
 if (e.FAKE_MODE === 'hang') setInterval(() => {}, 1000);
 else if (e.FAKE_MODE === 'needs') process.stdout.write('No 1Password sign-in here.\\nRESULT: {"status":"blocked","needs":"engine","result":"it needs the 1Password sign-in"}\\n');
@@ -144,13 +146,48 @@ test('the command gets the job without the job tag, the answer comes back, and e
   const notes = [];
   const text = await remoteCall({ ...base, env: { ...w.env('ok'), OF_JOB_TAG: 'tag-1' }, onNote: n => notes.push(n) });
   assert.match(text, /RESULT: \{"status":"done"/);
-  assert.deepEqual(JSON.parse(w.said()[0].slice(4)), { repo: 'r', branch: 'of/T-1', timeout: '10', mode: 'bypassPermissions', model: null, caller: 'of:T-1', cwd: realpathSync(w.repo), tag: null, told: true });
+  assert.deepEqual(JSON.parse(w.said()[0].slice(4)), { repo: 'r', branch: 'of/T-1', timeout: '10', mode: 'bypassPermissions', model: null, caller: 'of:T-1', cwd: realpathSync(w.repo), tag: null, told: true, steps: false });
   assert.deepEqual(notes, ['Queued on the other machine (job abc12345)', 'Running on the other machine (job abc12345)']);
   await assert.rejects(remoteCall({ ...base, env: w.env('busy') }), e => e.remoteDown === true && /no account has room/.test(e.message));
   await assert.rejects(remoteCall({ ...base, env: w.env('usage') }), e => e.remoteDown === true && /push it first \| usage: runner/.test(e.message), 'a call the command does not accept starts no job: the step may run here');
   await assert.rejects(remoteCall({ ...base, env: w.env('fail') }), e => !e.remoteDown && e.code === 1 && e.kind === 'transient' && /the model call failed/.test(e.message));
   await assert.rejects(remoteCall({ ...base, cmd: [join(w.root, 'no-such-command')], env: w.env('ok') }), e => e.remoteDown === true);
   assert.equal((await remoteCall({ ...base, timeoutMs: 9 * 3_600_000, timeoutMin: 120, model: 'm1', env: w.env('ok') }), JSON.parse(w.said().at(-1).slice(4)).timeout), '120', 'the step limit is cut to the most the other machine allows');
+});
+
+test('step lines reach the card: with the steps setting each one is the run\'s live act, in order', async () => {
+  const w = world(), rig = agentRig(w, 'ok', undefined, undefined, { steps: true });
+  const acts = [], note = rig.db.noteAct;
+  rig.db.noteAct = (id, text) => { acts.push(text); note(id, text); };
+  try {
+    assert.equal((await rig.go()).status, 'done');
+    assert.equal(JSON.parse(w.said()[0].slice(4)).steps, true, 'the command gets --steps');
+    assert.deepEqual(acts.filter(a => !/on the other machine/.test(a)), ['Reading src/app.mjs', 'Running the tests']);
+    assert.equal(rig.db.run('T-1#1').act, 'Running the tests');
+  } finally { rig.done(); }
+});
+
+test('without the steps setting the command gets no --steps, and no step line is read', async () => {
+  const w = world(), rig = agentRig(w, 'ok');
+  const acts = [], note = rig.db.noteAct;
+  rig.db.noteAct = (id, text) => { acts.push(text); note(id, text); };
+  try {
+    assert.equal((await rig.go()).status, 'done');
+    assert.equal(JSON.parse(w.said()[0].slice(4)).steps, false);
+    assert.equal(acts.filter(a => !/on the other machine/.test(a)).length, 0);
+  } finally { rig.done(); }
+});
+
+test('a step line that holds a 1Password value of the step reaches the card masked', async () => {
+  const w = world(), secret = 'fake-vault-value-7731';
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+  remember(secret);
+  try {
+    const notes = [];
+    await remoteCall({ cmd: w.cmd, cwd: w.repo, repo: 'r', branch: 'of/T-1', prompt: 'p', timeoutMs: 600_000, steps: true, env: { ...w.env('ok'), FAKE_STEP_TEXT: `Running curl -H "key: ${secret}"` }, onNote: n => notes.push(n) });
+    assert.equal(notes.at(-1), `Running curl -H "key: ${MASK}"`);
+    assert.ok(!notes.some(n => n.includes(secret)));
+  } finally { forget(); }
 });
 
 test('a stop here cancels the job there', async () => {
@@ -174,7 +211,7 @@ setTimeout(() => process.kill(process.pid, 'SIGKILL'), 1500);`);
   assert.ok(await until(() => w.said().includes('cancel abc12345'), 10_000), w.said().join('\n'));
 });
 
-function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here"}\n', body = 'Add made-there.txt') {
+function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here"}\n', body = 'Add made-there.txt', remote = {}) {
   let t = 1e12;
   const db = open(':memory:', { now: () => t });
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'Add a file', body });
@@ -189,7 +226,7 @@ function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here
   };
   const saved = { ...process.env };
   Object.assign(process.env, w.env(mode));
-  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'] } });
+  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'], ...remote } });
   const done = () => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); };
   const go = () => agent.run({ db, run: 'T-1#1', step: { id: 's1' }, ticket: db.ticket('T-1'), outputs: {} });
   return { db, agent, go, done, here, prompts, cut, now: () => t };
