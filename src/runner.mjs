@@ -22,11 +22,12 @@ import { PROOF_JOB } from './proof-read.mjs';
 import { keyless } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
 import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey, settledMergeKey } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
+import { LOOK, stillRuns, lookMs, lookUntil, lookCame, LOOK_BACK } from './look-again.mjs';
 import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
@@ -342,6 +343,16 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       if (farRuns(db, run).length) { db.setStep(run, sid, 'waiting', { ...prior.output, until: quietUntil(db) }); return { state: 'waiting', step: sid, quiet }; }
       db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `quiet:${run}:${sid}:${quiet.n}`, body: { text: quietCame() } });
     }
+    // A step that waited to look again at something that still ran (src/look-again.mjs) is told it is time for that look.
+    const look = prior?.state === 'waiting' && step.kind === 'agent' ? prior.output?.look : null;
+    if (look) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `look:${run}:${sid}:${look.n}`, body: { text: lookCame(look) } });
+    // The run waits for its next look and holds no slot: a waiting run is no working run (src/router.mjs workingRuns).
+    const lookLater = (minutes, reason) => {
+      const l = { n: (look?.n ?? 0) + 1, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300) }, ms = lookMs(minutes, l.n);
+      db.addEntry({ ticket: ticket.id, kind: 'note', key: `looks-again:${run}:${sid}:${l.n}`, body: { text: `Waits to look again in ${Math.round(ms / 60_000)} minutes${l.reason ? `: ${l.reason}` : ''}. It holds no slot while it waits, and nothing is filed.` } });
+      db.setStep(run, sid, 'waiting', { look: l, until: lookUntil(db, ms) });
+      return { state: 'waiting', step: sid, look: l };
+    };
     let tries = 0;
     const dirOf = async () => adapters.agent?.dir?.({ run, ticket });
     // Findings held while the agent was asked for their pictures: a second pass that fails or reports none never loses them.
@@ -550,13 +561,17 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A review step files nothing here: its plan is the one place that files its findings, and the step that applies it
         // (outcome.apply, src/steps.mjs) sends back a review whose plan leaves an open part out.
         const reviews = runbook.steps.slice(runbook.steps.indexOf(step) + 1).some(x => x.run === 'outcome.apply');
-        const undone = step.kind === 'agent' && !required && !reviews ? undoneParts(out) : [];
-        const heldUndone = undone.length ? await hold() : null;
-        if (undone.length && refuse(`undone:${at}`, `${UNDONE_BACK(undone)}${heldUndone?.word ?? ''}`, heldUndone?.extra)) continue;
-        if (undone.length) {
-          const filed = await fileUndone(db, adapters, db.ticket(ticket.id) ?? ticket, undone);
-          out = { ...out, result: `${out.result ?? ''} Filed the parts left undone: ${filed.map(f => `${f.id} (${f.part.slice(0, 120)})`).join('; ')}.`.trim(), undoneFiled: filed.map(f => f.id) };
-        }
+        // A part that says only that something still runs, or the same as the ticket's own Done when, is never filed: the ticket
+        // waits and looks again later (src/look-again.mjs), so a ticket filed from a part left undone never files that part again.
+        const undoneAll = step.kind === 'agent' && !required && !reviews ? undoneParts(out) : [];
+        const self = db.ticket(ticket.id) ?? ticket, runs = undoneAll.filter(stillRuns), own = undoneAll.filter(p => !stillRuns(p) && ownPart(self, p));
+        const undone = undoneAll.filter(p => !runs.includes(p) && !own.includes(p));
+        const heldUndone = undoneAll.length ? await hold() : null;
+        const backText = [undone.length && UNDONE_BACK(undone), (runs.length || own.length) && LOOK_BACK(runs, own)].filter(Boolean).join(' ');
+        if (undoneAll.length && refuse(`undone:${at}`, `${backText}${heldUndone?.word ?? ''}`, heldUndone?.extra)) continue;
+        const filed = undone.length ? await fileUndone(db, adapters, self, undone) : [];
+        if (filed.length) out = { ...out, result: `${out.result ?? ''} Filed the parts left undone: ${filed.map(f => `${f.id} (${f.part.slice(0, 120)})`).join('; ')}.`.trim(), undoneFiled: filed.map(f => f.id) };
+        if (runs.length || own.length) return lookLater(null, [...runs, ...own].join('; '));
         const gatedBy = found.length ? { result: out?.result } : null; // the text the gate reads, before the cap cuts it
         // A build that returns a findings list and changed nothing is a read-only piece of work: its findings are the owner's to pick,
         // and with an empty list it ends. Neither has anything to push.
@@ -606,6 +621,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // so the ticket reads ready, held by them, and its next run carries on from this branch. Nothing is asked.
         // The agent waits for a condition, not for tickets (src/quiet-wait.mjs): this run alone is held and looks again by itself.
         // The tickets it may also name get no link.
+        if (e?.waiting?.condition === LOOK && step.kind === 'agent') return lookLater(Number(e.waiting.lookIn), e.waiting.reason);
         if (e?.waiting?.condition != null && step.kind === 'agent') {
           const fault = quietFault(db, run, { condition: e.waiting.condition, remote: adapters.agent?.remoteSlots });
           if (fault) {
