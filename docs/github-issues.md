@@ -19,7 +19,8 @@ The engine can use one GitHub repository's issues as its tickets. The adapter is
    (default `GH`). `readyLabel` names the start label (default `for-of`). `teamRepos` (`{ "GH": "app" }`) names the
    repository a ticket with no `repo:` label is built in; with one repository in `adapters.repos`, it is that one.
 3. Run `outcome-factory doctor`. The `tracker key` line says which sign-in is used. The `tracker repo` line says
-   whether the repository can be reached and is private.
+   whether the repository can be reached and is private. The `tracker label` line says whether the repository still has
+   the start label: with it renamed or deleted, no issue starts and the held tickets are parked.
 
 ## How issues map to tickets
 
