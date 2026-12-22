@@ -42,6 +42,7 @@ test('the whole run ends withdrawn, and the ticket is ready, held by its new blo
   const res = await executeRun(db, 'r', engine);
   assert.equal(res.state, 'cancelled');
   assert.equal(db.run('r').end_reason, 'withdrawn');
+  assert.equal(db.run('r').withdrawn_by, 'waits');
   assert.equal(db.ticket('T-1').stage, 'ready', 'a withdrawal is no stop');
   assert.equal(holdReason(db, db.ticket('T-1'))?.code, 'blocked');
   assert.equal(db.openQuestion('T-1'), null);

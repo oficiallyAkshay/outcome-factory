@@ -415,7 +415,7 @@ export function settleClosedAsk(db, ticket) {
   db.tx(() => {
     db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${why}.` } });
     if (t.intent === 'held') {
-      for (const r of db.runsOf(ticket)) if (r.state === 'waiting') db.moveRun(r.id, ['waiting'], 'cancelled', { reason: 'withdrawn' });
+      for (const r of db.runsOf(ticket)) if (r.state === 'waiting') db.moveRun(r.id, ['waiting'], 'cancelled', { reason: 'withdrawn', by: 'parked' });
       db.lift(ticket);
     }
     db.refreshStage(ticket);
@@ -758,7 +758,7 @@ export function settleScreenAsks(db) {
     db.tx(() => {
       if (gone) {
         db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${gone === 'deletions' ? 'removed lines no longer stop a change' : 'a private word now goes back to the build, never to you'}, so the ticket runs again.` } });
-        for (const r of db.runsOf(ticket)) if (r.state === 'waiting') db.moveRun(r.id, ['waiting'], 'cancelled', { reason: 'withdrawn' });
+        for (const r of db.runsOf(ticket)) if (r.state === 'waiting') db.moveRun(r.id, ['waiting'], 'cancelled', { reason: 'withdrawn', by: 'settled' });
       } else {
         const at = OLD_ORDER.indexOf(b.suggestion);
         db.setQuestionView(ticket, q.round, { ...(db.questionView(ticket, q.round) ?? {}), choices: SCREEN_CHOICES, suggestion: SCREEN_CHOICES[at >= 0 ? at : 1].label });
