@@ -51,13 +51,13 @@ test('a check on a command proof is read by code at once: a manual check-in, no 
   const r = await w.check('disk');
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.read, 'code');
-  assert.deepEqual([r.body.checkIn.value, r.body.checkIn.manual], [42, true]);
+  assert.deepEqual(Object.keys(r.body).sort(), ['proof', 'read'], 'the check-in is in the proof view only, in its documented shape');
   assert.equal(runs(w.db).length, 0, 'no proof check run');
   assert.deepEqual(w.calls, [], 'no model session');
   assert.deepEqual(w.db.checkIns('G', 3), [], 'no counting path reads it');
   assert.deepEqual(w.db.checkIns('G', 3, { manual: true }).map(c => [c.value, c.manual]), [[42, true]], 'it is stored');
   const shown = r.body.proof.checkIns;
-  assert.deepEqual(shown.map(c => [c.value, c.manual, c.counts]), [[42, true, false]], 'shown, tagged manual, not counted');
+  assert.deepEqual(shown.map(c => [c.kind, c.value, c.manual, c.counts]), [['value', 42, true, false]], 'shown, tagged manual, not counted');
   assert.notEqual(r.body.proof.state, 'met', '42 meets ">= 10", but a manual check-in never meets the target');
   await w.pass();
   assert.notEqual(w.db.lines('G')[2].state, 'met');
@@ -110,6 +110,23 @@ test('a line the scheduler already named is read by that check and counts as usu
   assert.equal(runs(w.db).length, 1, 'one run, the scheduled one');
   assert.equal(w.db.checkIns('G', 1)[0].value, 5, 'counted');
   assert.equal(w.db.lines('G')[0].state, 'met');
+});
+
+test('a check on a command proof the pending check holds stores no code reading: 202, and that check reads it and counts', async t => {
+  const w = await world();
+  t.after(() => w.srv.close());
+  await w.pass();
+  w.clock.now = T0 + HOUR;
+  scheduleProofs(w.db);
+  assert.ok(dueProofs(w.db)[0].lines.includes(3));
+  const r = await w.check('disk');
+  assert.equal(r.status, 202, JSON.stringify(r.body));
+  assert.equal(r.body.read, 'queued');
+  assert.deepEqual(w.db.checkIns('G', 3, { manual: true }), [], 'no code reading is stored');
+  assert.equal(w.db.kv('proofsched:asked:G'), null, 'nothing more is queued');
+  await w.pass();
+  assert.deepEqual(w.db.checkIns('G', 3, { manual: true }).map(c => [c.value, c.manual]), [[42, undefined]], 'the pending check read it, not manual');
+  assert.equal(w.db.checkIns('G', 3)[0].value, 42, 'counted');
 });
 
 test('a check is refused (409) for a line with no proof, a met or locked proof, a closed outcome, and a run read while the engine is paused', async t => {

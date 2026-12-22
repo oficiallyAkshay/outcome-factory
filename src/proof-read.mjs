@@ -185,12 +185,13 @@ const HELD = 'an open question watches this line: its proof waits for the answer
 const reading = new WeakMap(); // the store → the lines (outcome and line) whose code read runs now
 
 // The owner's check of one proof now (POST /api/tickets/:id/lines/:line/check, owner 2026-12-22). Only an unmet, unlocked proof of an
-// open outcome is checked (409 else). Code reads it when it can (byCode): its manual check-in is stored at once, { read: 'code',
-// checkIn }; a second code read of the same line while one runs is refused (409 busy). Else the line is queued (src/proof-schedule.mjs
-// askCheck) and the next tick starts the proof check run for it, in a paused or full work stream too: { read: 'queued' }. While the
-// engine starts nothing (`paused`: the owner's pause, the capacity wait or the guard, with its reason) that read is refused (409). A
-// line an open owner question watches waits for his answer (409 held). A manual check-in never counts for or against the target
-// (src/db.mjs checkIns), moves no schedule and files nothing.
+// open outcome is checked (409 else). A line the outcome's pending check holds is read by that check, and counts as usual: { read:
+// 'queued' }, and nothing is read or queued here. Code reads any other line when it can (byCode): its manual check-in is stored at
+// once, { read: 'code' }; a second code read of the same line while one runs is refused (409 busy). Else the line is queued
+// (src/proof-schedule.mjs askCheck) and the next tick starts the proof check run for it, in a paused or full work stream too: { read:
+// 'queued' }. While the engine starts nothing (`paused`: the owner's pause, the capacity wait or the guard, with its reason) that
+// read is refused (409). A line an open owner question watches waits for his answer (409 held). A manual check-in never counts for
+// or against the target (src/db.mjs checkIns), moves no schedule and files nothing.
 export async function checkNow(db, outcome, l, { run = shell, paused = false } = {}) {
   const t = db.ticket(outcome), no = (code, text) => { throw httpError(409, text, { code }); };
   if (!t || t.intent !== 'open' || t.stage === 'done') no('closed', 'the outcome is closed');
@@ -199,6 +200,7 @@ export async function checkNow(db, outcome, l, { run = shell, paused = false } =
   const lock = lockOn(db, outcome, l);
   if (lock.locked) no('locked', `the proof of line ${l.line} waits for ${lock.waitsFor} build ticket${lock.waitsFor > 1 ? 's' : ''} under it`);
   if (asked(db, outcome).has(l.line)) no('held', `an open question watches line ${l.line}: its proof waits for the answer`);
+  if (pending(db, outcome)?.lines?.includes(l.line)) return { read: 'queued' };
   const p = { source: l.proof.source, readOn: l.proof.readOn, target: l.proof.target };
   const busy = reading.get(db) ?? reading.set(db, new Set()).get(db), key = `${outcome}\n${l.line}`;
   if (byCode(p) && busy.has(key)) no('busy', `the proof of line ${l.line} is being read now`);
@@ -206,7 +208,7 @@ export async function checkNow(db, outcome, l, { run = shell, paused = false } =
   if (byCode(p)) { busy.add(key); try { value = await run(p.source.command).then(numberOf, () => null); } finally { busy.delete(key); } }
   if (value !== null) {
     db.addCheckIns(outcome, l.line, [{ value, made: db.now(), manual: true }]);
-    return { read: 'code', checkIn: db.checkIns(outcome, l.line, { manual: true }).at(-1) };
+    return { read: 'code' };
   }
   if (paused) no('engine_paused', `the engine is paused: ${paused}`);
   askCheck(db, outcome, l.line);
