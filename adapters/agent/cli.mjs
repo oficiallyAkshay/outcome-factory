@@ -17,7 +17,7 @@ import { homedir } from 'node:os';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
-import { burstCells, farLost, farUp, farFailed, farWorked, stayHere } from './cells.mjs';
+import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, leaveFar } from './cells.mjs';
 import { browserEnv } from '../../src/signed-in-browser.mjs';
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
 
@@ -379,16 +379,14 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // every later run, and the step runs again in a free local cell with the reason in its prompt. Nobody is asked; a step here
         // that answers the same is a question to the owner like any other blocked answer.
         if (away && r.status === 'blocked' && r.needs === 'engine') {
-          db.kvDelete(`${PLACE}${runId}`);
-          db.kvDelete(`burst:far:${runId}`); // it runs here now: it counts as a local run (src/burst.mjs)
+          leaveFar(db, runId);
           db.kv(`${HERE}${ticket.id}`, String(r.result ?? '').trim().slice(0, 500) || 'it needs the engine machine');
           throw Object.assign(new Error(`the other machine lacks what this step needs: ${r.result ?? ''}`), { kind: 'transient', remote: true, retryAt: db.now(), proof });
         }
         // Its commits conflict with the branch, which moved while it ran: the run goes back to its build here, in the worktree that
         // now holds the moved branch, with the conflict named. The same job is not run again there.
         if (away && !away.bare && r.status === 'failed' && typeof r.conflict === 'string' && r.conflict.trim()) {
-          db.kvDelete(`${PLACE}${runId}`);
-          db.kvDelete(`burst:far:${runId}`); // it runs here now: it counts as a local run (src/burst.mjs)
+          leaveFar(db, runId);
           const what = r.conflict.trim().slice(0, 2000);
           throw Object.assign(new Error(`the work of the other machine conflicts with the branch ${away.branch}, which moved while it ran: ${what}`), { kind: 'fatal', proof,
             sendBack: `Your step ran on another machine, and the branch ${away.branch} moved while it ran. Its commits conflict with the branch, so they were not pushed. The conflict: ${what}. This worktree holds the branch as it is now: build the change on top of it, keep the intent of the commits the branch already holds, never drop one, and commit.` });
