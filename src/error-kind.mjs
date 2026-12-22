@@ -41,6 +41,8 @@ function isNetworkFault(e) {
   if ((status >= 500 && status <= 599) || status === 401) return true;
   return NETWORK_TEXT.test(msg(e)) || AUTH_TEXT.test(msg(e));
 }
+// GitHub's words for a push to a repository that was archived: it is read only, so no try can clear it.
+export const ARCHIVED_TEXT = /repository was archived|archived so it is read-only/i;
 // GitHub's refusal of a rebase merge for a branch it cannot replay (one that holds a merge commit with resolved conflicts).
 export const NO_REBASE_TEXT = /(can'?t|cannot) be rebased/i;
 // GitHub's refusal of one pull request's merge: its words end with the mutation's name. It is that ticket's own fault, never

@@ -676,6 +676,29 @@ test('a step there that needs the engine machine: the run loses its place, asks 
   } finally { rig.done(); }
 });
 
+// Replays a run record: an outcome review of a repository that was archived on GitHub was placed on the other machine. The branch
+// it pushes first was refused ("This repository was archived so it is read-only", a 403), and the step broke 4 times alike.
+test('a run placed there for an archived repository runs its step here, asks nobody, and the ticket stays here', async () => {
+  const w = world(), rig = agentRig(w, 'ok');
+  const archived = 'git exited 128: remote: This repository was archived so it is read-only.\nfatal: unable to access \'https://github.com/someone/old-tool.git/\': The requested URL returned error: 403';
+  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'] },
+    run: async (cmd, args, o) => {
+      if (cmd !== 'git') { rig.here.push(cmd); rig.prompts.push(o?.input); return 'RESULT: {"status":"done","result":"ran here"}\n'; }
+      if (args.includes('push')) throw Object.assign(new Error(archived), { code: 128 });
+      return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
+    } });
+  try {
+    const out = await agent.run({ db: rig.db, run: 'T-1#1', step: { id: 'review' }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    assert.equal(out.status, 'done', 'no fault and no question to the owner');
+    assert.equal(out.result, 'ran here');
+    assert.deepEqual(w.said(), [], 'no job went to the other machine');
+    assert.deepEqual(rig.here, ['claude'], 'the agent ran on this machine');
+    assert.match(rig.db.kv(`${HERE}T-1`), /archived/);
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
+    assert.equal(placeRun(rig.db, rig.db.ticket('T-1'), { remote: remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] }), total: 3 }), 'local', 'a later run of the ticket is placed here');
+  } finally { rig.done(); }
+});
+
 test('a step here that needs the engine machine asks the owner once, as any blocked step', async () => {
   const w = world(), rig = agentRig(w, 'ok', 'RESULT: {"status":"blocked","needs":"engine","result":"Sign in to the 1Password app?","class":"accounts","suggestion":"Sign in","evidence":"op says signed out"}\n');
   try {
