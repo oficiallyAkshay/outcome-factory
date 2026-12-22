@@ -1,0 +1,1 @@
+A command that a job's agent runs, such as an engine test, no longer stops that agent when the command ends. Before, the command took the job's tag with its environment, and its own watcher ended every process with that tag when it ended, the agent too. A review step broke four times this way. Now only the process that made a tag ends the processes that hold it.

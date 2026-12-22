@@ -4,7 +4,8 @@
 // cannot be caught). The watcher starts on the first tracked child and learns of each group over its stdin.
 // A group stays on the watcher's list after its first process exits, until it is empty: a server a step started in the
 // background lives on in that group. A process that leaves its group (a test browser starts a session of its own)
-// still carries the job's tag in its environment, so the watcher also ends every process with that tag.
+// still carries the job's tag in its environment, so the watcher also ends every process with that tag. Only the process that
+// made the tag sweeps it: a command that inherited it (an engine test an agent runs) ending must never end the job's agent.
 import { spawn, execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -12,8 +13,9 @@ import { randomBytes } from 'node:crypto';
 export const groups = (globalThis[Symbol.for('outcome-factory.agent-groups')] ??= new Set());
 
 // Marks this process as a job: each command it starts, and everything those start, inherits the tag.
+let made = null; // the tag this process made, the only one its watcher sweeps
 export function tagJob() {
-  return (process.env.OF_JOB_TAG = `${process.pid}-${randomBytes(6).toString('hex')}`);
+  return (made = process.env.OF_JOB_TAG = `${process.pid}-${randomBytes(6).toString('hex')}`);
 }
 
 // The pids of this user's processes whose environment holds the tag, except this process.
@@ -55,13 +57,13 @@ process.stdin.on('error', () => {});
 const killAll = () => { for (const g of groups) { try { process.kill(-g, 'SIGKILL'); } catch {} } };
 setInterval(() => {
   for (const g of groups) { try { process.kill(-g, 0); } catch (e) { if (e.code === 'ESRCH') groups.delete(g); } }
-  if (!alive(job)) { killAll(); sweep(process.env.OF_JOB_TAG); process.exit(); }
+  if (!alive(job)) { killAll(); sweep(process.argv[3]); process.exit(); }
 }, 300);`;
 
 let watcher;
 const tell = line => {
   if (!watcher || watcher.exitCode !== null || !watcher.stdin.writable) {
-    watcher = spawn(process.execPath, ['-e', WATCHER, String(process.pid), import.meta.url], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+    watcher = spawn(process.execPath, ['-e', WATCHER, String(process.pid), import.meta.url, ...(made ? [made] : [])], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
     watcher.on('error', () => {}); watcher.stdin.on('error', () => {});
     watcher.unref(); watcher.stdin.unref?.();
     for (const g of groups) watcher.stdin.write(`+${g}\n`);

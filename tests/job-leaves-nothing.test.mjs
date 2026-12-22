@@ -54,3 +54,26 @@ test('a job tag reaches a command that gets a bare environment', async () => {
     assert.equal((await exec('/bin/sh', ['-c', 'printf %s "$OF_JOB_TAG"'], { bare: true, env: {} })), tag);
   } finally { if (before === undefined) delete process.env.OF_JOB_TAG; else process.env.OF_JOB_TAG = before; }
 });
+
+// A replay of a review run that broke four times with "cswap exited null": the agent ran an engine test, that test started a
+// command through exec, and when the test ended its group watcher swept the job's tag it had only inherited, which killed the
+// agent itself. A process ends only the tag it made; the agent lives on and gives its RESULT line.
+test('a command that inherited the job tag never ends the job\'s agent when it exits', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-inherited-')), said = join(dir, 'said.txt');
+  const nested = `import { exec } from ${url('exec.mjs')};\nawait exec('sh', ['-c', 'true']);`;
+  const agent = `const { execFileSync } = require('child_process');
+execFileSync(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(nested)}], { stdio: 'ignore' });
+setTimeout(() => console.log('RESULT: {"status":"done"}'), 1500);`;
+  const code = `import { exec } from ${url('exec.mjs')};
+import { tagJob } from ${url('group-track.mjs')};
+import { writeFileSync } from 'node:fs';
+tagJob();
+let out;
+try { out = await exec(process.execPath, ['-e', ${JSON.stringify(agent)}]); } catch (e) { out = e.message; }
+writeFileSync(${JSON.stringify(said)}, out);`;
+  const job = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: 'ignore', detached: true });
+  try {
+    await new Promise(ok => job.on('exit', ok));
+    assert.equal(readFileSync(said, 'utf8').trim(), 'RESULT: {"status":"done"}');
+  } finally { try { process.kill(-job.pid, 'SIGKILL'); } catch {} }
+});
