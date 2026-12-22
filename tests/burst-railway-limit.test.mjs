@@ -107,7 +107,7 @@ test('one busy hour with 4 cells and one cell never confirmed gone stays under h
 test('a ticket that waits 2 minutes for a Railway cell with none started raises one alarm with the reason, cleared when a cell starts', async () => {
   const s = await standIn();
   try {
-    const w = world(), p = provider(s);
+    const w = world(), p = provider(s, w.now);
     const starved = () => w.db.alarms().filter(a => a.key === 'burst:starved');
     s.limited = { after: 600 };
     w.db.kv(WANT, 1);
