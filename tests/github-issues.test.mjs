@@ -100,7 +100,7 @@ test('the sub-issues of a labeled issue come in with it and get the label; one t
   b.api.add({ title: 'Parent: a goal', body: '## Done when\n\n- [ ] it works' });
   b.api.add({ title: 'Child', parent: 1 });
   b.api.add({ title: 'Not ours' });
-  assert.deepEqual(await b.tracker.pull(b.db), [], 'no label, nothing');
+  assert.deepEqual([...await b.tracker.pull(b.db)], [], 'no label, nothing'); // the array also carries commit()
   b.api.find(1).labels.push('for-of'); // the label goes on the parent only; the child does not change
   b.api.find(1).updatedAt = '2027-01-01T00:00:00.000Z';
   const events = await b.tracker.pull(b.db);
