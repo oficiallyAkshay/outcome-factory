@@ -236,7 +236,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A run with no repository works there in the home repository's default branch and pushes nothing (remoteSlots.home).
       const placed = !!(far && db && runId && db.kv(`${PLACE}${runId}`) === 'remote') && !Object.keys(secrets ?? {}).length;
       const homeBranch = placed && !dir && !wt && far.homeDir ? await farGit(far.homeDir, 'rev-parse', '--abbrev-ref', `${remote ?? 'origin'}/HEAD`).then(b => String(b).trim().split('/').slice(1).join('/') || null, () => null) : null;
-      const pictures = picturesBranch(branchFor(ticket?.id, branchPrefix));
+      const pictures = far?.pictures ? picturesBranch(branchFor(ticket?.id, branchPrefix)) : null;
       const away = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id)) ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}`, pictures }
         : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true, pictures } : null;
       // The answer of a remote step whose pictures did not come back: the next try brings them again and does not redo the step.
@@ -272,7 +272,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             if (!away.bare) { await farSync(dir, away.branch); moved = String(await farGit(dir, 'rev-parse', 'HEAD')).trim() !== before; }
           }
           const into = away.bare ? own : dir, paths = namedPictures(got.text);
-          if (into && paths.length) {
+          if (away.pictures && into && paths.length) {
             try { await bringPictures({ git: a => run('git', a, { timeout: policy.pushTimeout }), gitDir: away.bare ? far.homeDir : dir, into, remote: remote ?? 'origin', branch: away.pictures, paths, hide: !away.bare }); }
             catch (e) { if (e?.transfer) db.kv(kept, JSON.stringify({ text: got.text, moved })); throw e; }
           }

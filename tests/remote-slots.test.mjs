@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { placeRun, cellView } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { remoteCall, remoteOf, namedPictures, PLACE, DOWN, HERE } from '../adapters/agent/remote.mjs';
+import { remoteCall, remoteOf, namedPictures, remoteNote, homeNote, PLACE, DOWN, HERE } from '../adapters/agent/remote.mjs';
 import { seenFaults } from '../src/seen-build.mjs';
 import { pictured } from '../src/pictures.mjs';
 
@@ -164,7 +164,7 @@ function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here
   };
   const saved = { ...process.env };
   Object.assign(process.env, w.env(mode));
-  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'] } });
+  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'], pictures: mode === 'shots' } });
   const done = () => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); };
   const go = () => agent.run({ db, run: 'T-1#1', step: { id: 's1' }, ticket: db.ticket('T-1'), outputs: {} });
   return { db, agent, go, done, here, prompts, cut, now: () => t };
@@ -333,6 +333,15 @@ test('a picture transfer that fails is a transfer fault: the step waits, asks no
     assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the job ran once: its answer was kept');
     assert.deepEqual(seenFaults(rig.db, rig.agent.dir({ run: 'T-1#1' }), out, false).lacks, []);
   } finally { rig.done(); }
+});
+
+// The runner refuses a brief that names a push to any branch but the ticket's, so by default the brief names no other.
+test('with no pictures setting the brief names no push but the ticket branch', () => {
+  assert.equal(remoteOf({ cmd: ['x'], slots: 1 }).pictures, undefined);
+  for (const note of [remoteNote('of/T-1', null), homeNote(null)]) {
+    assert.deepEqual([...note.matchAll(/git push[^`]*/g)].map(m => m[0]).filter(c => c !== 'git push origin HEAD:of/T-1'), []);
+    assert.match(note, /needs a screenshot/);
+  }
 });
 
 test('the pictures a RESULT names: relative paths of picture files, anywhere in it', () => {
