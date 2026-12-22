@@ -91,6 +91,21 @@ test('doctor finds the GitHub Issues tracker key in GITHUB_TOKEN', async () => {
   assert.deepEqual([key.ok, key.detail], [true, 'GITHUB_TOKEN found']);
 });
 
+test('doctor reports a missing for-of label on a GitHub Issues repository, with the fix to make it again', async () => {
+  const src = configRepo();
+  const file = join(src, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), adapters: { tracker: { kind: 'github-issues', repo: 'o/r' } } }));
+  const runWith = labelThere => async (cmd, args) => (cmd === 'gh' && args[0] === 'repo' ? JSON.stringify({ visibility: 'PRIVATE' })
+    : cmd === 'gh' && args[0] === 'api' && args[1] === 'repos/o/r/labels/for-of' ? (labelThere ? '{"name":"for-of"}' : Promise.reject(new Error('HTTP 404')))
+    : okRun(cmd, args));
+  const at = async labelThere => (await doctor(file, { run: runWith(labelThere), env: { GITHUB_TOKEN: 'k', PATH: '/bin' }, node: '22.13.0', ...here })).lines.find(l => l.name === 'tracker label');
+  const gone = await at(false);
+  assert.deepEqual([gone.ok, gone.detail], [false, 'o/r has no for-of label: no issue starts, and the held tickets are parked']);
+  assert.equal(gone.fix, 'make the label again: gh label create for-of --repo o/r');
+  const there = await at(true);
+  assert.deepEqual([there.ok, there.detail], [true, 'o/r has the for-of label']);
+});
+
 test('doctor fails a config whose agent step names a missing index file', async () => {
   const src = configRepo();
   writeFileSync(join(src, 'runbooks/build.json'), readFileSync(join(src, 'runbooks/build.json'), 'utf8').replace('index/build.md', 'index/gone.md'));
@@ -164,8 +179,8 @@ test('doctor takes the gh sign-in for GitHub Issues with no GITHUB_TOKEN, and ch
   const file = join(src, 'outcome-factory.json');
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), adapters: { tracker: { kind: 'github-issues', repo: 'o/r' } } }));
   const runWith = visibility => async (cmd, args) => (cmd === 'gh' && args[0] === 'repo' ? (visibility ? JSON.stringify({ visibility }) : Promise.reject(new Error('not found')))
-    : cmd === 'gh' && args.join(' ') === 'auth token' ? 'gho_madeUpToken\n' : okRun(cmd, args));
-  const at = async visibility => Object.fromEntries((await doctor(file, { run: runWith(visibility), env: { PATH: '/bin' }, node: '22.13.0', ...here })).lines.map(l => [l.name, l]));
+    : okRun(cmd, args));
+  const at = async visibility => Object.fromEntries((await doctor(file, { run: runWith(visibility), env: { PATH: '/bin' }, node: '22.13.0', ...here, tokenOf: () => 'gho_madeUpToken' })).lines.map(l => [l.name, l]));
   const priv = await at('PRIVATE');
   assert.deepEqual([priv['tracker key'].ok, priv['tracker key'].detail], [true, 'GITHUB_TOKEN not set: the gh sign-in is used']);
   assert.deepEqual([priv['tracker repo'].ok, priv['tracker repo'].detail], [true, 'o/r is private']);
@@ -174,7 +189,7 @@ test('doctor takes the gh sign-in for GitHub Issues with no GITHUB_TOKEN, and ch
   assert.match(pub['tracker repo'].fix, /private/);
   const gone = await at(null);
   assert.deepEqual([gone['tracker repo'].ok, gone['tracker repo'].detail], [false, 'o/r cannot be reached']);
-  const none = await doctor(file, { run: async (cmd, args) => (cmd === 'gh' && args[0] !== 'auth' ? Promise.reject(new Error('no')) : cmd === 'gh' && args[1] === 'token' ? Promise.reject(new Error('no')) : okRun(cmd, args)), env: { PATH: '/bin' }, node: '22.13.0', ...here });
+  const none = await doctor(file, { run: async (cmd, args) => (cmd === 'gh' && args[0] !== 'auth' ? Promise.reject(new Error('no')) : okRun(cmd, args)), env: { PATH: '/bin' }, node: '22.13.0', ...here, tokenOf: () => '' });
   const key = none.lines.find(l => l.name === 'tracker key');
   assert.deepEqual([key.ok, key.detail], [false, 'GITHUB_TOKEN not found and gh is not signed in']);
 });
