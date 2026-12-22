@@ -18,6 +18,8 @@ Read each source now. One check-in is the value at the source's newest data poin
 
 End with one line:
 
-RESULT: {"status":"done","result":"<what you read, in one line>","checkIns":[{"line":<n>,"value":<a number>,"made":"<ISO time>","method":"<the URL or command you used>"}]}
+RESULT: {"status":"done","result":"<what you read, in one line>","checkIns":[{"line":<n>,"value":<a number>,"made":"<ISO time>","method":"<the URL or command you used>","saw":"<what showed the value>"}]}
+
+`saw` is one sentence that lets somebody else check the value: the thing you read and what it said (the file and the words, the pull request numbers, the count and what was counted). For a yes, name what shows each part of the question.
 
 Give exactly one check-in for each proof in `due.proofs`. A source you cannot read gives `{"line":<n>,"unread":true,"reason":"<why>","method":"<what you tried>"}`. An answer the engine cannot read comes back to you with the reason: send the whole RESULT line again.
