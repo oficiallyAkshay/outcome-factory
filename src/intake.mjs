@@ -175,7 +175,9 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
   const D = SCHEMAS.config.properties, due = !hooked || Date.now() - (pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? D.webhooks.properties.fallbackMinutes.default) * 60_000;
   const wait = pull?.failures ? backoff(pull.failures + 1, (cfg.pullBackoffSeconds ?? D.pullBackoffSeconds.default) * 1000, (cfg.pullBackoffMaxMinutes ?? D.pullBackoffMaxMinutes.default) * 60_000) : 0;
   const backedOff = wait > 0 && Date.now() - (pull.at ?? 0) < wait;
-  if (pulls && adapters.tracker && due && !backedOff) {
+  // Near a rate limit the calls left are kept for answers and status moves: the fallback read a webhook already covers is dropped.
+  const saving = hooked && !!adapters.tracker?.limit?.()?.low;
+  if (pulls && adapters.tracker && due && !backedOff && !saving) {
     // The read position moves in the transaction that stores the events, so a crash between the two replays or loses none.
     try { const pulled = await adapters.tracker.pull(db); db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); const n = record(db, 'pull', e); faults?.connect(adapters.tracker.name, n, e); }
     // After each read: a board ticket that is not in the tracker is filed there and its copy closed (src/off-tracker.mjs).

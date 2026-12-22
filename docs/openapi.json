@@ -3513,6 +3513,38 @@
                           "$ref": "#/components/schemas/Times"
                         }
                       }
+                    },
+                    "tracker_limit": {
+                      "type": "object",
+                      "description": "The tracker's rate limit: its end (ms, null when none holds), the calls left before its reset, and the calls of the last hour by kind, most first. Present when the tracker reports them (Linear).",
+                      "properties": {
+                        "until": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "remaining": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "calls": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string"
+                              },
+                              "count": {
+                                "type": "integer"
+                              }
+                            }
+                          }
+                        }
+                      }
                     }
                   }
                 }

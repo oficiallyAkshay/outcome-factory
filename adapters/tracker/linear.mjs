@@ -3,7 +3,7 @@
 // README.md next to this file; what every tracker does the same way (rate limits, read position, statuses, write-once, push, ticket rules) is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, roleLink } from '../../src/roles.mjs';
-import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, limitedClient, writeOnce, writeOrUpdate, outcomeScope, pullChanged, wholeEvery,
+import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, keyedClient, writeOnce, writeOrUpdate, outcomeScope, pullChanged, wholeEvery,
   pushStages, isBacklog, fitsOf, statusView, unpark, putFile } from './core.mjs';
 
 const API = 'https://api.linear.app/graphql';
@@ -26,7 +26,7 @@ export function linear({
   parentJob = 'review', // the job a parent ticket runs (the outcome review), so every outcome is reviewable
   outcomeFrom = 'project', // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
   states = {}, pushFrom = 'now', repos = null, skipTitles = [], // repos: the known repo names, a ticket outside them is not work here; skipTitles: never built
-  teamRepos = {}, // by team key: the repository a ticket with no repo: label lands in
+  teamRepos = {}, readKey = null, run, // teamRepos by team key: the repository of a ticket with no repo: label; readKey { column }: the Pool Shark keys for reads
   outcomes = null, // the outcome ids this install works; set, only those, new top-level outcomes and their child tickets are read
 } = {}) {
   const teams = [team].flat().filter(Boolean), teamOfId = id => { const k = String(id ?? '').split('-')[0]; return teams.includes(k) ? k : teams[0]; };
@@ -34,8 +34,8 @@ export function linear({
   // no project: no outcome, a standalone ticket (never the team key)
   const outcomeFor = i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? teamOfId(i.identifier) : i.project?.name ?? null);
   const map = statusMap(DEFAULT_STATES, states);
-  const call = limitedClient({ name: 'linear', url: API, headers: { authorization: apiKey }, fetchImpl, now, minRemaining,
-    remainingHeader: 'x-ratelimit-requests-remaining', resetHeader: 'x-ratelimit-requests-reset',
+  const call = keyedClient({ name: 'linear', url: API, key: apiKey, lentAuth: k => (/^(lin_api_|bearer )/i.test(k) ? k : `Bearer ${k}`), readKey, run, fetchImpl, now, minRemaining,
+    remainingHeader: 'x-ratelimit-requests-remaining', resetHeader: 'x-ratelimit-requests-reset', probe: { query: '{viewer{id}}' }, reserve: 100, isWrite: b => /^\s*mutation\b/.test(b?.query ?? ''), kindOf: b => /^\s*(?:(?:query|mutation)\b[^{]*)?\{\s*(\w+)/.exec(b?.query ?? '')?.[1] ?? 'other',
     isLimited: (r, j) => r.status === 429 || !!j.errors?.some(e => e.extensions?.code === 'RATELIMITED'), errorsOf: j => j.errors?.map(e => e.message) ?? null });
   const gql = async (query, variables) => (await call({ query, variables })).data;
   const issueOf = async (id, fields) => (await gql(`query($id:String!){issue(id:$id){${fields}}}`, { id }))?.issue, uuid = async id => (await issueOf(id, 'id')).id;
@@ -92,7 +92,7 @@ export function linear({
       }
       return { team: key, labels: names };
     },
-    setStates: s => map.set(s), name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
+    limit: () => call.state(), probe: () => call.probe(), setStates: s => map.set(s), name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
     repoFallback: id => teamRepos[teamOfId(id)] ?? null,
     toTicket(i) {
       // closed (done or cancelled) in the tracker: one the board never read holds nothing (src/router.mjs)
