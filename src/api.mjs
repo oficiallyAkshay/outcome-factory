@@ -4,7 +4,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf } from './router.mjs';
-import { cellView } from './place.mjs';
+import { cellView, remoteHold } from './place.mjs';
 import { LIMIT } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
@@ -655,7 +655,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     } },
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
     // The cells runs take when remote slots are on (src/place.mjs): each local and remote cell, free or with its run and step.
-    { method: 'GET', path: '/api/cells', handler: ({ res }) => json(res, 200, cellView(db, { remote: agent?.remoteSlots ?? null, total: L.total, burst: agent?.burst })) },
+    { method: 'GET', path: '/api/cells', handler: async ({ res }) => {
+      const remote = agent?.remoteSlots ?? null;
+      const held = remote?.guard ? remoteHold(await machine.remote?.().catch(() => null), remote.guard, db.now()) : null;
+      json(res, 200, cellView(db, { remote, total: L.total, burst: agent?.burst, held }));
+    } },
     // The owner's cell limit for each remote source, set on its own: { remote, burst }, each a whole number of 0 or more, or null to
     // go back to the settings (remoteSlots.slots, burst.cells). It applies on the next tick, with no restart; a lower limit lets
     // running work finish. The burst limit is never above burst.maxCells.
@@ -669,7 +673,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         if (k === 'burst' && v > agent.burst.maxCells) throw httpError(400, `burst is over maxCells (${agent.burst.maxCells})`);
       }
       for (const [k, v] of Object.entries(b ?? {})) { if (v === null) db.kvDelete(`${LIMIT}${k}`); else db.kv(`${LIMIT}${k}`, v); }
-      json(res, 200, cellView(db, { remote: agent.remoteSlots, total: L.total, burst: agent.burst }));
+      const held = agent.remoteSlots.guard ? remoteHold(await machine.remote?.().catch(() => null), agent.remoteSlots.guard, db.now()) : null;
+      json(res, 200, cellView(db, { remote: agent.remoteSlots, total: L.total, burst: agent.burst, held }));
     } },
     // What a draft outcome must find before it is filed (scripts/check-filing.mjs --draft): the repository keys of adapters.repos,
     // each work stream's values, the tracker's labels for the team (null: this tracker keeps no team labels), and the machines the
