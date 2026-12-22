@@ -200,6 +200,25 @@ export function setLaneSlots(file, id, slots) {
   return layoutOf(raw.lanes, raw.slots ?? DEFAULTS.slots, raw.pools ?? []);
 }
 
+// PUT /api/lanes/order { ids }: the order the app lists the work streams in, every lane id once. Only laneOrder is written, so
+// every field of every lane stays, lanes by label too.
+export function saveLaneOrder(file, body) {
+  const ids = body?.ids;
+  if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw httpError(400, 'ids must be a list of lane ids');
+  const path = resolve(file);
+  const raw = JSON.parse(readFileSync(path, 'utf8'));
+  const known = withLanes(raw.lanes).map(l => l.id);
+  const problems = [
+    ...ids.filter((id, i) => ids.indexOf(id) !== i).map(id => `lane ${id} is named twice`),
+    ...ids.filter(id => !known.includes(id)).map(id => `no lane ${id}`),
+    ...known.filter(id => !ids.includes(id)).map(id => `lane ${id} is missing`),
+  ];
+  if (problems.length) throw httpError(400, problems.join('; '), { details: problems });
+  raw.laneOrder = ids;
+  writeConfig(path, raw);
+  return ids;
+}
+
 export function saveLanes(file, body) {
   const path = resolve(file);
   if (!KEYS.includes(body?.key)) throw httpError(400, `key must be one of ${KEYS.join(', ')}`);

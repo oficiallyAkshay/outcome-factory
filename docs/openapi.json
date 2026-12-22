@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.10.1",
+    "version": "0.10.2",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -2717,6 +2717,21 @@
               }
             }
           }
+        }
+      }
+    },
+    "/api/lanes/order": {
+      "put": {
+        "summary": "Save the order the app lists the work streams in (the config key laneOrder). Body: { ids }, every lane id once. Only laneOrder is written: every field of every lane stays, lanes by label too. GET /api/lanes, GET /api/filing and GET /api/stats then list the lanes in this order; a lane added later comes after the named ones, in config order. The order changes no routing, slots or scheduling order.",
+        "security": [{ "bearer": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object", "required": ["ids"], "properties": { "ids": { "type": "array", "items": { "type": "string" }, "description": "Every lane id, once each, in the order to list them." } } } } }
+        },
+        "responses": {
+          "200": { "description": "The lanes and pools, the lanes in the saved order.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lanes" } } } },
+          "400": { "description": "ids is no list of text, or names an unknown lane, a lane twice, or misses a lane; the error says which.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The engine runs with no config file.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
