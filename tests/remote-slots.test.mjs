@@ -95,7 +95,7 @@ test('remote slots are off without a command or with 0 slots, and the settings g
   assert.equal(remoteOf(undefined), null);
   assert.equal(remoteOf({ cmd: ['x'], slots: 0 }), null);
   assert.equal(remoteOf({ cmd: [], slots: 2 }), null);
-  assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300 });
+  assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300, guard: { loadPerCore: 1.5, freeRatio: 0.1 } });
 });
 
 test('placement: a listed repository takes a remote cell first, every other run needs a free local cell, and a full kind waits', () => {

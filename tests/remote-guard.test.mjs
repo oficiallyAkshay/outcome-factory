@@ -19,9 +19,13 @@ const T = id => ({ id, source: 'test', title: id, job: 'build', intent: 'open', 
 test('the guard is read from the settings, and only its numbers are kept', () => {
   assert.deepEqual(remote.guard, guard);
   assert.deepEqual(remoteOf({ cmd: ['x'], slots: 1, guard: { loadPerCore: '2', freeRatio: 0.2 } }).guard, { freeRatio: 0.2 });
-  assert.equal('guard' in remoteOf({ cmd: ['x'], slots: 1 }), false);
+  assert.deepEqual(remoteOf({ cmd: ['x'], slots: 1 }).guard, guard, 'no guard set: the documented limits');
+  assert.equal('guard' in remoteOf({ cmd: ['x'], slots: 1, guard: false }), false, 'false turns it off');
+  assert.equal('guard' in remoteOf({ cmd: ['x'], slots: 1, guard: {} }), false, 'an empty object turns it off');
   const cfg = g => ({ adapters: { agent: { remoteSlots: { cmd: ['x'], slots: 1, guard: g } } } });
   assert.deepEqual(check('config', cfg(guard)).filter(e => e.includes('remoteSlots')), [], 'the config takes the guard');
+  assert.deepEqual(check('config', cfg(false)).filter(e => e.includes('remoteSlots')), [], 'and takes false');
+  assert.ok(check('config', cfg(true)).some(e => e.includes('remoteSlots.guard')), 'but not true');
   assert.ok(check('config', cfg({ load: 2 })).some(e => e.includes('remoteSlots.guard')), 'and refuses a key it does not know');
 });
 
@@ -51,11 +55,11 @@ test('placement: over the guard a listed repository\'s run takes a local cell, o
   assert.equal('remoteHeldFor' in cellView(db, { remote, total }), false);
 });
 
-function rig(db, read) {
+function rig(db, read, far = remote) {
   const blocks = new Map(), logs = [];
   const code = { make: ctx => new Promise(ok => blocks.set(ctx.ticket.id, () => ok({ ok: true }))) };
   const build = { id: 'build', steps: [{ id: 'make', kind: 'code', run: 'make' }] };
-  const ctl = createController(db, { lanes: [{ id: 'x', catchAll: true, slots: total }], slots: total, runbooks: { build }, code, adapters: { agent: { remoteSlots: remote } }, remoteMeter: read, log: l => logs.push(l) });
+  const ctl = createController(db, { lanes: [{ id: 'x', catchAll: true, slots: total }], slots: total, runbooks: { build }, code, adapters: { agent: { remoteSlots: far } }, remoteMeter: read, log: l => logs.push(l) });
   return { ctl, blocks, logs };
 }
 const remoteRuns = db => cellView(db, { remote, total }).remote.filter(Boolean).map(c => c.ticket);
@@ -114,4 +118,41 @@ test('GET /api/cells says remoteHeldFor "load" while the guard holds, and nothin
     read = meter(1.0);
     assert.equal('remoteHeldFor' in await get(), false);
   } finally { srv.close(); }
+});
+
+// The live config had meters.remote and no remoteSlots.guard, so a busy other machine still took new runs: the guard is on by default.
+const unset = remoteOf({ cmd: ['runner'], slots: 2, repos: ['x'] }), off = remoteOf({ cmd: ['runner'], slots: 2, repos: ['x'], guard: false });
+const cellsWith = async (far, read) => {
+  const db = open(':memory:', { now: () => 1000 });
+  const machine = { configure() {}, read: async () => ({}), remote: async () => read };
+  const srv = createApi(db, { token: 'test-token', machine, agent: { remoteSlots: far } }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  try { return await (await fetch(`http://127.0.0.1:${srv.address().port}/api/cells`, { headers: { authorization: 'Bearer test-token' } })).json(); } finally { srv.close(); }
+};
+
+test('with no guard set, a meter of 2.0 load for each core holds the other machine: GET /api/cells and placement', async () => {
+  assert.equal((await cellsWith(unset, meter(2.0))).remoteHeldFor, 'load');
+  assert.equal('remoteHeldFor' in await cellsWith(unset, meter(1.0)), false, 'under the limit: nothing held');
+  let t = 1000;
+  const db = open(':memory:', { now: () => ++t });
+  const w = rig(db, async () => ({ ...meter(2.0), asOf: t }), unset);
+  db.upsertTicket(T('a1'));
+  await w.ctl.tick();
+  assert.equal(db.runsOf('a1').length, 1);
+  assert.equal(db.kv(`${PLACE}${db.runsOf('a1')[0].id}`), null, 'the new run took the local cell, not a remote one');
+  assert.deepEqual(remoteRuns(db), []);
+  await new Promise(r => setTimeout(r, 20)); w.blocks.get('a1')?.();
+  await w.ctl.settle();
+});
+
+test('guard: false turns the hold off', async () => {
+  assert.equal('remoteHeldFor' in await cellsWith(off, meter(2.0)), false);
+  let t = 1000;
+  const db = open(':memory:', { now: () => ++t });
+  const w = rig(db, async () => ({ ...meter(2.0), asOf: t }), off);
+  db.upsertTicket(T('a1'));
+  await w.ctl.tick();
+  assert.deepEqual(remoteRuns(db), ['a1'], 'past the documented limits, the run still takes a remote cell');
+  await new Promise(r => setTimeout(r, 20)); w.blocks.get('a1')?.();
+  await w.ctl.settle();
 });
