@@ -9,7 +9,7 @@ import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
-import { remoteOf, remoteCall, remoteNote, homeNote, jobMinutes, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE } from './remote.mjs';
+import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
@@ -173,15 +173,18 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     }
     if (lease) await farGit(dir, 'push', '-q', `--force-with-lease=refs/heads/${branch}:${lease}`, at, `HEAD:refs/heads/${branch}`);
   }
-  // A step on the other machine comes back only through what it pushed. A commit it names that the fetched branch does not hold,
-  // or no new commit and none named, is work left there: the step fails with the reason, never closed as "main already held the work".
+  // A step on the other machine comes back only through what it pushed. A commit it names that the fetched branch does not hold
+  // is work left there: the step fails with the reason, never closed as "main already held the work". So is no new commit and none
+  // named, from a step that writes code (`builds`). A step that changes no code (a review, an audit, a report) has no commit to
+  // name: an unmoved branch is its whole result (live, 2026-12-22: a finished review was thrown away for it, and the owner was asked).
   // `now`: the commit that stands for one the engine wrote again when it took a saver's commit out (./remote.mjs dropUnfinished).
-  async function farHeld(dir, r, moved, branch, now = null) {
-    let named = typeof r.commit === 'string' && /^[0-9a-f]{7,64}$/i.test(r.commit.trim()) ? r.commit.trim() : r.commit === null ? null : undefined;
+  const commitOf = r => typeof r.commit === 'string' && /^[0-9a-f]{7,64}$/i.test(r.commit.trim()) ? r.commit.trim() : r.commit === null ? null : undefined;
+  async function farHeld(dir, r, moved, branch, now = null, builds = true) {
+    let named = commitOf(r);
     // An agent that names its pictures commit, which the engine took off the branch: its work is the commit before it.
     if (named) named = (await picturesCommit(farRun, dir, named).catch(() => null))?.parent ?? named;
     if (named && now) named = now(await farGit(dir, 'rev-parse', '--verify', '-q', `${named}^{commit}`).then(o => String(o).trim(), () => named));
-    if (named === undefined ? moved : named === null || await farGit(dir, 'merge-base', '--is-ancestor', named, 'HEAD').then(() => true, () => false)) return null;
+    if (named === undefined ? moved || !builds : named === null || await farGit(dir, 'merge-base', '--is-ancestor', named, 'HEAD').then(() => true, () => false)) return null;
     return named ? `the other machine made commit ${named.slice(0, 12)}, and it did not reach the branch ${branch} on ${remote ?? 'origin'}: its push was refused or never made, so the work stays on that machine`
       : `the branch ${branch} came back from the other machine with no new commit, and the agent there named no commit: its work, if any, did not reach ${remote ?? 'origin'}`;
   }
@@ -302,6 +305,13 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // The answer of a remote step whose branch did not come back (a fetch or push that failed): the next try fetches it again and
       // does not redo the step.
       const kept = `remote-answer:${runId}:${step.id ?? ''}`;
+      // A step writes code when its runbook pushes the branch after it; one with no runbook counts as a build. A RESULT with a
+      // findings list is an audit's, whatever its runbook: it changes nothing.
+      const at0 = runbook?.steps?.findIndex(x => x.id === step.id) ?? -1;
+      const writes = !runbook?.steps || runbook.steps.slice(at0 + 1).some(x => x.run === 'github.push');
+      const builds = r => writes && !Array.isArray(r.findings);
+      // An answer of a build that ends done, names no commit and does not say `noChange`.
+      const unnamed = text => { try { const r = parseResult(text); return r.status === 'done' && !r.noChange && builds(r) && commitOf(r) === undefined; } catch { return false; } };
       if (!away && db && runId) db.kvDelete?.(kept);
       return env(async (vars, account) => {
         const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...secrets }, account, signal, ...(away && { away }), onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); } catch {} } : undefined };
@@ -314,14 +324,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // push that fails then keeps the answer, so the next try brings the branch back again and does not redo the step.
         let moved = null; // a step there: whether the branch came back with a new commit
         let took = null; // a step there: the saver's commit the engine took out of the branch (./remote.mjs dropUnfinished)
-        const farStep = async () => {
+        // `again`: the step goes there once more for the commit a build left out (below).
+        const farStep = async (again = false) => {
           const was = (() => { try { return JSON.parse(db.kv(kept) ?? 'null'); } catch { return null; } })();
           let got = was ? { text: was.text, raw: was.text } : null, before = was?.before ?? null;
           if (!got) {
             before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
             // A job on a burst cell is open there until the call ends with the job over (./cells.mjs cellJob).
             if (away.host) cellJob(db, runId, true);
-            try { got = await call(`${sent}${pack?.text ?? ''}${away.bare ? homeNote() : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin))}`, opts); farWorked(db, runId); if (away.host) cellJob(db, runId, false); else farUp(db); }
+            try { got = await call(`${sent}${pack?.text ?? ''}${away.bare ? homeNote() : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin))}${again ? commitNote(away.branch) : ''}`, opts); farWorked(db, runId); if (away.host) cellJob(db, runId, false); else farUp(db); }
             catch (e) {
               // Stopped here (a cancel, the step's limit): the job may still run on its cell, so the cell is not used again.
               const stopped = !!away.host && !!(e?.aborted || e?.timedOut);
@@ -391,6 +402,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             moved = was && !('before' in was) ? was.moved ?? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim() !== before;
           }
           db.kvDelete(kept);
+          // A build that left the commit field out, and whose branch did not move, goes back once for it before the step fails. No
+          // session outlives a job there, so the step is sent again with the reason: it names its commit, or `null` for none.
+          if (!again && moved === false && unnamed(got.text)) return farStep(true);
           return got;
         };
         let said = !away && resume && spec.resume ? await call(sendBackPrompt(instructions), { ...opts, resume }) : null, r, proof;
@@ -444,7 +458,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             sendBack: `Your step ran on another machine, and the branch ${away.branch} moved while it ran. Its commits conflict with the branch, so they were not pushed. The conflict: ${what}. This worktree holds the branch as it is now: build the change on top of it, keep the intent of the commits the branch already holds, never drop one, and commit.` });
         }
         if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'waiting' ? { waiting: { on: [r.waitsOn ?? []].flat(), reason: r.result ?? '', ...(r.waitsFor != null && { condition: r.waitsFor }), ...(r.lookIn != null && { lookIn: r.lookIn }) } } : {}), ...(r.status === 'moved' ? { moved: { repo: typeof r.repo === 'string' ? r.repo.trim() : '', reason: r.result ?? '' } } : {}), ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, ...(typeof r.body === 'string' && r.body.trim() ? { body: r.body } : {}), choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.multi ? { multi: true } : {}), ...(Array.isArray(r.withdrawn) && r.withdrawn.length ? { withdrawn: r.withdrawn } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
-        const left = moved !== null && !r.noChange ? await farHeld(dir, r, moved, away.branch, took?.now) : null;
+        const left = moved !== null && !r.noChange ? await farHeld(dir, r, moved, away.branch, took?.now, builds(r)) : null;
         if (left) throw Object.assign(new Error(`agent done, but ${left}`), { kind: 'fatal', final: true, proof, failed: { reason: left, tried: 'the step ran on the other machine, and the engine fetched the branch back after it', suggestion: 'Make the push from the other machine possible for this repository (its push rules), or run the ticket on this machine, then try again.' } });
         // The run's worktree branch holds the commits, whatever branch the agent names. One the agent moved to another branch stops the run:
         // the engine pushes only the branch it made. With no worktree only the engine's own branch name stands.
