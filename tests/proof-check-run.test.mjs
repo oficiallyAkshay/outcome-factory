@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -247,7 +248,7 @@ test('the model reads only what code cannot: another source, another machine, or
 
 test('a live limit that breaks after it held: code reads it, and a model runs only for the why step', async () => {
   const held = FREE_DISK('cat "$FREE_FILE"', { window: { count: 1, unit: 'days', reason: 'free disk must keep holding' } });
-  process.env.FREE_FILE = new URL('./fixtures/free-disk.txt', import.meta.url).pathname;
+  process.env.FREE_FILE = fileURLToPath(new URL('./fixtures/free-disk.txt', import.meta.url));
   const { writeFileSync, rmSync } = await import('node:fs');
   writeFileSync(process.env.FREE_FILE, '40\n');
   try {
