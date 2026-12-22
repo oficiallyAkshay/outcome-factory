@@ -57,3 +57,10 @@ test('no `burst` block leaves placeRun and cellView unchanged', () => {
   // With a block, the cell view shows the burst (none open yet).
   assert.equal(cellView(db, { remote, total, burst: burstOf({}, now) }).burst, null);
 });
+
+test('burst.railway.upload names the repository and paths of the cell code', () => {
+  const r = { project: 'p', environment: 'e', service: 's', token: { vault: 'V', item: 'I', field: 'f' } };
+  const b = burstOf({ endsAt: '2099-01-01T00:00:00Z', railway: { ...r, upload: { repo: '/made/up', paths: ['a', 'b'] } } });
+  assert.deepEqual(b.railway.upload, { repo: '/made/up', paths: ['a', 'b'], ref: 'origin/main' });
+  assert.throws(() => burstOf({ endsAt: '2099-01-01T00:00:00Z', railway: { ...r, upload: { repo: '/made/up', paths: [] } } }), /upload must name \{ repo, paths \}/);
+});
