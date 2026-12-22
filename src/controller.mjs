@@ -12,7 +12,7 @@ import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
-import { placeRun, roomHere, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
+import { placeRun, roomHere, goOn, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
@@ -382,6 +382,9 @@ export function createController(db, cfg) {
     if (!noCell.has(r.id)) { noCell.add(r.id); log(`${r.id} waits for a free local cell: ${cells(db).local.length} of ${Math.max(0, at.total - at.remote.slots)} in use`); }
     return false;
   }
+  // The move of a run that goes on. One that goes back into work asks goOn (src/place.mjs): it takes its cell with the move, so the
+  // next run of the same pass reads it as counted.
+  const goes = (r, step, move) => (resumesIntoWork(db, r, step) ? goOn(db, r, cellsOf(), move) : move());
   function saidResume(r, from) {
     const at = cellsOf();
     if (!at.remote) return;
@@ -611,9 +614,10 @@ export function createController(db, cfg) {
         if (h.child && r.state === 'running' && r.claim_until < db.now() - ttl) { log(`${r.id} job wedged: killed`); signal(h.child, 'SIGKILL', true); }
         continue;
       }
-      if (r.state === 'interrupted' && !localCell(r, db.runSteps(r.id).filter(s => s.state === 'running').at(-1) ?? null)) continue;
+      const cut = r.state === 'interrupted' ? db.runSteps(r.id).filter(s => s.state === 'running').at(-1) ?? null : null;
+      if (r.state === 'interrupted' && !localCell(r, cut)) continue;
       const took = r.state === 'interrupted'
-        ? db.moveRun(r.id, ['interrupted'], 'running', { claimUntil: db.now() + ttl, owner })
+        ? goes(r, cut, () => db.moveRun(r.id, ['interrupted'], 'running', { claimUntil: db.now() + ttl, owner }))
         : db.claim(r.id, { owner, ttl });
       if (!took) continue;
       // The job of an earlier engine process (after a handoff or a restart) may still be alive and writing in the
@@ -671,7 +675,8 @@ export function createController(db, cfg) {
       const again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld }) : 'kept';
       if (!again) { if (burstOk(db, who, adapters.agent?.remoteSlots, longestOf(r))) wanted++; continue; }
       if (again === 'kept' && !localCell(r, held)) continue;
-      if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
+      const move = () => db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true });
+      if (!(again === 'kept' ? goes(r, held, move) : goOn(db, r, cellsOf(), move, again !== 'local'))) continue;
       if (again === 'remote') db.kv(`${PLACE}${r.id}`, 'remote');
       if (again === 'burst') takeCell(db, r.id);
       saidResume(r, 'waiting');
@@ -723,7 +728,9 @@ export function createController(db, cfg) {
       if (!where) { if (burstOk(db, ticket, adapters.agent?.remoteSlots, longestMs)) wanted++; continue; }
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
-        if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job) })) return false;
+        const start = () => db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job) });
+        // A run placed here takes its local cell with its start (src/place.mjs goOn).
+        if (!(where === 'local' ? goOn(db, { id: runId, job: ticket.job }, cellsOf(), start) : start())) return false;
         if (where === 'remote') db.kv(`${PLACE}${runId}`, 'remote');
         if (where === 'burst') takeCell(db, runId); // placeRun saw the cell free, in this same pass
         db.upsertTicket({ id: ticket.id, source: ticket.source, lane });
