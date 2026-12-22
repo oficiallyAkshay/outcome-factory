@@ -195,6 +195,18 @@ export function wholeEvery(everyMs, now = Date.now, key = null) {
   };
 }
 
+// What a push just saw of a ticket's state, so its writes cost less. `same`: a read moments ago found it in that state (nothing to write; the ticket
+// read then stands as the answer to the read after). `wrote`: a write answered with the ticket, which the read after it takes once, within seconds.
+export function recentStates(now = Date.now) {
+  const seen = new Map(), answers = new Map();
+  return {
+    saw: (id, name, ticket) => seen.set(id, { name, at: now(), ticket }),
+    same(id, name) { const s = seen.get(id); if (!s || s.name !== name || now() - s.at >= 5000) return false; if (s.ticket) answers.set(id, { ticket: s.ticket, at: now() }); return true; },
+    wrote(id, name, ticket) { seen.set(id, { name, at: now(), ticket }); answers.set(id, { ticket, at: now() }); },
+    answer(id) { const a = answers.get(id); answers.delete(id); return a && now() - a.at < 2000 ? a.ticket : null; },
+  };
+}
+
 // Polling with a read position: only items changed at or after the stored position are asked for. `page(since, after)`
 // returns { items, next }; `visit(item, since, mark)` returns the item's events, or null to leave it out (`since` is null on
 // a whole read; `mark` is the stored position either way). `linked(from)` returns { ids, newest }: more items to read
@@ -338,9 +350,9 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
       const want = out[db.entries(id, 'stage').at(-1)?.body?.stage];
       const t = db.ticket(id);
       if (want && statusKey(want) !== statusKey(out.done) && t && signOf(t, x => db.ticket(x), x => db.children(x))) continue; // behind a sign: no call
-      const last = Number(db.kv(`${gap}${id}`) ?? 0);
-      if (want && last && Date.now() - last < OWED_RECHECK_MS) continue;
-      if (want && (await asked(id, want) || (statusKey(await statusOf(id)) !== statusKey(want) && !await move(id, want)))) { db.kv(`${gap}${id}`, String(Date.now())); continue; } // still behind a sign or an ask
+      if (want && await asked(id, want)) continue; // an open ask costs no call; the pick is taken at the next push
+      if (want && Date.now() - Number(db.kv(`${gap}${id}`) ?? 0) < OWED_RECHECK_MS) continue;
+      if (want && statusKey(await statusOf(id)) !== statusKey(want) && !await move(id, want)) { db.kv(`${gap}${id}`, String(Date.now())); continue; } // still behind a sign
       db.kvDelete(k); db.kvDelete(`${gap}${id}`);
     } catch { /* still owed: the next push checks again */ }
   }

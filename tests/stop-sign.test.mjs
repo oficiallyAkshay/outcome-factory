@@ -75,7 +75,7 @@ function fakeLinear(states) {
     const b = JSON.parse(init.body);
     let data = {};
     if (/workflowStates/.test(b.query)) data = { workflowStates: { nodes: STATES } };
-    else if (/state\{name type\}/.test(b.query)) { // a whole issue read, as the push's read before and after a write
+    else if (/state\{name type\}/.test(b.query) && !/issueUpdate/.test(b.query)) { // a whole issue read, as the push's read before and after a write
       const id = b.variables.id;
       reads.push(id);
       data = { issue: { id, identifier: id, title: id, sortOrder: 0, state: states[id] ?? { name: 'Todo', type: 'unstarted' }, parent: null, labels: { nodes: [] }, inverseRelations: { nodes: [] }, children: { nodes: [] }, attachments: { nodes: [] } } };
