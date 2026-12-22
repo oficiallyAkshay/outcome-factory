@@ -145,7 +145,9 @@ body), which locks the proof until it is done, and the proof is checked again at
 reason and files a ticket only when the same reason comes on the next why; `wrong` saves the corrected typed proof (`proof`) through
 the edit route's writer, by `proof-check`, and a looser one is one question to the owner ("Loosen it" saves it as his edit). The
 session never writes a fix itself. At most one open ticket filed by a proof is under a line at a time: a second red while it is open
-files nothing. A why answer the engine cannot read goes back to the session twice; then each red proof waits for its next trigger.
+files nothing. A work pick is also compared with every open build ticket of the whole outcome (each red proof lists them in
+`outcomeOpen`): one that already covers the cause (the pick names it in `covered`, by its id or by the line of another pick of the
+answer, or its title is a near-copy) takes the line, and nothing new is filed. A why answer the engine cannot read goes back to the session twice; then each red proof waits for its next trigger.
 The proof check runs on the cheapest model (`models.check`, else Claude's small model; a judged-text source uses `models.judge`, else
 the configured model), is told each proof's source, where it is read and the method of its last good check-in, and changes nothing.
 An open owner question holds only the proofs of the lines it names (`watch`). An answer the engine cannot read goes back to the same

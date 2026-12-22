@@ -13,6 +13,7 @@ import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mjs';
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
+import { coveredBy, linkLine } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { noteGap, noteOf, OUTCOME } from '../scripts/pr-kind.mjs';
@@ -357,7 +358,7 @@ const lastAudit = (db, id) => { const e = db.entries(id, 'note').filter(e => e.k
 // An error the review step is sent back for once: `reask` is the instruction its agent reads on the second try.
 const reask = (message, text) => Object.assign(new Error(message), { reask: text });
 // The fields a review's ticket may carry; the engine sets every other one (id, stage, parent) itself.
-const TICKET_FIELDS = ['title', 'body', 'line', 'blockedBy', 'job', 'kind', 'repo', 'roles', 'outcome'];
+const TICKET_FIELDS = ['title', 'body', 'line', 'blockedBy', 'job', 'kind', 'repo', 'roles', 'outcome', 'covered'];
 const reviewRedo = e => `The engine could not apply your review: ${String(e?.message ?? e).slice(0, 3000)}. You only judge and plan: do not change files, commit or file tickets yourself; the engine files the tickets of your plan. Send the whole RESULT line again with a corrected verdict and plan. A ticket carries only ${TICKET_FIELDS.join(', ')}.`;
 
 // A review's question that bundles its choices, or that the owner has settled, goes back to the review step (src/choice-rules.mjs);
@@ -758,7 +759,17 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   for (const [i, t] of r.tickets.entries()) {
     if (waitsOnPick(t)) continue;
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? at.get(Number(b.slice(1)) - 1) : b)).filter(Boolean);
-    const later = laterHead(db, ticket.id, t.outcome), moved = later ? await moveLine(db, adapters, ticket.id, later, t.line) : null;
+    const later = laterHead(db, ticket.id, t.outcome);
+    // One cause, one ticket (src/fixes.mjs coveredBy): a fix that an open build ticket of the whole outcome already covers (the
+    // review names it in `covered`, or its title is a near-copy) is not filed again under another line. That ticket takes the line.
+    const plain = !later && !t.kind && !t.roles?.length && t.line != null && ![t.line].flat().some(n => fresh.has(n)) && !db.entries(ticket.id, 'made').some(e => e.key === `made:${run}:${i}`);
+    const had = plain ? coveredBy(db, ticket.id, t) : null, on = had ? [t.line].flat().map(n => linkLine(db, ticket.id, had, n)) : [];
+    if (on.length && on.every(Boolean)) {
+      db.addEntry({ ticket: ticket.id, kind: 'note', key: `covered:${run}:${i}`, body: { text: `Not filed: "${String(t.title).slice(0, 120)}". ${had} is open in this outcome and already covers the cause, so line ${[t.line].flat().join(', ')} is linked to ${on[0]}.` } });
+      at.set(i, had);
+      continue;
+    }
+    const moved = later ? await moveLine(db, adapters, ticket.id, later, t.line) : null;
     if (moved) gone.push(moved.from);
     const id = await fileChild(db, adapters, ticket.id, { title: moved?.key ? withKey(t.title, moved.key) : t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.repo ? { repo: t.repo } : {}), ...(t.roles?.length ? { roles: t.roles } : {}), line: later ? moved?.line ?? null : t.line ?? null, key: `made:${run}:${i}`, ...([t.line].flat().some(n => fresh.has(n)) ? { session: true } : {}), ...(later ? { under: later } : {}) });
     if (later) db.addEntry({ ticket: ticket.id, kind: 'note', key: `later:${run}:${i}`, body: { text: `Filed ${id} under ${later}, which waits on this outcome${moved ? `, and moved the line "${moved.from.text}" there` : ''}.` } });

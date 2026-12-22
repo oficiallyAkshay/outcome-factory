@@ -21,6 +21,7 @@ import { delimiter, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { kindOf, noteOf, stepsOf, PICTURE } from './pr-kind.mjs';
+import { chromePath } from './chrome.mjs';
 
 export const WIDTHS = [1440, 1000, 700];
 export const MIN_TEXT_PX = 10;
@@ -189,15 +190,7 @@ export function cardFaults(f, width) {
   return faults;
 }
 
-// Finds Chrome: CHROME, the macOS app, or a Chrome or Chromium on the PATH.
-export function chromePath(env = process.env) {
-  if (env.CHROME) return env.CHROME;
-  const mac = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-  if (existsSync(mac)) return mac;
-  for (const dir of String(env.PATH ?? '').split(delimiter)) for (const name of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'])
-    if (dir && existsSync(join(dir, name))) return join(dir, name);
-  return null;
-}
+export { chromePath };
 
 // Headless Chrome driven over its debugging socket (Node's own WebSocket): load the page, then read measure() at each width.
 export async function render(html, steps, { chrome = chromePath(), widths = WIDTHS, actions = appActions().actions } = {}) {
