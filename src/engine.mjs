@@ -60,7 +60,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }) };
   const adapters = {
     tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: names }), ...a.tracker })
-      : a.tracker?.kind === 'github-issues' ? githubIssues({ ...(a.repos && { repos: names }), ...a.tracker })
+      : a.tracker?.kind === 'github-issues' ? githubIssues({ ...(a.repos && { repos: names }), ...(names?.length === 1 && { teamRepos: { [a.tracker.team ?? 'GH']: names[0] } }), ...a.tracker }) // one repository: a ticket with no repo: label is built there
       : a.tracker?.kind === 'jira' ? jira({ ...(a.repos && { repos: names }), ...a.tracker })
       : (!a.tracker || a.tracker.kind === 'local') && db ? local({ db, gateTitles: a.tracker?.gateTitles ?? [], ...(a.tracker?.parentJob && { parentJob: a.tracker.parentJob }), ...(a.tracker?.defaultJob && { defaultJob: a.tracker.defaultJob }) }) : null,
     github: github({ ...where, ...(a.github ?? {}), limits: lim }),

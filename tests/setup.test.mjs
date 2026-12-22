@@ -158,3 +158,14 @@ test('init and install leave a new factory with exactly one catch-all workstream
   const r = await install(src, { home: tmp('of-home-'), run: okRun, service: false });
   one(loadConfig(r.config).lanes);
 });
+
+test('doctor uses the GitHub CLI sign-in and passes only a private issues repository', async () => {
+  const src = configRepo();
+  const file = join(src, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), adapters: { tracker: { kind: 'github-issues', repo: 'o/r' } } }));
+  for (const isPrivate of [true, false]) {
+    const run = async (cmd, args) => (args?.[1] === 'token' ? 'tok\n' : args?.[0] === 'repo' ? JSON.stringify({ isPrivate }) : okRun(cmd, args));
+    const by = Object.fromEntries((await doctor(file, { run, env: { PATH: '/bin' }, node: '22.13.0', ...here })).lines.map(l => [l.name, l]));
+    assert.deepEqual([by['tracker key'].ok, by['tracker key'].detail, by['tracker repository'].ok], [true, 'the GitHub CLI sign-in found', isPrivate]);
+  }
+});

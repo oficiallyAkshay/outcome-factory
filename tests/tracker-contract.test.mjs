@@ -109,7 +109,7 @@ const ADAPTERS = [
       const api = fakeGithubIssues(), db = open(), clock = { t: 1_000 };
       const adapter = githubIssues({ apiKey: 'test-key', repo: 'o/r', team: 'GH', fetchImpl: api.fetchImpl, now: now ?? (() => clock.t), pushFrom: 'start', ...(states ? { states } : {}) });
       return { adapter, db, api, clock, statusOf: id => api.statusOf(id),
-        parent: async () => api.add({ title: 'Parent: a goal', labels: ['ready'] }) && `GH-${api.issues.length}`,
+        parent: async () => api.add({ title: 'Parent: a goal', labels: ['for-of'] }) && `GH-${api.issues.length}`,
         bodyOf: id => api.find(id).body, titleOf: id => api.find(id).title, commentsOf: id => api.find(id).comments.map(c => c.body),
         parentOf: id => { const p = api.find(id).parent; return p ? `GH-${p}` : null; },
         blockersOf: async id => (await adapter.pull()).find(e => e.ticket === id).payload.blockers };
@@ -198,7 +198,7 @@ for (const A of ADAPTERS) {
     const h = A.make(), parent = await h.parent();
     const a = await h.adapter.create({ title: 'A', parent, key: 'k:p1' });
     const other = h.api ? (A.name === 'linear' ? (await h.adapter.create({ title: 'Parent: other', teamFrom: 'T', key: 'seed:other' })).id
-      : A.name === 'jira' ? h.api.add({ summary: 'Parent: other', type: 'Epic' }).key : (h.api.add({ title: 'Parent: other', labels: ['ready'] }), `GH-${h.api.issues.length}`))
+      : A.name === 'jira' ? h.api.add({ summary: 'Parent: other', type: 'Epic' }).key : (h.api.add({ title: 'Parent: other', labels: ['for-of'] }), `GH-${h.api.issues.length}`))
       : (h.db.upsertTicket({ id: 'G-2', source: 'local', job: 'review', intent: 'open' }), 'G-2');
     await h.adapter.setParent(a.id, other);
     assert.equal(h.parentOf(a.id), other);

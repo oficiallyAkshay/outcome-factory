@@ -110,8 +110,16 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
 
   const tracker = cfg?.adapters.tracker;
   if (!tracker || tracker.kind === 'local') line('tracker key', true, 'local board: tickets live in the work database');
-  else {
-    const name = tracker.kind === 'github-issues' ? 'GITHUB_TOKEN' : `${tracker.kind.toUpperCase()}_API_KEY`;
+  else if (tracker.kind === 'github-issues') {
+    let key = tracker.apiKey || env.GITHUB_TOKEN, from = 'GITHUB_TOKEN';
+    if (!key) try { key = String(await run('gh', ['auth', 'token'])).trim(); from = 'the GitHub CLI sign-in'; } catch {}
+    line('tracker key', !!key, key ? `${from} found` : 'no GitHub sign-in found', 'run: gh auth login');
+    let seen = null;
+    try { seen = JSON.parse(String(await run('gh', ['repo', 'view', tracker.repo, '--json', 'isPrivate']))); } catch {}
+    line('tracker repository', seen?.isPrivate === true, !seen ? `${tracker.repo} cannot be read` : seen.isPrivate ? `${tracker.repo} is private` : `${tracker.repo} is not private`,
+      'name a private repository your GitHub sign-in can read in adapters.tracker.repo: anyone can write an issue on a public one');
+  } else {
+    const name = `${tracker.kind.toUpperCase()}_API_KEY`;
     let key = tracker.apiKey;
     key ||= env[name];
     line('tracker key', !!key, key ? `${name} found` : `${name} not found`, `export ${name}`);

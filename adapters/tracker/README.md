@@ -11,8 +11,8 @@ kept and pulled, never written over.
 database, `create` files `<parent>-<n>` under the parent, and `comment` keeps the text as a finding entry.
 A person adds a goal with `outcome-factory goal` or `POST /api/goals`.
 
-`linear.mjs` is the first outside adapter. `github-issues.mjs` (alpha) reads one GitHub repository's issues: only an open issue
-labeled `ready` starts, parents are sub-issues and blockers are issue dependencies; its setup page is
+`linear.mjs` is the first outside adapter. `github-issues.mjs` (alpha) reads one GitHub repository's issues: only an issue
+labeled `for-of` comes onto the board, parents are sub-issues and blockers are issue dependencies; its setup page is
 [docs/github-issues.md](../../docs/github-issues.md). `jira.mjs` (alpha) reads one Jira Cloud project: statuses map by their
 category, parents are the `parent` field and blockers are "Blocks" links; its setup page, with what is untested, is
 [docs/jira.md](../../docs/jira.md).

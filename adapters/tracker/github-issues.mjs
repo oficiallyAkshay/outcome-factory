@@ -1,8 +1,10 @@
-// The GitHub Issues tracker adapter: one repository's issues are the tickets. Only an open issue labeled `ready` (the
-// readyLabel option) starts; an open issue without it is held, and a closed one is done or cancelled by its close reason.
+// The GitHub Issues tracker adapter: one repository's issues are the tickets. Only an issue labeled `for-of` (the
+// readyLabel option) comes onto the board, with its sub-issues, which get the label too. Taking the label off an issue the
+// engine holds parks it, and a closed one is done or cancelled by its close reason.
 // Parents are sub-issues, blockers are issue dependencies ("blocked by"). Questions, answers and stop reasons are posted as
 // comments; a comment is never read as input. The interface is in README.md next to this file; what every tracker does the
 // same way is in core.mjs.
+import { execFileSync } from 'node:child_process';
 import { tickLine } from '../../src/stage.mjs';
 import { withAsked } from '../../src/roles.mjs';
 import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, limitedClient, pullChanged, wholeEvery, pushStages, isBacklog, statusView } from './core.mjs';
@@ -11,14 +13,16 @@ const API = 'https://api.github.com/graphql';
 export const MARKER = '[outcome-factory]';
 
 // GitHub has two states, open and closed, and a close reason. The adapter names five statuses from them: Ready (open,
-// labeled ready), Open (open, no label: parked like a Backlog, so an outcome there is a stop sign), Closed (completed),
+// labeled), Open (open, no label: parked like a Backlog, so an outcome there is a stop sign), Closed (completed),
 // Not planned and Duplicate. `states.in` and `states.out` in the config map these names like any tracker's.
+const ghToken = () => execFileSync('gh', ['auth', 'token'], { encoding: 'utf8' }).trim(); // the GitHub CLI's own sign-in
+
 const DEFAULT_STATES = { in: { ready: 'open', backlog: 'held', completed: 'done', canceled: 'stopped' },
   out: { ready: 'Ready', running: null, done: 'Closed', stopped: 'Not planned' } };
 
 export function githubIssues({
   apiKey = process.env.GITHUB_TOKEN, repo, team = 'GH', // repo: "owner/name"; team: the ticket id prefix (GH-12 is issue 12)
-  fetchImpl = fetch, readyLabel = 'ready',
+  fetchImpl = fetch, readyLabel = 'for-of', tokenImpl = ghToken,
   jobLabels = {}, defaultJob = 'build', parentJob = 'review',
   states = {}, pushFrom = 'now', repos = null, teamRepos = {}, // teamRepos[team]: the repository a ticket with no repo: label lands in
   skipTitles = [], gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(),
@@ -26,7 +30,10 @@ export function githubIssues({
   const [owner, name] = String(repo ?? '').split('/');
   const rules = ticketRules({ jobLabels, defaultJob, skipTitles, gateTitles, gateLabels });
   const map = statusMap(DEFAULT_STATES, states);
-  const call = limitedClient({ name: 'github-issues', url: API, headers: { authorization: `bearer ${apiKey}` }, fetchImpl, now, minRemaining,
+  let signedIn = null; // with no key set, the GitHub CLI's token, asked for again after ten minutes
+  const token = () => apiKey || (signedIn && now() - signedIn.at < 10 * 60_000 ? signedIn : (signedIn = { value: tokenImpl(), at: now() })).value;
+  const headers = { get authorization() { return `bearer ${token()}`; } };
+  const call = limitedClient({ name: 'github-issues', url: API, headers, fetchImpl, now, minRemaining,
     remainingHeader: 'x-ratelimit-remaining', resetHeader: 'x-ratelimit-reset', resetScale: 1000,
     isLimited: (r, j) => r.status === 429 || (r.status === 403 && r.headers?.get?.('x-ratelimit-remaining') === '0') || !!j.errors?.some(e => e.type === 'RATE_LIMITED'),
     errorsOf: j => j.errors?.map(e => e.message) ?? null });
@@ -36,7 +43,7 @@ export function githubIssues({
   const mark = key => `<!-- outcome-factory:${idOf(key)} -->`; // a comment's hidden mark: a repeat with the same key finds its own earlier one
 
   const FIELDS = `id number title body state stateReason createdAt updatedAt labels(first:50){nodes{name}}
-    parent{number repository{nameWithOwner}} subIssues(first:1){totalCount} blockedBy(first:50){nodes{number state}}`;
+    parent{number repository{nameWithOwner} labels(first:50){nodes{name}}} subIssues(first:100){totalCount nodes{number}} blockedBy(first:50){nodes{number state}}`;
   const ISSUES = `query($o:String!,$r:String!,$since:DateTime,$after:String){repository(owner:$o,name:$r){issues(first:100,after:$after,
     states:[OPEN,CLOSED],orderBy:{field:UPDATED_AT,direction:ASC},filterBy:{since:$since}){pageInfo{hasNextPage endCursor} nodes{${FIELDS}}}}}`;
   const ONE = `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){${FIELDS}}}}`;
@@ -48,7 +55,10 @@ export function githubIssues({
   const stateOf = i => i.state === 'CLOSED'
     ? (i.stateReason === 'NOT_PLANNED' ? { name: 'Not planned', type: 'canceled' } : i.stateReason === 'DUPLICATE' ? { name: 'Duplicate', type: 'canceled' } : { name: 'Closed', type: 'completed' })
     : labelsOf(i).includes(readyLabel) ? { name: 'Ready', type: 'ready' } : { name: 'Open', type: 'backlog' };
-  const parentOf = i => (i.parent && (!i.parent.repository || i.parent.repository.nameWithOwner === repo) ? idOfNum(i.parent.number) : null); // a parent in another repository is not read
+  const outside = new Set(); // parents with no label that the engine does not hold: their labeled sub-issues stand alone
+  const sameRepo = p => !!p && (!p.repository || p.repository.nameWithOwner === repo); // a parent in another repository is not read
+  const parentOf = i => (sameRepo(i.parent) && !outside.has(idOfNum(i.parent.number)) ? idOfNum(i.parent.number) : null);
+  const marked = i => !!i && labelsOf(i).includes(readyLabel);
 
   async function issue(id) { return (await gql(ONE, { n: numOf(id) }))?.repository?.issue ?? null; }
   async function nodeId(id) { const i = await issue(id); if (!i) throw new Error(`github-issues: no issue ${id} in ${repo}`); return i.id; }
@@ -86,17 +96,34 @@ export function githubIssues({
         outcome: parent ?? id, job, signed: i.state !== 'CLOSED' && isBacklog(state) && head /* an open outcome without the ready label holds its tree */, ...tail };
     },
     async pull(db) {
+      // The events of one issue the board takes in: a labeled one, a sub-issue of a labeled one, or one the engine holds.
+      const known = id => !!db?.ticket?.(id) || (db?.kv?.(`github-issues:hash:${id}`) ?? null) !== null; // read before, even if not applied yet
+      async function take(i, since) {
+        const id = idOfNum(i.number), held = known(id), up = sameRepo(i.parent) ? idOfNum(i.parent.number) : null;
+        const upIn = !!up && (marked(i.parent) || known(up));
+        if (up) outside[upIn ? 'delete' : 'add'](up);
+        if (!held) {
+          if (!marked(i) && !(up && marked(i.parent))) return null;
+          // A whole read leaves out an issue closed as not planned or duplicate that the engine never held.
+          if (!since && i.state === 'CLOSED' && i.stateReason !== 'COMPLETED') return null;
+          if (!marked(i) && i.state !== 'CLOSED') { await addLabels(i.id, [readyLabel]); i = { ...i, labels: { nodes: [...i.labels.nodes, { name: readyLabel }] } }; }
+        }
+        const events = [{ source: 'github-issues', type: 'ticket.upsert', ticket: id, payload: api.toTicket(i) }];
+        // Its sub-issues come in with it: none of them changed when the label went on their parent.
+        for (const c of marked(i) ? i.subIssues?.nodes ?? [] : []) {
+          if (known(idOfNum(c.number))) continue;
+          const child = await issue(idOfNum(c.number));
+          if (child) events.push(...await take(child, since) ?? []);
+        }
+        return events;
+      }
       const full = whole.due();
       return pullChanged({ db, name: 'github-issues', full,
         async page(since, after) {
           const got = (await gql(ISSUES, { since, after })).repository.issues;
           return { items: got.nodes, next: got.pageInfo.hasNextPage ? got.pageInfo.endCursor : null };
         },
-        // A whole read leaves out an issue closed as not planned or duplicate that the engine never held.
-        async visit(i, since) {
-          if (!since && i.state === 'CLOSED' && i.stateReason !== 'COMPLETED' && !db?.ticket?.(idOfNum(i.number))) return null;
-          return [{ source: 'github-issues', type: 'ticket.upsert', ticket: idOfNum(i.number), payload: api.toTicket(i) }];
-        },
+        visit: take,
         onCommit() { if (full) whole.done(); },
       });
     },

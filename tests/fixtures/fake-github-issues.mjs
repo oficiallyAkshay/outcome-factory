@@ -8,8 +8,8 @@ export function fakeGithubIssues({ repo = 'o/r' } = {}) {
   const labelName = id => labels.find(l => l.id === id).name;
   const touch = i => { i.updatedAt = at(); };
   const node = i => i && ({ id: i.id, number: i.number, title: i.title, body: i.body, state: i.state, stateReason: i.stateReason, createdAt: i.createdAt, updatedAt: i.updatedAt,
-    labels: { nodes: i.labels.map(name => ({ name })) }, parent: i.parent ? { number: i.parent, repository: { nameWithOwner: repo } } : null,
-    subIssues: { totalCount: issues.filter(c => c.parent === i.number).length },
+    labels: { nodes: i.labels.map(name => ({ name })) }, parent: i.parent ? { number: i.parent, repository: { nameWithOwner: repo }, labels: { nodes: find(i.parent).labels.map(name => ({ name })) } } : null,
+    subIssues: { totalCount: issues.filter(c => c.parent === i.number).length, nodes: issues.filter(c => c.parent === i.number).map(c => ({ number: c.number })) },
     blockedBy: { nodes: i.blockedBy.map(b => ({ number: b, state: find(b).state })) }, comments: { nodes: i.comments } });
   // add: an issue as a person files it on GitHub.
   function add({ title, body = null, labels: names = [], parent = null, state = 'OPEN', stateReason = null }) {
@@ -51,13 +51,13 @@ export function fakeGithubIssues({ repo = 'o/r' } = {}) {
     try { return new Response(JSON.stringify({ data: answer(query, variables) }), { status: 200, headers }); }
     catch (e) { return new Response(JSON.stringify({ errors: [{ message: e.message }] }), { status: 200, headers }); }
   };
-  // The adapter's status names: Ready (open, labeled ready), Open, Closed, Not planned, Duplicate.
-  const statusOf = x => { const i = find(x); return i.state === 'CLOSED' ? { NOT_PLANNED: 'Not planned', DUPLICATE: 'Duplicate' }[i.stateReason] ?? 'Closed' : i.labels.includes('ready') ? 'Ready' : 'Open'; };
+  // The adapter's status names: Ready (open, labeled for-of), Open, Closed, Not planned, Duplicate.
+  const statusOf = x => { const i = find(x); return i.state === 'CLOSED' ? { NOT_PLANNED: 'Not planned', DUPLICATE: 'Duplicate' }[i.stateReason] ?? 'Closed' : i.labels.includes('for-of') ? 'Ready' : 'Open'; };
   function setStatus(x, name) {
     const i = find(x);
     i.state = ['Ready', 'Open'].includes(name) ? 'OPEN' : 'CLOSED';
     i.stateReason = { Closed: 'COMPLETED', 'Not planned': 'NOT_PLANNED', Duplicate: 'DUPLICATE' }[name] ?? null;
-    i.labels = i.labels.filter(l => l !== 'ready').concat(name === 'Ready' ? ['ready'] : []);
+    i.labels = i.labels.filter(l => l !== 'for-of').concat(name === 'Ready' ? ['for-of'] : []);
     touch(i);
   }
   return { fetchImpl, calls, issues, find, add, statusOf, setStatus, limit: reset => { limitNext = { reset }; } };
