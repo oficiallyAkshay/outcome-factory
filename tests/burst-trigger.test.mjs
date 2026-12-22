@@ -1,4 +1,5 @@
-// A burst (adapters.agent.burst, src/burst.mjs): five runs in a row that end done on the other machine open one burst.
+// A burst (adapters.agent.burst, src/burst.mjs): open from the engine's first tick until endsAt, with no run count; the owner's
+// stop holds it closed until the owner starts it again.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -7,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { burstOf, burstTick, burstStreak, openBurst, closeBurst, cellStarted, FAR, SLOT, CELL, NO_CELL } from '../src/burst.mjs';
+import { burstOf, burstTick, burstStreak, burstStopped, openBurst, closeBurst, stopBurst, startBurst, cellStarted, FAR, SLOT } from '../src/burst.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -32,91 +33,101 @@ function rig(settings = {}) {
   return { db, burst, end, opened, at: v => { t = v; }, now: () => t };
 }
 
-test('five done remote runs in a row open one burst', () => {
+test('with a burst block and no finished run, the first tick opens one burst', () => {
   const r = rig();
-  r.db.kv('burst:at', `${r.now() - 1}:0`);
-  for (let i = 0; i < 4; i++) assert.equal(r.end(), null, `${i + 1} done runs open nothing`);
-  const b = r.end();
+  const b = burstTick(r.db, r.burst);
   assert.deepEqual({ state: b.state, cells: b.cells, running: b.running }, { state: 'starting', cells: 4, running: 0 });
   assert.equal(typeof b.openedAt, 'number');
+  assert.equal(r.db.runsEndedAfter(0, 0, 10).length, 0, 'no run has ended');
   assert.equal(r.opened().length, 1, 'the event burst-opened is raised once');
   assert.equal(r.opened()[0].payload.cells, 4);
-});
-
-test('a failed run between resets the count', () => {
-  const r = rig();
-  r.db.kv('burst:at', `${r.now() - 1}:0`);
-  for (let i = 0; i < 4; i++) r.end();
-  assert.equal(r.end({ state: 'failed' }), null);
-  for (let i = 0; i < 4; i++) assert.equal(r.end(), null, 'the count started again from 0');
-  assert.equal(r.end({ state: 'cancelled' }), null, 'a stopped run resets it too');
-  for (let i = 0; i < 4; i++) r.end();
-  assert.equal(r.end().state, 'starting');
-});
-
-test('a local run and a side job do not count', () => {
-  const r = rig();
-  r.db.kv('burst:at', `${r.now() - 1}:0`);
-  for (let i = 0; i < 4; i++) r.end();
-  assert.equal(r.end({ far: false }), null, 'a local run resets the count');
-  for (let i = 0; i < 4; i++) r.end();
-  assert.equal(r.end({ job: 'filing' }), null, 'a side job resets the count');
-  for (let i = 0; i < 4; i++) r.end();
-  // A run still working counts for nothing.
-  r.db.upsertTicket({ id: 'W-1', source: 'test', job: 'build', repo: 'priv' });
-  assert.ok(r.db.startRun({ id: 'W-1#1', ticket: 'W-1', job: 'build', lane: 'x', owner: 'me' }));
-  r.db.kv(`${FAR}W-1#1`, 1);
-  assert.equal(burstTick(r.db, r.burst), null);
-  assert.equal(r.end().state, 'starting');
-});
-
-test('a second five while a burst is open opens no second burst', () => {
-  const r = rig({ after: 2 });
-  r.db.kv('burst:at', `${r.now() - 1}:0`);
-  r.end();
-  const first = r.end();
-  for (let i = 0; i < 6; i++) assert.equal(r.end().id, first.id);
+  // Runs that end, well or not, open no second burst and close nothing.
+  for (const how of [{}, { state: 'failed' }, { far: false }, { job: 'filing' }, {}]) assert.equal(r.end(how).id, b.id);
   assert.equal(r.opened().length, 1);
+  // An `after` left in a block from an earlier version is not read.
+  assert.equal('after' in burstOf({ after: 5 }, r.now()), false);
 });
 
-test('a burst closes at endsAt and the count restarts at 0', () => {
-  const r = rig({ after: 2, endsAt: new Date(1e12 + 3_600_000).toISOString() });
-  r.db.kv('burst:at', `${r.now() - 1}:0`);
-  r.end(); r.end();
-  assert.ok(openBurst(r.db));
-  r.at(1e12 + 3_600_000);
-  assert.equal(burstTick(r.db, r.burst), null, 'at endsAt the burst closes');
-  assert.equal(r.db.kv('burst:count'), '0');
-  assert.equal(r.db.kvKeys('burst:row:').filter(k => r.db.event(`engine:burst-closed:${k.slice('burst:row:'.length)}`)).length, 1);
-  // The cell provider's close works the same way.
-  const s = rig({ after: 1 });
-  s.db.kv('burst:at', `${s.now() - 1}:0`);
-  s.end();
-  assert.ok(closeBurst(s.db, 'cells gone'));
-  assert.equal(openBurst(s.db), null);
-  assert.equal(s.end().state, 'starting', 'after a close the count starts again and a new burst may open');
-  assert.equal(s.opened().length, 2);
+test('a time with no cell does not close the burst', () => {
+  const r = rig({ idleMinutes: 20 });
+  const b = burstTick(r.db, r.burst);
+  r.at(b.openedAt + 20 * 60_000);
+  assert.equal(burstTick(r.db, r.burst).id, b.id, 'idleMinutes with no cell: still open');
+  r.at(b.openedAt + 48 * 3_600_000);
+  assert.equal(burstTick(r.db, r.burst).id, b.id, 'two days on: still the same burst');
+  assert.equal(r.db.alarms().length, 0);
+  // An alarm that an earlier version left for a burst with no cell goes when a cell starts.
+  r.db.alarm({ key: 'burst:no-cell', text: 'The burst closed: no cell started in 20 minutes' });
+  cellStarted(r.db);
+  assert.equal(openBurst(r.db).state, 'open');
+  assert.equal(r.db.alarms().length, 0);
 });
 
-test('a done build run with no pushed branch resets the count like a failed run', () => {
+test('the streak counts done remote runs in a row; a failed, stopped or local run, a side job and an unpushed build set it back', () => {
   const r = rig();
   r.db.kv('burst:at', `${r.now() - 1}:0`);
   for (let i = 0; i < 4; i++) r.end();
   assert.equal(burstStreak(r.db), 4);
-  assert.equal(r.end({ pushed: false }), null, 'a build that pushed nothing opens no burst');
-  assert.equal(burstStreak(r.db), 0);
-  for (let i = 0; i < 4; i++) assert.equal(r.end(), null, 'the count started again from 0');
-  assert.equal(r.end({ job: 'review' }).state, 'starting', 'a run of another job needs no push');
+  for (const how of [{ state: 'failed' }, { state: 'cancelled' }, { far: false }, { job: 'filing' }, { pushed: false }]) {
+    r.end();
+    assert.ok(burstStreak(r.db) >= 1);
+    r.end(how);
+    assert.equal(burstStreak(r.db), 0, JSON.stringify(how));
+  }
+  r.end({ job: 'review' });
+  assert.equal(burstStreak(r.db), 1, 'a run of another job needs no push');
+  // A run still working counts for nothing.
+  r.db.upsertTicket({ id: 'W-1', source: 'test', job: 'build', repo: 'priv' });
+  assert.ok(r.db.startRun({ id: 'W-1#1', ticket: 'W-1', job: 'build', lane: 'x', owner: 'me' }));
+  r.db.kv(`${FAR}W-1#1`, 1);
+  burstTick(r.db, r.burst);
+  assert.equal(burstStreak(r.db), 1);
 });
 
-test('status --json reports burst.streak, burst open or not', () => {
+test('a burst closes at endsAt and none opens after it', () => {
+  const r = rig({ endsAt: new Date(1e12 + 3_600_000).toISOString() });
+  assert.ok(burstTick(r.db, r.burst));
+  r.at(1e12 + 3_600_000);
+  assert.equal(burstTick(r.db, r.burst), null, 'at endsAt the burst closes');
+  assert.equal(r.db.kvKeys('burst:row:').filter(k => r.db.event(`engine:burst-closed:${k.slice('burst:row:'.length)}`)).length, 1);
+  assert.equal(r.end(), null, 'and no burst opens after it');
+  assert.equal(r.opened().length, 1);
+  // A burst that closes before endsAt and is not stopped opens again on the next tick.
+  const s = rig();
+  const first = burstTick(s.db, s.burst);
+  assert.ok(closeBurst(s.db, 'closed by an earlier version'));
+  s.at(s.now() + 1000);
+  assert.notEqual(burstTick(s.db, s.burst).id, first.id);
+});
+
+test('a stopped burst stays stopped until the owner starts it again', () => {
+  const r = rig();
+  const first = burstTick(r.db, r.burst);
+  assert.equal(stopBurst(r.db, 'by hand'), true);
+  assert.equal(openBurst(r.db), null);
+  assert.equal(burstStopped(r.db), 'by hand');
+  for (let i = 0; i < 6; i++) assert.equal(r.end(), null, 'no run opens it');
+  r.at(r.now() + 48 * 3_600_000);
+  assert.equal(burstTick(r.db, r.burst), null, 'and no time does');
+  assert.equal(stopBurst(r.db, 'by hand'), false, 'a second stop finds no burst open');
+  assert.equal(startBurst(r.db), true);
+  assert.equal(burstStopped(r.db), null);
+  const next = burstTick(r.db, r.burst);
+  assert.equal(next.state, 'starting');
+  assert.notEqual(next.id, first.id);
+  assert.equal(startBurst(r.db), false, 'a start with no stop changes nothing');
+  assert.equal(burstTick(r.db, r.burst).id, next.id);
+});
+
+test('status --json reports the open burst, why it is stopped, burst.streak and burst.cellDone', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   cpSync(join(root, 'template'), dir, { recursive: true });
   const f = join(dir, 'outcome-factory.json'), cfg = JSON.parse(readFileSync(f, 'utf8'));
-  cfg.adapters = { ...cfg.adapters, agent: { ...cfg.adapters?.agent, burst: { after: 3, endsAt: '2099-01-01T00:00:00Z' } } };
+  cfg.adapters = { ...cfg.adapters, agent: { ...cfg.adapters?.agent, burst: { endsAt: '2099-01-01T00:00:00Z' } } };
   writeFileSync(f, JSON.stringify(cfg));
   mkdirSync(join(dir, 'state'), { recursive: true });
   const status = () => JSON.parse(execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'status', '--json'], { cwd: dir, encoding: 'utf8', env: { ...process.env, OF_HOME: join(dir, 'home') } })).burst;
+  const text = () => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'status'], { cwd: dir, encoding: 'utf8', env: { ...process.env, OF_HOME: join(dir, 'home') } });
   let t = Date.now(), n = 0;
   let db = open(join(dir, 'state/work.db'), { now: () => t });
   const settings = burstOf(cfg.adapters.agent.burst, t);
@@ -132,13 +143,22 @@ test('status --json reports burst.streak, burst open or not', () => {
   };
   end(); end();
   db.raw.close();
-  assert.deepEqual(status(), { streak: 2, open: null, cellDone: { count: 0, last: [] } }, 'reported with no burst open');
+  const first = status();
+  assert.deepEqual({ ...first, open: first.open.state }, { streak: 2, open: 'starting', stopped: null, cellDone: { count: 0, last: [] } });
+  assert.equal('count' in first || 'after' in first, false, 'no count of runs is reported');
   db = open(join(dir, 'state/work.db'), { now: () => t });
+  stopBurst(db, 'by hand');
   for (let i = 0; i < 4; i++) end();
   db.raw.close();
   const s = status();
-  assert.equal(s.streak, 6, 'a burst opening does not set the streak back');
-  assert.equal(s.open.state, 'starting');
+  assert.deepEqual([s.streak, s.open, s.stopped], [6, null, 'by hand'], 'a stopped burst names why');
+  assert.match(text(), /burst: stopped \(by hand\); outcome-factory burst start starts it again\nburst streak: 6 remote runs in a row ended done/);
+  db = open(join(dir, 'state/work.db'), { now: () => t });
+  startBurst(db);
+  burstTick(db, settings);
+  db.raw.close();
+  assert.match(text(), /burst starting: 4 cells asked, 0 running/);
+  assert.doesNotMatch(text(), /done remote runs in a row/);
   // A run that ended done on a burst cell shows in cellDone, with its id.
   db = open(join(dir, 'state/work.db'), { now: () => t });
   db.upsertTicket({ id: 'C-1', source: 'test', job: 'review', repo: 'priv' });
@@ -148,31 +168,5 @@ test('status --json reports burst.streak, burst open or not', () => {
   burstTick(db, settings);
   db.raw.close();
   assert.deepEqual(status().cellDone, { count: 1, last: ['C-1#1'] });
-  const text = execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'status'], { cwd: dir, encoding: 'utf8', env: { ...process.env, OF_HOME: join(dir, 'home') } });
-  assert.match(text, /burst cells: 1 runs ended done on a burst cell \(last C-1#1\)/);
-});
-
-test('a burst that stays starting with no cell closes after idleMinutes, with one alarm', () => {
-  const r = rig({ after: 1, idleMinutes: 20 });
-  r.db.kv('burst:at', `${r.now() - 1}:0`);
-  const b = r.end();
-  r.at(b.openedAt + 19 * 60_000);
-  assert.equal(burstTick(r.db, r.burst)?.id, b.id, 'not yet 20 minutes');
-  r.at(b.openedAt + 20 * 60_000);
-  assert.equal(burstTick(r.db, r.burst), null, 'closed');
-  assert.equal(JSON.parse(r.db.kv(`burst:row:${b.id}`)).why, 'no cell started in 20 minutes');
-  const alarm = r.db.alarms().find(a => a.key === NO_CELL);
-  assert.match(alarm.text, new RegExp(`The burst ${b.id} closed: no cell started in 20 minutes`));
-  // The count runs again: the next done remote run opens a new burst.
-  assert.notEqual(r.end().id, b.id);
-  // A burst with a cell record, or one whose cell started, is not closed by this rule; a started cell clears the alarm.
-  const n = openBurst(r.db);
-  r.db.kv(`${CELL}cell-a`, JSON.stringify({ id: 'cell-a', state: 'starting' }));
-  r.at(n.openedAt + 60 * 60_000);
-  assert.equal(burstTick(r.db, r.burst)?.id, n.id);
-  cellStarted(r.db);
-  assert.equal(openBurst(r.db).state, 'open');
-  assert.equal(r.db.alarms().some(a => a.key === NO_CELL), false);
-  r.db.kvDelete(`${CELL}cell-a`);
-  assert.equal(burstTick(r.db, r.burst)?.id, n.id, 'an open burst closes only when the provider stops its last cell');
+  assert.match(text(), /burst cells: 1 runs ended done on a burst cell \(last C-1#1\)/);
 });

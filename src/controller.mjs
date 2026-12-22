@@ -703,7 +703,7 @@ export function createController(db, cfg) {
     // Each outcome with due proofs gets one proof check run in its work stream, ahead of the builds that wait for the same slot
     // (src/proof-read.mjs). A paused stream skips them; a busy machine or a full stream keeps them pending.
     try { started += startProofChecks(load?.busy || !!room || outage); } catch (e) { log(`proof checks not started: ${e.message ?? e}`); }
-    // Runs that ended done on the other machine, in a row, open a burst of more cells (src/burst.mjs).
+    // With a burst block the burst is open until endsAt, unless the owner or the cost cap stopped it (src/burst.mjs).
     try { burstTick(db, adapters.agent?.burst); } catch (e) { log(`burst not counted: ${e.message ?? e}`); }
     // The burst's Railway cells start, stop and go down on demand (adapters/agent/railway.mjs).
     if (adapters.agent?.cells) { try { await bound(adapters.agent.cells.tick(db, adapters.agent.burst)); } catch (e) { log(`burst cells not checked: ${e.message ?? e}`); } }

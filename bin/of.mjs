@@ -16,7 +16,7 @@ import { createController, verdictFiles } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { createMeters } from '../src/meters.mjs';
 import { schedule, noLineStatus } from '../src/router.mjs';
-import { openBurst, closeBurst, burstOf, burstCount, burstStreak, burstDone } from '../src/burst.mjs';
+import { openBurst, stopBurst, startBurst, burstStopped, burstOf, burstStreak, burstDone } from '../src/burst.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { opReader } from '../src/secrets.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
@@ -154,7 +154,7 @@ const servingApi = async (method, path, body) => {
   return answer;
 };
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof scenarios | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof scenarios | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -466,19 +466,30 @@ const commands = {
     const failing = Object.entries(tracker ?? {}).filter(([, v]) => v.error).map(([c, v]) => `tracker ${c} failing x${v.failures}: ${v.error} (last ok ${v.ok ? new Date(v.ok).toISOString() : 'never'})`);
     const faults = engineFaults(cfg.db), age = tickAge(db);
     const line = engine ? `engine ${engine.url} pid ${engine.pid} version ${engine.version} since ${engine.startedAt}` : 'engine not running';
-    // A burst of more cells (adapters.agent.burst, src/burst.mjs): the open one, or how far the count has come, and the streak of
-    // production remote runs in a row that ended well, burst open or not, and the runs that ended done on a burst cell
-    // ({ streak, open, cellDone: { count, last } } in --json).
-    const burstOn = !!cfg.adapters?.agent?.burst, shown = burstOn ? openBurst(db) : null, burst = burstOn ? { streak: burstStreak(db), open: shown, cellDone: burstDone(db) } : null;
+    // A burst of more cells (adapters.agent.burst, src/burst.mjs): the open one, or why it is stopped, and the streak of
+    // production remote runs in a row that ended well, and the runs that ended done on a burst cell
+    // ({ streak, open, stopped, cellDone: { count, last } } in --json).
+    const burstOn = !!cfg.adapters?.agent?.burst, shown = burstOn ? openBurst(db) : null, burst = burstOn ? { streak: burstStreak(db), open: shown, stopped: burstStopped(db), cellDone: burstDone(db) } : null;
     const burstLine = !burstOn ? [] : [shown ? `burst ${shown.state}: ${shown.cells} cells asked, ${shown.running} running, opened ${new Date(shown.openedAt).toISOString()}`
-      : `burst: none open, ${burstCount(db)} of ${cfg.adapters.agent.burst.after ?? 5} done remote runs in a row`, `burst streak: ${burst.streak} remote runs in a row ended done`, `burst cells: ${burst.cellDone.count} runs ended done on a burst cell${burst.cellDone.last.length ? ` (last ${burst.cellDone.last.at(-1)})` : ''}`];
+      : burst.stopped ? `burst: stopped (${burst.stopped}); outcome-factory burst start starts it again` : 'burst: none open', `burst streak: ${burst.streak} remote runs in a row ended done`, `burst cells: ${burst.cellDone.count} runs ended done on a burst cell${burst.cellDone.last.length ? ` (last ${burst.cellDone.last.at(-1)})` : ''}`];
     console.log(o.json ? JSON.stringify({ engine, paused: cfg.paused, stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, noLine, ...(tracker && { tracker }), ...(burstOn && { burst }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${total} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...(cfg.paused ? ['paused: no job starts until the pause is lifted'] : []), ...failing, ...faults.map(f => `fault: ${f}`), ...burstLine, ...noLine].join('\n'));
   },
   // The owner's off switch for a burst (docs/reference/burst.md): the open burst closes and every Railway cell stops now, a busy one
   // too, each stop confirmed with Railway. The serving engine does it; with none serving it is done here, and the token is read
-  // from the vault as the engine reads it. Exit 1 when a cell is not confirmed gone.
+  // from the vault as the engine reads it. Exit 1 when a cell is not confirmed gone. No burst opens until `burst start`.
   async burst([sub]) {
-    if (sub !== 'stop') return console.log('usage: burst stop');
+    if (sub === 'start') {
+      let r;
+      try { r = await toEngine('/api/burst/start'); } catch (e) { console.error(e.message); process.exit(1); }
+      if (!r) {
+        const cfg = loadConfig(o.config);
+        if (!cfg.adapters?.agent?.burst) { console.error('there is no burst block (adapters.agent.burst)'); process.exit(1); }
+        const db = open(cfg.db);
+        try { r = { started: startBurst(db) }; } finally { db.close(); }
+      }
+      return console.log(r.started ? 'the burst starts again on the next tick' : 'the burst was not stopped');
+    }
+    if (sub !== 'stop') return console.log('usage: burst stop | burst start');
     let r;
     try { r = await toEngine('/api/burst/stop'); } catch (e) { console.error(e.message); process.exit(1); }
     if (!r) {
@@ -487,11 +498,11 @@ const commands = {
       const db = open(cfg.db);
       try {
         r = burst.railway ? await railwayCells({ settings: burst.railway, vaults: a.secretVaults ?? [], reader: opReader({ run: runTree }), log: t => console.log(t) }).stopNow(db, 'by hand')
-          : { closed: closeBurst(db, 'by hand'), cells: [] };
+          : { closed: stopBurst(db, 'by hand'), cells: [] };
       } finally { db.close(); }
     }
     const left = r.cells.filter(c => !c.gone);
-    console.log([r.closed ? 'the burst is closed' : 'no burst was open', `${r.cells.length - left.length} of ${r.cells.length} cell${r.cells.length === 1 ? '' : 's'} confirmed gone by Railway`,
+    console.log([r.closed ? 'the burst is closed; outcome-factory burst start starts it again' : 'no burst was open', `${r.cells.length - left.length} of ${r.cells.length} cell${r.cells.length === 1 ? '' : 's'} confirmed gone by Railway`,
       ...left.map(c => `cell ${c.id} is NOT confirmed gone: it may still cost money; check the Railway project (the engine asks again on each tick)`)].join('\n'));
     if (left.length) process.exitCode = 1;
   },

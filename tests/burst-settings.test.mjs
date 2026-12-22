@@ -11,9 +11,9 @@ import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 
 const now = Date.parse('2026-12-22T12:00:00Z');
 
-test('a bad `after`, `cells` over `maxCells`, or a past `endsAt` is refused with its field name', () => {
-  assert.deepEqual(burstOf({}, now), { after: 5, cells: 4, maxCells: 4, idleMinutes: 20, maxDollarsPerHour: 5, dollarsPerCellHour: 0.11, endsAt: Date.parse('2027-01-03T19:00:00-05:00') });
-  for (const after of [0, 2.5, '5', -1]) assert.throws(() => burstOf({ after }, now), /adapters\.agent\.burst\.after must be a whole number/);
+test('`cells` over `maxCells`, a bad number or a past `endsAt` is refused with its field name', () => {
+  assert.deepEqual(burstOf({}, now), { cells: 4, maxCells: 4, idleMinutes: 20, maxDollarsPerHour: 5, dollarsPerCellHour: 0.11, endsAt: Date.parse('2027-01-03T19:00:00-05:00') });
+  for (const cells of [0, 2.5, '4', -1]) assert.throws(() => burstOf({ cells }, now), /adapters\.agent\.burst\.cells must be a whole number/);
   assert.throws(() => burstOf({ cells: 5 }, now), /adapters\.agent\.burst\.cells \(5\) is over adapters\.agent\.burst\.maxCells \(4\)/);
   assert.throws(() => burstOf({ cells: 4, maxCells: 3 }, now), /burst\.cells/);
   assert.throws(() => burstOf({ endsAt: '2026-12-01T00:00:00Z' }, now), /adapters\.agent\.burst\.endsAt .* is in the past/);
@@ -26,7 +26,8 @@ test('the live settings file passes the settings check', () => {
   // docs/reference/burst-live.json: the burst block of the live engine, without the Railway ids (they stay in the engine's own config).
   const live = JSON.parse(readFileSync(new URL('../docs/reference/burst-live.json', import.meta.url), 'utf8'));
   const s = burstOf(live, now);
-  assert.deepEqual([s.after, s.cells, s.maxCells, s.idleMinutes], [5, 4, 4, 20]);
+  assert.equal('after' in live, false, 'no run count opens the burst');
+  assert.deepEqual([s.cells, s.maxCells, s.idleMinutes], [4, 4, 20]);
   assert.equal(new Date(s.endsAt).toISOString(), '2027-01-04T00:00:00.000Z', 'Jan 3, 7 PM Eastern');
   // The cap is the price of every cell running for one hour, and no more than a cent above it.
   const full = s.maxCells * s.dollarsPerCellHour;
@@ -34,8 +35,10 @@ test('the live settings file passes the settings check', () => {
   // The config check takes the same block with its Railway part: the engine starts with it.
   assert.doesNotThrow(() => assertValid('config', { adapters: { agent: { secretVaults: ['Builds'], burst: { ...live, railway: RAILWAY } } } }));
   assert.equal(burstOf({ ...live, railway: RAILWAY }, now).railway.service, 'svc-template');
-  // The rehearsal settings pass too: 2 cells after 1 run, $1 an hour.
-  assert.deepEqual((({ after, cells, maxDollarsPerHour }) => [after, cells, maxDollarsPerHour])(burstOf({ ...live, after: 1, cells: 2, maxDollarsPerHour: 1 }, now)), [1, 2, 1]);
+  // The rehearsal settings pass too: 2 cells, $1 an hour. A config that still holds `after` from an earlier version starts too.
+  assert.deepEqual((({ cells, maxDollarsPerHour }) => [cells, maxDollarsPerHour])(burstOf({ ...live, cells: 2, maxDollarsPerHour: 1 }, now)), [2, 1]);
+  assert.doesNotThrow(() => assertValid('config', { adapters: { agent: { burst: { ...live, after: 5 } } } }));
+  assert.doesNotThrow(() => burstOf({ ...live, after: 5 }, now));
 });
 
 test('no `burst` block leaves placeRun and cellView unchanged', () => {
@@ -54,7 +57,7 @@ test('no `burst` block leaves placeRun and cellView unchanged', () => {
   assert.deepEqual(cellView(db, { remote, total, burst: null }), before, 'the cell view has no burst field');
   assert.equal('burst' in cellView(db, { remote, total }), false);
   assert.equal(placeRun(db, db.ticket('P1'), { remote, total }), 'remote');
-  // With a block, the cell view shows the burst (none open yet).
+  // With a block, the cell view shows the burst (none open before the first tick).
   assert.equal(cellView(db, { remote, total, burst: burstOf({}, now) }).burst, null);
 });
 

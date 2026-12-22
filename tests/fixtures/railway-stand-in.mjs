@@ -5,7 +5,7 @@
 // removes nothing), `echo` (every answer is an error that quotes the Authorization header back), `lag` (list calls before a copy shows).
 import { createServer } from 'node:http';
 import { open } from '../../src/db.mjs';
-import { openBurst, burstOf, burstTick, FAR } from '../../src/burst.mjs';
+import { openBurst, burstOf, burstTick } from '../../src/burst.mjs';
 
 export async function standIn() {
   const s = { services: new Map(), calls: [], auth: new Set(), slow: false, keep: false, echo: false, lag: 0, n: 0, pending: [] };
@@ -52,20 +52,14 @@ export async function standIn() {
 export const TOKEN = 'made-up-railway-token-0001';
 export const RAILWAY = { project: 'proj-1', environment: 'env-1', service: 'svc-template', token: { vault: 'Builds', item: 'Railway', field: 'token' } };
 
-// A database with a clock the test moves, and a burst opened the way the engine opens one: one remote run that ended done.
+// A database with a clock the test moves, and a burst opened the way the engine opens one: on its first tick, with no finished run.
 // `file`: a database on disk, for a test that hands it to another process.
 export function world(extra = {}, file = ':memory:') {
   let clock = Date.parse('2026-12-22T12:00:00Z');
   const db = open(file, { now: () => clock });
-  const burst = burstOf({ after: 1, railway: RAILWAY, ...extra }, clock);
+  const burst = burstOf({ railway: RAILWAY, ...extra }, clock);
   burstTick(db, burst);
   clock += 1000;
-  db.upsertTicket({ id: 'W0', source: 'test', job: 'review', repo: 'priv' });
-  db.startRun({ id: 'W0#1', ticket: 'W0', job: 'review', lane: 'x', owner: 'me' });
-  db.kv(`${FAR}W0#1`, 1);
-  db.moveRun('W0#1', ['running'], 'done');
-  clock += 1000;
-  burstTick(db, burst);
   if (!openBurst(db)) throw new Error('the burst did not open');
   return { db, burst, tick: ms => { clock += ms; }, now: () => clock };
 }

@@ -1,17 +1,19 @@
-// Burst cells on Railway (adapters.agent.burst.railway): while a burst is open (src/burst.mjs), each tick starts, watches and stops
+// Burst cells on Railway (adapters.agent.burst.railway): while the burst is open (src/burst.mjs: from the engine's first tick until
+// endsAt, unless it is stopped), each tick starts, watches and stops
 // Railway instances of one service, through Railway's GraphQL API. Each instance that is up is one slot of the third place, `burst`
 // (src/place.mjs). Cells are on demand: a cell starts only when a ticket waits for one (burst:want, written by the controller), and
 // never more than the limit (the app's, else burst.cells) or maxCells at once, whatever asks. The stop rules, on every tick:
 //   - a cell that held no run for idleMinutes stops; with nothing running or waiting no instance stays up;
-//   - every cell stops at endsAt, and when the burst closes for any reason; the burst closes when its last cell stops and none
-//     is starting, with that stop's reason, so the count of remote runs in a row runs again (src/burst.mjs);
+//   - every cell stops at endsAt, and when the burst closes for any reason; the burst stays open when its last cell stops, so
+//     the next ticket that waits starts the next cell;
 //   - the burst stops when the cost of one hour (the cell-hours of that hour x dollarsPerCellHour) passes maxDollarsPerHour; the
-//     hours are counted from the first cell-time of the burst, and each one starts again from $0;
+//     hours are counted from the first cell-time of the burst, and each one starts again from $0; it then stays stopped, with
+//     one alarm, until the owner starts it again (`outcome-factory burst start`);
 //   - a cell not up within upMinutes (default 10) of its start is dropped, and the burst goes on with the rest;
 //   - a cell that goes down while it holds a run is not used again: the run goes back to the queue (src/place.mjs farLost).
 // A stop asks Railway to remove the instance, then reads the project to confirm it is gone; one that is not gone raises one alarm and
 // is asked again on each tick. The owner's off switch (`outcome-factory burst stop`, POST /api/burst/stop) is stopNow: it closes
-// the burst and stops every cell at once, a busy one too. The token is read from the vault (src/secrets.mjs) and masked in every
+// the burst and stops every cell at once, a busy one too, and no burst opens until the owner starts it again. The token is read from the vault (src/secrets.mjs) and masked in every
 // text that leaves.
 // Railway's live answers (read 2026-12-22): serviceDuplicate answers with the template's own id, and the copy shows in the project
 // a few seconds later, with no address and, when the template was deployed by an upload, no code. So a start reads the project
@@ -22,7 +24,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { guardedReader, mask } from '../../src/secrets.mjs';
 import { runTree } from '../exec.mjs';
-import { openBurst, closeBurst, cellStarted, CELL, WANT, LOST, JOB } from '../../src/burst.mjs';
+import { openBurst, closeBurst, stopBurst, cellStarted, CELL, WANT, LOST, JOB, COST } from '../../src/burst.mjs';
 import { burstCells, limitOf, jobLeft } from './cells.mjs';
 import { PLACE } from './remote.mjs';
 
@@ -136,9 +138,9 @@ const runsOn = db => new Map(db.runsIn('running').map(r => [String(db.kv(`${PLAC
 
 // The owner's off switch: the open burst closes and every cell stops now, each stop confirmed with Railway. A run a cell held goes
 // back to the queue (src/place.mjs farLost). Returns { closed, cells: [{ id, gone }] }; a cell not confirmed gone has its alarm, and
-// the tick asks again. A new burst can open after `after` more runs in a row.
+// the tick asks again. No burst opens until the owner starts it again (src/burst.mjs startBurst).
 export async function stopNow(db, { api, say = () => {} }, why = 'by hand') {
-  const closed = closeBurst(db, why), held = runsOn(db), cells = [];
+  const closed = stopBurst(db, why), held = runsOn(db), cells = [];
   for (const c of burstCells(db)) {
     const run = held.get(c.id);
     if (run) { db.kvDelete(`${PLACE}${run}`); db.kv(`${LOST}${run}`, c.id); }
@@ -152,8 +154,7 @@ export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_
   const b = openBurst(db), now = db.now();
   const runOn = runsOn(db);
   const all = () => burstCells(db);
-  let last = null; // the reason of the last stop this tick
-  const halt = async (c, why) => { last = why; return stop(db, api, c, why, say); };
+  const halt = (c, why) => stop(db, api, c, why, say);
   // A cell that was told to stop and is not gone yet is asked again. A record that names the template is dropped at once, whatever
   // its state: an up one would take a run onto the template service and count its cost.
   for (const c of all().filter(c => c.id === api.template || c.state === 'stopping' || c.state === 'leaked' || c.state === 'dead')) await halt(c, c.why ?? 'stopped');
@@ -172,7 +173,9 @@ export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_
   if (now >= burst.endsAt) { await stopAll('endsAt'); closeBurst(db, 'endsAt'); return; }
   if (dollars > burst.maxDollarsPerHour) {
     say(`burst ${b.id} stops: its cost this hour (${dollars.toFixed(2)}) passed maxDollarsPerHour (${burst.maxDollarsPerHour})`);
-    await stopAll('cost'); closeBurst(db, 'cost'); return;
+    await stopAll('cost'); stopBurst(db, 'cost');
+    db.alarm({ key: COST, text: `The burst ${b.id} stopped: its cost in one hour ($${dollars.toFixed(2)}) passed maxDollarsPerHour ($${burst.maxDollarsPerHour}). No Railway cell starts until you start it again: outcome-factory burst start.` });
+    return;
   }
   // Each cell's health: a starting cell that is up becomes a slot; one not up in time is dropped; an up cell that went down is
   // never used again, and its run goes back to the queue.
@@ -218,11 +221,5 @@ export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_
     save(db, { id, state: 'starting', url: null, startedAt: now, upAt: null, idleSince: null, run: null });
     cellStarted(db);
     say(`burst cell ${id} starting`);
-  }
-  // A burst that had a cell and has none up or starting now is over: it closes with the reason of its last stop.
-  if (openBurst(db)?.state === 'open' && !all().some(c => c.state === 'up' || c.state === 'starting')) {
-    const why = `its last cell stopped (${last ?? 'gone'})`;
-    closeBurst(db, why);
-    say(`burst ${b.id} closed: ${why}`);
   }
 }

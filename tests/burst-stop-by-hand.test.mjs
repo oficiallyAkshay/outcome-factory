@@ -1,5 +1,6 @@
 // The owner's off switch for a burst: `outcome-factory burst stop` (bin/of.mjs) and POST /api/burst/stop close the open burst and
-// stop every Railway cell at once, a busy one too, each stop confirmed with Railway (adapters/agent/railway.mjs stopNow).
+// stop every Railway cell at once, a busy one too, each stop confirmed with Railway (adapters/agent/railway.mjs stopNow). The burst
+// then stays stopped until `outcome-factory burst start` (POST /api/burst/start).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -10,7 +11,7 @@ import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { burstCells, takeCell } from '../src/place.mjs';
-import { openBurst, WANT, LOST } from '../src/burst.mjs';
+import { openBurst, burstTick, burstStopped, burstOf, WANT, LOST } from '../src/burst.mjs';
 import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 import { standIn, world, TOKEN, RAILWAY } from './fixtures/railway-stand-in.mjs';
 
@@ -58,7 +59,7 @@ test('`outcome-factory burst stop` stops every cell and closes the burst', async
   try {
     const r = await f.cli('burst', 'stop');
     assert.equal(r.status, 0, r.err + r.out);
-    assert.match(r.out, /the burst is closed\n2 of 2 cells confirmed gone by Railway/);
+    assert.match(r.out, /the burst is closed; outcome-factory burst start starts it again\n2 of 2 cells confirmed gone by Railway/);
     assert.equal(s.services.size, 0, 'Railway holds no instance');
     assert.equal(s.ops('cellStop'), 2);
     assert.deepEqual([...s.auth], [`Bearer ${TOKEN}`], 'the token came from the vault');
@@ -76,6 +77,14 @@ test('`outcome-factory burst stop` stops every cell and closes the burst', async
     assert.equal(again.status, 0);
     assert.match(again.out, /no burst was open\n0 of 0 cells confirmed gone/);
     assert.equal(s.ops('cellStop'), 2);
+    // The burst stays stopped on the engine's next ticks, until `burst start`.
+    const settings = burstOf({ railway: { ...RAILWAY, api: s.url } }), ticked = () => { const d = f.db(); try { return burstTick(d, settings); } finally { d.close(); } };
+    assert.equal(ticked(), null, 'a tick opens no burst');
+    const start = await f.cli('burst', 'start');
+    assert.equal(start.status, 0, start.err + start.out);
+    assert.match(start.out, /the burst starts again on the next tick/);
+    assert.equal(ticked().state, 'starting');
+    assert.match((await f.cli('burst', 'start')).out, /the burst was not stopped/);
   } finally { await s.close(); rmSync(f.dir, { recursive: true, force: true }); }
 });
 
@@ -85,7 +94,7 @@ test('a cell Railway does not confirm gone is named, with exit 1 and its alarm',
     s.keep = true;
     const r = await f.cli('burst', 'stop');
     assert.equal(r.status, 1, r.err + r.out);
-    assert.match(r.out, /the burst is closed\n0 of 2 cells confirmed gone by Railway\ncell svc-1 is NOT confirmed gone[^\n]*\ncell svc-2 is NOT confirmed gone/);
+    assert.match(r.out, /the burst is closed[^\n]*\n0 of 2 cells confirmed gone by Railway\ncell svc-1 is NOT confirmed gone[^\n]*\ncell svc-2 is NOT confirmed gone/);
     const db = f.db();
     try {
       assert.equal(openBurst(db), null, 'the burst is closed all the same');
@@ -94,13 +103,13 @@ test('a cell Railway does not confirm gone is named, with exit 1 and its alarm',
   } finally { await s.close(); rmSync(f.dir, { recursive: true, force: true }); }
 });
 
-test('POST /api/burst/stop does the same in the serving engine, and answers 409 with no burst block', async () => {
+test('POST /api/burst/stop does the same in the serving engine, POST /api/burst/start starts it again, and both answer 409 with no burst block', async () => {
   const s = await standIn();
   const w = world(), cells = await twoCells(w, s), remote = remoteOf({ cmd: ['runner'], slots: 1, repos: ['priv'] });
   const srv = createApi(w.db, { slots: 2, token: '', agent: { remoteSlots: remote, burst: w.burst, cells } }).listen(0, '127.0.0.1');
   const bare = createApi(w.db, { slots: 2, token: '', agent: { remoteSlots: remote } }).listen(0, '127.0.0.1');
   await Promise.all([srv, bare].map(x => new Promise(r => x.once('listening', r))));
-  const post = x => fetch(`http://127.0.0.1:${x.address().port}/api/burst/stop`, { method: 'POST' });
+  const post = (x, what = 'stop') => fetch(`http://127.0.0.1:${x.address().port}/api/burst/${what}`, { method: 'POST' });
   try {
     assert.equal((await post(bare)).status, 409);
     assert.equal(s.services.size, 2, 'nothing stopped');
@@ -110,5 +119,16 @@ test('POST /api/burst/stop does the same in the serving engine, and answers 409 
     assert.equal(s.services.size, 0);
     assert.equal(openBurst(w.db), null);
     assert.deepEqual(await (await post(srv)).json(), { closed: false, cells: [] });
+    assert.equal(burstTick(w.db, w.burst), null, 'stopped: the next tick opens no burst');
+    w.db.kv(WANT, 1);
+    await cells.tick(w.db, w.burst);
+    assert.equal(s.services.size, 0, 'and a ticket that waits starts no cell');
+    assert.equal((await post(bare, 'start')).status, 409);
+    assert.deepEqual(await (await post(srv, 'start')).json(), { started: true });
+    assert.equal(burstStopped(w.db), null);
+    assert.equal(burstTick(w.db, w.burst).state, 'starting');
+    await cells.tick(w.db, w.burst);
+    assert.equal(s.services.size, 1, 'started again: the ticket that waits gets its cell');
+    assert.deepEqual(await (await post(srv, 'start')).json(), { started: false });
   } finally { srv.close(); bare.close(); await s.close(); }
 });
