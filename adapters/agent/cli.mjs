@@ -116,8 +116,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
   const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}) }) : null;
 
-  // Remote slots (./remote.mjs): the settings, and this repository's name on the other machine (its GitHub name, else its folder's).
-  const far = remoteOf(cfg.remoteSlots), farName = cfg.remoteName ?? (repo ? basename(repo) : null);
+  // Remote slots (./remote.mjs): the settings. The repository's name on the other machine is the last part of its remote's address.
+  const far = remoteOf(cfg.remoteSlots);
+  const farName = async dir => basename(String(await farGit(dir, 'remote', 'get-url', remote ?? 'origin')).trim()).replace(/\.git$/, '');
   const farGit = (dir, ...a) => run('git', ['-C', dir, ...a], { timeout: policy.pushTimeout });
   // The worktree and the ticket branch on the remote hold the same commit: what the other machine pushed comes in (fast-forward
   // only), and with `push` what only this machine has goes out. Histories that parted stop the step.
@@ -157,7 +158,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     if (away) {
       // The other machine's own login and model defaults serve the step; a model the step names goes with it.
       const model = step.model ?? cfg.models?.[purpose] ?? cfg.model;
-      const text = await remoteCall({ cmd: far.cmd, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, permissionMode: set('permissionMode'), caller: away.caller, signal, onNote: onAct });
+      const text = await remoteCall({ cmd: far.cmd, cwd: dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, permissionMode: set('permissionMode'), caller: away.caller, signal, onNote: onAct });
       return { text, raw: text };
     }
     const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model, resume });
@@ -220,8 +221,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const secrets = await secretEnv(step.secrets, { vaults: cfg.secretVaults ?? [], reader: secretReader });
       // A run the engine placed on the other machine (src/place.mjs) sends this step there. A step with 1Password items, or with
       // edits in the worktree that no commit holds, runs here: neither reaches the other machine.
-      const placed = !!(far && db && runId && dir && farName && db.kv(`${PLACE}${runId}`) === 'remote');
-      const away = placed && !Object.keys(secrets ?? {}).length && await farReady(dir, wt.branch(runId, ticket?.id)) ? { repo: farName, branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}` } : null;
+      const placed = !!(far && db && runId && dir && db.kv(`${PLACE}${runId}`) === 'remote');
+      const away = placed && !Object.keys(secrets ?? {}).length && await farReady(dir, wt.branch(runId, ticket?.id)) ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}` } : null;
       return env(async (vars, account) => {
         const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...secrets }, account, signal, ...(away && { away }), onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session

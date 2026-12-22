@@ -44,8 +44,9 @@ setInterval(() => {
 
 // One agent step on the other machine. Resolves with the answer text. Rejects with `remoteDown` when the job was not taken (the
 // step may run anywhere), `aborted` or `timedOut` when it was stopped here (the job there is cancelled), else with the fault.
+// cwd: the run's worktree, a clone of the repository (a runner may read the repository and its remote from it).
 // onNote(line): each line the command says while it waits (queued, running), for the card.
-export function remoteCall({ cmd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, signal, onNote, env = process.env, grace = 3 * 60_000, spawner = spawn }) {
+export function remoteCall({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, signal, onNote, env = process.env, grace = 3 * 60_000, spawner = spawn }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = Math.max(1, Math.min(timeoutMin, Math.ceil((timeoutMs || timeoutMin * 60_000) / 60_000)));
@@ -60,11 +61,11 @@ export function remoteCall({ cmd, repo, branch, prompt, model, timeoutMs, timeou
     const cancel = () => {
       try { process.kill(-child.pid, 'SIGKILL'); } catch {}
       if (!id) return;
-      try { spawner(cmd[0], [...cmd.slice(1), 'cancel', id], { env: clean, stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch {}
+      try { spawner(cmd[0], [...cmd.slice(1), 'cancel', id], { ...(cwd && { cwd }), env: clean, stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch {}
     };
     const stop = e => { cancel(); settle(reject, Object.assign(e, { out: out.slice(-2000), err: err.slice(-2000) })); };
     const onAbort = () => stop(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
-    try { child = spawner(cmd[0], args, { env: clean, stdio: ['pipe', 'pipe', 'pipe'], detached: true }); }
+    try { child = spawner(cmd[0], args, { ...(cwd && { cwd }), env: clean, stdio: ['pipe', 'pipe', 'pipe'], detached: true }); }
     catch (e) { return settle(reject, Object.assign(new Error(`the remote command did not start: ${e.message ?? e}`), { remoteDown: true })); }
     child.on('error', e => settle(reject, Object.assign(new Error(`the remote command did not start: ${e.message ?? e}`), { remoteDown: true })));
     if (child.pid) {
