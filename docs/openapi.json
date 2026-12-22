@@ -2774,6 +2774,13 @@
                       "type": "integer",
                       "description": "Set while no run is placed on the other machine: its last job was not taken. Milliseconds since 1970."
                     },
+                    "remoteHeldFor": {
+                      "type": "string",
+                      "enum": [
+                        "load"
+                      ],
+                      "description": "Set while no new run is placed on the other machine because its last meter (meters.remote) is past adapters.agent.remoteSlots.guard. Runs already there go on."
+                    },
                     "burst": {
                       "type": [
                         "object",
