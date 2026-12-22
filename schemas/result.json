@@ -38,6 +38,7 @@
  "files":{"type":"array","items":{"$ref":"plan#/$defs/node"}},
  "fixOutcome":{"type":"string","description":"The outcome a watch files its findings under (src/watch.mjs)."},
  "seen":{"anyOf":[{"type":"boolean"},{"type":"array","items":{"type":"object","properties":{"fingerprint":{},"measure":{},"title":{},"detail":{},"state":{},"holdsFix":{"type":"boolean"},"group":{"type":"string"},"cause":{"type":"string"}}}}]},
+ "seenWhy":{"type":"string","description":"With \"seen\": false: one line on why no changed file shows anything the owner sees (src/seen-build.mjs)."},
  "images":{"type":"array","items":{"type":"object","required":["image"],"properties":{"label":{"type":"string"},"image":{"type":"string"},"shows":{"type":"string"}}}},
  "mock":{"type":"array","items":{"type":"string"}},
  "groups":{"type":"array","description":"A watch's findings grouped by root problem (src/watch.mjs): one question and one fix ticket cover a group.","items":{"type":"object","required":["group","fingerprints"],"properties":{"group":{"type":"string","minLength":1},"title":{"type":"string"},"felt":{"type":"string"},"cause":{"type":"string"},"confidence":{"type":"string"},"fix":{"type":"string"},"fingerprints":{"type":"array","items":{"type":"string"}}}}},

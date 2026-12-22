@@ -21,7 +21,7 @@ import { browserCause } from './signed-in-browser.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
 import { keyless } from './stage.mjs';
 import { createHash } from 'node:crypto';
-import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
+import { seenAsk, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
 import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey, settledMergeKey } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
@@ -472,11 +472,17 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (pushAt) {
           const live = db.ticket(ticket.id) ?? ticket;
           // A file list that cannot be read (no repository, git fails) sends nothing back: only the build's own "seen" counts then.
-          const files = out.seen === true ? null : await (async () => (adapters.githubFor?.(live) ?? adapters.github)?.changedFiles?.({ branch: pushAt.branch ?? out.branch ?? branchFor(ticket.id, adapters.agent?.branchPrefix), base: pushAt.base, cwd: pushAt.cwd }))().catch(() => null);
-          if (seenChange(out, files)) {
+          // A Swift file draws when its text on the branch holds a view or a window (src/seen-build.mjs seenFiles).
+          const hub = adapters.githubFor?.(live) ?? adapters.github, branch = pushAt.branch ?? out.branch ?? branchFor(ticket.id, adapters.agent?.branchPrefix);
+          const files = out.seen === true ? null : await (async () => hub?.changedFiles?.({ branch, base: pushAt.base, cwd: pushAt.cwd }))().catch(() => null);
+          const texts = {};
+          for (const f of (files ?? []).filter(f => /\.swift$/i.test(f))) texts[f] = await (async () => hub?.fileAt?.({ branch, path: f, cwd: pushAt.cwd }))().catch(() => null);
+          const ask = seenAsk(out, files, f => texts[f] ?? null);
+          if (ask.why) db.addEntry({ ticket: ticket.id, kind: 'note', key: `seen-why:${at}`, body: { text: `Nothing the owner sees changes: ${ask.why}` } });
+          if (ask.ask) {
             const { lacks, screens } = seenFaults(db, await dirOf(), out, hasMock(db, live));
             if (lacks.length && !gave) {
-              if (refuse(`seen-build:${at}`, SEEN_BACK(lacks))) continue;
+              if (refuse(`seen-build:${at}`, SEEN_BACK(lacks, ask))) continue;
               return failStep(db, run, sid, Object.assign(new Error(`blocked: the build changes something the owner sees and ended without ${lacks.join(' and ')} after it was sent back once`), { kind: 'fatal', shape: true }), rules.classes);
             }
             if (!lacks.length) db.recordInputs(run, step.id, { screens: JSON.stringify({ screens, mock: out.mock ?? [] }) });
