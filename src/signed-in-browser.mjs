@@ -12,6 +12,10 @@ const execFileP = promisify(execFileCb);
 export const expand = (p, home = homedir()) => resolve(String(p).replace(/^~(?=\/|$)/, home));
 const sameDir = (a, b) => typeof a === 'string' && a.length > 0 && resolve(a) === resolve(b);
 
+// The one reason a machine with no browser setting gives: the run's OF_BROWSER_ERROR, `doctor` and `browser` all say these words, so
+// an agent stopped by it can tell a missing setting from a browser that is down. The engine starts no browser and sets nothing.
+export const NO_BROWSER = 'no signed-in browser is set up on this machine (the owner sets adapters.agent.browser and starts its Chrome)';
+
 // The --user-data-dir value of a `ps` command line (it ends at the next ` --` flag), or null.
 export function parseUserDataDir(command) {
   return /--user-data-dir=(.*?)(?= --|\s*$)/.exec(String(command ?? '').trim())?.[1] || null;
@@ -42,7 +46,7 @@ export function cdpCommand(wsUrl, method, { timeoutMs = 5000, WebSocketImpl = gl
 
 // { ok: true, cdpUrl } when the Chrome on the port runs exactly profileDir; else { ok: false, reason } (one plain line, no secrets).
 export async function checkBrowser({ port, profileDir } = {}, { fetchImpl = fetch, command = cdpCommand, execFile = execFileP, home = homedir(), timeoutMs = 5000 } = {}) {
-  if (!Number.isInteger(port) || !profileDir) return { ok: false, reason: 'no signed-in browser is set (adapters.agent.browser needs a port and a profileDir)' };
+  if (!Number.isInteger(port) || !profileDir) return { ok: false, reason: NO_BROWSER };
   const want = expand(profileDir, home), cdpUrl = `http://127.0.0.1:${port}`;
   let ws;
   try {
@@ -60,9 +64,18 @@ export async function checkBrowser({ port, profileDir } = {}, { fetchImpl = fetc
   return { ok: true, cdpUrl };
 }
 
-// The environment an agent run gets: the verified address, or the reason there is none. Nothing when no browser is set.
+// The environment an agent run gets: the verified address, or the reason there is none. With no browser set, that reason
+// (before, a run got neither, and two builds stopped at a sign-in page asked a question that did not name the cause).
 export async function browserEnv(browser, deps) {
-  if (!browser) return {};
-  const r = await checkBrowser(browser, deps);
+  const r = await checkBrowser(browser ?? {}, deps);
   return r.ok ? { OF_BROWSER_CDP: r.cdpUrl } : { OF_BROWSER_ERROR: r.reason };
+}
+
+// The browser reason a blocked agent's question names (its title, body or evidence), as one key; null when it names none. Two tickets
+// stopped by the same missing browser ask one question (src/runner.mjs): the second waits on the first and takes its answer.
+// The cause is the reason's first clause, so an agent that leaves out the words in brackets still names it.
+const REASON = /no signed-in browser is set up on this machine|nothing attachable answers on port \d+|no Chrome answers on port \d+|the Chrome on port \d+ (?:does not run the signed-in profile folder|did not say which profile folder it runs)/i;
+export function browserCause({ text = '', body = '', evidence = null } = {}) {
+  const all = [text, body, ...[].concat(evidence ?? [])].map(String).join('\n').replace(/\s+/g, ' ');
+  return REASON.exec(all)?.[0].toLowerCase() ?? null;
 }
