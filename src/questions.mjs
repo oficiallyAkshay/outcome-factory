@@ -1,10 +1,10 @@
 // Questions over many rounds. An answer is a choice, free text, or both. Words are never matched to the offered choices:
 // an answer names a choice only when it is that choice exactly (its label); any other words are a free-text answer.
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
-import { approvalKey, refusal, refusalLines, KEY_SHAPES } from './screen.mjs';
+import { approvalKey, refusal, refusalLines, KEY_SHAPES, inCommit } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 import { OPEN_RUN, stageFacts, stageOf, holdsNoWork } from './stage.mjs';
-import { choiceFaults } from './choice-rules.mjs';
+import { choiceFaults, engineAct } from './choice-rules.mjs';
 import { time } from './until.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
 
@@ -163,10 +163,12 @@ function followsOf(db, ticket) {
 // needs nothing from the owner and can be undone (marked `undoable`, and not `needsOwner`): the suggestion when it is both, else the
 // first choice that is. A question with no such choice, a command for him to run, a report or plan, or one of the engine's own checks
 // (a pick, screen, approval, round cap, watch, status) still goes to him. Returns { choice, why }, or null when he is asked.
+// A choice that names an act of the engine on the branch ("the engine resets the branch") is never taken: a decision is stored and
+// read by the build, and no code does the act (live, 2026-12-22: taken twice on one ticket, and nothing reset the branch).
 export function settleChoice(q = {}, classes) {
   if (classOf(q.class, classes) !== 'other') return null;
   if (q.picks || q.screen || q.approval || q.cap || q.watch || q.missed || q.status || commandsOf(q).length || documentsOf(q).length) return null;
-  const ok = (q.choices ?? []).filter(c => c && typeof c === 'object' && c.label && c.undoable === true && c.needsOwner !== true);
+  const ok = (q.choices ?? []).filter(c => c && typeof c === 'object' && c.label && c.undoable === true && c.needsOwner !== true && !engineAct(c));
   if (!ok.length) return null;
   const said = String(q.suggestion ?? '').trim();
   const named = ok.find(c => c.label.toLowerCase() === said.toLowerCase());
@@ -706,23 +708,25 @@ export function cleared(db, ticket, stops) {
     const remove = TAKE_OUT.includes(r.choice), rewrite = r.choice === REWRITE;
     const error = refusal(`${reason}; ${remove ? 'the owner chose to remove the stopped lines: take them out of the change and send it again' : rewrite ? 'the owner chose to rewrite the sample' : 'the owner refused'}${r.words ? `. The owner wrote: ${r.words}` : ''}`);
     // Words alone are passed on as he wrote them: they are never read as taking the lines out (OSS-2598: "deletion approved" was).
-    if ((remove || rewrite || r.words) && !r.sent) throw sendBack(error, ticket, q.round, r, rewrite ? sampleWords(paths) : `The outbound screen stopped the change: ${reason}.${remove ? ' Take the stopped lines out of it.' : ''}`);
+    if ((remove || rewrite || r.words) && !r.sent) throw Object.assign(sendBack(error, ticket, q.round, r, rewrite ? sampleWords(paths) : `The outbound screen stopped the change: ${reason}.${remove ? ' Take the stopped lines out of it.' : ''}`), { rewrites: (remove || rewrite) && inCommit(stops) });
     throw error;
   }
   // A private word never goes out and is never asked about (owner, 2026-12-21: 30 of 36 answers took them out). The build gets it back,
   // WORD_TRIES times in a run, by each file, commit field and word; after that the step fails with a cause, and the engine files a
   // fix in the ticket's outcome (src/diagnose.mjs). The other rules of the same stop are asked once the words are gone.
+  // rewrites: the hit is in a commit the branch holds, so only a rewrite of the branch clears it. That needs a force push, which the
+  // other machine refuses: the send-back runs on the engine machine (src/runner.mjs redo, src/place.mjs rewriteDue).
   const words = stops.filter(s => s.rule === 'private-words');
   if (words.length) {
     const run = db.runsOf?.(ticket)?.find(x => x.state === 'running')?.id ?? '';
     const prefix = `screen-words:${ticket}:${run}:`, n = db.keyed(prefix).length, said = refusalLines(words).join('\n');
-    if (n < WORD_TRIES) throw Object.assign(refusal(`${reason}; sent back to the build (${n + 1} of ${WORD_TRIES})`), { ownerKey: `${prefix}${n + 1}`,
+    if (n < WORD_TRIES) throw Object.assign(refusal(`${reason}; sent back to the build (${n + 1} of ${WORD_TRIES})`), { ownerKey: `${prefix}${n + 1}`, rewrites: inCommit(words),
       sendBack: `The outbound screen stopped the push: the change holds a private word, which never goes out.\n${said}\nTake each word out, or write it in other words.` });
     throw Object.assign(refusal(`${WORDS_KEPT} ${n} send-backs to the build:\n${said}`), { final: true });
   }
   if (keyOnly) {
     const tried = `screen-key:${ticket}:${paths.join('\n')}`;
-    if (!q && !db.entrySeq(tried)) throw Object.assign(refusal(`${reason} in ${paths.join(', ')}; sent back to the builder once`), { sendBack: sampleWords(paths), ownerKey: tried });
+    if (!q && !db.entrySeq(tried)) throw Object.assign(refusal(`${reason} in ${paths.join(', ')}; sent back to the builder once`), { sendBack: sampleWords(paths), ownerKey: tried, rewrites: inCommit(stops) });
     const n = stops.reduce((t, s) => t + s.lines.length, 0), sample = paths.every(p => TEST_PATH.test(p));
     const lines = `${n} ${n === 1 ? 'line' : 'lines'}`;
     const body = [`${paths.join(', ')} ${paths.length === 1 ? 'adds' : 'add'} ${lines} with the shape of a credential, such as an API key. The line is not shown here.`,

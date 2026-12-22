@@ -480,7 +480,10 @@ an added credential, a private word; removed lines never stop it); before it wri
 request title or body, a comment or a ticket's text it screens that text for private words. A private word is never
 asked about: a pull request, a release, a comment and a new ticket for a public place get the generic phrase in its
 place, and a push or a branch name goes back to the build with each file, commit field and word, up to 3 times in a
-run; after the third the engine files a fix ticket in the ticket's outcome and the ticket waits on it. A stop with a
+run; after the third the engine files a fix ticket in the ticket's outcome and the ticket waits on it. A word only in the
+author or committer of the branch's own commits is cleared by the engine: it sets them to its own identity, with every file
+unchanged, and pushes with a lease; no build runs and no question opens. A send-back for a hit in a commit the branch holds
+runs on the engine machine, since only a rewrite of the branch clears it. A stop with a
 private word and another rule clears the word first and then asks about the other rule alone. An open question that
 only private words raised is closed at engine start, and its ticket runs again. The question names the rule. `Send them` lets those exact lines through, on this run and later
 ones; a changed line asks again. `Stop` ends the step as `refused` with the reason. Settings, in the config's
