@@ -37,11 +37,12 @@ export const burstCells = db => db.kvKeys(CELL).map(k => { try { return JSON.par
 // job there was refused "at capacity", read as a cell that did not take the job). So such a cell takes no new run (src/place.mjs
 // freeCell) and stops on the next tick (adapters/agent/railway.mjs): Railway's removal ends the job. A new cell starts on demand.
 const cellAt = (db, runId) => { const at = String(placeOf(db, runId) ?? ''); return at.startsWith('burst:') ? at.slice('burst:'.length) : null; };
+// A job that ended closes the mark of every cell it holds, by the run and not by its place: a run that lost its place while its job
+// ran (it stays here now, or was placed again) left the mark open, and the free cell stopped as busy for good.
 export function cellJob(db, runId, open) {
+  if (!open) { for (const key of db.kvKeys(JOB)) if (db.kv(key) === runId) db.kvDelete(key); return; }
   const id = cellAt(db, runId);
-  if (id === null) return;
-  if (open) db.kv(`${JOB}${id}`, runId);
-  else if (db.kv(`${JOB}${id}`) === runId) db.kvDelete(`${JOB}${id}`);
+  if (id !== null) db.kv(`${JOB}${id}`, runId);
 }
 // The step's job was stopped here while it ran on its cell: the cell is not used again, and the run is placed again.
 export function cellStopped(db, runId, why) {
