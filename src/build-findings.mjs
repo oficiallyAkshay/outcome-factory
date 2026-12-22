@@ -113,13 +113,25 @@ export const UNDONE_BACK = parts => `Your result says these parts of the Done wh
 
 // Files each undone part of `ticket`'s build as a ticket under its parent, on its line, that names the build; the build's result then
 // names each filed ticket, so its done comment links them. Once per part (the key). A filing that fails throws: the build does not close.
+// A build with no repository of its own (an outcome's) files each part in the repositories of the tickets the part names, one ticket
+// for each; a part that names none is left to src/child.mjs repoFrom (the tickets on its Done-when line, if they share one), and only
+// with no answer there is the owner asked (live, 2026-12-22: two parts filed with no repository, each asked).
+const namedRepos = (db, adapters, ticket, part) => {
+  const known = Array.isArray(adapters.repos) ? adapters.repos : null;
+  const ids = [...new Set(part.match(/\b[A-Z][A-Z0-9]*-\d+\b/g) ?? [])].filter(id => id !== ticket.id);
+  return [...new Set(ids.map(id => db.ticket(id)?.repo).filter(r => r && (!known || known.includes(r))))];
+};
 export async function fileUndone(db, adapters, ticket, parts) {
   const holder = holderOf(db, ticket), line = lineOf(ticket), filed = [];
   for (const part of parts) {
-    const id = await fileChild(db, adapters, holder, { key: `undone:${ticket.id}:${slugOf(part)}`, title: `Build what ${ticket.id} left undone: ${part}`.slice(0, 200), line, repo: ticket.repo ?? null,
-      body: `${ticket.id} closed with this part of its Done when not built: ${part}.\n\nLeft undone by ${ticket.id} (${ticket.title ?? ''}).\n\n## Done when\n- ${part}` });
-    db.addEntry({ ticket: ticket.id, kind: 'note', key: `undone-filed:${ticket.id}:${id}`, body: { text: `Filed ${id} for the part left undone: ${part}` } });
-    filed.push({ id, part });
+    const repos = ticket.repo ? [ticket.repo] : namedRepos(db, adapters, ticket, part);
+    for (const repo of repos.length ? repos : [null]) {
+      const key = `undone:${ticket.id}:${slugOf(part)}${repos.length > 1 ? `:${repo}` : ''}`, where = repos.length > 1 ? ` (${repo})` : '';
+      const id = await fileChild(db, adapters, holder, { key, title: `Build what ${ticket.id} left undone${where}: ${part}`.slice(0, 200), line, repo,
+        body: `${ticket.id} closed with this part of its Done when not built: ${part}.\n\nLeft undone by ${ticket.id} (${ticket.title ?? ''}).\n\n## Done when\n- ${part}` });
+      db.addEntry({ ticket: ticket.id, kind: 'note', key: `undone-filed:${ticket.id}:${id}`, body: { text: `Filed ${id} for the part left undone: ${part}` } });
+      filed.push({ id, part });
+    }
   }
   return filed;
 }

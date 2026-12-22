@@ -76,3 +76,29 @@ test('undone parts are read from the report and its leftOut list; a filed or emp
   assert.deepEqual(undoneParts({ status: 'done', result: 'Built every part. Tests: 4/4.' }), []);
   assert.deepEqual(undoneParts({ status: 'blocked', result: 'Not built: the badge.' }), []);
 });
+
+// A build with no repository of its own (live, 2026-12-22: two parts filed with no repository, and the owner asked which) files each
+// part in the repository of the tickets it names, one ticket for each repository.
+function named(result) {
+  const s = setup([result]);
+  s.db.upsertTicket({ id: 'B-1', source: 'test', title: 'Find and fix every fault on the desk', parent: 'O-1', job: 'build', intent: 'open', repo: null, line: 2 });
+  s.db.upsertTicket({ id: 'T-7', source: 'test', title: 'The desk page', parent: 'O-1', job: 'build', intent: 'closed', repo: 'desk', line: 1 });
+  s.db.upsertTicket({ id: 'T-8', source: 'test', title: 'The phone app', parent: 'O-1', job: 'build', intent: 'closed', repo: 'phone', line: 1 });
+  return { ...s, filed: () => s.filed().filter(t => !['T-7', 'T-8'].includes(t.id)) };
+}
+
+test('a part left undone by a build with no repository is filed in the repository of the ticket it names', async () => {
+  const { go, filed } = named('Built the queue. Not built: the export badge that T-7 shows.');
+  assert.equal((await go('B-1#1')).state, 'done');
+  const kids = filed();
+  assert.equal(kids.length, 1);
+  assert.equal(kids[0].repo, 'desk', 'the repository of the named ticket, with no question');
+});
+
+test('a part that names tickets of two repositories is filed once in each', async () => {
+  const { go, filed } = named('Built the queue. Not built: the export badge that T-7 and T-8 both show.');
+  assert.equal((await go('B-1#1')).state, 'done');
+  assert.deepEqual(filed().map(t => t.repo).sort(), ['desk', 'phone']);
+  assert.equal((await go('B-1#2')).state, 'done');
+  assert.equal(filed().length, 2, 'a second run files nothing again');
+});
