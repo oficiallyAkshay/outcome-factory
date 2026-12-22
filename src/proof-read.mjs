@@ -91,7 +91,9 @@ export function readCheckIns(answer, proofs, now) {
     if (typeof raw !== 'number' || !Number.isFinite(raw)) throw new Error(`the check-in of line ${p.line} has no number "value": give the value, or {"unread":true,"reason":"<why>"}`);
     const made = x.made == null ? now : typeof x.made === 'number' ? x.made : Date.parse(x.made);
     if (!Number.isFinite(made)) throw new Error(`the check-in of line ${p.line} has a "made" that is not a time`);
-    out.set(p.line, { value: raw, made: Math.min(made, now), method });
+    // What the reader saw, in its own words: kept with the check-in and on the line it meets, so a yes can be checked later.
+    const saw = typeof x.saw === 'string' && x.saw.trim() ? x.saw.trim().replace(/\s+/g, ' ').slice(0, 500) : null;
+    out.set(p.line, { value: raw, made: Math.min(made, now), method, ...(saw ? { saw } : {}) });
   }
   const missed = proofs.filter(p => !out.has(p.line)).map(p => p.line);
   if (missed.length) throw new Error(`no check-in for line${missed.length > 1 ? 's' : ''} ${missed.join(', ')}: give one for each due proof`);
@@ -158,7 +160,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
   const closing = manual ? [] : db.lines(id).filter(l => got.has(l.line) && l.mark?.state === 'met' && l.state !== 'met');
   if (closing.length) {
     db.tx(() => {
-      db.judgeLines(id, run, closing.map(l => ({ line: l.line, state: 'met', value: lastValue(db, id, l), evidence: `its proof met its target (${sourceText(l.proof)})`, method: l.method ?? null })));
+      db.judgeLines(id, run, closing.map(l => ({ line: l.line, state: 'met', value: lastValue(db, id, l), evidence: `its proof met its target (${sourceText(l.proof)})${got.get(l.line)?.saw ? `: ${got.get(l.line).saw}` : ''}`, method: l.method ?? null })));
       for (const l of closing) db.addEvent({ key: `engine:${PROOF_MET}:${id}:${l.key ?? `#${l.line}`}`, source: 'engine', type: PROOF_MET, ticket: id, payload: { line: l.line, ...(l.key ? { key: l.key } : {}) } }, { handled: true });
     });
     met.push(...closing.map(l => l.line));
