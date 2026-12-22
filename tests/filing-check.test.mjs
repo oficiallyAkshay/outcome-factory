@@ -206,3 +206,26 @@ test('the route answers 502 when the tracker does not answer', async () => {
   const { srv, base } = await engine({ down: true });
   try { assert.equal((await fetch(`${base}/api/filing/check/O-1`, { headers: { authorization: 'Bearer made-up' } })).status, 502); } finally { srv.close(); }
 });
+
+test('two outcomes whose waits form a loop: the check names the loop once', () => {
+  // O-1 waits on O-2 through an outcome link, and B under O-2 waits on A under O-1: neither can ever start.
+  const a = kid('A', 1, { parent: 'O-1' }), b2 = kid('B', 2, { parent: 'O-2' });
+  const outcome = { ...head, blockers: ['O-2'] };
+  const board = [outcome, a, kid('Z', 2, { parent: 'O-1' }), { id: 'O-2', title: 'Parent: other', parent: null, blockers: [] }, { ...b2, blockers: ['A'] }];
+  const r = checkFiling(outcome, [a, kid('Z', 2, { parent: 'O-1' })], ctx({ board }));
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.faults.map(f => [f.ticket, f.rule, f.text]), [['O-1', 'ring', 'waits on O-2, and O-1 and O-2 wait on each other: none of them can ever start until one link is taken off']]);
+  // With the loop broken, the same filing passes.
+  assert.equal(checkFiling(outcome, [a, kid('Z', 2, { parent: 'O-1' })], ctx({ board: board.map(t => (t.id === 'B' ? { ...t, blockers: [] } : t)) })).ok, true);
+});
+
+test('a wait on an outcome in a work stream that is off is a note, not a fault', () => {
+  const OFF = { id: 'side', mode: 'off' };
+  const other = { id: 'O-3', title: 'Parent: elsewhere', parent: null, blockers: [] }, c = kid('C', 1, { parent: 'O-3' });
+  const outcome = { ...head, blockers: ['O-3'] };
+  const r = checkFiling(outcome, [kid('A', 1), kid('B', 2)], ctx({ board: [outcome, other, c], streamOf: t => (['O-3', 'C'].includes(t.id) ? OFF : LIVE) }));
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.notes, [{ ticket: 'O-1', rule: 'wait-off', stream: 'side', waitsOn: 'O-3', text: 'waits on O-3, in work stream side, which is off: the wait ends only when that work stream is live again' }]);
+  // A finished outcome holds nothing: no note.
+  assert.deepEqual(checkFiling(outcome, [kid('A', 1), kid('B', 2)], ctx({ board: [outcome, { ...other, stage: 'done' }], streamOf: t => (t.id === 'O-3' ? OFF : LIVE) })).notes, []);
+});
