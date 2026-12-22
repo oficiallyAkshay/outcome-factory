@@ -208,7 +208,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const merged = merges.map(m => `#${m.number} ${m.title}`).join('\n');
       const commit = db && dir && !db.run(runId)?.repo_commit ? await wt.head(runId) : null;
       const can = (db && runId && cfg.abilities?.[db.run(runId)?.lane]) ?? [];
-      const here = db && ticket?.id ? db.kv(`${HERE}${ticket.id}`) : null; // why its step left the other machine (below)
+      const here = ticket?.id && db?.kv ? db.kv(`${HERE}${ticket.id}`) : null; // why its step left the other machine (below)
       const told = (instructions.length ? `Instructions from a person on this ticket:\n${instructions.map(i => `- ${i}`).join('\n')}\n` : '') +
         (lessons.length ? `Lessons kept from earlier work (follow them):\n${lessons.map(l => `- ${l}`).join('\n')}\n` : '') +
         (merged ? `Pull requests merged in the last 14 days on the files this ticket names (do not undo their work):\n${merged}\n` : '') +
