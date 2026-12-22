@@ -166,7 +166,7 @@ test('the planner, the router and the tracker sync give the same run order, plan
   const L = layoutOf(LANES, 2);
   const picks = xs => xs.map(p => [p.lane, p.ticket.id]);
   const routes = db => { const B = board(db, L); return db.tickets().map(t => [t.id, B.route(t)?.id ?? null]); };
-  const strip = db => db.tickets().map(({ updated, change, ...t }) => t);
+  const strip = db => db.tickets().map(({ updated, change, created, ...t }) => t); // times of the write, which differ between the two boards
   const look = async (db, edit) => {
     const calls = [];
     // The local board's tracker, each call recorded; its push records the tickets it would write to the tracker.
