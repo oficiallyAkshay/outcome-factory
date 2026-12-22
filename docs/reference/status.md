@@ -8,7 +8,7 @@ Prints the ticket count by stage and what would start next, and how long ago the
 
 | Flag | What it does |
 | --- | --- |
-| `--json` | Print JSON: `{ engine, paused, stages, next, screen, tickAgeMs, faults, noLine, tracker, burst }`; `tracker` appears once a tracker call has run. `burst` appears with `adapters.agent.burst`: `{ streak, open, cellDone }`, where `streak` counts the runs in a row on the remote host that ended done (a build also pushed its branch), burst open or not, `open` is the open burst or `null`, and `cellDone` is `{ count, last }`: the runs that ended done on a burst cell, all bursts together, and the last 10 run ids. |
+| `--json` | Print JSON: `{ engine, paused, stages, next, screen, tickAgeMs, faults, noLine, tracker, burst }`; `tracker` appears once a tracker call has run. `burst` appears with `adapters.agent.burst`: `{ streak, open, stopped, cellDone }`, where `streak` counts the runs in a row on the remote host that ended done (a build also pushed its branch), `open` is the open burst or `null`, `stopped` is why the burst is stopped (`by hand` or `cost`) or `null`, and `cellDone` is `{ count, last }`: the runs that ended done on a burst cell, all bursts together, and the last 10 run ids. |
 
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
