@@ -11,7 +11,7 @@ import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
-import { placeRun, roomHere, cells } from './place.mjs';
+import { placeRun, roomHere, cells, longestAgentMs } from './place.mjs';
 import { burstTick, FAR } from './burst.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
@@ -648,7 +648,7 @@ export function createController(db, cfg) {
       if (!ended(r, held) || !mayGo(r, held, dead)) continue;
       // A run whose job the other machine did not take has no place (adapters/agent/cli.mjs): it is placed again, there or in a
       // free local cell, and waits while neither has room.
-      const again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, db.ticket(r.ticket) ?? { id: r.ticket }, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total }) : 'kept';
+      const again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, db.ticket(r.ticket) ?? { id: r.ticket }, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r) }) : 'kept';
       if (!again || (again === 'kept' && !localCell(r, held))) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
       if (again === 'remote') { db.kv(`${PLACE}${r.id}`, 'remote'); if (adapters.agent?.burst) db.kv(`${FAR}${r.id}`, 1); }
@@ -688,7 +688,7 @@ export function createController(db, cfg) {
     const picks = schedule(db, heated(layoutOf(lanes, slots, pools)), { busy: load?.busy || !!room || outage, held: heldRepos });
     for (const { ticket, lane } of picks) {
       // With remote slots on, the run takes a cell: on the other machine, or here; with no free cell of its kind it waits (src/place.mjs).
-      const where = placeRun(db, ticket, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total });
+      const where = placeRun(db, ticket, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total, longestMs: longestAgentMs(runbookOf(ticket.job), adapters.agent?.limitMs) });
       if (!where) continue;
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
@@ -863,6 +863,8 @@ export function createController(db, cfg) {
 
   // The runbook a new run keeps. One that cannot load is not kept: the job meets the same fault and the start-fail count handles it.
   function runbookOf(job) { try { return bundleOf(runbooks, job); } catch { return undefined; } }
+  // The longest agent step of a run that goes on: the runbook it started with (src/place.mjs longestAgentMs).
+  function longestOf(r) { let rb; try { rb = db.runbookOf(r.id) ?? runbookOf(r.job); } catch {} return longestAgentMs(rb, adapters.agent?.limitMs); }
 
   // How long until the next deadline falls due (ms, 0 = now), or null when none is pending. The caller arms one timer for it
   // after every tick, so no deadline waits for a slow poll.

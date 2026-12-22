@@ -20,13 +20,23 @@ export function cells(db) {
   return { remote: working.filter(r => far.has(r.id)), local: working.filter(r => !far.has(r.id)) };
 }
 
+// The longest limit, in ms, of the agent steps a runbook holds, those of the runbooks it reaches through workflow steps included
+// (src/runner.mjs bundleOf); 0 for none. limitMs: the agent's own limit of a step (adapters/agent/cli.mjs).
+export function longestAgentMs(runbook, limitMs) {
+  if (!runbook || !limitMs) return 0;
+  const books = [runbook, ...Object.values(runbook.children ?? {})];
+  return Math.max(0, ...books.flatMap(rb => (rb.steps ?? []).filter(s => s.kind === 'agent').map(s => Number(limitMs(s)) || 0)));
+}
+
 // 'remote', 'local', or null when no cell of the kind this ticket may take is free. A ticket whose step the other machine could not
-// run (HERE, adapters/agent/cli.mjs) stays here.
-export function placeRun(db, ticket, { remote, total }) {
+// run (HERE, adapters/agent/cli.mjs) stays here, and so does a run whose longest agent step (longestMs) is longer than the longest
+// job the other machine takes: that step runs here, so a remote cell would be held for nothing.
+export function placeRun(db, ticket, { remote, total, longestMs = 0 }) {
   if (!remote) return 'local';
   const used = cells(db);
   const down = Number(db.kv(DOWN) ?? 0) > db.now();
-  if (!down && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && remote.home)) && used.remote.length < remote.slots) return 'remote';
+  const fits = !(longestMs > remote.timeoutMin * 60_000);
+  if (!down && fits && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && remote.home)) && used.remote.length < remote.slots) return 'remote';
   return used.local.length < Math.max(0, total - remote.slots) ? 'local' : null;
 }
 
