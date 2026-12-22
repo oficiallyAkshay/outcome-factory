@@ -1,5 +1,6 @@
 // The why step of the proof check (owner, 2026-12-20): it runs only when the count leaves a proof red (its state not met, its
-// check-in of this run a miss after the target held, a miss whose trigger cannot come again, or unread), in the same session as the read step, on the work stream's build model. The session finds out why
+// check-in of this run a miss after the target held, a miss whose trigger cannot come again, a Clock proof that never met in
+// NEVER_MET check-ins in a row, or unread), in the same session as the read step, on the work stream's build model. The session finds out why
 // and picks exactly one of four for each red proof; this file acts on the pick. The session investigates and files; it never writes
 // a fix itself: a fix goes through a build ticket, with a pull request and CI.
 //   - not-yet: the value still moves toward the target. Nothing is filed; the proof waits for its next trigger, or, when its trigger
@@ -20,13 +21,15 @@ import { meets, valueOf, sourceText, withEngine } from './proof-typed.mjs';
 import { raise } from './questions.mjs';
 import { faultOf } from './stage.mjs';
 import { recheckOn } from './proof-look.mjs';
-import { spent } from './proof-schedule.mjs';
+import { spent, triggerOf } from './proof-schedule.mjs';
 
 export const WHY_INDEX = 'index/proof-why.md';
 export const PICKS = ['not-yet', 'work', 'unread', 'wrong'];
 export const LOOSEN = 'Loosen it', KEEP = 'Keep it';
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
 const UNREAD = 'proofwhy:unread:', LOOSE = 'proofwhy:loosen:';
+// A Clock proof that misses this many check-ins in a row and has never met its target is red: it would else wait for the due date.
+export const NEVER_MET = 3;
 
 // The open ticket a proof filed under line `l` of `outcome`, or null.
 export function openProofTicket(db, outcome, l) {
@@ -42,7 +45,9 @@ export function openProofTicket(db, outcome, l) {
 // The red proofs a count left, for the why step: each with its state, the reason, its source and proof, and its last check-ins.
 // got: the check-ins of this run, by line. A proof is red when its state is not met, when this run's check-in could not be read, or
 // when it misses the target after the one before it met (a window that held broke), or when it misses and its trigger cannot come
-// again (a "proof met" that already happened: nothing would check it again). A met line and a locked one are never red.
+// again (a "proof met" that already happened: nothing would check it again), or when it is a Clock proof that missed NEVER_MET
+// check-ins in a row and never met (unless a ticket a proof filed under the line is still open). A met line and a locked one are
+// never red.
 export function redOf(db, outcome, got) {
   const out = [];
   for (const l of db.lines(outcome)) {
@@ -52,11 +57,13 @@ export function redOf(db, outcome, got) {
     const values = ins.filter(x => (from == null || x.made > from) && x.unread !== true && x.value != null), hit = x => meets(l.proof.target, valueOf(l.proof.target, x.value));
     const broke = c.unread !== true && values.length > 1 && !hit(values.at(-1)) && hit(values.at(-2));
     const missed = c.unread !== true && c.value != null && !hit(c) && spent(db, outcome, l);
-    const state = l.mark?.state === 'not met' ? 'not met' : c.unread === true ? 'unread' : broke ? 'broke' : missed ? 'missed' : null;
+    const never = c.unread !== true && c.value != null && !!triggerOf(l)?.clock && values.length >= NEVER_MET && !values.some(hit) && !openProofTicket(db, outcome, l);
+    const state = l.mark?.state === 'not met' ? 'not met' : c.unread === true ? 'unread' : broke ? 'broke' : missed ? 'missed' : never ? 'never met' : null;
     if (!state) continue;
     out.push({ line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, state,
       reason: state === 'unread' ? c.reason ?? 'the source could not be read' : state === 'broke' ? `the check-in gave ${values.at(-1).value} after the one before met the target`
-        : state === 'missed' ? `the check-in gave ${c.value}, which misses the target, and its trigger ("proof met" of ${l.proof.trigger.line}) cannot come again` : l.mark.reason,
+        : state === 'missed' ? `the check-in gave ${c.value}, which misses the target, and its trigger ("proof met" of ${l.proof.trigger.line}) cannot come again`
+        : state === 'never met' ? `the last ${NEVER_MET} check-ins gave ${values.slice(-NEVER_MET).map(x => x.value).join(', ')}, and no check-in has met the target` : l.mark.reason,
       source: sourceText(l.proof), proof: l.proof,
       checkIns: ins.slice(-6).map(x => ({ ...(x.unread ? { unread: true, reason: x.reason ?? null } : { value: x.value }), made: new Date(x.made).toISOString() })) });
   }
