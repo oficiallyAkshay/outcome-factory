@@ -16,14 +16,13 @@ const WHOLE = ['tests/doc-facts.test.mjs'];
 
 // Which test files to run for a list of changed paths.
 // A changed test runs itself; a changed module runs every test that names it;
-// a changed engine file that no test names runs the whole suite; any change runs the tests that read the whole tree.
+// a changed engine file that no test names is left to CI, which runs everything; any change runs the tests that read the whole tree.
 export function pickTests(changed, testFiles, read) {
   const picked = new Set(changed.length ? WHOLE : []);
   for (const f of changed) {
     if (testFiles.includes(f)) { picked.add(f); continue; }
     if (!ENGINE.test(f)) continue;
     const users = CODE.test(f) ? testFiles.filter(t => read(t).includes(f)) : [];
-    if (!users.length) return [...testFiles];
     users.forEach(t => picked.add(t));
   }
   return testFiles.filter(t => picked.has(t));
