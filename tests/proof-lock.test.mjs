@@ -41,6 +41,16 @@ test('lockOf counts the open build tickets under the line, never closed ones, ot
   assert.deepEqual(lockOf([], 1), { locked: false, waitsFor: 0 });
 });
 
+test('a build ticket filed under a fixes outcome on the line locks it too', () => {
+  const { db } = world();
+  db.upsertTicket({ id: 'F', source: 's', parent: 'G', job: 'review', intent: 'open', title: 'Fixes', line: 1 });
+  assert.equal(lockOn(db, 'G', line1(db)).locked, false);
+  db.upsertTicket({ id: 'D', source: 's', parent: 'F', job: 'build', intent: 'open', title: 'Build D', line: 3 });
+  assert.deepEqual(lockOn(db, 'G', line1(db)), { locked: true, waitsFor: 1 });
+  finish(db, 'D');
+  assert.equal(lockOn(db, 'G', line1(db)).locked, false);
+});
+
 test('a line with no build tickets under it is unlocked at once', async () => {
   const { db, clock, adapters } = world();
   build(db, 'X', 2);

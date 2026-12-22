@@ -7,8 +7,16 @@ export { readsLocked };
 const METHOD = 'prooflook:method:', LAST = 'prooflook:last:';
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
 
+// The tickets under line `line` at any depth, each stamped with that line: the outcome's children on the line and everything filed
+// under them, so a fixes outcome on a line holds its proof while its own build tickets are open.
+export function ticketsUnder(db, outcome, line) {
+  const out = db.children(outcome).filter(t => [t.line].flat().includes(line)), seen = new Set([outcome, ...out.map(t => t.id)]);
+  for (let i = 0; i < out.length; i++) for (const t of db.children(out[i].id)) if (!seen.has(t.id)) { seen.add(t.id); out.push(t); }
+  return out.map(t => ({ ...t, line }));
+}
+
 // The lock of a line's proof (src/proof-typed.mjs lockOf): { locked, waitsFor }, locked while a build ticket under the line is open.
-export const lockOn = (db, outcome, l) => lockOf(db.children(outcome), l.line);
+export const lockOn = (db, outcome, l) => lockOf(ticketsUnder(db, outcome, l.line), l.line);
 
 // The record of a line's last proof check: { at, result, refusals, error? }, or null before the first.
 export function lastLook(db, outcome, l) { try { return JSON.parse(db.kv(LAST + lid(outcome, l))); } catch { return null; } }
