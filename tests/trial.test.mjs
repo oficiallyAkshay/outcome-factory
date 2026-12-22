@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { trialGuard, CHANGES, READERS, DAY_MS } from '../src/trial.mjs';
 
@@ -111,7 +112,7 @@ test('the command prints the number alone, and an error with no number', () => {
   const dir = mkdtempSync(join(tmpdir(), 'trial-cli-'));
   try {
     writeFileSync(join(dir, 'outcome-factory.json'), '{}');
-    const bin = new URL('../bin/of.mjs', import.meta.url).pathname;
+    const bin = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
     const run = (...a) => spawnSync(process.execPath, [bin, ...a, '--config', join(dir, 'outcome-factory.json')], { encoding: 'utf8' });
     const u = run('trial', 'check', '--unproved');
     assert.equal(u.stdout, '0\n', u.stderr);
