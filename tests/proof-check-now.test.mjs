@@ -85,6 +85,19 @@ test('a check on any other proof starts one proof check run on the next tick, ev
   assert.deepEqual(dueProofs(w.db), [], 'the check ended');
 });
 
+test('a manual check-in is stored at the time it was read, so the fresh reading sorts newest, behind no earlier press', async t => {
+  const w = await world({ answer: a => ({ checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, value: 5, made: new Date(T0 - 3 * HOUR).toISOString() })) }) });
+  t.after(() => w.srv.close());
+  await w.pass();
+  w.db.addCheckIns('G', 1, [{ value: 2, made: T0 - HOUR, manual: true }]);
+  w.clock.now += 10 * MIN;
+  assert.equal((await w.check('reads')).status, 202);
+  await w.pass();
+  const got = w.db.checkIns('G', 1, { manual: true });
+  assert.deepEqual(got.map(c => c.value), [2, 5], 'the fresh reading is the last check-in');
+  assert.equal(got.at(-1).made, w.clock.now, 'made is the read time, not the evidence time');
+});
+
 test('a manual check-in that misses its target or cannot be read files nothing: no why step and no ticket', async t => {
   const w = await world({ answer: a => ({ checkIns: a.outputs.due.proofs.map(p => (p.line === 2 ? { line: 2, value: 7 } : { line: p.line, unread: true, reason: 'the page timed out' })) }) });
   t.after(() => w.srv.close());
