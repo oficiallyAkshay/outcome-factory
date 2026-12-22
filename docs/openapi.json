@@ -2859,7 +2859,7 @@
     },
     "/api/burst/stop": {
       "post": {
-        "summary": "The owner's off switch for a burst (outcome-factory burst stop): the open burst closes and every Railway cell stops now, a busy one too. Each stop is confirmed with Railway; a run a cell held goes back to the queue. A new burst can open after `after` more runs in a row.",
+        "summary": "The owner's off switch for a burst (outcome-factory burst stop): the open burst closes and every Railway cell stops now, a busy one too. Each stop is confirmed with Railway; a run a cell held goes back to the queue. The burst then stays stopped until POST /api/burst/start.",
         "security": [
           {
             "bearer": []
@@ -2898,6 +2898,47 @@
                           }
                         }
                       }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The config has no burst block.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/burst/start": {
+      "post": {
+        "summary": "The owner starts a stopped burst again (outcome-factory burst start): the next tick opens a burst, and a ticket that waits starts a Railway cell.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether the burst was stopped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "started"
+                  ],
+                  "properties": {
+                    "started": {
+                      "type": "boolean",
+                      "description": "true when the burst was stopped and starts again; false when it was not stopped."
                     }
                   }
                 }

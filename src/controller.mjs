@@ -12,8 +12,8 @@ import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
-import { placeRun, roomHere, cells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
-import { burstTick, openBurst, FAR, WANT } from './burst.mjs';
+import { placeRun, roomHere, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
+import { burstTick, openBurst, WANT } from './burst.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
@@ -361,7 +361,9 @@ export function createController(db, cfg) {
     const reason = v?.verdict === 'hot' || heatCap != null ? 'hot' : null;
     db.setHeat(reason ? { total: heatCap ?? settings, reason } : null);
   }
-  const heated = L => (heatCap == null ? L : { ...L, total: Math.min(L.total, heatCap) });
+  // A run on a burst cell is on Railway: it counts against no total, capped or not, so every plan gets those tickets as `off`
+  // (src/router.mjs planState). The start plan and the withdraw plan then count the same slots.
+  const heated = L => ({ ...L, ...(heatCap != null && { total: Math.min(L.total, heatCap) }), ...(adapters.agent?.burst && { off: onCells(db) }) });
 
   function roomOnDisk() {
     let free;
@@ -670,7 +672,7 @@ export function createController(db, cfg) {
       if (!again) { if (burstOk(db, who, adapters.agent?.remoteSlots, longestOf(r))) wanted++; continue; }
       if (again === 'kept' && !localCell(r, held)) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
-      if (again === 'remote') { db.kv(`${PLACE}${r.id}`, 'remote'); if (adapters.agent?.burst) db.kv(`${FAR}${r.id}`, 1); }
+      if (again === 'remote') db.kv(`${PLACE}${r.id}`, 'remote');
       if (again === 'burst') takeCell(db, r.id);
       saidResume(r, 'waiting');
       launch(r.id); started++;
@@ -703,28 +705,32 @@ export function createController(db, cfg) {
     // Each outcome with due proofs gets one proof check run in its work stream, ahead of the builds that wait for the same slot
     // (src/proof-read.mjs). A paused stream skips them; a busy machine or a full stream keeps them pending.
     try { started += startProofChecks(load?.busy || !!room || outage); } catch (e) { log(`proof checks not started: ${e.message ?? e}`); }
-    // Runs that ended done on the other machine, in a row, open a burst of more cells (src/burst.mjs).
+    // With a burst block the burst is open until endsAt, unless the owner or the cost cap stopped it (src/burst.mjs).
     try { burstTick(db, adapters.agent?.burst); } catch (e) { log(`burst not counted: ${e.message ?? e}`); }
     // The burst's Railway cells start, stop and go down on demand (adapters/agent/railway.mjs).
     if (adapters.agent?.cells) { try { await bound(adapters.agent.cells.tick(db, adapters.agent.burst)); } catch (e) { log(`burst cells not checked: ${e.message ?? e}`); } }
-    // An open burst adds its cells to the machine total the picks fill (not heat-capped: they run on Railway); a pick no cell takes
-    // waits and is counted, so a cell starts for it (adapters/agent/railway.mjs).
+    // An open burst adds the cells no run holds to the picks, beside the heat-capped total (they run on Railway). A pick over that
+    // total (`over`) may start only on a burst cell; with none free it waits and is counted, so a cell starts for it
+    // (adapters/agent/railway.mjs). The withdraw plan counts the same slots, so no pass stops what this one starts: placed by the
+    // Settings total, the picks over a hot Mac's cap started here and were withdrawn a second later, again and again.
     const B = adapters.agent?.burst && adapters.agent?.cells && openBurst(db) ? adapters.agent.burst : null, hot = heated(layoutOf(lanes, slots, pools));
-    const picks = schedule(db, B ? { ...hot, total: hot.total + Math.min(B.maxCells, limitOf(db, 'burst', B.cells)) } : hot, { busy: load?.busy || !!room || outage, held: heldRepos });
-    for (const { ticket, lane } of picks) {
+    const picks = schedule(db, B ? { ...hot, extra: Math.max(0, Math.min(B.maxCells, limitOf(db, 'burst', B.cells)) - cells(db).burst.length) } : hot, { busy: load?.busy || !!room || outage, held: heldRepos });
+    let spare = 0; // the slots under the total that a pick left free by taking a burst cell
+    for (const { ticket, lane, over } of picks) {
       // With remote slots on, the run takes a cell: on the other machine, or here; with no free cell of its kind it waits (src/place.mjs).
       const longestMs = longestAgentMs(runbookOf(ticket.job), adapters.agent?.limitMs);
-      const where = placeRun(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld });
+      const where = placeRun(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld, full: !!over && spare <= 0 });
       if (!where) { if (burstOk(db, ticket, adapters.agent?.remoteSlots, longestMs)) wanted++; continue; }
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job) })) return false;
-        if (where === 'remote') { db.kv(`${PLACE}${runId}`, 'remote'); if (adapters.agent?.burst) db.kv(`${FAR}${runId}`, 1); }
+        if (where === 'remote') db.kv(`${PLACE}${runId}`, 'remote');
         if (where === 'burst') takeCell(db, runId); // placeRun saw the cell free, in this same pass
         db.upsertTicket({ id: ticket.id, source: ticket.source, lane });
         return true;
       });
       if (!began) continue;
+      if (where === 'burst') { if (!over) spare++; } else if (over) spare--;
       launch(runId); started++;
     }
     if (adapters.agent?.burst) db.kv(WANT, wanted);

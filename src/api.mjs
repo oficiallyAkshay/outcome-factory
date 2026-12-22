@@ -5,7 +5,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf } from './router.mjs';
 import { cellView, remoteHold } from './place.mjs';
-import { LIMIT, closeBurst } from './burst.mjs';
+import { LIMIT, stopBurst, startBurst } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
 import { layoutOf, listed, modeOf, MODES } from './lanes.mjs';
@@ -685,10 +685,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       json(res, 200, cellView(db, { remote: agent.remoteSlots, total: L.total, burst: agent.burst, held }));
     } },
     // The owner's off switch for a burst (`outcome-factory burst stop`): the open burst closes and every Railway cell stops now, each
-    // stop confirmed with Railway (adapters/agent/railway.mjs stopNow). Answers { closed, cells: [{ id, gone }] }.
+    // stop confirmed with Railway (adapters/agent/railway.mjs stopNow). Answers { closed, cells: [{ id, gone }] }. No burst opens
+    // until POST /api/burst/start.
     { method: 'POST', path: '/api/burst/stop', handler: async ({ res }) => {
       if (!agent?.burst) throw httpError(409, 'there is no burst block');
-      json(res, 200, agent.cells?.stopNow ? await agent.cells.stopNow(db, 'by hand') : { closed: closeBurst(db, 'by hand'), cells: [] });
+      json(res, 200, agent.cells?.stopNow ? await agent.cells.stopNow(db, 'by hand') : { closed: stopBurst(db, 'by hand'), cells: [] });
+    } },
+    // The owner starts a stopped burst again (`outcome-factory burst start`): the next tick opens one. Answers { started }, false
+    // when the burst was not stopped.
+    { method: 'POST', path: '/api/burst/start', handler: async ({ res }) => {
+      if (!agent?.burst) throw httpError(409, 'there is no burst block');
+      json(res, 200, { started: startBurst(db) });
     } },
     // What a draft outcome must find before it is filed (scripts/check-filing.mjs --draft): the repository keys of adapters.repos,
     // each work stream's values, the tracker's labels for the team (null: this tracker keeps no team labels), and the machines the
