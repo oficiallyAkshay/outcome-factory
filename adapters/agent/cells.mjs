@@ -45,21 +45,28 @@ export function farLost(db, runId, e, downSec, ticketId = null) {
   else if (at.startsWith('burst:')) {
     const c = burstCells(db).find(x => x.id === at.slice('burst:'.length));
     if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why: 'it did not take the job' }));
-  } else if (lost === null) farDown(db, downSec, e.reason ?? e.message);
+  } else if (lost === null) farHold(db, downSec, e.reason ?? e.message);
   return Object.assign(new Error(lost !== null ? `the burst cell ${lost} went down while it held the run: ${e?.message ?? 'no words'}` : e.message), { kind: 'transient', remote: true, retryAt: db.now() });
 }
 
-// A hold of the production host keeps the command's reason line (GET /api/cells remoteDownReason). The holds are counted with no
-// finished step there between them: the HOLDS_ALARM-th raises one engine alarm with the reason (src/engine-alarm.mjs fault; src/intake.mjs files
-// a fix under filing.alarms.under when it keeps coming back); farUp, a finished step there, clears the count and the alarm.
-export const HOLDS = 'remote:holds', HOLDS_ALARM = 3;
-function farDown(db, downSec, why) {
-  db.kv(DOWN, db.now() + downSec * 1000);
+// A hold of the production host keeps its reason line (GET /api/cells remoteDownReason). OUT keeps when the first hold with no
+// finished step there since began, and the last hold. A hold that comes while the other machine has taken no job for longer than
+// downSec raises one engine alarm with the reason (src/engine-alarm.mjs fault; src/intake.mjs files a fix under filing.alarms.under
+// when it keeps coming back): a short outage that ends within downSec raises none, however many runs it held at once. A hold more
+// than 2 x downSec after the last one starts a new count: no work went there between them, so nothing says it was out all that time.
+// farUp, a finished step there, ends the count and clears the alarm (the cleared alarm is the one line that says it is back).
+export const OUT = 'remote:out';
+function farHold(db, downSec, why) {
+  const now = db.now(), win = downSec * 1000;
+  db.kv(DOWN, now + win);
   db.kv(DOWN_WHY, String(why).slice(0, 600));
-  if (db.alarm({ key: HOLDS }) === HOLDS_ALARM) fault(db, 'remote-down', `the other machine took no job ${HOLDS_ALARM} times in a row: ${String(why).slice(0, 600)}`);
+  const was = (() => { try { return JSON.parse(db.kv(OUT) ?? 'null'); } catch { return null; } })();
+  const since = was && now - was.last <= 2 * win ? was.since : now;
+  db.kv(OUT, JSON.stringify({ since, last: now }));
+  if (now - since > win && !db.alarmed('engine:remote-down').count) fault(db, 'remote-down', `the other machine has taken no job for ${Math.round((now - since) / 60_000)} minutes: ${String(why).slice(0, 600)}`);
 }
 export function farUp(db) {
-  db.clearAlarm(HOLDS);
+  db.kvDelete(OUT);
   healed(db, 'remote-down');
 }
 
@@ -67,14 +74,15 @@ export function farUp(db) {
 // machine, not of one ticket, so no new run is placed there for `downSec` and new runs still start here, as after a job not taken
 // (farLost). The failed run keeps its place and its step is tried again as before. Words are equal apart from the branch and the
 // numbers and ids in them. A refused push is its branch's fault and a burst cell is not that machine: neither counts.
-// The hold keeps its reason line as a job not taken does (remoteDownReason); it is no hold of farDown's count, whose alarm is for jobs not taken.
+// The hold is one of farHold's, with the same alarm: a machine that does not answer at all comes here (the job runner reads a
+// connection that timed out as a job that may have started, exit 5), not to farLost.
 export function farFailed(db, runId, e, downSec, branch = null) {
   if (!e?.remote || e.pushRefused || String(placeOf(db, runId) ?? '').startsWith('burst:')) return;
   const words = (branch ? String(e.message ?? e).split(branch).join('') : String(e.message ?? e)).replace(/\b[0-9a-f]{7,64}\b|\d+/gi, '#').slice(0, 300);
   const was = (() => { try { return JSON.parse(db.kv(FAILS) ?? 'null'); } catch { return null; } })();
   const n = was?.words === words ? was.n + 1 : 1;
   db.kv(FAILS, JSON.stringify({ words, n }));
-  if (n >= FAILS_IN_ROW) { db.kv(DOWN, db.now() + downSec * 1000); db.kv(DOWN_WHY, `${n} jobs in a row failed there with the same words: ${String(e.message ?? e)}`.slice(0, 600)); }
+  if (n >= FAILS_IN_ROW) farHold(db, downSec, `${n} jobs in a row failed there with the same words: ${String(e.message ?? e)}`);
 }
 
 // A job there that answered ends the row of failures.
