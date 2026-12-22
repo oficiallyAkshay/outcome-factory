@@ -75,7 +75,7 @@ function fakeLinear(states) {
     const b = JSON.parse(init.body);
     let data = {};
     if (/workflowStates/.test(b.query)) data = { workflowStates: { nodes: STATES } };
-    else if (/state\{name type\}/.test(b.query)) { // a whole issue read, as the push's read before and after a write
+    else if (/state\{name type\}/.test(b.query) && !/issueUpdate/.test(b.query)) { // a whole issue read, as the push's read before and after a write
       const id = b.variables.id;
       reads.push(id);
       data = { issue: { id, identifier: id, title: id, sortOrder: 0, state: states[id] ?? { name: 'Todo', type: 'unstarted' }, parent: null, labels: { nodes: [] }, inverseRelations: { nodes: [] }, children: { nodes: [] }, attachments: { nodes: [] } } };
@@ -107,7 +107,7 @@ test('the push reads the state before each status write and writes nothing over 
   assert.equal(f.moves.length, 2, 'still owed while the sign is on');
   db.upsertTicket({ id: 'T-1', source: 'linear', intent: 'open', signed: false });
   await t.push(db);
-  assert.deepEqual(f.moves.slice(2), [['T-1', 's-todo'], ['T-2', 's-prog']], 'the level check sets it once the sign is off');
+  assert.deepEqual(f.moves.slice(2), [['T-2', 's-prog']], 'the level check sets it once the sign is off; T-1 reads Todo already, so it is not written');
   assert.equal(db.kv('linear:owed:T-2'), null);
 });
 
