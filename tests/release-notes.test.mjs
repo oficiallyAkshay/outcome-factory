@@ -180,7 +180,7 @@ test('the v0.32.0 release from the v0.31.0 feed and app notes 144 and 147 fits t
 });
 
 test('every rewrite matches an entry of a published feed or a recorded app note, so none is a dead key', () => {
-  const lines = [...published.entries.map(e => `${e.version} ${e.line}`), ...[published31, published374].flatMap(f => f.entries.map(e => `${e.version} ${e.sentence}`)),
+  const lines = [...published.entries.map(e => `${e.version} ${e.line}`), ...[published31, published374, published696].flatMap(f => f.entries.map(e => `${e.version} ${e.sentence}`)),
     ...[[144, frames], [147, whatsNew], [151, undo]].map(([n, a]) => `app ${n} ${a.message.split('\n')[0].slice('Note: '.length)}`)];
   for (const r of REWRITES) assert.ok(lines.includes(`${r.app === undefined ? r.version : `app ${r.app}`} ${r.line}`), `${r.version ?? r.app} "${r.line}"`);
   const again = buildRelease({ repo: 'o/r', version: '0.29.6', date: '2026-12-13', feed: next }).feed;
@@ -277,6 +277,21 @@ test('the 0.32.0 release gives every kept note from 0.12.0 on, app notes 144 and
 const published321 = JSON.parse(read('tests/fixtures/notes-v0.32.1.json'));
 // The feed published with v0.37.4, which carries the 0.32.0 text size note from the app (pull request 149) as it was recorded.
 const published374 = JSON.parse(read('tests/fixtures/notes-v0.37.4.json'));
+// The feed published with v0.69.6, which carries the 0.65.0 GitHub issues note that still names the setup switch the app
+// replaced with a GitHub Issues card.
+const published696 = JSON.parse(read('tests/fixtures/notes-v0.69.6.json'));
+
+test('the next release rewrites the 0.65.0 GitHub issues note for the card: title and picture kept, no switch, nothing skipped', () => {
+  const r = buildRelease({ repo: 'o/r', version: '0.70.0', date: '2026-12-23', feed: published696 });
+  assert.deepEqual(r.skipped, []);
+  assert.deepEqual(validate('notes', r.feed), []);
+  const before = published696.entries.find(e => e.version === '0.65.0'), [e] = r.feed.entries.filter(x => x.version === '0.65.0');
+  assert.equal(e.title, before.title);
+  assert.equal(e.picture, before.picture);
+  assert.match(e.sentence, /GitHub Issues card/);
+  assert.doesNotMatch(JSON.stringify(e), /switch/i);
+  assert.deepEqual(noteFaults(e.sentence), [], e.sentence);
+});
 
 test('the release after v0.32.1 applies each rewrite to a note already rewritten: its picture and steps go in, and its drop cuts it', () => {
   const r = buildRelease({ repo: 'o/r', version: '0.32.2', date: '2026-12-13', feed: published321, exists: existsSync });
