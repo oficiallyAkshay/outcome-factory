@@ -196,7 +196,7 @@ says `kind: "gate"`.
 | `maxRedo` | How many times `onFail` or `onConflict` may send the run back for failed checks or a refused push (0 to 10). Past it, the run fails. A conflict with main has 3 resolve rounds of its own, apart from this count; past them the build goes back once more to rebase, and then an engine fix ticket is filed. Without `onFail` or `onConflict`, a refused push or a conflict ends the run as failed. |
 | `model`, `maxTurns`, `permissionMode` | For `agent`: override the config's value for this step. |
 | `silent` | For `agent`: seconds without output before the step fails. |
-| `promptBudget` | For `agent`: the most characters of input to send; the largest inputs are cut first. |
+| `promptBudget` | For `agent`: the most characters of input to send; the largest inputs are cut first. The earlier step outputs are not counted and are never cut. |
 | `session` | For `agent`: the id of an earlier agent step of the run. This step goes on in that step's session, with its context. |
 | `purpose` | For `agent`: `check` is a proof check's read step. It runs on `models.check` (Claude's small model when none is set), or on `models.judge` when a judged-text proof is due. |
 | `secrets` | For `agent`: the 1Password items the run reads, each `{ "env", "vault", "item", "field" }`. The run gets each value as the variable `env`. It reads only these items, only from `agent.secretVaults`, with the service account token `OP_SERVICE_ACCOUNT_TOKEN` and no prompt. The engine masks each value in logs, comments, questions and pull requests, and refuses a push that holds one. |

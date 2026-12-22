@@ -71,13 +71,36 @@ export const kindOf = classify;
 
 export const backoff = (n, base = DEFAULT_POLICY.stepBackoff, max = DEFAULT_POLICY.stepBackoffMax) => capped(n, base, max);
 
+// A saved output that lost its shape to the cap: a later step never reads it as whole.
+export const isCut = out => out?.truncated === true && typeof out.head === 'string';
+
+// The fault a step gives when an earlier step's output is cut. Before, a review's apply step read a cut list of child tickets
+// as a list, and failed with "outputs.children.map is not a function".
+export function refuseCut(outputs, reader) {
+  const [id, out] = Object.entries(outputs ?? {}).find(([, v]) => isCut(v)) ?? [];
+  if (id === undefined) return;
+  throw Object.assign(new Error(`step ${reader} did not run: the saved output of the earlier step ${id} is cut (it was ${out.bytes} bytes, and only its first ${out.head.length} characters were kept), so it cannot be read whole. Nothing was judged or written on the cut output.`), { kind: 'fatal' });
+}
+
+const CUT_FLOOR = 256; // a text is never cut shorter than this
+const shorten = (v, max, cut, path = '') => (typeof v === 'string' ? (v.length > max ? (cut.push(path), `${v.slice(0, max)} [cut: ${v.length - max} more characters]`) : v)
+  : Array.isArray(v) ? v.map((x, i) => shorten(x, max, cut, `${path}[${i}]`))
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shorten(x, max, cut, path ? `${path}.${k}` : k)])) : v);
+
+// An agent's answer over the cap keeps its shape, because a later step reads its fields as data (a verdict, lines, a branch): only
+// its long texts are cut, each to one shared length, and `cutTexts` names them. Its lists and fields are never cut, so an answer whose data alone
+// passes the cap is kept over the cap. An answer that is no object keeps its first characters, and no step reads it as whole (isCut).
+// Only an agent's answer is cut: a code step's output is the engine's own data, which a later step reads whole.
 function capOutput(out, cap = DEFAULT_POLICY.outputCap) {
   if (out === undefined) return null;
   const json = JSON.stringify(out);
   if (json === undefined || json.length <= cap) return out ?? null;
-  const text = typeof out === 'string' ? out : json;
-  // keepOpen survives the cut: it says why the run ends open.
-  return { truncated: true, bytes: Buffer.byteLength(json), head: text.slice(0, cap), ...(out?.keepOpen ? { keepOpen: true } : {}) };
+  const bytes = Buffer.byteLength(json);
+  if (typeof out !== 'object' || Array.isArray(out)) return { truncated: true, bytes, head: (typeof out === 'string' ? out : json).slice(0, cap) };
+  for (let max = cap; ; max = Math.floor(max / 2)) {
+    const cut = [], short = shorten(out, Math.max(max, CUT_FLOOR), cut);
+    if (max <= CUT_FLOOR || JSON.stringify(short).length <= cap) return cut.length ? { ...short, truncated: true, bytes, cutTexts: cut } : out;
+  }
 }
 
 // A run's runbook with every runbook it reaches through workflow steps copied in (`children`), so a resume after an
@@ -110,6 +133,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // A nested run of a runbook is scoped to the step that runs it, so a runbook twice in one run keeps two sets of rows.
     const sid = `${scope}${runbook.id}/${step.id}`;
     let prior = db.step(run, sid);
+    // A read step whose saved output an older engine cut runs again: the run goes on with the whole list (steps.mjs, reads).
+    if (prior?.state === 'done' && isCut(prior.output) && step.kind === 'code' && code[step.run]?.reads) { db.setStep(run, sid, 'redo'); prior = db.step(run, sid); }
     if (prior?.state === 'done') { outputs[step.id] = prior.output; continue; }
     // A pick question an earlier run of this ticket asked, and whose run was withdrawn or ended before the owner answered: this run
     // takes it over, so the owner's picks are filed and not handed to a new agent session as an instruction (OSS-2487, 2026-12-12).
@@ -489,7 +514,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // and with an empty list it ends. Neither has anything to push.
         const push = step.kind === 'agent' && Array.isArray(out?.findings) && out.status === 'done' ? runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push') : null;
         const readOnly = !!push && await changedNothing(adapters, db.ticket(ticket.id) ?? ticket, out, push);
-        out = capOutput(out, cap);
+        out = step.kind === 'agent' ? capOutput(out, cap) : out ?? null;
         if ((required || readOnly || untouched) && !found.length && out && typeof out === 'object') out = { ...out, noChange: true };
         // A pick he made once on this ticket or in its review is not asked again (src/questions.mjs, pickedBefore).
         const had = found.length && runbook.id !== 'audit' && runbook.asks !== true ? pickedBefore(db, ticket.id, { own: true }) : null;
