@@ -680,8 +680,10 @@ the tracker does not answer. `node scripts/check-filing.mjs --draft` reads it.
 `GET /api/filing/check/:outcome` answers whether an outcome is fully filed: `{ outcome, ok, text?, atFault?, faults, notes, lines }`. Each fault is
 `{ ticket, rule, text, line? }`; `rule` is one of `title`, `done-when`, `stream`, `line-title`, `line-ticket`, `serves`,
 `repository`, `repo-key`, `repo-label`, `held`, `fate` (an open outcome in its work stream with no fate under `## Other
-outcomes`), `fold-in` (a folded-in ticket not under it on a line) and `fate-close` (a replaced or cancelled outcome still open). A
-work stream that is off is a note (`stream-off`, with its `stream` id), not a fault. `lines` gives each Done-when line
+outcomes`), `fold-in` (a folded-in ticket not under it on a line), `fate-close` (a replaced or cancelled outcome still open), `crossing` (a link
+between tickets of two outcomes) and `ring` (a wait of it or a ticket under it that, with the board's other links, makes outcomes wait
+on each other, so none of them can ever start). A work stream that is off is a note (`stream-off`, with its `stream` id), not a
+fault, and so is a wait on open work in a work stream that is off (`wait-off`, with its `stream` id and the outcome in `waitsOn`). `lines` gives each Done-when line
 `{ line, reason }`, the same `reason` as `GET /api/tickets/:id`; an outcome that fails also gives `text` ("Not fully filed") and
 `atFault`, the numbers of the lines at fault. 404 for no
 such ticket, 502 when the tracker does not answer. `node scripts/check-filing.mjs <outcome id>` prints it.
