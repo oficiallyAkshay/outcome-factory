@@ -1,0 +1,1 @@
+A cell record that names the cell service itself, left by an older engine, is now dropped on the first tick. Before, an up record of it stayed until it was idle for `idleMinutes`: a waiting ticket could take the cell service as its cell, and its time counted against the burst cost.

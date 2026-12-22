@@ -25,7 +25,7 @@ A cell is a copy of one Railway service, the cell service (`burst.railway.servic
 | `upload` | The cell's code: `{ repo, paths, ref, cli }`. The engine takes `paths` of the git repository `repo` at `ref` (default `origin/main`) and runs `railway up` (`cli`, default `railway`) into the copy. |
 | `upMinutes` | A cell not up in this time stops (default 10). |
 
-A copy that gets no address or no code is removed. The engine never deletes the cell service itself.
+A copy that gets no address or no code is removed. The engine never deletes the cell service itself: a cell record that names it is dropped on the next tick, and no run takes it.
 
 ## What a cell costs
 
