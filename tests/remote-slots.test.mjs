@@ -234,15 +234,41 @@ test('a ticket branch an earlier run left on the remote, parted from the fresh w
   }
 });
 
-test('a ticket branch on the remote whose work conflicts with the worktree stops the step and merges nothing', async () => {
+// Replays a run record: an earlier run of the ticket pushed its work to the ticket branch, main then changed the same lines, and the
+// new run's worktree started again from fresh main. The merge conflicts, and the step broke 4 times with "have parted; nothing is merged".
+test('a ticket branch on the remote that conflicts with a fresh worktree: the earlier work goes on, and the run ends with no question', async () => {
   const w = world();
   sh(w.repo, 'checkout', '-q', '-b', 'old');
   writeFileSync(join(w.repo, 'a.txt'), 'the earlier run\n');
   sh(w.repo, 'commit', '-q', '-am', 'an earlier run'); sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
-  sh(w.repo, 'checkout', '-q', 'main');
+  sh(w.repo, 'checkout', '-q', 'main'); sh(w.repo, 'branch', '-q', '-D', 'old');
   writeFileSync(join(w.repo, 'a.txt'), 'main\n');
   sh(w.repo, 'commit', '-q', '-am', 'main moves on'); sh(w.repo, 'push', '-q', 'origin', 'HEAD:main');
   sh(w.repo, 'fetch', '-q', 'origin');
+  const rig = agentRig(w, 'ok');
+  try {
+    const out = await rig.go();
+    assert.equal(out.status, 'done', 'the run ends done');
+    assert.equal(out.blocked, undefined, 'and asks the owner nothing');
+    const dir = rig.agent.dir({ run: 'T-1#1' });
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'the earlier run\n', 'the earlier run\'s work is kept');
+    assert.ok(existsSync(join(dir, 'made-there.txt')), 'the work made there came back');
+    assert.equal(sh(dir, 'status', '--porcelain').trim(), '', 'no merge is left half done');
+    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim());
+  } finally { rig.done(); }
+});
+
+test('a ticket branch on the remote whose work conflicts with work of the worktree\'s own stops the step and merges nothing', async () => {
+  const w = world();
+  sh(w.repo, 'checkout', '-q', '-b', 'old');
+  writeFileSync(join(w.repo, 'a.txt'), 'the earlier run\n');
+  sh(w.repo, 'commit', '-q', '-am', 'an earlier run'); sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+  sh(w.repo, 'checkout', '-q', 'main'); sh(w.repo, 'branch', '-q', '-D', 'old');
+  // A paused run left a local ticket branch with a commit only this machine has; the new worktree carries on from it.
+  sh(w.repo, 'checkout', '-q', '-b', 'of/T-1');
+  writeFileSync(join(w.repo, 'a.txt'), 'here only\n');
+  sh(w.repo, 'commit', '-q', '-am', 'work only here');
+  sh(w.repo, 'checkout', '-q', 'main');
   const rig = agentRig(w, 'ok');
   try {
     const e = await rig.go().catch(x => x);
@@ -250,7 +276,7 @@ test('a ticket branch on the remote whose work conflicts with the worktree stops
     assert.equal(e.kind, 'fatal');
     const dir = rig.agent.dir({ run: 'T-1#1' });
     assert.equal(sh(dir, 'status', '--porcelain').trim(), '', 'the merge was undone');
-    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'main\n');
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'here only\n', 'the worktree keeps its own work');
   } finally { rig.done(); }
 });
 
