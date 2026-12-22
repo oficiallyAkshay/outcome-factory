@@ -3,7 +3,8 @@
 // (src/place.mjs). Cells are on demand: a cell starts only when a ticket waits for one (burst:want, written by the controller), and
 // never more than the limit (the app's, else burst.cells) or maxCells at once, whatever asks. The stop rules, on every tick:
 //   - a cell that held no run for idleMinutes stops; with nothing running or waiting no instance stays up;
-//   - every cell stops at endsAt, and when the burst closes for any reason;
+//   - every cell stops at endsAt, and when the burst closes for any reason; the burst closes when its last cell stops and none
+//     is starting, with that stop's reason, so the count of remote runs in a row runs again (src/burst.mjs);
 //   - the burst stops when the cost of one hour (the cell-hours of that hour x dollarsPerCellHour) passes maxDollarsPerHour; the
 //     hours are counted from the first cell-time of the burst, and each one starts again from $0;
 //   - a cell not up within upMinutes (default 10) of its start is dropped, and the burst goes on with the rest;
@@ -21,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { guardedReader, mask } from '../../src/secrets.mjs';
 import { runTree } from '../exec.mjs';
-import { openBurst, closeBurst, CELL, WANT, LOST } from '../../src/burst.mjs';
+import { openBurst, closeBurst, cellStarted, CELL, WANT, LOST } from '../../src/burst.mjs';
 import { burstCells, limitOf } from './cells.mjs';
 import { PLACE } from './remote.mjs';
 
@@ -150,9 +151,11 @@ export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_
   const b = openBurst(db), now = db.now();
   const runOn = runsOn(db);
   const all = () => burstCells(db);
+  let last = null; // the reason of the last stop this tick
+  const halt = async (c, why) => { last = why; return stop(db, api, c, why, say); };
   // A cell that was told to stop and is not gone yet is asked again. A record that names the template is dropped at once, whatever
   // its state: an up one would take a run onto the template service and count its cost.
-  for (const c of all().filter(c => c.id === api.template || c.state === 'stopping' || c.state === 'leaked' || c.state === 'dead')) await stop(db, api, c, c.why ?? 'stopped', say);
+  for (const c of all().filter(c => c.id === api.template || c.state === 'stopping' || c.state === 'leaked' || c.state === 'dead')) await halt(c, c.why ?? 'stopped');
   const stopAll = async why => { for (const c of all()) await stop(db, api, c, why, say); };
   if (!b) return stopAll('the burst is closed');
   // The running cost: the cell-time of the cells that are starting or up, added on each tick, for the whole burst (ms) and for
@@ -177,12 +180,12 @@ export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_
     try { h = await api.health(c.id); } catch (e) { say(`burst cell ${c.id} health not read: ${e.message}`); continue; }
     if (c.state === 'starting') {
       if (h.state === 'up') save(db, { ...c, state: 'up', url: h.url, upAt: now, idleSince: now });
-      else if (h.state === 'down' || now - c.startedAt >= upMs) await stop(db, api, c, h.state === 'down' ? `it did not start (${h.status})` : `not up in ${Math.round(upMs / 60_000)} minutes`, say);
+      else if (h.state === 'down' || now - c.startedAt >= upMs) await halt(c, h.state === 'down' ? `it did not start (${h.status})` : `not up in ${Math.round(upMs / 60_000)} minutes`);
     } else if (h.state !== 'up') {
       const run = runOn.get(c.id);
       if (run) { db.kvDelete(`${PLACE}${run}`); db.kv(`${LOST}${run}`, c.id); runOn.delete(c.id); }
       save(db, { ...c, state: 'dead', run: null });
-      await stop(db, api, { ...c, state: 'dead' }, `it went down${run ? ` while it held ${run}` : ''}`, say);
+      await halt({ ...c, state: 'dead' }, `it went down${run ? ` while it held ${run}` : ''}`);
     }
   }
   // Idle cells stop; a cell that holds a run is not idle.
@@ -190,14 +193,14 @@ export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_
     if (runOn.has(c.id)) { if (c.idleSince !== null || c.run !== runOn.get(c.id)) save(db, { ...c, idleSince: null, run: runOn.get(c.id) }); continue; }
     const since = c.idleSince ?? now;
     if (c.idleSince === null || c.run) save(db, { ...c, idleSince: since, run: null });
-    if (now - since >= burst.idleMinutes * 60_000) await stop(db, api, c, `idle ${burst.idleMinutes} minutes`, say);
+    if (now - since >= burst.idleMinutes * 60_000) await halt(c, `idle ${burst.idleMinutes} minutes`);
   }
   // On demand: as many cells as tickets wait, within the limit; never more than maxCells alive at once. A limit lowered below the
   // cells alive stops free cells only: running work finishes.
   const limit = Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells));
   const live = all().filter(c => c.state === 'up' || c.state === 'starting');
   const free = live.filter(c => !runOn.has(c.id));
-  for (const c of free.slice(0, Math.max(0, live.length - limit))) await stop(db, api, c, 'the cell limit is lower', say);
+  for (const c of free.slice(0, Math.max(0, live.length - limit))) await halt(c, 'the cell limit is lower');
   const alive = all().length; // a cell stopping or not confirmed gone still counts against maxCells
   const want = Number(db.kv(WANT) ?? 0) - all().filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id)).length;
   const room = Math.min(limit - all().filter(c => c.state === 'up' || c.state === 'starting').length, burst.maxCells - alive);
@@ -205,10 +208,17 @@ export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_
     let id;
     try { id = await api.start(); } catch (e) {
       say(`burst cell not started: ${e.message}`);
-      if (e.cell) await stop(db, api, { id: e.cell, state: 'starting', url: null, startedAt: now, upAt: null, idleSince: null, run: null }, 'its start failed', say);
+      if (e.cell) await halt({ id: e.cell, state: 'starting', url: null, startedAt: now, upAt: null, idleSince: null, run: null }, 'its start failed');
       break;
     }
     save(db, { id, state: 'starting', url: null, startedAt: now, upAt: null, idleSince: null, run: null });
+    cellStarted(db);
     say(`burst cell ${id} starting`);
+  }
+  // A burst that had a cell and has none up or starting now is over: it closes with the reason of its last stop.
+  if (openBurst(db)?.state === 'open' && !all().some(c => c.state === 'up' || c.state === 'starting')) {
+    const why = `its last cell stopped (${last ?? 'gone'})`;
+    closeBurst(db, why);
+    say(`burst ${b.id} closed: ${why}`);
   }
 }

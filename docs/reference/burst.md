@@ -60,6 +60,7 @@ Railway bills what an instance uses, each minute: $0.000463 for one vCPU and $0.
 5. A cell not up within `railway.upMinutes` (default 10) stops. A cell that goes down stops, and its run goes back to the queue.
 6. A cell with no run for `idleMinutes` stops.
 7. When the burst limit is lower than the cells alive, free cells stop; a busy cell finishes its run.
+8. When the last cell has stopped and none is starting, the burst closes with the reason of that stop. A burst that started no cell closes after `idleMinutes`, with one alarm. The count of remote runs in a row then runs again.
 
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 

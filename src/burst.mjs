@@ -2,7 +2,8 @@
 // end time, the runs that ended done on the remote place; a run that failed or was stopped, a local run and a side job set the
 // count back to 0, and a run still working counts for nothing. At `after` in a row it opens one burst: a burst row and the kept
 // event `burst-opened`, which the cell provider reads. One burst at a time; it closes when the provider says its cells are gone
-// (closeBurst) or at `endsAt`, and the count then starts again from 0. A build run counts only when it also pushed its branch: a
+// (closeBurst: its last cell stopped) or at `endsAt`, and the count then starts again from 0. A burst still `starting` (no cell ever
+// started) with no cell record after idleMinutes closes too, with one alarm: a row left open holds the count at 0 for good. A build run counts only when it also pushed its branch: a
 // done build with no pushed branch sets the count back to 0 like a failed run. Beside the count, the streak (`burst.streak` in
 // `outcome-factory status --json`) holds the same runs in a row whether or not a burst is open: a burst opening or closing does
 // not set it back. No burst block: nothing here runs or writes.
@@ -13,7 +14,9 @@ export const LIMIT = 'cells:limit:'; // cells:limit:remote|burst: the owner's li
 export const WANT = 'burst:want'; // the tickets that waited for a burst cell on the last tick (src/controller.mjs)
 export const LOST = 'burst:lost:'; // burst:lost:<run id> = the cell that went down while it held the run (src/place.mjs farLost)
 export const FAR = 'burst:far:'; // burst:far:<run id>: the run took a remote cell (src/controller.mjs); read once at its end
-const COUNT = 'burst:count', STREAK = 'burst:streak', AT = 'burst:at', OPEN = 'burst:open', ROW = 'burst:row:';
+export const SLOT = 'burst:slot:'; // burst:slot:<run id>: the run took a burst cell (src/place.mjs takeCell); read once at its end
+export const NO_CELL = 'burst:no-cell'; // the alarm of a burst that closed because no cell started in it
+const DONE = 'burst:done', COUNT = 'burst:count', STREAK = 'burst:streak', AT = 'burst:at', OPEN = 'burst:open', ROW = 'burst:row:';
 const ENDS_AT = '2027-01-03T19:00:00-05:00';
 
 // The settings as the engine uses them, or null when there is no burst block. A bad value throws, naming its field.
@@ -68,15 +71,31 @@ export function closeBurst(db, why) {
   return true;
 }
 
+// The cell provider started a cell in the open burst: the row is no longer `starting`, and from now on it closes when its last
+// cell stops (adapters/agent/railway.mjs).
+export function cellStarted(db) {
+  const b = openBurst(db);
+  if (b?.state === 'starting') db.kv(`${ROW}${b.id}`, JSON.stringify({ ...b, state: 'open' }));
+  if (db.alarms().some(a => a.key === NO_CELL)) db.clearAlarm(NO_CELL);
+}
+
 // One pass on each tick: reads the runs that ended since the last pass and opens or closes the burst. Returns the open burst.
 export function burstTick(db, burst) {
-  if (!burst) { for (const k of db.kvKeys(FAR)) db.kvDelete(k); return null; }
+  if (!burst) { for (const k of [...db.kvKeys(FAR), ...db.kvKeys(SLOT)]) db.kvDelete(k); return null; }
   if (openBurst(db) && db.now() >= burst.endsAt) closeBurst(db, 'endsAt');
+  const b = openBurst(db);
+  if (b?.state === 'starting' && !db.kvKeys(CELL).length && db.now() - b.openedAt >= burst.idleMinutes * 60_000) {
+    const why = `no cell started in ${burst.idleMinutes} minutes`;
+    closeBurst(db, why);
+    db.alarm({ key: NO_CELL, text: `The burst ${b.id} closed: ${why} after it opened. No ticket waited for a cell, or the cell provider started none. The count of remote runs in a row starts again.` });
+  }
+  const done = JSON.parse(db.kv(DONE) ?? '{"count":0,"last":[]}');
   const [since, seen] = String(db.kv(AT) ?? `${db.now()}:0`).split(':').map(Number);
   let count = Number(db.kv(COUNT) ?? 0), streak = Number(db.kv(STREAK) ?? 0), last = [since, seen];
   for (const r of db.runsEndedAfter(since, seen, 1000)) {
     last = [r.ended, r.rid];
     const well = endedWell(db, r, db.kvDelete(`${FAR}${r.id}`));
+    if (db.kvDelete(`${SLOT}${r.id}`) && r.state === 'done') { done.count++; done.last = [...done.last, r.id].slice(-10); }
     streak = well ? streak + 1 : 0;
     if (openBurst(db)) continue; // while a burst is open nothing counts
     count = well ? count + 1 : 0;
@@ -89,6 +108,7 @@ export function burstTick(db, burst) {
   }
   db.kv(COUNT, count);
   db.kv(STREAK, streak);
+  db.kv(DONE, JSON.stringify(done));
   db.kv(AT, last.join(':'));
   return openBurst(db);
 }
@@ -98,3 +118,7 @@ export const burstCount = db => Number(db.kv(COUNT) ?? 0);
 
 // The production remote runs in a row that ended well, burst open or not (`burst.streak` in `outcome-factory status --json`).
 export const burstStreak = db => Number(db.kv(STREAK) ?? 0);
+
+// The runs that ended done on a burst cell, all bursts together: { count, last } with the last 10 run ids (`burst.cellDone` in
+// `outcome-factory status --json`).
+export const burstDone = db => JSON.parse(db.kv(DONE) ?? '{"count":0,"last":[]}');

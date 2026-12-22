@@ -6,7 +6,7 @@
 import { workingRuns, cancelled } from './router.mjs';
 import { PLACE, DOWN, DOWN_WHY, HERE, STAYS, optionalFlagIn } from '../adapters/agent/remote.mjs';
 import { burstCells, limitOf, placeOf, isAway, farLost } from '../adapters/agent/cells.mjs';
-import { openBurst, SIDE_JOBS, CELL } from './burst.mjs';
+import { openBurst, SIDE_JOBS, CELL, SLOT } from './burst.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 
 export { SIDE_JOBS, burstCells, limitOf, farLost };
@@ -75,11 +75,12 @@ export function freeCell(db) {
   return burstCells(db).find(c => c.state === 'up' && !held.has(c.id)) ?? null;
 }
 
-// The run takes the free cell: its place names the cell, and the cell is no longer idle. False when no cell is free.
+// The run takes the free cell: its place names the cell, the cell is no longer idle, and its end counts as a burst cell's (SLOT). False when no cell is free.
 export function takeCell(db, runId) {
   const c = freeCell(db);
   if (!c) return false;
   db.kv(`${PLACE}${runId}`, `burst:${c.id}`);
+  db.kv(`${SLOT}${runId}`, c.id);
   db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, run: runId, idleSince: null }));
   return true;
 }
