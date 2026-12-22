@@ -307,7 +307,10 @@ with, or null.
 
 A run carries `epoch`, which a takeover (a claim, or a move to running from another state) adds one to; a job renews its claim only at the epoch
 it started under, so a job that lost its run stops. A run that ends carries `end_reason`: `keep_open` (a review that wrote more work or asked, so
-its outcome stays open) or `withdrawn` (the run was taken back for other work), or null. A step is written only while its run is open, and a done
+its outcome stays open) or `withdrawn` (the run was taken back for other work), or null. A withdrawn run carries `withdrawn_by`, the rule
+that took it back: `heat` (the heat cap), `order` (work placed higher, or fewer slots), `pause`, `sign`, `blocker`, `outcome`, `waits` (its
+agent waits on other tickets), `moved` (to another repository), `fix` (an engine fix it waits on), `parked`, `settled` (an old question
+closed), or the code of another hold; null on any other run and on a withdrawal from before the field. A step is written only while its run is open, and a done
 step is final (a trigger refuses any other write).
 
 When the engine takes a run back because the ticket now has an open blocker, the outcome above it is blocked, a stop sign holds it, or the

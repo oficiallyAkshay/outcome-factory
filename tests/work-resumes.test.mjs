@@ -76,6 +76,7 @@ test('a run stopped by a new blocker resumes on its branch with its commit, its 
   await ctl.tick();
   assert.equal(db.run(first).state, 'cancelling');
   assert.equal(db.run(first).end_reason, 'withdrawn', 'a blocker withdraws the run; it is no stop');
+  assert.equal(db.run(first).withdrawn_by, 'outcome', 'its outcome now waits on a blocker');
   await r.release(first);
   assert.equal(db.ticket('W').stage, 'ready');
   const after = await r.resumed();
@@ -90,6 +91,7 @@ test('a run stopped by a stop sign resumes on its branch with its commit, its ed
   db.upsertTicket({ id: 'O', source: 'test', intent: 'held', signed: true });
   await ctl.tick();
   assert.equal(db.run(first).end_reason, 'withdrawn', 'a stop sign withdraws the run and keeps its commits');
+  assert.equal(db.run(first).withdrawn_by, 'sign');
   await r.release(first);
   assert.equal(await ctl.tick(), 0, 'nothing starts while the sign is on');
   assert.equal(db.ticket('W').stage, 'ready', 'no status of a held ticket changes');

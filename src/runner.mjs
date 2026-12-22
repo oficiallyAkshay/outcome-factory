@@ -548,7 +548,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const outcomeNote = `${whole.length ? `. A ticket it needs sits under another outcome, so the whole outcome waits: ${[...new Set(whole)].join(', ')}` : ''}${moves.length ? `. ${moves.map(m => `${m.id} moved under ${m.to}`).join(', ')}, so the wait is a ticket link` : ''}`;
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `waits:${run}:${sid}`, body: { text: `Waits for ${on.join(', ')}${e.waiting.reason ? `: ${String(e.waiting.reason).slice(0, 500)}` : ''}${outcomeNote}` } });
           db.setStep(run, sid, 'done', { waitsOn: on, ...(whole.length ? { links } : {}) });
-          return { state: 'withdrawn', step: sid, on };
+          return { state: 'withdrawn', step: sid, on, by: 'waits' };
         }
         // The work belongs in another repository: the ticket takes that repo label (here and in the tracker) and the run is withdrawn,
         // so the ticket starts again there from that repository's main. Nothing is asked (owner, 2026-12-12: wrong-repo stops are a class).
@@ -566,7 +566,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `repo-label:${ticket.id}:${to}`, body: { text: `The ticket now has the repo:${to} label.` } });
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `moved:${run}:${sid}`, body: { text: `Moved from ${ticket.repo ?? 'no repository'} to ${to}${e.moved.reason ? `: ${String(e.moved.reason).slice(0, 500)}` : ''}` } });
           db.setStep(run, sid, 'done', { movedTo: to });
-          return { state: 'withdrawn', step: sid, moved: to };
+          return { state: 'withdrawn', step: sid, moved: to, by: 'moved' };
         }
         // A question of how a version of a self-updating tool reaches its machine is no question: the step waits for the next
         // updater pass (src/release-wait.mjs), which reads the version back and resumes it. Nothing is posted.
@@ -778,7 +778,7 @@ async function actOn(db, { ticket, run, sid, error, runbook, found }, adapters, 
     found = { ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };
   }
   const fix = await fileFix(db, { ticket, run, sid, error, found }, adapters, rules);
-  return fix ? { state: 'withdrawn', step: sid, on: [fix] } : null;
+  return fix ? { state: 'withdrawn', step: sid, on: [fix], by: 'fix' } : null;
 }
 
 // A break with no cause found (diagnose gives null) runs its step again unknownTries times (limits.unknownTries, 0 asks at once), each after a longer wait, with no question
@@ -899,7 +899,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   else if (res.state === 'waiting') finishRun(db, runId, 'waiting');
   else if (res.state === 'withdrawn') {
     // It waits on its new blockers: ended as a withdrawal, which is no stop (src/stage.mjs), so the ticket is ready behind them.
-    db.moveRun(runId, ['running'], 'cancelled', { reason: 'withdrawn' });
+    db.moveRun(runId, ['running'], 'cancelled', { reason: 'withdrawn', by: res.by });
     res = { ...res, state: 'cancelled' };
   } else if (res.state === 'interrupted') {
     db.moveRun(runId, ['running'], 'interrupted');
