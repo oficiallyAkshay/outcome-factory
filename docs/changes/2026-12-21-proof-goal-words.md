@@ -1,0 +1,1 @@
+A proof can now say in plain words what it counts, as `measure`: "emails sent to other people without your approval". The planner and the review are asked to write it, so the app can show a goal a person understands instead of the question the check answers. Proofs without it work as before.
