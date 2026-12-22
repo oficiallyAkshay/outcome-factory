@@ -14,7 +14,8 @@ import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault, isTrackerLimit } from './error-kind.mjs';
-import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
+import { askFailure, failureAnswer, holdFailure, heldFailure, sameBrowser } from './failure.mjs';
+import { browserCause } from './signed-in-browser.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
 import { keyless } from './stage.mjs';
 import { createHash } from 'node:crypto';
@@ -282,6 +283,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (prior?.state === 'waiting' && prior.output?.asked) {
       const a = db.entries(ticket.id, 'answer').find(x => x.round === prior.output.asked);
       if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${prior.output.asked}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text) } });
+    }
+    // A blocked step that joined another ticket's question (the same missing browser) takes that answer as its own instruction.
+    const joined = prior?.state === 'waiting' && !prior.output?.failure ? prior.output?.joins : null;
+    if (joined) {
+      const a = db.entries(joined.ticket, 'answer').find(x => x.round === joined.round);
+      if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${joined.ticket}:${joined.round}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text) } });
     }
     // A step that waited for a self-updating tool's release (src/release-wait.mjs) is told what the updater pass read, and asks no second wait.
     const released = prior?.state === 'waiting' && prior.output?.release?.read !== undefined ? prior.output.release : null;
@@ -584,6 +591,17 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           return { state: 'waiting', step: sid, release };
         }
         if (e?.blocked && e.question?.text) {
+          // Two tickets stopped by the same missing browser ask one question: the second waits on the first's and takes its answer.
+          const browser = step.kind === 'agent' ? browserCause(e.question) : null;
+          const joins = db.tx(() => {
+            const j = sameBrowser(db, ticket.id, browser);
+            if (j) db.setStep(run, sid, 'waiting', { joins: j, browser, question: e.question.text, error: String(e.message ?? e), until: question(j.ticket, j.round) });
+            return j;
+          });
+          if (joins) {
+            db.addEntry({ ticket: ticket.id, kind: 'note', key: `joins:${run}:${sid}:${joins.ticket}:${joins.round}`, body: { text: `The same missing browser stopped ${joins.ticket} (${browser}). This ticket waits on question ${joins.round} there and takes its answer.` } });
+            return { state: 'waiting', step: sid, joins };
+          }
           const { files = [], attachments: kept = [], lost = [], ...q } = e.question;
           // A report is kept with its title. One that is named and cannot be kept goes back to the agent: a question without it is no review.
           const read = files.map(f => (isDocument(f) ? keepDocument(db, dirname(f), basename(f)) ?? { lost: basename(f) } : { hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
@@ -660,7 +678,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const long = step.kind === 'agent' ? [...titleFaults(q.text), ...readingFaults(q)] : [];
           if (long.length && refuse(`ask-title:${at}`, `${ASK_TITLE(long)} Your question was: ${q.text.slice(0, 1500)}`)) continue;
           const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments }, adapters, rules);
-          db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), until: question(ticket.id, round) });
+          db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), ...(browser ? { browser } : {}), until: question(ticket.id, round) });
           return { state: 'waiting', step: sid, asked: round };
         }
         // A failed result says why, what was tried and what the agent recommends: a bare one is asked for once (src/failure.mjs).

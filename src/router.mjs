@@ -479,7 +479,7 @@ function waitWhy(db, t) {
     const step = db.waitingStep(r.id), o = step?.output ?? {}, u = o.until;
     if (!step) continue;
     const words = String(o.failure?.error ?? o.error ?? 'no words').slice(0, 120);
-    if (u?.kind === 'question') return u.ticket !== t.id ? `waits on question ${u.round} of ${u.ticket}: the same fault stopped both` : 'Waits for your answer';
+    if (u?.kind === 'question') return u.ticket !== t.id ? `waits on question ${u.round} of ${u.ticket}: the same ${o.browser ? 'missing browser' : 'fault'} stopped both` : 'Waits for your answer';
     if (u?.kind === 'ticket') return `waits for ${u.ticket} to finish`;
     if (u?.kind === 'event') {
       if (o.release) return `waits for ${o.release.tool} ${o.release.version} on ${o.release.machine}`;
