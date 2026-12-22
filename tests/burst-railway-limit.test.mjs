@@ -103,3 +103,28 @@ test('one busy hour with 4 cells and one cell never confirmed gone stays under h
     assert.equal(burstCells(w.db).filter(c => c.state === 'up').length, 4, 'the 4 busy cells still run');
   } finally { await s.close(); }
 });
+
+test('a ticket that waits 2 minutes for a Railway cell with none started raises one alarm with the reason, cleared when a cell starts', async () => {
+  const s = await standIn();
+  try {
+    const w = world(), p = provider(s);
+    const starved = () => w.db.alarms().filter(a => a.key === 'burst:starved');
+    s.limited = { after: 600 };
+    w.db.kv(WANT, 1);
+    await p.tick(w.db, w.burst);
+    w.tick(90_000);
+    await p.tick(w.db, w.burst);
+    assert.equal(starved().length, 0, 'no alarm before 2 minutes');
+    w.tick(31_000);
+    await p.tick(w.db, w.burst);
+    w.tick(5_000);
+    await p.tick(w.db, w.burst);
+    assert.equal(starved().length, 1, 'one alarm after 2 minutes');
+    assert.match(starved()[0].text, /waited 2 minutes for a Railway cell.*Railway limits the engine's calls/);
+    s.limited = null;
+    w.tick(600_000);
+    await p.tick(w.db, w.burst);
+    assert.deepEqual(burstCells(w.db).map(c => c.state), ['starting']);
+    assert.equal(starved().length, 0, 'the alarm clears once a cell starts');
+  } finally { await s.close(); }
+});

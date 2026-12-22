@@ -41,6 +41,7 @@ const CHECK = { starting: 30_000, up: MIN }; // how often a cell's health is rea
 const STOPS = new Set(['stopping', 'leaked', 'dead']); // a cell told to stop that is not confirmed gone yet
 const PENDING = 'burst:railway:pending'; // { before, at, nextAt }: a start that asked for a copy and did not see it; the next sweeps look for it
 const LEAK = 'burst:leak:'; // the alarm key of a cell Railway did not confirm gone
+const STARVED = 'burst:starved', WAITED = 'burst:waited', FAIL = 'burst:railway:fail'; // the alarm of a ticket that waits with no cell; since when; the last start's fault
 const UP = new Set(['SUCCESS']);
 const STARTING = new Set(['BUILDING', 'DEPLOYING', 'INITIALIZING', 'QUEUED', 'WAITING', 'NEEDS_APPROVAL']);
 
@@ -239,8 +240,28 @@ export async function stopNow(db, { api, say = () => {} }, why = 'by hand') {
 
 // One tick of the cells. While Railway limits the calls it does nothing; a 429 in the middle ends it there.
 export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_000 }) {
-  if (!burst || railwayHeld(db)) return;
-  try { await cellPass(db, burst, { api: gated(db, api, say), say, upMs }); } catch (e) { if (!e.held) throw e; }
+  if (!burst) return;
+  if (!railwayHeld(db)) try { await cellPass(db, burst, { api: gated(db, api, say), say, upMs }); } catch (e) { if (!e.held) throw e; }
+  starved(db, burst);
+}
+
+// A ticket that has waited 2 minutes for a Railway cell while there is room for one and none is starting or free: one alarm on the
+// board with the reason (the hold, the last start's fault, or the cells not confirmed gone). It clears when a cell serves the wait.
+function starved(db, burst) {
+  const cells = burstCells(db), runOn = runsOn(db), now = db.now();
+  const ready = cells.filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id)).length;
+  const busy = cells.filter(c => c.state === 'up' && runOn.has(c.id)).length;
+  const short = openBurst(db) && Number(db.kv(WANT) ?? 0) > ready && busy < Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells));
+  if (!short) {
+    db.kvDelete(WAITED);
+    if (db.alarms().some(a => a.key === STARVED)) db.clearAlarm(STARVED);
+    return;
+  }
+  const since = Number(db.kv(WAITED) ?? 0) || (db.kv(WAITED, now), now);
+  if (now - since < 2 * MIN || db.alarms().some(a => a.key === STARVED)) return;
+  const stops = cells.filter(c => STOPS.has(c.state)).length;
+  const why = railwayHeld(db)?.why ?? db.kv(FAIL) ?? (stops ? `${stops} cell${stops === 1 ? ' is' : 's are'} not confirmed gone and count against maxCells (${burst.maxCells})` : 'no start was asked for on the last ticks');
+  db.alarm({ key: STARVED, text: `A ticket has waited ${Math.round((now - since) / MIN)} minutes for a Railway cell and none started: ${why}` });
 }
 
 async function cellPass(db, burst, { api, say, upMs }) {
@@ -311,6 +332,7 @@ async function cellPass(db, burst, { api, say, upMs }) {
     try { id = await api.start(before => db.kv(PENDING, JSON.stringify({ before, at: now }))); } catch (e) {
       if (e.held) throw e;
       say(`burst cell not started: ${e.message}`);
+      db.kv(FAIL, `the last start failed: ${mask(e.message)}`);
       if (e.cell) {
         db.kvDelete(PENDING);
         halt({ id: e.cell, state: 'starting', url: null, startedAt: now, upAt: null, idleSince: null, run: null }, 'its start failed');
@@ -319,6 +341,7 @@ async function cellPass(db, burst, { api, say, upMs }) {
       break;
     }
     db.kvDelete(PENDING);
+    db.kvDelete(FAIL);
     save(db, { id, state: 'starting', url: null, startedAt: now, upAt: null, idleSince: null, run: null });
     cellStarted(db);
     say(`burst cell ${id} starting`);
