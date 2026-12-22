@@ -119,3 +119,9 @@ test('a changed proof clears the stored next look, so the next check follows the
   db.setTypedProof('G', 1, { ...PROOF, trigger: { type: 'clock', every: 1, unit: 'hours' } });
   assert.equal(db.lines('G')[0].next, null, 'the old daily slot is no longer the next look');
 });
+
+test('a check-in keeps what the reader saw in its stored sample', () => {
+  const { db } = world();
+  assert.equal(db.addCheckIns('G', 1, [{ value: 1, made: T0, saw: 'the report lists 0 mismatches' }]), 1);
+  assert.equal(db.checkIns('G', 1)[0].saw, 'the report lists 0 mismatches');
+});
