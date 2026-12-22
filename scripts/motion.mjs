@@ -13,6 +13,7 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { chromePath } from './chrome.mjs';
 
 export const MAX_SECONDS = 6;
 export const MOTION_DIR = '.motion';
@@ -83,13 +84,12 @@ export async function captureFeature({ ticket, dir = MOTION_DIR, seconds = MAX_S
 }
 
 // The browser side: headless Chrome driven over its debugging port.
-const CHROMES = [process.env.CHROME, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', 'google-chrome', 'chromium'];
 const sleep = ms => new Promise(ok => setTimeout(ok, ms));
 
 async function browser(url) {
   const profile = mkdtempSync(join(tmpdir(), 'of-motion-chrome-'));
   const port = 9300 + Math.floor(Math.random() * 600);
-  const bin = CHROMES.find(c => c && spawnSync(c, ['--version']).status === 0);
+  const bin = chromePath();
   if (!bin) throw new Error('no Chrome found: set CHROME to its path');
   const proc = spawn(bin, ['--headless=new', `--remote-debugging-port=${port}`, '--window-size=1280,800', '--hide-scrollbars', '--mute-audio', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
   let tabs;
