@@ -1,0 +1,132 @@
+// The third place, `burst` (src/place.mjs): a ticket of a listed repository takes a free burst cell once the production remote
+// slots are full, never a side job; with no free burst cell it waits as before. The owner's limit for each source applies at once.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { placeRun, cellView, takeCell, burstCells } from '../src/place.mjs';
+import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
+import { CELL, LIMIT, WANT } from '../src/burst.mjs';
+import { railwayCells } from '../adapters/agent/railway.mjs';
+import { standIn, world, TOKEN, RAILWAY } from './fixtures/railway-stand-in.mjs';
+import { createApi } from '../src/api.mjs';
+import { createController } from '../src/controller.mjs';
+import { builtins } from '../src/steps.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+
+const remote = remoteOf({ cmd: ['runner'], slots: 1, repos: ['priv'] }), total = 2; // one remote slot, one local
+const up = (db, id) => db.kv(`${CELL}${id}`, JSON.stringify({ id, state: 'up', url: `${id}.example.invalid`, startedAt: db.now(), upAt: db.now(), idleSince: db.now(), run: null }));
+function hold(db, id, ticket, where, job = 'build') {
+  db.upsertTicket({ id: ticket, source: 'test', job, repo: 'priv' });
+  assert.ok(db.startRun({ id, ticket, job, lane: 'x', owner: 'me' }));
+  if (where === 'remote') db.kv(`${PLACE}${id}`, 'remote');
+  if (where === 'burst') assert.ok(takeCell(db, id));
+}
+
+test('placeRun gives a burst slot after the production remote slots are full, never to a side job', () => {
+  const { db, burst } = world();
+  up(db, 'svc-1');
+  db.upsertTicket({ id: 'T1', source: 'test', job: 'build', repo: 'priv' });
+  assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), 'remote', 'the production slot comes first');
+  hold(db, 'R1#1', 'R1', 'remote');
+  assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), 'burst', 'then the free burst cell, before a local cell');
+  hold(db, 'T1#1', 'T1', 'burst');
+  assert.equal(db.kv(`${PLACE}T1#1`), 'burst:svc-1');
+  assert.equal(burstCells(db)[0].run, 'T1#1');
+  // A side job never takes a burst cell, even a free one.
+  up(db, 'svc-2');
+  db.upsertTicket({ id: 'S1', source: 'test', job: 'filing', repo: 'priv' });
+  assert.equal(placeRun(db, db.ticket('S1'), { remote, total }), 'local');
+  // Nor a ticket of a repository the remote slots do not list.
+  db.upsertTicket({ id: 'O1', source: 'test', job: 'build', repo: 'other' });
+  assert.equal(placeRun(db, db.ticket('O1'), { remote, total }), 'local');
+  // The cell view shows the third row: each cell with its run, or free.
+  const v = cellView(db, { remote, total, burst });
+  assert.deepEqual(v.burstCells.map(c => [c.cell, c.state, c.run?.run ?? null]), [['svc-1', 'up', 'T1#1'], ['svc-2', 'up', null]]);
+  assert.deepEqual(v.limits, { remote: 1, burst: 4, maxCells: 4 });
+  assert.equal(v.remote.length, 1);
+});
+
+test('with no free burst slot a ticket waits as today', () => {
+  const { db } = world();
+  hold(db, 'R1#1', 'R1', 'remote');
+  hold(db, 'L1#1', 'L1', 'local');
+  db.upsertTicket({ id: 'T1', source: 'test', job: 'build', repo: 'priv' });
+  assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), null, 'no burst cell at all: it waits');
+  db.kv(`${CELL}svc-1`, JSON.stringify({ id: 'svc-1', state: 'starting', startedAt: db.now(), run: null }));
+  assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), null, 'a cell still starting is no slot');
+  up(db, 'svc-1');
+  hold(db, 'B1#1', 'B1', 'burst');
+  assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), null, 'the one cell is taken: it waits');
+});
+
+test('each source has its own limit, changed with no restart; a lower limit lets running work finish', async () => {
+  const s = await standIn();
+  try {
+    const { db, burst, tick } = world();
+    db.upsertTicket({ id: 'T1', source: 'test', job: 'build', repo: 'priv' });
+    // Production: the limit set in the app wins over remoteSlots.slots at the next placement.
+    db.kv(`${LIMIT}remote`, 0);
+    assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), 'local');
+    assert.equal(cellView(db, { remote, total, burst }).limits.remote, 0);
+    db.kvDelete(`${LIMIT}remote`);
+    assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), 'remote');
+    // Railway: a limit of 2 starts at most 2 cells, even with 4 tickets waiting.
+    const p = railwayCells({ settings: { ...RAILWAY, api: s.url }, vaults: ['Builds'], reader: async () => TOKEN });
+    db.kv(`${LIMIT}burst`, 2);
+    db.kv(WANT, 4);
+    await p.tick(db, burst);
+    assert.equal(s.ops('cellStart'), 2);
+    tick(30_000);
+    await p.tick(db, burst);
+    hold(db, 'B1#1', 'B1', 'burst');
+    // The limit drops to 0: the free cell stops at once, the cell with a run keeps it.
+    db.kv(`${LIMIT}burst`, 0);
+    db.kv(WANT, 0);
+    tick(30_000);
+    await p.tick(db, burst);
+    assert.deepEqual(burstCells(db).map(c => [c.state, c.run]), [['up', 'B1#1']]);
+    assert.equal(s.ops('cellStart'), 2, 'nothing new starts');
+  } finally { await s.close(); }
+});
+
+test('PUT /api/cells/limits sets each source on its own, and refuses a burst limit over maxCells', async () => {
+  const { db, burst } = world();
+  const srv = createApi(db, { slots: 2, token: '', agent: { remoteSlots: remote, burst } }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  const put = b => fetch(`http://127.0.0.1:${srv.address().port}/api/cells/limits`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+  try {
+    let r = await put({ remote: 3 });
+    assert.equal(r.status, 200);
+    assert.deepEqual((await r.json()).limits, { remote: 3, burst: 4, maxCells: 4 });
+    r = await put({ burst: 2 });
+    assert.deepEqual((await r.json()).limits, { remote: 3, burst: 2, maxCells: 4 }, 'the remote limit stays as set');
+    assert.equal(db.kv(`${LIMIT}burst`), '2');
+    for (const [b, why] of [[{ burst: 5 }, /over maxCells \(4\)/], [{ remote: -1 }, /whole number/], [{ remote: 1.5 }, /whole number/], [{ local: 2 }, /unknown limit: local/]]) {
+      r = await put(b);
+      assert.equal(r.status, 400, JSON.stringify(b));
+      assert.match((await r.json()).error, why);
+    }
+    r = await put({ remote: null, burst: null });
+    assert.deepEqual((await r.json()).limits, { remote: 1, burst: 4, maxCells: 4 }, 'null goes back to the settings');
+  } finally { srv.close(); }
+});
+
+test('the controller counts the tickets that wait for a cell, ticks the cells, and starts a waiting ticket on a cell that came up', async () => {
+  const { db, burst } = world();
+  const ticks = [];
+  const cellsFake = { tick: async (d, b) => { ticks.push(Number(d.kv(WANT) ?? 0)); if (ticks.length === 2) up(d, 'svc-9'); assert.equal(b, burst); } };
+  const BUILD = { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] };
+  const adapters = { tracker: local({ db }), agent: { remoteSlots: remote, burst, cells: cellsFake, run: () => new Promise(() => {}) } };
+  const { code, waits } = builtins(adapters);
+  // A stream by label shares the machine total (2): the third ticket fits only in a burst cell, which the open burst adds.
+  const c = createController(db, { lanes: [{ id: 'side', slots: 9 }, { id: 'rest', catchAll: true, slots: 0 }], slots: total, runbooks: { build: BUILD }, code, waits, adapters });
+  db.upsertTicket({ id: 'H', source: 'local', title: 'Outcome H', job: 'review', intent: 'open', blockers: [], labels: ['stream:side'] });
+  for (const id of ['T1', 'T2', 'T3']) db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', parent: 'H', outcome: 'H', blockers: [], repo: 'priv' });
+  await c.tick();
+  const placed = () => db.openRuns().map(r => db.kv(`${PLACE}${r.id}`) ?? 'local').sort();
+  assert.deepEqual(placed(), ['local', 'remote'], 'one remote, one local; the third waits');
+  assert.equal(db.kv(WANT), '1', 'and is counted as waiting for a cell');
+  await c.tick();
+  assert.deepEqual(placed(), ['burst:svc-9', 'local', 'remote'], 'the cell came up on this tick: the third ticket takes it');
+  assert.deepEqual(ticks, [0, 1]);
+  assert.equal(db.kv(WANT), '0');
+});

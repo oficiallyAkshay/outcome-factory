@@ -1,0 +1,143 @@
+// Burst cells on Railway (adapters.agent.burst.railway): while a burst is open (src/burst.mjs), each tick starts, watches and stops
+// Railway instances of one service, through Railway's GraphQL API. Each instance that is up is one slot of the third place, `burst`
+// (src/place.mjs). Cells are on demand: a cell starts only when a ticket waits for one (burst:want, written by the controller), and
+// never more than the limit (the app's, else burst.cells) or maxCells at once, whatever asks. The stop rules, on every tick:
+//   - a cell that held no run for idleMinutes stops; with nothing running or waiting no instance stays up;
+//   - every cell stops at endsAt, and when the burst closes for any reason;
+//   - the burst stops when its running cost (cell-hours so far x dollarsPerCellHour) passes maxDollarsPerHour;
+//   - a cell not up within upMinutes (default 10) of its start is dropped, and the burst goes on with the rest;
+//   - a cell that goes down while it holds a run is not used again: the run goes back to the queue (src/place.mjs farLost).
+// A stop asks Railway to remove the instance, then reads the project to confirm it is gone; one that is not gone raises one alarm and
+// is asked again on each tick. The token is read from the vault (src/secrets.mjs) and masked in every text that leaves.
+import { guardedReader, mask } from '../../src/secrets.mjs';
+import { openBurst, closeBurst, CELL, WANT, LOST } from '../../src/burst.mjs';
+import { burstCells, limitOf } from './cells.mjs';
+import { PLACE } from './remote.mjs';
+
+export const API = 'https://backboard.railway.com/graphql/v2';
+const SPEND = 'burst:spend:'; // burst:spend:<burst id> = { ms, at }: the cell-time the burst ran so far
+const LEAK = 'burst:leak:'; // the alarm key of a cell Railway did not confirm gone
+const UP = new Set(['SUCCESS']);
+const STARTING = new Set(['BUILDING', 'DEPLOYING', 'INITIALIZING', 'QUEUED', 'WAITING', 'NEEDS_APPROVAL']);
+
+const Q = {
+  start: 'mutation cellStart($environment: String!, $service: String!) { serviceDuplicate(environmentId: $environment, serviceId: $service) { id } }',
+  health: 'query cellHealth($environment: String!, $id: String!) { deployments(first: 1, input: { environmentId: $environment, serviceId: $id }) { edges { node { status staticUrl } } } }',
+  stop: 'mutation cellStop($environment: String!, $id: String!) { serviceDelete(id: $id, environmentId: $environment) }',
+  list: 'query cellList($project: String!) { project(id: $project) { services { edges { node { id } } } } }',
+};
+
+// The GraphQL calls. token(): the token, read when first needed. Every error is masked before it leaves.
+export function railwayApi({ api = API, project, environment, service, token, fetch = globalThis.fetch }) {
+  const ask = async (query, variables) => {
+    const t = await token();
+    let res, body;
+    try {
+      res = await fetch(api, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${t}` }, body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(30_000) });
+      body = await res.json().catch(() => ({}));
+    } catch (e) { throw new Error(mask(`Railway did not answer: ${e.message ?? e}`).replaceAll(t, '[secret]')); }
+    if (!res.ok || body.errors?.length) throw new Error(mask(`Railway refused the call (${res.status}): ${body.errors?.[0]?.message ?? res.statusText}`).replaceAll(t, '[secret]'));
+    return body.data ?? {};
+  };
+  return {
+    start: async () => (await ask(Q.start, { environment, service })).serviceDuplicate.id,
+    // 'up' with its address, 'starting', or 'down'.
+    health: async id => {
+      const n = (await ask(Q.health, { environment, id })).deployments?.edges?.[0]?.node;
+      if (!n) return { state: 'starting' };
+      // An instance with no address yet cannot take a job: it is still starting.
+      return UP.has(n.status) && n.staticUrl ? { state: 'up', url: n.staticUrl } : STARTING.has(n.status) || UP.has(n.status) ? { state: 'starting' } : { state: 'down', status: n.status };
+    },
+    stop: id => ask(Q.stop, { environment, id }),
+    gone: async id => !(await ask(Q.list, { project })).project?.services?.edges?.some(e => e.node?.id === id),
+  };
+}
+
+// The provider the controller calls on each tick. settings: the burst.railway block (src/burst.mjs railwayOf); vaults:
+// adapters.agent.secretVaults; reader: how a vault item is read (src/secrets.mjs opReader).
+export function railwayCells({ settings, vaults = [], reader, fetch, log = () => {} }) {
+  let held = null;
+  const read = guardedReader([{ env: 'RAILWAY_TOKEN', ...settings.token }], vaults, reader);
+  const token = async () => (held ??= await read(settings.token));
+  const api = railwayApi({ ...settings, token, fetch });
+  const say = t => log(mask(t));
+  return { api, tick: (db, burst) => cellTick(db, burst, { api, say, upMs: (settings.upMinutes ?? 10) * 60_000 }) };
+}
+
+const save = (db, c) => db.kv(`${CELL}${c.id}`, JSON.stringify(c));
+
+// Asks Railway to remove the cell, then reads that it is gone. Gone: its record goes. Not gone: one alarm, and the next tick asks again.
+async function stop(db, api, c, why, say) {
+  save(db, { ...c, state: c.state === 'dead' ? 'dead' : 'stopping', why });
+  try { await api.stop(c.id); } catch (e) { say(`burst cell ${c.id} stop: ${e.message}`); }
+  let gone = false;
+  try { gone = await api.gone(c.id); } catch (e) { say(`burst cell ${c.id} not read after its stop: ${e.message}`); }
+  if (gone) {
+    db.kvDelete(`${CELL}${c.id}`);
+    if (db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.clearAlarm(`${LEAK}${c.id}`);
+    say(`burst cell ${c.id} stopped (${why})`);
+    return true;
+  }
+  save(db, { ...c, state: 'leaked', why });
+  if (!db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.alarm({ key: `${LEAK}${c.id}`, text: `Railway did not confirm that the burst cell ${c.id} is gone after its stop (${why}). It may still cost money: the engine asks again on each tick; check the Railway project.` });
+  return false;
+}
+
+export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_000 }) {
+  if (!burst) return;
+  const b = openBurst(db), now = db.now();
+  const runOn = new Map(db.runsIn('running').map(r => [String(db.kv(`${PLACE}${r.id}`)), r.id]).filter(([at]) => at.startsWith('burst:')).map(([at, id]) => [at.slice('burst:'.length), id]));
+  const all = () => burstCells(db);
+  // A cell that was told to stop and is not gone yet is asked again.
+  for (const c of all().filter(c => c.state === 'stopping' || c.state === 'leaked' || c.state === 'dead')) await stop(db, api, c, c.why ?? 'stopped', say);
+  const stopAll = async why => { for (const c of all()) await stop(db, api, c, why, say); };
+  if (!b) return stopAll('the burst is closed');
+  // The running cost: the cell-time of the cells that are starting or up, added on each tick.
+  const spendKey = `${SPEND}${b.id}`, spend = JSON.parse(db.kv(spendKey) ?? `{"ms":0,"at":${now}}`);
+  spend.ms += Math.max(0, now - spend.at) * all().filter(c => c.state === 'up' || c.state === 'starting').length;
+  spend.at = now;
+  db.kv(spendKey, JSON.stringify(spend));
+  const dollars = spend.ms / 3_600_000 * burst.dollarsPerCellHour;
+  if (now >= burst.endsAt) { await stopAll('endsAt'); closeBurst(db, 'endsAt'); return; }
+  if (dollars > burst.maxDollarsPerHour) {
+    say(`burst ${b.id} stops: its cost ($${dollars.toFixed(2)}) passed maxDollarsPerHour ($${burst.maxDollarsPerHour})`);
+    await stopAll('cost'); closeBurst(db, 'cost'); return;
+  }
+  // Each cell's health: a starting cell that is up becomes a slot; one not up in time is dropped; an up cell that went down is
+  // never used again, and its run goes back to the queue.
+  for (const c of all().filter(c => c.state === 'starting' || c.state === 'up')) {
+    let h;
+    try { h = await api.health(c.id); } catch (e) { say(`burst cell ${c.id} health not read: ${e.message}`); continue; }
+    if (c.state === 'starting') {
+      if (h.state === 'up') save(db, { ...c, state: 'up', url: h.url, upAt: now, idleSince: now });
+      else if (h.state === 'down' || now - c.startedAt >= upMs) await stop(db, api, c, h.state === 'down' ? `it did not start (${h.status})` : `not up in ${Math.round(upMs / 60_000)} minutes`, say);
+    } else if (h.state !== 'up') {
+      const run = runOn.get(c.id);
+      if (run) { db.kvDelete(`${PLACE}${run}`); db.kv(`${LOST}${run}`, c.id); runOn.delete(c.id); }
+      save(db, { ...c, state: 'dead', run: null });
+      await stop(db, api, { ...c, state: 'dead' }, `it went down${run ? ` while it held ${run}` : ''}`, say);
+    }
+  }
+  // Idle cells stop; a cell that holds a run is not idle.
+  for (const c of all().filter(c => c.state === 'up')) {
+    if (runOn.has(c.id)) { if (c.idleSince !== null || c.run !== runOn.get(c.id)) save(db, { ...c, idleSince: null, run: runOn.get(c.id) }); continue; }
+    const since = c.idleSince ?? now;
+    if (c.idleSince === null || c.run) save(db, { ...c, idleSince: since, run: null });
+    if (now - since >= burst.idleMinutes * 60_000) await stop(db, api, c, `idle ${burst.idleMinutes} minutes`, say);
+  }
+  // On demand: as many cells as tickets wait, within the limit; never more than maxCells alive at once. A limit lowered below the
+  // cells alive stops free cells only: running work finishes.
+  const limit = Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells));
+  const live = all().filter(c => c.state === 'up' || c.state === 'starting');
+  const free = live.filter(c => !runOn.has(c.id));
+  for (const c of free.slice(0, Math.max(0, live.length - limit))) await stop(db, api, c, 'the cell limit is lower', say);
+  const alive = all().length; // a cell stopping or not confirmed gone still counts against maxCells
+  const want = Number(db.kv(WANT) ?? 0) - all().filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id)).length;
+  const room = Math.min(limit - all().filter(c => c.state === 'up' || c.state === 'starting').length, burst.maxCells - alive);
+  for (let i = 0; i < Math.min(want, room); i++) {
+    let id;
+    try { id = await api.start(); } catch (e) { say(`burst cell not started: ${e.message}`); break; }
+    save(db, { id, state: 'starting', url: null, startedAt: now, upAt: null, idleSince: null, run: null });
+    say(`burst cell ${id} starting`);
+  }
+}
