@@ -5,7 +5,7 @@ import { join, resolve, dirname, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { checkBrowser } from './signed-in-browser.mjs';
+import { checkBrowser, NO_BROWSER } from './signed-in-browser.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { PRESETS } from '../adapters/agent/cli.mjs';
 import { ghToken, READY_LABEL } from '../adapters/tracker/github-issues.mjs';
@@ -154,7 +154,9 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
       'add the index files and clone the repos, or fix the "index" of those agent steps and the paths in adapters.repos');
   }
   if (cfg) { const st = screenState(cfg.screen); line('outbound screen', st.ok, st.detail, 'fix screen.wordsFile in the config: the list is a file of one pattern a line'); }
+  // With no setting the line passes (a browser is optional) and says the same words a run gets in OF_BROWSER_ERROR.
   if (cfg?.adapters.agent?.browser) { const b = await checkBrowser(cfg.adapters.agent.browser); line('signed-in browser', b.ok, b.ok ? `Chrome on its own profile folder at ${b.cdpUrl}` : b.reason, 'start the signed-in browser job, and sign in to it once (the installer in the config repository)'); }
+  else if (cfg) line('signed-in browser', true, NO_BROWSER);
   if (cfg) { const faults = engineFaults(cfg.db); line('engine faults', !faults.length, faults.join('; ') || 'none recorded', 'fix what the line says, then restart the engine'); }
   const port = cfg?.port ?? DEFAULTS.port;
   line('port', await portFree(port), `127.0.0.1:${port}`, `stop what holds port ${port}, or set "port" to a free one`);

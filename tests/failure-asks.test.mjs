@@ -5,6 +5,7 @@ import { open } from '../src/db.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
 import { answer } from '../src/questions.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
+import { NO_BROWSER } from '../src/signed-in-browser.mjs';
 
 const T = (id, job) => ({ id, source: 'test', job, outcome: 'a' });
 const build = { id: 'build', steps: [{ id: 'work', kind: 'agent', index: 'build.md' }] };
@@ -411,4 +412,33 @@ test('a held failure ask whose step is then done is never asked again on the tic
   assert.deepEqual(ran, [], 'the done step does not run again');
   assert.equal(db.openQuestion('H-1'), null, 'no ask retry');
   assert.deepEqual(db.alarms().filter(a => a.key.startsWith('engine:ask:')).map(a => a.key), [], 'no ask alarm');
+});
+
+test('a second ticket stopped by the same missing browser joins the first question and takes its answer', async () => {
+  const db = open(':memory:');
+  const told = [];
+  let stop = true;
+  const blocked = id => Object.assign(new Error('agent blocked'), { kind: 'fatal', blocked: true, question: { text: `Can ${id} check the private app without a signed-in browser?`, choices: [], suggestion: 'Set up the browser', evidence: [`OF_BROWSER_ERROR: ${NO_BROWSER}`], files: [], lost: [] } });
+  const agent = { run: async ({ ticket, instructions }) => { told.push({ id: ticket.id, instructions }); if (stop) throw blocked(ticket.id); return { status: 'done', result: 'ok' }; } };
+  const first = start(db, 'B-1', build), second = start(db, 'B-2', build);
+  const a = await executeRun(db, first, { runbooks: { build }, adapters: { agent } });
+  const b = await executeRun(db, second, { runbooks: { build }, adapters: { agent } });
+  const round = db.openQuestion('B-1').round;
+  assert.equal(a.asked, round);
+  assert.deepEqual(b.joins, { ticket: 'B-1', round }, JSON.stringify(b));
+  assert.equal(db.openQuestion('B-2'), null, 'the second ticket asks nothing of its own');
+  assert.ok(db.entries('B-2', 'note').some(n => /same missing browser stopped B-1/.test(n.body.text)));
+  // Another cause (a browser that is set but down) is another question.
+  const third = start(db, 'B-3', build);
+  const other = Object.assign(new Error('agent blocked'), { kind: 'fatal', blocked: true, question: { text: 'Can B-3 go on without the browser?', choices: [], suggestion: 'Start it', evidence: ['no Chrome answers on port 9333'], files: [], lost: [] } });
+  const c = await executeRun(db, third, { runbooks: { build }, adapters: { agent: { run: async () => { throw other; } } } });
+  assert.equal(c.joins, undefined);
+  assert.ok(db.openQuestion('B-3'));
+  // His answer on the first reaches both agents.
+  assert.ok(answer(db, 'B-1', { round, text: 'the browser is set up now' }));
+  stop = false;
+  again(db, first); again(db, second);
+  assert.equal((await executeRun(db, first, { runbooks: { build }, adapters: { agent } })).state, 'done');
+  assert.equal((await executeRun(db, second, { runbooks: { build }, adapters: { agent } })).state, 'done');
+  assert.ok(told.findLast(t => t.id === 'B-2').instructions.some(i => /the browser is set up now/.test(i)), 'the second agent gets his answer');
 });
