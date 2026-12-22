@@ -241,7 +241,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true, pictures } : null;
       // The answer of a remote step whose pictures did not come back: the next try brings them again and does not redo the step.
       const kept = `remote-answer:${runId}:${step.id ?? ''}`;
-      if (!away && db && runId) db.kvDelete(kept);
+      if (!away && db && runId) db.kvDelete?.(kept);
       return env(async (vars, account) => {
         const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...secrets }, account, signal, ...(away && { away }), onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
