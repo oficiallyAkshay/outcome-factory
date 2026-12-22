@@ -664,7 +664,7 @@ test('a failed command keeps its failure lines even when a long passing tail fol
   await assert.rejects(exec('sh', ['-c', script]), e => /not ok 3 - parses a quoted path/.test(e.message) && /case-300/.test(e.message));
 });
 
-test('the redo after failed checks names the failing tests and asks for the full test command; a conflict does too', async () => {
+test('the redo after failed checks names the failing tests and leaves the full suite to CI; a conflict does too', async () => {
   const { createController } = await import('../src/controller.mjs');
   for (const conflict of [false, true]) {
     const db = open(':memory:');
@@ -679,8 +679,10 @@ test('the redo after failed checks names the failing tests and asks for the full
     db.upsertTicket({ id: 'C-9', source: 's', job: 'build', intent: 'open' });
     for (let i = 0; i < 3 && db.ticket('C-9').stage !== 'done'; i++) { await c.tick(); await c.settle(); }
     const text = seen.join(' ');
-    assert.match(text, /full test command/);
-    if (!conflict) { assert.match(text, /"the kernel imports only leaves" \(tests\/import-graph\.test\.mjs\)/); assert.match(text, /do not report done while any test fails/); }
+    // A fix round on a developer machine runs at most the failing tests and the tests of the files it changes: CI runs the rest.
+    assert.match(text, /Never run the full test command, a whole test folder or the whole suite: CI runs it on the push/);
+    assert.doesNotMatch(text, /Then run the repository's full test command/);
+    if (!conflict) { assert.match(text, /"the kernel imports only leaves" \(tests\/import-graph\.test\.mjs\)/); assert.match(text, /do not report done while one of them fails/i); }
     else assert.doesNotMatch(text, /run only the test files/);
   }
 });

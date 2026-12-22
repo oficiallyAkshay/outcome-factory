@@ -343,7 +343,7 @@ test('a build whose pull request conflicts with main resolves it, runs the check
   assert.equal(res.state, 'done', JSON.stringify(res));
   assert.equal(db.entries('M-1', 'question').length, 0, 'no owner question');
   assert.equal(told.length, 6, 'the first round, two check rounds and three resolve rounds');
-  assert.ok(told.at(-1).some(i => /rebase this branch on origin\/main.*both sides keep their intent.*full test command.*never a question to the owner/s.test(i)), 'the build is told to resolve, keep both sides and run the checks');
+  assert.ok(told.at(-1).some(i => /rebase this branch on origin\/main.*both sides keep their intent.*test files of the files you changed.*CI runs it on the push.*never a question to the owner/s.test(i)), 'the build is told to resolve, keep both sides and run the checks');
 });
 
 test('a conflict that outlives its resolve rounds is sent back once more as a known fix, never asked as a break', async () => {
