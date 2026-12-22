@@ -17,7 +17,7 @@ import { homedir } from 'node:os';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
-import { burstCells, farLost, farUp } from './cells.mjs';
+import { burstCells, farLost, farUp, farFailed, farWorked } from './cells.mjs';
 import { browserEnv } from '../../src/signed-in-browser.mjs';
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
 
@@ -298,13 +298,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           let got = was ? { text: was.text, raw: was.text } : null, before = was?.before ?? null;
           if (!got) {
             before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
-            try { got = await call(`${sent}${away.bare ? homeNote() : remoteNote(away.branch)}`, opts); if (!away.host) farUp(db); }
+            try { got = await call(`${sent}${away.bare ? homeNote() : remoteNote(away.branch)}`, opts); farWorked(db, runId); if (!away.host) farUp(db); }
             catch (e) {
               // The job was not taken, or its burst cell went down: the run is placed again, and counts where it ends (src/burst.mjs).
               // A call the command does not accept (a brief it refuses) is refused again as it is: the step runs here at once and the
               // ticket's later runs stay here (src/place.mjs farLost).
               const back = farLost(db, runId, e, far.downSec, ticket?.id);
               if (back) throw back;
+              // The job failed there: the fault is this run's alone, and equal failures in a row hold new placements there (./cells.mjs).
+              farFailed(db, runId, e, far.downSec, away.branch);
               if (!away.bare) await farSync(dir, away.branch).catch(() => {});
               // A refused push names the branch and both commits: the one the branch moved to and the job's own (its RESULT, else a
               // commit id it printed), so the question after the last try says what parted.

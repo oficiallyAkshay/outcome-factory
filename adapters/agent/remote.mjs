@@ -21,8 +21,10 @@ import { parseResult } from './result.mjs';
 import { mask } from '../../src/secrets.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
-export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken
-export const DOWN_WHY = 'remote:down:why'; // the reason line the command gave for that job (GET /api/cells remoteDownReason)
+export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken, or its jobs keep failing alike
+export const DOWN_WHY = 'remote:down:why'; // the reason line of that hold: what the command gave for that job, or the words of the failures (GET /api/cells remoteDownReason)
+export const FAILS = 'remote:fails'; // { words, n }: the jobs that failed there in a row with the same words (./cells.mjs farFailed)
+export const FAILS_IN_ROW = 3; // that many equal failures in a row: no new run is placed there for remoteSlots.downSec
 export const HERE = 'here:'; // here:<ticket id> = why the other machine could not run its step: the ticket's runs stay on this machine
 export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a job that never started: a call it does not accept, no room, a refusal
 const KEEP = 4 * 1024 * 1024;
@@ -138,6 +140,7 @@ setInterval(() => {
 
 // One agent step on the other machine. Resolves with the answer text. Rejects with `remoteDown` when the job was not taken (the
 // step may run anywhere), `aborted` or `timedOut` when it was stopped here (the job there is cancelled), else with the fault.
+// A job that failed or gave no answer carries `remote`: the fault of that job, not of this machine.
 // cwd: the run's worktree, a clone of the repository (a runner may read the repository and its remote from it).
 // onNote(line): each line the command says while it waits (queued, running) and, with `steps`, each step line, for the card.
 export function remoteCall({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = 3 * 60_000, spawner = spawn }) {
@@ -169,7 +172,7 @@ export function remoteCall({ cmd, cwd, repo, branch, prompt, model, timeoutMs, t
       } catch {}
     }
     signal?.addEventListener('abort', onAbort, { once: true });
-    timer = setTimeout(() => stop(Object.assign(new Error(`${cmd[0]} gave no answer ${Math.round((minutes * 60_000 + grace) / 60_000)} minutes after the step began`), { timedOut: true, kind: 'transient' })), Math.min(minutes * 60_000 + grace, 2 ** 31 - 1));
+    timer = setTimeout(() => stop(Object.assign(new Error(`${cmd[0]} gave no answer ${Math.round((minutes * 60_000 + grace) / 60_000)} minutes after the step began`), { timedOut: true, kind: 'transient', remote: true })), Math.min(minutes * 60_000 + grace, 2 ** 31 - 1));
     child.stdout.on('data', d => { out += d; if (out.length > 2 * KEEP) out = out.slice(-KEEP); });
     let line = '';
     child.stderr.on('data', d => {
@@ -191,9 +194,10 @@ export function remoteCall({ cmd, cwd, repo, branch, prompt, model, timeoutMs, t
       if (code === 0) return settle(resolve, out);
       // Exit 2: the command does not accept this call (a brief it refuses): the same call is refused again, so it is not tried again.
       if (NOT_TAKEN.has(code)) return settle(reject, Object.assign(new Error(`the other machine took no job: ${said || 'no reason given'}`), { remoteDown: true, reason: said || 'no reason given', ...(code === 2 && { refused: said || 'the command does not accept the call' }) }));
-      // A refused push is marked remote: it holds this ticket alone, never every new run as a machine-wide fault would (src/controller.mjs).
+      // Every failure of a job there is marked remote, whatever its exit code or words: it holds this ticket alone, never every new
+      // run as a fault of this machine would (src/controller.mjs). A refused push is told apart: its fault is the ticket's branch.
       const refused = PUSH_REFUSED.test(err) || PUSH_REFUSED.test(out.slice(-4000));
-      settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, out: out.slice(-2000), err: err.slice(-2000), kind: 'transient', ...(refused && { remote: true, pushRefused: true }) }));
+      settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, out: out.slice(-2000), err: err.slice(-2000), kind: 'transient', remote: true, ...(refused && { pushRefused: true }) }));
     });
     child.stdin.on('error', () => {});
     child.stdin.end(prompt ?? '');
