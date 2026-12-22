@@ -137,7 +137,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       if (back && !failure.failed) {
         const r = redo(db, { run, runbook, ticket, step, sid, scope, to: back, owner: `redo:${run}:${sid}:retry:${said.where.ticket}:${said.where.round}`,
           text: `The step failed and the owner asked you to try again. ${failure.error}${said.words ? `\nThe owner said: ${said.words}` : ''}` });
-        if (r) return r;
+        if (r) {
+          // The agent step it goes back to gets its once-only send-backs again too; the redo text above already names the fault.
+          db.addEntry({ ticket: ticket.id, kind: 'note', key: `retry:${run}:${scope}${runbook.id}/${back}:${said.where.ticket}:${said.where.round}`, body: { text: `The owner's "Try again" sent the work back to step ${back}, with its send-backs given again.` } });
+          return r;
+        }
       }
       retryInstruction(db, { ticket: ticket.id, run, sid, failure, where: said.where }); // names the fault, and opens fresh send-backs
       db.setStep(run, sid, 'redo'); // its retry and cut-off counts start again

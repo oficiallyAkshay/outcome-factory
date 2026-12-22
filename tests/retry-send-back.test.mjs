@@ -6,7 +6,8 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
-import { executeRun, bundleOf } from '../src/runner.mjs';
+import { executeRun, runJob, bundleOf } from '../src/runner.mjs';
+import { askFailure } from '../src/failure.mjs';
 import { builtins } from '../src/steps.mjs';
 import { answer } from '../src/questions.mjs';
 import { local } from '../adapters/tracker/local.mjs';
@@ -52,4 +53,24 @@ test('after a Try again with no note, a build with no screenshots is sent back o
   assert.match(given[3].join('\n'), /no screenshots of the built app/, 'the fresh send-back');
   const keys = db.entries('ABC-1', 'instruction').map(x => x.key).filter(k => k.startsWith('seen-build:'));
   assert.deepEqual(keys, [`seen-build:${run}:build/make`, `seen-build:${run}:build/make~try1`]);
+});
+
+test('a Try again that sends the work back to an earlier agent step gives that step its once-only send-backs again', async () => {
+  const db = open(':memory:');
+  const book = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'check', kind: 'wait', until: 'ok', onConflict: 'make' }] };
+  db.upsertTicket({ id: 'ABC-2', source: 'local', title: 'Fix the count', job: 'build', intent: 'open' });
+  const run = 'ABC-2#1';
+  assert.ok(db.startRun({ id: run, ticket: 'ABC-2', job: 'build', runbook: bundleOf({ build: book }, 'build') }));
+  // The first try used the build's gate-fail send-back, then the check broke and the owner was asked.
+  db.addEntry({ ticket: 'ABC-2', kind: 'instruction', key: `gate-fail:${run}:build/make`, body: { text: 'Your result says the gate failed and gives no findings list.' } });
+  db.setStep(run, 'build/make', 'done', { status: 'done', result: 'Built.' });
+  const asked = await askFailure(db, { ticket: 'ABC-2', run, sid: 'build/check', error: 'the check broke', kind: 'fatal' });
+  assert.ok(answer(db, 'ABC-2', { round: asked.asked, choice: 'Try again' }));
+  let calls = 0;
+  const adapters = { tracker: local({ db }), agent: { run: async () => { calls++; return { status: 'done', result: 'The gate: fail.' }; } } };
+  const go = () => runJob(db, { run, runbook: book, ticket: db.ticket('ABC-2'), adapters, waits: { ok: async () => true } });
+  assert.equal((await go()).redo, 'make');
+  await go();
+  assert.equal(calls, 2, 'the build is sent back once more before it stops');
+  assert.ok(db.entries('ABC-2', 'instruction').some(x => x.key === `gate-fail:${run}:build/make~try1`));
 });

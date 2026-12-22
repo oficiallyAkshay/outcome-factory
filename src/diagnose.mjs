@@ -29,7 +29,7 @@ const WORDS_KEPT_ERROR = `outbound screen refused: ${WORDS_KEPT}`;
 // (`<kind>:<run>:<sid>~try<n>`). Before, a retried build found the send-back used and stopped at once, told nothing.
 const RETRY = 'retry:';
 export const retryTag = (db, ticket, run, sid) => {
-  const n = db.entries(ticket, 'instruction').filter(x => String(x.key ?? '').startsWith(`${RETRY}${run}:${sid}:`)).length;
+  const n = db.keyed(`${RETRY}${run}:${sid}:`).filter(x => x.ticket === ticket).length; // an instruction, or a note when the try went back to this step
   return n ? `~try${n}` : '';
 };
 
