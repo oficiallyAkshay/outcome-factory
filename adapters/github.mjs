@@ -2,7 +2,7 @@
 // token back off together.
 import { exec } from './exec.mjs';
 import { logArgs } from '../src/screen.mjs';
-import { classify as classifyError, isRateFault, isServerFault } from '../src/error-kind.mjs';
+import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, NO_REBASE_TEXT } from '../src/error-kind.mjs';
 
 export class RateLimited extends Error {
   constructor(retryAt) {
@@ -518,8 +518,21 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       // A squash commit is the title and number only: GitHub's default message adds the pull request text and every
       // commit message, which can carry a tracker id into a public history.
       const msg = method === 'squash' ? ['--subject', p.title ? `${p.title} (#${number})` : `Pull request #${number}`, '--body', ''] : [];
-      await gh('pr', 'merge', String(number), ...(auto ? ['--auto'] : []), `--${method}`, '--match-head-commit', ours, ...msg);
+      try { await gh('pr', 'merge', String(number), ...(auto ? ['--auto'] : []), `--${method}`, '--match-head-commit', ours, ...msg); }
+      catch (e) {
+        // A refusal of this one merge holds this ticket only; a branch GitHub cannot rebase is marked for squashOrBack.
+        if (isMergeRefusal(e) && !isServerFault(e) && !isRateFault(e) && !NOT_ALLOWED.test(String(e.message))) Object.assign(e, { kind: 'refused', ...(NO_REBASE_TEXT.test(String(e.message)) && { noRebase: true }) });
+        throw e;
+      }
       return auto ? 'armed' : 'merged';
+    },
+    // A branch GitHub cannot rebase (it holds a merge commit) merges by squash when the repository allows it and squash was not
+    // tried yet; otherwise the refusal stands, and the runner sends the build back once to make it one commit on main (src/diagnose.mjs).
+    async squashOrBack(number, e, tried, opts = {}) {
+      if (!e?.noRebase || tried.has('squash') || !(await allowed()).includes('squash')) throw e;
+      tried.add('squash');
+      try { return await this.merge(number, { ...opts, method: 'squash' }); }
+      catch (e2) { if (NOT_ALLOWED.test(String(e2.message))) throw e; throw e2; }
     },
     // Arms auto-merge, trying each method the repository allows in turn: a ruleset can refuse one the flags allow.
     // Without auto-merge it merges now when the checks pass, or answers MERGE_LATER while they run. A conflict or a
@@ -528,7 +541,9 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       // A conflict, or a race with another merge (the base moved): the merged wait looks again and retries.
       const conflict = m => /not mergeable|cannot be cleanly created|base branch was modified/i.test(m);
       let last;
+      const tried = new Set();
       for (const m of method ? [method] : await allowed()) {
+        tried.add(m);
         try { return await this.merge(number, { auto: true, method: m }); }
         catch (e) {
           last = e;
@@ -536,6 +551,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
           if (isRateFault(e)) throw e;
           if (e.mainRed || e.notGreen) return MERGE_LATER;
           if (NOT_ALLOWED.test(msg)) continue;
+          if (e.noRebase) return this.squashOrBack(number, e, tried, { auto: true });
           if (conflict(msg)) return MERGE_LATER;
           if (!/auto.?merge/i.test(msg)) throw e;
           const { state, failing } = await this.checks(number);
@@ -546,6 +562,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
             last = e2;
             if (e2.notGreen) return MERGE_LATER;
             if (NOT_ALLOWED.test(String(e2.message))) continue;
+            if (e2.noRebase) return this.squashOrBack(number, e2, tried);
             if (conflict(String(e2.message))) return MERGE_LATER;
             throw e2;
           }
@@ -559,9 +576,16 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       const p = await json('pr', 'view', String(number), '--json', 'mergeStateStatus');
       if (p?.mergeStateStatus !== 'CLEAN') return `the host says ${String(p?.mergeStateStatus ?? 'nothing').toLowerCase()}`;
       let last;
+      const tried = new Set();
       for (const m of await allowed()) {
+        tried.add(m);
         try { return await this.merge(number, { method: m }); }
-        catch (e) { last = e; if (e.notGreen) return e.message; if (isRateFault(e) || !NOT_ALLOWED.test(String(e.message))) throw e; }
+        catch (e) {
+          last = e;
+          if (e.notGreen) return e.message;
+          if (e.noRebase) return this.squashOrBack(number, e, tried);
+          if (isRateFault(e) || !NOT_ALLOWED.test(String(e.message))) throw e;
+        }
       }
       throw last;
     },
