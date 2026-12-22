@@ -206,7 +206,7 @@ until it is done. A line with no build tickets under it is unlocked at once.
 The store reads and writes a line's check-ins with `checkIns(outcome, line)` and `addCheckIns(outcome, line, checkIns)` (they were
 `samples` and `addSamples`); stored rows keep their entry kind `sample`, so every row written before still reads.
 
-The typed proof (src/proof-typed.mjs) is the only proof. A proof is `{ target, window, trigger, source, readOn }`. `target` is
+The typed proof (src/proof-typed.mjs) is the only proof. A proof is `{ target, window, trigger, source, readOn }`, with an optional `measure`: at most 120 characters of plain words for what the target counts or what is true, read after "Goal:". No count or bar reads it, a change of it is no edit, and a save that sends none keeps the line's while the target and source stay. `target` is
 `"yes"` or `{ comparison, number, unit }`, with the comparison one of =, !=, <, <=, >, >= and the unit one of count, percent, seconds,
 minutes, hours, days, bytes, dollars. `window` is null (one check-in meets the proof) or `{ count, unit, reason }` in minutes, hours or
 days, always with its reason. `trigger` is a clock (`{ type: "clock", every, unit }`, or `{ type: "clock", at: "HH:MM", day? }`) or an

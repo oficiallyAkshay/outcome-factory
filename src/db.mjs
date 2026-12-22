@@ -906,8 +906,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       api.tx(() => {
         const l = api.lines(outcome).find(x => x.line === line);
         if (!l) throw new Error(`${outcome} has no Done-when line ${line}`);
+        // A writer that sends no measure keeps the line's, unless what it counts changed.
+        const same = l.proof?.measure && !('measure' in proof) && !proofChanges(l.proof, proof).some(c => c.field === 'target' || c.field === 'source');
         const { mark, edits } = recount(l, proof, proofChanges(l.proof, proof), by, now());
-        st('UPDATE lines SET proof=?, mark=?, edits=?, next=NULL WHERE outcome=? AND line=?').run(JSON.stringify(proof), waitsText(mark), waitsText(edits), outcome, line);
+        st('UPDATE lines SET proof=?, mark=?, edits=?, next=NULL WHERE outcome=? AND line=?').run(JSON.stringify(same ? { ...proof, measure: l.proof.measure } : proof), waitsText(mark), waitsText(edits), outcome, line);
         changed('line');
       });
     },
