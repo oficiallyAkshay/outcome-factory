@@ -2,6 +2,7 @@
 // the next check and the parent lines. A line with no proof gives the same fields, empty.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { FIRST_CLOCK } from '../src/proof-schedule.mjs';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { validate } from '../src/schema.mjs';
@@ -46,7 +47,7 @@ test('GET /api/tickets/:id gives each line its typed proof, state, check-ins, ne
     assert.deepEqual(upLine.proof, up);
     assert.deepEqual(upLine.typedProof.checkIns.map(c => [c.kind, c.value, c.counts]), [['value', 100, true], ['value', 98, true]]);
     assert.equal(upLine.typedProof.state, 'waiting');
-    assert.equal(upLine.nextCheck, at9(19), 'the next scheduled check');
+    assert.equal(upLine.nextCheck, NOW + FIRST_CLOCK, 'a daily proof not yet scheduled is read soon after its unlock');
     assert.deepEqual(upLine.parents, [1]);
 
     assert.deepEqual([feed.locked, feed.waitsFor, feed.typedProof.state, feed.nextCheck], [true, 1, 'locked', null], 'a locked proof is never due');

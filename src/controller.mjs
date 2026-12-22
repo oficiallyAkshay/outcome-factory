@@ -777,15 +777,20 @@ export function createController(db, cfg) {
       const t = db.ticket(d.outcome);
       if (d.run) { if (!OPEN_RUN.includes(db.run(d.run)?.state)) checkEnded(db, d.outcome); continue; }
       if (!t || t.intent !== 'open') { checkEnded(db, d.outcome); continue; }
-      if ((paused ??= pausedLanes())(t)) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
+      // A paused stream still has its proofs read, quietly: no why step runs, so nothing is filed for it (owner, 2026-12-22).
+      // Only a stream with no slot at all reads nothing.
+      const quiet = (paused ??= pausedLanes())(t);
       if (busy) continue;
       B ??= board(db, L); used ??= usage(db, L, B); room ??= L.total - Object.values(used).reduce((a, x) => a + x, 0);
-      const lane = B.route(t) ?? t.lane ?? null, cap = [...L.lanes, ...L.pools].find(x => x.id === lane)?.slots;
-      if (lane != null && (room + (clocked(d) ? set.total - L.total : 0) <= 0 || (used[lane] ?? 0) >= (cap ?? 0))) continue;
+      // A paused stream is not among the live ones: its own slots and the whole total bound its quiet reads.
+      const full = quiet ? layoutOf(lanes, slots, pools) : null, of = full ?? L;
+      const lane = B.route(t) ?? (full ? board(db, full).route(t) : null) ?? t.lane ?? null, cap = [...of.lanes, ...of.pools].find(x => x.id === lane)?.slots;
+      if (lane != null && cap === 0) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
+      if (lane != null && (room + (quiet ? full.total - L.total : clocked(d) ? set.total - L.total : 0) <= 0 || (used[lane] ?? 0) >= (cap ?? 0))) continue;
       const runId = `${d.outcome}#proof-${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: d.outcome, job: PROOF_JOB, lane, ttl, owner, runbook: runbookOf(PROOF_JOB) })) return false;
-        checkStarted(db, d.outcome, runId);
+        checkStarted(db, d.outcome, runId, { quiet });
         return true;
       });
       if (!began) continue;
