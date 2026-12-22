@@ -77,12 +77,13 @@ const farOk = (db, ticket, remote, longestMs) => !(longestMs > remote.timeoutMin
 // A ticket that may take a burst cell: its repository is in remoteSlots.repos (a run with no repository never does).
 export const burstOk = (db, ticket, remote, longestMs = 0) => !!remote && farOk(db, ticket, remote, longestMs) && !!ticket?.repo && remote.repos.includes(ticket.repo);
 
-// A burst cell that is up and holds no run, or null. A cell whose last job is still open there (its run ended with the job running,
+// The burst cells that are up and hold no run. A cell whose last job is still open there (its run ended with the job running,
 // adapters/agent/cells.mjs cellJob) takes no job: it is busy until it stops.
-export function freeCell(db) {
+function freeCells(db) {
   const held = new Set(cells(db).burst.map(r => String(placeOf(db, r.id)).slice('burst:'.length)));
-  return burstCells(db).find(c => c.state === 'up' && !held.has(c.id) && !jobLeft(db, c.id, null)) ?? null;
+  return burstCells(db).filter(c => c.state === 'up' && !held.has(c.id) && !jobLeft(db, c.id, null));
 }
+export const freeCell = db => freeCells(db)[0] ?? null;
 
 // The run takes the free cell: its place names the cell, the cell is no longer idle, and its end counts as a burst cell's (SLOT). False when no cell is free.
 export function takeCell(db, runId) {
@@ -106,18 +107,33 @@ export function onCells(db) {
   return out;
 }
 
-// 'remote', 'burst', 'local', or null when no cell of the kind this ticket may take is free. A ticket whose step the other machine
-// could not run (HERE, adapters/agent/cli.mjs) stays here, and so does one whose next step rewrites its branch (rewriteDue). A side job never takes a remote or burst cell. Every new run also stays off
-// the other machine while `held` (remoteHold) says it is over its guard; a run already there keeps its place. A burst cell runs on
-// Railway, not on that machine, so the guard does not hold it. full: the machine total has no slot left for this run (the planner's
-// `over` pick), so only a burst cell takes it.
+// The places that are free now, counted once for a whole pass: the function it gives answers 'remote', 'burst', 'local', or null
+// when no cell of the kind this ticket may take is free, and each place it gives is taken, so the next ticket asked sees one fewer.
+// The start plan asks it for every ticket before it gives the ticket a slot (src/router.mjs planState, L.seat): a ticket with no
+// place uses no slot of the plan, and the next ticket that has a place is picked (live, 2026-12-22: two tickets that ran only
+// here were picked while the local cells were full, and three free cells on the other machine stayed empty).
+// A ticket whose step the other machine could not run (HERE, adapters/agent/cli.mjs) stays here, and so does one whose next step
+// rewrites its branch (rewriteDue). A side job never takes a remote or burst cell. Every new run also stays off the other machine
+// while `held` (remoteHold) says it is over its guard; a run already there keeps its place. A burst cell runs on Railway, not on
+// that machine, so the guard does not hold it. full: the machine total has no slot left for this run (the planner's `over` pick),
+// so only a burst cell takes it. longestOf: the longest agent step of a ticket's job, in ms.
+// seat.far(ticket): may it go to the other machine now. seat.wanted: the tickets it gave no place that may take a burst cell.
+export function seats(db, { remote, total, held = null, longestOf = () => 0 }) {
+  if (!remote) return Object.assign((ticket, full = false) => (full ? null : 'local'), { far: () => false, wanted: 0 });
+  const used = cells(db), open = !held && !(Number(db.kv(DOWN) ?? 0) > db.now());
+  const free = { remote: limitOf(db, 'remote', remote.slots) - used.remote.length, burst: freeCells(db).length, local: Math.max(0, total - remote.slots) - used.local.length };
+  const far = (ticket, longestMs = longestOf(ticket)) => open && farOk(db, ticket, remote, longestMs) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && !!remote.home));
+  const seat = (ticket, full = false, longestMs = longestOf(ticket)) => {
+    const where = !full && free.remote > 0 && far(ticket, longestMs) ? 'remote' : free.burst > 0 && burstOk(db, ticket, remote, longestMs) ? 'burst' : !full && free.local > 0 ? 'local' : null;
+    if (where) free[where]--; else if (burstOk(db, ticket, remote, longestMs)) seat.wanted++;
+    return where;
+  };
+  return Object.assign(seat, { far, wanted: 0 });
+}
+
+// The place of one run, asked alone: seats() for a single ticket.
 export function placeRun(db, ticket, { remote, total, longestMs = 0, held = null, full = false }) {
-  if (!remote) return full ? null : 'local';
-  const used = cells(db);
-  const down = Number(db.kv(DOWN) ?? 0) > db.now();
-  if (!full && !down && !held && farOk(db, ticket, remote, longestMs) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && remote.home)) && used.remote.length < limitOf(db, 'remote', remote.slots)) return 'remote';
-  if (burstOk(db, ticket, remote, longestMs) && freeCell(db)) return 'burst';
-  return !full && used.local.length < Math.max(0, total - remote.slots) ? 'local' : null;
+  return seats(db, { remote, total, held })(ticket, full, longestMs);
 }
 
 // May a run that goes on (a waiting run's resume, an interrupted run's restart) take a local cell now? A new pick asks placeRun; a

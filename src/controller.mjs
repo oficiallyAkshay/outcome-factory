@@ -12,7 +12,7 @@ import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
-import { placeRun, roomHere, goOn, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
+import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
@@ -418,7 +418,11 @@ export function createController(db, cfg) {
   // nothing: the ticket is ready again, and its API data carries the stop as `stopped` until its next run starts (db.stops).
   const recordStop = (r, reason, on, outcome) => db.addEntry({ ticket: r.ticket, kind: 'stopped', key: `stopped:${r.id}`, body: { run: r.id, reason, on, ...(outcome && { outcome }) } });
   function withdraw() {
-    const keep = new Set(ideal(db, heated(inMode('live'))).map(p => p.ticket.id));
+    // A ready ticket that runs only here and has no free local cell takes no slot of this plan, as in the start plan (src/router.mjs
+    // planState, L.seat): it stops no build that was started past it.
+    const far = adapters.agent?.remoteSlots ?? null;
+    const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farWas, longestOf: t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs) });
+    const keep = new Set(ideal(db, { ...heated(inMode('live')), seat }).map(p => p.ticket.id));
     const checking = checkingRuns(db);
     const moves = mover();
     let cool; // the plan at the Settings total, read once and only while the heat cap holds: a run it keeps is withdrawn by heat
@@ -719,12 +723,17 @@ export function createController(db, cfg) {
     // (adapters/agent/railway.mjs). The withdraw plan counts the same slots, so no pass stops what this one starts: placed by the
     // Settings total, the picks over a hot Mac's cap started here and were withdrawn a second later, again and again.
     const B = adapters.agent?.burst && adapters.agent?.cells && openBurst(db) ? adapters.agent.burst : null, hot = heated(layoutOf(lanes, slots, pools));
-    const picks = schedule(db, B ? { ...hot, extra: Math.max(0, Math.min(B.maxCells, limitOf(db, 'burst', B.cells)) - cells(db).burst.length) } : hot, { busy: load?.busy || !!room || outage, held: heldRepos });
-    let spare = 0; // the slots under the total that a pick left free by taking a burst cell
+    // The plan asks each ticket for a place before it gives it a slot (src/place.mjs seats): one with no free cell of its kind is
+    // passed over and the next ticket that has one is picked, so a ticket that runs only here never keeps a free remote cell empty.
+    const longestFor = t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs);
+    const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, longestOf: longestFor });
+    const picks = schedule(db, { ...hot, seat, ...(B && { extra: Math.max(0, Math.min(B.maxCells, limitOf(db, 'burst', B.cells)) - cells(db).burst.length) }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
+    wanted += seat.wanted;
     for (const { ticket, lane, over } of picks) {
-      // With remote slots on, the run takes a cell: on the other machine, or here; with no free cell of its kind it waits (src/place.mjs).
-      const longestMs = longestAgentMs(runbookOf(ticket.job), adapters.agent?.limitMs);
-      const where = placeRun(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld, full: !!over && spare <= 0 });
+      // With remote slots on, the run takes a cell: on the other machine, or here. The plan saw a free cell of its kind; when that
+      // cell is gone by now, the run waits (src/place.mjs).
+      const longestMs = longestFor(ticket);
+      const where = placeRun(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld, full: !!over });
       if (!where) { if (burstOk(db, ticket, adapters.agent?.remoteSlots, longestMs)) wanted++; continue; }
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
@@ -737,7 +746,6 @@ export function createController(db, cfg) {
         return true;
       });
       if (!began) continue;
-      if (where === 'burst') { if (!over) spare++; } else if (over) spare--;
       launch(runId); started++;
     }
     if (adapters.agent?.burst) db.kv(WANT, wanted);
