@@ -198,6 +198,19 @@ test('the adapter hands the steps a pull request with no host words in it', asyn
     checks: { failing: ['gate'], pending: ['lint'], cancelled: ['https://x/runs/1'] }, branch: 'of/T-1', head: 'abc' });
 });
 
+test('a check of an older run that a newer run of the same workflow replaced is not counted or run again', async () => {
+  const check = (conclusion, job, status = 'COMPLETED') => ({ __typename: 'CheckRun', name: 'gate', workflowName: 'gate', status, conclusion, detailsUrl: `https://x/runs/${job}` });
+  const pr = rollup => gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]]).g.pr(3);
+  // Two runs on one commit: the newer one cancelled the older and still runs.
+  assert.deepEqual((await pr([check('CANCELLED', '1/job/7'), check(null, '2/job/8', 'IN_PROGRESS')])).checks, { failing: [], pending: ['gate'], cancelled: [] });
+  // The newer one passed, and the older one failed on a description that has changed since: the pull request is green.
+  assert.deepEqual((await pr([check('FAILURE', '1/job/7'), check('SUCCESS', '2/job/8'), check('CANCELLED', '1/job/6')])).checks, { failing: [], pending: [], cancelled: [] });
+  // A cancelled check of the newest run is named by its run, the same for each attempt, so its one rerun stays one.
+  assert.deepEqual((await pr([check('SUCCESS', '1/job/7'), check('CANCELLED', '2/job/9')])).checks, { failing: ['gate'], pending: [], cancelled: ['https://x/runs/2'] });
+  // The same check name in another workflow is another check.
+  assert.deepEqual((await pr([check('FAILURE', '1/job/7'), { ...check('SUCCESS', '2/job/8'), workflowName: 'mac' }])).checks.failing, ['gate']);
+});
+
 test('the github.pr.merged wait sends failed checks back for a fix once every check has finished', async () => {
   const w = (failing, pending = []) => builtins({ github: fakeHub({ pr: async () => view({ checks: { failing, pending, cancelled: [] } }) }) }).waits['github.pr.merged'](ctx());
   assert.equal(await w(['gate'], ['shard 2']), false);
