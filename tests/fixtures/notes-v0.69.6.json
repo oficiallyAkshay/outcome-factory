@@ -1,0 +1,524 @@
+{
+ "entries": [
+  {
+   "version": "0.65.0",
+   "date": "2026-12-22",
+   "title": "Use GitHub issues as tickets",
+   "sentence": "Turn on one switch in setup and the issues you label for-of in your private repository get built.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-271-issues-setup.svg",
+   "steps": [
+    {
+     "target": "[data-act=\"setup:statuses\"]",
+     "text": "Open the setup guide from Settings, App. Tick one private repository, then turn on Use GitHub issues as your tickets. Statuses then shows your GitHub issue statuses.",
+     "until": "click"
+    }
+   ]
+  },
+  {
+   "version": "0.64.0",
+   "date": "2026-12-22",
+   "title": "Reorder work streams on Home",
+   "sentence": "You can drag work streams on Home into the order you want, and the graph's work stream picker lists them in that order.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-267-stream-order.svg",
+   "steps": [
+    {
+     "target": ".wsdd > summary",
+     "text": "Open the work stream menu: it lists your work streams in the order you set on Home.",
+     "until": ".wsdd[open]"
+    }
+   ]
+  },
+  {
+   "version": "0.61.0",
+   "date": "2026-12-21",
+   "title": "Edit a proof on its card",
+   "sentence": "You can change a Done when line's proof on its card, and see the new count at once.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-259-proof-edit.svg",
+   "steps": [
+    {
+     "target": ".oc-row[data-line]",
+     "text": "Rest the pointer on a Done when line with a fingerprint, then press Edit on its card.",
+     "until": "[data-did~=\"line-card\"]"
+    }
+   ]
+  },
+  {
+   "version": "0.61.0",
+   "date": "2026-12-21",
+   "title": "See each line's proof",
+   "sentence": "Hover a Done when line to see its proof: what it waits for, its target, and each check-in with its reason.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-256-proof-stages.svg",
+   "steps": [
+    {
+     "target": ".oc-row[data-line]",
+     "text": "Hover a Done when line to open its proof card.",
+     "until": "[data-did~=\"line-card\"]"
+    },
+    {
+     "target": "[data-did~=\"line-card\"]",
+     "text": "The card shows the lock or the target, then each check-in, newest first, with its reason."
+    }
+   ]
+  },
+  {
+   "version": "0.60.0",
+   "date": "2026-12-21",
+   "title": "See what a stream holds up",
+   "sentence": "A work stream now shows the outcomes in other streams that wait on its work, on the card and in the header.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-255-stream-blocks-out.svg",
+   "steps": [
+    {
+     "target": ".gt",
+     "text": "The stream header counts the outcomes in other streams that wait on this stream."
+    },
+    {
+     "target": ".oc-card",
+     "text": "The card that holds them up names each one and its stream."
+    }
+   ]
+  },
+  {
+   "version": "0.59.0",
+   "date": "2026-12-21",
+   "title": "Always update automatically",
+   "sentence": "Pick Always update automatically on the restart prompt, and later updates install and restart with no prompt.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-244-always-update.svg",
+   "steps": [
+    {
+     "target": "[data-act=\"setup:privacy\"]",
+     "text": "Restart to update without asking is in Updates and privacy. It is on after you pick Always update automatically. Turn it off to be asked first.",
+     "until": "click"
+    }
+   ]
+  },
+  {
+   "version": "0.54.0",
+   "date": "2026-12-20",
+   "title": "See each stream's load",
+   "sentence": "The work stream menu now shows each stream's open outcomes after its name and its slots, with the ones in use lit.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-209-stream-menu-counts.svg",
+   "steps": [
+    {
+     "target": ".wsdd > summary",
+     "text": "Open the work stream menu.",
+     "until": "click"
+    },
+    {
+     "target": ".wslist",
+     "text": "Each stream shows its outcomes in brackets, its slots in use, and at the right what needs you."
+    }
+   ]
+  },
+  {
+   "version": "0.53.0",
+   "date": "2026-12-20",
+   "title": "Zoom the whole app",
+   "sentence": "Cmd plus, Cmd minus and Cmd zero zoom the whole Mac app in, out and back, and it keeps your size after a restart.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-212-zoom.svg",
+   "steps": [
+    {
+     "target": ".gcanvas",
+     "text": "The whole app zooms now. Zoom In, Zoom Out and Actual Size sit in the View menu, with their usual keys."
+    }
+   ]
+  },
+  {
+   "version": "0.45.0",
+   "date": "2026-12-19",
+   "title": "Dictate with Whisper on your Mac",
+   "sentence": "Turn on Whisper in Settings > Voice, pick Small or Large turbo, and the mic types your speech with Whisper on this Mac.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-202-whisper.svg",
+   "steps": [
+    {
+     "target": ".st-nav",
+     "text": "Open Settings, then Voice under This Mac, and turn on Whisper.",
+     "until": "click"
+    },
+    {
+     "target": ".qmic[data-act=\"dictate:answer\"]",
+     "text": "After the setup, click the mic: Whisper hears you on this Mac.",
+     "until": "click"
+    }
+   ]
+  },
+  {
+   "version": "0.44.0",
+   "date": "2026-12-19",
+   "title": "Set slots on the graph",
+   "sentence": "Each work stream's graph shows its slots in use, lets you change the count, and says when heat or the factory total holds it back.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-199-stream-slots.svg",
+   "steps": [
+    {
+     "target": ".st-nav[data-act=\"setup:streams\"]",
+     "text": "Open Work streams. Each stream has its slots in use, with − and +, the same count its graph shows.",
+     "until": "click"
+    }
+   ]
+  },
+  {
+   "version": "0.43.0",
+   "date": "2026-12-19",
+   "title": "Send voice notes",
+   "sentence": "In the Mac app, record a voice note in the answer box or the new-goal box: the audio goes to the ticket with its transcript, and you can play it back from the ticket.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-196-voice-note.svg",
+   "steps": [
+    {
+     "target": ".qft [data-act^=\"voice:\"]",
+     "text": "Click the wave button and speak. Click stop when you are done, and the note shows with its transcript.",
+     "until": "click"
+    },
+    {
+     "target": ".qadd",
+     "text": "Send your answer. The audio goes to the ticket, and the agent reads the transcript."
+    }
+   ]
+  },
+  {
+   "version": "0.42.0",
+   "date": "2026-12-19",
+   "title": "Dictate your answers and goals",
+   "sentence": "In the Mac app, click the mic in the answer box or the new-goal box and speak, and the Mac types your words.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-192-dictate.svg",
+   "steps": [
+    {
+     "target": ".qmic",
+     "text": "Click the mic and speak. Your words go into the box at the cursor, and the audio stays on this Mac.",
+     "until": "click"
+    }
+   ]
+  },
+  {
+   "version": "0.41.0",
+   "date": "2026-12-19",
+   "title": "Add files to your answers",
+   "sentence": "Paste, drag or pick pictures, files and PDFs, or grab a screen region, and they reach the agent with your answer.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-181-answer-attachments.svg",
+   "steps": [
+    {
+     "target": ".attb",
+     "text": "Press + to add pictures, files or a screen region.",
+     "until": "click"
+    },
+    {
+     "target": ".atmi",
+     "text": "Pick files, or grab a region of your screen. Each one shows as a chip you can remove.",
+     "until": "click"
+    }
+   ]
+  },
+  {
+   "version": "0.38.0",
+   "date": "2026-12-18",
+   "title": "See which lines need proof",
+   "sentence": "A line that live numbers must prove shows a fingerprint, and its hover says what proves it, its progress and its next check.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-179-proof-lines.svg",
+   "steps": [
+    {
+     "target": ".oc-card",
+     "text": "Open an outcome on the work stream graph.",
+     "until": "click"
+    },
+    {
+     "target": ".oc-row[data-line]",
+     "text": "Hover a line with a fingerprint to see what proves it, its progress and its next check.",
+     "until": "[data-did~=\"line-card\"]"
+    }
+   ]
+  },
+  {
+   "version": "0.32.0",
+   "date": "2026-12-12",
+   "title": "Pick a text size",
+   "sentence": "Pick S, M, L or XL for a frame's name or a card's note, readable at every zoom, with long frame names wrapping instead of being cut.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-149-text-sizes.svg",
+   "steps": [
+    {
+     "target": ".gn.ocn .tsz",
+     "text": "Hover a card with a note and pick S, M, L or XL for its text.",
+     "until": "[data-did~=\"text-size\"]"
+    },
+    {
+     "target": ".gfr-head .tsz",
+     "text": "Hover a frame's name and pick its size; a long name wraps to the frame's width.",
+     "until": "[data-did~=\"text-size\"]"
+    }
+   ]
+  },
+  {
+   "version": "0.32.0",
+   "date": "2026-12-12",
+   "sentence": "Press Cmd+Z on a work stream graph to undo each frame, note, size or card change, and a removed frame returns with its cards.",
+   "title": "Undo changes on the graph",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.32.0-undo.svg",
+   "steps": [
+    {
+     "target": ".gcanvas",
+     "text": "Press Cmd+Z on a work stream graph to undo the last frame, note, size or card change, one step at a time.",
+     "until": "[data-did~=\"undo\"]"
+    }
+   ]
+  },
+  {
+   "version": "0.32.0",
+   "date": "2026-12-12",
+   "sentence": "Put a named frame around cards on a work stream graph, then move, resize or remove it, and drop cards in or out.",
+   "title": "Frame cards on the graph",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.32.0-frames.svg",
+   "steps": [
+    {
+     "target": ".gcanvas",
+     "text": "Hold Cmd and drag a box round the cards you want in the frame.",
+     "until": "[data-did~=\"select\"]"
+    },
+    {
+     "target": ".tbtn[data-act=\"gframe:new\"]",
+     "text": "Click Frame, then give it a name.",
+     "until": "click"
+    }
+   ]
+  },
+  {
+   "version": "0.31.0",
+   "date": "2026-12-12",
+   "sentence": "Put a short note of up to 80 characters under any outcome card on a work stream graph, and double-click it to edit.",
+   "title": "Add a note to a card",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.31.0-card-note.svg",
+   "steps": [
+    {
+     "target": ".gnote.add",
+     "text": "Click Add a note under any outcome card.",
+     "until": "click"
+    },
+    {
+     "target": ".gnote.edit",
+     "text": "Write up to 80 characters. Double-click the note later to edit it.",
+     "until": "[data-did~=\"note-save\"]"
+    }
+   ]
+  },
+  {
+   "version": "0.29.0",
+   "date": "2026-12-12",
+   "sentence": "Cmd+drag (Ctrl+drag off a Mac) across the graph to select several cards, then drag one to move them all with their lines.",
+   "title": "Select several graph cards",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.29.0-select-cards.svg",
+   "steps": [
+    {
+     "target": ".gcanvas",
+     "text": "Hold Cmd and drag a box across the graph to select cards.",
+     "until": "[data-did~=\"select\"]"
+    },
+    {
+     "target": ".oc-card",
+     "text": "Drag one selected card to move them all.",
+     "until": "[data-did~=\"card-move\"]"
+    }
+   ]
+  },
+  {
+   "version": "0.27.0",
+   "date": "2026-12-12",
+   "sentence": "When your Mac runs hot, the app says so and shows how many slots the factory holds back under your Settings total.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.27.0-heat.svg",
+   "title": "See when heat slows work",
+   "steps": [
+    {
+     "target": "#slots",
+     "text": "When your Mac runs hot, this says so and shows fewer slots than your Settings total."
+    }
+   ]
+  },
+  {
+   "version": "0.25.0",
+   "date": "2026-12-12",
+   "sentence": "Settings lists in plain words what usage sharing sends, and shows your last share exactly as it left your Mac.",
+   "title": "See what usage sharing sends",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.25.0-usage-sharing.svg",
+   "steps": [
+    {
+     "target": ".st-nav[data-act=\"setup:privacy\"]",
+     "text": "Open Updates and privacy.",
+     "until": "click"
+    },
+    {
+     "target": ".us-exact",
+     "text": "Click See the exact data to read your last share as it left your Mac.",
+     "until": "click"
+    }
+   ]
+  },
+  {
+   "version": "0.24.0",
+   "date": "2026-12-12",
+   "sentence": "A Done when line that waits shows muted, and hovering on it tells you what it waits on: earlier lines by name, or your pick.",
+   "title": "See why a line waits",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.24.0-line-waits.svg",
+   "steps": [
+    {
+     "target": ".oc-row.wait",
+     "text": "Hover a muted Done when line to see what it waits on.",
+     "until": "[data-did~=\"wait-why\"]"
+    }
+   ]
+  },
+  {
+   "version": "0.24.0",
+   "date": "2026-12-12",
+   "sentence": "The Mac app tells you once when it reports a fault, and with sharing off you send that one report with one tap.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.24.0-fault-report.svg",
+   "title": "Send a fault report",
+   "steps": [
+    {
+     "target": ".st-nav[data-act=\"setup:privacy\"]",
+     "text": "Open Updates and privacy.",
+     "until": "click"
+    },
+    {
+     "target": ".st-sw[data-act=\"app:set:metrics\"]",
+     "text": "With sharing off, the app asks once before it sends a fault report. Tap Send report on that ask to send it.",
+     "until": "[data-did~=\"fault-sent\"]"
+    }
+   ]
+  },
+  {
+   "version": "0.22.0",
+   "date": "2026-12-12",
+   "sentence": "An update opens one window that shows its version and what changed, then live download progress, then done.",
+   "title": "Follow an update in one window",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.22.0-update-window.svg",
+   "steps": [
+    {
+     "target": ".st-nav[data-act=\"setup:privacy\"]",
+     "text": "Open Updates and privacy.",
+     "until": "click"
+    },
+    {
+     "target": "button[data-act=\"app:op:checkUpdates\"]",
+     "text": "Press Check now to look for an update. One window then shows its version, what changed and the download.",
+     "until": "[data-did~=\"update-check\"]"
+    }
+   ]
+  },
+  {
+   "version": "0.21.0",
+   "date": "2026-12-12",
+   "sentence": "Turn on Move cards, then drag a card to move it or along its column to reorder it, and Cmd+Z undoes each move.",
+   "title": "Move and reorder cards",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.21.0-move-cards.svg",
+   "steps": [
+    {
+     "target": ".tbtn.garr-m",
+     "text": "Click Move cards on a work stream graph.",
+     "until": "click"
+    },
+    {
+     "target": ".oc-card",
+     "text": "Drag a card to move it, or along its column to reorder it. Cmd+Z undoes each move.",
+     "until": "[data-did~=\"card-move\"]"
+    }
+   ]
+  },
+  {
+   "version": "0.18.0",
+   "date": "2026-12-12",
+   "sentence": "A finished outcome's pane shows its done report: what it achieved and missed, its impact read live, or a short report when you stop it.",
+   "title": "Read an outcome's done report",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.18.0-done-report.svg",
+   "steps": [
+    {
+     "target": ".oc-card",
+     "text": "Click any outcome that is done.",
+     "until": "click"
+    },
+    {
+     "target": ".gside.rep",
+     "text": "What it achieved and missed come first, then its impact numbers."
+    }
+   ]
+  },
+  {
+   "version": "0.18.0",
+   "date": "2026-12-12",
+   "sentence": "Ask a question in an outcome's Chat tab, and an agent answers it and files a ticket or an outcome when you ask.",
+   "title": "Ask about any outcome",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.18.0-chat-tab.svg",
+   "steps": [
+    {
+     "target": ".oc-card",
+     "text": "Click any outcome card.",
+     "until": "click"
+    },
+    {
+     "target": "a[data-act=\"gtab:chat\"]",
+     "text": "Ask in your own words. Say \"file it\" to turn an answer into work.",
+     "until": "click"
+    }
+   ]
+  },
+  {
+   "version": "0.15.0",
+   "date": "2026-12-12",
+   "sentence": "In Settings > Statuses, see what each status means, set where each write goes, and pick one when two statuses fit.",
+   "title": "Map your tracker's statuses",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.15.0-statuses.svg",
+   "steps": [
+    {
+     "target": ".st-nav[data-act=\"setup:statuses\"]",
+     "text": "Every step lists the status it moves a ticket to.",
+     "until": "click"
+    },
+    {
+     "target": ".st-card",
+     "text": "A change takes effect at once."
+    }
+   ]
+  },
+  {
+   "version": "0.13.0",
+   "date": "2026-12-12",
+   "sentence": "Jira Cloud can be your board (alpha): the engine maps statuses by category, brings in parents and Blocks links, and moves issues along.",
+   "title": "Use Jira as your board",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.13.0-jira.svg",
+   "steps": [
+    {
+     "target": ".st-nav[data-act=\"setup:statuses\"]",
+     "text": "Open Statuses. With Jira Cloud as your board, it lists each Jira status and what it means.",
+     "until": "click"
+    }
+   ]
+  },
+  {
+   "version": "0.12.0",
+   "date": "2026-12-12",
+   "sentence": "Label a GitHub issue ready, and the engine builds it as a ticket and closes the issue when its work ends.",
+   "title": "Run GitHub issues as tickets",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.12.0-github.svg",
+   "steps": [
+    {
+     "target": ".st-nav[data-act=\"setup:statuses\"]",
+     "text": "Open Statuses. With GitHub issues as your board, an issue labelled ready is built as a ticket.",
+     "until": "click"
+    }
+   ]
+  },
+  {
+   "version": "0.9.0",
+   "date": "2026-12-11",
+   "sentence": "Put a stop sign on an outcome card, and nothing runs at it or after it until you take the sign off.",
+   "title": "Stop work at an outcome",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.69.6/note-0.9.0-stop-sign.svg",
+   "steps": [
+    {
+     "target": ".tbtn.gsign",
+     "text": "Click Stop sign on a work stream graph.",
+     "until": "click"
+    },
+    {
+     "target": ".oc-card",
+     "text": "Click an outcome card to put the sign on it. Nothing runs at it or after it until you take the sign off.",
+     "until": "click"
+    }
+   ]
+  }
+ ]
+}
