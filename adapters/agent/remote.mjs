@@ -28,6 +28,9 @@ export const FAILS = 'remote:fails'; // { words, n }: the jobs that failed there
 export const FAILS_IN_ROW = 3; // that many equal failures in a row: no new run is placed there for remoteSlots.downSec
 export const HERE = 'here:'; // here:<ticket id> = why the other machine could not run its step: the ticket's runs stay on this machine until it is finished (src/place.mjs cells)
 export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a job that never started: a call it does not accept, no room, a refusal
+// The job service there answered the job itself with a refusal (a repository it does not hold, a prompt too large): the job never
+// started, and the same job is refused again, so it is a refused call (as exit 2), though the command exits 1 (live, 2026-12-22).
+const REJECTED = /the job service rejected the job/i;
 const KEEP = 4 * 1024 * 1024;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 const STEP_LINE = /^step (\S.*)$/; // with --steps: what the agent there does now
@@ -199,6 +202,7 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
       const said = [...new Set([told[0], told.at(-1)].filter(Boolean))].join(' | ').slice(0, 600);
       if (code === 0) return settle(resolve, out);
       // Exit 2: the command does not accept this call (a brief it refuses): the same call is refused again, so it is not tried again.
+      if (code === 1 && REJECTED.test(said)) return settle(reject, Object.assign(new Error(`the other machine took no job: ${said}`), { remoteDown: true, reason: said, refused: said }));
       if (NOT_TAKEN.has(code)) return settle(reject, Object.assign(new Error(`the other machine took no job: ${said || 'no reason given'}`), { remoteDown: true, reason: said || 'no reason given', ...(code === 2 && { refused: said || 'the command does not accept the call' }) }));
       // Every failure of a job there is marked remote, whatever its exit code or words: it holds this ticket alone, never every new
       // run as a fault of this machine would (src/controller.mjs). A refused push is told apart: its fault is the ticket's branch.
