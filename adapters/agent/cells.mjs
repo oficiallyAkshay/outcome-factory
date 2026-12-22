@@ -1,7 +1,7 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
 import { PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS } from './remote.mjs';
-import { CELL, LIMIT, LOST, FAR } from '../../src/burst.mjs';
+import { CELL, LIMIT, LOST, FAR, SLOT } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
 
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
@@ -12,6 +12,7 @@ export const isAway = (db, id) => { const at = placeOf(db, id); return at !== nu
 export function leaveFar(db, runId) {
   db.kvDelete(`${PLACE}${runId}`);
   db.kvDelete(`${FAR}${runId}`);
+  db.kvDelete(`${SLOT}${runId}`);
 }
 
 // The run's steps from now on run on this machine, in a local cell, and no fault of a job there places it away again: a step

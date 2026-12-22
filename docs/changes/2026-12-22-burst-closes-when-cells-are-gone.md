@@ -1,0 +1,1 @@
+A burst now closes when its last cell stops, with the reason of that stop, so the count of remote runs in a row runs again. A burst that has no cell after `idleMinutes` closes too, with one alarm. `outcome-factory status --json` now gives `burst.cellDone`: the count of runs that ended done on a burst cell and the last 10 run ids.

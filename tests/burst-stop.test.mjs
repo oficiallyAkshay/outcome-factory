@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { burstCells, takeCell, placeRun, farLost } from '../src/place.mjs';
-import { openBurst, WANT, LIMIT } from '../src/burst.mjs';
+import { openBurst, burstTick, burstDone, WANT, LIMIT, FAR } from '../src/burst.mjs';
 import { remoteOf, PLACE, DOWN } from '../adapters/agent/remote.mjs';
 import { standIn, world, TOKEN, RAILWAY } from './fixtures/railway-stand-in.mjs';
 
@@ -160,5 +160,56 @@ test('the burst never asks for more than maxCells instances at once', async () =
     await p.tick(w.db, w.burst);
     assert.equal(s.ops('cellStart'), 4);
     assert.equal(s.services.size, 4);
+  } finally { await s.close(); }
+});
+
+test('the burst closes when its last cell stops, and the count of remote runs runs again', async () => {
+  const s = await standIn();
+  try {
+    const w = world({ idleMinutes: 20 }), p = provider(s), first = openBurst(w.db).id;
+    await started(w, p, 1);
+    assert.equal(openBurst(w.db).state, 'open', 'a cell started: the row is no longer starting');
+    w.tick(21 * MIN);
+    await p.tick(w.db, w.burst);
+    assert.deepEqual(burstCells(w.db), [], 'the idle cell stopped');
+    assert.equal(openBurst(w.db), null, 'and with it the burst closed');
+    assert.equal(JSON.parse(w.db.kv(`burst:row:${first}`)).why, 'its last cell stopped (idle 20 minutes)');
+    // The count runs again: one more done remote run (after: 1) opens a new burst.
+    w.db.upsertTicket({ id: 'W9', source: 'test', job: 'review', repo: 'priv' });
+    w.db.startRun({ id: 'W9#1', ticket: 'W9', job: 'review', lane: 'x', owner: 'me' });
+    w.db.kv(`${FAR}W9#1`, 1);
+    w.tick(1000);
+    w.db.moveRun('W9#1', ['running'], 'done');
+    w.tick(1000);
+    assert.notEqual(burstTick(w.db, w.burst)?.id ?? null, null);
+    assert.notEqual(openBurst(w.db).id, first);
+  } finally { await s.close(); }
+});
+
+test('a cell that did not take its job and was the last one closes the burst', async () => {
+  const s = await standIn();
+  try {
+    const w = world(), p = provider(s);
+    await started(w, p, 1);
+    busy(w.db, 'B1#1', 'B1');
+    assert.ok(farLost(w.db, 'B1#1', Object.assign(new Error('the cell took no job'), { remoteDown: true }), 300));
+    await p.tick(w.db, w.burst);
+    assert.deepEqual(burstCells(w.db), []);
+    assert.equal(openBurst(w.db), null);
+    assert.equal(w.db.kvKeys('burst:row:').map(k => JSON.parse(w.db.kv(k))).find(b => b.state === 'closed').why, 'its last cell stopped (it did not take the job)');
+  } finally { await s.close(); }
+});
+
+test('a run that ends done on a burst cell is counted for status', async () => {
+  const s = await standIn();
+  try {
+    const w = world(), p = provider(s);
+    await started(w, p, 1);
+    busy(w.db, 'B1#1', 'B1');
+    w.tick(1000);
+    w.db.moveRun('B1#1', ['running'], 'done');
+    w.tick(1000);
+    burstTick(w.db, w.burst);
+    assert.deepEqual(burstDone(w.db), { count: 1, last: ['B1#1'] });
   } finally { await s.close(); }
 });
