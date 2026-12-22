@@ -979,6 +979,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         return { id, kind, class: cls, error };
       }),
       ...(trackerHealth(db) && { tracker: trackerHealth(db) }),
+      // The tracker's rate limit (its end, or null) and its calls of the last hour by kind, most first (adapters/tracker/core.mjs).
+      ...(tracker?.limit && { tracker_limit: (({ until = null, remaining = null, calls = [] } = {}) => ({ until, remaining, calls }))(tracker.limit()) }),
     };
   }
 

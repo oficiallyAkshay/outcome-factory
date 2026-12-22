@@ -36,7 +36,7 @@ import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isRepoFault } from './error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isRepoFault, isTrackerLimit } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits } from './until.mjs';
 import { VERSION } from './update.mjs';
@@ -100,6 +100,7 @@ export function createController(db, cfg) {
   const proc = cfg.process ?? null;
   const live = new Map(); // run id -> { done: Promise, child? }
   let farWas = null; // the other machine's last hold, logged when it changes
+  let trackerUp = 0; // when the tracker last answered with no limit in force (trackerTick)
   const chores = new Map(); // event key -> the note being read
   const owner = cfg.owner ?? `controller:${process.pid}:${randomUUID().slice(0, 8)}`;
   let seq = 0;
@@ -638,6 +639,10 @@ export function createController(db, cfg) {
       const text = `${stuck.length} run${stuck.length === 1 ? ' is' : 's are'} held by a fault that keeps coming back: ${String(stuck[0].error).slice(0, 200)}`;
       if (said?.text !== text) db.alarm({ key: 'engine:outage', text });
     } else if (said) db.clearAlarm('engine:outage');
+    // A tracker rate limit holds only the steps that wait on the tracker (owner, 2026-12-22): a ready build still starts, and its
+    // tracker writes wait in the push. While a step waits on it, the tracker is asked once a minute with one small call; once it
+    // answers, each such step goes on at once, before its retry time (ended). The board names the limit and the top caller.
+    trackerUp = await trackerTick();
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it (its words are the pause reason)
     let wanted = 0; // the runs and tickets that wait for a cell and may take a burst cell: the cells to start (adapters/agent/railway.mjs)
     // The other machine over its guard (remoteSlots.guard) takes no new run this tick; its running runs go on (src/place.mjs). A meter
@@ -655,7 +660,7 @@ export function createController(db, cfg) {
       // no lock in this machine's clone and no outage here.
       if (held?.output?.kind === 'transient' && !held.output.remote) {
         if (!held.output.auth && !held.output.credit && isRepoFault(held.output.error)) heldRepos.add(db.ticket(r.ticket)?.repo ?? '');
-        else outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
+        else if (!onTracker(held.output)) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
       }
       if (!ended(r, held) || !mayGo(r, held, dead)) continue;
       // A run whose job the other machine did not take has no place (adapters/agent/cli.mjs): it is placed again, there or in a
@@ -881,6 +886,7 @@ export function createController(db, cfg) {
   // wait also ends at a merge of another ticket of its repository (live, 2026-12-22: a pull request left in conflict by it slept).
   function ended(r, held) {
     if (!held || db.now() >= waitAt(held)) return true;
+    if (onTracker(held.output) && trackerUp > held.at) return true; // the tracker answered since the step began to wait
     const u = held.output?.until;
     if (u?.kind === 'question') return db.entries(u.ticket, 'answer').some(a => a.round === u.round) || db.entrySeq(`decided:${u.ticket}:${u.round}`) > 0
       || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);
@@ -890,6 +896,25 @@ export function createController(db, cfg) {
     return u?.kind !== 'time'; // no way out named: the writer refuses it (src/db.mjs setStep)
   }
 
+  // A step held by a tracker's rate limit (src/error-kind.mjs isTrackerLimit): an older step's words say it too.
+  const onTracker = o => o?.kind === 'transient' && isTrackerLimit({ tracker: o.tracker, message: String(o.error ?? '') });
+  // The time the tracker last answered with no limit in force (0: limited, or never): a probe goes out only while a step waits on
+  // it and the tracker has not answered since (the client sends at most one a minute, adapters/tracker/core.mjs). The limit's board line names its end and the kind of
+  // call that spent the most in the last hour; it goes when the limit ends.
+  async function trackerTick() {
+    const T = adapters.tracker;
+    if (!T?.limit) return 0;
+    let st = T.limit();
+    const held = db.runsIn('waiting').map(r => db.waitingStep(r.id)).filter(h => onTracker(h?.output));
+    if (held.some(h => !(st?.okAt > h.at)) && T.probe) st = await bound(Promise.resolve().then(() => T.probe())).catch(() => st) ?? st;
+    const top = st?.calls?.[0], key = 'engine:tracker-limit', said = db.alarms().find(a => a.key === key);
+    if (st?.until) {
+      const clock = new Date(st.until).toISOString().slice(11, 16) + ' UTC';
+      const text = `${T.name ?? 'tracker'} rate limit until ${clock}: steps that need the tracker wait, new builds start.${top ? ` Most calls in the last hour: ${top.kind} (${top.count}).` : ''}`;
+      if (!said || !said.text.startsWith(text.split(' Most calls')[0])) db.alarm({ key, text });
+    } else if (said) db.clearAlarm(key);
+    return st?.until ? 0 : st?.okAt ?? 0;
+  }
   // The runbook a new run keeps. One that cannot load is not kept: the job meets the same fault and the start-fail count handles it.
   function runbookOf(job) { try { return bundleOf(runbooks, job); } catch { return undefined; } }
   // The longest agent step of a run that goes on: the runbook it started with (src/place.mjs longestAgentMs).
