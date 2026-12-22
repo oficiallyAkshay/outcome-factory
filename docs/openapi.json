@@ -2789,7 +2789,7 @@
                     },
                     "remoteDownUntil": {
                       "type": "integer",
-                      "description": "Set while no run is placed on the other machine: its last job was not taken. Milliseconds since 1970."
+                      "description": "Set while no run is placed on the other machine: its last job was not taken, or 3 jobs in a row failed there with the same words. Milliseconds since 1970."
                     },
                     "remoteHeldFor": {
                       "type": "string",

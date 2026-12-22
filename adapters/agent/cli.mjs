@@ -17,7 +17,7 @@ import { homedir } from 'node:os';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
-import { burstCells, farLost, farUp } from './cells.mjs';
+import { burstCells, farLost, farUp, farFailed, farWorked, stayHere } from './cells.mjs';
 import { browserEnv } from '../../src/signed-in-browser.mjs';
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
 
@@ -298,20 +298,30 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           let got = was ? { text: was.text, raw: was.text } : null, before = was?.before ?? null;
           if (!got) {
             before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
-            try { got = await call(`${sent}${away.bare ? homeNote() : remoteNote(away.branch)}`, opts); if (!away.host) farUp(db); }
+            try { got = await call(`${sent}${away.bare ? homeNote() : remoteNote(away.branch)}`, opts); farWorked(db, runId); if (!away.host) farUp(db); }
             catch (e) {
               // The job was not taken, or its burst cell went down: the run is placed again, and counts where it ends (src/burst.mjs).
               // A call the command does not accept (a brief it refuses) is refused again as it is: the step runs here at once and the
               // ticket's later runs stay here (src/place.mjs farLost).
               const back = farLost(db, runId, e, far.downSec, ticket?.id);
               if (back) throw back;
+              // The job failed there: the fault is this run's alone, and equal failures in a row hold new placements there (./cells.mjs).
+              farFailed(db, runId, e, far.downSec, away.branch);
               if (!away.bare) await farSync(dir, away.branch).catch(() => {});
               // A refused push names the branch and both commits: the one the branch moved to and the job's own (its RESULT, else a
               // commit id it printed), so the question after the last try says what parted.
+              // A branch that still holds the commit the job started from did not move: the job rewrote it (a rebase on main), and
+              // a rewritten branch needs a force push, which the job service there refuses by design. No try there can end, so the
+              // next one runs here (./cells.mjs stayHere), at once, and the fault says what happened (live, 2026-12-22: it said
+              // "the branch moved" four times for a branch whose tip was older than the first try).
               if (e?.pushRefused && !away.bare) {
                 const tip = String(await farGit(dir, 'ls-remote', remote ?? 'origin', `refs/heads/${away.branch}`).catch(() => '')).split(/\s/)[0] || 'unknown';
                 const told = `${e.out ?? ''}\n${e.err ?? ''}`, mine = /"commit"\s*:\s*"([0-9a-f]{7,64})"/i.exec(told)?.[1] ?? /\b[0-9a-f]{40}\b/.exec(told)?.[0] ?? null;
-                e.message = `the push of the other machine to the branch ${away.branch} was refused: the branch moved to ${tip.slice(0, 12)} while the job ran, and its commit ${mine ? mine.slice(0, 12) : '(not named)'} is not on it. ${e.message}`;
+                if (tip === before) {
+                  stayHere(db, runId);
+                  e.retryAt = db.now();
+                  e.message = `the push of the other machine to the branch ${away.branch} was refused: the job rewrote the branch. The branch still holds ${tip.slice(0, 12)}, the commit the job started from, and a rewritten branch needs a force push, which the other machine never makes. The next try runs on this machine. ${e.message}`;
+                } else e.message = `the push of the other machine to the branch ${away.branch} was refused: the branch moved to ${tip.slice(0, 12)} while the job ran, and its commit ${mine ? mine.slice(0, 12) : '(not named)'} is not on it. ${e.message}`;
               }
               throw e;
             }
