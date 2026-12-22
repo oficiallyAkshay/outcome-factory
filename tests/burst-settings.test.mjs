@@ -9,7 +9,7 @@ import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 const now = Date.parse('2026-12-22T12:00:00Z');
 
 test('a bad `after`, `cells` over `maxCells`, or a past `endsAt` is refused with its field name', () => {
-  assert.deepEqual(burstOf({}, now), { after: 5, cells: 4, maxCells: 4, idleMinutes: 20, maxDollarsPerHour: 5, endsAt: Date.parse('2027-01-03T19:00:00-05:00') });
+  assert.deepEqual(burstOf({}, now), { after: 5, cells: 4, maxCells: 4, idleMinutes: 20, maxDollarsPerHour: 5, dollarsPerCellHour: 0.11, endsAt: Date.parse('2027-01-03T19:00:00-05:00') });
   for (const after of [0, 2.5, '5', -1]) assert.throws(() => burstOf({ after }, now), /adapters\.agent\.burst\.after must be a whole number/);
   assert.throws(() => burstOf({ cells: 5 }, now), /adapters\.agent\.burst\.cells \(5\) is over adapters\.agent\.burst\.maxCells \(4\)/);
   assert.throws(() => burstOf({ cells: 4, maxCells: 3 }, now), /burst\.cells/);
