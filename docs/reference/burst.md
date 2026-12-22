@@ -34,6 +34,8 @@ Railway limits the calls of one token: 1000 calls an hour on the Hobby plan ([Ra
 
 The engine keeps its calls low: it calls Railway on at most one tick every 30 seconds (it ticks about every 2 seconds), it reads the health of a cell that is up once a minute, and of a starting cell every 30 seconds, however often it ticks. It confirms all the cells it stopped with one read of the project. It asks a cell that is not confirmed gone again after 1, 2, 4 ... minutes, at most one hour. One busy hour with 4 cells and one cell that is never confirmed gone takes about 250 calls, under half of the Hobby limit. A start that a 429 or a restart cut off after Railway made its copy is found on the next read: the one new service in the project that no cell names is stopped.
 
+When a ticket has waited 2 minutes for a cell, there is room for one, and no cell is starting or free, the board shows one alarm with the reason: the hold, the fault of the last start, or the cells not confirmed gone. The alarm clears when a cell serves the wait.
+
 A cell runs one job at a time, and the job runner's cancel does not reach a cell. So when the engine stops a step on a cell (a cancelled run, a step past its limit), or the run ends while its job still runs there, the cell takes no new run and stops on the next tick. Railway's removal ends the job, and a new cell starts when a ticket waits for one.
 
 ## What a cell costs
