@@ -44,6 +44,7 @@ test('the whole run ends withdrawn and the ticket is ready to start in its new r
   const res = await executeRun(db, 'r', engine);
   assert.equal(res.state, 'cancelled');
   assert.equal(db.run('r').end_reason, 'withdrawn');
+  assert.equal(db.run('r').withdrawn_by, 'moved');
   assert.equal(db.ticket('T-1').stage, 'ready', 'a withdrawal is no stop');
   assert.equal(db.ticket('T-1').repo, 'engine');
 });

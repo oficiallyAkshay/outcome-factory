@@ -116,6 +116,9 @@ function addExtras(db) {
   if (!has('tickets', 'closedBlockers')) db.exec(`ALTER TABLE tickets ADD COLUMN closedBlockers TEXT NOT NULL DEFAULT '[]'`);
   if (!has('runs', 'act')) db.exec('ALTER TABLE runs ADD COLUMN act TEXT');
   if (!has('runs', 'act_at')) db.exec('ALTER TABLE runs ADD COLUMN act_at INTEGER');
+  // Which rule withdrew the run (moveRun's `by`): heat, order, pause, sign, blocker, outcome, waits, moved, fix, parked, settled or
+  // another hold code. Null on every other run, and on a withdrawal from before the column.
+  if (!has('runs', 'withdrawn_by')) db.exec('ALTER TABLE runs ADD COLUMN withdrawn_by TEXT');
   db.exec('CREATE TABLE IF NOT EXISTS question_views (ticket TEXT NOT NULL, round INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (ticket, round))');
   // The done report of each outcome (schemas/report.json): one row per outcome, the newest written wins.
   db.exec(`CREATE TABLE IF NOT EXISTS reports (outcome TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('full','short')), at TEXT NOT NULL, body TEXT NOT NULL)`);
@@ -1172,13 +1175,15 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // Every run transition goes through here: compare-and-set on the state, true when this call moved it. The ticket's stage is written in
     // the same transaction, so no reader sees a run moved and its stage not yet (keepStage leaves it for a wait check).
     // A job passes the epoch it holds: the move then applies only while the run is still at that epoch.
-    moveRun(id, from, to, { claimUntil, owner, keepStage = false, reason, epoch } = {}) {
+    // A withdrawal names its cause in `by` (the withdrawn_by column); a cleared reason clears it too.
+    moveRun(id, from, to, { claimUntil, owner, keepStage = false, reason, by, epoch } = {}) {
       return api.tx(() => {
       const take = to === 'running' && !from.every(f => f === 'running');
       const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)', ...(take ? ['epoch=epoch+1'] : [])] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
         : ['ended=?', 'claim_until=NULL'];
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
-      if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL');
+      if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL', 'withdrawn_by=NULL');
+      if (reason && by) { set.push('withdrawn_by=?'); args.push(by); }
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
       if (moved && !['running', 'interrupted', 'cancelling'].includes(to)) api.clearAlarm(`start:${id}`);

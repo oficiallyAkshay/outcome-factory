@@ -363,6 +363,7 @@
             ],
             "description": "Why the run ended, when the state alone does not say: withdrawn (cancelled because other work ranks ahead, not stopped) or keep_open (a review that wrote more work or asked)."
           },
+          "withdrawn_by": { "type": ["string", "null"], "description": "Which rule withdrew the run: heat, order, pause, sign, blocker, outcome, waits, moved, fix, parked, settled, or the code of another hold. Null when the run was not withdrawn." },
           "claim_until": {
             "type": [
               "integer",

@@ -62,6 +62,7 @@ test('a run record like OSS-3042 files one engine fix under the outcome of the t
   assert.doesNotMatch(db.entries('S-1', 'note').at(-1).body.text, /whole outcome/);
   assert.equal(res.state, 'cancelled', JSON.stringify(res));
   assert.equal(db.run(run).end_reason, 'withdrawn', 'a withdrawal, not a stop');
+  assert.equal(db.run(run).withdrawn_by, 'fix');
   assert.notEqual(db.ticket('S-1').stage, 'stopped');
 
   // Inside one outcome an open fix of the same cause is reused.

@@ -53,4 +53,5 @@ test('a job that keeps dying at start files one engine fix under its outcome aft
   assert.deepEqual(db.ticket('T-1').blockers, [fix.id], 'the ticket waits on it');
   assert.equal(db.entries('T-1', 'question').length, 0, 'no question');
   assert.equal(db.runsOf('T-1')[0].end_reason, 'withdrawn');
+  assert.equal(db.runsOf('T-1')[0].withdrawn_by, 'fix');
 });
