@@ -21,7 +21,8 @@ export const lookMs = (minutes, n) => (Number.isFinite(minutes) && minutes > 0
 export const lookUntil = (db, ms) => time(db.now() + ms);
 
 // The instruction the resumed agent reads at the look.
-export const lookCame = l => `It is time for look ${l.n}: you waited for what still ran${l.reason ? ` (${l.reason})` : ''}. Look at it now. When it has ended, finish the work and end done. When it still runs, end with "status":"waiting", "waitsFor":"${LOOK}" and "lookIn": the minutes until the next look.`;
+// A look after the merge (src/runner.mjs lookAfterMerge) says the change is merged, and how a fault found then goes out.
+export const lookCame = l => `${l.merged ? 'Your change is merged. ' : ''}It is time for look ${l.n}: you waited for what still ran${l.reason ? ` (${l.reason})` : ''}. Look at it now. When it has ended, finish the work and end done.${l.merged ? ' When what you see is wrong, start from the newest main (git fetch origin, then git reset --hard origin/main: your commits are on main), commit the fix and end done: it goes out as a second change on this ticket.' : ''} When it still runs, end with "status":"waiting", "waitsFor":"${LOOK}" and "lookIn": the minutes until the next look.`;
 
 // The send-back of a result that names such a part as left undone. `own`: the parts that say the same as the ticket's own Done when.
 export const LOOK_BACK = (runs, own) => [

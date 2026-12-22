@@ -353,6 +353,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       db.setStep(run, sid, 'waiting', { look: l, until: lookUntil(db, ms) });
       return { state: 'waiting', step: sid, look: l };
     };
+    // A look while the branch holds commits not on main comes after the merge (live, 2026-12-22: two finished builds stood still for
+    // about an hour, each waiting here for what only its own merge could bring, and the merge comes after this step). The step ends
+    // done with the look marked, the run goes on through push, checks and merge, and then waits (lookAfterMerge below).
+    const pushLater = runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push');
+    const mergesFirst = async o => !scope && !!pushLater && (await branchMoved(adapters, db.ticket(ticket.id) ?? ticket, o ?? {}, pushLater)) === true;
+    const lookAfter = (minutes, reason) => ({ lookIn: Number.isFinite(minutes) ? minutes : null, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), n: (look?.n ?? 0) + 1 });
     let tries = 0;
     const dirOf = async () => adapters.agent?.dir?.({ run, ticket });
     // Findings held while the agent was asked for their pictures: a second pass that fails or reports none never loses them.
@@ -577,7 +583,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (undoneAll.length && refuse(`undone:${at}`, `${backText}${heldUndone?.word ?? ''}`, heldUndone?.extra)) continue;
         const filed = undone.length ? await fileUndone(db, adapters, self, undone) : [];
         if (filed.length) out = { ...out, result: `${out.result ?? ''} Filed the parts left undone: ${filed.map(f => `${f.id} (${f.part.slice(0, 120)})`).join('; ')}.`.trim(), undoneFiled: filed.map(f => f.id) };
-        if (runs.length || own.length) return lookLater(null, [...runs, ...own].join('; '));
+        if (runs.length || own.length) {
+          if (await mergesFirst(out)) out = { ...out, lookAfter: lookAfter(null, [...runs, ...own].join('; ')) };
+          else return lookLater(null, [...runs, ...own].join('; '));
+        }
         const gatedBy = found.length ? { result: out?.result } : null; // the text the gate reads, before the cap cuts it
         // A build that returns a findings list and changed nothing is a read-only piece of work: its findings are the owner's to pick,
         // and with an empty list it ends. Neither has anything to push.
@@ -627,7 +636,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // so the ticket reads ready, held by them, and its next run carries on from this branch. Nothing is asked.
         // The agent waits for a condition, not for tickets (src/quiet-wait.mjs): this run alone is held and looks again by itself.
         // The tickets it may also name get no link.
-        if (e?.waiting?.condition === LOOK && step.kind === 'agent') return lookLater(Number(e.waiting.lookIn), e.waiting.reason);
+        if (e?.waiting?.condition === LOOK && step.kind === 'agent') {
+          if (!(await mergesFirst(e.waiting))) return lookLater(Number(e.waiting.lookIn), e.waiting.reason);
+          const o = { status: 'done', result: String(e.waiting.reason ?? ''), lookAfter: lookAfter(Number(e.waiting.lookIn), e.waiting.reason) };
+          db.setStep(run, sid, 'done', o); outputs[step.id] = o;
+          break;
+        }
         if (e?.waiting?.condition != null && step.kind === 'agent') {
           const fault = quietFault(db, run, { condition: e.waiting.condition, remote: adapters.agent?.remoteSlots });
           if (fault) {
@@ -838,7 +852,23 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       }
     }
   }
-  return { state: 'done', outputs };
+  return (!scope && lookAfterMerge(db, { run, runbook, ticket, outputs })) || { state: 'done', outputs };
+}
+
+// The look a build asked for while its branch held commits (lookAfter on its step's output) comes once the run has merged them: the
+// build step waits for it, and the steps after it run again from the look. A look that finds it right ends done with no commit, so
+// nothing is pushed; one that finds a fault commits a fix, and that goes out as a second change on the same ticket and run.
+function lookAfterMerge(db, { run, runbook, ticket, outputs }) {
+  const step = runbook.steps.find(s => s.kind === 'agent' && outputs[s.id]?.lookAfter);
+  if (!step) return null;
+  const { lookIn, reason, n } = outputs[step.id].lookAfter, sid = `${runbook.id}/${step.id}`;
+  const l = { n, reason, merged: true }, ms = lookMs(lookIn, n);
+  db.tx(() => {
+    for (const s of runbook.steps.slice(runbook.steps.indexOf(step))) db.setStep(run, `${runbook.id}/${s.id}`, 'redo'); // a done step moves only to redo
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: `looks-again:${run}:${sid}:${n}`, body: { text: `The change is merged. Looks again in ${Math.round(ms / 60_000)} minutes${reason ? `: ${reason}` : ''}. It holds no slot while it waits.` } });
+    db.setStep(run, sid, 'waiting', { look: l, until: lookUntil(db, ms) });
+  });
+  return { state: 'waiting', step: sid, look: l };
 }
 
 // The agent session of a step's last answer in this run, as an instruction's `session` field: the send-back resumes it.
