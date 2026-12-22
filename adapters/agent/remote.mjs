@@ -8,7 +8,7 @@
 //     Exit 2 is the same answer to the same call: the step runs on this machine and the ticket's later runs stay here.
 //     Any other code: the job failed.
 //     A stderr line "job <id> is queued" or "job <id> is running" names the job.
-//     --steps (only with remoteSlots.steps: true): each step the agent there takes is one stderr line "step <text>", for the card.
+//     --steps (see stepsOf): each step the agent there takes is one stderr line "step <text>", for the card.
 //   <cmd...> cancel <id>
 //     stops that job on the other machine.
 // The engine keeps the ticket's branch on the remote before the step and fast-forwards its own worktree after it, so every later
@@ -16,7 +16,7 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { parseResult } from './result.mjs';
 import { mask } from '../../src/secrets.mjs';
 
@@ -36,7 +36,15 @@ const finite = v => typeof v === 'number' && Number.isFinite(v);
 // The settings as the engine uses them, or null when remote slots are off (none, or 0 slots).
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots > 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(r.steps === true && { steps: true }), ...guardOf(r.guard) };
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard) };
+}
+
+// The live step lines (--steps): on by default, as the load guard is, for every job runner but poolshark, which does not take the
+// flag; `steps: false` turns them off, `steps: true` turns them on for poolshark too.
+const NO_STEPS = new Set(['poolshark']);
+export function stepsOf(r) {
+  if (typeof r.steps === 'boolean') return r.steps;
+  return !NO_STEPS.has(basename(String(r.cmd[0])).replace(/\.(c|m)?js$/, ''));
 }
 
 // The load guard on the other machine (src/place.mjs remoteHold): the documented limits when the settings name none; false or an
