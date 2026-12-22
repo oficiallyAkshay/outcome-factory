@@ -21,7 +21,7 @@ import { keyless } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, needsOwner, undoneParts, fileUndone, UNDONE_BACK } from './build-findings.mjs';
-import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey } from './diagnose.mjs';
+import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey, settledMergeKey } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 
@@ -176,8 +176,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           return failStep(db, run, sid, e, rules.classes);
         }
         // A conflict only in generated files (lock files, changelogs) is settled here, with no session: the wait checks again.
+        // Where only rebase merges are allowed it rebases, so the branch never holds a merge commit GitHub refuses; a merge commit the
+        // engine makes elsewhere is recorded, and never uses up the build's one send-back for a branch GitHub cannot rebase (src/diagnose.mjs).
         const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
-        if (cwd && transientLeft(prior, policy, e) && (await settleGenerated({ cwd, timeout: policy.pushTimeout, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: rules.generated, base: rules.agentBase, remote: rules.agentRemote, push: () => (adapters.githubFor?.(ticket) ?? adapters.github).push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id }) }).catch(err => { const k = `settle-failed:${run}:${sid}:`; db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, error: String(err?.message ?? err) } }); return false; }))) return holdTransient(db, { run, sid, prior, e, policy });
+        const hub = () => adapters.githubFor?.(ticket) ?? adapters.github;
+        if (cwd && transientLeft(prior, policy, e) && (await settleGenerated({ cwd, timeout: policy.pushTimeout, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: rules.generated, base: rules.agentBase, remote: rules.agentRemote,
+          rebase: !!(await Promise.resolve(hub()?.rebaseOnly?.()).catch(() => false)),
+          merged: commit => { const k = settledMergeKey(run); db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, commit } }); },
+          push: ({ lease } = {}) => hub().push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id, ...(lease !== undefined && { lease }) }) }).catch(err => { const k = `settle-failed:${run}:${sid}:`; db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, error: String(err?.message ?? err) } }); return false; }))) return holdTransient(db, { run, sid, prior, e, policy });
         // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
         // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
         if (e?.checksFailed && e.head) {
@@ -803,7 +809,7 @@ async function actOn(db, { ticket, run, sid, error, runbook, found }, adapters, 
   if (found.where === 'rebase') {
     const step = runbook.steps.find(s => `${runbook.id}/${s.id}` === sid);
     const to = step && (step.onConflict ?? runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent')?.id);
-    const back = to && redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, owner: found.kind === 'no-rebase' ? noRebaseKey(run) : `diagnosed:${run}:${sid}:${found.kind}`,
+    const back = to && redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, owner: found.kind === 'no-rebase' ? (found.owner ?? noRebaseKey(run)) : `diagnosed:${run}:${sid}:${found.kind}`,
       text: found.kind === 'no-rebase' ? `The step "${step.id}" broke. Cause: ${found.cause}. ${ONE_COMMIT} ${SCOPED_TESTS} Fix what fails before you push.`
         : `The step "${step.id}" broke. Cause: ${found.cause}. Fetch origin, rebase this branch on origin/main and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.` });
     if (back) return back;

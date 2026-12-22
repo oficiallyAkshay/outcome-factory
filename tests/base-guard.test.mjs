@@ -168,3 +168,44 @@ test('base-guard: a head that is no clean update of the engine\'s push is still 
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
   await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
 });
+
+test('base-guard: where only rebase merges are allowed, a pull request behind main is rebased, never merged, and that head merges', async () => {
+  const { clone, commit, tip } = repos();
+  const engine = clone('engine'), other = clone('other'), host = clone('host');
+  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  commit(engine, 'b.txt', '2\n', 'the work');
+  git(engine, 'push', '-q', 'origin', 'of/T-1');
+  commit(other, 'c.txt', '3\n', 'another merge');
+  git(other, 'push', '-q', 'origin', 'HEAD:main');
+  let phase = 'behind';
+  const green = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' };
+  const { g, calls } = adapter(engine, line => {
+    const head = tip('refs/heads/of/T-1');
+    if (line.includes('pr update-branch')) {
+      if (!line.includes('--rebase')) throw new Error('a merge update: GitHub could not rebase-merge this branch');
+      git(host, 'fetch', '-q', 'origin');
+      git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+      git(host, 'rebase', '-q', 'origin/main');
+      git(host, 'push', '-q', '-f', 'origin', 'of/T-1');
+      phase = 'green';
+      return '';
+    }
+    if (line.includes('pr merge')) { phase = 'merged'; return ''; }
+    if (line.includes('mergeable,mergeStateStatus')) return { state: phase === 'merged' ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: phase === 'behind' ? 'BEHIND' : 'BLOCKED', headRefName: 'of/T-1', headRefOid: head, statusCheckRollup: [green] };
+    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [green] };
+    if (line.includes('check-runs')) return { check_runs: [] };
+    if (line.startsWith('gh api repos/o/r') && !line.includes('/', 'gh api repos/o/r'.length)) return { allow_squash_merge: false, allow_merge_commit: false, allow_rebase_merge: true };
+    return null;
+  });
+  const wait = builtins({ github: g }, { requiredCheck: 'gate' }).waits['github.pr.merged'];
+  const db = open(':memory:'); db.setPr('T-1#1', 9);
+  db.upsertTicket({ id: 'T-1', source: 'test', intent: 'open' });
+  const ctx = { db, run: 'T-1#1', ticket: { id: 'T-1', title: 'Do it' }, outputs: { pr: { pr: 'https://github.com/o/r/pull/9' }, merge: MERGE_LATER }, step: {} };
+  assert.equal(await wait(ctx), false, 'behind: rebased, not merged');
+  const updated = tip('refs/heads/of/T-1');
+  assert.equal(git(host, 'rev-list', '--merges', 'origin/main..of/T-1').trim(), '', 'no merge commit');
+  assert.equal(await wait(ctx), false, 'green: merged now');
+  const merge = calls.find(c => c.includes('pr merge'));
+  assert.ok(merge?.includes(`--rebase --match-head-commit ${updated}`), merge);
+  assert.equal(await wait(ctx), true);
+});

@@ -289,6 +289,19 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       return !!tree && tree === String(await git('rev-parse', `${head}^{tree}`)).trim();
     } catch { return false; }
   };
+  // A pull request brought up to date by a rebase (updateBranch where only rebase merges are allowed) has GitHub's replay of our
+  // commits on the base as its head: the same changes as ours, in a straight line on a base commit, with no merge commit.
+  const rebasedFrom = async (ours, head, base = baseName) => {
+    const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
+    try {
+      const b = bare(base ?? 'HEAD', cfgRemote), onto = `refs/remotes/${cfgRemote}/${b}`;
+      await git('fetch', '--quiet', cfgRemote, head, `+${b === 'HEAD' ? 'HEAD' : `refs/heads/${b}`}:${onto}`);
+      if (String(await git('rev-list', '--merges', '-n', '1', head, '--not', onto)).trim()) return false;
+      const lines = async (...a) => String(await git('cherry', ...a)).split('\n').filter(Boolean);
+      const mine = (await lines(onto, ours)).filter(l => l.startsWith('+')), theirs = await lines(ours, head, onto);
+      return !!theirs.length && theirs.length === mine.length && theirs.every(l => l.startsWith('-'));
+    } catch { return false; }
+  };
   let methods;
   // The merge methods are read with the login: GitHub shows them only to a token that may push.
   const allowed = async () => methods ??= await ghOwn('api', api).then(t => JSON.parse(t || 'null')).then(r => {
@@ -306,13 +319,16 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // Idempotent: read the remote branch, then push with that value as the lease, so a branch that moved since the read
     // is refused; a branch that is not there yet must still not be. Same tip: nothing to push.
     // Pushes the screened commit to the named branch, never HEAD or what the branch name points at now.
-    async push({ branch, commit, cwd: dir = cwd, remote = cfgRemote }) {
+    // lease: the remote head the caller read before it rewrote the branch (a rebase); the push is refused when the branch moved since.
+    async push({ branch, commit, cwd: dir = cwd, remote = cfgRemote, lease }) {
       const git = (...a) => run('git', a, dir ? { cwd: dir } : undefined);
       const ref = `refs/heads/${branch}`;
       const ours = commit ?? String(await git('rev-parse', '--verify', ref)).trim();
-      let theirs;
-      try { theirs = String(await git('ls-remote', remote, ref)).trim().split(/\s+/)[0] || null; }
-      catch (e) { throw pushError(e, branch); }
+      let theirs = lease;
+      if (theirs === undefined) {
+        try { theirs = String(await git('ls-remote', remote, ref)).trim().split(/\s+/)[0] || null; }
+        catch (e) { throw pushError(e, branch); }
+      }
       if (theirs === ours) return branch;
       try { await git('push', `--force-with-lease=${ref}:${theirs ?? ''}`, remote, `${ours}:${ref}`); }
       catch (e) { throw pushError(e, branch); }
@@ -510,7 +526,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (p?.changedFiles === 0) refuse('it changes no files');
       let ours = String(await run('git', ['rev-parse', '--verify', `refs/heads/${p?.headRefName}`], cwd ? { cwd } : undefined).catch(() => '')).trim();
       // A pull request brought up to date (updateBranch) has GitHub's merge of the base as its head: that head is ours too.
-      if (ours && p?.headRefOid && ours !== p.headRefOid && await updatedFrom(ours, p.headRefOid, p.baseRefName)) ours = p.headRefOid;
+      if (ours && p?.headRefOid && ours !== p.headRefOid && (await updatedFrom(ours, p.headRefOid, p.baseRefName) || await rebasedFrom(ours, p.headRefOid, p.baseRefName))) ours = p.headRefOid;
       if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`);
       // Held while the required check's newest run on the base branch failed: a merge would land on a red main.
       if (requiredCheck && p?.baseRefName) {
@@ -610,7 +626,13 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       try { const pr = await this.pr(number); if (pr?.state && pr.state !== 'open') return; } catch { /* read failed: try the disarm itself */ }
       await gh('pr', 'merge', String(number), '--disable-auto');
     },
-    async updateBranch(number) { await gh('pr', 'update-branch', String(number)); },
+    // Where only rebase merges are allowed, a merge commit would make the branch one GitHub cannot merge: the update rebases.
+    async updateBranch(number) { await gh('pr', 'update-branch', String(number), ...(await this.rebaseOnly() ? ['--rebase'] : [])); },
+    // True when the repository allows rebase merges and no other method: a branch brought up to date then never holds a merge commit.
+    // A read that fails is no answer: false, so the branch is merged as before.
+    async rebaseOnly() {
+      try { const m = await allowed(); return m.length === 1 && m[0] === 'rebase'; } catch { return false; }
+    },
     // The base branch tip on the remote, as git ls-remote reads it; null when the branch is not there (deleted).
     async baseHead() {
       const b = bare(baseName ?? 'HEAD', cfgRemote);

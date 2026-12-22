@@ -27,6 +27,9 @@ const UPDATE_CONFLICT = /cannot update (?:the )?(?:pr|pull request) branch due t
 const SENT_BACK = /^([a-z][\w-]*):(.+)$/;
 // The key of the one send-back a run gets for a branch GitHub cannot rebase, whichever merge step (arm or wait) met the refusal.
 export const noRebaseKey = run => `diagnosed:${run}:no-rebase`;
+// The prefix of a merge commit the engine made on a run's branch while it settled a conflict (src/runner.mjs). Such a merge commit
+// is no fault of the build: a branch GitHub cannot rebase after it gets a send-back of its own, keyed by that merge.
+export const settledMergeKey = run => `settled-merge:${run}:`;
 const CHECKS_FAILED = /^checks failed on pull request \d+/i;
 const WORDS_KEPT_ERROR = `outbound screen refused: ${WORDS_KEPT}`;
 
@@ -91,9 +94,12 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
   if (text.startsWith(WORDS_KEPT_ERROR)) return { where: 'engine', kind: 'private-words', cause: `The build was sent each private word back ${WORD_TRIES} times in this run, with its file and the word, and the change still holds one: ${text.slice(text.indexOf('\n') + 1).replace(/\s+/g, ' ').trim().slice(0, 300)}. The runbook or the word screen does not get the build to a clean change, and a private word is never sent out.` };
   if (NO_REBASE_TEXT.test(text)) {
     const refused = `GitHub cannot rebase the pull request branch onto main (it holds a merge commit), and the repository allows no squash merge: ${text.slice(0, 300)}`;
-    return db.entrySeq(noRebaseKey(run))
-      ? { where: 'owner', kind: 'no-rebase', cause: `${refused}. The build was sent back once to make the branch one commit on top of main, and GitHub still refuses the merge.` }
-      : { where: 'rebase', kind: 'no-rebase', cause: refused };
+    const sent = Math.max(db.entrySeq(noRebaseKey(run)), ...db.keyed(`${noRebaseKey(run)}:engine:`).map(x => db.entrySeq(x.key)));
+    if (!sent) return { where: 'rebase', kind: 'no-rebase', cause: refused };
+    const ours = db.keyed(settledMergeKey(run)).find(x => db.entrySeq(x.key) > sent);
+    return ours
+      ? { where: 'rebase', kind: 'no-rebase', owner: `${noRebaseKey(run)}:engine:${ours.key.slice(settledMergeKey(run).length)}`, cause: `${refused}. The merge commit ${String(ours.body?.commit ?? '').slice(0, 12)} is the engine's own: it merged main into the branch after the build's send-back` }
+      : { where: 'owner', kind: 'no-rebase', cause: `${refused}. The build was sent back once to make the branch one commit on top of main, and GitHub still refuses the merge.` };
   }
   if (UPDATE_CONFLICT.test(text)) return { where: 'rebase', kind: 'update-conflict', cause: `The pull request branch cannot be brought up to date with main because it conflicts: ${text.slice(0, 300)}` };
   return null;
