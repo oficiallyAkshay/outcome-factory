@@ -149,16 +149,19 @@ function lineReasons(lines, faults, session, home, streamOf) {
 // The fate of every other open outcome in the work stream, one row each under an "Other outcomes" heading:
 // `- OSS-12: keep`, `- OSS-13: fold in`, `- OSS-14: replace`, `- OSS-15: cancel`, or `- every other: keep` for the rest. A fold-in row
 // may also name tickets by id (`- OSS-13: fold in OSS-20, OSS-21`). The check never judges whether two outcomes mean the same thing:
-// it refuses only silence (2026-12-20: a filing made a new outcome for work an open one in its stream already held).
+// it refuses only silence (2026-12-20: a filing made a new outcome for work an open one in its stream already held). An id may be a
+// Markdown link (`- [OSS-12](https://tracker.example/OSS-12/its-title): keep`): the tracker turns an id into one when the text is
+// saved, and the row reads as its link text, never as the address.
 export const FATES = ['keep', 'fold in', 'replace', 'cancel'];
 const FATE_ROW = /^\s*[-*]\s*(?:\[.\]\s*)?(every other|[A-Za-z][A-Za-z0-9]*-\d+)\s*:\s*(.*)$/i;
 const IDS = /\b[A-Za-z][A-Za-z0-9]*-\d+\b/g;
+const LINK = /\[([^\]]*)\]\([^)]*\)/g;
 export function fatesOf(body) {
   const rows = new Map();
   let inside = false;
   for (const l of String(body ?? '').split('\n')) {
     if (/^\s*#+\s/.test(l)) { inside = /^\s*#+\s*other outcomes\s*$/i.test(l); continue; }
-    const m = inside && l.match(FATE_ROW);
+    const m = inside && l.replace(LINK, '$1').match(FATE_ROW);
     if (!m) continue;
     const fate = FATES.find(f => m[2].toLowerCase().replace(/\s+/g, ' ').startsWith(f)) ?? null;
     rows.set(/^every other$/i.test(m[1]) ? '*' : m[1].toUpperCase(), { fate, tickets: fate ? (m[2].slice(fate.length).match(IDS) ?? []).map(i => i.toUpperCase()) : [] });
