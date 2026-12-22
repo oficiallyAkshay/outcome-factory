@@ -3,8 +3,8 @@
 // remote slot, and so does a run with no repository when the settings name a home repository; when those slots are full a ticket of a
 // listed repository takes a free burst cell (a Railway instance, adapters/agent/railway.mjs); every other run needs a free local slot
 // (the machine total less the remote slots). With remote slots off every run is local and nothing here limits it.
-import { workingRuns } from './router.mjs';
-import { PLACE, DOWN, DOWN_WHY, HERE, STAYS } from '../adapters/agent/remote.mjs';
+import { workingRuns, cancelled } from './router.mjs';
+import { PLACE, DOWN, DOWN_WHY, HERE, STAYS, optionalFlagIn } from '../adapters/agent/remote.mjs';
 import { burstCells, limitOf, placeOf, isAway, farLost } from '../adapters/agent/cells.mjs';
 import { openBurst, SIDE_JOBS, CELL } from './burst.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
@@ -12,11 +12,22 @@ import { busyReason } from '../adapters/platform/index.mjs';
 export { SIDE_JOBS, burstCells, limitOf, farLost };
 const KEPT = ['running', 'waiting', 'interrupted', 'cancelling']; // a run in one of these may go on: its place stays
 
+// The mark that keeps a ticket's runs here (HERE) lasts as long as its ticket: it is dropped once the ticket is done, cancelled
+// or gone, so a finished ticket leaves no row and a ticket opened again is tried on the other machine again. A mark for a flag
+// the job runner did not know is dropped at once: the engine now sends that job again without the flag (remoteCall).
+function dropMarks(db) {
+  for (const key of db.kvKeys(HERE)) {
+    const t = db.ticket(key.slice(HERE.length));
+    if (!t || t.stage === 'done' || cancelled(t) || optionalFlagIn(db.kv(key))) db.kvDelete(key);
+  }
+}
 
-// The runs that hold a cell now: { remote: [run], burst: [run], local: [run] }. A place of a run that has ended is dropped.
+// The runs that hold a cell now: { remote: [run], burst: [run], local: [run] }. A place of a run that has ended is dropped, and
+// so is the stay-here mark of a ticket that has (dropMarks).
 // A run that stays here (STAYS: a step of it rewrites its branch) holds a local cell.
 export function cells(db) {
   const working = workingRuns(db).filter(r => !SIDE_JOBS.has(r.job)), open = new Set(working.map(r => r.id)), far = new Set();
+  dropMarks(db);
   for (const key of db.kvKeys(PLACE)) {
     const id = key.slice(PLACE.length);
     if (open.has(id)) { if (db.kv(key) !== STAYS) far.add(id); }

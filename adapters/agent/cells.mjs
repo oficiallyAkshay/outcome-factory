@@ -8,13 +8,19 @@ export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
 // Is the run placed on the other machine or a burst cell now? A run that stays here (STAYS) is not.
 export const isAway = (db, id) => { const at = placeOf(db, id); return at !== null && at !== STAYS; };
 
+// The run leaves the other machine or its burst cell: it holds no place there, and it counts as a local run (src/burst.mjs).
+export function leaveFar(db, runId) {
+  db.kvDelete(`${PLACE}${runId}`);
+  db.kvDelete(`${FAR}${runId}`);
+}
+
 // The run's steps from now on run on this machine, in a local cell, and no fault of a job there places it away again: a step
 // that rewrites its branch (a rebase on main, one commit on top of main) needs a force push, and the job service on the other
 // machine refuses every one by design. A run that was never placed away keeps no record: it is local as it is.
 export function stayHere(db, runId) {
   if (!isAway(db, runId)) return false;
+  leaveFar(db, runId);
   db.kv(`${PLACE}${runId}`, STAYS);
-  db.kvDelete(`${FAR}${runId}`); // it runs here now: it counts as a local run (src/burst.mjs)
   return true;
 }
 
@@ -32,7 +38,8 @@ export const burstCells = db => db.kvKeys(CELL).map(k => { try { return JSON.par
 export function farLost(db, runId, e, downSec, ticketId = null) {
   const at = String(placeOf(db, runId) ?? ''), lost = db.kv(`${LOST}${runId}`);
   if (!e?.remoteDown && lost === null) return null;
-  for (const k of [PLACE, FAR, LOST]) db.kvDelete(`${k}${runId}`);
+  leaveFar(db, runId);
+  db.kvDelete(`${LOST}${runId}`);
   // A call the command does not accept (exit 2) is refused again as it is: the ticket's later runs stay here.
   if (e?.refused && lost === null) { if (ticketId) db.kv(`${HERE}${ticketId}`, `its job runner refused the step (${e.refused})`.slice(0, 500)); }
   else if (at.startsWith('burst:')) {
