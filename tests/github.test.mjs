@@ -189,15 +189,37 @@ test('the github.pr.merged wait brings a pull request that is behind main up to 
   assert.deepEqual(seen, [9]);
 });
 
-test('a branch that falls behind again and again is updated at most transientTries times in a run, then the wait fails', async () => {
+test('a branch that falls behind again and again is updated each time, and past transientTries updates it is said as an alarm', async () => {
   const seen = [];
   const hub = fakeHub({ pr: async () => view({ behind: true }), updateBranch: async n => seen.push(n) });
   const w = builtins({ github: hub }, { policy: { transientTries: 2 } }).waits['github.pr.merged'];
   const c = ctx();
   assert.equal(await w(c), false);
   assert.equal(await w(c), false);
-  await assert.rejects(w(c), e => e.kind === 'fatal' && /fell behind its base 2 times/.test(e.message));
-  assert.deepEqual(seen, [9, 9], 'no third update');
+  assert.equal(c.db.alarmed('merge-stuck:T-1').count, 0, 'no alarm within the limit');
+  assert.equal(await w(c), false);
+  assert.deepEqual(seen, [9, 9, 9], 'the third update is made too');
+  assert.match(c.db.alarms().find(a => a.key === 'merge-stuck:T-1').text, /fell behind its base 3 times/);
+});
+
+// The run record of a build whose merge wait broke: its pull request fell behind its base 6 times while other pull requests
+// of the repository merged first, and the wait failed with "it is not updated again". Replayed, the wait keeps the pull
+// request up to date and ends once it merges: no fault, no finding and no question to the owner.
+test('replay: a pull request that falls behind its base 8 times still merges, with no fault and no question', async () => {
+  const states = [...Array(8).fill(view({ behind: true, checks: { failing: [], pending: ['gate'], cancelled: [] } })),
+    view({ checks: { failing: [], pending: ['gate'], cancelled: [] } }), view({ state: 'merged', branch: 'of/T-1' })];
+  const seen = [];
+  const hub = fakeHub({ pr: async () => states.shift(), updateBranch: async n => seen.push(n), deleteBranch: async () => {} });
+  const w = builtins({ github: hub }).waits['github.pr.merged'];
+  const c = ctx();
+  c.db.upsertTicket({ id: 'T-1', source: 't', intent: 'open' });
+  const ends = [];
+  while (states.length) ends.push(await w(c));
+  assert.deepEqual(ends, [...Array(9).fill(false), true]);
+  assert.equal(seen.length, 8, 'every fall behind is brought up to date');
+  assert.deepEqual(c.db.entries('T-1', 'finding'), [], 'no finding');
+  assert.equal(c.db.openQuestion?.('T-1') ?? null, null, 'no question to the owner');
+  assert.equal(c.db.alarmed('merge-stuck:T-1').count, 0, 'the merge clears the alarm');
 });
 
 test('updating a branch that is behind leaves no finding, so the last finding stays the reason of a stop', async () => {
