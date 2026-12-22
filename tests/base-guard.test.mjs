@@ -149,6 +149,82 @@ test('base-guard: a pull request behind main is brought up to date, then merged 
   assert.equal(await wait(ctx), true);
 });
 
+// The run record of a live fault, 2026-12-22: the step build/merged broke 4 times with "its head ... is not the commit the engine
+// pushed". Main moved three times while the checks ran, so GitHub's update put three merges of main on the engine's push, and
+// the merge took only one such merge as the engine's own.
+test('base-guard: a pull request that fell behind main three times is brought up to date each time, then merged with no fault', async () => {
+  const { clone, commit, tip } = repos();
+  const engine = clone('engine'), other = clone('other'), host = clone('host');
+  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  commit(engine, 'b.txt', '2\n', 'the work');
+  git(engine, 'push', '-q', 'origin', 'of/T-1');
+  const pushed = tip('refs/heads/of/T-1');
+  let moves = 0;
+  const moveMain = () => { git(other, 'pull', '-q', 'origin', 'main'); commit(other, `m${++moves}.txt`, `${moves}\n`, `another merge ${moves}`); git(other, 'push', '-q', 'origin', 'HEAD:main'); };
+  moveMain();
+  let phase = 'behind';
+  const green = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' };
+  const { g, calls } = adapter(engine, line => {
+    const head = tip('refs/heads/of/T-1');
+    if (line.includes('pr update-branch')) {
+      git(host, 'fetch', '-q', 'origin');
+      git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+      git(host, 'merge', '-q', '--no-edit', 'origin/main');
+      git(host, 'push', '-q', 'origin', 'of/T-1');
+      phase = 'green';
+      return '';
+    }
+    if (line.includes('pr merge')) { phase = 'merged'; return ''; }
+    if (line.includes('mergeable,mergeStateStatus')) return { state: phase === 'merged' ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: phase === 'behind' ? 'BEHIND' : 'BLOCKED', headRefName: 'of/T-1', headRefOid: head, statusCheckRollup: [green] };
+    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [green] };
+    if (line.includes('check-runs')) return { check_runs: [] };
+    if (line.startsWith('gh api repos/o/r') && !line.includes('/', 'gh api repos/o/r'.length)) return { allow_squash_merge: true, allow_merge_commit: false, allow_rebase_merge: false };
+    return null;
+  });
+  const wait = builtins({ github: g }, { requiredCheck: 'gate' }).waits['github.pr.merged'];
+  const db = open(':memory:'); db.setPr('T-1#1', 9);
+  db.upsertTicket({ id: 'T-1', source: 'test', intent: 'open' });
+  const ctx = { db, run: 'T-1#1', ticket: { id: 'T-1', title: 'Do it' }, outputs: { pr: { pr: 'https://github.com/o/r/pull/9' }, merge: MERGE_LATER }, step: {} };
+  for (let i = 1; i <= 3; i++) {
+    assert.equal(await wait(ctx), false, `behind ${i}: updated, not merged`);
+    if (i < 3) { moveMain(); phase = 'behind'; } // main moves again before the merge
+  }
+  const head = tip('refs/heads/of/T-1');
+  assert.equal(git(engine, 'rev-parse', 'refs/heads/of/T-1').trim(), pushed, 'the engine still holds its own push');
+  assert.equal(git(host, 'rev-list', '--merges', '--count', `${pushed}..${head}`).trim(), '3', 'three merges of main sit on the push');
+  assert.equal(calls.filter(c => c.includes('pr update-branch')).length, 3);
+  assert.equal(await wait(ctx), false, 'green: merged now, the next look sees it');
+  const merge = calls.find(c => c.includes('pr merge'));
+  assert.ok(merge?.includes(`--match-head-commit ${head}`), merge);
+  assert.equal(await wait(ctx), true);
+  assert.equal(db.openQuestion('T-1'), null, 'no question to the owner');
+  assert.deepEqual(db.alarms('T-1'), [], 'and no alarm on the ticket');
+});
+
+// A commit slipped in under a later, clean update is found: every merge down to the engine's push is checked.
+test('base-guard: a changed merge under a clean update of the branch is still refused', async () => {
+  const { clone, commit, tip } = repos();
+  const engine = clone('engine'), other = clone('other'), host = clone('host');
+  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  commit(engine, 'b.txt', '2\n', 'the work');
+  git(engine, 'push', '-q', 'origin', 'of/T-1');
+  commit(other, 'c.txt', '3\n', 'another merge');
+  git(other, 'push', '-q', 'origin', 'HEAD:main');
+  git(host, 'fetch', '-q', 'origin');
+  git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+  git(host, 'merge', '-q', '--no-commit', 'origin/main');
+  writeFileSync(join(host, 'evil.txt'), 'x\n'); git(host, 'add', 'evil.txt'); git(host, 'commit', '-q', '--no-edit');
+  commit(other, 'd.txt', '4\n', 'one more merge');
+  git(other, 'push', '-q', 'origin', 'HEAD:main');
+  git(host, 'fetch', '-q', 'origin');
+  git(host, 'merge', '-q', '--no-edit', 'origin/main'); // a clean update on top of the changed one
+  git(host, 'push', '-q', 'origin', 'of/T-1');
+  const head = tip('refs/heads/of/T-1');
+  const { g } = adapter(engine, line => (line.includes('title,state,headRefName')
+    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
+  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
+});
+
 test('base-guard: a head that is no clean update of the engine\'s push is still refused', async () => {
   const { clone, commit, tip } = repos();
   const engine = clone('engine'), other = clone('other'), host = clone('host');

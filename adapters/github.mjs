@@ -276,17 +276,22 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     return found && found.replace(/^v/, '');
   };
   // Whether `head` is exactly GitHub's update of `ours`: a merge of ours (first parent) with a commit the base already holds,
-  // whose tree is what git's own merge of the two gives. Anything else (a commit pushed on top, a changed merge) is not.
+  // whose tree is what git's own merge of the two gives. A branch that fell behind more than once has one such merge on top
+  // of the other: each one down to ours must be that. Anything else (a commit pushed on top, a changed merge) is not.
   const updatedFrom = async (ours, head, base = baseName) => {
     const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
     try {
       const b = bare(base ?? 'HEAD', cfgRemote);
       await git('fetch', '--quiet', cfgRemote, head, `+${b === 'HEAD' ? 'HEAD' : `refs/heads/${b}`}:refs/remotes/${cfgRemote}/${b}`);
-      const parents = String(await git('rev-parse', `${head}^@`)).trim().split(/\s+/);
-      if (parents.length !== 2 || parents[0] !== ours) return false;
-      await git('merge-base', '--is-ancestor', parents[1], `refs/remotes/${cfgRemote}/${b}`);
-      const tree = String(await git('merge-tree', '--write-tree', ours, parents[1])).trim().split('\n')[0];
-      return !!tree && tree === String(await git('rev-parse', `${head}^{tree}`)).trim();
+      for (let at = head; at !== ours;) {
+        const parents = String(await git('rev-parse', `${at}^@`)).trim().split(/\s+/);
+        if (parents.length !== 2) return false;
+        await git('merge-base', '--is-ancestor', parents[1], `refs/remotes/${cfgRemote}/${b}`);
+        const tree = String(await git('merge-tree', '--write-tree', parents[0], parents[1])).trim().split('\n')[0];
+        if (!tree || tree !== String(await git('rev-parse', `${at}^{tree}`)).trim()) return false;
+        at = parents[0];
+      }
+      return true;
     } catch { return false; }
   };
   // A pull request brought up to date by a rebase (updateBranch where only rebase merges are allowed) has GitHub's replay of our
