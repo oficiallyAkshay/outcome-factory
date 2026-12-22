@@ -13,7 +13,7 @@ import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './d
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
-import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
+import { classify, isLocalFault, isRateFault, isServerFault, isTrackerLimit } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
 import { keyless } from './stage.mjs';
@@ -741,7 +741,7 @@ function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const was = prior?.state === 'waiting' ? prior.output ?? {} : {};
   const faults = (was.faults ?? was.tries ?? 0) + 1, tries = (was.tries ?? 0) + (charged(e) ? 1 : 0);
   const retryAt = e?.retryAt ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
-  db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), ...(e?.remote && { remote: true }), until: time(retryAt) });
+  db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), ...(e?.remote && { remote: true }), ...(isTrackerLimit(e) && { tracker: true }), until: time(retryAt) });
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
 }
 

@@ -206,6 +206,11 @@ takes no check-in; its mark carries `lock` (the count of open build tickets) and
 and `waitsFor` (that count) and `nextCheck` null. When the last one is done, the proof unlocks: its count starts from that moment and
 check-ins made before never count. A build ticket filed under the line later (by a red check, a review or by hand) locks it again
 until it is done. A line with no build tickets under it is unlocked at once.
+A Clock proof whose source is a command, or that runs at most once a day (src/proof-typed.mjs `readsLocked`), is still read while
+locked: it is due on its clock, its check-ins are stored and shown, and its `nextCheck` is its clock time. A locked line never counts
+them, so it is never met and never closed. Its check-in that misses the target after a build ticket under the line is done is red
+once for each such ticket, with the state `missed after fix`: the proof check may file the next fix while other tickets under the
+line are open. It files nothing while the proof's own fix is open, nor a ticket whose title repeats an open build ticket under the line.
 
 The store reads and writes a line's check-ins with `checkIns(outcome, line)` and `addCheckIns(outcome, line, checkIns)` (they were
 `samples` and `addSamples`); stored rows keep their entry kind `sample`, so every row written before still reads.
@@ -562,6 +567,8 @@ choice the question does not offer or for neither a choice nor text. A free note
 `used` counts the runs that do work, the same count the planner and `/api/lanes` use: a run that only re-checks a wait holds no slot.
 
 Claim-to-done is `ended - started` of runs that ended `done`, newest first: the last 5, then the 5 before.
+
+`tracker_limit` (Linear): `{ until, remaining, calls }`. `until` is the end of the tracker's rate limit, or `null` when none holds; `calls` lists the tracker calls of the last hour by kind (`issues`, `issueUpdate`, ...), most first. While a limit holds, the board shows one line with its end and the kind that used the most calls.
 
 ## Meters
 

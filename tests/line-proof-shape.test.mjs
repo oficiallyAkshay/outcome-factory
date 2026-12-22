@@ -2,7 +2,7 @@
 // the next check and the parent lines. A line with no proof gives the same fields, empty.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FIRST_CLOCK } from '../src/proof-schedule.mjs';
+import { FIRST_CLOCK, nextCheckOf } from '../src/proof-schedule.mjs';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { validate } from '../src/schema.mjs';
@@ -28,7 +28,7 @@ test('GET /api/tickets/:id gives each line its typed proof, state, check-ins, ne
   ]);
   const up = typedProof({ target: { comparison: '>=', number: 99, unit: 'percent' }, window: { count: 2, unit: 'days', reason: 'the site must stay up' }, trigger: { type: 'clock', at: '09:00' } });
   db.setTypedProof('G', 2, up);
-  db.setTypedProof('G', 3, typedProof({ trigger: { type: 'clock', at: '09:00' } }));
+  db.setTypedProof('G', 3, typedProof());
   db.setTypedProof('G', 4, typedProof({ trigger: { type: 'event', event: 'pr-merged' } }));
   db.upsertTicket({ id: 'B', source: 'local', parent: 'G', job: 'build', intent: 'open', title: 'Build the feed', line: 3 });
   clock.now = NOW;
@@ -50,7 +50,9 @@ test('GET /api/tickets/:id gives each line its typed proof, state, check-ins, ne
     assert.equal(upLine.nextCheck, NOW + FIRST_CLOCK, 'a daily proof not yet scheduled is read soon after its unlock');
     assert.deepEqual(upLine.parents, [1]);
 
-    assert.deepEqual([feed.locked, feed.waitsFor, feed.typedProof.state, feed.nextCheck], [true, 1, 'locked', null], 'a locked proof is never due');
+    assert.deepEqual([feed.locked, feed.waitsFor, feed.typedProof.state, feed.nextCheck], [true, 1, 'locked', null], 'a locked hourly proof read by a model is never due');
+    const feedDaily = typedProof({ trigger: { type: 'clock', at: '09:00' } });
+    assert.equal(nextCheckOf(db, 'G', { ...feed, proof: feedDaily }).kind, 'clock', 'a locked daily proof is still read on its clock');
 
     assert.equal(signup.typedProof.state, 'waiting');
     assert.equal(signup.nextCheck, null, 'an event proof is checked when its event comes, on no clock');
