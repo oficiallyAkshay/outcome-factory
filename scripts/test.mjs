@@ -1,7 +1,9 @@
-// The local test run, made light for a machine that runs many sessions at once. CI calls node --test itself. Here: at
-// most 4 test files at once, below normal priority, one temp folder deleted at the end, compiled code kept between runs,
-// and no repeat of a run that passed on the same code.
-// Run: npm test [-- tests/a.test.mjs ...]. OF_TEST_AGAIN=1 repeats a run that already passed.
+// The test run, made light for a machine that runs many sessions at once; CI runs it too, one shard a leg. Test files run
+// in one shared Node process, which saves a process start and a module load for each file; the files in tests/isolated.txt
+// change state the process shares or hang when shared, so they run in their own processes, at most 4 at once. Also: below
+// normal priority, one temp folder deleted at the end, compiled code kept between runs, and no repeat of a run that passed
+// on the same code.
+// Run: npm test [-- tests/a.test.mjs ...] [-- --shard=1/3]. OF_TEST_AGAIN=1 repeats a run that already passed.
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,6 +24,28 @@ export function passKey(files) {
     return h.digest('hex');
   } catch { return null; }
 }
+
+export const ISOLATED = 'tests/isolated.txt';
+
+// The files of an isolated list: one path a line, with an optional "# why" after it.
+export function parseIsolated(text) {
+  return new Set(text.split('\n').map(l => l.replace(/#.*/, '').trim()).filter(Boolean));
+}
+
+// The files of shard "part/count": every count-th file of the sorted list, so a file keeps its shard when it changes group.
+export function shardOf(files, spec) {
+  if (!spec) return files;
+  const [part, count] = spec.split('/').map(Number);
+  if (!(count >= 1 && part >= 1 && part <= count)) throw new Error(`bad shard ${spec}: use part/count, such as 1/3`);
+  return [...files].sort().filter((_, i) => i % count === part - 1);
+}
+
+// The files that share one process, and the files that run alone.
+export function splitTests(files, isolated) {
+  return { shared: files.filter(f => !isolated.has(f)), alone: files.filter(f => isolated.has(f)) };
+}
+
+const readIsolated = () => { try { return parseIsolated(readFileSync(ISOLATED, 'utf8')); } catch { return new Set(); } };
 
 export async function runTests(files) {
   const cache = join(homedir(), '.cache', 'outcome-factory');
@@ -48,7 +72,10 @@ export async function runTests(files) {
   });
   try {
     const slots = Math.max(1, Math.min(MAX_PROCESSES, availableParallelism() - 1));
-    const code = await node(['--test', `--test-concurrency=${slots}`, ...files]);
+    const { shared, alone } = splitTests(files, readIsolated());
+    // A file that leaves a timer or a socket open would keep the shared process alive after its tests end.
+    let code = shared.length ? await node(['--test', '--experimental-test-isolation=none', '--test-force-exit', ...shared]) : 0;
+    if (alone.length) code = (await node(['--test', `--test-concurrency=${slots}`, ...alone])) || code;
     if (!code && passed) { mkdirSync(join(cache, 'passed'), { recursive: true }); writeFileSync(passed, ''); }
     return code;
   } finally {
@@ -59,6 +86,8 @@ export async function runTests(files) {
 export const allTests = () => readdirSync('tests').filter(f => f.endsWith('.test.mjs')).map(f => `tests/${f}`).sort();
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const named = process.argv.slice(2);
-  process.exit(await runTests(named.length ? named : allTests()));
+  const args = process.argv.slice(2);
+  const shard = args.find(a => a.startsWith('--shard='))?.slice(8);
+  const named = args.filter(a => !a.startsWith('--'));
+  process.exit(await runTests(shardOf(named.length ? named : allTests(), shard)));
 }
