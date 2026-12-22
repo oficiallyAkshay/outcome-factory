@@ -6,6 +6,7 @@ import { fileChild } from './child.mjs';
 import { raise, ruling, titleBody } from './questions.mjs';
 import { findingsOf, labelOf, plainOf } from './picks.mjs';
 import { isRef } from './pictures.mjs';
+import { doneWhenDetail } from './stage.mjs';
 
 export const FIX_IT = 'Fix it', KEEP = 'Keep it as it is';
 const ASKED = 'build-finding:', MADE = 'finding-of:'; // the owner's question record; the filed ticket's (entry keys are unique)
@@ -135,7 +136,19 @@ export function leftOutParts(r) {
 }
 export const OPEN_BACK = parts => `Your summary names these parts as open, and your plan has no ticket for them: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. The engine files nothing from a review's summary: your plan is the one place that files its findings. Add a ticket for each part to "tickets" with verdict more, each with its "line" and its "repo" (the repository it changes). A part that is no missing work (it waits on a date, on the owner or on another line, or an open ticket already holds it) is no open part: say so in plain words, or name the ticket that holds it ("filed as X-12"). Send the whole RESULT line again.`;
 
-const slugOf = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+// A part left undone that says the same as the ticket's own Done when (or its title) is no new ticket: filed, it is a copy of the
+// ticket, and a ticket filed from a part left undone has that part as its Done when, so it would file itself again at each end
+// (live, 2026-12-22: three tickets in a row for one long job). It says the same when it shares 60% of its words with one line, and
+// two of them (every one, when it has fewer).
+const FILED_TITLE = /^Build what \S+ left undone(?: \([^)]*\))?: /;
+export function ownPart(ticket, part) {
+  const want = [...stems(part)];
+  if (!want.length) return false;
+  const lines = [String(ticket?.title ?? '').replace(FILED_TITLE, ''), ...doneWhenDetail(ticket?.body).map(l => l.text)];
+  return lines.some(l => { const have = stems(l), n = want.filter(w => have.has(w)).length; return n >= Math.min(2, want.length) && n >= 0.6 * want.length; });
+}
+
+const slugOf = s =>s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
 export const UNDONE_BACK = parts => `Your result says these parts of the Done when are not done: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Carry on and build them now. If a part cannot be built in this ticket, end done again and keep that part in your result or in "leftOut" (one entry each): the engine files each one as a ticket under the same parent, links it, and then closes this one.`;
 
 // Files each undone part of `ticket`'s build as a ticket under its parent, on its line, that names the build; the build's result then
