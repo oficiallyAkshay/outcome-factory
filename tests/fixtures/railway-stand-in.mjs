@@ -42,9 +42,10 @@ export const TOKEN = 'made-up-railway-token-0001';
 export const RAILWAY = { project: 'proj-1', environment: 'env-1', service: 'svc-template', token: { vault: 'Builds', item: 'Railway', field: 'token' } };
 
 // A database with a clock the test moves, and a burst opened the way the engine opens one: one remote run that ended done.
-export function world(extra = {}) {
+// `file`: a database on disk, for a test that hands it to another process.
+export function world(extra = {}, file = ':memory:') {
   let clock = Date.parse('2026-12-22T12:00:00Z');
-  const db = open(':memory:', { now: () => clock });
+  const db = open(file, { now: () => clock });
   const burst = burstOf({ after: 1, railway: RAILWAY, ...extra }, clock);
   burstTick(db, burst);
   clock += 1000;

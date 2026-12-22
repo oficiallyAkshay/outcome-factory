@@ -1,0 +1,53 @@
+# burst
+
+```bash
+outcome-factory burst stop [--config <file>]
+```
+
+`burst stop` is the owner's off switch. It closes the open burst and stops every Railway cell at once, a busy one too. It asks Railway to remove each cell, then reads the project to confirm the cell is gone. It prints one line for the burst and one count of the cells confirmed gone. A cell that Railway did not confirm gone gets its own line and an alarm, and the command exits 1; the engine asks again on each tick. A run that a stopped cell held goes back to the queue.
+
+The serving engine does the stop (`POST /api/burst/stop`). With no engine serving, the command does it itself and reads the Railway token from the vault as the engine does.
+
+A stop closes one burst. A new burst can open after `after` more remote runs in a row end done. To keep cells off, set the burst limit to 0 (`PUT /api/cells/limits` with `{ "burst": 0 }`), or take the `burst` block out of the config.
+
+## What a burst is
+
+A burst is a short time with more cells. The other machine keeps finishing work, so the engine adds Railway instances beside it. With `adapters.agent.burst` ([lanes](lanes.md)), the engine counts the remote runs in a row that end done. At `after` runs it opens one burst. While the burst is open, each ticket that waits for a cell starts one Railway cell, up to `cells` and never more than `maxCells` at once. `outcome-factory status` and `GET /api/cells` show the burst and its cells.
+
+## What a cell costs
+
+Railway bills what an instance uses, each minute: $0.000463 for one vCPU and $0.000231 for one GB of memory (Railway's pricing page, read 2026-12-22). A cell of 2 vCPU and 4 GB at full use costs $0.111 an hour. `dollarsPerCellHour` is 0.11.
+
+`maxDollarsPerHour` is the most the burst may cost in one hour. The engine adds the cell-hours of each hour and multiplies them by `dollarsPerCellHour`. Each hour starts again from $0. Four cells for a whole hour cost $0.44, so the live cap is $0.45: it stops a burst only when more cell-time runs than the settings allow.
+
+## The live settings
+
+[burst-live.json](burst-live.json) holds the burst block of the live engine, without the Railway ids:
+
+| Setting | Value | Meaning |
+| --- | --- | --- |
+| `after` | 5 | Five remote runs in a row that end done open the burst. |
+| `cells` | 4 | The cells one burst may run. |
+| `maxCells` | 4 | The most cells alive at once, whatever asks. |
+| `endsAt` | `2027-01-03T19:00:00-05:00` | Jan 3 2027, 7 PM Eastern: every cell stops and no burst opens after it. |
+| `idleMinutes` | 20 | A cell with no run for 20 minutes stops. |
+| `maxDollarsPerHour` | 0.45 | The cost cap of one hour. |
+| `dollarsPerCellHour` | 0.11 | The price of one cell for one hour. |
+
+`tests/burst-settings.test.mjs` checks the file with the engine's settings check. A rehearsal uses the same block with `after` 1, `cells` 2 and `maxDollarsPerHour` 1.
+
+## The order of the stop rules
+
+`burst stop` acts at once. The other rules run on each tick, in this order:
+
+1. A cell that was told to stop and is not gone is asked again.
+2. When the burst is closed, every cell stops.
+3. At `endsAt`, every cell stops and the burst closes.
+4. When the cost of this hour passes `maxDollarsPerHour`, every cell stops and the burst closes.
+5. A cell not up within `railway.upMinutes` (default 10) stops. A cell that goes down stops, and its run goes back to the queue.
+6. A cell with no run for `idleMinutes` stops.
+7. When the burst limit is lower than the cells alive, free cells stop; a busy cell finishes its run.
+
+Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
+
+Back to the [README](../../README.md) · [all commands](./)
