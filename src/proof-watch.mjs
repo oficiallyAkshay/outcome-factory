@@ -31,7 +31,9 @@ export async function proveLines(db, outcome) {
   for (const l of db.lines(outcome)) {
     if (!l.proof) continue;
     const lock = lockOn(db, outcome, l), s = stateOf(db, outcome, l, lock, now);
-    // A locked line takes no check-in: each one made before the unlock never counts. Its count begins when its last build ticket is done.
+    // A locked line counts no check-in: each one made before the unlock never counts, also one a proof read while locked stored
+    // (src/proof-typed.mjs readsLocked), so a locked line is never met and never closed. Its count begins when its last build ticket
+    // is done.
     const made = db.checkIns(outcome, l.line).map(x => x.made).filter(Number.isFinite);
     const from = lock.locked && made.length ? Math.max(...made, l.mark?.from ?? -Infinity) : l.mark?.from ?? null;
     const since = lock.locked ? l.mark?.since ?? now : l.mark?.lock ? now : l.mark?.since ?? now;
