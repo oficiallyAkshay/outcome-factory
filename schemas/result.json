@@ -2,6 +2,7 @@
  "status":{"type":"string","enum":["done","blocked","failed","waiting","moved"]},
  "waitsOn":{"type":"array","items":{"type":"string"}},
  "repo":{"type":"string"},
+ "needs":{"type":"string","enum":["engine"],"description":"A blocked answer from the other machine (remote slots): the step needs an app, sign-in or file only the engine machine has, so it runs there instead (adapters/agent/cli.mjs)."},
  "result":{"type":"string"},
  "branch":{"type":"string"},
  "choices":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","required":["label"],"properties":{"label":{"type":"string"},"description":{"type":"string"},"image":{"type":"string"},"images":{"type":"array","items":{"type":"object","required":["image"],"properties":{"label":{"type":"string"},"image":{"type":"string"},"shows":{"type":"string"}}}},"visible":{"type":"boolean"},"shows":{"type":"string"}}}]}},
