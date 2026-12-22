@@ -41,6 +41,20 @@ const BILLING = /account payments have failed|spending limit/i;
 // The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).
 const checkRunId = url => /\/(?:job|runs)\/(\d+)\/?$/.exec(url ?? '')?.[1];
 const runIdOf = url => /\/actions\/runs\/(\d+)/.exec(url ?? '')?.[1];
+// The run a check belongs to, as one address for all its jobs and attempts: a rerun gives each job a new address, so a
+// "once" kept by job address never held (live, 2026-12-21: one pull request's checks ran 41 times in three hours).
+const runUrlOf = url => String(url).replace(/(\/runs\/\d+)\/.*$/, '$1');
+// One check for each name in a workflow: the one of the newest run (the highest run number). A pull request can hold two
+// runs of one workflow on one commit (a push and a description edit seconds apart). The newer run cancels the older, or the
+// older checked a description that has changed since. Either way the older run's checks are no verdict on the pull request:
+// counted, each rerun of one run cancelled the other, with no end. A rerun keeps its run number, so it never makes an older
+// run the newest. A check with no run in its address is always kept.
+function newest(rollup) {
+  if (!Array.isArray(rollup)) return rollup;
+  const of = c => Number(/\/runs\/(\d+)/.exec(c.detailsUrl ?? '')?.[1]) || 0, key = c => `${c.workflowName ?? ''}\n${c.name ?? c.context}`, top = new Map();
+  for (const c of rollup) top.set(key(c), Math.max(top.get(key(c)) ?? 0, of(c)));
+  return rollup.filter(c => !of(c) || of(c) === top.get(key(c)));
+}
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: classifyError(e) }) : e);
 
 // A moved lease or remote is transient (the next try reads it again); a hook, a protected branch or no access is refused.
@@ -91,7 +105,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     try { await gh('run', 'rerun', id, '--failed'); }
     catch (e) { if (!ALREADY_RUNNING.test(String(e?.message ?? e))) throw e; }
   };
-  const required = (rollup = []) => (requiredCheck ? (rollup ?? []).filter(c => (c.name ?? c.context) === requiredCheck) : rollup);
+  const required = (rollup = []) => newest(requiredCheck ? (rollup ?? []).filter(c => (c.name ?? c.context) === requiredCheck) : rollup);
   const api = `repos/${repo ?? '{owner}/{repo}'}`;
   // Whether the commit holds a workflow that runs on a pull request: its checks are still to come while none has reported.
   const prWorkflows = async sha => {
@@ -284,7 +298,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       const rollup = required(p.statusCheckRollup);
       const { failing, pending } = summarizeChecks(rollup);
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND',
-        checks: { failing, pending, cancelled: (rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => c.detailsUrl) }, branch: p.headRefName, head: p.headRefOid };
+        checks: { failing, pending, cancelled: [...new Set((rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => runUrlOf(c.detailsUrl)))] }, branch: p.headRefName, head: p.headRefOid };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
     async view(number) { return json('pr', 'view', String(number), '--json', 'url,state,mergeStateStatus,statusCheckRollup'); },
