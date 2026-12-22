@@ -545,9 +545,10 @@ export function createController(db, cfg) {
     if (stopping) return 0;
     if (db.now() < pausedUntil()) return 0;
     // A watcher whose look is missed, also while the engine was down (the first tick is at start), asks the owner once per gap.
+    // A watcher in a work stream that is off asks nothing: its look falls due when the stream comes back on.
     // A ring of outcomes already on the board at start (one made before links were checked) is one question that names the link to remove.
     if (!ringsRead) { ringsRead = true; try { askRing(); } catch (e) { log(`outcome rings not checked: ${e.message ?? e}`); } }
-    try { await bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed)); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
+    try { await bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed, pausedLanes())); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
     try { await bound(sendDeadlines(db, adapters.tracker, { ...DEFAULT_POLICY, ...policy })); } catch (e) { log(`look deadlines not sent: ${e.message ?? e}`); }
     // Each proof line of a watched outcome is marked again: a lock that opened or a due date that passed shows with no check (src/proof-watch.mjs).
     try { await bound(proofLooks(db)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }

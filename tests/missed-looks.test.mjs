@@ -222,3 +222,52 @@ test('the Linear deadline is the issue SLA: set to the missed-look time from now
     { i: 'OSS-1', b: '2026-12-10T16:00:00.000Z', s: '2026-12-10T12:00:00.000Z' },
     { i: 'OSS-1', b: null, s: null }]);
 });
+
+// A work stream that is off, or has 0 slots, starts no look (owner, 2026-12-20), so its watcher's look is never late while it is off.
+const OFF = [{ id: 'l', catchAll: true, slots: 2, mode: 'off' }], NONE = [{ id: 'l', catchAll: true, slots: 0 }];
+
+for (const [name, lanes] of [['is off', OFF], ['has 0 slots', NONE]]) {
+  test(`a watcher whose work stream ${name} raises no late-look question`, async () => {
+    const { db, clock, engine, questions, pass } = install();
+    const c = engine();
+    await pass(c);
+    c.configure({ lanes });
+    clock.now = T0 + 300 * MIN;
+    await c.tick();
+    assert.equal(db.runsOf('G').length, 1, 'no look started in the stream');
+    assert.equal(questions().length, 0, 'a look that cannot start is not late');
+    assert.equal(c.nextDue(), null, 'no alarm on the timer');
+  });
+}
+
+test('when the stream comes back on, the look runs and is late only one interval after that', async () => {
+  const { db, clock, state, engine, questions, pass } = install();
+  const c = engine();
+  await pass(c);
+  c.configure({ lanes: OFF });
+  clock.now = T0 + 300 * MIN;
+  await c.tick();
+  state.look = () => new Promise(() => {}); // the look after the stream comes back hangs: no good look comes
+  c.configure({ lanes: LANES });
+  await c.tick();
+  assert.equal(db.runsOf('G').length, 2, 'the look started when the stream came back on');
+  assert.equal(questions().length, 0, 'not late at the moment it came back');
+  clock.now = T0 + 360 * MIN;
+  assert.equal(await missedLooks(db), 0, 'one interval after it came back: not late yet');
+  clock.now = T0 + 361 * MIN;
+  assert.equal(await missedLooks(db), 1, 'late once one interval has passed since the stream came back on');
+});
+
+test('an open late-look question closes when its work stream goes off', async () => {
+  const { db, clock, engine, questions, pass } = install();
+  const c = engine();
+  await pass(c);
+  clock.now = T0 + 121 * MIN;
+  assert.equal(await missedLooks(db), 1);
+  assert.equal(db.openQuestion('G').round, 1);
+  c.configure({ lanes: OFF });
+  await c.tick();
+  assert.equal(db.openQuestion('G'), null, 'the stream went off: the question closed');
+  assert.match(db.entries('G', 'note').at(-1).body.text, /Question 1 is closed with no answer needed: its work stream is off/);
+  assert.equal(questions().length, 1);
+});
