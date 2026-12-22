@@ -1,0 +1,9 @@
+{
+  "after": 5,
+  "cells": 4,
+  "maxCells": 4,
+  "endsAt": "2027-01-03T19:00:00-05:00",
+  "idleMinutes": 20,
+  "maxDollarsPerHour": 0.45,
+  "dollarsPerCellHour": 0.11
+}
