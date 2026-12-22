@@ -3,7 +3,7 @@
 // remote slot, and so does a run with no repository when the settings name a home repository; every other run needs a free local slot (the machine total less the remote slots). With remote slots off every run
 // is local and nothing here limits it.
 import { workingRuns } from './router.mjs';
-import { PLACE, DOWN } from '../adapters/agent/remote.mjs';
+import { PLACE, DOWN, HERE } from '../adapters/agent/remote.mjs';
 
 const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']); // an outcome's side work: it runs here and holds no cell
 const KEPT = ['running', 'waiting', 'interrupted', 'cancelling']; // a run in one of these may go on: its place stays
@@ -19,12 +19,13 @@ export function cells(db) {
   return { remote: working.filter(r => far.has(r.id)), local: working.filter(r => !far.has(r.id)) };
 }
 
-// 'remote', 'local', or null when no cell of the kind this ticket may take is free.
+// 'remote', 'local', or null when no cell of the kind this ticket may take is free. A ticket whose step the other machine could not
+// run (HERE, adapters/agent/cli.mjs) stays here.
 export function placeRun(db, ticket, { remote, total }) {
   if (!remote) return 'local';
   const used = cells(db);
   const down = Number(db.kv(DOWN) ?? 0) > db.now();
-  if (!down && !SIDE_JOBS.has(ticket?.job) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && remote.home)) && used.remote.length < remote.slots) return 'remote';
+  if (!down && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && remote.home)) && used.remote.length < remote.slots) return 'remote';
   return used.local.length < Math.max(0, total - remote.slots) ? 'local' : null;
 }
 
