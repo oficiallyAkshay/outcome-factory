@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
 import { takenOut, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
-import { askChildFindings, unaskedFindings } from './build-findings.mjs';
+import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { keep, isRef } from './pictures.mjs';
@@ -394,6 +394,14 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A line waived or dropped on an answer that is not the owner's, or that does not exist, is refused (the line would close unchecked).
   const unowned = only ? [] : ownerAnswerFaults(db, ticket.id, r.lines ?? []);
   if (unowned.length) throw reask(`the review named no answer of the owner: ${unowned.join('; ')}`, `The engine refused your waived or dropped lines: ${unowned.join('; ')}. Name the owner's own answer that settles the line, or judge the line met, wait or not met, or ask him when no answer of his covers it. Send the whole RESULT line again.`);
+  // A review that names an open part its plan has no ticket for goes back once to add it, with a repository: the engine files nothing
+  // from a review's summary (src/build-findings.mjs leftOutParts). A part still left out after that is noted on the outcome.
+  const loose = only ? [] : leftOutParts(r);
+  if (loose.length) {
+    const named = loose.map(p => `"${p.slice(0, 200)}"`).join('; ');
+    if (redo && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`))) throw reask(`the review names an open part its plan has no ticket for: ${named}`, OPEN_BACK(loose));
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: `open-part:${run}`, body: { text: `The review names ${loose.length > 1 ? 'open parts' : 'an open part'} with no ticket in its plan, and was sent back for it once: ${named}`.slice(0, 1500) } });
+  }
   // A line about something seen is met only on screenshots of the live app beside the approved mock, one for each state of the
   // mock (src/seen-review.mjs): a met without them goes back; a difference keeps the line open and files its fix ticket.
   if (!only && r.lines?.length) {
