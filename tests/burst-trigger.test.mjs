@@ -1,19 +1,27 @@
 // A burst (adapters.agent.burst, src/burst.mjs): five runs in a row that end done on the other machine open one burst.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { burstOf, burstTick, openBurst, closeBurst, FAR } from '../src/burst.mjs';
+import { burstOf, burstTick, burstStreak, openBurst, closeBurst, FAR } from '../src/burst.mjs';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 function rig(settings = {}) {
   let t = 1e12, n = 0;
   const db = open(':memory:', { now: () => t });
   const burst = burstOf(settings, t);
-  // One run that ends: far (it took a remote cell), its end state and its job.
-  const end = ({ far = true, state = 'done', job = 'build' } = {}) => {
+  // One run that ends: far (it took a remote cell), its end state and its job; a build pushed its branch unless pushed is false.
+  const end = ({ far = true, state = 'done', job = 'build', pushed = true } = {}) => {
     const id = `T-${++n}`, run = `${id}#1`;
     db.upsertTicket({ id, source: 'test', job, repo: 'priv' });
     assert.ok(db.startRun({ id: run, ticket: id, job, lane: 'x', owner: 'me' }));
     if (far) db.kv(`${FAR}${run}`, 1);
+    if (job === 'build') db.setStep(run, 'push', 'done', pushed ? `of/${id}` : 'no-change');
     t += 1000;
     assert.ok(db.moveRun(run, ['running'], state));
     t += 1000;
@@ -29,10 +37,10 @@ test('five done remote runs in a row open one burst', () => {
   r.db.kv('burst:at', `${r.now() - 1}:0`);
   for (let i = 0; i < 4; i++) assert.equal(r.end(), null, `${i + 1} done runs open nothing`);
   const b = r.end();
-  assert.deepEqual({ state: b.state, cells: b.cells, running: b.running }, { state: 'starting', cells: 8, running: 0 });
+  assert.deepEqual({ state: b.state, cells: b.cells, running: b.running }, { state: 'starting', cells: 4, running: 0 });
   assert.equal(typeof b.openedAt, 'number');
   assert.equal(r.opened().length, 1, 'the event burst-opened is raised once');
-  assert.equal(r.opened()[0].payload.cells, 8);
+  assert.equal(r.opened()[0].payload.cells, 4);
 });
 
 test('a failed run between resets the count', () => {
@@ -88,4 +96,47 @@ test('a burst closes at endsAt and the count restarts at 0', () => {
   assert.equal(openBurst(s.db), null);
   assert.equal(s.end().state, 'starting', 'after a close the count starts again and a new burst may open');
   assert.equal(s.opened().length, 2);
+});
+
+test('a done build run with no pushed branch resets the count like a failed run', () => {
+  const r = rig();
+  r.db.kv('burst:at', `${r.now() - 1}:0`);
+  for (let i = 0; i < 4; i++) r.end();
+  assert.equal(burstStreak(r.db), 4);
+  assert.equal(r.end({ pushed: false }), null, 'a build that pushed nothing opens no burst');
+  assert.equal(burstStreak(r.db), 0);
+  for (let i = 0; i < 4; i++) assert.equal(r.end(), null, 'the count started again from 0');
+  assert.equal(r.end({ job: 'review' }).state, 'starting', 'a run of another job needs no push');
+});
+
+test('status --json reports burst.streak, burst open or not', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-'));
+  cpSync(join(root, 'template'), dir, { recursive: true });
+  const f = join(dir, 'outcome-factory.json'), cfg = JSON.parse(readFileSync(f, 'utf8'));
+  cfg.adapters = { ...cfg.adapters, agent: { ...cfg.adapters?.agent, burst: { after: 3, endsAt: '2099-01-01T00:00:00Z' } } };
+  writeFileSync(f, JSON.stringify(cfg));
+  mkdirSync(join(dir, 'state'), { recursive: true });
+  const status = () => JSON.parse(execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'status', '--json'], { cwd: dir, encoding: 'utf8', env: { ...process.env, OF_HOME: join(dir, 'home') } })).burst;
+  let t = Date.now(), n = 0;
+  let db = open(join(dir, 'state/work.db'), { now: () => t });
+  const settings = burstOf(cfg.adapters.agent.burst, t);
+  db.kv('burst:at', `${t - 1}:0`);
+  const end = () => {
+    const id = `T-${++n}`, run = `${id}#1`;
+    db.upsertTicket({ id, source: 'test', job: 'build', repo: 'priv' });
+    db.startRun({ id: run, ticket: id, job: 'build', lane: 'x', owner: 'me' });
+    db.kv(`${FAR}${run}`, 1);
+    db.setStep(run, 'push', 'done', `of/${id}`);
+    t += 1000; db.moveRun(run, ['running'], 'done'); t += 1000;
+    burstTick(db, settings);
+  };
+  end(); end();
+  db.raw.close();
+  assert.deepEqual(status(), { streak: 2, open: null }, 'reported with no burst open');
+  db = open(join(dir, 'state/work.db'), { now: () => t });
+  for (let i = 0; i < 4; i++) end();
+  db.raw.close();
+  const s = status();
+  assert.equal(s.streak, 6, 'a burst opening does not set the streak back');
+  assert.equal(s.open.state, 'starting');
 });
