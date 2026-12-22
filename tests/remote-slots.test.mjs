@@ -28,7 +28,7 @@ const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok
 
 // A job runner with the shape the engine asks for. FAKE_MODE: ok (works in a clone of FAKE_ORIGIN and pushes the branch),
 // unpushed, unnamed and none (it does not push: see below), moved, clash and refused (the branch moves while it works: see below), rewrote (it rewrites the branch: see below), busy (exit 3, nothing taken), fail (exit 1), hang (takes the job and never answers),
-// shots (it also pushes two pictures as the note tells). With --steps it says two step lines, the second with FAKE_STEP_TEXT. Like a real one it refuses a brief that names a push to another branch (exit 2). `cancel <id>` writes FAKE_LOG.
+// shots (it also pushes two pictures as the note tells). With --steps it says two step lines, the second with FAKE_STEP_TEXT. Like a real one it refuses a brief that names a push to another branch (exit 2), and each flag FAKE_UNKNOWN names as an unknown argument (exit 2). `cancel <id>` writes FAKE_LOG.
 function fakeRunner(dir) {
   const file = join(dir, 'runner.mjs');
   writeFileSync(file, `import { execFileSync } from 'node:child_process';
@@ -38,10 +38,12 @@ const [verb, ...rest] = process.argv.slice(2), e = process.env, log = l => appen
 if (verb === 'cancel') { log('cancel ' + rest[0]); process.exit(0); }
 const arg = n => rest[rest.indexOf(n) + 1];
 const prompt = readFileSync(0, 'utf8');
+const unknown = (e.FAKE_UNKNOWN ?? '').split(' ').find(f => f && rest.includes(f));
+if (unknown) { log('unknown ' + unknown); process.stderr.write('[runner] unknown argument ' + unknown + '\\n'); process.exit(2); }
 const otherPushes = ${otherPushes.toString()};
 const other = arg('--branch') ? otherPushes(prompt, arg('--branch')) : [];
 if (other.length) { log('refused ' + other[0]); process.stderr.write('usage: the brief asks to push to branch ' + other[0] + ', but this job may push only to ' + arg('--branch') + '\\n'); process.exit(2); }
-log('run ' + JSON.stringify({ repo: arg('--repo'), branch: arg('--branch'), timeout: arg('--timeout'), mode: arg('--permission-mode'), model: rest.includes('--model') ? arg('--model') : null, caller: arg('--caller'), cwd: process.cwd(), tag: e.OF_JOB_TAG ?? null, told: /another machine/.test(prompt), steps: rest.includes('--steps') }));
+log('run ' + JSON.stringify({ repo: arg('--repo'), branch: arg('--branch'), timeout: arg('--timeout'), mode: arg('--permission-mode'), model: rest.includes('--model') ? arg('--model') : null, caller: rest.includes('--caller') ? arg('--caller') : null, cwd: process.cwd(), tag: e.OF_JOB_TAG ?? null, told: /another machine/.test(prompt), steps: rest.includes('--steps') }));
 if (e.FAKE_MODE === 'usage') { process.stderr.write('[runner] branch has not been pushed; push it first\\nusage: runner run\\n'); process.exit(2); }
 if (e.FAKE_MODE === 'busy') { process.stderr.write('[runner] lane=none reason=no account has room\\n'); process.exit(3); }
 process.stderr.write('[runner] job abc12345 is queued on the job service\\n[runner] job abc12345 is running on the job service\\n');
@@ -210,6 +212,43 @@ test('with steps: false the command gets no --steps, and no step line is read', 
     assert.equal((await rig.go()).status, 'done');
     assert.equal(JSON.parse(w.said()[0].slice(4)).steps, false);
     assert.equal(acts.filter(a => !/on the other machine/.test(a)).length, 0);
+  } finally { rig.done(); }
+});
+
+test('a runner that refuses --steps as an unknown argument gets the same job without it at once, and no more --steps after', async () => {
+  const w = world();
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+  const notes = [], call = { cmd: w.cmd, cwd: w.repo, repo: 'r', branch: 'of/T-1', prompt: 'p', timeoutMs: 600_000, steps: true, caller: 'of:T-1', env: { ...w.env('ok'), FAKE_UNKNOWN: '--steps' }, onNote: n => notes.push(n) };
+  assert.match(await remoteCall(call), /RESULT: \{"status":"done"/);
+  assert.equal(w.said()[0], 'unknown --steps');
+  assert.equal(JSON.parse(w.said()[1].slice(4)).steps, false, 'the same job again, without --steps');
+  assert.equal(JSON.parse(w.said()[1].slice(4)).caller, 'of:T-1', 'the other flags stay');
+  assert.deepEqual(notes, ['Queued on the other machine (job abc12345)', 'Running on the other machine (job abc12345)']);
+  await remoteCall(call);
+  assert.equal(w.said().length, 3, 'the next job goes without --steps at once');
+  assert.equal(JSON.parse(w.said()[2].slice(4)).steps, false);
+});
+
+test('a runner that refuses --caller gets the job without it; any other unknown argument is still a refusal', async () => {
+  const w = world();
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+  const call = { cmd: w.cmd, cwd: w.repo, repo: 'r', branch: 'of/T-1', prompt: 'p', timeoutMs: 600_000, caller: 'of:T-1', env: { ...w.env('ok'), FAKE_UNKNOWN: '--caller' } };
+  await remoteCall(call);
+  assert.deepEqual([w.said()[0], JSON.parse(w.said()[1].slice(4)).caller], ['unknown --caller', null]);
+  await assert.rejects(remoteCall({ ...call, model: 'm1', env: { ...w.env('ok'), FAKE_UNKNOWN: '--model' } }), e => e.remoteDown === true && /unknown argument --model/.test(e.refused), 'a flag the step asked for is not dropped');
+});
+
+test('a refused --steps holds no ticket, uses no try and does not pause the other machine', async () => {
+  const w = world(), rig = agentRig(w, 'ok');
+  process.env.FAKE_UNKNOWN = '--steps';
+  try {
+    const out = await rig.go();
+    assert.equal(out.status, 'done');
+    assert.deepEqual(rig.here, [], 'the step ran on the other machine');
+    assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1);
+    assert.equal(rig.db.kv(DOWN), null, 'the other machine is not paused');
+    assert.equal(rig.db.kv(`${HERE}T-1`), null, 'the ticket is not held here');
+    assert.equal(rig.db.kv('remote:fails'), null, 'no failure is counted');
   } finally { rig.done(); }
 });
 
