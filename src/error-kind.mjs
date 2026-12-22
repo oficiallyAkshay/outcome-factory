@@ -41,8 +41,13 @@ function isNetworkFault(e) {
   if ((status >= 500 && status <= 599) || status === 401) return true;
   return NETWORK_TEXT.test(msg(e)) || AUTH_TEXT.test(msg(e));
 }
-// A GraphQL error (GitHub's or Linear's) is the server's own fault unless it names a thing that is not there.
-const isGraphqlFault = e => /GraphQL/i.test(msg(e)) && !/could not resolve to|not found|not exist|forbidden|unauthori[sz]ed|permission|invalid|validation/i.test(msg(e));
+// GitHub's refusal of a rebase merge for a branch it cannot replay (one that holds a merge commit with resolved conflicts).
+export const NO_REBASE_TEXT = /(can'?t|cannot) be rebased/i;
+// GitHub's refusal of one pull request's merge: its words end with the mutation's name. It is that ticket's own fault, never
+// the server's, so it holds no other run (live, 2026-12-22: "This branch can't be rebased (mergePullRequest)" held every start).
+export const isMergeRefusal = e => /\((mergePullRequest|enablePullRequestAutoMerge)\)/.test(msg(e)) || NO_REBASE_TEXT.test(msg(e));
+// A GraphQL error (GitHub's or Linear's) is the server's own fault unless it names a thing that is not there, or refuses one merge.
+const isGraphqlFault = e => /GraphQL/i.test(msg(e)) && !isMergeRefusal(e) && !/could not resolve to|not found|not exist|forbidden|unauthori[sz]ed|permission|invalid|validation/i.test(msg(e));
 
 export const isShortFault = e => !!e && (!!e.timedOut || isRateFault(e) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
 

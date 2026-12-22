@@ -20,7 +20,7 @@ import { keyless } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, needsOwner, undoneParts, fileUndone, UNDONE_BACK } from './build-findings.mjs';
-import { diagnose, fileFix, retryTag, retryInstruction, shapeCause } from './diagnose.mjs';
+import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 
@@ -674,7 +674,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (back) return back;
         }
         // A fault that already names its cause (a private word the build kept after its send-backs) is diagnosed at once: no retry, no redo.
-        if (e?.final) return failStep(db, run, sid, e, rules.classes);
+        // So is a branch GitHub cannot rebase: no retry clears it, and its one send-back is the diagnosed one.
+        if (e?.final || e?.noRebase) return failStep(db, run, sid, e, rules.classes);
         if (tries++ < (step.retries ?? 0)) { db.setStep(run, sid, 'running'); continue; }
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail, fault: e?.reask ? faultKey(e.message) : null,
@@ -771,6 +772,9 @@ function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head,
   return { state: 'waiting', step: sid, redo: to };
 }
 
+// What a build sent back for a branch GitHub cannot rebase does: the same change as one commit on top of the newest main.
+const ONE_COMMIT = 'Make this branch one commit on top of the newest main with the same change, and push it: git fetch origin; merge origin/main into the branch and resolve any conflict so both sides keep their intent; then git reset --soft origin/main, make one commit, and git push --force-with-lease. Never merge main into the branch after that.';
+
 // The engine acts on a diagnosed cause: a known fix (a conflicting branch is rebased by the build, once a run) sends the run back to
 // its build with the cause named; an engine cause, and a known fix that did not hold, files a fix ticket that the ticket waits on.
 // Null when it cannot act (an owner's cause, no tracker or no outcome to file in): the caller asks him.
@@ -779,9 +783,11 @@ async function actOn(db, { ticket, run, sid, error, runbook, found }, adapters, 
   if (found.where === 'rebase') {
     const step = runbook.steps.find(s => `${runbook.id}/${s.id}` === sid);
     const to = step && (step.onConflict ?? runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent')?.id);
-    const back = to && redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, owner: `diagnosed:${run}:${sid}:${found.kind}`,
-      text: `The step "${step.id}" broke. Cause: ${found.cause}. Fetch origin, rebase this branch on origin/main and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.` });
+    const back = to && redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, owner: found.kind === 'no-rebase' ? noRebaseKey(run) : `diagnosed:${run}:${sid}:${found.kind}`,
+      text: found.kind === 'no-rebase' ? `The step "${step.id}" broke. Cause: ${found.cause}. ${ONE_COMMIT} ${SCOPED_TESTS} Fix what fails before you push.`
+        : `The step "${step.id}" broke. Cause: ${found.cause}. Fetch origin, rebase this branch on origin/main and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.` });
     if (back) return back;
+    if (found.kind === 'no-rebase') return null; // no build to send it to: the owner is asked, with the cause
     found = { ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };
   }
   const fix = await fileFix(db, { ticket, run, sid, error, found }, adapters, rules);
