@@ -243,7 +243,10 @@ const PAIR = /\b(?:before|after|pairs?)\b/i;
 // unlabeled pairs of round 1, 0.098 or more for the three labeled ones of round 3). A picture at least WIDE_PAIR times wider than
 // high whose sides share that strip and are close overall is a pair without labels, whatever its file is called.
 // Documented misses: a pair whose only change sits in its top strip reads as labeled; a pair in a JPEG or WebP is not read.
+// A top strip of one flat shade holds no app header: a wide picture cropped to one row with a margin above it is no pair, whatever its
+// sides measure (owner ticket, 2026-12-22: options cropped to the part that changes).
 const TOP = 0.06, WIDE_PAIR = 1.6, SIDES_CLOSE = 0.3;
+const blankTop = ({ width, height, gray }) => { const s = gray.subarray(0, Math.max(1, Math.round(height * TOP)) * width); let lo = 255, hi = 0; for (const v of s) { if (v < lo) lo = v; if (v > hi) hi = v; } return hi - lo <= CELL * 255; };
 
 // The faults of a look question's pictures, each a line for the agent: two options alike, a before and after that look the same,
 // and a before and after that does not say which side is which. `bytesOf(ref)`: the picture's bytes, or null; `nameOf(ref)`: its
@@ -252,28 +255,46 @@ export function lookFaults(choices = [], bytesOf, nameOf = () => '') {
   const memo = new Map();
   const read = ref => { if (!memo.has(ref)) memo.set(ref, grayOf(bytesOf(ref))); return memo.get(ref); };
   const whole = new Map(), grid = ref => { if (!whole.has(ref)) { const g = read(ref); whole.set(ref, g && gridOf(g)); } return whole.get(ref); };
-  const same = (a, b) => a === b || (grid(a) && grid(b) ? apart(grid(a), grid(b)) < ALIKE : false);
+  // The share of the two pictures that differs, null when one cannot be read; one file twice differs in nothing.
+  const gap = (a, b) => (a === b ? 0 : grid(a) && grid(b) ? apart(grid(a), grid(b)) : null);
+  const alike = (a, b, what) => { const d = gap(a, b); if (d !== null && d < ALIKE) out.push(`${what} show the same thing (${measured(d)})`); };
   const list = (choices ?? []).filter(c => c && typeof c === 'object');
   const out = [];
   const leads = list.map(c => [c.label, leadOf(c)]).filter(([, r]) => r);
   for (let i = 0; i < leads.length; i++) for (let j = i + 1; j < leads.length; j++)
-    if (same(leads[i][1], leads[j][1])) out.push(`the pictures of "${leads[i][0]}" and "${leads[j][0]}" show the same thing`);
+    alike(leads[i][1], leads[j][1], `the pictures of "${leads[i][0]}" and "${leads[j][0]}"`);
   for (const c of list) {
     const shot = l => (c.images ?? []).find(s => typeof s?.image === 'string' && String(s.label ?? '').trim().toLowerCase() === l)?.image;
     const [before, after] = [shot('before'), shot('after')];
-    if (before && after) { if (same(before, after)) out.push(`the Before and After of "${c.label}" show the same thing`); continue; }
+    if (before && after) { alike(before, after, `the Before and After of "${c.label}"`); continue; }
     const g = typeof c.image === 'string' ? read(c.image) : null;
     if (!g) continue;
     const m = g.width >> 1, sides = apart(gridOf(g, 0, m), gridOf(g, m, g.width)), heads = apart(gridOf(g, 0, m, TOP), gridOf(g, m, g.width, TOP));
     const named = PAIR.test(nameWords(nameOf(c.image))) || /\bbefore\b[^.]{0,40}\bafter\b/i.test(words(c));
-    if (!named && !(g.width >= WIDE_PAIR * g.height && heads < 0.03 && sides < SIDES_CLOSE)) continue;
-    if (sides < ALIKE) out.push(`the two sides of the before and after picture of "${c.label}" show the same thing`);
+    if (!named && !(g.width >= WIDE_PAIR * g.height && heads < 0.03 && sides < SIDES_CLOSE && !blankTop(g))) continue;
+    if (sides < ALIKE) out.push(`the two sides of the before and after picture of "${c.label}" show the same thing (${measured(sides)})`);
     if (heads < 0.03) out.push(`the before and after picture of "${c.label}" does not say which side is which`);
   }
   return out;
 }
 
+// The measure an agent reads (owner ticket, 2026-12-22: a build drew two goal row designs and was sent back twice without knowing how
+// far off it was): the share of the grid that differs and the share needed.
+const pct = x => `${Math.round(x * 1000) / 10}%`;
+const measured = d => `${pct(d)} of the picture differs, at least ${pct(ALIKE)} must`;
+
+// A small change on a full screen shot measures as the same picture: the part that changes fills few cells of the grid. Cropped to
+// that part, at one size, it fills the picture (tests/pick-pictures.test.mjs). The limit stays: the owner could not tell such options apart.
+const CROP = `Crop every picture to the part that changes (the one row, card or control, with a little of what is around it), every option at the same size and no more than ${WIDE} times wider than high, so that part fills the picture: ` +
+  `the engine compares the pictures on a ${GRID} by ${GRID} grid, and a small change on a full screen shot fills too few of its cells.`;
 export const ASK_ALIKE = faults => `The owner cannot tell the pictures of your look question apart: ${faults.join('; ').slice(0, 1500)}. ` +
-  'Do not ask it this way. Draw each option as its own, clearly different design, in the same scene, so the difference shows at a glance; drop an option that is not different. ' +
+  `Do not ask it this way. ${CROP} Draw each option as its own, clearly different design, in the same scene, so the difference shows at a glance; drop an option that is not different. ` +
   'In a before and after picture, write "Before: <what it shows>" above the left side and "After: <the option>" above the right side, in large letters inside the picture. ' +
   'Then ask your question again (status blocked), with the new pictures.';
+
+// The third look question whose options still look the same: the build goes on with its own first choice, shown as one before and
+// after, and the owner gets the look question as usual (owner ticket, 2026-12-22: never Try again or Drop it for this).
+export const ASK_ALIKE_ONE = faults => `Your look question's pictures were sent back twice and still look the same: ${faults.join('; ').slice(0, 1500)}. ` +
+  'Stop drawing more options. Take your own first choice and ask the look question with that one choice: its picture is one before and after, the part as it is now on the left and your choice on the right, ' +
+  `"Before: <what it shows>" and "After: <your choice>" written above each side in large letters inside the picture. ${CROP} ` +
+  'Give that choice its "description" (what it changes for the owner), make it your "suggestion", and ask again (status blocked).';
