@@ -198,7 +198,8 @@ Each ticket in the list also carries `heldBy`: `[{ id, lane, by }]`, the tickets
 a graph draws a holder from another stream as a node and the hold as an edge (`by`: `blocker` for an open blocker, `question` for the
 ticket whose question a waiting run of it joined). Its `explain` is built from the engine's own fields: a held start names the pause
 reason (`guard` in `GET /api/stats`, which also names a run that waits out a fault), a place in line counts the slots under the heat
-cap, and a waiting ticket names what its run waits for.
+cap, a waiting ticket names what its run waits for, and a running ticket that the other machine could not run says why it runs
+on this machine (`running now on this machine: <reason>`).
 
 A proof is locked while a build ticket under its line is open (src/proof-typed.mjs `lockOf`, src/proof-look.mjs `lockOn`). Tickets are
 children of the line, never of the proof. A build ticket has a job other than `review`, `posthog-watch`, `report` and `filing`, and is

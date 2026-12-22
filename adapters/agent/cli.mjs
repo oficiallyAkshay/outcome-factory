@@ -351,6 +351,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
                 const edits = saved ? `the edits it had not committed ${Math.round(saveLead(e.minutes) / 60)} minutes before the stop are in this worktree, ${saved.edits ? 'with no commit' : 'in the commit it made after them'}` : 'edits it had not committed are lost with its checkout there';
                 e.message = `the job on the other machine was stopped at its limit of ${e.minutes} minutes. ${away.bare ? 'It works in no branch of its own, so nothing of it is kept' : `${n ? `${n} commit${n === 1 ? '' : 's'} of it ${n === 1 ? 'is' : 'are'} on the branch ${away.branch} and in this worktree` : `It left no commit on the branch ${away.branch}`}; ${edits}`}. The next try runs on this machine. ${e.message}`;
               }
+              // No answer came after the request left (exit 5). The job runner gives that answer again, sending nothing, to the same
+              // job for 24 hours, so every later try there failed alike and the step failed with its tries used up while the machine
+              // was out (live, 2026-12-22). The next try runs on this machine, at once and with no try charged; the ticket's later
+              // runs may go there again. The failure still counts in the row that holds the machine (farFailed).
+              if (e?.settled && !stopped) {
+                stayHere(db, runId);
+                e.retryAt = db.now();
+                e.message = `the other machine gave no answer, and its job runner never sends the same job again, so the next try runs here: ${e.message}`;
+              }
               if (stopped) cellStopped(db, runId, 'its job was stopped here and may still run there');
               throw e;
             }
