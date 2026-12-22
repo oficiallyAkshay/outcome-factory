@@ -8,6 +8,10 @@
 // not set it back. No burst block: nothing here runs or writes.
 export const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']); // an outcome's side work: it runs here and holds no cell (src/place.mjs)
 
+export const CELL = 'burst:cell:'; // burst:cell:<id>: one Railway cell (adapters/agent/railway.mjs)
+export const LIMIT = 'cells:limit:'; // cells:limit:remote|burst: the owner's limit from the app (src/place.mjs limitOf)
+export const WANT = 'burst:want'; // the tickets that waited for a burst cell on the last tick (src/controller.mjs)
+export const LOST = 'burst:lost:'; // burst:lost:<run id> = the cell that went down while it held the run (src/place.mjs farLost)
 export const FAR = 'burst:far:'; // burst:far:<run id>: the run took a remote cell (src/controller.mjs); read once at its end
 const COUNT = 'burst:count', STREAK = 'burst:streak', AT = 'burst:at', OPEN = 'burst:open', ROW = 'burst:row:';
 const ENDS_AT = '2027-01-03T19:00:00-05:00';
@@ -19,12 +23,23 @@ export function burstOf(b, now = Date.now()) {
   if (typeof b !== 'object' || Array.isArray(b)) throw new Error(`${at('').slice(0, -1)} must be an object`);
   const whole = (f, d) => { const v = b[f] ?? d; if (!Number.isInteger(v) || v < 1) throw new Error(`${at(f)} must be a whole number of 1 or more`); return v; };
   const more = (f, d) => { const v = b[f] ?? d; if (typeof v !== 'number' || !(v > 0)) throw new Error(`${at(f)} must be a number above 0`); return v; };
-  const s = { after: whole('after', 5), cells: whole('cells', 4), maxCells: whole('maxCells', 4), idleMinutes: more('idleMinutes', 20), maxDollarsPerHour: more('maxDollarsPerHour', 5) };
+  const s = { after: whole('after', 5), cells: whole('cells', 4), maxCells: whole('maxCells', 4), idleMinutes: more('idleMinutes', 20), maxDollarsPerHour: more('maxDollarsPerHour', 5), dollarsPerCellHour: more('dollarsPerCellHour', 0.11) };
+  if (b.railway != null) s.railway = railwayOf(b.railway, at('railway'));
   if (s.cells > s.maxCells) throw new Error(`${at('cells')} (${s.cells}) is over ${at('maxCells')} (${s.maxCells})`);
   const ends = typeof (b.endsAt ?? ENDS_AT) === 'string' ? Date.parse(b.endsAt ?? ENDS_AT) : NaN;
   if (!Number.isFinite(ends)) throw new Error(`${at('endsAt')} must be an ISO time`);
   if (ends <= now) throw new Error(`${at('endsAt')} (${b.endsAt ?? ENDS_AT}) is in the past`);
   return { ...s, endsAt: ends };
+}
+
+// The Railway block (adapters/agent/railway.mjs): the ids of the project, environment and service whose instances are the cells,
+// and where the token lives in the vault ({ vault, item, field }; the vault must be in adapters.agent.secretVaults).
+function railwayOf(r, at) {
+  if (typeof r !== 'object' || Array.isArray(r)) throw new Error(`${at} must be an object`);
+  for (const f of ['project', 'environment', 'service']) if (typeof r[f] !== 'string' || !r[f].trim()) throw new Error(`${at}.${f} must be the Railway id`);
+  const t = r.token;
+  if (!t || typeof t !== 'object' || !['vault', 'item', 'field'].every(k => typeof t[k] === 'string' && t[k].trim())) throw new Error(`${at}.token must name { vault, item, field } in the vault`);
+  return { project: r.project, environment: r.environment, service: r.service, token: { vault: t.vault, item: t.item, field: t.field }, ...(r.api && { api: String(r.api) }), upMinutes: r.upMinutes ?? 10 };
 }
 
 // A build run pushed its branch: its push step (template/runbooks/build.json) ended done with the branch name, not 'no-change'.

@@ -648,7 +648,10 @@ nothing until it has a slot again.
 holds its `run`, `ticket`, `title`, `repo`, `lane` and the `step` that runs now. Without remote slots (`adapters.agent.remoteSlots`)
 `remote` is empty and `local` has one cell for each slot. `remoteDownUntil` is set while no run is placed on the other machine,
 because its last job was not taken. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
-`state`), or `null` when none is open.
+`state`), or `null` when none is open, `burstCells` is the third row (each Railway cell that is `up` or `starting`, with its `run` or
+`null` when free), and `limits` gives the cell limit of each source now (`remote`, `burst`) and `maxCells`. `PUT /api/cells/limits` with
+`{ "remote": 6, "burst": 2 }` (either alone, a whole number of 0 or more; `null` goes back to the settings) sets each limit on its own,
+with no restart, and answers with the cells; a burst limit over `maxCells` answers 400.
 
 `PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in, as the config
 key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It

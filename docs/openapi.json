@@ -2779,8 +2779,117 @@
                         "null"
                       ],
                       "description": "With adapters.agent.burst only: the open burst (id, openedAt, cells asked, running, state), or null when none is open."
+                    },
+                    "burstCells": {
+                      "type": "array",
+                      "description": "With a burst block only: the burst cells (Railway instances) that are up or starting, each with its run, or null when it is free.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "cell": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": [
+                              "starting",
+                              "up"
+                            ]
+                          },
+                          "run": {
+                            "type": [
+                              "object",
+                              "null"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "limits": {
+                      "type": "object",
+                      "description": "With a burst block only: the cell limit of each remote source now (set in the app, else the settings) and maxCells.",
+                      "properties": {
+                        "remote": {
+                          "type": "integer"
+                        },
+                        "burst": {
+                          "type": "integer"
+                        },
+                        "maxCells": {
+                          "type": "integer"
+                        }
+                      }
                     }
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cells/limits": {
+      "put": {
+        "summary": "Set the cell limit of each remote source on its own: production (remote) and the burst cells (burst). It applies on the next tick, with no restart; a lower limit starts nothing new and lets running work finish. null goes back to the settings (remoteSlots.slots, burst.cells).",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "remote": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "burst": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "At most burst.maxCells."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The cells, as GET /api/cells gives them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An unknown limit, a value that is not a whole number of 0 or more, or a burst limit over maxCells.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Remote slots are off, or a burst limit with no burst block.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
