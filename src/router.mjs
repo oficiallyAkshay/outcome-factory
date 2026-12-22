@@ -483,6 +483,7 @@ function waitWhy(db, t) {
     if (u?.kind === 'ticket') return `waits for ${u.ticket} to finish`;
     if (u?.kind === 'event') {
       if (o.release) return `waits for ${o.release.tool} ${o.release.version} on ${o.release.machine}`;
+      if (o.quiet) return 'waits for a moment with no run in progress on the other machine';
       const n = u.events.includes('pr.merged') && (o.said?.pr ?? db.pr(r.id));
       if (n) return o.said?.on === 'checks' ? `waits for checks on pull request ${n}` : `waits for pull request ${n} to merge`;
       return u.events.length ? `waits for ${u.events.join(', ')}` : `waits at step ${step.id}`;
