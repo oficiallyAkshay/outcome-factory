@@ -62,3 +62,11 @@ test('a logged-out gh and a refused ssh key are a lost login: held, on a push to
   const run = async (cmd, args) => { if (args[0] === 'rev-parse') return 'abc\n'; if (args[0] === 'ls-remote') throw new Error(keys); return ''; };
   await assert.rejects(github({ run, guard: { before: async () => {}, exhausted() {} } }).push({ branch: 'b' }), e => e.kind === 'transient');
 });
+
+test('a refusal for an archived repository is never a short fault, even when its words name a network fault', async () => {
+  const { isShortFault } = await import('../src/error-kind.mjs');
+  const { stillArchived } = await import('../src/archived-wait.mjs');
+  assert.equal(isShortFault(new Error('remote: This repository was archived so it is read-only.\nfatal: the remote end hung up unexpectedly')), false);
+  assert.equal(await stillArchived(null), false, 'a host that cannot say runs the step again');
+  assert.equal(await stillArchived({ archived: async () => { throw new Error('HTTP 502'); } }), true, 'a failed read looks again later');
+});

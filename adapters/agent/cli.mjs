@@ -3,7 +3,7 @@
 // the command line: a prompt of any size fits (a long one made the spawn fail with E2BIG).
 import { PRESETS, childEnv } from './presets.mjs';
 import { findClaude, putOnPath, sideKeys, authLost } from './claude-env.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT } from '../../src/error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, ARCHIVED_TEXT } from '../../src/error-kind.mjs';
 import { parseStream, actWatcher } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
@@ -282,7 +282,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A burst cell (adapters/agent/railway.mjs): the same job runner sends the job to that cell's address (--host).
       const host = placed && at.startsWith('burst:') ? burstCells(db).find(c => c.id === at.slice('burst:'.length))?.url ?? null : null;
       const homeBranch = placed && !dir && !wt && far.homeDir ? await farGit(far.homeDir, 'rev-parse', '--abbrev-ref', `${remote ?? 'origin'}/HEAD`).then(b => String(b).trim().split('/').slice(1).join('/') || null, () => null) : null;
-      const away = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id)) ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}`, ...(host && { host }) }
+      // A repository archived on GitHub is read only: its branch can never go out, so the step runs here, and so does every later
+      // run of the ticket (live, 2026-12-22: an outcome review broke 4 times alike on the refused push).
+      const ready = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id)).catch(e => {
+        if (!ARCHIVED_TEXT.test(String(e?.message ?? e))) throw e;
+        stayHere(db, runId);
+        if (ticket?.id) db.kv(`${HERE}${ticket.id}`, 'its repository is archived on GitHub, so its branch cannot go to the other machine');
+        return false;
+      });
+      const away = ready ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}`, ...(host && { host }) }
         : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true } : null;
       // The answer of a remote step whose branch did not come back (a fetch or push that failed): the next try fetches it again and
       // does not redo the step.
