@@ -27,6 +27,10 @@ import { time, question, event, backoff as capped } from './until.mjs';
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
 // The question a pick makes when its repository is not in the config.
+// The local test scope of every fix round the engine sends back (failed checks, a conflict, a diagnosed rebase): at most the tests
+// of the files the round changed. The required CI check runs the whole suite on the push, so a developer machine never runs it.
+export const SCOPED_TESTS = 'Run each test file that covers a file you changed (the test files of the files you changed), each by path. Never run the full test command, a whole test folder or the whole suite: CI runs it on the push.';
+
 const repoQuestion = ({ title, repo, known = [] }, again = false) => ({
   quoted: true,
   text: 'File under which repository?',
@@ -182,11 +186,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // the check redos, so a run that spent its check redos still resolves a conflict with main.
         if ((e?.conflict || e?.checksFailed) && step.onConflict) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head, conflict: !!e.conflict,
-            // The checks text names the failing tests when the logs showed them, and sends the agent to the full suite: a
-            // fix that runs only its own test files left an unrelated test red twice (owner, 2026-12-10).
+            // The checks text names the failing tests when the logs showed them. A fix round runs those and the tests of the
+            // files it changes, never the full suite: on a developer machine the local full run was a main source of heat, and
+            // the required CI check runs the whole suite on the push (owner, 2026-12-07; supersedes the full-suite rule of 2026-12-10).
             text: e.conflict
-              ? `The pull request conflicts with main: other pull requests merged while this one ran. Fetch origin, rebase this branch on origin/main and resolve each conflict so both sides keep their intent: read the ticket of the pull request that changed the other side. Then run the repository's full test command, not only the test files of the files you changed, and fix what fails before you commit. A conflict is your work, never a question to the owner. Only when the two tickets want opposite behavior, end blocked with one question that names both tickets and the choice in plain words. ${String(e.message ?? e)}`
-              : `The pull request's checks failed. ${(e.failedTests ?? []).length ? `These tests failed in CI: ${e.failedTests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}. ` : ''}Read each failing check's log and fix the cause in this branch. Run the failing tests first, by path. Then run the repository's full test command, and do not report done while any test fails, even one in a file you did not change. Commit when it passes. ${String(e.message ?? e)}${e.failedLog ? `\nThe failing log, the last lines of each failed job:\n${e.failedLog}` : ''}` });
+              ? `The pull request conflicts with main: other pull requests merged while this one ran. Fetch origin, rebase this branch on origin/main and resolve each conflict so both sides keep their intent: read the ticket of the pull request that changed the other side. ${SCOPED_TESTS} Fix what fails before you commit. A conflict is your work, never a question to the owner. Only when the two tickets want opposite behavior, end blocked with one question that names both tickets and the choice in plain words. ${String(e.message ?? e)}`
+              : `The pull request's checks failed. ${(e.failedTests ?? []).length ? `These tests failed in CI: ${e.failedTests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}. ` : ''}Read each failing check's log and fix the cause in this branch. Run the failing tests first, by path. ${SCOPED_TESTS} Do not report done while one of them fails. Commit when they pass. ${String(e.message ?? e)}${e.failedLog ? `\nThe failing log, the last lines of each failed job:\n${e.failedLog}` : ''}` });
           if (r) return r;
         }
         return failStep(db, run, sid, e, rules.classes);
@@ -766,7 +771,7 @@ async function actOn(db, { ticket, run, sid, error, runbook, found }, adapters, 
     const step = runbook.steps.find(s => `${runbook.id}/${s.id}` === sid);
     const to = step && (step.onConflict ?? runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent')?.id);
     const back = to && redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, owner: `diagnosed:${run}:${sid}:${found.kind}`,
-      text: `The step "${step.id}" broke. Cause: ${found.cause}. Fetch origin, rebase this branch on origin/main and resolve the conflicts. Then run the repository's full test command and fix what fails before you commit.` });
+      text: `The step "${step.id}" broke. Cause: ${found.cause}. Fetch origin, rebase this branch on origin/main and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.` });
     if (back) return back;
     found = { ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };
   }

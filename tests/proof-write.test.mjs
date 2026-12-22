@@ -11,7 +11,7 @@ import { doneSection, fileOutcome } from '../src/outcome-file.mjs';
 import { planErrors } from '../src/filing.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { proofsFaults, writeProofs } from '../src/proof-write.mjs';
-import { PROOF_ASK, proofFaults } from '../src/proof-typed.mjs';
+import { PROOF_ASK, proofFaults, proofChanges } from '../src/proof-typed.mjs';
 import { checkPlan } from '../src/filing-door.mjs';
 import { draftProblems } from '../scripts/check-filing.mjs';
 import { shapeFaults } from '../src/watch.mjs';
@@ -114,4 +114,22 @@ test('an outcome a review files gets its typed proofs on its lines through the o
   const r = await fileOutcome(db, { tracker: local({ db }) }, { filing: { machines } }, { key: 'k1', parent: 'C-1', title: 'Free the disk', why: 'The disk keeps free space.',
     lines: ['Disk stays free', 'The job is merged'], proofs: [{ line: 1, proof: FREE }, { line: 2, proof: MERGED }], children: [{ key: 'a', title: 'Free it', body: 'b', done: ['d'], line: 1 }], line: 1 });
   assert.deepEqual(db.lines(r.head).map(l => l.proof), [FREE, MERGED]);
+});
+
+test('a proof may say in words what it counts: at most 120 characters, and no edit of its bar', () => {
+  const p = { target: { comparison: '=', number: 0, unit: 'count' }, window: null, trigger: { type: 'clock', every: 6, unit: 'hours' },
+    source: { type: 'board-query', query: 'sent' }, readOn: 'anywhere' };
+  assert.deepEqual(proofFaults({ ...p, measure: 'messages sent without your approval' }), []);
+  for (const measure of ['', 'x'.repeat(121), 3]) assert.deepEqual(proofFaults({ ...p, measure }).map(f => f.field), ['measure']);
+  assert.deepEqual(proofChanges(p, { ...p, measure: 'messages' }), []);
+});
+
+test('a save with no measure keeps the line\'s words while the target and source stay, and drops them when one changes', () => {
+  const db = open();
+  db.upsertTicket({ id: 'O', source: 'local', job: 'review', intent: 'open', body: '## Done when\n- Dark mode is merged' });
+  writeProofs(db, 'O', [{ line: 1, proof: { ...MERGED, measure: 'dark mode is in the app' } }]);
+  writeProofs(db, 'O', [{ line: 1, proof: { ...MERGED, trigger: { type: 'clock', every: 6, unit: 'hours' } } }]);
+  assert.equal(db.lines('O')[0].proof.measure, 'dark mode is in the app');
+  writeProofs(db, 'O', [{ line: 1, proof: { ...MERGED, source: { ...MERGED.source, number: 13 } } }]);
+  assert.equal(db.lines('O')[0].proof.measure, undefined);
 });

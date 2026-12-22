@@ -2,7 +2,7 @@
   "steps": [
     { "id": "make", "label": "Writing the change", "kind": "agent", "index": "index/build.md", "retries": 1 },
     { "id": "check", "label": "Running the checks", "kind": "code", "run": "repo.check", "command": "true", "onFail": "make", "maxRedo": 2,
-      "description": "The repository's own quick check before a push (set command, such as npm test); a failure goes back to make." },
+      "description": "The repository's own quick check before a push (set command to a quick check, such as a lint: never the full test suite, which the required CI check runs); a failure goes back to make." },
     { "id": "push", "label": "Pushing the branch", "kind": "code", "run": "github.push", "retries": 1, "onFail": "make", "maxRedo": 2 },
     { "id": "pr", "label": "Opening the pull request", "kind": "code", "run": "github.pr.open", "retries": 1 },
     { "id": "arm", "label": "Waiting for the checks", "kind": "code", "run": "github.pr.arm", "retries": 1 },

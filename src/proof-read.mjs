@@ -104,15 +104,20 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
     refused = e.message;
     got = new Map(due.proofs.map(p => [p.line, { unread: true, reason: `the engine could not read the answer: ${e.message}`, made: now }]));
   }
-  const lines = db.lines(id), met = [];
+  const lines = db.lines(id), met = [], older = new Set();
   db.tx(() => {
     for (const [n, c] of got) {
       const l = lines.find(x => x.line === n);
       if (!l?.proof) continue;
       const read = c.unread !== true, { method, ...checkIn } = c;
+      // The source (a judged proof's question) changed while the run read: the check-in answered the old one. It is kept with the
+      // source it read, before the count restarted, so it never counts; its method is not kept for the new source.
+      const p = due.proofs.find(q => q.line === n), asked = p?.source ? sourceText({ source: p.source, readOn: p.readOn ?? l.proof.readOn }) : sourceText(l.proof);
+      const old = asked !== sourceText(l.proof) && Number.isFinite(l.mark?.from);
+      if (old) older.add(n);
       // A line locked while the run read (a build ticket filed under it) takes no check-in.
-      if (!lockOn(db, id, l).locked) db.addCheckIns(id, n, [{ ...checkIn, source: sourceText(l.proof) }]);
-      noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read ? method : null);
+      if (!lockOn(db, id, l).locked) db.addCheckIns(id, n, [{ ...checkIn, source: asked, ...(old ? { made: Math.min(checkIn.made, l.mark.from) } : {}) }]);
+      noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read && !old ? method : null);
     }
   });
   await proveLines(db, id);
@@ -126,7 +131,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
     await tickMet(db, db.ticket(id), adapters);
   }
   checkEnded(db, id);
-  return { checked: [...got.keys()], met, red: redOf(db, id, got) };
+  return { checked: [...got.keys()], met, red: redOf(db, id, new Map([...got].filter(([n]) => !older.has(n)))) };
 }
 
 const lastValue = (db, id, l) => { const v = db.checkIns(id, l.line).filter(x => x.value != null).at(-1)?.value; return v == null ? null : String(v); };

@@ -1,0 +1,1 @@
+A board build on a developer machine no longer runs the whole test suite: a round sent back for failed checks or a conflict runs only the failing tests and the tests of the files it changed, the shipped check step is a quick check, and the required CI check runs the whole suite.

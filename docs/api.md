@@ -206,7 +206,7 @@ until it is done. A line with no build tickets under it is unlocked at once.
 The store reads and writes a line's check-ins with `checkIns(outcome, line)` and `addCheckIns(outcome, line, checkIns)` (they were
 `samples` and `addSamples`); stored rows keep their entry kind `sample`, so every row written before still reads.
 
-The typed proof (src/proof-typed.mjs) is the only proof. A proof is `{ target, window, trigger, source, readOn }`. `target` is
+The typed proof (src/proof-typed.mjs) is the only proof. A proof is `{ target, window, trigger, source, readOn }`, with an optional `measure`: at most 120 characters of plain words for what the target counts or what is true, read after "Goal:". No count or bar reads it, a change of it is no edit, and a save that sends none keeps the line's while the target and source stay. `target` is
 `"yes"` or `{ comparison, number, unit }`, with the comparison one of =, !=, <, <=, >, >= and the unit one of count, percent, seconds,
 minutes, hours, days, bytes, dollars. `window` is null (one check-in meets the proof) or `{ count, unit, reason }` in minutes, hours or
 days, always with its reason. `trigger` is a clock (`{ type: "clock", every, unit }`, or `{ type: "clock", at: "HH:MM", day? }`) or an
@@ -639,6 +639,13 @@ the machine total (`cap`, the most one lane can use). `POST /api/lanes/:id` with
 writes the lane's config key; the scheduler and the `slots` of `/api/stats` use it on the next tick, with no restart. Slots of
 the live lanes that add up to more than `cap` are not refused: higher-ranked work goes first. A lane with `0` slots starts
 nothing until it has a slot again.
+
+`PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in, as the config
+key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It
+writes `laneOrder` alone, so every field of every lane stays, lanes by label too. `GET /api/lanes`, `GET /api/filing` and
+`GET /api/stats` list the lanes in that order; a lane the order does not name (one added later) comes after the named ones, in
+config order. The order changes only how lanes are listed: never which lane a ticket goes to, the slots, or the order the
+scheduler gives slots.
 
 `GET /api/filing?team=<key>` answers what a draft outcome must find before it is filed: `{ team, labels, repos, key, streams }`.
 `labels` is the tracker's labels for the team and the workspace, read now (`null` when the tracker keeps no team labels), `repos`

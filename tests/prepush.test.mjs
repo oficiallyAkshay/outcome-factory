@@ -50,5 +50,6 @@ test('the push check runs the tests that read the whole tree on any change, and 
   const read = f => (f === 'tests/core.test.mjs' ? "import { open } from '../src/db.mjs';" : '');
   assert.deepEqual(pickTests(['src/db.mjs'], files, read), files);
   assert.deepEqual(pickTests(['docs/reference/serve.md'], files, read), ['tests/doc-facts.test.mjs']);
+  assert.deepEqual(pickTests(['src/unnamed.mjs'], files, read), ['tests/doc-facts.test.mjs']); // never the whole suite
   assert.deepEqual(pickTests([], files, read), []);
 });

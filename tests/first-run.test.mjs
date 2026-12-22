@@ -43,4 +43,9 @@ test('the build agent runs only the tests it touched, never a whole suite, and n
   const text = readFileSync(join(root, 'template', 'index', 'build.md'), 'utf8');
   assert.match(text, /never run a whole suite/i);
   assert.match(text, /never push the default branch and never merge/i);
+  // The shipped check step is never set to the full suite on a developer machine: the required CI check runs it.
+  assert.doesNotMatch(text, /such as `npm test`/);
+  assert.match(text, /required CI check runs the whole suite/);
+  const check = JSON.parse(readFileSync(join(root, 'template', 'runbooks', 'build.json'), 'utf8')).steps.find(s => s.id === 'check');
+  assert.doesNotMatch(check.description, /such as npm test/);
 });

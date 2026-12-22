@@ -1,11 +1,12 @@
 // The proof of a Done-when line, its check-ins and its state: a leaf like after.mjs (no engine file is imported here), and pure.
 // One writer stores it on the engine's line (src/proof-write.mjs); the proof scheduler (src/proof-schedule.mjs) reads its trigger, and
 // the watcher (src/proof-watch.mjs) sets the line's state from proofState.
-//   proof:    { target, window, trigger, source, readOn }
+//   proof:    { target, window, trigger, source, readOn, measure? }
 //   target:   'yes', or { comparison, number, unit }                    (UNITS)
 //   window:   null (one check-in meets it), or { count, unit, reason } (minutes, hours or days)
 //   trigger:  { type: 'clock', every, unit } | { type: 'clock', at: 'HH:MM', day? } | { type: 'event', event, line? }   (EVENTS)
 //   source:   { type, ...its fields }                                  (SOURCES)
+//   measure:  optional plain words for what the target counts or what is true: a reader sees "Goal: 3 <measure>"
 //   readOn:   'anywhere', or a machine from the engine's settings; a file or command source needs a machine
 //   check-in: { value: true | false | <number>, made } | { skipped: <reason>, made } | { unread: <reason>, made }
 //   state:    locked, waiting, met or not met                          (STATES)
@@ -31,6 +32,8 @@ export const SOURCES = {
 };
 export const STATES = ['locked', 'waiting', 'met', 'not met'];
 const FIELDS = ['target', 'window', 'trigger', 'source', 'readOn'];
+// measure is words for the reader: no count, lock or bar reads it, so it is not in FIELDS and a change of it is no edit.
+export const MEASURE_MAX = 120;
 const MS = { minutes: 60_000, hours: 3_600_000, days: 86_400_000 };
 const TEST = { '=': (a, b) => a === b, '!=': (a, b) => a !== b, '<': (a, b) => a < b, '<=': (a, b) => a <= b, '>': (a, b) => a > b, '>=': (a, b) => a >= b };
 
@@ -50,7 +53,8 @@ export const withEngine = machines => [ENGINE_MACHINE, ...new Set((machines ?? [
 export function proofFaults(proof, { machines, repos } = {}) {
   const out = [], bad = (field, reason) => out.push({ field, reason });
   if (!isObj(proof)) return [{ field: 'proof', reason: 'a proof is an object with target, window, trigger, source and readOn' }];
-  for (const k of Object.keys(proof)) if (!FIELDS.includes(k)) bad(k, `not a proof field: the fields are ${list(FIELDS)}`);
+  for (const k of Object.keys(proof)) if (!FIELDS.includes(k) && k !== 'measure') bad(k, `not a proof field: the fields are ${list(FIELDS)}, and an optional measure`);
+  if ('measure' in proof && !(text(proof.measure) && proof.measure.length <= MEASURE_MAX)) bad('measure', `not words of at most ${MEASURE_MAX} characters`);
   for (const k of FIELDS) if (!(k in proof)) bad(k, k === 'window' ? 'missing: give null for no window' : 'missing');
   if ('target' in proof) target(proof.target, bad);
   if ('window' in proof) span(proof.window, bad);
@@ -216,6 +220,7 @@ export const PROOF_ASK = 'A line needs a proof when merged code alone cannot pro
   + 'use a clock, {"type":"clock","every":<n>,"unit":"<minutes|hours|days>"} or {"type":"clock","at":"HH:MM","day":"<weekday, optional>"}, only when nothing announces it. '
   + 'The source types and their fields: pull-request (repo, number), ci-check (repo, workflow, branch), github-query (repo or owner, query: owner names a user or organisation for a search with no repository), web-page (url, read), '
   + 'file (path, read), command (command, read), board-query (query), metric (provider, name), judged-text (text, question). '
+  + 'Add "measure", at most 120 characters of plain words a person reads after "Goal:" without the line or the source. For a number target it follows the number ("emails sent to other people without your approval"); for "yes" it is the whole claim ("one fixed address opens any page with real data"). Name the thing and whom it touches, never a file, endpoint or ticket id, and never the number, the window or how often it is checked. '
   + 'A file or command source is read on a named machine of the engine\'s settings; every other source is read "anywhere". '
   + 'For example {"target":"yes","window":null,"trigger":{"type":"event","event":"pr-merged"},"source":{"type":"pull-request","repo":"web","number":12},"readOn":"anywhere"}. '
   + 'A proof with a missing field, a source whose fields are not filled, a machine the engine does not know, or a window with no reason is refused.';

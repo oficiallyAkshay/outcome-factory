@@ -109,6 +109,7 @@ function edits(work) {
     code: () => 'steps2.mjs',
     lanes: c => c.lanes.map(l => ({ ...l, slots: l.slots + 1 })),
     pools: c => c.pools.map(l => ({ ...l, slots: l.slots + 1 })),
+    laneOrder: c => (c.lanes ?? []).map(l => l.id).reverse(),
     tools: () => 'tools2.json',
     companions: () => ({ cleanup: 'none' }),
     update: () => ({ auto: false, everyHours: 400 }),
