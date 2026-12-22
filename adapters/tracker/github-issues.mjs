@@ -4,11 +4,18 @@
 // Parents are sub-issues, blockers are issue dependencies ("blocked by"). Questions, answers and stop reasons are posted as
 // comments; a comment is never read as input. The interface is in README.md next to this file; what every tracker does the
 // same way is in core.mjs.
+import { execFileSync } from 'node:child_process';
 import { tickLine } from '../../src/stage.mjs';
 import { withAsked } from '../../src/roles.mjs';
 import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, limitedClient, pullChanged, wholeEvery, pushStages, isBacklog, statusView } from './core.mjs';
 
 const API = 'https://api.github.com/graphql';
+
+// The GitHub CLI's own sign-in, for an install with no GITHUB_TOKEN: `gh auth token` prints the token gh holds.
+export function ghToken() {
+  try { return execFileSync('gh', ['auth', 'token'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }).trim(); }
+  catch { return ''; }
+}
 export const MARKER = '[outcome-factory]';
 
 // GitHub has two states, open and closed, and a close reason. The adapter names five statuses from them: Ready (open,
@@ -19,7 +26,7 @@ const DEFAULT_STATES = { in: { ready: 'open', backlog: 'held', completed: 'done'
 
 export function githubIssues({
   apiKey = process.env.GITHUB_TOKEN, repo, team = 'GH', // repo: "owner/name"; team: the ticket id prefix (GH-12 is issue 12)
-  fetchImpl = fetch, readyLabel = 'for-of',
+  fetchImpl = fetch, readyLabel = 'for-of', tokenOf = ghToken, // tokenOf: with no key, the token of the gh sign-in, read at the first call
   jobLabels = {}, defaultJob = 'build', parentJob = 'review',
   states = {}, pushFrom = 'now', repos = null, teamRepos = {}, // teamRepos[team]: the repository a ticket with no repo: label lands in
   skipTitles = [], gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(),
@@ -27,7 +34,15 @@ export function githubIssues({
   const [owner, name] = String(repo ?? '').split('/');
   const rules = ticketRules({ jobLabels, defaultJob, skipTitles, gateTitles, gateLabels });
   const map = statusMap(DEFAULT_STATES, states);
-  const call = limitedClient({ name: 'github-issues', url: API, headers: { authorization: `bearer ${apiKey}` }, fetchImpl, now, minRemaining,
+  // With one repository configured, a ticket with no repo: label is built in it.
+  const fallbackRepo = teamRepos[team] ?? (repos?.length === 1 ? repos[0] : undefined);
+  let key = apiKey || '';
+  const token = () => {
+    key ||= tokenOf();
+    if (!key) throw new Error('github-issues: no GITHUB_TOKEN and gh is not signed in (run: gh auth login)');
+    return key;
+  };
+  const call = limitedClient({ name: 'github-issues', url: API, headers: { get authorization() { return `bearer ${token()}`; } }, fetchImpl, now, minRemaining,
     remainingHeader: 'x-ratelimit-remaining', resetHeader: 'x-ratelimit-reset', resetScale: 1000,
     isLimited: (r, j) => r.status === 429 || (r.status === 403 && r.headers?.get?.('x-ratelimit-remaining') === '0') || !!j.errors?.some(e => e.type === 'RATE_LIMITED'),
     errorsOf: j => j.errors?.map(e => e.message) ?? null });
@@ -82,7 +97,7 @@ export function githubIssues({
       const id = idOfNum(i.number), labels = labelsOf(i), state = stateOf(i);
       const blocks = (i.blockedBy?.nodes ?? []), blockers = blocks.map(b => idOfNum(b.number)), closedBlockers = blocks.filter(b => b.state === 'CLOSED').map(b => idOfNum(b.number));
       const parent = parentOf(i), kids = (i.subIssues?.totalCount ?? 0) > 0;
-      const { repo: tRepo, job, head, tail } = ticketParts({ title: i.title, body: i.body, labels, kids, parent, teamRepo: teamRepos[team], state, rules, map, repos, parentJob });
+      const { repo: tRepo, job, head, tail } = ticketParts({ title: i.title, body: i.body, labels, kids, parent, teamRepo: fallbackRepo, state, rules, map, repos, parentJob });
       return { id, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team, ...(tRepo ? { repo: tRepo } : {}), ...(i.body != null ? { body: String(i.body).slice(0, 100_000) } : {}),
         parent, blockers, closedBlockers, labels, roles: labels.filter(l => l.startsWith('role:')).map(l => l.slice(5)), rank: -i.number, priority: 0,
         outcome: parent ?? id, job, signed: i.state !== 'CLOSED' && isBacklog(state) && head /* an open outcome without the ready label holds its tree */, ...tail };

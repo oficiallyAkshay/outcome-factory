@@ -1,0 +1,1 @@
+GitHub Issues works with only the GitHub CLI signed in. With no `GITHUB_TOKEN` and no `apiKey`, the adapter uses the token of `gh auth token`. `doctor` says which sign-in is used, and its new `tracker repo` line checks that the issue repository can be reached and is private. With one repository in `adapters.repos`, a ticket with no `repo:` label is built in it.

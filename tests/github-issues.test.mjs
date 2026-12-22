@@ -2,6 +2,9 @@
 // closed. Parents are sub-issues, blockers are "blocked by" links, and the engine's words go out as comments that are never read.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { pullAndTick } from '../src/intake.mjs';
@@ -130,4 +133,34 @@ test('setRepo leaves one repo: label, and roles come from role: labels', async (
   assert.deepEqual(api.find(made.id).labels.filter(l => l.startsWith('repo:')), ['repo:app']);
   assert.deepEqual(await t.roles(made.id), ['audit-pick']);
   await assert.rejects(t.setRepo('GH-99', 'app'), /no issue GH-99/);
+});
+
+test('with no GITHUB_TOKEN, the adapter reads and writes issues with the token of the gh sign-in', async t => {
+  const bin = mkdtempSync(join(tmpdir(), 'of-gh-'));
+  writeFileSync(join(bin, 'gh'), '#!/bin/sh\n[ "$1 $2" = "auth token" ] && echo gho_madeUpToken && exit 0\nexit 1\n');
+  chmodSync(join(bin, 'gh'), 0o755);
+  const was = { token: process.env.GITHUB_TOKEN, path: process.env.PATH };
+  delete process.env.GITHUB_TOKEN;
+  process.env.PATH = `${bin}:${was.path}`;
+  t.after(() => { process.env.PATH = was.path; if (was.token !== undefined) process.env.GITHUB_TOKEN = was.token; });
+  const api = fakeGithubIssues(), auth = [];
+  const fetchImpl = (url, init) => { auth.push(init.headers.authorization); return api.fetchImpl(url, init); };
+  api.add({ title: 'Fix the typo', labels: ['for-of'] });
+  const tracker = githubIssues({ repo: 'o/r', fetchImpl });
+  assert.equal((await tracker.read('GH-1')).title, 'Fix the typo');
+  await tracker.comment('GH-1', 'Started.', 'k1');
+  assert.ok(auth.length >= 2);
+  assert.ok(auth.every(a => a === 'bearer gho_madeUpToken'), auth.join(', '));
+});
+
+test('with no key and no gh sign-in, a call fails with the fix', async () => {
+  const tracker = githubIssues({ apiKey: '', repo: 'o/r', fetchImpl: fakeGithubIssues().fetchImpl, tokenOf: () => '' });
+  await assert.rejects(tracker.read('GH-1'), /gh auth login/);
+});
+
+test('with one repository configured, a ticket with no repo: label is built in it', () => {
+  const one = githubIssues({ apiKey: 'k', repo: 'o/r', repos: ['app'] });
+  assert.equal(one.toTicket({ number: 3, title: 'Fix it', state: 'OPEN', labels: { nodes: [{ name: 'for-of' }] } }).repo, 'app');
+  const two = githubIssues({ apiKey: 'k', repo: 'o/r', repos: ['app', 'site'] });
+  assert.equal(two.toTicket({ number: 3, title: 'Fix it', state: 'OPEN', labels: { nodes: [{ name: 'for-of' }] } }).repo, undefined);
 });
