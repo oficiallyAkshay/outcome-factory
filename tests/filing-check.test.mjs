@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
-import { checkFiling, looseFaults } from '../src/filing-check.mjs';
+import { checkFiling, looseFaults, fatesOf, FATES } from '../src/filing-check.mjs';
 
 const script = fileURLToPath(new URL('../scripts/check-filing.mjs', import.meta.url));
 const body = '## Done when\n\n- Waits are visible\n      A held ticket shows what it waits on.\n- Questions are named\n      A ticket waiting on you shows its question.\n';
@@ -93,6 +93,20 @@ test('one row gives one fate to every other open outcome, and a row with no fate
   assert.deepEqual(rules(checkFiling(fated(['every other: keep']), [kid('A', 1), kid('B', 2)], ctx({ beside }))), []);
   const r = checkFiling(fated(['O-2: keep', 'O-3: merge it']), [kid('A', 1), kid('B', 2)], ctx({ beside }));
   assert.deepEqual(r.faults.map(f => f.text), ['O-3: no fate (one of keep, fold in, replace, cancel)']);
+});
+
+test('a fate row whose id is a Markdown link reads the same as a bare id, for each fate', () => {
+  const link = id => `[${id}](https://tracker.example/team/issue/${id}/parent-step-2-of-a-plan)`;
+  for (const fate of FATES) {
+    const tail = fate === 'fold in' ? ` ${link('T-3')}, T-4` : '';
+    assert.deepEqual(fatesOf(fated([`${link('O-2')}: ${fate}${tail}`]).body), fatesOf(fated([`O-2: ${fate}${tail && ' T-3, T-4'}`]).body), fate);
+    assert.equal(fatesOf(fated([`${link('O-2')}: ${fate}`]).body).get('O-2')?.fate, fate);
+  }
+  assert.deepEqual(fatesOf(fated([`${link('O-2')}: fold in ${link('T-3')}`]).body).get('O-2').tickets, ['T-3'], 'an id in the address is no ticket');
+  // Six outcomes each had a keep row as a link, and the check said each had no fate.
+  const six = [2, 3, 4, 5, 6, 7].map(n => ({ id: `O-${n}`, title: `Parent: other work ${n}` }));
+  assert.deepEqual(rules(checkFiling(fated(six.map(o => `${link(o.id)}: keep`)), [kid('A', 1), kid('B', 2)], ctx({ beside: six }))), []);
+  assert.deepEqual(rules(checkFiling(fated([`${link('O-2')} : keep`, `${link('O-3')}: merge it`]), [kid('A', 1), kid('B', 2)], ctx({ beside }))), ['O-1 fate']);
 });
 
 test('a fold-in whose tickets are not under the new outcome on a line is refused', () => {
