@@ -8,7 +8,7 @@
 //     Exit 2 is the same answer to the same call: the step runs on this machine and the ticket's later runs stay here.
 //     Any other code: the job failed.
 //     A stderr line "job <id> is queued" or "job <id> is running" names the job.
-//     --steps (see stepsOf): each step the agent there takes is one stderr line "step <text>", for the card.
+//     --steps (see stepsOf): each step the agent there takes is one stderr line "[<name>] step <text>" or "step <text>", for the card.
 //     A command that refuses --steps or --caller as an unknown argument (exit 2) gets the same job again without it (remoteCall).
 //   <cmd...> cancel <id>
 //     stops that job on the other machine.
@@ -38,7 +38,7 @@ const REJECTED = /the job service rejected the job/i;
 const LIMIT_HIT = /(?:^|[:\]] ?)timed out(?:;|$)/i;
 const KEEP = 4 * 1024 * 1024;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
-const STEP_LINE = /^step (\S.*)$/; // with --steps: what the agent there does now
+const STEP_LINE = /^(?:\[[^\]\s]+\] )?step (\S.*)$/; // with --steps: what the agent there does now, after the command's own "[<name>] " when it writes one
 // A push the remote refused (not a fast-forward, a hook): the fault of that ticket's branch, never of either machine.
 export const PUSH_REFUSED = /! \[(?:remote )?rejected\]|failed to push some refs|Updates were rejected/i;
 
