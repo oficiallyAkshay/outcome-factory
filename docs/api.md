@@ -684,7 +684,8 @@ with no restart, and answers with the cells; a burst limit over `maxCells` answe
 
 `POST /api/burst/stop` is the owner's off switch for a burst ([burst](reference/burst.md)): the open burst closes and every Railway cell
 stops now, a busy one too. It answers `{ closed, cells: [{ id, gone }] }`; `gone` is false for a cell Railway did not confirm gone.
-Without a burst block it answers 409.
+Without a burst block it answers 409. The burst then stays stopped: `POST /api/burst/start` starts it again on the next tick and answers
+`{ started }`, false when it was not stopped (409 without a burst block).
 
 `PUT /api/config/slots` with `{ "total": 10, "remote": 4 }` sets the machine total (the config key `slots`) and the remote cells
 (`adapters.agent.remoteSlots.slots`) in one write, and answers `{ "total", "local", "remote" }`. Both are whole numbers, `total`
