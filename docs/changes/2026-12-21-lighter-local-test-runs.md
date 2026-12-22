@@ -1,0 +1,1 @@
+A local test run in this repository is lighter on a busy machine: `npm test` and the pre-push check run at most 4 test files at once at low priority, delete the run's temp folder at the end, and do not repeat a run that passed on the same code.
