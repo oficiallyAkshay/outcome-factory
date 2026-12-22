@@ -11,12 +11,16 @@ import { exec } from '../adapters/exec.mjs';
 import { createPlatform, busyReason } from '../adapters/platform/index.mjs';
 import { cswapUnits } from '../adapters/accounts/cswap.mjs';
 
-const MACHINE_MS = 4000;      // processor, memory and disk are read at most this often
+const MACHINE_MS = 900;       // processor, memory and disk are read at most this often: a page that asks each second gets a new value
 const PROCS_MS = 15_000;      // the list of programs
 const EVERY = { thermal: 10, units: 120, credit: 600, remote: 15 }; // seconds between reads of a source, unless it says
 const RETRY_SEC = 60;         // a failed read is tried again after this, or after its period when that is shorter
 const WAIT_MS = 1500;         // how long one answer waits for a source before it says "reading"
 const WATCH_GAP_MS = 60_000;  // with no reader this long, a change of hot or cool may have been missed
+const IDLE_MS = 30_000;       // a streaming source with no reader this long is stopped
+const STALE_MS = 10_000;      // a streamed reading older than this is told as old
+const RESTART_MS = 5000;      // a streaming command that ended is started again after this
+const STREAM_MAX_MS = 24 * 3600_000; // and started anew after a day
 const KEEP_ROWS = 24;
 const TOP = 5;
 
@@ -56,13 +60,20 @@ function readCredit(text, now) {
   return { usd: Math.round(usd * 100) / 100, keys, at: timeOf(v.at) };
 }
 
-// The other machine: the numbers its own command prints, { cores, load, busy, memory: { total, free } }. Nothing else leaves.
+// The other machine: the numbers its own command prints, { cores, load, busy, memory: { total, free } }, and when it gives them
+// its disk { total, free }, 'hot' or 'cool', the 5 and 15 minute load and the name the owner calls it. Nothing else leaves.
 function readRemote(text) {
   const v = json(text);
   const cores = finite(v.cores), one = finite(v.load), total = finite(v.memory?.total), free = finite(v.memory?.free);
   if (cores === null || cores < 1 || one === null || total === null || free === null) throw fault('the output has no machine numbers');
   const busy = finite(v.busy);
-  return { host: { cores }, cpu: busy === null ? null : { busy: Math.max(0, Math.min(100, Math.round(busy))) }, load: { one }, memory: { total, free } };
+  const five = finite(v.load5), fifteen = finite(v.load15), diskTotal = finite(v.disk?.total), diskFree = finite(v.disk?.free), name = word(v.name, null);
+  return {
+    ...(name && { name }), host: { cores }, cpu: busy === null ? null : { busy: Math.max(0, Math.min(100, Math.round(busy))) },
+    load: { one, ...(five !== null && { five }), ...(fifteen !== null && { fifteen }) }, memory: { total, free },
+    ...(diskTotal > 0 && diskFree !== null && { disk: { total: diskTotal, free: diskFree } }),
+    ...((v.thermal === 'hot' || v.thermal === 'cool') && { thermal: { state: v.thermal } }),
+  };
 }
 
 const READ = { thermal: readThermal, units: readUnits, credit: readCredit, remote: readRemote };
@@ -74,6 +85,7 @@ export function createMeters({
   let sources = config ?? {};
   let limits = guard ?? {};
   const cache = new Map(); // meter name -> { spec, value, goodAt, error, triedAt, pending }
+  const streams = new Map(); // meter name -> its running command and newest reading
   let machine = null, machineAt = 0, machinePending = null;
   let procs = null, procsAt = 0;
   let ticks = null; // the processor counters of the last read
@@ -85,9 +97,9 @@ export function createMeters({
     return { idle: a.idle + c.times.idle, total: a.total + total };
   }, { idle: 0, total: 0 });
 
-  // Busy share between two counter reads: since the last one when it is 1 to 30 seconds old, else over a short wait.
+  // Busy share between two counter reads: since the last one when it is half a second to 30 seconds old, else over a short wait.
   async function busyPct() {
-    if (!ticks || now() - ticks.at > 30_000 || now() - ticks.at < 1000) { ticks = { ...counters(), at: now() }; await sleep(200); }
+    if (!ticks || now() - ticks.at > 30_000 || now() - ticks.at < 500) { ticks = { ...counters(), at: now() }; await sleep(200); }
     const next = { ...counters(), at: now() };
     const total = next.total - ticks.total, idle = next.idle - ticks.idle;
     ticks = next;
@@ -155,10 +167,43 @@ export function createMeters({
     return READ[name](text, now());
   }
 
+  // A source with `stream: true`: its command stays running and prints one reading per line, so the newest line is the value and no
+  // reading waits for a new process. It starts with the first reader and stops when none has asked for IDLE_MS.
+  async function streamed(name, spec) {
+    const key = JSON.stringify(spec);
+    let s = streams.get(name);
+    if (s && s.key !== key) { s.stop.abort(); s = null; }
+    if (!s) streams.set(name, s = { key, triedAt: -Infinity });
+    s.askedAt = now();
+    if (!s.live && now() - s.triedAt >= RESTART_MS) {
+      s.triedAt = now(); s.live = true; s.stop = new AbortController();
+      const [cmd, ...args] = spec.command;
+      let rest = '';
+      const heard = new Promise(r => { s.heard = r; });
+      s.first = heard;
+      const take = d => {
+        if (now() - s.askedAt > IDLE_MS) return s.stop.abort();
+        const lines = (rest + d).split('\n');
+        rest = lines.pop().slice(-65536);
+        const line = lines.filter(l => l.trim()).at(-1);
+        if (!line) return;
+        try { s.value = READ[name](line, now()); s.goodAt = now(); s.error = null; } catch (e) { s.error = e.plain ? e.message : 'the source could not be read'; }
+        s.heard();
+      };
+      run(cmd, args, { cwd: base, timeout: STREAM_MAX_MS, silent: IDLE_MS, onStdout: take, signal: s.stop.signal })
+        .catch(() => {}).then(() => { s.live = false; if (now() - (s.goodAt ?? -Infinity) > STALE_MS) s.error ??= 'the command failed'; s.heard(); });
+    }
+    if (s.value === undefined && !s.error) await Promise.race([s.first, sleep(waitMs)]);
+    const age = now() - (s.goodAt ?? -Infinity);
+    if (s.value !== undefined && age <= IDLE_MS) { const { at: said, ...value } = s.value; return { ...value, asOf: said ?? s.goodAt, ...(s.error || age > STALE_MS ? { stale: true } : {}) }; }
+    return s.error || s.value !== undefined ? { error: s.error ?? 'the command failed' } : { reading: true };
+  }
+
   // The last good value of a source, read again when its period has passed. { reading } before the first answer,
   // { error } when it cannot be read; a value older than three periods is not shown.
   async function sourced(name) {
     const spec = sources[name];
+    if (spec.stream && spec.command) return streamed(name, spec);
     let c = cache.get(name);
     if (!c || c.spec !== JSON.stringify(spec)) cache.set(name, c = { spec: JSON.stringify(spec) });
     const every = spec.everySec ?? EVERY[name];

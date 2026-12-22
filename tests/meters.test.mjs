@@ -148,3 +148,28 @@ test('the other machine: its source gives cores, load, busy share and memory as 
   assert.deepEqual((await fake({ config: { remote: { command: ['far'] } }, outputs: { far: '{"load":1}' } }).meters.read()).remote, { error: 'the output has no machine numbers' });
   assert.deepEqual((await fake({ config: { remote: { command: ['gone'] } } }).meters.read()).remote, { error: 'the command failed' });
 });
+
+test('a streaming source: one command gives a new reading with each line, stops with no reader, and a dead one says so', async () => {
+  const clock = { t: 1_000_000 }, starts = [];
+  const run = (cmd, args, o) => (cmd !== 'far' ? Promise.resolve('') : new Promise((ok, no) => { starts.push({ say: o.onStdout }); o.signal.addEventListener('abort', () => no(new Error('aborted'))); }));
+  const meters = createMeters({ config: { remote: { command: ['far'], stream: true } }, run, now: () => clock.t, sleep: async () => {}, platform: { freeBytes: async () => 1 } });
+  const remote = async () => (await meters.read()).remote, line = load => `{"cores":10,"load":${load},"memory":{"total":2,"free":1}}\n`;
+  assert.deepEqual(await remote(), { reading: true });
+  starts[0].say(line(1)); assert.equal((await remote()).load.one, 1);
+  clock.t += 1000; starts[0].say(line(2).slice(0, 9)); starts[0].say(line(2).slice(9)); // a line may come in pieces
+  const next = await remote();
+  assert.deepEqual([next.load.one, next.asOf, starts.length], [2, clock.t, 1]);
+  clock.t += 12_000; assert.equal((await remote()).stale, true, 'a quiet stream is told as old');
+  clock.t += 31_000; starts[0].say(line(3)); await new Promise(r => setImmediate(r)); // nobody asked: stopped
+  assert.equal((await remote()).error, 'the command failed');
+  assert.equal(starts.length, 2, 'and the next reader starts it again');
+});
+
+test('the other machine: its name, disk, hot or cool and longer loads are carried when its source gives them, and a wrong one is left out', async () => {
+  const read = async more => (await fake({ config: { remote: { command: ['far'] } }, outputs: { far: JSON.stringify({ cores: 10, load: 1, memory: { total: 2, free: 1 }, ...more }) } }).meters.read()).remote;
+  const full = await read({ name: 'Build machine', load5: 2, load15: 3, disk: { total: 100, free: 40, mount: '/private' }, thermal: 'hot' });
+  assert.deepEqual([full.name, full.load, full.disk, full.thermal], ['Build machine', { one: 1, five: 2, fifteen: 3 }, { total: 100, free: 40 }, { state: 'hot' }]);
+  const wrong = await read({ name: 'a@b', disk: { total: 0, free: 0 }, thermal: 'warm', load5: 'x' });
+  for (const k of ['name', 'disk', 'thermal']) assert.ok(!(k in wrong), k);
+  assert.deepEqual(wrong.load, { one: 1 });
+});
