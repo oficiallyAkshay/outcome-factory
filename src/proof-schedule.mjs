@@ -22,10 +22,16 @@ import { lockOn, recheckDue, rechecked, recheckOn, dropStaleMethod } from './pro
 
 export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
 const DAY = 86_400_000, PENDING = 'proofsched:pending:', UNLOCK = 'proofsched:unlock:', LAST = 'proofsched:last:';
+// The last check at the proof's own clock time: the extra readings between (MAX_GAP) never move that clock.
+const FULL = 'proofsched:full:';
 const BORN = 'proofsched:born:', HELD = 'proofsched:held:', REPOS = 'ghpoll:repos';
 export const SKEW = 60_000; // GitHub gives whole seconds, by its own clock
 // An event proof never checked is read once this long after it unlocked: its event may have happened before anyone listened.
 export const FIRST_AFTER = 30 * 60_000;
+// A clock proof slower than MAX_GAP is also read once this long after it unlocked, so a new line never waits hours for a number.
+export const FIRST_CLOCK = 5 * 60_000;
+// No clock proof waits longer than this between check-ins, whatever interval it names (owner, 2026-12-22).
+export const MAX_GAP = 3_600_000;
 // The names a proof may call a workflow run by.
 export const workflowNames = r => { const file = r.path?.split('/').at(-1).replace(/\.ya?ml$/, ''); return [r.name, file, file && `${file}.yml`].filter(Boolean); };
 export const GITHUB_EVENTS = ['pr-merged', 'ci-finished', 'release-published'];
@@ -71,6 +77,13 @@ export function clockAt(s, unlock, after = null) {
   const step = nextClock(s, 0);
   return unlock + step * (after == null || after < unlock ? 1 : Math.floor((after - unlock) / step) + 1);
 }
+
+// When a clock proof is due: its first reading soon after the unlock, then at its clock time, never more than MAX_GAP after the last.
+export const clockDue = (s, unlock, last = null, full = last) => {
+  const at = clockAt(s, unlock, full);
+  if (last != null && last >= unlock) return Math.min(at, last + MAX_GAP);
+  return nextClock({ ...s, at: null }, 0) > MAX_GAP ? Math.min(at, unlock + FIRST_CLOCK) : at;
+};
 
 const met = l => l.state === 'met' || l.mark?.state === 'met';
 const open = (db, id) => { const t = db.ticket(id); return t?.intent === 'open' && t.stage !== 'done'; };
@@ -169,7 +182,7 @@ export function nextCheckOf(db, outcome, l, { locked = lockOn(db, outcome, l).lo
   const unlock = num(db.kv(UNLOCK + lid(outcome, l))) ?? now, last = num(db.kv(LAST + lid(outcome, l)));
   const ev = t.event ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : {};
   if (recheckDue(db, outcome, l)) return { kind: 'due', at: now, ...ev };
-  if (t.clock) { const at = clockAt(t.clock, unlock, last); return { kind: at <= now ? 'due' : 'clock', at }; }
+  if (t.clock) { const at = clockDue(t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last); return { kind: at <= now ? 'due' : 'clock', at }; }
   if (heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, last ?? -Infinity, l) || db.kv(HELD + lid(outcome, l)) !== null || (last != null && last < unlock) || firstDue(t, unlock, last, now)) return { kind: 'due', at: now, ...ev };
   if (last != null && spent(db, outcome, l)) { const at = last + DAY; return { kind: at <= now ? 'due' : 'daily', at, ...ev }; }
   return { kind: 'event', at: null, ...ev };
@@ -224,13 +237,21 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
       // An event proof skipped because its stream was off keeps its wake until the stream is live (holdEvent).
       if (db.kv(HELD + lid(outcome, l)) !== null) { if (!paused(db.ticket(outcome))) due.push(l); continue; }
       // A proof whose why step filed a build ticket under its line is checked again as soon as that ticket is done (src/proof-why.mjs).
-      if (recheckDue(db, outcome, l) || (t.clock ? clockAt(t.clock, unlock, last) <= now
+      if (recheckDue(db, outcome, l) || (t.clock ? clockDue(t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last) <= now
         : heard(db, outcome, ids, t, last ?? -Infinity, l) || firstDue(t, unlock, last, now) || (last != null && (last < unlock || (last + DAY <= now && spent(db, outcome, l)))))) due.push(l);
     }
     if (!due.length || db.kv(PENDING + outcome) !== null) continue;
     db.tx(() => {
+      // A clock proof read before its own clock time is an extra reading: it is counted, but never files a fix (src/proof-read.mjs).
+      const extra = [];
+      for (const l of due) {
+        const t = triggerOf(l), k = lid(outcome, l), last = num(db.kv(LAST + k)), full = num(db.kv(FULL + k)) ?? last;
+        const unlock = num(db.kv(UNLOCK + k));
+        if (!t.clock) continue;
+        if (!recheckDue(db, outcome, l) && clockAt(t.clock, unlock, full) > now) { extra.push(l.line); db.kv(FULL + k, String(full ?? unlock)); } else db.kv(FULL + k, String(now));
+      }
       for (const l of due) { db.kv(LAST + lid(outcome, l), String(now)); db.kvDelete(HELD + lid(outcome, l)); rechecked(db, outcome, l); }
-      db.kv(PENDING + outcome, JSON.stringify({ at: now, lines: due.map(l => l.line) }));
+      db.kv(PENDING + outcome, JSON.stringify({ at: now, lines: due.map(l => l.line), ...(extra.length ? { extra } : {}) }));
     });
     added.push({ outcome, at: now, lines: due.map(l => l.line) });
   }
@@ -275,7 +296,7 @@ export function proofClockDue(db, now = db.now()) {
     for (const l of lines) {
       const t = triggerOf(l), unlock = num(db.kv(UNLOCK + lid(outcome, l))), last = num(db.kv(LAST + lid(outcome, l)));
       if (!t || met(l) || unlock == null) continue;
-      const next = t.clock ? clockAt(t.clock, unlock, last) : last != null ? (spent(db, outcome, l) ? last + DAY : null) : t.event !== 'proof-met' ? unlock + FIRST_AFTER : null;
+      const next = t.clock ? clockDue(t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last) : last != null ? (spent(db, outcome, l) ? last + DAY : null) : t.event !== 'proof-met' ? unlock + FIRST_AFTER : null;
       if (next == null) continue;
       if (next > now && (at == null || next < at)) at = next;
     }
