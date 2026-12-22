@@ -1,7 +1,8 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
-import { PLACE, DOWN, HERE } from './remote.mjs';
+import { PLACE, DOWN, DOWN_WHY, HERE } from './remote.mjs';
 import { CELL, LIMIT, LOST, FAR } from '../../src/burst.mjs';
+import { fault, healed } from '../../src/intake.mjs';
 
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
 
@@ -25,6 +26,20 @@ export function farLost(db, runId, e, downSec, ticketId = null) {
   else if (at.startsWith('burst:')) {
     const c = burstCells(db).find(x => x.id === at.slice('burst:'.length));
     if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why: 'it did not take the job' }));
-  } else if (lost === null) db.kv(DOWN, db.now() + downSec * 1000);
+  } else if (lost === null) farDown(db, downSec, e.reason ?? e.message);
   return Object.assign(new Error(lost !== null ? `the burst cell ${lost} went down while it held the run: ${e?.message ?? 'no words'}` : e.message), { kind: 'transient', remote: true, retryAt: db.now() });
+}
+
+// A hold of the production host keeps the command's reason line (GET /api/cells remoteDownReason). The holds are counted with no
+// finished step there between them: the HOLDS_ALARM-th raises one engine alarm with the reason (src/intake.mjs fault, which files
+// a fix under filing.alarms.under when it keeps coming back); farUp, a finished step there, clears the count and the alarm.
+export const HOLDS = 'remote:holds', HOLDS_ALARM = 3;
+function farDown(db, downSec, why) {
+  db.kv(DOWN, db.now() + downSec * 1000);
+  db.kv(DOWN_WHY, String(why).slice(0, 600));
+  if (db.alarm({ key: HOLDS }) === HOLDS_ALARM) fault(db, 'remote-down', `the other machine took no job ${HOLDS_ALARM} times in a row: ${String(why).slice(0, 600)}`);
+}
+export function farUp(db) {
+  db.clearAlarm(HOLDS);
+  healed(db, 'remote-down');
 }

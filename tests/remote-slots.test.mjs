@@ -10,6 +10,7 @@ import { open } from '../src/db.mjs';
 import { placeRun, cellView, longestAgentMs } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { remoteCall, remoteOf, namedPictures, remoteNote, homeNote, PLACE, DOWN, HERE } from '../adapters/agent/remote.mjs';
+import { HOLDS } from '../adapters/agent/cells.mjs';
 import { seenFaults } from '../src/seen-build.mjs';
 import { pictured } from '../src/pictures.mjs';
 
@@ -345,6 +346,53 @@ test('a job the other machine does not take: the run loses its place, placements
     const out = await rig.go();
     assert.equal(out.result, 'ran here');
     assert.deepEqual(rig.here, ['claude']);
+  } finally { rig.done(); }
+});
+
+test('a hold keeps the reason line the command gave, and GET /api/cells carries it while the hold lasts', async () => {
+  const w = world(), rig = agentRig(w, 'busy');
+  try {
+    await rig.go().catch(x => x);
+    const view = cellView(rig.db, { remote: remoteOf({ cmd: w.cmd, slots: 1, repos: ['r'] }), total: 2 });
+    assert.equal(view.remoteDownUntil, rig.now() + 300_000);
+    assert.equal(view.remoteDownReason, '[runner] lane=none reason=no account has room');
+  } finally { rig.done(); }
+});
+
+// Each try places the run there again, as the next tick would once the hold ends.
+const holdThere = async rig => { rig.db.kv(`${PLACE}T-1#1`, 'remote'); return rig.go().catch(x => x); };
+const downAlarms = db => db.alarms().filter(a => a.key === 'engine:remote-down');
+
+test('three holds in a row raise one alarm with the reason; a finished step there closes it', async () => {
+  const w = world(), rig = agentRig(w, 'busy');
+  try {
+    for (let i = 0; i < 2; i++) await holdThere(rig);
+    assert.equal(downAlarms(rig.db).length, 0, 'two holds: no alarm yet');
+    await holdThere(rig);
+    assert.equal(downAlarms(rig.db).length, 1, 'the third hold raises the alarm');
+    assert.match(downAlarms(rig.db)[0].text, /took no job 3 times in a row: \[runner\] lane=none reason=no account has room/);
+    await holdThere(rig);
+    assert.deepEqual(downAlarms(rig.db).map(a => a.count), [1], 'a fourth hold raises no second alarm');
+    process.env.FAKE_MODE = 'ok';
+    rig.db.kv(`${PLACE}T-1#1`, 'remote');
+    assert.equal((await rig.go()).result, 'added made-there.txt');
+    assert.equal(downAlarms(rig.db).length, 0, 'a finished step there closes the alarm');
+    assert.equal(rig.db.alarmed(HOLDS).count, 0);
+  } finally { rig.done(); }
+});
+
+test('two holds then a finished step there: no alarm, and the count starts again', async () => {
+  const w = world(), rig = agentRig(w, 'busy');
+  try {
+    for (let i = 0; i < 2; i++) await holdThere(rig);
+    assert.equal(rig.db.alarmed(HOLDS).count, 2);
+    process.env.FAKE_MODE = 'ok';
+    rig.db.kv(`${PLACE}T-1#1`, 'remote');
+    assert.equal((await rig.go()).result, 'added made-there.txt');
+    assert.equal(rig.db.alarmed(HOLDS).count, 0, 'the count is back at 0');
+    process.env.FAKE_MODE = 'busy';
+    await holdThere(rig);
+    assert.equal(downAlarms(rig.db).length, 0, 'one hold after the finished step raises nothing');
   } finally { rig.done(); }
 });
 
