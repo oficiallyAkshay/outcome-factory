@@ -157,6 +157,12 @@ A build whose done report names part of its Done when as not built ("Not built:"
 on the build's line, with "Left undone by" and the build's id, and the build's done comment names each filed ticket before it closes.
 A sentence that only points to the `leftOut` list is no part of its own when the list has entries, and a label the report only
 quotes (a "Not built:" sentence) names no part.
+Two kinds of part are never filed. A part that says only that something still runs ("the job still runs") is no work left
+undone, and a part that says the same as the build's own Done when or title would be a copy of the build. For either, the build
+is asked once to end with `"status":"waiting"`, `"waitsFor":"look-again"` and `"lookIn"` (the minutes to its next look). A build
+that names the part again waits too: its first look is in 30 minutes, and each next one is twice as far, up to a day. The ticket
+stays open, its run holds no slot while it waits, and the same run looks again at that time. So a ticket filed from a part left
+undone never files that part again.
 A build with no repository of its own files the part in the repository of the tickets the part names, one ticket for each
 repository. A part that names none takes the repository the tickets on its Done-when line share; only with no answer there is the
 owner asked.

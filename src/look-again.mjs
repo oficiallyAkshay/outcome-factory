@@ -1,0 +1,31 @@
+// A build whose one open part is that something still runs (a long job, a deploy, a backup) does not close Done with that part
+// filed as a new ticket: its run waits and looks again later, and a waiting run holds no slot (src/router.mjs workingRuns counts
+// running runs only). Live, 2026-12-22: a ticket that watched a job of about 10 hours ended done with "the job still runs" open; the
+// engine closed it and filed that part as a new ticket, and nine minutes later that ticket did the same. Each pass took a slot and an
+// agent, and the outcome showed a done ticket for work that was not done.
+// The build says so with "waitsFor": "look-again" and "lookIn" (minutes to the next look). A build that names such a part as left
+// undone is asked for that wait once; when it names the part again, the engine sets the wait itself, longer at each look.
+import { time, backoff } from './until.mjs';
+
+export const LOOK = 'look-again';
+export const LOOK_MIN_MS = 60_000, LOOK_MAX_MS = 24 * 3600_000, LOOK_BASE_MS = 30 * 60_000;
+
+// A part that says only that something still runs, or has not ended yet.
+const RUNS = /\bstill (?:runs?|running|in progress|going|working|building|deploying|processing|under ?way)\b|\b(?:is|are) (?:still )?(?:running|in progress)\b|\b(?:has|have)(?:n't| not) (?:yet )?(?:finished|ended|completed)\b|\bnot (?:yet )?(?:finished|ended|completed) (?:yet|running)\b/i;
+export const stillRuns = part => RUNS.test(String(part ?? ''));
+
+// The time to the next look: the build's own minutes, kept between a minute and a day; without them, 30 minutes at the first look
+// and twice that at each next one, up to a day.
+export const lookMs = (minutes, n) => (Number.isFinite(minutes) && minutes > 0
+  ? Math.min(LOOK_MAX_MS, Math.max(LOOK_MIN_MS, Math.round(minutes * 60_000))) : backoff(n, LOOK_BASE_MS, LOOK_MAX_MS));
+export const lookUntil = (db, ms) => time(db.now() + ms);
+
+// The instruction the resumed agent reads at the look.
+export const lookCame = l => `It is time for look ${l.n}: you waited for what still ran${l.reason ? ` (${l.reason})` : ''}. Look at it now. When it has ended, finish the work and end done. When it still runs, end with "status":"waiting", "waitsFor":"${LOOK}" and "lookIn": the minutes until the next look.`;
+
+// The send-back of a result that names such a part as left undone. `own`: the parts that say the same as the ticket's own Done when.
+export const LOOK_BACK = (runs, own) => [
+  runs.length && `Your result names as open only that something still runs: ${runs.map(p => `"${p.slice(0, 300)}"`).join('; ')}. That is no part to file as a new ticket: this ticket waits for it.`,
+  own.length && `These open parts say the same as this ticket's own Done when: ${own.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Filed, each would be a copy of this ticket, so the engine files none of them and this ticket stays open.`,
+  `Build what can be built now. When the rest needs time, end with "status":"waiting", "waitsFor":"${LOOK}" and "lookIn": the minutes until it is worth a look again. The engine holds no slot while it waits and starts this ticket again then. Send the whole RESULT line again.`,
+].filter(Boolean).join(' ');
