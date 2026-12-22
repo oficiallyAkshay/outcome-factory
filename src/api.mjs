@@ -5,7 +5,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf } from './router.mjs';
 import { cellView, remoteHold } from './place.mjs';
-import { LIMIT } from './burst.mjs';
+import { LIMIT, closeBurst } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
 import { layoutOf, listed, modeOf, MODES } from './lanes.mjs';
@@ -52,7 +52,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.11.0';
+const API_VERSION = '0.12.0';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -682,6 +682,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       for (const [k, v] of Object.entries(b ?? {})) { if (v === null) db.kvDelete(`${LIMIT}${k}`); else db.kv(`${LIMIT}${k}`, v); }
       const held = agent.remoteSlots.guard ? remoteHold(await machine.remote?.().catch(() => null), agent.remoteSlots.guard, db.now()) : null;
       json(res, 200, cellView(db, { remote: agent.remoteSlots, total: L.total, burst: agent.burst, held }));
+    } },
+    // The owner's off switch for a burst (`outcome-factory burst stop`): the open burst closes and every Railway cell stops now, each
+    // stop confirmed with Railway (adapters/agent/railway.mjs stopNow). Answers { closed, cells: [{ id, gone }] }.
+    { method: 'POST', path: '/api/burst/stop', handler: async ({ res }) => {
+      if (!agent?.burst) throw httpError(409, 'there is no burst block');
+      json(res, 200, agent.cells?.stopNow ? await agent.cells.stopNow(db, 'by hand') : { closed: closeBurst(db, 'by hand'), cells: [] });
     } },
     // What a draft outcome must find before it is filed (scripts/check-filing.mjs --draft): the repository keys of adapters.repos,
     // each work stream's values, the tracker's labels for the team (null: this tracker keeps no team labels), and the machines the

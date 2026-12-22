@@ -16,7 +16,9 @@ import { createController, verdictFiles } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { createMeters } from '../src/meters.mjs';
 import { schedule, noLineStatus } from '../src/router.mjs';
-import { openBurst, burstCount, burstStreak } from '../src/burst.mjs';
+import { openBurst, closeBurst, burstOf, burstCount, burstStreak } from '../src/burst.mjs';
+import { railwayCells } from '../adapters/agent/railway.mjs';
+import { opReader } from '../src/secrets.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { runCanary, runLiveCanary, canaryAfterUpdate, canaryLines } from '../src/proof-canary.mjs';
@@ -33,7 +35,7 @@ import { learn } from '../src/lessons.mjs';
 import { reportsMissing } from '../src/report.mjs';
 import { syncInstructions, flagText } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
-import { exec } from '../adapters/exec.mjs';
+import { exec, runTree } from '../adapters/exec.mjs';
 import { checkBrowser } from '../src/signed-in-browser.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { fileOffTracker } from '../src/off-tracker.mjs';
@@ -152,7 +154,7 @@ const servingApi = async (method, path, body) => {
   return answer;
 };
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof scenarios | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof scenarios | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -470,6 +472,27 @@ const commands = {
     const burstLine = !burstOn ? [] : [shown ? `burst ${shown.state}: ${shown.cells} cells asked, ${shown.running} running, opened ${new Date(shown.openedAt).toISOString()}`
       : `burst: none open, ${burstCount(db)} of ${cfg.adapters.agent.burst.after ?? 5} done remote runs in a row`, `burst streak: ${burst.streak} remote runs in a row ended done`];
     console.log(o.json ? JSON.stringify({ engine, paused: cfg.paused, stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, noLine, ...(tracker && { tracker }), ...(burstOn && { burst }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${total} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...(cfg.paused ? ['paused: no job starts until the pause is lifted'] : []), ...failing, ...faults.map(f => `fault: ${f}`), ...burstLine, ...noLine].join('\n'));
+  },
+  // The owner's off switch for a burst (docs/reference/burst.md): the open burst closes and every Railway cell stops now, a busy one
+  // too, each stop confirmed with Railway. The serving engine does it; with none serving it is done here, and the token is read
+  // from the vault as the engine reads it. Exit 1 when a cell is not confirmed gone.
+  async burst([sub]) {
+    if (sub !== 'stop') return console.log('usage: burst stop');
+    let r;
+    try { r = await toEngine('/api/burst/stop'); } catch (e) { console.error(e.message); process.exit(1); }
+    if (!r) {
+      const cfg = loadConfig(o.config), a = cfg.adapters?.agent, burst = burstOf(a?.burst, 0); // 0: a past endsAt never refuses the stop
+      if (!burst) { console.error('there is no burst block (adapters.agent.burst)'); process.exit(1); }
+      const db = open(cfg.db);
+      try {
+        r = burst.railway ? await railwayCells({ settings: burst.railway, vaults: a.secretVaults ?? [], reader: opReader({ run: runTree }), log: t => console.log(t) }).stopNow(db, 'by hand')
+          : { closed: closeBurst(db, 'by hand'), cells: [] };
+      } finally { db.close(); }
+    }
+    const left = r.cells.filter(c => !c.gone);
+    console.log([r.closed ? 'the burst is closed' : 'no burst was open', `${r.cells.length - left.length} of ${r.cells.length} cell${r.cells.length === 1 ? '' : 's'} confirmed gone by Railway`,
+      ...left.map(c => `cell ${c.id} is NOT confirmed gone: it may still cost money; check the Railway project (the engine asks again on each tick)`)].join('\n'));
+    if (left.length) process.exitCode = 1;
   },
   schema([sub, ...files]) {
     if (sub !== 'check' || !files.length) return console.log('outcome-factory schema check <file...> [--schema config|runbook|workflow|lane|ticket|entry|event]');

@@ -675,6 +675,10 @@ finished step there between them raise one engine alarm (`engine:remote-down`) w
 `{ "remote": 6, "burst": 2 }` (either alone, a whole number of 0 or more; `null` goes back to the settings) sets each limit on its own,
 with no restart, and answers with the cells; a burst limit over `maxCells` answers 400.
 
+`POST /api/burst/stop` is the owner's off switch for a burst ([burst](reference/burst.md)): the open burst closes and every Railway cell
+stops now, a busy one too. It answers `{ closed, cells: [{ id, gone }] }`; `gone` is false for a cell Railway did not confirm gone.
+Without a burst block it answers 409.
+
 `PUT /api/config/slots` with `{ "total": 10, "remote": 4 }` sets the machine total (the config key `slots`) and the remote cells
 (`adapters.agent.remoteSlots.slots`) in one write, and answers `{ "total", "local", "remote" }`. Both are whole numbers, `total`
 at least 1 and `remote` from 0 to `total`; a body that breaks a rule answers 400 with that rule and writes nothing. Remote cells
