@@ -151,7 +151,8 @@ When the repository's own instructions name audit briefs (for example a section 
 - one ticket for what one pull request can hold: group findings by root cause and by the files they change, and split only across repositories or where one must land first;
 - the body says the problem with its evidence command, the cause, the change that removes the root (delete or reuse before you add), and what stays out of scope;
 - its own "Done when" lines can each be checked at merge, one of them by the command that showed the finding;
-- never a second ticket for what an open one covers, and never a new question to the owner that this review would not have asked anyway.
+- never a second ticket for what an open one covers, under this line or any other line of the outcome: two lines that miss for one root cause get one ticket. When an open ticket already covers the cause of a finding, give the finding's ticket `"covered":"<the id of that open ticket>"`: the engine files nothing new and links the line to that ticket. The engine also takes a ticket whose title is a near-copy of an open one as covered;
+- never a new question to the owner that this review would not have asked anyway.
 
 **Evidence.** Every answer that ran an audit carries it, met or more:
 `"audit":{"reviewers":["<who audited what>"],"checks":[{"group":"works","lines":[1,2],"did":"<the command, record or live run>","result":"<what it showed>"}]}`

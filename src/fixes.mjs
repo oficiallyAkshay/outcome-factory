@@ -3,10 +3,13 @@
 //    under, the line it serves, the causes it fixes and the key of one filing. A new fix kind is a new entry, not new code.
 //  - the writer (writeFix): an open fix ticket filed for one of the same causes is reused in place of a copy; else one ticket is filed
 //    through the ticket door (src/child.mjs fileChild), and each cause names it from then on.
+//  - one cause, one ticket (coveredBy, linkLine): a proof miss and an outcome review compare a new fix with every open build ticket of
+//    the whole outcome, not only of its own Done-when line. One that already covers the cause takes the line, and nothing new is filed.
 // Not here: the watcher's Fix-or-skip question, a revert, the owner's approved picks, and a runbook's own filing step (src/workflows.mjs).
 import { fileChild } from './child.mjs';
-import { OWED_INTENT } from './stage.mjs';
+import { OWED_INTENT, withKey } from './stage.mjs';
 import { ended as done } from './board-facts.mjs';
+import { lockOf } from './proof-typed.mjs';
 
 const lineId = l => l.key ?? `#${l.line}`;
 // A fix ticket that ended, unless the engine opened it again and the tracker has not taken that yet.
@@ -73,4 +76,54 @@ export async function writeFix(db, adapters, kind, facts, index = FIXES) {
     job: adapters.tracker?.defaultJob ?? 'build', line: e.line(facts) ?? null, ...(repo ? { repo } : {}) });
   db.tx(() => { for (const cause of causes) db.kv(cause, id); });
   return { id, reused: false, cause: null };
+}
+
+// ---- One cause, one ticket -----------------------------------------------------------------------------------------------
+// Two Done-when lines can miss for one cause. The fix of the second line is then a near-copy of the open fix of the first, filed
+// under another line (seen 2026-12-22: two such pairs were filed and all four built).
+const SMALL = new Set(['the', 'and', 'for', 'with', 'that', 'this', 'its', 'fix', 'from', 'into', 'two']);
+// The words of a title that say what it is about: no line key, no small word; a number always counts.
+export const titleWords = title => new Set(withKey(title, null).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(w => /\d/.test(w) || (w.length > 2 && !SMALL.has(w))));
+// At least this share of the words of two titles together is in both, and each has at least MIN_WORDS: one is a near-copy of the other.
+export const NEAR = 0.7, MIN_WORDS = 3;
+// Two titles that name other numbers (a round, a count) are other work, whatever else they share.
+export function nearCopy(a, b) {
+  const x = titleWords(a), y = titleWords(b), both = [...x].filter(w => y.has(w)).length, apart = [...x, ...y].filter(w => /\d/.test(w) && !(x.has(w) && y.has(w)));
+  return x.size >= MIN_WORDS && y.size >= MIN_WORDS && !apart.length && both / (x.size + y.size - both) >= NEAR;
+}
+
+// The open build tickets of the whole outcome, at any depth: { id, title, repo, lines }. lines: the Done-when lines of `outcome` each
+// serves (its own, or those of the child of the outcome it sits under).
+export function openIn(db, outcome) {
+  const out = [], walk = (id, lines, seen) => {
+    for (const t of db.children(id)) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      const on = lines ?? [t.line].flat().filter(n => n != null);
+      if (lockOf([{ ...t, line: 0 }], 0).locked) out.push({ id: t.id, title: t.title ?? '', repo: t.repo ?? null, lines: on });
+      walk(t.id, on, seen);
+    }
+  };
+  walk(outcome, null, new Set([outcome]));
+  return out;
+}
+
+// The open build ticket of the outcome that already covers the cause of a new fix, or null. The session's own word comes first
+// (`covered`: the id of an open ticket of the outcome; any other id is not taken), then a near-copy by title. A ticket of another
+// repository is other work.
+export function coveredBy(db, outcome, { title, covered = null, repo = null } = {}) {
+  const open = openIn(db, outcome);
+  const named = typeof covered === 'string' ? open.find(t => t.id.toUpperCase() === covered.trim().toUpperCase()) : null;
+  return (named ?? open.find(t => !(repo && t.repo && t.repo !== repo) && nearCopy(t.title, title)))?.id ?? null;
+}
+
+// Link Done-when line `line` of `outcome` to open ticket `id`: the ticket serves the line too, so the line waits for it. A ticket
+// deeper in the outcome links through the child of the outcome it sits under. Returns the ticket that took the line, or null.
+export function linkLine(db, outcome, id, line) {
+  let t = db.ticket(id);
+  for (let n = 0; t && t.parent !== outcome && n++ < 50;) t = t.parent ? db.ticket(t.parent) : null;
+  if (!t) return null;
+  const lines = [t.line].flat().filter(n => n != null);
+  if (!lines.includes(line)) db.setLine(t.id, [...lines, line]);
+  return t.id;
 }
