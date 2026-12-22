@@ -1,0 +1,152 @@
+// The stop rules of the burst cells (adapters/agent/railway.mjs), checked on each tick: idle cells, endsAt, the cost cap, a cell
+// Railway does not confirm gone, and a cell that dies with a run. Cells are on demand, and never more than maxCells at once.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { railwayCells } from '../adapters/agent/railway.mjs';
+import { burstCells, takeCell, placeRun, farLost } from '../src/place.mjs';
+import { openBurst, WANT, LIMIT } from '../src/burst.mjs';
+import { remoteOf, PLACE, DOWN } from '../adapters/agent/remote.mjs';
+import { standIn, world, TOKEN, RAILWAY } from './fixtures/railway-stand-in.mjs';
+
+const MIN = 60_000;
+const provider = s => railwayCells({ settings: { ...RAILWAY, api: s.url }, vaults: ['Builds'], reader: async () => TOKEN });
+// Starts `n` cells and ticks once more so they read up.
+async function started(w, p, n) {
+  w.db.kv(WANT, n);
+  await p.tick(w.db, w.burst);
+  w.tick(30_000);
+  await p.tick(w.db, w.burst);
+  w.db.kv(WANT, 0);
+}
+function busy(db, id, ticket) {
+  db.upsertTicket({ id: ticket, source: 'test', job: 'build', repo: 'priv' });
+  assert.ok(db.startRun({ id, ticket, job: 'build', lane: 'x', owner: 'me' }));
+  assert.ok(takeCell(db, id));
+}
+
+test('an idle cell stops after idleMinutes; all stop at endsAt', async () => {
+  const s = await standIn();
+  try {
+    const w = world({ idleMinutes: 20, endsAt: '2026-12-22T14:00:00Z' }), p = provider(s);
+    await started(w, p, 2);
+    busy(w.db, 'B1#1', 'B1');
+    w.tick(19 * MIN);
+    await p.tick(w.db, w.burst);
+    assert.equal(burstCells(w.db).length, 2, 'not yet idle 20 minutes');
+    w.tick(2 * MIN);
+    await p.tick(w.db, w.burst);
+    assert.deepEqual(burstCells(w.db).map(c => c.run), ['B1#1'], 'the idle cell stopped; the busy one stays');
+    assert.equal(s.services.size, 1, 'and Railway removed it');
+    // On demand: work waits again in the same burst, and a cell starts again.
+    w.db.kv(WANT, 1);
+    await p.tick(w.db, w.burst);
+    assert.equal(s.ops('cellStart'), 3);
+    // endsAt: every cell stops, the busy one too, and the burst closes.
+    w.tick(2 * 60 * MIN);
+    await p.tick(w.db, w.burst);
+    assert.equal(s.services.size, 0);
+    assert.deepEqual(burstCells(w.db), []);
+    assert.equal(openBurst(w.db), null);
+    // With nothing running or waiting, no instance stays up and none starts.
+    w.db.kv(WANT, 3);
+    await p.tick(w.db, w.burst);
+    assert.equal(s.services.size, 0);
+  } finally { await s.close(); }
+});
+
+test('the burst stops when the cost passes maxDollarsPerHour', async () => {
+  const s = await standIn();
+  try {
+    // 4 cells at $0.50 a cell-hour: $2.00 an hour, so the $1.00 cap passes after 30 minutes.
+    const w = world({ dollarsPerCellHour: 0.5, maxDollarsPerHour: 1, idleMinutes: 600 }), p = provider(s);
+    await started(w, p, 4);
+    w.tick(25 * MIN);
+    await p.tick(w.db, w.burst);
+    assert.equal(s.services.size, 4, '$0.83 so far: the burst goes on');
+    w.tick(10 * MIN);
+    await p.tick(w.db, w.burst);
+    assert.equal(s.services.size, 0, 'past $1.00: every cell stops');
+    assert.equal(openBurst(w.db), null, 'and the burst closes');
+  } finally { await s.close(); }
+});
+
+test('a cell Railway does not confirm gone raises one alarm', async () => {
+  const s = await standIn();
+  try {
+    const w = world({ idleMinutes: 5 }), p = provider(s);
+    await started(w, p, 1);
+    s.keep = true; // Railway answers the delete, but the instance stays
+    w.tick(6 * MIN);
+    await p.tick(w.db, w.burst);
+    await p.tick(w.db, w.burst);
+    await p.tick(w.db, w.burst);
+    const alarms = w.db.alarms().filter(a => a.key.startsWith('burst:leak:'));
+    assert.equal(alarms.length, 1);
+    assert.equal(alarms[0].count, 1, 'one alarm, not one a tick');
+    assert.match(alarms[0].text, /did not confirm that the burst cell svc-1 is gone/);
+    assert.ok(s.ops('cellStop') >= 3, 'the stop is asked again on each tick');
+    // A leaked cell counts against maxCells and is never a slot.
+    assert.equal(burstCells(w.db)[0].state, 'leaked');
+    s.keep = false;
+    await p.tick(w.db, w.burst);
+    assert.deepEqual(burstCells(w.db), []);
+    assert.equal(w.db.alarms().filter(a => a.key.startsWith('burst:leak:')).length, 0, 'gone at last: the alarm clears');
+  } finally { await s.close(); }
+});
+
+test('a cell that dies with a run puts the run back in the queue', async () => {
+  const s = await standIn();
+  try {
+    const w = world(), p = provider(s), remote = remoteOf({ cmd: ['runner'], slots: 1, repos: ['priv'] });
+    await started(w, p, 2);
+    busy(w.db, 'B1#1', 'B1');
+    const dead = w.db.kv(`${PLACE}B1#1`).slice('burst:'.length);
+    s.services.get(dead).status = 'CRASHED';
+    await p.tick(w.db, w.burst);
+    assert.equal(w.db.kv(`${PLACE}B1#1`), null, 'the run lost its place');
+    assert.ok(!burstCells(w.db).some(c => c.id === dead), 'the dead cell is removed and never used again');
+    // The step's fault, whatever it is, becomes the remote requeue the controller places again.
+    const back = farLost(w.db, 'B1#1', new Error('the job runner lost its host'), 300);
+    assert.equal(back.remote, true);
+    assert.equal(back.kind, 'transient');
+    assert.match(back.message, new RegExp(`burst cell ${dead} went down while it held the run`));
+    // Placed again: the production slot first, then the other cell; the dead one is gone.
+    w.db.upsertTicket({ id: 'R1', source: 'test', job: 'build', repo: 'priv' });
+    w.db.startRun({ id: 'R1#1', ticket: 'R1', job: 'build', lane: 'x', owner: 'me' });
+    w.db.kv(`${PLACE}R1#1`, 'remote');
+    assert.equal(placeRun(w.db, w.db.ticket('B1'), { remote, total: 2 }), 'burst');
+    assert.ok(takeCell(w.db, 'B1#1'));
+    assert.notEqual(w.db.kv(`${PLACE}B1#1`), `burst:${dead}`);
+    // A step fault on a cell that is still up is the step's own: no requeue.
+    assert.equal(farLost(w.db, 'B1#1', new Error('the model call failed'), 300), null);
+    // A cell that did not take the job: the run goes back too, the cell is not used again, and the production host stays open.
+    const cell = w.db.kv(`${PLACE}B1#1`).slice('burst:'.length);
+    const refused = farLost(w.db, 'B1#1', Object.assign(new Error('the other machine took no job'), { remoteDown: true }), 300);
+    assert.equal(refused.remote, true);
+    assert.equal(burstCells(w.db).find(c => c.id === cell).state, 'dead');
+    assert.equal(w.db.kv(DOWN), null);
+    await p.tick(w.db, w.burst);
+    assert.ok(!burstCells(w.db).some(c => c.id === cell), 'and it is removed on the next tick');
+  } finally { await s.close(); }
+});
+
+test('the burst never asks for more than maxCells instances at once', async () => {
+  const s = await standIn();
+  try {
+    const w = world({ cells: 3, maxCells: 4 }), p = provider(s);
+    w.db.kv(`${LIMIT}burst`, 9); // a limit above maxCells
+    w.db.kv(WANT, 10);
+    await p.tick(w.db, w.burst);
+    await p.tick(w.db, w.burst);
+    assert.equal(s.ops('cellStart'), 4);
+    // A cell not confirmed gone still counts: no fifth starts in its place.
+    s.keep = true;
+    w.db.kv(`${LIMIT}burst`, 3);
+    w.tick(30_000);
+    await p.tick(w.db, w.burst);
+    w.db.kv(`${LIMIT}burst`, 4);
+    await p.tick(w.db, w.burst);
+    assert.equal(s.ops('cellStart'), 4);
+    assert.equal(s.services.size, 4);
+  } finally { await s.close(); }
+});

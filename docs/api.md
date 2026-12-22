@@ -648,7 +648,17 @@ nothing until it has a slot again.
 holds its `run`, `ticket`, `title`, `repo`, `lane` and the `step` that runs now. Without remote slots (`adapters.agent.remoteSlots`)
 `remote` is empty and `local` has one cell for each slot. `remoteDownUntil` is set while no run is placed on the other machine,
 because its last job was not taken. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
-`state`), or `null` when none is open.
+`state`), or `null` when none is open, `burstCells` is the third row (each Railway cell that is `up` or `starting`, with its `run` or
+`null` when free), and `limits` gives the cell limit of each source now (`remote`, `burst`) and `maxCells`. `PUT /api/cells/limits` with
+`{ "remote": 6, "burst": 2 }` (either alone, a whole number of 0 or more; `null` goes back to the settings) sets each limit on its own,
+with no restart, and answers with the cells; a burst limit over `maxCells` answers 400.
+
+`PUT /api/config/slots` with `{ "total": 10, "remote": 4 }` sets the machine total (the config key `slots`) and the remote cells
+(`adapters.agent.remoteSlots.slots`) in one write, and answers `{ "total", "local", "remote" }`. Both are whole numbers, `total`
+at least 1 and `remote` from 0 to `total`; a body that breaks a rule answers 400 with that rule and writes nothing. Remote cells
+with no `adapters.agent.remoteSlots` in the config, or a total the lanes' own slots do not add up to (only lanes by label share
+the machine total), answer 409 with the reason. The placing rule and `GET /api/cells` take the counts at once, with no restart. A
+lower remote count stops no run on the other machine: no new run goes there until fewer run than the count.
 
 `PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in, as the config
 key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It

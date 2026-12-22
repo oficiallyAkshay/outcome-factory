@@ -415,7 +415,7 @@ const commands = {
     sched.interval(() => { try { faults.watch(b.db, b.cfg).catch(() => {}); } catch (e) { console.error(`fault watch: ${e.message}`); } }, 60_000).unref(); // loop, stuck run, idle engine
     sched.own(watchConfig(o.config, next => { // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
       const follow = !restartKeys(b.pinned, next, ['boot']).length;
-      if (follow) { b.proc.config = pinConfig(o.config, next.text).path; b.pinned = next; if (b.setRepos?.(next.adapters?.repos)) filingHooks(next.adapters.repos); b.adapters.tracker?.setStates?.(next.adapters?.tracker?.states); } // the repository list is live: the controller takes it with the pin
+      if (follow) { b.proc.config = pinConfig(o.config, next.text).path; b.pinned = next; if (b.setRepos?.(next.adapters?.repos)) filingHooks(next.adapters.repos); b.adapters.agent?.setRemote?.(next.adapters?.agent?.remoteSlots); b.adapters.tracker?.setStates?.(next.adapters?.tracker?.states); } // the repository list is live: the controller takes it with the pin
       const cfg = b.cfg = bootView(b.pinned, next);
       restartNeeded(b.db, restartKeys(b.booted, next)); // the board shows each key that waits for a restart
       prunePins(o.config, [b.proc.config]); b.ctl.configure(cfg); api.configure(cfg); moveLists(b.db, next); }, m => console.log(new Date().toISOString(), m), { validate: next => [...checkConfig(next, { code: b.code, waits: b.waits }), ...droppedRepos(b.repos, next.adapters?.repos, b.db.openRepos())], settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));

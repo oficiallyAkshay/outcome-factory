@@ -24,7 +24,7 @@ const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never
 const proof = session => ({ sessionId: session, turns: 2 });
 
 // Open outcomes (each with both proof lines, every line's build ticket done), and an agent whose answer `answer` gives.
-function world({ ids = ['G'], slots = 2, answer, hold = false, proofs = PROOFS, lines = LINES } = {}) {
+function world({ ids = ['G'], slots = 2, answer, hold = false, proofs = PROOFS, lines = LINES, mode = 'live' } = {}) {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
   for (const id of ids) { db.upsertTicket({ id, source: 's', job: 'review', intent: 'open', title: `Goal ${id}`, body: lines }); proofs.forEach((p, i) => db.setTypedProof(id, i + 1, p)); filed(db, id); }
@@ -39,7 +39,7 @@ function world({ ids = ['G'], slots = 2, answer, hold = false, proofs = PROOFS, 
   };
   const { code, waits } = builtins(adapters);
   const said = [];
-  const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots }], slots: Math.max(slots, 1), runbooks: { [PROOF_JOB]: structuredClone(PROOF_RUNBOOK), review: REVIEW }, code, waits: { ...waits, never: async () => false }, adapters, log: t => said.push(t) });
+  const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots, mode }], slots: Math.max(slots, 1), runbooks: { [PROOF_JOB]: structuredClone(PROOF_RUNBOOK), review: REVIEW }, code, waits: { ...waits, never: async () => false }, adapters, log: t => said.push(t) });
   const pass = async (n = 3) => { for (let i = 0; i < n; i++) { await c.tick(); if (!hold) await c.settle(); } };
   return { db, clock, c, calls, waiting, said, pass };
 }
@@ -90,6 +90,15 @@ test('a paused work stream starts nothing, and each due proof gets the check-in 
   for (const n of [1, 2]) assert.deepEqual(w.db.checkIns('G', n).map(x => x.skipped), ['stream paused']);
   assert.deepEqual(dueProofs(w.db), [], 'the check ended');
   assert.ok(w.said.some(t => /G proof check skipped: its work stream is paused/.test(t)));
+});
+
+test('a paused work stream with slots still reads its proofs', async () => {
+  const w = world({ mode: 'off', answer: read({ 1: 1, 2: 0 }) });
+  await w.pass();
+  w.clock.now = T0 + HOUR;
+  await w.pass();
+  assert.equal(checks(w.db).length, 1, 'the check runs');
+  assert.equal(w.db.checkIns('G', 2)[0].value, 0);
 });
 
 test('a full work stream keeps the check in its queue, and it starts when a slot frees', async () => {

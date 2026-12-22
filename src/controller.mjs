@@ -12,8 +12,8 @@ import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
-import { placeRun, roomHere, cells } from './place.mjs';
-import { burstTick, FAR } from './burst.mjs';
+import { placeRun, roomHere, cells, takeCell, burstOk, limitOf, longestAgentMs } from './place.mjs';
+import { burstTick, openBurst, FAR, WANT } from './burst.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
@@ -382,7 +382,7 @@ export function createController(db, cfg) {
     const at = cellsOf();
     if (!at.remote) return;
     const c = cells(db);
-    log(`${r.id} resumes from ${from} ${c.remote.some(x => x.id === r.id) ? 'remote' : 'local'}: ${c.local.length} of ${Math.max(0, at.total - at.remote.slots)} local cells, ${c.remote.length} of ${at.remote.slots} remote`);
+    log(`${r.id} resumes from ${from} ${c.remote.some(x => x.id === r.id) ? 'remote' : c.burst.some(x => x.id === r.id) ? 'burst' : 'local'}: ${c.local.length} of ${Math.max(0, at.total - at.remote.slots)} local cells, ${c.remote.length} of ${at.remote.slots} remote`);
   }
 
   // May this ticket's work move now (router.mayMove)? One question for the resume of a waiting run and the stop of a running one.
@@ -638,6 +638,7 @@ export function createController(db, cfg) {
       if (said?.text !== text) db.alarm({ key: 'engine:outage', text });
     } else if (said) db.clearAlarm('engine:outage');
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it (its words are the pause reason)
+    let wanted = 0; // the runs and tickets that wait for a cell and may take a burst cell: the cells to start (adapters/agent/railway.mjs)
     const heldRepos = new Set(); // a run held on a git fault in its own clone holds new starts in that repository only
     const dead = new Map(); // run id -> [ticket, why]: a run to go on that no plan will ever pick
     for (const r of db.runsIn('waiting')) {
@@ -650,10 +651,13 @@ export function createController(db, cfg) {
       if (!ended(r, held) || !mayGo(r, held, dead)) continue;
       // A run whose job the other machine did not take has no place (adapters/agent/cli.mjs): it is placed again, there or in a
       // free local cell, and waits while neither has room.
-      const again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, db.ticket(r.ticket) ?? { id: r.ticket }, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total }) : 'kept';
-      if (!again || (again === 'kept' && !localCell(r, held))) continue;
+      const who = db.ticket(r.ticket) ?? { id: r.ticket };
+      const again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, who, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r) }) : 'kept';
+      if (!again) { if (burstOk(db, who, adapters.agent?.remoteSlots, longestOf(r))) wanted++; continue; }
+      if (again === 'kept' && !localCell(r, held)) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
       if (again === 'remote') { db.kv(`${PLACE}${r.id}`, 'remote'); if (adapters.agent?.burst) db.kv(`${FAR}${r.id}`, 1); }
+      if (again === 'burst') takeCell(db, r.id);
       saidResume(r, 'waiting');
       launch(r.id); started++;
     }
@@ -687,21 +691,29 @@ export function createController(db, cfg) {
     try { started += startProofChecks(load?.busy || !!room || outage); } catch (e) { log(`proof checks not started: ${e.message ?? e}`); }
     // Runs that ended done on the other machine, in a row, open a burst of more cells (src/burst.mjs).
     try { burstTick(db, adapters.agent?.burst); } catch (e) { log(`burst not counted: ${e.message ?? e}`); }
-    const picks = schedule(db, heated(layoutOf(lanes, slots, pools)), { busy: load?.busy || !!room || outage, held: heldRepos });
+    // The burst's Railway cells start, stop and go down on demand (adapters/agent/railway.mjs).
+    if (adapters.agent?.cells) { try { await bound(adapters.agent.cells.tick(db, adapters.agent.burst)); } catch (e) { log(`burst cells not checked: ${e.message ?? e}`); } }
+    // An open burst adds its cells to the machine total the picks fill (not heat-capped: they run on Railway); a pick no cell takes
+    // waits and is counted, so a cell starts for it (adapters/agent/railway.mjs).
+    const B = adapters.agent?.burst && adapters.agent?.cells && openBurst(db) ? adapters.agent.burst : null, hot = heated(layoutOf(lanes, slots, pools));
+    const picks = schedule(db, B ? { ...hot, total: hot.total + Math.min(B.maxCells, limitOf(db, 'burst', B.cells)) } : hot, { busy: load?.busy || !!room || outage, held: heldRepos });
     for (const { ticket, lane } of picks) {
       // With remote slots on, the run takes a cell: on the other machine, or here; with no free cell of its kind it waits (src/place.mjs).
-      const where = placeRun(db, ticket, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total });
-      if (!where) continue;
+      const longestMs = longestAgentMs(runbookOf(ticket.job), adapters.agent?.limitMs);
+      const where = placeRun(db, ticket, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total, longestMs });
+      if (!where) { if (burstOk(db, ticket, adapters.agent?.remoteSlots, longestMs)) wanted++; continue; }
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job) })) return false;
         if (where === 'remote') { db.kv(`${PLACE}${runId}`, 'remote'); if (adapters.agent?.burst) db.kv(`${FAR}${runId}`, 1); }
+        if (where === 'burst') takeCell(db, runId); // placeRun saw the cell free, in this same pass
         db.upsertTicket({ id: ticket.id, source: ticket.source, lane });
         return true;
       });
       if (!began) continue;
       launch(runId); started++;
     }
+    if (adapters.agent?.burst) db.kv(WANT, wanted);
     if (!(load?.busy || room || outage)) started += startFiling() + startReports();
     await sweep();
     return started;
@@ -779,15 +791,20 @@ export function createController(db, cfg) {
       const t = db.ticket(d.outcome);
       if (d.run) { if (!OPEN_RUN.includes(db.run(d.run)?.state)) checkEnded(db, d.outcome); continue; }
       if (!t || t.intent !== 'open') { checkEnded(db, d.outcome); continue; }
-      if ((paused ??= pausedLanes())(t)) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
+      // A paused stream still has its proofs read, quietly: no why step runs, so nothing is filed for it (owner, 2026-12-22).
+      // Only a stream with no slot at all reads nothing.
+      const quiet = (paused ??= pausedLanes())(t);
       if (busy) continue;
       B ??= board(db, L); used ??= usage(db, L, B); room ??= L.total - Object.values(used).reduce((a, x) => a + x, 0);
-      const lane = B.route(t) ?? t.lane ?? null, cap = [...L.lanes, ...L.pools].find(x => x.id === lane)?.slots;
-      if (lane != null && (room + (clocked(d) ? set.total - L.total : 0) <= 0 || (used[lane] ?? 0) >= (cap ?? 0))) continue;
+      // A paused stream is not among the live ones: its own slots and the whole total bound its quiet reads.
+      const full = quiet ? layoutOf(lanes, slots, pools) : null, of = full ?? L;
+      const lane = B.route(t) ?? (full ? board(db, full).route(t) : null) ?? t.lane ?? null, cap = [...of.lanes, ...of.pools].find(x => x.id === lane)?.slots;
+      if (lane != null && cap === 0) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
+      if (lane != null && (room + (quiet ? full.total - L.total : clocked(d) ? set.total - L.total : 0) <= 0 || (used[lane] ?? 0) >= (cap ?? 0))) continue;
       const runId = `${d.outcome}#proof-${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: d.outcome, job: PROOF_JOB, lane, ttl, owner, runbook: runbookOf(PROOF_JOB) })) return false;
-        checkStarted(db, d.outcome, runId);
+        checkStarted(db, d.outcome, runId, { quiet });
         return true;
       });
       if (!began) continue;
@@ -865,6 +882,8 @@ export function createController(db, cfg) {
 
   // The runbook a new run keeps. One that cannot load is not kept: the job meets the same fault and the start-fail count handles it.
   function runbookOf(job) { try { return bundleOf(runbooks, job); } catch { return undefined; } }
+  // The longest agent step of a run that goes on: the runbook it started with (src/place.mjs longestAgentMs).
+  function longestOf(r) { let rb; try { rb = db.runbookOf(r.id) ?? runbookOf(r.job); } catch {} return longestAgentMs(rb, adapters.agent?.limitMs); }
 
   // How long until the next deadline falls due (ms, 0 = now), or null when none is pending. The caller arms one timer for it
   // after every tick, so no deadline waits for a slow poll.

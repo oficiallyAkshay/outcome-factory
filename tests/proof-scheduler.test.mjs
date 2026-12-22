@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { githubHook } from '../adapters/github.mjs';
-import { scheduleProofs, dueProofs, checkEnded, proofClockDue, typedEvent, triggerOf, clockAt } from '../src/proof-schedule.mjs';
+import { scheduleProofs, dueProofs, checkEnded, proofClockDue, typedEvent, triggerOf, clockAt, clockDue, FIRST_CLOCK, MAX_GAP } from '../src/proof-schedule.mjs';
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 10, 12);
 // A trigger written short: "Clock every 2 hours", "Event pr-merged" or "Event proof-met:<line key>", as its typed trigger.
@@ -71,24 +71,40 @@ test('a clock is counted from the unlock, and the timer wakes for the earliest d
   db.upsertTicket({ id: 'G-1', source: 's', parent: 'G', line: 1, job: 'build', title: 'Build line 1', intent: 'closed' });
   pass();
   const unlock = clock.now;
-  assert.equal(proofClockDue(db, clock.now), unlock + 2 * HOUR, 'two hours after the unlock, not after the outcome began');
-  clock.now = unlock + 2 * HOUR - 1;
+  assert.equal(proofClockDue(db, clock.now), unlock + FIRST_CLOCK, 'the first reading comes soon after the unlock, not after the outcome began');
+  clock.now = unlock + FIRST_CLOCK - 1;
   assert.deepEqual(pass(), []);
-  clock.now = unlock + 2 * HOUR;
+  clock.now = unlock + FIRST_CLOCK;
   assert.deepEqual(pass(), [[1]]);
   assert.equal(proofClockDue(db, clock.now), null, 'a pending check arms no timer');
   checkEnded(db, 'G');
-  assert.equal(proofClockDue(db, clock.now), unlock + 4 * HOUR);
+  assert.equal(proofClockDue(db, clock.now), unlock + 2 * HOUR, 'then on its own 2 hour clock');
+});
+
+test('the extra hourly readings leave a slow clock its own time', () => {
+  const { db, clock, pass } = install(['Clock every 12 hours']);
+  pass();
+  const seen = [];
+  for (let i = 0; i < 360; i++) { clock.now += 5 * MIN; if (pass().length) { seen.push([(clock.now - T0) / MIN, !!dueProofs(db)[0].extra]); checkEnded(db, 'G'); } }
+  assert.deepEqual(seen.filter(([, extra]) => !extra).map(([at]) => at), [720, 1440], 'at its own times, counted from the unlock');
+  assert.ok(seen.some(([, extra]) => extra));
+});
+
+test('no clock proof waits longer than the longest gap', () => {
+  const daily = { every: 1, unit: 'day', at: '09:00', day: null };
+  assert.equal(clockDue(daily, T0, T0 + MIN), T0 + MIN + MAX_GAP);
+  assert.equal(clockDue({ every: 2, unit: 'minute', at: null, day: null }, T0, T0 + 5 * MIN), T0 + 6 * MIN, 'a faster clock keeps its own times');
+  assert.equal(clockDue(daily, T0), T0 + FIRST_CLOCK, 'never checked: read soon');
 });
 
 test('the controller\'s timer wakes for the earliest due clock', async () => {
   const { db, clock } = install(['Clock every 3 hours', 'Clock every 1 hours']);
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks: {}, adapters: {} });
   await c.tick(); await c.settle();
-  assert.equal(c.nextDue(), HOUR);
-  clock.now += HOUR;
+  assert.equal(c.nextDue(), FIRST_CLOCK, 'the slow clock is read soon after its unlock');
+  clock.now += FIRST_CLOCK;
   await c.tick(); await c.settle();
-  assert.deepEqual(dueProofs(db), [{ outcome: 'G', at: T0 + HOUR, lines: [2] }]);
+  assert.deepEqual(dueProofs(db), [{ outcome: 'G', at: T0 + FIRST_CLOCK, lines: [1], extra: [1] }]);
 });
 
 test('a locked proof is never due, by clock or by event', () => {

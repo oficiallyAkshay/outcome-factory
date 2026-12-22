@@ -14,7 +14,9 @@ import { jira } from '../adapters/tracker/jira.mjs';
 import { github, visibilities, lender } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize } from './screen.mjs';
-import { mask } from './secrets.mjs';
+import { mask, opReader } from './secrets.mjs';
+import { railwayCells } from '../adapters/agent/railway.mjs';
+import { runTree } from '../adapters/exec.mjs';
 import { cleared, settleMergeAsks, settleRepicks, settleClosedAsks, settleScreenAsks } from './questions.mjs';
 import { backfillPickLabels, mendCutPicks, reaskForPairs, backfillBodies } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
@@ -64,6 +66,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   // adapters.github.readToken: a pool lends the token the REST reads go with (adapters/github.mjs lender); one for this process.
   const lend = a.github?.readToken ? lender(a.github.readToken) : null;
   const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }) };
+  const burst = burstOf(a.agent?.burst);
   const adapters = {
     tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: names }), ...a.tracker })
       : a.tracker?.kind === 'github-issues' ? githubIssues({ ...(a.repos && { repos: names }), ...a.tracker })
@@ -71,7 +74,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
       : (!a.tracker || a.tracker.kind === 'local') && db ? local({ db, gateTitles: a.tracker?.gateTitles ?? [], ...(a.tracker?.parentJob && { parentJob: a.tracker.parentJob }), ...(a.tracker?.defaultJob && { defaultJob: a.tracker.defaultJob }) }) : null,
     github: github({ ...(a.github ?? {}), ...where, limits: lim }),
     // adapters.agent.burst is checked here, at start: a bad value stops the start and names its field (src/burst.mjs).
-    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg), { burst: burstOf(a.agent?.burst) }),
+    // With burst.railway, the burst's cells are Railway instances (adapters/agent/railway.mjs); the token is read from the vault.
+    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree }), log: t => console.log(t) }) }),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow })) : null,
     githubFor: a.repos ? (t => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow }); }) : null,
@@ -264,10 +268,21 @@ export function routedAgent(repos, cfg) {
     if (!r) throw new Error(`no repo ${name ?? '(none)'} in adapters.repos`);
     return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined }));
   };
+  let far = remoteOf(cfg.remoteSlots);
   return {
     name: cfg.preset ?? 'claude-code',
     branchPrefix: cfg.branchPrefix,
-    remoteSlots: remoteOf(cfg.remoteSlots),
+    get remoteSlots() { return far; },
+    // A reload that changes adapters.agent.remoteSlots (slots, repos, home): placement reads the new settings at once, and each
+    // repository's agent is made anew at its next step. A run already on the other machine keeps its place: a lower count stops
+    // nothing, the cells empty as runs end. True when they changed.
+    setRemote: r => {
+      if (JSON.stringify(r ?? null) === JSON.stringify(cfg.remoteSlots ?? null)) return false;
+      cfg = { ...cfg, remoteSlots: r ?? undefined };
+      far = remoteOf(r);
+      for (const n of Object.keys(made)) delete made[n];
+      return true;
+    },
     forget: names => { for (const n of names) delete made[n]; }, // a repository whose entry changed gets a new agent at its next run
     run: async ctx => forRepo(ctx.ticket?.repo).run(ctx),
     dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),

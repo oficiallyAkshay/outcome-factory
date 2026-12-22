@@ -1,6 +1,7 @@
 // Remote slots: an agent step that runs on another machine through one command the person plugs in (adapters.agent.remoteSlots).
 // The command is a job runner with this shape (poolshark's `run --repo --branch` is one):
-//   <cmd...> run --kind judgment --repo <name> --branch <branch> --timeout <minutes> [--permission-mode <mode>] [--model <id>] [--caller <id>]
+//   <cmd...> run --kind judgment --repo <name> --branch <branch> --timeout <minutes> [--permission-mode <mode>] [--model <id>] [--caller <id>] [--host <address>]
+//     --host: a burst cell's address (adapters/agent/railway.mjs): the job runs on that cell, not on the production host.
 //     the prompt on stdin, the agent's answer on stdout. It works in its own fresh checkout of <branch> and pushes only that branch:
 //     a brief that names a push to any other branch is a call it does not accept.
 //     Exit 0: done. Exit 2, 3 or 10: the job was not taken (a call the command does not accept, no room or no reach, a refusal).
@@ -112,12 +113,12 @@ setInterval(() => {
 // step may run anywhere), `aborted` or `timedOut` when it was stopped here (the job there is cancelled), else with the fault.
 // cwd: the run's worktree, a clone of the repository (a runner may read the repository and its remote from it).
 // onNote(line): each line the command says while it waits (queued, running), for the card.
-export function remoteCall({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, signal, onNote, env = process.env, grace = 3 * 60_000, spawner = spawn }) {
+export function remoteCall({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, host, signal, onNote, env = process.env, grace = 3 * 60_000, spawner = spawn }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = Math.max(1, Math.min(timeoutMin, Math.ceil((timeoutMs || timeoutMin * 60_000) / 60_000)));
     const args = [...cmd.slice(1), 'run', '--kind', 'judgment', '--repo', repo, '--branch', branch, '--timeout', String(minutes),
-      ...(permissionMode ? ['--permission-mode', permissionMode] : []), ...(model ? ['--model', String(model)] : []), ...(caller ? ['--caller', caller] : [])];
+      ...(permissionMode ? ['--permission-mode', permissionMode] : []), ...(model ? ['--model', String(model)] : []), ...(caller ? ['--caller', caller] : []), ...(host ? ['--host', host] : [])];
     // Not the job's tag: the job's end must not kill the command before the guard has cancelled the job there.
     const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
     const dir = mkdtempSync(join(tmpdir(), 'of-remote-')), idFile = join(dir, 'job');

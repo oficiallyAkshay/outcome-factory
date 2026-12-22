@@ -9,7 +9,7 @@ import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
-import { remoteOf, remoteCall, remoteNote, homeNote, picturesCommit, liftPictures, PLACE, DOWN, HERE } from './remote.mjs';
+import { remoteOf, remoteCall, remoteNote, homeNote, picturesCommit, liftPictures, PLACE, HERE } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
@@ -17,6 +17,7 @@ import { homedir } from 'node:os';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
+import { burstCells, farLost } from './cells.mjs';
 import { browserEnv } from '../../src/signed-in-browser.mjs';
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
 
@@ -117,14 +118,16 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}) }) : null;
 
   // Remote slots (./remote.mjs): the settings. The repository's name on the other machine is the last part of its remote's address.
-  const far = remoteOf(cfg.remoteSlots);
+  // A config reload sets them again (setRemote): the next placement and the next step read the new ones.
+  let far = remoteOf(cfg.remoteSlots);
   const farName = async dir => basename(String(await farGit(dir, 'remote', 'get-url', remote ?? 'origin')).trim()).replace(/\.git$/, '');
   const farRun = a => run('git', a, { timeout: policy.pushTimeout });
   const farGit = (dir, ...a) => farRun(['-C', dir, ...a]);
   // The worktree and the ticket branch on the remote hold the same commit: what the other machine pushed comes in (fast-forward
   // only), and with `push` what only this machine has goes out. Histories that parted (an earlier run's branch left on the remote,
   // and a worktree that started again from fresh main): a remote copy whose merge would change nothing (main took it as a squash)
-  // is stale and is replaced, only while it still holds that tip; one with work the worktree lacks is merged in. Only a merge conflict stops the step.
+  // is stale and is replaced, only while it still holds that tip; one with work the worktree lacks is merged in. A merge that conflicts
+  // takes the remote copy when the worktree holds no work of its own; only a conflict with work of the worktree's own stops the step.
   // A pictures commit on top (./remote.mjs picturesCommit) is lifted off: its pictures come into the worktree, hidden from git, the
   // worktree follows the commit before it, and the branch on the remote goes back there (only while it still holds that commit).
   async function farSync(dir, branch, { push = false } = {}) {
@@ -150,9 +153,14 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         const merged = await farGit(dir, 'merge', '--no-edit', '-q', tip).then(() => true, () => false);
         if (!merged) {
           await farGit(dir, 'merge', '--abort').catch(() => {});
-          throw Object.assign(new Error(`the branch ${branch} on ${at} and the run's worktree have parted, and their work conflicts; nothing is merged`), { kind: 'fatal' });
-        }
-        if (push && !lease) await farGit(dir, 'push', '-q', at, `HEAD:refs/heads/${branch}`);
+          // A worktree with no commit the remote lacks and no edits (it started again from fresh main) loses nothing when it takes the
+          // remote copy: the earlier run's work goes on, and its conflict with main is left for the agent, as a local branch's is
+          // (./worktree.mjs open). Only a worktree with work of its own stops the step.
+          const own = String(await farGit(dir, 'rev-list', '-n', '1', 'HEAD', '--not', `--remotes=${at}`).catch(() => 'unknown')).trim()
+            || String(await farGit(dir, 'status', '--porcelain', '--untracked-files=no')).trim();
+          if (own) throw Object.assign(new Error(`the branch ${branch} on ${at} and the run's worktree have parted, and their work conflicts; nothing is merged`), { kind: 'fatal' });
+          await farGit(dir, 'reset', '-q', '--hard', tip);
+        } else if (push && !lease) await farGit(dir, 'push', '-q', at, `HEAD:refs/heads/${branch}`);
       }
     }
     if (lease) await farGit(dir, 'push', '-q', `--force-with-lease=refs/heads/${branch}:${lease}`, at, `HEAD:refs/heads/${branch}`);
@@ -191,7 +199,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     if (away) {
       // The other machine's own login and model defaults serve the step; a model the step names goes with it.
       const model = step.model ?? cfg.models?.[purpose] ?? cfg.model;
-      const text = await remoteCall({ cmd: far.cmd, cwd: away.cwd ?? dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, permissionMode: set('permissionMode'), caller: away.caller, signal, onNote: onAct });
+      const text = await remoteCall({ cmd: far.cmd, cwd: away.cwd ?? dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, signal, onNote: onAct });
       return { text, raw: text };
     }
     const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model, resume });
@@ -220,7 +228,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     name: preset,
     branchPrefix,
     limitMs,
-    remoteSlots: far,
+    get remoteSlots() { return far; },
+    setRemote: r => { far = remoteOf(r); },
     // A code step's own vault read (the PostHog watcher): the same guard as an agent step's `secrets`, and the values are masked.
     secrets: list => secretEnv(list, { vaults: cfg.secretVaults ?? [], reader: secretReader }),
     async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], resume, follows, lessons = [], merges = [], signal }) {
@@ -255,11 +264,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // The 1Password items the step names (src/secrets.mjs), as environment variables; their values are masked in all it writes.
       const secrets = await secretEnv(step.secrets, { vaults: cfg.secretVaults ?? [], reader: secretReader });
       // A run the engine placed on the other machine (src/place.mjs) sends this step there. A step with 1Password items, or with
-      // edits in the worktree that no commit holds, runs here: neither reaches the other machine.
+      // edits in the worktree that no commit holds, runs here: neither reaches the other machine. So does a step whose limit is
+      // longer than the longest job the other machine takes (timeoutMin): there it would be killed with its work half done.
       // A run with no repository works there in the home repository's default branch and pushes nothing (remoteSlots.home).
-      const placed = !!(far && db && runId && db.kv(`${PLACE}${runId}`) === 'remote') && !Object.keys(secrets ?? {}).length;
+      const at = far && db && runId ? String(db.kv(`${PLACE}${runId}`) ?? '') : '';
+      const placed = (at === 'remote' || at.startsWith('burst:')) && !Object.keys(secrets ?? {}).length && limitMs(step) <= far.timeoutMin * 60_000;
+      // A burst cell (adapters/agent/railway.mjs): the same job runner sends the job to that cell's address (--host).
+      const host = placed && at.startsWith('burst:') ? burstCells(db).find(c => c.id === at.slice('burst:'.length))?.url ?? null : null;
       const homeBranch = placed && !dir && !wt && far.homeDir ? await farGit(far.homeDir, 'rev-parse', '--abbrev-ref', `${remote ?? 'origin'}/HEAD`).then(b => String(b).trim().split('/').slice(1).join('/') || null, () => null) : null;
-      const away = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id)) ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}` }
+      const away = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id)) ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}`, ...(host && { host }) }
         : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true } : null;
       // The answer of a remote step whose branch did not come back (a fetch or push that failed): the next try fetches it again and
       // does not redo the step.
@@ -282,15 +295,11 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
             try { got = await call(`${sent}${away.bare ? homeNote() : remoteNote(away.branch)}`, opts); }
             catch (e) {
-              if (e?.remoteDown) {
-                db.kvDelete(`${PLACE}${runId}`);
-                db.kvDelete(`burst:far:${runId}`); // the run is placed again: it counts where it ends (src/burst.mjs)
-                // A call the command does not accept (a brief it refuses) is refused again as it is: the step runs here at once and the
-                // ticket's later runs stay here. Other runs still go there. Any other job not taken holds new placements for a while.
-                if (e.refused) db.kv(`${HERE}${ticket.id}`, `its job runner refused the step (${e.refused})`.slice(0, 500));
-                else db.kv(DOWN, db.now() + far.downSec * 1000);
-                throw Object.assign(new Error(e.message), { kind: 'transient', remote: true, retryAt: db.now() });
-              }
+              // The job was not taken, or its burst cell went down: the run is placed again, and counts where it ends (src/burst.mjs).
+              // A call the command does not accept (a brief it refuses) is refused again as it is: the step runs here at once and the
+              // ticket's later runs stay here (src/place.mjs farLost).
+              const back = farLost(db, runId, e, far.downSec, ticket?.id);
+              if (back) throw back;
               if (!away.bare) await farSync(dir, away.branch).catch(() => {});
               throw e;
             }
