@@ -14,28 +14,109 @@ export class RateLimited extends Error {
 
 // Between readings of `gh api rate_limit` it counts calls down from the last one. Below `floor` calls left it throws
 // RateLimited with the reset time and never sleeps: the run's step waits and the controller resumes it after the reset.
-// An unreadable limit never blocks.
-export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, now = Date.now } = {}) {
-  let remaining = null, reset = 0, readAt = 0, calls = 0;
+// An unreadable limit never blocks. GitHub keeps two hourly budgets, REST ('core') and GraphQL: a call that names its
+// budget is held only by that one, so a spent REST budget does not stop a GraphQL call. A call that names none is held by the lower.
+const BUDGETS = ['core', 'graphql'];
+export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, now = Date.now, onRead } = {}) {
+  const left = { core: null, graphql: null }; // each { remaining, reset, calls }
+  let readAt = 0, calls = 0;
   async function read(run) {
     let r;
     try { r = JSON.parse(await run('gh', ['api', 'rate_limit'])).resources; } catch {}
-    const low = [r?.core, r?.graphql].filter(Boolean).sort((a, b) => a.remaining - b.remaining)[0];
-    if (!low) { remaining = Infinity; reset = 0; readAt = now(); calls = 0; return; }
-    remaining = low.remaining; reset = low.reset * 1000; readAt = now(); calls = 0;
+    for (const k of BUDGETS) left[k] = r?.[k] ? { remaining: r[k].remaining, reset: r[k].reset * 1000, calls: 0 } : { remaining: Infinity, reset: 0, calls: 0 };
+    // A budget GitHub did not name is as the one it did: the lower of the two holds a call, as before.
+    if (r?.core && !r.graphql) left.graphql = { ...left.core }; else if (r?.graphql && !r.core) left.core = { ...left.graphql };
+    readAt = now(); calls = 0;
+    if (r) try { onRead?.(r); } catch {}
   }
+  const low = kinds => kinds.map(k => left[k]).sort((a, b) => (a.remaining - a.calls) - (b.remaining - b.calls))[0];
   return {
-    async before(run) {
-      const t = now();
-      if (remaining === null || calls >= every || t - readAt >= maxAge || (t >= reset && remaining - calls <= floor)) await read(run);
-      if (remaining - calls <= floor) throw new RateLimited(Math.max(reset, now() + 1000));
+    async before(run, kind) {
+      const kinds = BUDGETS.includes(kind) ? [kind] : BUDGETS, t = now();
+      if (left.core === null || calls >= every || t - readAt >= maxAge || kinds.some(k => t >= left[k].reset && left[k].remaining - left[k].calls <= floor)) await read(run);
+      const b = low(kinds);
+      if (b.remaining - b.calls <= floor) throw new RateLimited(Math.max(b.reset, now() + 1000));
       calls++;
+      for (const k of kinds) left[k].calls++;
     },
-    exhausted() { remaining = 0; calls = 0; readAt = now(); reset = Math.max(reset, now() + 60_000); },
+    exhausted(kind) {
+      for (const k of BUDGETS.includes(kind) ? [kind] : BUDGETS) left[k] = { remaining: 0, calls: 0, reset: Math.max(left[k]?.reset ?? 0, now() + 60_000) };
+      for (const k of BUDGETS) left[k] ??= { remaining: Infinity, reset: 0, calls: 0 };
+      calls = 0; readAt = now();
+    },
   };
 }
 
+// The budget a gh call spends: `gh pr …` and `gh api graphql` are GraphQL; every other call (gh api, run, workflow, release) is REST.
+export const budgetOf = a => (a[0] === 'pr' || (a[0] === 'api' && a[1] === 'graphql') ? 'graphql' : 'core');
+
 const shared = rateGuard();
+
+// A REST read with no write in it: `gh api <path>` with no method, field or input, and `gh run view`. Only these go to a lent token.
+const WRITE_FLAGS = ['-X', '--method', '-f', '-F', '--field', '--raw-field', '--input'];
+export const lendable = a => (a[0] === 'api' && a[1] !== 'graphql' && a[1] !== 'rate_limit' && !a.some(x => WRITE_FLAGS.includes(x))) || (a[0] === 'run' && a[1] === 'view');
+// The answers that mean "not with this token": the lent token is spent, lacks the permission or does not see the repository.
+const NOT_THIS_TOKEN = /HTTP 40[134]|not accessible by integration|bad credentials/i;
+
+// A read token lent by a pool (config adapters.github.readToken; Pool Shark's `lend` and `report` commands fit). GitHub gives each
+// GitHub App installation its own hourly budget, apart from the login's: the engine's REST reads spend that one, and the login's
+// budget is left for the writes and for the people and agents who share the login. `lend` is a command that prints one JSON line
+// { secret, lease, lease_ends_at }; `report` (optional) is a command that takes `<lease> --remaining <n> --reset-at <time>`, so
+// the pool knows the budget and lends the token with the most room. Returns a function that gives the token in hand
+// ({ token, run, guard, low(), spent() }) or null when the pool lends none: the login then serves the call, as with no pool.
+export function lender({ lend, report, run = exec, now = Date.now, retryMs = 60_000 } = {}) {
+  let held = null, retryAt = 0;
+  return async () => {
+    if (!Array.isArray(lend) || !lend.length) return null;
+    if (held && now() < held.until) return held;
+    held = null;
+    if (now() < retryAt) return null;
+    try {
+      const j = JSON.parse(await run(lend[0], lend.slice(1), { timeout: 60_000 }));
+      const end = Date.parse(j?.lease_ends_at);
+      if (!j?.secret || !Number.isFinite(end)) throw new Error('the pool lent no token');
+      const token = j.secret, lease = j.lease;
+      let reset = 0;
+      const tell = (remaining, at) => {
+        if (!Array.isArray(report) || !report.length || !lease) return;
+        Promise.resolve().then(() => run(report[0], [...report.slice(1), lease, '--remaining', String(Math.max(0, Math.floor(remaining))), '--reset-at', new Date(at).toISOString()], { timeout: 30_000 })).catch(() => {});
+      };
+      const mine = {
+        token, until: end - 5 * 60_000,
+        run: (cmd, args, opts) => run(cmd, args, { ...opts, env: { ...opts?.env, GH_TOKEN: token } }),
+        guard: rateGuard({ now, onRead: r => { if (r.core) { reset = r.core.reset * 1000; tell(r.core.remaining, reset); } } }),
+        // Low: the next call asks the pool again after a short pause (it lends the token with the most room). Spent: the pool is told so.
+        low() { if (held === mine) { held = null; retryAt = now() + retryMs / 2; } },
+        spent() { tell(0, reset > now() ? reset : now() + 15 * 60_000); if (held === mine) held = null; },
+      };
+      held = mine;
+    } catch { held = null; retryAt = now() + retryMs; }
+    return held;
+  };
+}
+
+// The visibility of many repositories in one GraphQL call (one point of the GraphQL budget, none of the REST one): a Map of
+// slug -> 'public' | 'private' | null (GitHub does not know the repository, or will not say). When one repository is not found gh
+// exits 1 and still prints the others, so the answer is then read from its output.
+export async function visibilities(slugs, { run = exec, guard = shared, timeout = 120_000 } = {}) {
+  const seen = new Map(slugs.map(s => [s, null]));
+  const list = [...seen.keys()].filter(s => /^[\w.-]+\/[\w.-]+$/.test(s));
+  if (!list.length) return seen;
+  const query = `query{${list.map((s, i) => { const [owner, name] = s.split('/'); return `r${i}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){isPrivate}`; }).join(' ')}}`;
+  await guard.before(run, 'graphql');
+  let text;
+  try { text = await run('gh', ['api', 'graphql', '-f', `query=${query}`], { timeout }); }
+  catch (e) {
+    if (isRateFault(e)) guard.exhausted('graphql');
+    if (isRateFault(e) || !e?.out) throw withKind(e);
+    text = e.out;
+  }
+  let data;
+  try { data = JSON.parse(text)?.data; } catch {}
+  if (!data) throw new Error('GitHub gave no visibility for the repositories');
+  list.forEach((s, i) => { const r = data[`r${i}`]; if (r) seen.set(s, r.isPrivate ? 'private' : 'public'); });
+  return seen;
+}
 
 const BILLING = /account payments have failed|spending limit/i;
 // The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).
@@ -80,7 +161,9 @@ const ALREADY_RUNNING = /already running|cannot be rerun[^\n]*\b(?:in progress|r
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
-export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow } = {}) {
+export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, readToken } = {}) {
+  // readToken: a lender (one for the process, src/engine.mjs) or the config's { lend, report }.
+  const lend = typeof readToken === 'function' ? readToken : readToken ? lender({ ...readToken, run: runWith }) : null;
   const { callMs = 120_000, pushMs = 300_000, grace } = limits;
   // The base branch and remote (adapters.agent.base and remote) every push, diff and pull request here uses: the same
   // ones the run's worktree started from. Not set: the remote's default branch, origin.
@@ -90,15 +173,32 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
   // A base may come written as the worktree names it (`origin/main`, `refs/heads/main`); the remote knows the bare branch name.
   const bare = (base, remote) => (base === 'HEAD' ? base : String(base).replace(/^refs\/heads\//, '').replace(new RegExp(`^${remote}/`), ''));
   const fetchBase = (base, dir, remote) => run('git', ['fetch', '--quiet', remote, `+${base === 'HEAD' ? 'HEAD' : `refs/heads/${base}`}:refs/remotes/${remote}/${base}`], dir ? { cwd: dir } : undefined);
-  const gh = async (...a) => {
-    await guard.before(run);
+  // own: the call goes with the login also when a token is lent (its answer depends on who asks).
+  const call = own => async (...a) => {
+    const budget = budgetOf(a);
     // gh api takes the repository in its path, never as --repo.
-    try { return await run('gh', [...a, ...(repo && a[0] !== 'api' ? ['--repo', repo] : [])], cwd ? { cwd } : undefined); }
+    const args = [...a, ...(repo && a[0] !== 'api' ? ['--repo', repo] : [])];
+    // A REST read goes with the pool's lent token while it has room. A token that is low, spent or refused for this
+    // repository gives the call back to the login, so the answer is the same as with no pool.
+    const lent = !own && lend && lendable(a) ? await lend().catch(() => null) : null;
+    if (lent) {
+      try {
+        await lent.guard.before(lent.run, budget);
+        return await lent.run('gh', args, cwd ? { cwd } : undefined);
+      } catch (e) {
+        if (e?.rateLimited) lent.low();
+        else if (isRateFault(e)) lent.spent();
+        else if (!NOT_THIS_TOKEN.test(String(e?.message ?? e))) throw withKind(e);
+      }
+    }
+    await guard.before(run, budget);
+    try { return await run('gh', args, cwd ? { cwd } : undefined); }
     catch (e) {
-      if (isRateFault(e)) guard.exhausted();
+      if (isRateFault(e)) guard.exhausted(budget);
       throw withKind(e);
     }
   };
+  const gh = call(false), ghOwn = call(true);
   const json = async (...a) => JSON.parse((await gh(...a)) || 'null');
   // A rerun the host refuses because the run is already running is a rerun that worked: the checks are running again.
   const rerunRun = async id => {
@@ -178,7 +278,8 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     } catch { return false; }
   };
   let methods;
-  const allowed = async () => methods ??= await json('api', api).then(r => {
+  // The merge methods are read with the login: GitHub shows them only to a token that may push.
+  const allowed = async () => methods ??= await ghOwn('api', api).then(t => JSON.parse(t || 'null')).then(r => {
     const ok = METHODS.filter(m => r?.[m === 'merge' ? 'allow_merge_commit' : `allow_${m}_merge`] !== false);
     return ok.length ? ok : METHODS;
   }, e => { if (isRateFault(e)) throw e; return METHODS; });

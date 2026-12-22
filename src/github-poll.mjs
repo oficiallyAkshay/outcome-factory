@@ -46,7 +46,7 @@ export function watched(db) {
 }
 
 export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.fetch, token = async () => (await exec('gh', ['auth', 'token'])).trim(),
-  api = 'https://api.github.com', now = () => Date.now(), log = () => {} } = {}) {
+  api = 'https://api.github.com', now = () => Date.now(), log = () => {}, lend } = {}) {
   const ticket = ticketOf(prefix);
   let auth = null, until = 0, beat = 0, low = false;
 
@@ -56,9 +56,11 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
     // A proof that began counting earlier than the list was read from reads it again whole.
     if (!kept || since < kept.since) kept = { since, etag: null };
     else if (SEEN[event] && !kept.seen) kept.etag = null; // read whole once, to learn what can emit
-    auth ??= await token();
+    // A pool's lent token (adapters/github.mjs lender) serves the read while there is one; the login's token otherwise.
+    const lent = lend ? (await lend().catch(() => null))?.token : null;
+    if (!lent) auth ??= await token();
     const res = await fetch(`${api}/repos/${repo}/${PATHS[event]}`, { signal: AbortSignal.timeout(20_000),
-      headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${auth}`, 'user-agent': 'outcome-factory', ...(kept.etag && { 'if-none-match': kept.etag }) } });
+      headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory', ...(kept.etag && { 'if-none-match': kept.etag }) } });
     const left = Number(res.headers.get('x-ratelimit-remaining') ?? Infinity), reset = Number(res.headers.get('x-ratelimit-reset') ?? 0) * 1000;
     low = left < SLOW_BELOW;
     if (left < STOP_BELOW) until = Math.max(reset, now() + 60_000);
@@ -67,7 +69,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
       until = now() + (Number(res.headers.get('retry-after')) * 1000 || Math.max(reset - now(), 60_000));
       return 0;
     }
-    if (res.status === 401) auth = null;
+    if (res.status === 401 && !lent) auth = null;
     if (!res.ok) throw new Error(`GitHub answered ${res.status} for ${repo} (${event})`);
     const body = await res.json();
     const found = READ[event](body, repo, ticket).filter(e => e.payload.at >= kept.since).sort((a, b) => a.payload.at - b.payload.at);
