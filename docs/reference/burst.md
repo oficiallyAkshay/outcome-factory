@@ -28,6 +28,8 @@ A cell is a copy of one Railway service, the cell service (`burst.railway.servic
 
 A copy that gets no address or no code is removed. The engine never deletes the cell service itself: a cell record that names it is dropped on the next tick, and no run takes it.
 
+The engine reads Railway at most once every 30 seconds: it ticks about every 2 seconds, and Railway allows 1,000 calls an hour on its Hobby plan. When Railway answers 429 (too many calls), the engine makes no Railway call until the time in Railway's `Retry-After` answer (else `X-RateLimit-Reset`, else one minute) and logs that time once. A `burst stop` in that time cannot reach Railway: each cell gets its alarm, and the tick asks again after the wait.
+
 A cell runs one job at a time, and the job runner's cancel does not reach a cell. So when the engine stops a step on a cell (a cancelled run, a step past its limit), or the run ends while its job still runs there, the cell takes no new run and stops on the next tick. Railway's removal ends the job, and a new cell starts when a ticket waits for one.
 
 ## What a cell costs

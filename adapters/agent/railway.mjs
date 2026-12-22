@@ -46,14 +46,19 @@ const Q = {
 // The GraphQL calls. token(): the token, read when first needed. Every error is masked before it leaves. upload: { repo, ref, paths,
 // cli }: the code of a cell, the paths of that git repository at ref, sent to each copy with `railway up`. wait, tries: how often a
 // start reads the project for the copy.
-export function railwayApi({ api = API, project, environment, service, token, fetch = globalThis.fetch, upload, run = runTree, wait = 2000, tries = 30 }) {
+// A 429 holds every call until Railway's Retry-After (seconds), else its X-RateLimit-Reset, else a minute: a call in that time
+// throws at once and reaches no network, as Railway's API page asks (read 2026-12-22: 1000 calls an hour on Hobby).
+export function railwayApi({ api = API, project, environment, service, token, fetch = globalThis.fetch, upload, run = runTree, wait = 2000, tries = 30, now = Date.now }) {
+  let heldUntil = 0;
   const ask = async (query, variables) => {
+    if (now() < heldUntil) throw new Error(`Railway asked to wait until ${new Date(heldUntil).toISOString()} (too many calls): no call made`);
     const t = await token();
     let res, body;
     try {
       res = await fetch(api, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${t}` }, body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(30_000) });
       body = await res.json().catch(() => ({}));
     } catch (e) { throw new Error(mask(`Railway did not answer: ${e.message ?? e}`).replaceAll(t, '[secret]')); }
+    if (res.status === 429) heldUntil = now() + holdMs(res.headers, now());
     if (!res.ok || body.errors?.length) throw new Error(mask(`Railway refused the call (${res.status}): ${body.errors?.[0]?.message ?? res.statusText}`).replaceAll(t, '[secret]'));
     return body.data ?? {};
   };
@@ -69,6 +74,7 @@ export function railwayApi({ api = API, project, environment, service, token, fe
   };
   return {
     template: service,
+    heldUntil: () => heldUntil,
     // The new service in the project, never the template. A copy with no address or code is removed by the caller (e.cell).
     start: async () => {
       const before = await ids();
@@ -97,15 +103,33 @@ export function railwayApi({ api = API, project, environment, service, token, fe
   };
 }
 
+// How long a 429 holds the calls: Retry-After in seconds, else X-RateLimit-Reset (a time, or seconds since 1970), else a minute; at
+// most an hour, Railway's window.
+function holdMs(headers, at) {
+  const after = Number(headers.get('retry-after'));
+  if (after > 0) return Math.min(after * 1000, HOUR);
+  const reset = headers.get('x-ratelimit-reset'), when = /^\d+$/.test(reset ?? '') ? Number(reset) * 1000 : Date.parse(reset ?? '');
+  return when > at ? Math.min(when - at, HOUR) : 60_000;
+}
+
 // The provider the controller calls on each tick. settings: the burst.railway block (src/burst.mjs railwayOf); vaults:
-// adapters.agent.secretVaults; reader: how a vault item is read (src/secrets.mjs opReader).
-export function railwayCells({ settings, vaults = [], reader, fetch, run, wait, tries, log = () => {} }) {
-  let held = null;
+// adapters.agent.secretVaults; reader: how a vault item is read (src/secrets.mjs opReader). paceMs: the least time between two ticks
+// that call Railway; the engine ticks about every two seconds, and one health read a cell each tick passed Railway's hourly limit
+// (src/engine.mjs sets it). A tick while Railway holds the calls (a 429) is skipped, with one log line.
+export function railwayCells({ settings, vaults = [], reader, fetch, run, wait, tries, now, paceMs = 0, log = () => {} }) {
+  let held = null, last = -Infinity, told = 0;
   const read = guardedReader([{ env: 'RAILWAY_TOKEN', ...settings.token }], vaults, reader);
   const token = async () => (held ??= await read(settings.token));
-  const api = railwayApi({ ...settings, token, fetch, run, wait, tries });
+  const api = railwayApi({ ...settings, token, fetch, run, wait, tries, now });
   const say = t => log(mask(t));
-  return { api, tick: (db, burst) => cellTick(db, burst, { api, say, upMs: (settings.upMinutes ?? 10) * 60_000 }), stopNow: (db, why) => stopNow(db, { api, say }, why) };
+  const tick = async (db, burst) => {
+    const until = api.heldUntil();
+    if (until > (now ?? Date.now)()) { if (told !== until) { told = until; say(`Railway asked to wait until ${new Date(until).toISOString()} (too many calls): no burst cell call until then`); } return; }
+    if (db.now() - last < paceMs) return;
+    last = db.now();
+    return cellTick(db, burst, { api, say, upMs: (settings.upMinutes ?? 10) * 60_000 });
+  };
+  return { api, paceMs, tick, stopNow: (db, why) => stopNow(db, { api, say }, why) };
 }
 
 const save = (db, c) => db.kv(`${CELL}${c.id}`, JSON.stringify(c));

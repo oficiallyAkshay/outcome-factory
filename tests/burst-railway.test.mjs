@@ -164,3 +164,44 @@ test('a copy Railway never shows is a failed start, and a copy whose upload fail
     assert.ok(!burstCells(db).some(c => c.state === 'up' || c.state === 'starting'));
   } finally { await s.close(); }
 });
+
+// Live (2026-12-22): the engine ticks about every two seconds, and each tick read Railway; past Railway's hourly limit every call
+// answered 429, so a cell the engine stopped stayed up and billing, and no new cell started, for as long as the engine kept asking.
+test('a 429 holds every Railway call until its Retry-After: the ticks in that time make no call', async () => {
+  const s = await standIn();
+  try {
+    const w = world(), lines = [];
+    const p = railwayCells({ settings: { ...RAILWAY, api: s.url }, vaults: ['Builds'], reader: async () => TOKEN, now: w.now, log: l => lines.push(l) });
+    w.db.kv(WANT, 1);
+    s.limit = 120;
+    await p.tick(w.db, w.burst);
+    assert.equal(s.calls.length, 1, 'the first call is refused');
+    for (let i = 0; i < 5; i++) { w.tick(2000); await p.tick(w.db, w.burst); }
+    assert.equal(s.calls.length, 1, 'no call reaches Railway before the Retry-After');
+    assert.equal(lines.filter(l => /Railway asked to wait until 2026-12-22T12:02:01\.000Z/.test(l)).length, 1, lines.join('\n'));
+    await assert.rejects(p.api.stop('svc-1'), /no call made/, 'a stop by hand in that time reaches no network either');
+    s.limit = 0;
+    w.tick(120_000);
+    await p.tick(w.db, w.burst);
+    assert.equal(s.ops('cellStart'), 1, 'after the wait the cell starts');
+  } finally { await s.close(); }
+});
+
+test('the engine reads Railway at most once every 30 seconds', async () => {
+  const s = await standIn();
+  try {
+    const w = world();
+    const p = railwayCells({ settings: { ...RAILWAY, api: s.url }, vaults: ['Builds'], reader: async () => TOKEN, paceMs: 30_000 });
+    w.db.kv(WANT, 1);
+    await p.tick(w.db, w.burst);
+    const n = s.calls.length;
+    for (let i = 0; i < 14; i++) { w.tick(2000); await p.tick(w.db, w.burst); }
+    assert.equal(s.calls.length, n, 'ticks within 30 seconds make no call');
+    w.tick(2000);
+    await p.tick(w.db, w.burst);
+    assert.equal(s.ops('cellHealth'), 1, 'the tick after 30 seconds reads the cell');
+    const { buildEngine } = await import('../src/engine.mjs');
+    const made = await buildEngine({ adapters: { agent: { secretVaults: ['Builds'], burst: { endsAt: '2099-01-01T00:00:00Z', railway: RAILWAY } } }, db: '/nonexistent/x.db', runbooks: {} });
+    assert.equal(made.adapters.agent.cells.paceMs, 30_000, 'the live engine sets the pace');
+  } finally { await s.close(); }
+});
