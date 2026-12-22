@@ -1,0 +1,1 @@
+A manual check of a proof now leaves an unread check-in saying the line was locked while it was being read, when a build ticket locks the line during the read. Before, the button came back with no reading and no message. Scheduled reads still skip a locked line.
