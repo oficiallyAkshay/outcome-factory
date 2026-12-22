@@ -73,10 +73,11 @@ else {
   // limit: the job service stops the job at its limit (exit 1, "timed out"), with an edit no commit holds, and pushes the commit
   // the job made itself before it removes the checkout, as the live one does.
   // saved: the same, after the saver the brief gives has run (its wait cut to nothing): one commit of the edit, pushed; an edit
-  // made after it is lost.
+  // made after it is lost. The checkout there has no git identity of its own and does not hide the run's notes from git.
   if (e.FAKE_MODE === 'saved') {
     writeFileSync(join(work, 'c', 'half-done.txt'), 'no commit holds this\\n');
-    execFileSync('sh', ['-c', /nohup sh -c '([^']*)'/.exec(prompt)[1].replace(/sleep \\d+/, 'sleep 0')], { cwd: join(work, 'c'), env: gitEnv });
+    for (const d of ['.proof', '.report']) { mkdirSync(join(work, 'c', d)); writeFileSync(join(work, 'c', d, 'note.md'), 'a note of the run\\n'); }
+    execFileSync('sh', ['-c', /nohup sh -c '([^']*)'/.exec(prompt)[1].replace(/sleep \\d+/, 'sleep 0')], { cwd: join(work, 'c'), env: { ...e, HOME: mkdtempSync(join(e.FAKE_TMP, 'home-')), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
     writeFileSync(join(work, 'c', 'too-late.txt'), 'made after the saver\\n');
     process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: timed out\\n'); process.exit(1);
   }
@@ -925,6 +926,11 @@ test('a job stopped at its limit there keeps its edits that no commit held: the 
     assert.equal(sh(dir, 'status', '--porcelain').trim(), '?? half-done.txt');
     assert.equal(readFileSync(join(dir, 'half-done.txt'), 'utf8'), 'no commit holds this\n');
     assert.ok(!existsSync(join(dir, 'too-late.txt')));
+    // The saver's commit (the commit the worktree stood on before it was taken off) is the board's own, whatever identity the
+    // checkout there has, and holds the edit alone: never the run's notes or reports.
+    assert.equal(sh(dir, 'log', '-1', '--format=%s|%an|%ae|%cn|%ce', 'ORIG_HEAD').trim(), `${UNFINISHED_MARK}|Outcome Factory|noreply@outcome-factory.invalid|Outcome Factory|noreply@outcome-factory.invalid`);
+    assert.equal(sh(dir, 'show', '--name-only', '--format=', 'ORIG_HEAD').trim(), 'half-done.txt');
+    assert.ok(!existsSync(join(dir, '.proof', 'note.md')) && !existsSync(join(dir, '.report', 'note.md')));
     const out = await rig.go();
     assert.equal(out.result, 'ran here');
     assert.deepEqual(rig.here, ['claude'], 'the next try ran on this machine');
@@ -939,7 +945,7 @@ test('the job there is told its limit, the same minutes the command gets, and a 
   assert.equal(jobMinutes(0, 120), 120, 'a step with no limit of its own gets the longest job');
   const note = remoteNote('of/T-1', 60);
   assert.match(note, /This job is stopped 60 minutes after it starts, and its checkout is removed then\. Before any other work, start this command/);
-  assert.ok(note.includes(`\`${SAVE_EDITS('of/T-1', 60)}\``) && SAVE_EDITS('of/T-1', 60).includes(`sleep ${56 * 60}; git add -A; git commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:of/T-1 ;`), 'the saver runs 4 minutes before the stop');
+  assert.ok(note.includes(`\`${SAVE_EDITS('of/T-1', 60)}\``) && SAVE_EDITS('of/T-1', 60).includes(`sleep ${56 * 60}; git add -A -- . ":!.proof" ":!.report"; git -c user.name="Outcome Factory" -c user.email=noreply@outcome-factory.invalid commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:of/T-1 ;`), 'the saver runs 4 minutes before the stop, commits as the board, and leaves out the notes of the run');
   assert.match(SAVE_EDITS('of/T-1', 2), /sleep 60;/, 'a short job: at its half');
   assert.match(note, /Still commit and push after each part of the work/);
   assert.deepEqual(otherPushes(note, 'of/T-1'), [], 'a job runner takes the brief: it names no push to another branch');

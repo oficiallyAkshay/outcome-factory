@@ -19,6 +19,8 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { mask } from '../../src/secrets.mjs';
+import { REPORT_FOLDER } from '../../src/documents.mjs';
+import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
 export const STAYS = 'here'; // place:<run id> = STAYS: the run stays on this machine for the rest of its steps, in a local cell (./cells.mjs stayHere)
@@ -85,10 +87,14 @@ export const jobMinutes = (timeoutMs, timeoutMin = 120) => Math.max(1, Math.min(
 // UNFINISHED_MARK and pushes it to the ticket branch, the one push a job runner takes. It skips the commit hooks (a check there
 // would refuse half-done work, and the commit never stays), never the push's. The engine takes that commit off the branch again
 // and leaves its edits in the run's worktree with no commit (./cli.mjs), so the next try, here, goes on from them.
+// The commit is the board's own (worktree.mjs BOARD_NAME): a checkout with no git identity (a burst cell) refuses a commit
+// without one, and the saver then saved nothing; and the identity of that machine never reaches the remote. It leaves out the
+// run's own notes and reports (.proof/, .report/): a checkout there may not hide them from git as a run's worktree does, they are
+// never committed, and a commit that was pushed once stays readable on the remote after it left the branch.
 export const UNFINISHED_MARK = 'of: unfinished';
 const SAVE_LEAD = 240; // seconds
 export const saveLead = minutes => Math.min(SAVE_LEAD, minutes * 30);
-export const SAVE_EDITS = (branch, minutes) => `nohup sh -c 'sleep ${minutes * 60 - saveLead(minutes)}; git add -A; git commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:${branch} ;' >/dev/null 2>&1 &`;
+export const SAVE_EDITS = (branch, minutes) => `nohup sh -c 'sleep ${minutes * 60 - saveLead(minutes)}; git add -A -- . ":!.proof" ":!${REPORT_FOLDER}"; git -c user.name="${BOARD_NAME}" -c user.email=${BOARD_EMAIL} commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:${branch} ;' >/dev/null 2>&1 &`;
 const limitNote = (branch, minutes) => (minutes ? ` This job is stopped ${minutes} minutes after it starts, and its checkout is removed then. Before any other work, start this command in the checkout's top folder and leave it running: \`${SAVE_EDITS(branch, minutes)}\`. Shortly before the stop it saves the edits that no commit holds as one commit "${UNFINISHED_MARK}" on the branch, and the next run goes on from them; what you change after that is lost. Still commit and push after each part of the work, with the first command, so a job that is stopped goes on from what the branch holds.` : '');
 // The saver's commit at `tip` (one parent, the message UNFINISHED_MARK): its parent, else null.
 export async function unfinishedCommit(git, dir, tip) {
