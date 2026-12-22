@@ -79,7 +79,7 @@ export const seen = x => {
 export const unpictured = list => list.filter(x => !x?.image && !x?.images?.length && seen(x));
 
 export const ASK_AGAIN = names => `${names.length} thing${names.length === 1 ? '' : 's'} you put to the owner can be seen and ${names.length === 1 ? 'has' : 'have'} no picture: ${names.join('; ').slice(0, 1500)}. ` +
-  'Do no new work and change no code. For each one, take (or use again) a picture that shows the fault itself, cut to that part. Save it in your worktree, do not commit it, and give the same list again with "image":"<path of the picture in the worktree>" on each. ' +
+  'Do no new work and change no code. For each one, take (or use again) a picture that shows the fault itself, cut to that part. Save it in your worktree, do not commit it to your branch, and give the same list again with "image":"<path of the picture in the worktree>" on each. ' +
   'Never picture code, a query or a file excerpt: a code finding needs no picture, so set "visible":false on it and frame it by its outcome, its felt effect and its architecture. Draw a diagram only where an architecture point needs one. Set "visible":false on one that cannot be seen.';
 
 // ---- Before and After ----------------------------------------------------------------------------------------------------
@@ -90,7 +90,7 @@ const drawn = (x, s) => aboutImage(s.image).type === 'image/svg+xml' || [x?.pict
 export const paired = x => { const after = shotOf(x, 'after'); return !!shotOf(x, 'before') && !!after && !drawn(x, after); };
 export const unpaired = list => list.filter(x => String(x?.shows ?? '').toLowerCase() !== 'diagram' && seen(x) && !paired(x));
 export const ASK_PAIR = names => `${names.length} finding${names.length === 1 ? '' : 's'} change${names.length === 1 ? 's' : ''} something the owner can see and ${names.length === 1 ? 'has' : 'have'} no Before and After pair: ${names.join('; ').slice(0, 1500)}. ` +
-  'Commit nothing. For each one, save two pictures in your worktree, cut to the same part: Before shows the fault as it is now; After is a real rendering of the proposed fix (apply the fix in a scratch copy, render it with a headless browser or the app, take the picture, then undo the fix), never a drawing or a mock-up. ' +
+  'Commit nothing to your branch. For each one, save two pictures in your worktree, cut to the same part: Before shows the fault as it is now; After is a real rendering of the proposed fix (apply the fix in a scratch copy, render it with a headless browser or the app, take the picture, then undo the fix), never a drawing or a mock-up. ' +
   'Give the same list again with "images":[{"label":"Before","image":"<path>","shows":"screen"},{"label":"After","image":"<path>","shows":"screen"}] on each. A finding that cannot be seen says "visible":false and carries no picture.';
 
 // ---- No picture of code ------------------------------------------------------------------------------------------------

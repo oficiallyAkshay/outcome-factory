@@ -31,14 +31,16 @@ export async function stopEngine({ sched, api, ctl, db, release, drain, supervis
 }
 
 export async function restartEngine({ sched, api, ctl, db, release, version, drain, log = console.log, err = console.error, supervised, spawnNew, exit, apiCloseMs }) {
+  // Each step's time goes in the log line, so a late restart names the step that held it.
+  const ms = {}, timed = async (name, f) => { const t = Date.now(); const r = await f(); ms[name] = Date.now() - t; return r; };
   try {
     sched.close();
-    await closeApi(api, apiCloseMs);
-    await drain?.(); // periodic work ends or is cut at its bound before the database closes
-    const { handed } = await ctl.handoff();
+    await timed('api', () => closeApi(api, apiCloseMs));
+    await timed('drain', () => drain?.()); // periodic work ends or is cut at its bound before the database closes
+    const { handed } = await timed('handoff', () => ctl.handoff());
     db.close();
     release(); // the new engine must not find this one's claim
-    log(new Date().toISOString(), `updated to ${version}; restarting, ${handed.length} running job(s) keep running`);
+    log(new Date().toISOString(), `updated to ${version}; restarting, ${handed.length} running job(s) keep running (api ${ms.api} ms, drain ${ms.drain} ms, handoff ${ms.handoff} ms)`);
     // A supervisor (the service, the Mac app) starts the new version; on its own, the engine starts it itself.
     if (supervised) return exit(75);
     spawnNew();

@@ -14,10 +14,10 @@ import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mj
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
-import { noteGap, noteOf } from '../scripts/pr-kind.mjs';
+import { noteGap, noteOf, OUTCOME } from '../scripts/pr-kind.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
-import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf } from './filing.mjs';
+import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf, rootOf } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
 import { ended } from './board-facts.mjs';
@@ -135,6 +135,10 @@ export function builtins(adapters, rules = {}) {
       const note = kind === 'feature' ? [['Title', out.title ?? held.title], ['Note', out.note ?? held.note], ['Picture', out.picture ?? held.picture],
         ['Steps', out.steps ? JSON.stringify(out.steps) : held.steps], ['No note', out.noNote]]
         .filter(([, v]) => v).map(([k, v]) => `${k}: ${String(v).replace(/\s+/g, ' ').trim()}`) : [];
+      // A note under an outcome (not the standing fix outcome, which never closes) names it: the release holds the note until
+      // that outcome is done (scripts/release-notes.mjs).
+      const root = rootOf(db, ticket.id);
+      if (note.length && !out.noNote && root !== ticket.id && root !== (rules.filing?.alarms?.under ?? null) && OUTCOME.test(root)) note.push(`Outcome: ${root}`);
       if (note.length) pr.body += `\n\n${note.join('\n')}`;
       // A build of something seen: its screenshots go on the ticket (the tracker's upload) and in the body, with its mock lines.
       const shown = db.runInputs(run).filter(i => i.role === 'screens').at(-1);

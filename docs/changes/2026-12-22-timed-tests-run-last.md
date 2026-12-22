@@ -1,0 +1,1 @@
+The test run starts the files in `tests/timed.txt` after every other file, one at a time, each in its own process. These are the 4 files whose tests hold a time or idle-share limit: in the 24 failed gate runs before this change, each failed only under the load of other tests.
