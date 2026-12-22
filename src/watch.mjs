@@ -524,12 +524,24 @@ function closeFindingQuestions(db, watcher, tracker) {
 // waits). The review's result, value and method for it are dropped.
 // A wait's next look counts from `from`, when the look started, so the slot stays fixed whatever the look's run time; a slot
 // already past is due at once.
+// A proof line's look clock (live, 2026-12-22: a series whose review files its next round once a week took a proof on its line; the
+// line then set no look, no review ran and the round that came due was never filed). The proof check reads the number; the review
+// still has standing work on the outcome's own clock. Its entry for the line may give `look`, the minutes to its next look: kept
+// between the floor and the ceiling like a wait's. A line that has a clock keeps it at the ceiling when a look gives none, so a
+// look that forgets it never ends the looks; `look: 0` ends it. A line with no clock and no `look` sets none, as before.
+export function lookClock(look, had, policy = DEFAULT_POLICY) {
+  if (look === 0) return null;
+  if (typeof look === 'number' && look > 0) return Math.min(Math.max(look * 60_000, policy.watchFloor), policy.watchCeiling);
+  return had != null ? policy.watchCeiling : null;
+}
 export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new Map(), from = now) {
   return r.lines.map(l => {
     const stored = lines.find(x => x.line === l.line);
     if (stored?.proof) {
       const state = states.get(l.line)?.state === 'met' ? 'met' : stored.due == null ? (stored.state === 'open' ? 'wait' : stored.state) : 'wait';
-      return { line: l.line, state, value: stored.value ?? null, evidence: stored.evidence ?? null, method: stored.method ?? null, waits: stored.waits ?? null, next: null, wake: null };
+      // Its look clock (lookClock): the review's own next look, kept beside the proof check and never in place of it.
+      const minutes = state === 'wait' && stored.due != null ? lookClock(l.look, stored.next, policy) : null;
+      return { line: l.line, state, value: stored.value ?? null, evidence: stored.evidence ?? null, method: stored.method ?? null, waits: stored.waits ?? null, next: minutes == null ? null : Math.min(from + minutes, stored.due), wake: null };
     }
     if (SETTLED.includes(l.result)) {
       const { ticket, round } = l.answer;
@@ -542,6 +554,23 @@ export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new 
     const minutes = Math.min(Math.max(l.next * 60_000, policy.watchFloor), policy.watchCeiling);
     return { ...row, next: Math.min(from + minutes, stored.due), wake: l.wakeOn ? JSON.stringify(l.wakeOn) : null };
   });
+}
+
+// Once for a database: a proof line a review watched on a clock before it took its proof (it still holds the review's method, and
+// its outcome has look notes) lost that clock when the proof was written, and nothing starts its review again. Each gets one look
+// now; that look keeps the clock (`look`) or ends it (`look: 0`). Returns the lines it set, [{ outcome, line }].
+const CLOCKS_BACK = 'watch:proof-look-clocks';
+export function restoreLookClocks(db, now = db.now()) {
+  if (db.kv(CLOCKS_BACK) !== null) return [];
+  const set = [];
+  db.tx(() => {
+    for (const [id, lines] of db.watched()) {
+      if (db.ticket(id)?.intent !== 'open' || !db.keyed(lookKey(id)).length) continue;
+      for (const l of lines) if (l.proof && l.state === 'wait' && l.next == null && l.method != null && l.due != null) { db.lookAt(id, l.line, now); set.push({ outcome: id, line: l.line }); }
+    }
+    db.kv(CLOCKS_BACK, String(now));
+  });
+  return set;
 }
 
 // A watched outcome's looks: its last good look, its next look and the gate (the floor since the last look and the day's cap).
