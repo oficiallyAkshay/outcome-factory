@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { placeRun, cellView, longestAgentMs } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { remoteCall, remoteOf, remoteNote, homeNote, PLACE, DOWN, HERE, FAILS_IN_ROW, STAYS } from '../adapters/agent/remote.mjs';
+import { remoteCall, remoteOf, remoteNote, homeNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, PLACE, DOWN, HERE, FAILS, FAILS_IN_ROW, STAYS } from '../adapters/agent/remote.mjs';
 import { farFailed, OUT } from '../adapters/agent/cells.mjs';
 import { CELL, JOB } from '../src/burst.mjs';
 import { freeCell } from '../src/place.mjs';
@@ -29,7 +29,7 @@ export const otherPushes = (brief, branch) => [...String(brief).matchAll(/\bgit\
 const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return ok(); };
 
 // A job runner with the shape the engine asks for. FAKE_MODE: ok (works in a clone of FAKE_ORIGIN and pushes the branch),
-// unpushed, unnamed and none (it does not push: see below), moved, clash and refused (the branch moves while it works: see below), rewrote (it rewrites the branch: see below), busy (exit 3, nothing taken), fail (exit 1),
+// unpushed, unnamed and none (it does not push: see below), limit and saved (it is stopped at its limit: see below), moved, clash and refused (the branch moves while it works: see below), rewrote (it rewrites the branch: see below), busy (exit 3, nothing taken), fail (exit 1),
 // closed, unreachable and rejected (the live job runner's words, 2026-12-22, its name made up: its service port refuses the connection,
 // exit 3; its service address does not answer, exit 5; its service refuses a repository it does not hold, exit 1), hang (takes the job and never answers),
 // shots (it also pushes two pictures as the note tells). With --steps it says two step lines, the second with FAKE_STEP_TEXT. Like a real one it refuses a brief that names a push to another branch (exit 2), and each flag FAKE_UNKNOWN names as an unknown argument (exit 2). `cancel <id>` writes FAKE_LOG.
@@ -70,6 +70,17 @@ else {
   // the same file (clash). moved and clash push with the command the brief gives, as an agent there does; refused pushes with a bare
   // git push, so the remote refuses it, and the job ends with exit 1.
   const gitEnv = { ...e, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' };
+  // limit: the job service stops the job at its limit (exit 1, "timed out"), with an edit no commit holds, and pushes the commit
+  // the job made itself before it removes the checkout, as the live one does.
+  // saved: the same, after the saver the brief gives has run (its wait cut to nothing): one commit of the edit, pushed; an edit
+  // made after it is lost.
+  if (e.FAKE_MODE === 'saved') {
+    writeFileSync(join(work, 'c', 'half-done.txt'), 'no commit holds this\\n');
+    execFileSync('sh', ['-c', /nohup sh -c '([^']*)'/.exec(prompt)[1].replace(/sleep \\d+/, 'sleep 0')], { cwd: join(work, 'c'), env: gitEnv });
+    writeFileSync(join(work, 'c', 'too-late.txt'), 'made after the saver\\n');
+    process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: timed out\\n'); process.exit(1);
+  }
+  if (e.FAKE_MODE === 'limit') { writeFileSync(join(work, 'c', 'half-done.txt'), 'no commit holds this\\n'); g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch')); process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: timed out\\n'); process.exit(1); }
   if (['moved', 'clash', 'refused'].includes(e.FAKE_MODE)) {
     const m = join(mkdtempSync(join(e.FAKE_TMP, 'mover-')), 'm');
     g(e.FAKE_TMP, 'clone', '-q', '--branch', arg('--branch'), e.FAKE_ORIGIN, m);
@@ -870,6 +881,74 @@ test('a refused push to a branch that did not move says the job rewrote the bran
     assert.deepEqual(rig.here, ['claude'], 'the next try ran on this machine');
     assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the same job did not run there again');
   } finally { rig.done(); }
+});
+
+test('a job stopped at its limit there keeps its commits, and the next try runs here at once with no second job there', async () => {
+  const w = world(), rig = agentRig(w, 'limit');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.limitHit, true, e.message);
+    assert.equal(e.kind, 'transient');
+    assert.equal(e.remote, true, 'no outage of either machine');
+    assert.match(e.message, /^the job on the other machine was stopped at its limit of 10 minutes\. 1 commit of it is on the branch of\/T-1 and in this worktree; edits it had not committed are lost with its checkout there\. The next try runs on this machine/);
+    assert.equal(e.retryAt, rig.now(), 'the next try waits for nothing');
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
+    assert.match(rig.db.kv(`${HERE}T-1`), /^its job there was stopped at the 10-minute limit of the step/, 'and so does every later run of the ticket');
+    assert.equal(rig.db.kv(FAILS), null, 'a job stopped at its limit is no failure of that machine');
+    // The commit the stopped job made is on the ticket's branch and in the run's worktree; its edit with no commit is not.
+    const dir = rig.agent.dir({ run: 'T-1#1' });
+    assert.equal(sh(w.origin, 'log', '-1', '--format=%s', 'refs/heads/of/T-1').trim(), 'work from the other machine');
+    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim());
+    assert.ok(existsSync(join(dir, 'made-there.txt')) && !existsSync(join(dir, 'half-done.txt')));
+    const ticket = rig.db.ticket('T-1');
+    assert.equal(placeRun(rig.db, { ...ticket, id: 'T-1' }, { remote: rig.agent.remoteSlots, total: 3 }), 'local', 'a new run of the ticket is placed here from the start');
+    const out = await rig.go();
+    assert.equal(out.result, 'ran here');
+    assert.deepEqual(rig.here, ['claude'], 'the next try ran on this machine');
+    assert.match(rig.prompts[0], /The other machine could not run this ticket's step: its job there was stopped at the 10-minute limit of the step/);
+    assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'no second job there');
+  } finally { rig.done(); }
+});
+
+test('a job stopped at its limit there keeps its edits that no commit held: the next try here goes on from them, and the branch does not hold them', async () => {
+  const w = world(), rig = agentRig(w, 'saved');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.limitHit, true, e.message);
+    assert.match(e.message, /^the job on the other machine was stopped at its limit of 10 minutes\. 1 commit of it is on the branch of\/T-1 and in this worktree; the edits it had not committed 4 minutes before the stop are in this worktree, with no commit\. The next try runs on this machine/);
+    assert.match(rig.db.kv(`${HERE}T-1`), /this worktree holds the commits it made and, with no commit, the edits it had not committed$/);
+    // The saver's commit left the branch again: the branch and the worktree hold the job's own commit, and the edit is in the
+    // worktree with no commit. An edit made after the saver ran is gone.
+    const dir = rig.agent.dir({ run: 'T-1#1' });
+    assert.equal(sh(w.origin, 'log', '-1', '--format=%s', 'refs/heads/of/T-1').trim(), 'work from the other machine');
+    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim());
+    assert.equal(sh(dir, 'status', '--porcelain').trim(), '?? half-done.txt');
+    assert.equal(readFileSync(join(dir, 'half-done.txt'), 'utf8'), 'no commit holds this\n');
+    assert.ok(!existsSync(join(dir, 'too-late.txt')));
+    const out = await rig.go();
+    assert.equal(out.result, 'ran here');
+    assert.deepEqual(rig.here, ['claude'], 'the next try ran on this machine');
+    assert.ok(existsSync(join(dir, 'half-done.txt')), 'with the edit still there');
+    assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'no second job there');
+  } finally { rig.done(); }
+});
+
+test('the job there is told its limit, the same minutes the command gets, and a step past the longest job is placed here from the start', () => {
+  assert.equal(jobMinutes(60 * 60_000, 120), 60, 'a 60-minute step: a 60-minute job');
+  assert.equal(jobMinutes(9 * 3_600_000, 120), 120, 'never longer than the longest job the other machine takes');
+  assert.equal(jobMinutes(0, 120), 120, 'a step with no limit of its own gets the longest job');
+  const note = remoteNote('of/T-1', 60);
+  assert.match(note, /This job is stopped 60 minutes after it starts, and its checkout is removed then\. Before any other work, start this command/);
+  assert.ok(note.includes(`\`${SAVE_EDITS('of/T-1', 60)}\``) && SAVE_EDITS('of/T-1', 60).includes(`sleep ${56 * 60}; git add -A; git commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:of/T-1 ;`), 'the saver runs 4 minutes before the stop');
+  assert.match(SAVE_EDITS('of/T-1', 2), /sleep 60;/, 'a short job: at its half');
+  assert.match(note, /Still commit and push after each part of the work/);
+  assert.deepEqual(otherPushes(note, 'of/T-1'), [], 'a job runner takes the brief: it names no push to another branch');
+  assert.doesNotMatch(remoteNote('of/T-1'), /This job is stopped/);
+  const db = open(':memory:'), remote = remoteOf({ cmd: ['x'], slots: 2, repos: ['r'], timeoutMin: 120 });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 't' });
+  const book = { steps: [{ id: 'make', kind: 'agent', timeout: 121 * 60 }] }, limitMs = s => s.timeout * 1000;
+  assert.equal(placeRun(db, db.ticket('T-1'), { remote, total: 3, longestMs: longestAgentMs(book, limitMs) }), 'local', 'a 121-minute step: a local cell');
+  assert.equal(placeRun(db, db.ticket('T-1'), { remote, total: 3, longestMs: longestAgentMs({ steps: [{ id: 'make', kind: 'agent', timeout: 120 * 60 }] }, limitMs) }), 'remote', 'a 120-minute step: the other machine');
 });
 
 test('commits that conflict with the moved branch send the run back to its build here with the conflict named, not to the same job', async () => {

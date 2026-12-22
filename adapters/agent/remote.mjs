@@ -31,6 +31,9 @@ export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a 
 // The job service there answered the job itself with a refusal (a repository it does not hold, a prompt too large): the job never
 // started, and the same job is refused again, so it is a refused call (as exit 2), though the command exits 1 (live, 2026-12-22).
 const REJECTED = /the job service rejected the job/i;
+// The job service stopped the job at its limit: the command's reason line is "timed out", alone or before what it says of the job's
+// commits (exit 1). The same step there would be stopped again at the same minute, with its checkout removed.
+const LIMIT_HIT = /(?:^|[:\]] ?)timed out(?:;|$)/i;
 const KEEP = 4 * 1024 * 1024;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 const STEP_LINE = /^step (\S.*)$/; // with --steps: what the agent there does now
@@ -72,8 +75,29 @@ const NO_PICTURES = 'A picture does not come back from this machine: when the st
 // Every push it is told of goes to the ticket branch alone: a job runner refuses a brief that names any other.
 // The branch may move while the job runs (live, 2026-12-22: five refused pushes in a row), so the push puts the job's commits on
 // top of the branch as it is then; a conflict comes back typed ("conflict"), and the run goes back to its build here (./cli.mjs).
+// The limit, in whole minutes, of one job there: the step's own limit, never more than the longest job the other machine takes
+// (remoteSlots.timeoutMin); a step with no limit of its own gets that longest job. The command gets it (--timeout), the agent there is
+// told it (remoteNote), and the job service stops the job at it: one number on both sides.
+export const jobMinutes = (timeoutMs, timeoutMin = 120) => Math.max(1, Math.min(timeoutMin, Math.ceil((timeoutMs || timeoutMin * 60_000) / 60_000)));
+// A job that is stopped at its limit loses its checkout, and with it the edits no commit holds (live, 2026-12-22: two jobs in a row
+// were stopped at 60 minutes, and the second left nothing on the branch). So the agent there starts a saver first: SAVE_LEAD before
+// the stop (half the job, when the job is shorter than twice that) it commits every edit as one commit with the message
+// UNFINISHED_MARK and pushes it to the ticket branch, the one push a job runner takes. It skips the commit hooks (a check there
+// would refuse half-done work, and the commit never stays), never the push's. The engine takes that commit off the branch again
+// and leaves its edits in the run's worktree with no commit (./cli.mjs), so the next try, here, goes on from them.
+export const UNFINISHED_MARK = 'of: unfinished';
+const SAVE_LEAD = 240; // seconds
+export const saveLead = minutes => Math.min(SAVE_LEAD, minutes * 30);
+export const SAVE_EDITS = (branch, minutes) => `nohup sh -c 'sleep ${minutes * 60 - saveLead(minutes)}; git add -A; git commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:${branch} ;' >/dev/null 2>&1 &`;
+const limitNote = (branch, minutes) => (minutes ? ` This job is stopped ${minutes} minutes after it starts, and its checkout is removed then. Before any other work, start this command in the checkout's top folder and leave it running: \`${SAVE_EDITS(branch, minutes)}\`. Shortly before the stop it saves the edits that no commit holds as one commit "${UNFINISHED_MARK}" on the branch, and the next run goes on from them; what you change after that is lost. Still commit and push after each part of the work, with the first command, so a job that is stopped goes on from what the branch holds.` : '');
+// The saver's commit at `tip` (one parent, the message UNFINISHED_MARK): its parent, else null.
+export async function unfinishedCommit(git, dir, tip) {
+  const [subject, parents = ''] = String(await git(['-C', dir, 'log', '-1', '--format=%s%x00%P', tip])).replace(/\n$/, '').split('\0');
+  const parent = parents.trim().split(' ');
+  return subject === UNFINISHED_MARK && parent.length === 1 && parent[0] ? parent[0] : null;
+}
 export const PUSH_WORK = branch => `git fetch origin ${branch} && git rebase origin/${branch} && git push origin HEAD:${branch}`;
-export const remoteNote = branch => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`${PUSH_WORK(branch)}\` before you write the RESULT line: work that is not pushed is lost. The branch may have moved while you worked: that command puts your commits on top of it. Never force a push and never drop a commit the branch holds. When the rebase conflicts, run \`git rebase --abort\` and end with status "failed" and "conflict": the conflicting files, the branch and both commits (yours and the branch's). A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${needsHere}\n${picturesNote(branch)}`;
+export const remoteNote = (branch, minutes = 0) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`${PUSH_WORK(branch)}\` before you write the RESULT line: work that is not pushed is lost. The branch may have moved while you worked: that command puts your commits on top of it. Never force a push and never drop a commit the branch holds. When the rebase conflicts, run \`git rebase --abort\` and end with status "failed" and "conflict": the conflicting files, the branch and both commits (yours and the branch's). A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${limitNote(branch, minutes)}${needsHere}\n${picturesNote(branch)}`;
 
 // The same for a run with no repository of its own: it works there in a checkout of the home repository and pushes nothing.
 export const homeNote = () => `\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there. Your answer is the text you write, ending with the RESULT line.${needsHere}\n${NO_PICTURES}`;
@@ -130,7 +154,8 @@ setInterval(() => {
 }, 1000);`;
 
 // One agent step on the other machine. Resolves with the answer text. Rejects with `remoteDown` when the job was not taken (the
-// step may run anywhere), `aborted` or `timedOut` when it was stopped here (the job there is cancelled), else with the fault.
+// step may run anywhere), `aborted` or `timedOut` when it was stopped here (the job there is cancelled), else with the fault:
+// `pushRefused` when the remote refused the job's push, `limitHit` (with `minutes`) when the job service stopped the job at its limit.
 // A job that failed or gave no answer carries `remote`: the fault of that job, not of this machine.
 // cwd: the run's worktree, a clone of the repository (a runner may read the repository and its remote from it).
 // onNote(line): each line the command says while it waits (queued, running) and, with `steps`, each step line, for the card.
@@ -155,7 +180,7 @@ export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(
 function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = 3 * 60_000, spawner = spawn }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
-    const minutes = Math.max(1, Math.min(timeoutMin, Math.ceil((timeoutMs || timeoutMin * 60_000) / 60_000)));
+    const minutes = jobMinutes(timeoutMs, timeoutMin);
     const args = [...cmd.slice(1), 'run', '--kind', 'judgment', '--repo', repo, '--branch', branch, '--timeout', String(minutes),
       ...(permissionMode ? ['--permission-mode', permissionMode] : []), ...(model ? ['--model', String(model)] : []), ...(caller ? ['--caller', caller] : []), ...(host ? ['--host', host] : []), ...(steps ? ['--steps'] : [])];
     // Not the job's tag: the job's end must not kill the command before the guard has cancelled the job there.
@@ -209,7 +234,9 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
       // Every failure of a job there is marked remote, whatever its exit code or words: it holds this ticket alone, never every new
       // run as a fault of this machine would (src/controller.mjs). A refused push is told apart: its fault is the ticket's branch.
       const refused = PUSH_REFUSED.test(err) || PUSH_REFUSED.test(out.slice(-4000));
-      settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, out: out.slice(-2000), err: err.slice(-2000), kind: 'transient', remote: true, ...(refused && { pushRefused: true }) }));
+      // A job the service stopped at its limit is told apart too: the next try runs on this machine (./cli.mjs).
+      const limitHit = code === 1 && !refused && told.some(l => LIMIT_HIT.test(l));
+      settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, out: out.slice(-2000), err: err.slice(-2000), kind: 'transient', remote: true, ...(refused && { pushRefused: true }), ...(limitHit && { limitHit: true, minutes }) }));
     });
     child.stdin.on('error', () => {});
     child.stdin.end(prompt ?? '');

@@ -98,11 +98,12 @@ export function farUp(db) {
 // A job on the other machine that failed (exit 1, no answer): FAILS_IN_ROW of them in a row with the same words is a fault of that
 // machine, not of one ticket, so no new run is placed there for `downSec` and new runs still start here, as after a job not taken
 // (farLost). The failed run keeps its place and its step is tried again as before. Words are equal apart from the branch and the
-// numbers and ids in them. A refused push is its branch's fault and a burst cell is not that machine: neither counts.
+// numbers and ids in them. A refused push is its branch's fault, a job stopped at its limit is its step's (the next try of it
+// runs here, ./cli.mjs), and a burst cell is not that machine: none of them counts.
 // The hold is one of farHold's, with the same alarm: a machine that does not answer at all comes here (the job runner reads a
 // connection that timed out as a job that may have started, exit 5), not to farLost.
 export function farFailed(db, runId, e, downSec, branch = null) {
-  if (!e?.remote || e.pushRefused || String(placeOf(db, runId) ?? '').startsWith('burst:')) return;
+  if (!e?.remote || e.pushRefused || e.limitHit || String(placeOf(db, runId) ?? '').startsWith('burst:')) return;
   const words = (branch ? String(e.message ?? e).split(branch).join('') : String(e.message ?? e)).replace(/\b[0-9a-f]{7,64}\b|\d+/gi, '#').slice(0, 300);
   const was = (() => { try { return JSON.parse(db.kv(FAILS) ?? 'null'); } catch { return null; } })();
   const n = was?.words === words ? was.n + 1 : 1;
