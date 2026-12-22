@@ -336,6 +336,28 @@ test('an outcome with no child tickets gets its report when it closes through it
   assert.equal(db.runsOf('K').filter(x => x.job === REPORT_JOB).length, 0, 'a child ticket is no outcome and gets no report');
 });
 
+test('the done report of an audit ticket is saved with no question for the owner, whatever its result text says', async () => {
+  // Live, the report run of a closed audit ticket (role audit-pick) broke 4 times at report/report with "the audit ended with no
+  // question for the owner": the rule for the audit's own work was put to its done report. This replays that run record.
+  const RESULT = 'Done report written: the design audit reported 5 findings, the owner picked all 5, and two merged pull requests fixed them';
+  for (const role of ['audit-pick', 'owner-review']) {
+    const db = open(':memory:');
+    const adapters = { agent: { run: async ({ ticket }) => ({ status: 'done', result: RESULT, report: full(ticket.id) }) }, tracker: { roles: async () => [role] } };
+    const { code, waits } = builtins(adapters);
+    const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW, build: BUILD, report: REPORT_RUNBOOK }, code, waits, adapters });
+    await c.tick();
+    db.upsertTicket({ id: 'A', source: 's', title: 'Audit the design', body: BODY, job: 'build', intent: 'closed' });
+    wantReport(db, 'A');
+    assert.ok(await drive(c, db, () => db.report('A')), `${role}: the report is saved`);
+    const runs = db.runsOf('A').filter(x => x.job === REPORT_JOB);
+    assert.equal(runs.length, 1, `${role}: one report run`);
+    assert.equal(runs[0].state, 'done', `${role}: the report run ends done`);
+    assert.ok(db.runSteps(runs[0].id).every(s => s.state === 'done'), `${role}: no step of it broke`);
+    assert.equal(db.openQuestion('A'), null, `${role}: nothing is asked`);
+    assert.deepEqual(db.entries('A', 'note').filter(e => /^no-(question|findings):/.test(e.key)), [], `${role}: no note of a missing question`);
+  }
+});
+
 test('report missing lists a closed outcome with no child tickets, and leaves out a child ticket', () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'OSS-10', source: 'linear', team: 'OSS', job: 'build', intent: 'open' });
