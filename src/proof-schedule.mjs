@@ -28,10 +28,10 @@ const BORN = 'proofsched:born:', HELD = 'proofsched:held:', REPOS = 'ghpoll:repo
 export const SKEW = 60_000; // GitHub gives whole seconds, by its own clock
 // An event proof never checked is read once this long after it unlocked: its event may have happened before anyone listened.
 export const FIRST_AFTER = 30 * 60_000;
-// A clock proof slower than MAX_GAP is also read once this long after it unlocked, so a new line never waits hours for a number.
+// A clock proof slower than an hour is also read once this long after it unlocked, so a new line never waits hours for a number.
 export const FIRST_CLOCK = 5 * 60_000;
 // No clock proof waits longer than this between check-ins, whatever interval it names (owner, 2026-12-22).
-export const MAX_GAP = 3_600_000;
+export const MAX_GAP = 6 * 3_600_000;
 // The names a proof may call a workflow run by.
 export const workflowNames = r => { const file = r.path?.split('/').at(-1).replace(/\.ya?ml$/, ''); return [r.name, file, file && `${file}.yml`].filter(Boolean); };
 export const GITHUB_EVENTS = ['pr-merged', 'ci-finished', 'release-published'];
@@ -82,7 +82,7 @@ export function clockAt(s, unlock, after = null) {
 export const clockDue = (s, unlock, last = null, full = last) => {
   const at = clockAt(s, unlock, full);
   if (last != null && last >= unlock) return Math.min(at, last + MAX_GAP);
-  return nextClock({ ...s, at: null }, 0) > MAX_GAP ? Math.min(at, unlock + FIRST_CLOCK) : at;
+  return nextClock({ ...s, at: null }, 0) > 3_600_000 ? Math.min(at, unlock + FIRST_CLOCK) : at;
 };
 
 const met = l => l.state === 'met' || l.mark?.state === 'met';
