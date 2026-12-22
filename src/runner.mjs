@@ -5,7 +5,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { keep, pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
-import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK } from './picks.mjs';
+import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
@@ -346,6 +346,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     };
     // Every answer of the wrong shape goes back to the agent session that gave it, with the reason (the agent adapter's resume): the
     // agent keeps its context and redoes nothing. A fresh agent started for a send-back once redid a finished 2-hour run.
+    // The choices of a question that went back for its pictures are held the same way: a choice the next question leaves out, and
+    // does not withdraw, is asked as first given. A question with a choice the held set lacks is a new question: nothing is added.
+    let heldChoices = null;
+    const choicesHeld = () => heldChoices ?? (e => (e?.body?.note ? JSON.parse(e.body.note).choices ?? null : null))(db.entries(ticket.id, 'instruction').findLast(x => x.key === `ask-split:${at}` || x.key?.startsWith(`ask-pictures:${at}:`)));
+    const labelOf = c => String(typeof c === 'string' ? c : c?.label ?? '').trim().toLowerCase();
     const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...extra, ...sessionOf(db, ticket.id, run, step.id) } });
     // A start (the first and each retry) counts one attempt; a send-back resumes the same start: the cut-off limit and the board's
     // loop watch read attempts, and two send-backs once read as a loop.
@@ -482,8 +487,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const { noChange, ...rest } = out;
           out = rest; // set again below, after the output is cut to its cap
         }
+        // The second list is matched to the held one by key: a finding it takes back by name is not asked, and one it only leaves
+        // out keeps its first form (below).
         const before = step.kind === 'agent' ? held() : null;
-        if (before && !found.length) return await askPicks(before.found, capOutput(before.out, cap), before.shots);
+        const back = before ? withdrawnOf(out) : new Set();
+        if (back.size) found = keepHeld([], found, back).list;
+        if (before && !found.length && keepHeld(before.found, [], back).list.length) return await askPicks(keepHeld(before.found, [], back).list, capOutput(before.out, cap), before.shots);
         // The last agent step of a job whose ticket must ask the owner never ends with nothing to ask (src/picks.mjs, pickRequired): a numbered
         // list in the result is read as the findings; a result with no readable findings and no plain "no findings" fails the step. It never goes to done.
         let required = false;
@@ -536,9 +545,15 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           shots = shots.filter(s => !gone.has(s.name));
           const dir = clean.list.some(f => f.image || f.images?.length) ? await dirOf() : null;
           found = clean.list.map(f => pictured(db, dir, f));
+          if (before) {
+            const second = keepHeld(before.found, found, back);
+            found = second.list;
+            shots = [...new Map([...(before.shots ?? []), ...shots].map(s => [`${s.hash}:${s.name}`, s])).values()];
+            if (second.kept.length || second.withdrawn.length) db.addEntry({ ticket: ticket.id, kind: 'note', key: `pick-kept:${at}`, body: { text: `The second list left out ${second.kept.length} of the ${before.found.length} findings held: each is asked as first given (${second.kept.map(f => f.key).join('; ') || 'none'}). Taken back by name, not asked: ${second.withdrawn.map(f => f.key).join('; ') || 'none'}.`.slice(0, 1500) } });
+          }
           const bare = unpictured(found), single = unpaired(found).filter(f => !bare.includes(f));
           if ((bare.length || doubt.length || single.length) && refuse(heldKey,
-            `${[doubt.length && ASK_SHOWS(doubt.map(f => f.title || f.key)), bare.length && ASK_AGAIN(bare.map(f => f.title || f.key)), (bare.length || single.length) && ASK_PAIR([...bare, ...single].map(f => f.title || f.key))].filter(Boolean).join(' ')} Your list was: ${JSON.stringify(found.map(({ picture, pictures, image, images, text, plain, ...f }) => ({ ...f, problem: plain ?? text }))).slice(0, 8000)}`,
+            `${[doubt.length && ASK_SHOWS(doubt.map(f => f.title || f.key)), bare.length && ASK_AGAIN(bare.map(f => f.title || f.key)), (bare.length || single.length) && ASK_PAIR([...bare, ...single].map(f => f.title || f.key))].filter(Boolean).join(' ')} Your list was: ${backList(found, [...doubt.map(d => found.find(f => f.key === d.key)), ...bare, ...single], { show: ({ picture, pictures, image, images, text, plain, ...f }) => ({ ...f, problem: plain ?? text }) })}`,
             { note: JSON.stringify({ found, out: { status: 'done', result: String(out?.result ?? '').slice(0, 4000) }, shots }) })) continue;
           return await askPicks(found, out, shots);
         } else if (found.length && step.kind === 'agent' && (gateFailed(out) || found.some(needsOwner))) {
@@ -658,7 +673,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             db.addEntry({ ticket: ticket.id, kind: 'note', key: `joins:${run}:${sid}:${joins.ticket}:${joins.round}`, body: { text: `The same missing browser stopped ${joins.ticket} (${browser}). This ticket waits on question ${joins.round} there and takes its answer.` } });
             return { state: 'waiting', step: sid, joins };
           }
-          const { files = [], attachments: kept = [], lost = [], ...q } = e.question;
+          const { files = [], attachments: kept = [], lost = [], withdrawn, ...q } = e.question;
+          const first = step.kind === 'agent' ? choicesHeld() : null;
+          if (first && q.choices?.length && q.choices.every(c => first.some(h => labelOf(h) === labelOf(c)))) q.choices = heldChoices = keepHeld(first, q.choices, withdrawnOf({ withdrawn })).list;
           // A report is kept with its title. One that is named and cannot be kept goes back to the agent: a question without it is no review.
           const read = files.map(f => (isDocument(f) ? keepDocument(db, dirname(f), basename(f)) ?? { lost: basename(f) } : { hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
           const missing = [...lost, ...read.filter(a => a.lost).map(a => a.lost)];
@@ -709,8 +726,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // reads file names), or a pick of several seen things with a picture missing. Then the question is asked as it is.
           // A very wide picture on a choice is several screens stitched into one strip: it goes back once, to be split.
           const refs = new Set(shown.flatMap(c => [c.image, ...(c.images ?? []).map(x => x.image)]));
-          const wide = step.kind === 'agent' ? [...new Set(attachments.filter(a => (refs.has(a.hash) || refs.has(a.name)) && stitched(db.blob(a.hash)?.data)).map(a => a.name))] : [];
-          if (wide.length && refuse(`ask-split:${at}`, `${ASK_SPLIT(wide)} Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(given).slice(0, 8000)}`)) continue;
+          const strips = step.kind === 'agent' ? attachments.filter(a => (refs.has(a.hash) || refs.has(a.name)) && stitched(db.blob(a.hash)?.data)) : [];
+          const wide = [...new Set(strips.map(a => a.name))];
+          const inStrip = c => [c.image, ...(c.images ?? []).map(x => x.image)].some(r => strips.some(a => a.hash === r || a.name === r));
+          if (wide.length && refuse(`ask-split:${at}`, `${ASK_SPLIT(wide)} Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(given, given.filter((_, i) => inStrip(shown[i])), CHOICES)}`, { note: JSON.stringify({ choices: given }) })) continue;
           // A look question (one pick among designs, not a list of things to tick) whose option pictures the owner cannot tell apart, or
           // whose before and after does not say which side is which, never reaches him: it goes back to the agent with the measure and
           // the crop, twice; a third such question goes back once more to ask with the build's own first choice as one before and
@@ -720,15 +739,15 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const look = step.kind === 'agent' && !q.multi ? lookFaults(byHash, ref => db.blob(ref)?.data ?? null, ref => fileOf(ref)?.name ?? '') : [];
           if (look.length) {
             const sent = db.entries(ticket.id, 'instruction').filter(x => x.key?.startsWith(`ask-alike:${at}:`)).length;
-            const tail = ` Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(given).slice(0, 8000)}`;
+            const tail = ` Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(given, given, CHOICES)}`;
             if (sent < 2 && refuse(`ask-alike:${at}:${sent}`, `${ASK_ALIKE(look)}${tail}`)) continue;
             if (refuse(`ask-alike-one:${at}`, `${ASK_ALIKE_ONE(look)}${tail}`)) continue;
           }
           const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
           const bare = q.multi ? unpictured(shown.filter(isThing)) : [];
           if (loose.length || bare.length || doubt.length) {
-            const text = [loose.length && askAgain(q.text, loose), doubt.length && `${ASK_SHOWS(doubt.map(c => c.label))} Your question was: ${q.text.slice(0, 1500)}`, bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(shown.map(({ label, description }) => ({ label, description }))).slice(0, 8000)}`].filter(Boolean).join(' ');
-            if (refuse(`ask-pictures:${at}:${db.entries(ticket.id, 'question').length}`, text)) continue;
+            const text = [loose.length && askAgain(q.text, loose), doubt.length && `${ASK_SHOWS(doubt.map(c => c.label))} Your question was: ${q.text.slice(0, 1500)}`, bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(shown, bare, { ...CHOICES, show: ({ label, description }) => ({ label, description }) })}`].filter(Boolean).join(' ');
+            if (refuse(`ask-pictures:${at}:${db.entries(ticket.id, 'question').length}`, text, { note: JSON.stringify({ choices: given }) })) continue;
           }
           // A question is a short whole title and a plain short body: one that is not goes back once; then a long title is split.
           const long = step.kind === 'agent' ? [...titleFaults(q.text), ...readingFaults(q)] : [];
