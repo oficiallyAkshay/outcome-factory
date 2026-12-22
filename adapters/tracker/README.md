@@ -12,7 +12,7 @@ database, `create` files `<parent>-<n>` under the parent, and `comment` keeps th
 A person adds a goal with `outcome-factory goal` or `POST /api/goals`.
 
 `linear.mjs` is the first outside adapter. `github-issues.mjs` (alpha) reads one GitHub repository's issues: only an open issue
-labeled `ready` starts, parents are sub-issues and blockers are issue dependencies; its setup page is
+labeled `for-of` starts (an unlabeled one is never read), parents are sub-issues and blockers are issue dependencies; its setup page is
 [docs/github-issues.md](../../docs/github-issues.md). `jira.mjs` (alpha) reads one Jira Cloud project: statuses map by their
 category, parents are the `parent` field and blockers are "Blocks" links; its setup page, with what is untested, is
 [docs/jira.md](../../docs/jira.md).

@@ -15,7 +15,7 @@ The engine can use one GitHub repository's issues as its tickets. The adapter is
    ```
 
    `repo` is the repository that holds the issues. `team` is the ticket id prefix: issue 12 is ticket `GH-12`
-   (default `GH`). `readyLabel` names the start label (default `ready`). `teamRepos` (`{ "GH": "app" }`) names the
+   (default `GH`). `readyLabel` names the start label (default `for-of`). `teamRepos` (`{ "GH": "app" }`) names the
    repository a ticket with no `repo:` label is built in.
 3. Run `outcome-factory doctor`. The `tracker key` line says whether the token is found.
 
@@ -23,8 +23,9 @@ The engine can use one GitHub repository's issues as its tickets. The adapter is
 
 | On GitHub | In the engine |
 | --- | --- |
-| Open, labeled `ready` | Open: the engine starts it |
-| Open, no `ready` label | Held: never started. An outcome here holds every ticket under it |
+| Open, labeled `for-of` | Open: the engine starts it |
+| Open, no `for-of` label | Not read: it never becomes a ticket. A sub-issue of a labeled issue is read, held until it has the label |
+| Label removed from a ticket the engine holds | Held (parked). An outcome here holds every ticket under it |
 | Closed as completed | Done |
 | Closed as not planned, or as a duplicate | Cancelled |
 | Sub-issue | A ticket under its parent; a parent is an outcome, and the engine reviews it |
@@ -32,7 +33,7 @@ The engine can use one GitHub repository's issues as its tickets. The adapter is
 | `job:<name>`, `repo:<name>`, `role:<name>` labels | The ticket's job, repository and roles |
 
 The engine closes an issue as completed when its work is done, and as not planned when it stops the work. To start
-a stopped issue again, reopen it with the `ready` label. A ticket the engine files gets the `ready` label, unless it
+a stopped issue again, reopen it with the `for-of` label. A ticket the engine files gets the `for-of` label, unless it
 files it parked. The engine makes a missing label in the repository.
 
 Questions, answers and stop reasons go to the issue as comments. The engine never reads a comment: answer a question
