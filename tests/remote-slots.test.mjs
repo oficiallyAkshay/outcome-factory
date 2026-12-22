@@ -284,26 +284,38 @@ test('a ticket branch on the remote that conflicts with a fresh worktree: the ea
   } finally { rig.done(); }
 });
 
-test('a ticket branch on the remote whose work conflicts with work of the worktree\'s own stops the step and merges nothing', async () => {
-  const w = world();
-  sh(w.repo, 'checkout', '-q', '-b', 'old');
-  writeFileSync(join(w.repo, 'a.txt'), 'the earlier run\n');
-  sh(w.repo, 'commit', '-q', '-am', 'an earlier run'); sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
-  sh(w.repo, 'checkout', '-q', 'main'); sh(w.repo, 'branch', '-q', '-D', 'old');
-  // A paused run left a local ticket branch with a commit only this machine has; the new worktree carries on from it.
-  sh(w.repo, 'checkout', '-q', '-b', 'of/T-1');
-  writeFileSync(join(w.repo, 'a.txt'), 'here only\n');
-  sh(w.repo, 'commit', '-q', '-am', 'work only here');
-  sh(w.repo, 'checkout', '-q', 'main');
-  const rig = agentRig(w, 'ok');
-  try {
-    const e = await rig.go().catch(x => x);
-    assert.match(String(e?.message), /parted, and their work conflicts/);
-    assert.equal(e.kind, 'fatal');
-    const dir = rig.agent.dir({ run: 'T-1#1' });
-    assert.equal(sh(dir, 'status', '--porcelain').trim(), '', 'the merge was undone');
-    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'here only\n', 'the worktree keeps its own work');
-  } finally { rig.done(); }
+// Replays a run record: a run on the other machine pushed its work to the ticket branch and was stopped; a later run here started
+// again from fresh main, made commits of its own and was stopped before it pushed them. The next run, placed there, held both, the
+// two conflict, and the step broke 4 times with "have parted, and their work conflicts". The newer work goes on, the other is kept.
+test('a ticket branch on the remote whose work conflicts with work of the worktree\'s own: the newer work goes on, the other is kept, and the run ends with no question', async () => {
+  for (const newer of ['worktree', 'remote']) {
+    const w = world();
+    const at = (s, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd: w.repo, encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: `${s} +0000`, GIT_AUTHOR_DATE: `${s} +0000` } });
+    sh(w.repo, 'checkout', '-q', '-b', 'old');
+    writeFileSync(join(w.repo, 'a.txt'), 'the earlier run\n');
+    at(newer === 'worktree' ? 1_800_000_000 : 1_800_009_000, 'commit', '-q', '-am', 'the run there');
+    sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+    sh(w.repo, 'checkout', '-q', 'main'); sh(w.repo, 'branch', '-q', '-D', 'old');
+    // A stopped run left a local ticket branch with commits only this machine has; the new worktree carries on from it.
+    sh(w.repo, 'checkout', '-q', '-b', 'of/T-1');
+    writeFileSync(join(w.repo, 'a.txt'), 'here only\n');
+    at(1_800_005_000, 'commit', '-q', '-am', 'work only here');
+    sh(w.repo, 'checkout', '-q', 'main');
+    const there = sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim(), here = sh(w.repo, 'rev-parse', 'of/T-1').trim();
+    const rig = agentRig(w, 'ok');
+    try {
+      const out = await rig.go();
+      assert.equal(out.status, 'done', `${newer}: the run ends done`);
+      assert.equal(out.blocked, undefined, `${newer}: and asks the owner nothing`);
+      const dir = rig.agent.dir({ run: 'T-1#1' });
+      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), newer === 'worktree' ? 'here only\n' : 'the earlier run\n', `${newer}: the newer work goes on`);
+      assert.ok(existsSync(join(dir, 'made-there.txt')), `${newer}: the work made there came back`);
+      assert.equal(sh(dir, 'status', '--porcelain').trim(), '', `${newer}: no merge is left half done`);
+      assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim());
+      const kept = newer === 'worktree' ? there : here;
+      assert.equal(sh(w.repo, 'rev-parse', `refs/parted/of/T-1/${kept.slice(0, 12)}`).trim(), kept, `${newer}: the other side's work is kept`);
+    } finally { rig.done(); }
+  }
 });
 
 test('a commit the other machine could not push: the step fails with the reason, and nothing closes it as already on main', async () => {
