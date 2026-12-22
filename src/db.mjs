@@ -922,7 +922,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return api.lines(outcome);
     },
     // The typed proof of line `line`, checked by its one writer first (src/proof-write.mjs writeProofs, which calls this): stored as
-    // the line's proof, kept when the text is read again. by: who wrote it. A changed source restarts the count and a changed target
+    // the line's proof, kept when the text is read again. by: who wrote it. A changed source restarts the count (and opens a line its proof met) and a changed target
     // judges the stored check-ins again (recount); no check-in is deleted, and the edit is recorded on the line.
     setTypedProof(outcome, line, proof, by = 'agent') {
       api.tx(() => {
@@ -931,6 +931,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         // A writer that sends no measure keeps the line's, unless what it counts changed.
         const same = l.proof?.measure && !('measure' in proof) && !proofChanges(l.proof, proof).some(c => c.field === 'target' || c.field === 'source');
         const { mark, edits } = recount(l, proof, proofChanges(l.proof, proof), by, now());
+        // A line its proof met, whose source or machine is now another, was met by a reading that no longer counts: it opens again.
+        if (l.proof && l.state === 'met' && l.evidence?.startsWith('its proof met') && proofChanges(l.proof, proof).some(c => c.field === 'source' || c.field === 'readOn')) api.reopenLines(outcome, [line]);
         st('UPDATE lines SET proof=?, mark=?, edits=?, next=NULL WHERE outcome=? AND line=?').run(JSON.stringify(same ? { ...proof, measure: l.proof.measure } : proof), waitsText(mark), waitsText(edits), outcome, line);
         changed('line');
       });

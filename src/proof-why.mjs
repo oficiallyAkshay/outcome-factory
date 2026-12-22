@@ -13,11 +13,14 @@
 //     (src/proof-write.mjs writeProofs, by `proof-check`). A tighter target saves; a looser one is one question to the owner, and his
 //     "Loosen it" saves it (settleLoosens).
 // At most one open ticket filed by a proof exists under a line at a time: a pick of work or a repeated unread while one is open files
-// nothing more.
+// nothing more, and neither does a work pick whose title repeats an open build ticket under the line.
+// A locked line is never red, except one whose proof is read while locked (src/proof-typed.mjs readsLocked): its check-in that misses
+// after a fix under the line merged is red once for each merged fix (`missed after fix`), so the next fix is filed without waiting
+// for every other ticket under the line.
 import { writeFix, fixEnded } from './fixes.mjs';
 import { writeProofs, proofsFaults } from './proof-write.mjs';
 import { proveLines } from './proof-watch.mjs';
-import { meets, valueOf, sourceText, withEngine } from './proof-typed.mjs';
+import { meets, valueOf, sourceText, withEngine, readsLocked, fixesDone, lockOf } from './proof-typed.mjs';
 import { raise } from './questions.mjs';
 import { faultOf } from './stage.mjs';
 import { recheckOn } from './proof-look.mjs';
@@ -27,7 +30,7 @@ export const WHY_INDEX = 'index/proof-why.md';
 export const PICKS = ['not-yet', 'work', 'unread', 'wrong'];
 export const LOOSEN = 'Loosen it', KEEP = 'Keep it';
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
-const UNREAD = 'proofwhy:unread:', LOOSE = 'proofwhy:loosen:';
+const UNREAD = 'proofwhy:unread:', LOOSE = 'proofwhy:loosen:', FIXED = 'proofwhy:fixed:';
 // A Clock proof that misses this many check-ins in a row and has never met its target is red: it would else wait for the due date.
 export const NEVER_MET = 3;
 
@@ -52,7 +55,8 @@ export function redOf(db, outcome, got) {
   const out = [];
   for (const l of db.lines(outcome)) {
     const c = got.get(l.line);
-    if (!c || !l.proof || l.state === 'met' || l.mark?.state === 'met' || l.mark?.state === 'locked') continue;
+    if (!c || !l.proof || l.state === 'met' || l.mark?.state === 'met') continue;
+    if (l.mark?.state === 'locked') { const r = afterFix(db, outcome, l, c); if (r) out.push(r); continue; }
     const from = l.mark?.from ?? null, ins = db.checkIns(outcome, l.line);
     const values = ins.filter(x => (from == null || x.made > from) && x.unread !== true && x.value != null), hit = x => meets(l.proof.target, valueOf(l.proof.target, x.value));
     const clock = triggerOf(l)?.clock, every = clock ? nextClock({ ...clock, at: null }, 0) : 0;
@@ -73,6 +77,24 @@ export function redOf(db, outcome, got) {
       checkIns: ins.slice(-6).map(x => ({ ...(x.unread ? { unread: true, reason: x.reason ?? null } : { value: x.value }), made: new Date(x.made).toISOString() })) });
   }
   return out;
+}
+
+// The open build tickets under line `l`, as { id, title }: the work a new fix must not repeat.
+const openUnder = (db, outcome, l) => db.children(outcome).filter(t => lockOf([t], l.line).locked).map(t => ({ id: t.id, title: t.title ?? '' }));
+
+// A locked line read while locked (readsLocked) whose check-in `c` misses its target after a fix under the line merged that no why
+// has seen yet: its red entry, or null. Each merged fix makes the line red once; the open tickets under the line go with it.
+function afterFix(db, outcome, l, c) {
+  if (!readsLocked(l.proof) || c.unread === true || c.value == null || meets(l.proof.target, valueOf(l.proof.target, c.value))) return null;
+  const k = FIXED + lid(outcome, l), seen = JSON.parse(db.kv(k) ?? '[]'), done = fixesDone(db.children(outcome), l.line).map(t => t.id);
+  const fresh = done.filter(id => !seen.includes(id));
+  if (!fresh.length) return null;
+  db.kv(k, JSON.stringify(done));
+  const open = openUnder(db, outcome, l);
+  return { line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, state: 'missed after fix',
+    reason: `the check-in gave ${c.value}, which misses the target, after ${fresh.join(', ')} merged under the line; ${open.length} build ticket${open.length === 1 ? '' : 's'} under it ${open.length === 1 ? 'is' : 'are'} still open`,
+    source: sourceText(l.proof), proof: l.proof, fixed: fresh, open,
+    checkIns: db.checkIns(outcome, l.line).slice(-6).map(x => ({ ...(x.unread ? { unread: true, reason: x.reason ?? null } : { value: x.value }), made: new Date(x.made).toISOString() })) };
 }
 
 // The picks of the session's answer, one for each red proof, by line; throws with the reason when the engine cannot read it.
@@ -146,7 +168,8 @@ export async function explainRed(db, run, ticket, outputs, adapters = {}, rules 
 // One build ticket under the line, unless a ticket a proof filed under it is still open. Its proof locks until the ticket is done,
 // and is checked again at once then.
 async function fileWork(db, adapters, outcome, run, l, r, t, reason) {
-  const open = openProofTicket(db, outcome, l);
+  const same = s => String(s ?? '').toLowerCase().replace(/^fix:\s*/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const open = openProofTicket(db, outcome, l) ?? openUnder(db, outcome, l).find(x => same(x.title) === same(t.title))?.id;
   if (open) { note(db, outcome, run, l, `Line ${l.line} is red (${r.reason}): ${reason}. ${open} is still open under the line, so nothing more is filed.`); return null; }
   const { id } = await writeFix(db, adapters, 'proof', { outcome, l, run, title: t.title, body: `${t.body}\n\nThe proof check of ${outcome} filed this ticket: line ${l.line} is red (${r.reason}). The proof of the line is locked until this ticket is done, then it is checked again.` });
   recheckOn(db, outcome, l);

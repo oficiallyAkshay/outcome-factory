@@ -12,6 +12,8 @@ The earlier step output `due` lists the proofs in `due.proofs`. The engine alrea
 
 A `command` source: run its `command` as written, on the `readOn` machine. The `method` may add how (the folder to run it in), but never another program or path in place of the command. When the command cannot run there, give an unread check-in with the reason.
 
+A count needs something to count. When the source names a set that is not there or holds nothing to look at (a ticket with no child issues, a list that was never written), give an unread check-in that says so, never 0.
+
 Read each source now. One check-in is the value at the source's newest data point (for a time between events, the newest such time), never the worst, the sum or the average of a period. `made` is the time of that data point, not when you read it.
 
 End with one line:
