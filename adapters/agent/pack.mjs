@@ -20,6 +20,14 @@ export const namesPins = text => /\.outcome-factory\/pins\b/.test(String(text ??
 
 const exec = (cmd, args, { timeout = 120_000 } = {}) => new Promise((ok, no) => execFile(cmd, args, { timeout, maxBuffer: 8 * 1024 * 1024 }, (e, out, err) => (e ? no(Object.assign(e, { err: String(err ?? '') })) : ok(String(out)))));
 
+// The folder the filler printed: its line `Rule pack <name>: <folder>` (other lines follow: the commit, a screen count, a
+// warning), else a line that is itself a folder.
+export const folderOf = out => {
+  const lines = String(out ?? '').split('\n').map(l => l.trim()).filter(Boolean);
+  const named = lines.map(l => /^Rule pack [^:]*:\s*(.+)$/.exec(l)?.[1]).find(Boolean);
+  return named ?? lines.find(l => existsSync(l)) ?? '';
+};
+
 function filesIn(path, root, out) {
   const st = statSync(path);
   if (st.isDirectory()) { for (const name of readdirSync(path).sort()) if (name !== '.git' && name !== 'node_modules') filesIn(join(path, name), root, out); }
@@ -36,7 +44,7 @@ export async function buildPack({ home = process.env.OF_HOME || join(homedir(), 
   try {
     if (!existsSync(filler)) return { reason: 'the pack filler is not in the pins folder on the engine machine' };
     if (!repoUrl) return { reason: 'the repository address is not known, so the pack cannot be filled' };
-    const folder = String(await run(process.execPath, [filler, '--vidya', join(pins, 'vidya'), '--repo', repoUrl])).trim().split('\n').pop().trim();
+    const folder = folderOf(await run(process.execPath, [filler, '--vidya', join(pins, 'vidya'), '--repo', repoUrl]));
     if (!folder || !existsSync(folder)) return { reason: 'the pack filler named no folder' };
     files.push(...filesIn(folder, folder, []).map(f => ({ ...f, name: `pack/${f.name}` })));
     for (const p of extra) {
