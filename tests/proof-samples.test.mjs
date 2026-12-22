@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { open } from '../src/db.mjs';
+import { SCHEMAS } from '../src/schema.mjs';
 
 const DAY = 86_400_000, T0 = Date.UTC(2026, 11, 1, 9);
 const REPORT = { type: 'web-page', url: 'https://sambandh.example/report', read: 'the daily report' }, SOURCE = 'web-page https://sambandh.example/report the daily report';
@@ -118,4 +119,16 @@ test('a changed proof clears the stored next look, so the next check follows the
   assert.equal(db.lines('G')[0].next, slot, 'a sync of the text keeps its next look');
   db.setTypedProof('G', 1, { ...PROOF, trigger: { type: 'clock', every: 1, unit: 'hours' } });
   assert.equal(db.lines('G')[0].next, null, 'the old daily slot is no longer the next look');
+});
+
+test('every field addCheckIns can write is a property of the sample entry schema, so the writer and the schema never drift apart', () => {
+  // A check-in where every field is set: each optional part of the stored body is written, including one added to the writer later.
+  const every = unread => new Proxy({}, { get: (_, k) => k === 'made' ? T0 : k === 'unread' ? unread : k === 'value' ? 1 : `a ${String(k)}` });
+  const { db } = world(), props = Object.keys(SCHEMAS.entry.$defs.sample.properties), written = new Set();
+  for (const unread of [true, false]) {
+    db.addCheckIns('G', 1, [every(unread)]);
+    for (const e of db.entries('G', 'sample')) Object.keys(e.body).forEach(k => written.add(k));
+  }
+  assert.ok(written.has('saw') && written.has('unread') && written.has('skipped') && written.has('manual'), `each optional field was written: ${[...written]}`);
+  assert.deepEqual([...written].filter(k => !props.includes(k)), [], 'no written field is missing from schemas/entry.json sample');
 });
