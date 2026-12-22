@@ -10,9 +10,10 @@
 // The engine keeps the ticket's branch on the remote before the step and fast-forwards its own worktree after it, so every later
 // step (the checks, the push, the pull request) reads the work as if the agent had run here.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
+import { parseResult } from './result.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken
@@ -32,10 +33,67 @@ const needsHere = ' When the step needs an app, a sign-in or a file that this ma
 
 // What the agent on the other machine must know: its checkout is not the engine's, so only what it pushes comes back.
 // Its RESULT line names its last commit: the engine checks that the branch it fetches back holds it (adapters/agent/cli.mjs).
-export const remoteNote = branch => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`git push origin HEAD:${branch}\` before you write the RESULT line: work that is not pushed is lost. A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${needsHere}\n`;
+export const remoteNote = (branch, pictures = picturesBranch(branch)) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`git push origin HEAD:${branch}\` before you write the RESULT line: work that is not pushed is lost. A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${needsHere}\n${picturesNote(pictures, branch)}`;
 
-// The same for a run with no repository of its own: it works there in a checkout of the home repository and pushes nothing.
-export const homeNote = `\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there. Your answer is the text you write, ending with the RESULT line.${needsHere}`;
+// The same for a run with no repository of its own: it works there in a checkout of the home repository and pushes nothing but its pictures.
+export const homeNote = pictures => `\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there, except as told here for pictures. Your answer is the text you write, ending with the RESULT line.${needsHere}\n${picturesNote(pictures)}`;
+
+// ---- Pictures --------------------------------------------------------------------------------------------------------------
+// A picture the RESULT names (a build's screenshots, the picture of a choice or a finding) is a file the agent never commits to the
+// ticket's branch. On the other machine it goes to a branch of its own, pictures/<ticket branch>, as one commit with no parent: no
+// file of the repository comes with it, so no workflow runs on it. After the step the engine copies the named files into the run's
+// folder at the same paths, hidden from git there, and deletes that branch. The ticket's branch and its pull request never hold them.
+export const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
+export const picturesBranch = branch => `pictures/${branch}`;
+export const PICTURE_PUSH = pictures => 'I=$(git rev-parse --git-path of-pictures); GIT_INDEX_FILE="$I" git read-tree --empty; GIT_INDEX_FILE="$I" git add -f -- <the paths>; ' +
+  `git push -q -f origin "$(git commit-tree "$(GIT_INDEX_FILE="$I" git write-tree)" -m pictures):refs/heads/${pictures}"`;
+export const picturesNote = (pictures, branch) => `Pictures: each picture your RESULT names (a screenshot, the picture of a choice or a finding) is a file in your checkout, its path relative to the checkout's top folder. ${branch ? `Never commit it to ${branch}. ` : ''}` +
+  `Before you write the RESULT line, push all of them at once to the branch ${pictures}, from the top folder, with this command (<the paths> is the list of their paths): \`${PICTURE_PUSH(pictures)}\`. A picture that is not pushed this way does not come back.\n`;
+
+// The paths of the pictures a RESULT names, anywhere in it: relative paths inside the folder, never a data or web address.
+export function namedPictures(text) {
+  let r;
+  try { r = parseResult(String(text ?? '')); } catch { return []; }
+  const out = new Set();
+  const walk = v => {
+    if (typeof v === 'string') { const p = v.trim().replace(/^\.\//, ''); if (PICTURE.test(p) && !/^[a-z]+:/i.test(p) && !isAbsolute(p) && !p.split('/').includes('..')) out.add(p); }
+    else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+  };
+  walk(r);
+  return [...out];
+}
+
+// Copies the named pictures that are not in `into` from the branch `branch` of the remote (read through the git folder `gitDir`) into
+// `into`, then deletes that branch. `hide`: the copied files are added to the worktree's ignore list first, so no `git add` takes them.
+// A remote that cannot be read or fetched is tried `tries` times, then the error is a transfer fault (`transfer`, kind transient): the
+// step waits and tries the transfer again, and the owner is asked nothing. A branch the agent did not push is no fault here: the
+// pictures stay missing, and the checks of the RESULT send it back as for a local run. Returns the paths copied.
+export async function bringPictures({ git, gitDir, into, remote = 'origin', branch, paths, hide = false, tries = 3 }) {
+  const want = paths.filter(p => !existsSync(join(into, p)));
+  if (!want.length) return [];
+  const again = async (what, call) => {
+    let last;
+    for (let i = 0; i < tries; i++) { try { return await call(); } catch (e) { last = e; } }
+    throw Object.assign(new Error(`the pictures of the step on the other machine did not come back (${what}): ${String(last?.message ?? last).slice(0, 300)}`), { kind: 'transient', transfer: true });
+  };
+  const ref = `refs/heads/${branch}`, local = `refs/of-pictures/${branch}`;
+  if (!String(await again('reading the remote', () => git(['-C', gitDir, 'ls-remote', remote, ref]))).trim()) return [];
+  await again('fetching them', () => git(['-C', gitDir, 'fetch', '-q', remote, `+${ref}:${local}`]));
+  const there = new Set(String(await git(['-C', gitDir, 'ls-tree', '-r', '-z', '--name-only', local])).split('\0'));
+  const got = want.filter(p => there.has(p));
+  if (got.length) {
+    if (hide) {
+      const set = String(await git(['-C', into, 'config', '--worktree', '--path', '--get', 'core.excludesFile']).catch(() => '')).trim();
+      const file = set || resolve(into, String(await git(['-C', into, 'rev-parse', '--git-path', 'info/exclude'])).trim());
+      appendFileSync(file, got.map(p => `/${p.replace(/[\\*?[!#]/g, c => `\\${c}`)}\n`).join(''));
+    }
+    const gd = String(await git(['-C', gitDir, 'rev-parse', '--absolute-git-dir'])).trim();
+    await git([`--git-dir=${gd}`, `--work-tree=${into}`, '-C', into, 'restore', `--source=${local}`, '--', ...got.map(p => `:(literal)${p}`)]);
+  }
+  await git(['-C', gitDir, 'update-ref', '-d', local]).catch(() => {});
+  await git(['-C', gitDir, 'push', '-q', remote, `:${ref}`]).catch(() => {});
+  return got;
+}
 
 // A process outside the job's group and without its tag: when the job's process is gone (a cancel ends it with a kill that cannot
 // be caught) while the command still waits, it ends the command and cancels the job on the other machine.

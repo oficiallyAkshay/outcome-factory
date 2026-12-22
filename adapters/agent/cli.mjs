@@ -9,7 +9,7 @@ import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
-import { remoteOf, remoteCall, remoteNote, homeNote, PLACE, DOWN, HERE } from './remote.mjs';
+import { remoteOf, remoteCall, remoteNote, homeNote, namedPictures, bringPictures, picturesBranch, PLACE, DOWN, HERE } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
@@ -236,8 +236,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A run with no repository works there in the home repository's default branch and pushes nothing (remoteSlots.home).
       const placed = !!(far && db && runId && db.kv(`${PLACE}${runId}`) === 'remote') && !Object.keys(secrets ?? {}).length;
       const homeBranch = placed && !dir && !wt && far.homeDir ? await farGit(far.homeDir, 'rev-parse', '--abbrev-ref', `${remote ?? 'origin'}/HEAD`).then(b => String(b).trim().split('/').slice(1).join('/') || null, () => null) : null;
-      const away = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id)) ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}` }
-        : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true } : null;
+      const pictures = picturesBranch(branchFor(ticket?.id, branchPrefix));
+      const away = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id)) ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}`, pictures }
+        : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true, pictures } : null;
+      // The answer of a remote step whose pictures did not come back: the next try brings them again and does not redo the step.
+      const kept = `remote-answer:${runId}:${step.id ?? ''}`;
+      if (!away && db && runId) db.kvDelete?.(kept);
       return env(async (vars, account) => {
         const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...secrets }, account, signal, ...(away && { away }), onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
@@ -245,21 +249,33 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // The step on the other machine: a fresh session there each time (its checkout does not outlive the job, so no session is
         // resumed). A job that was not taken frees the run's place and holds new placements there for a while; the engine then
         // places the run again, there or in a free local cell. Whatever the job pushed comes into the worktree, also after a fault.
+        // The pictures its RESULT names come into the run's folder (./remote.mjs bringPictures); a transfer fault keeps the answer,
+        // with whether the branch came back with a new commit, so the next try brings the pictures again and does not redo the step.
         let moved = null; // a step there: whether the branch came back with a new commit
         const farStep = async () => {
-          const before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
-          let got;
-          try { got = await call(`${sent}${away.bare ? homeNote : remoteNote(away.branch)}`, opts); }
-          catch (e) {
-            if (e?.remoteDown) {
-              db.kvDelete(`${PLACE}${runId}`);
-              db.kv(DOWN, db.now() + far.downSec * 1000);
-              throw Object.assign(new Error(e.message), { kind: 'transient', remote: true, retryAt: db.now() });
+          const was = (() => { try { return JSON.parse(db.kv(kept) ?? 'null'); } catch { return null; } })();
+          let got = was ? { text: was.text, raw: was.text } : null;
+          if (got) moved = was.moved ?? null;
+          else {
+            const before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
+            try { got = await call(`${sent}${away.bare ? homeNote(away.pictures) : remoteNote(away.branch, away.pictures)}`, opts); }
+            catch (e) {
+              if (e?.remoteDown) {
+                db.kvDelete(`${PLACE}${runId}`);
+                db.kv(DOWN, db.now() + far.downSec * 1000);
+                throw Object.assign(new Error(e.message), { kind: 'transient', remote: true, retryAt: db.now() });
+              }
+              if (!away.bare) await farSync(dir, away.branch).catch(() => {});
+              throw e;
             }
-            if (!away.bare) await farSync(dir, away.branch).catch(() => {});
-            throw e;
+            if (!away.bare) { await farSync(dir, away.branch); moved = String(await farGit(dir, 'rev-parse', 'HEAD')).trim() !== before; }
           }
-          if (!away.bare) { await farSync(dir, away.branch); moved = String(await farGit(dir, 'rev-parse', 'HEAD')).trim() !== before; }
+          const into = away.bare ? own : dir, paths = namedPictures(got.text);
+          if (into && paths.length) {
+            try { await bringPictures({ git: a => run('git', a, { timeout: policy.pushTimeout }), gitDir: away.bare ? far.homeDir : dir, into, remote: remote ?? 'origin', branch: away.pictures, paths, hide: !away.bare }); }
+            catch (e) { if (e?.transfer) db.kv(kept, JSON.stringify({ text: got.text, moved })); throw e; }
+          }
+          db.kvDelete(kept);
           return got;
         };
         let said = !away && resume && spec.resume ? await call(sendBackPrompt(instructions), { ...opts, resume }) : null, r, proof;
