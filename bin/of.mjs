@@ -15,6 +15,7 @@ import { moveStreamLists } from '../src/unstick.mjs';
 import { createController, verdictFiles } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { schedule, noLineStatus } from '../src/router.mjs';
+import { openBurst, burstCount, burstStreak } from '../src/burst.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { runCanary, runLiveCanary, canaryAfterUpdate, canaryLines } from '../src/proof-canary.mjs';
@@ -460,7 +461,12 @@ const commands = {
     const failing = Object.entries(tracker ?? {}).filter(([, v]) => v.error).map(([c, v]) => `tracker ${c} failing x${v.failures}: ${v.error} (last ok ${v.ok ? new Date(v.ok).toISOString() : 'never'})`);
     const faults = engineFaults(cfg.db), age = tickAge(db);
     const line = engine ? `engine ${engine.url} pid ${engine.pid} version ${engine.version} since ${engine.startedAt}` : 'engine not running';
-    console.log(o.json ? JSON.stringify({ engine, paused: cfg.paused, stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, noLine, ...(tracker && { tracker }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${total} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...(cfg.paused ? ['paused: no job starts until the pause is lifted'] : []), ...failing, ...faults.map(f => `fault: ${f}`), ...noLine].join('\n'));
+    // A burst of more cells (adapters.agent.burst, src/burst.mjs): the open one, or how far the count has come, and the streak of
+    // production remote runs in a row that ended well, burst open or not ({ streak, open } in --json).
+    const burstOn = !!cfg.adapters?.agent?.burst, shown = burstOn ? openBurst(db) : null, burst = burstOn ? { streak: burstStreak(db), open: shown } : null;
+    const burstLine = !burstOn ? [] : [shown ? `burst ${shown.state}: ${shown.cells} cells asked, ${shown.running} running, opened ${new Date(shown.openedAt).toISOString()}`
+      : `burst: none open, ${burstCount(db)} of ${cfg.adapters.agent.burst.after ?? 5} done remote runs in a row`, `burst streak: ${burst.streak} remote runs in a row ended done`];
+    console.log(o.json ? JSON.stringify({ engine, paused: cfg.paused, stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, noLine, ...(tracker && { tracker }), ...(burstOn && { burst }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${total} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...(cfg.paused ? ['paused: no job starts until the pause is lifted'] : []), ...failing, ...faults.map(f => `fault: ${f}`), ...burstLine, ...noLine].join('\n'));
   },
   schema([sub, ...files]) {
     if (sub !== 'check' || !files.length) return console.log('outcome-factory schema check <file...> [--schema config|runbook|workflow|lane|ticket|entry|event]');

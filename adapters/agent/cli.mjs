@@ -262,6 +262,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             catch (e) {
               if (e?.remoteDown) {
                 db.kvDelete(`${PLACE}${runId}`);
+                db.kvDelete(`burst:far:${runId}`); // the run is placed again: it counts where it ends (src/burst.mjs)
                 db.kv(DOWN, db.now() + far.downSec * 1000);
                 throw Object.assign(new Error(e.message), { kind: 'transient', remote: true, retryAt: db.now() });
               }
@@ -317,6 +318,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // that answers the same is a question to the owner like any other blocked answer.
         if (away && r.status === 'blocked' && r.needs === 'engine') {
           db.kvDelete(`${PLACE}${runId}`);
+          db.kvDelete(`burst:far:${runId}`); // it runs here now: it counts as a local run (src/burst.mjs)
           db.kv(`${HERE}${ticket.id}`, String(r.result ?? '').trim().slice(0, 500) || 'it needs the engine machine');
           throw Object.assign(new Error(`the other machine lacks what this step needs: ${r.result ?? ''}`), { kind: 'transient', remote: true, retryAt: db.now(), proof });
         }

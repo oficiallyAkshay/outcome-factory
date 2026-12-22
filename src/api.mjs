@@ -654,7 +654,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     } },
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
     // The cells runs take when remote slots are on (src/place.mjs): each local and remote cell, free or with its run and step.
-    { method: 'GET', path: '/api/cells', handler: ({ res }) => json(res, 200, cellView(db, { remote: agent?.remoteSlots ?? null, total: L.total })) },
+    { method: 'GET', path: '/api/cells', handler: ({ res }) => json(res, 200, cellView(db, { remote: agent?.remoteSlots ?? null, total: L.total, burst: agent?.burst })) },
     // What a draft outcome must find before it is filed (scripts/check-filing.mjs --draft): the repository keys of adapters.repos,
     // each work stream's values, the tracker's labels for the team (null: this tracker keeps no team labels), and the machines the
     // engine reads a proof source on (its own Mac, then filing.machines).

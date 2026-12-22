@@ -12,6 +12,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun } from './place.mjs';
+import { burstTick, FAR } from './burst.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
@@ -631,7 +632,7 @@ export function createController(db, cfg) {
       const again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, db.ticket(r.ticket) ?? { id: r.ticket }, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total }) : 'kept';
       if (!again) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
-      if (again === 'remote') db.kv(`${PLACE}${r.id}`, 'remote');
+      if (again === 'remote') { db.kv(`${PLACE}${r.id}`, 'remote'); if (adapters.agent?.burst) db.kv(`${FAR}${r.id}`, 1); }
       launch(r.id); started++;
     }
     const known = new Set(db.alarms().filter(a => a.key.startsWith('stuck:')).map(a => a.key));
@@ -662,6 +663,8 @@ export function createController(db, cfg) {
     // Each outcome with due proofs gets one proof check run in its work stream, ahead of the builds that wait for the same slot
     // (src/proof-read.mjs). A paused stream skips them; a busy machine or a full stream keeps them pending.
     try { started += startProofChecks(load?.busy || !!room || outage); } catch (e) { log(`proof checks not started: ${e.message ?? e}`); }
+    // Runs that ended done on the other machine, in a row, open a burst of more cells (src/burst.mjs).
+    try { burstTick(db, adapters.agent?.burst); } catch (e) { log(`burst not counted: ${e.message ?? e}`); }
     const picks = schedule(db, heated(layoutOf(lanes, slots, pools)), { busy: load?.busy || !!room || outage, held: heldRepos });
     for (const { ticket, lane } of picks) {
       // With remote slots on, the run takes a cell: on the other machine, or here; with no free cell of its kind it waits (src/place.mjs).
@@ -670,7 +673,7 @@ export function createController(db, cfg) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job) })) return false;
-        if (where === 'remote') db.kv(`${PLACE}${runId}`, 'remote');
+        if (where === 'remote') { db.kv(`${PLACE}${runId}`, 'remote'); if (adapters.agent?.burst) db.kv(`${FAR}${runId}`, 1); }
         db.upsertTicket({ id: ticket.id, source: ticket.source, lane });
         return true;
       });
