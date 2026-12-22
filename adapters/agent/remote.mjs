@@ -25,18 +25,22 @@ const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 // The settings as the engine uses them, or null when remote slots are off (none, or 0 slots).
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots > 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }) };
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(r.pictures === true && { pictures: true }) };
 }
 
 // How the agent there says the step needs this machine: the engine then runs it here and asks nobody.
 const needsHere = ' When the step needs an app, a sign-in or a file that this machine lacks and the engine machine has, end with status "blocked", "needs": "engine" and the reason in "result": the engine runs the step on its own machine and asks nobody.';
 
+// A runner that lets a job push only its ticket branch refuses a brief that names a second push, so the pictures push is told
+// only when the settings say the runner takes it (remoteSlots.pictures).
+const NO_PICTURES = 'A picture does not come back from this machine: when the step needs a screenshot, end blocked with "needs": "engine" as above.\n';
+
 // What the agent on the other machine must know: its checkout is not the engine's, so only what it pushes comes back.
 // Its RESULT line names its last commit: the engine checks that the branch it fetches back holds it (adapters/agent/cli.mjs).
-export const remoteNote = (branch, pictures = picturesBranch(branch)) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`git push origin HEAD:${branch}\` before you write the RESULT line: work that is not pushed is lost. A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${needsHere}\n${picturesNote(pictures, branch)}`;
+export const remoteNote = (branch, pictures = picturesBranch(branch)) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`git push origin HEAD:${branch}\` before you write the RESULT line: work that is not pushed is lost. A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${needsHere}\n${pictures ? picturesNote(pictures, branch) : NO_PICTURES}`;
 
 // The same for a run with no repository of its own: it works there in a checkout of the home repository and pushes nothing but its pictures.
-export const homeNote = pictures => `\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there, except as told here for pictures. Your answer is the text you write, ending with the RESULT line.${needsHere}\n${picturesNote(pictures)}`;
+export const homeNote = pictures => `\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there${pictures ? ', except as told here for pictures' : ''}. Your answer is the text you write, ending with the RESULT line.${needsHere}\n${pictures ? picturesNote(pictures) : NO_PICTURES}`;
 
 // ---- Pictures --------------------------------------------------------------------------------------------------------------
 // A picture the RESULT names (a build's screenshots, the picture of a choice or a finding) is a file the agent never commits to the
