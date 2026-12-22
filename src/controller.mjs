@@ -55,6 +55,7 @@ const CLAUDE_CREDIT_ALARM = 'Your Anthropic credit balance is empty. Add credit,
 const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and press Sign in to Claude, or run: outcome-factory claude login';
 
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
+import { ensureWatcher } from './job-watcher.mjs';
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 // Virama writes its verdict about every 10 s; one older than three writes means Virama is down, and counts as no verdict.
 const VERDICT_FRESH = 30_000;
@@ -98,6 +99,9 @@ export function createController(db, cfg) {
   const bound = p => withDeadline(() => p, pol('callTimeout'), 'call');
   const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); };
   const proc = cfg.process ?? null;
+  // The shared watcher: started on the first job and on each tick while the switch is on, so one that died is started again.
+  // cfg.watcher: { dir, on() } (bin/of.mjs); none, or a fault reading the switch, keeps each job's own watcher.
+  const sharedWatcher = () => { try { return proc && cfg.watcher?.on() ? ensureWatcher(cfg.watcher.dir) : null; } catch { return null; } };
   const live = new Map(); // run id -> { done: Promise, child? }
   let farWas = null; // the other machine's last hold, logged when it changes
   let trackerUp = 0; // when the tracker last answered with no limit in force (trackerTick)
@@ -218,7 +222,9 @@ export function createController(db, cfg) {
     if (policy.jobKill != null) args.push('--kill-grace', String(policy.jobKill));
     if (proc.config) args.push('--config', proc.config);
     // Its own process group, so a cancel also stops what the step started (an agent, a shell).
-    const child = spawn(proc.node ?? process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+    // While the trial switch `watcher` is on, the job tells the one shared watcher (src/job-watcher.mjs) what it starts.
+    const sock = sharedWatcher();
+    const child = spawn(proc.node ?? process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: true, ...(sock && { env: { ...process.env, OF_WATCHER: sock } }) });
     const done = new Promise(ok => {
       let ended = false;
       // 'exit' and a spawn 'error' (EAGAIN, ENOMEM, EMFILE: no 'exit' follows) take the same died-before-start path, once.
@@ -547,6 +553,7 @@ export function createController(db, cfg) {
 
   async function tick() {
     if (!paused) disarmedHold.clear();
+    sharedWatcher();
     if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
