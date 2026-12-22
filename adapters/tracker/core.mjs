@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { intentOf as intentOfStage, OWED_INTENT, STAGE_OF_INTENT } from '../../src/stage.mjs';
 import { PUSH_TRIES } from '../../src/policy.mjs';
 import { signOf } from '../../src/sign.mjs';
+import { exec } from '../exec.mjs';
 
 export const ADAPTER_STAGES = ['alpha', 'stable'];
 export const MAX_ADAPTER_LINES = 250; // an adapter longer than this has tracker-neutral code that belongs here
@@ -106,12 +107,6 @@ export function fileLabels({ kind, job, repo, stream = null, roles = [], default
 // A filed ticket as create returns it: the job it was filed for, and a gate runs no job.
 export const filed = (ticket, job, kind) => ({ ...ticket, ...(job ? { job } : {}), ...(kind === 'gate' ? { kind, job: null } : {}) });
 
-// One HTTP door to the tracker with its rate limit. A rate limit never sleeps the caller (the loop or a job): the call
-// fails at once with the retry time, kept here, and every call before that time fails the same way without going out.
-// When the budget is nearly gone the retry time is the reset; on a rate-limit answer it is the reset, else `waitMs`.
-// `resetScale` turns the reset header into milliseconds (GitHub sends seconds); `resetOf(value)` reads another shape (Jira: an
-// ISO time). A REST tracker passes `{ path, method }` per call: the path is added to `url`, and a call with no body sends none.
-// An error carries the answer's HTTP `status`.
 // A file's bytes put at a tracker's signed upload address (Linear's fileUpload), with the headers the tracker gave for it.
 export async function putFile(fetchImpl, url, { type, data, headers = [] }) {
   if (!url) throw new Error('the tracker gave no upload address');
@@ -119,27 +114,121 @@ export async function putFile(fetchImpl, url, { type, data, headers = [] }) {
   if (!r.ok) throw new Error(`the upload answered ${r.status}`);
 }
 
+// One HTTP door to the tracker with its rate limit. A rate limit never sleeps the caller (the loop or a job): the call
+// fails at once with the retry time, kept here, and every call before that time fails the same way without going out.
+// When the budget is nearly gone the retry time is the reset; on a rate-limit answer it is the reset, else `waitMs`.
+// `resetScale` turns the reset header into milliseconds (GitHub sends seconds); `resetOf(value)` reads another shape (Jira: an
+// ISO time). A REST tracker passes `{ path, method }` per call: the path is added to `url`, and a call with no body sends none.
+// An error carries the answer's HTTP `status`.
+// While limited, one small call (`probe`) goes out at most once a minute: the tracker often answers again long before the reset it
+// named (live, 2026-12-22: Linear answered 32 minutes before its reset), and a probe that is answered lifts the limit at once.
+// `reserve`: while fewer calls than that are left before the reset, only writes (`isWrite`) go out, so answers and status moves
+// still land. Each call that goes out is counted by its kind (`kindOf`) for an hour; `state()` gives the limit, the last answer's
+// time (`okAt`) and those counts, most first. `onAnswer(remaining, reset)` sees each answer's budget headers.
 export function limitedClient({ name, url, headers = {}, fetchImpl = fetch, now = Date.now, minRemaining = 5, waitMs = 60_000, timeoutMs = 30_000,
-  remainingHeader, resetHeader, resetScale = 1, resetOf = v => Number(v) * resetScale, isLimited = r => r.status === 429, errorsOf = () => null }) {
-  const limit = { remaining: null, reset: null, retryAt: null };
-  const limited = () => Object.assign(new Error(`${name}: rate limit, retry at ${new Date(limit.retryAt).toISOString()}`), { retryAt: limit.retryAt });
-  return async function request(body, { path = '', method = 'POST' } = {}) {
-    if (limit.retryAt > now()) throw limited();
-    if (limit.remaining !== null && limit.remaining < minRemaining && limit.reset > now()) { limit.retryAt = limit.reset; throw limited(); }
+  remainingHeader, resetHeader, resetScale = 1, resetOf = v => Number(v) * resetScale, isLimited = r => r.status === 429, errorsOf = () => null,
+  probe = null, probeMs = 60_000, reserve = 0, isWrite = (body, o) => (o.method ?? 'POST') !== 'GET', kindOf = (body, o) => `${o.method ?? 'POST'} ${o.path || '/'}`.replace(/\d+/g, '#').split('?')[0],
+  counter = callCounter(now), onAnswer = () => {} }) {
+  const limit = { remaining: null, reset: null, retryAt: null, okAt: null, probedAt: 0 };
+  const limited = (at = limit.retryAt, why = 'rate limit') => Object.assign(new Error(`${name}: ${why}, retry at ${new Date(at).toISOString()}`), { retryAt: at, tracker: name });
+  const low = () => limit.remaining !== null && limit.reset > now();
+  async function send(body, { path = '', method = 'POST' } = {}) {
+    counter.add(kindOf(body, { path, method }));
     // the timeout: a half-open connection must not stall the loop
     const r = await fetchImpl(url + path, { method, headers: { 'content-type': 'application/json', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(timeoutMs) });
     if (r.headers?.get) {
       const rem = r.headers.get(remainingHeader), reset = r.headers.get(resetHeader);
       if (rem !== null) limit.remaining = Number(rem);
       if (reset !== null) limit.reset = resetOf(reset);
+      if (rem !== null) onAnswer(limit.remaining, limit.reset);
     }
     const j = await r.json().catch(() => ({}));
-    if (isLimited(r, j)) { limit.remaining = 0; limit.retryAt = limit.reset > now() ? limit.reset : now() + waitMs; throw limited(); }
+    if (isLimited(r, j)) { limit.remaining = 0; limit.probedAt = now(); limit.retryAt = limit.reset > now() ? limit.reset : now() + waitMs; onAnswer(0, limit.retryAt); throw limited(); }
+    limit.retryAt = null; limit.okAt = now();
     const errors = errorsOf(j);
     if (errors) throw Object.assign(new Error(`${name}: ${errors.join('; ')}`), { status: r.status });
     if (r.ok === false) throw Object.assign(new Error(`${name}: HTTP ${r.status}`), { status: r.status });
     return j;
+  }
+  // The one small call of a limited client, at most once a minute; a fault of the probe leaves the limit as it was.
+  async function ask(force = false) {
+    if (!probe || !(force || limit.retryAt > now() || (low() && limit.remaining < minRemaining)) || now() - limit.probedAt < probeMs) return;
+    limit.probedAt = now();
+    await send(probe).catch(() => {});
+  }
+  async function request(body, o = {}) {
+    await ask();
+    if (limit.retryAt > now()) throw limited();
+    if (low() && limit.remaining < minRemaining) { limit.retryAt = limit.reset; throw limited(); }
+    if (low() && limit.remaining < reserve && !isWrite(body, o)) throw limited(limit.reset, 'rate limit near, calls kept for writes');
+    return send(body, o);
+  }
+  const until = () => (limit.retryAt > now() ? limit.retryAt : low() && limit.remaining < minRemaining ? limit.reset : null);
+  return Object.assign(request, {
+    counter,
+    probe: async () => { await ask(true); return request.state(); }, // asked by a waiting step: once a minute, limited or not
+    state: () => ({ until: until(), okAt: limit.okAt, remaining: limit.remaining, reset: limit.reset, low: low() && limit.remaining < reserve, calls: counter.byKind() }),
+  });
+}
+
+// The calls of the last hour by kind (src/controller.mjs names the top one on the board while a limit lasts).
+export function callCounter(now = Date.now, hourMs = 3600_000) {
+  const seen = [];
+  const trim = () => { while (seen.length && seen[0][0] <= now() - hourMs) seen.shift(); };
+  return {
+    add(kind) { seen.push([now(), kind]); trim(); },
+    byKind() { trim(); const n = new Map(); for (const [, k] of seen) n.set(k, (n.get(k) ?? 0) + 1); return [...n].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count || a.kind.localeCompare(b.kind)); },
   };
+}
+
+// Reads with a key a pool lends, writes with the install's own key (owner, 2026-12-22). `readKey.column` names the pool's
+// column: `poolshark lend <column>` prints one JSON line { secret, lease, lease_ends_at }, and `poolshark report <lease>
+// --remaining <n> --reset-at <time>` tells the pool each lent key's budget, so it lends the one with the most room. A lent key
+// the tracker limits is reported with 0 left and the read goes on at once with the next lease; the engine keeps no list of keys.
+// With no column, no room in the pool or no answer from it, the install's own key serves the read. A lent key lives in this
+// closure only: never in an error, a log, a ticket or the database. `lentAuth(key)` is the authorization header of a lent key.
+export function keyedClient({ key, lentAuth = k => k, readKey = null, run = exec, isWrite = (body, o) => (o.method ?? 'POST') !== 'GET', retryMs = 60_000, reportMs = 60_000, ...opts }) {
+  const now = opts.now ?? Date.now, base = { ...opts, isWrite };
+  const main = limitedClient({ ...base, headers: { ...opts.headers, authorization: key } });
+  if (!readKey?.column) return main;
+  const cmd = readKey.cmd?.length ? readKey.cmd : ['poolshark'];
+  let held = null, retryAt = 0;
+  const tell = (lent, remaining, reset, force = false) => {
+    if (!lent.lease || (!force && now() - lent.told < reportMs)) return;
+    lent.told = now();
+    Promise.resolve().then(() => run(cmd[0], [...cmd.slice(1), 'report', String(lent.lease), '--remaining', String(Math.max(0, Math.floor(remaining))),
+      '--reset-at', new Date(reset > now() ? reset : now() + 15 * 60_000).toISOString()], { timeout: 30_000 })).catch(() => {});
+  };
+  async function lease() {
+    if (held && now() < held.until) return held;
+    held = null;
+    if (now() < retryAt) return null;
+    try {
+      const j = JSON.parse(String(await run(cmd[0], [...cmd.slice(1), 'lend', readKey.column], { timeout: 60_000 })).trim().split('\n').at(-1));
+      const end = Date.parse(j?.lease_ends_at);
+      if (!j?.secret || !Number.isFinite(end)) throw new Error('the pool lent no key');
+      const lent = { lease: j.lease ?? null, until: end - 60_000, told: 0 };
+      lent.call = limitedClient({ ...base, headers: { ...opts.headers, authorization: lentAuth(String(j.secret)) }, counter: main.counter,
+        onAnswer: (remaining, reset) => tell(lent, remaining, reset, remaining === 0) });
+      held = lent;
+    } catch { retryAt = now() + retryMs; }
+    return held;
+  }
+  async function request(body, o = {}) {
+    if (!isWrite(body, o)) for (let i = 0; i < 3; i++) {
+      const lent = await lease();
+      if (!lent) break;
+      try { return await lent.call(body, o); }
+      catch (e) {
+        // Limited, or refused (spent, or no such right): that lease ends here, and the next read takes another at once.
+        if (!e?.retryAt && ![401, 403].includes(e?.status)) throw e;
+        if (!e?.retryAt) tell(lent, 0, 0, true);
+        if (held === lent) held = null;
+      }
+    }
+    return main(body, o);
+  }
+  return Object.assign(request, { counter: main.counter, probe: main.probe, state: main.state });
 }
 
 // Write, then read back: a write with a stable id that fails because an earlier try already made it (its answer was

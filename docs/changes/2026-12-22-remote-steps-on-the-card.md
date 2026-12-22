@@ -1,0 +1,1 @@
+Remote slots: with `adapters.agent.remoteSlots.steps: true`, the job runner command gets `--steps`, and each `step <text>` line it writes on stderr becomes the run's live act on its card, masked like a local step's act. Without the setting nothing changes.

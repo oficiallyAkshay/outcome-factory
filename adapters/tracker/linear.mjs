@@ -4,7 +4,7 @@
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, roleLink } from '../../src/roles.mjs';
 import { FIELDS, issuesQuery, LINKS } from './linear-queries.mjs';
-import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, limitedClient, writeOnce, writeOrUpdate, outcomeScope, pullChanged, wholeEvery,
+import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, keyedClient, writeOnce, writeOrUpdate, outcomeScope, pullChanged, wholeEvery,
   pushStages, recentStates, isBacklog, fitsOf, statusView, unpark, putFile } from './core.mjs';
 
 const API = 'https://api.linear.app/graphql';
@@ -27,7 +27,7 @@ export function linear({
   parentJob = 'review', // the job a parent ticket runs (the outcome review), so every outcome is reviewable
   outcomeFrom = 'project', // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
   states = {}, pushFrom = 'now', repos = null, skipTitles = [], // repos: the known repo names, a ticket outside them is not work here; skipTitles: never built
-  teamRepos = {}, // by team key: the repository a ticket with no repo: label lands in
+  teamRepos = {}, readKey = null, run, // teamRepos by team key: the repository of a ticket with no repo: label; readKey { column }: the Pool Shark keys for reads
   outcomes = null, // the outcome ids this install works; set, only those, new top-level outcomes and their child tickets are read
 } = {}) {
   const teams = [team].flat().filter(Boolean), teamOfId = id => { const k = String(id ?? '').split('-')[0]; return teams.includes(k) ? k : teams[0]; };
@@ -35,8 +35,8 @@ export function linear({
   // no project: no outcome, a standalone ticket (never the team key)
   const outcomeFor = i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? teamOfId(i.identifier) : i.project?.name ?? null);
   const map = statusMap(DEFAULT_STATES, states);
-  const call = limitedClient({ name: 'linear', url: API, headers: { authorization: apiKey }, fetchImpl, now, minRemaining,
-    remainingHeader: 'x-ratelimit-requests-remaining', resetHeader: 'x-ratelimit-requests-reset',
+  const call = keyedClient({ name: 'linear', url: API, key: apiKey, lentAuth: k => (/^(lin_api_|bearer )/i.test(k) ? k : `Bearer ${k}`), readKey, run, fetchImpl, now, minRemaining,
+    remainingHeader: 'x-ratelimit-requests-remaining', resetHeader: 'x-ratelimit-requests-reset', probe: { query: '{viewer{id}}' }, reserve: 100, isWrite: b => /^\s*mutation\b/.test(b?.query ?? ''), kindOf: b => /^\s*(?:(?:query|mutation)\b[^{]*)?\{\s*(\w+)/.exec(b?.query ?? '')?.[1] ?? 'other',
     isLimited: (r, j) => r.status === 429 || !!j.errors?.some(e => e.extensions?.code === 'RATELIMITED'), errorsOf: j => j.errors?.map(e => e.message) ?? null });
   const gql = async (query, variables) => (await call({ query, variables })).data;
   const issueOf = async (id, fields) => (await gql(`query($id:String!){issue(id:$id){${fields}}}`, { id }))?.issue, uuid = async id => (await issueOf(id, 'id')).id;
@@ -85,7 +85,7 @@ export function linear({
       }
       return { team: key, labels: names };
     },
-    setStates: s => map.set(s), name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
+    limit: () => call.state(), probe: () => call.probe(), setStates: s => map.set(s), name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
     repoFallback: id => teamRepos[teamOfId(id)] ?? null,
     toTicket(i) {
       // closed (done or cancelled) in the tracker: one the board never read holds nothing (src/router.mjs)
@@ -104,12 +104,10 @@ export function linear({
     async pull(db) {
       const at = new Date(now()).toISOString(); scope.start(db, 'linear', at); if (db && db.kv('linear:unpark-from') === null) db.kv('linear:unpark-from', at);
       const missing = scope.missing(db), full = whole.due(db) || scope.whole(missing);
-      // After the first, a whole read covers open tickets only: a ticket that closed moved its updatedAt, so the position read it.
-      const thin = full && db?.kv('linear:since') != null; let early = null;
+      let early = null, thin = full && db?.kv('linear:since') != null; // after the first, a whole read covers open tickets only: a closed one moved its updatedAt
       return pullChanged({ db, name: 'linear', full,
         async page(since, after, ids) { // ids: the issues whose links changed
-          const first = !!since && !after && !ids, from = first ? db?.kv('linear:links-since') ?? since : null;
-          const data = await gql(issuesQuery(thin ? 250 : 100, first), { after, ...(first ? { lf: from } : {}), filter: { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } },
+          const first = !!since && !after && !ids, from = first ? db?.kv('linear:links-since') ?? since : null, data = await gql(issuesQuery(thin ? 250 : 100, first), { after, ...(first ? { lf: from } : {}), filter: { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } },
             ...(ids ? { id: { in: ids } } : since ? { updatedAt: { gte: since } } : thin ? { state: { type: { nin: ['completed', 'canceled'] } } } : {}) } });
           if (first && data.links && !data.links.pageInfo?.hasNextPage) early = { from, links: data.links.nodes ?? [] };
           return { items: data.issues.nodes, next: data.issues.pageInfo.hasNextPage ? data.issues.pageInfo.endCursor : null };
@@ -232,17 +230,15 @@ export function linear({
     // The ticket's work stream as its stream:<id> label (src/unstick.mjs: the owner's answer, or a moved config list), the same way.
     async setStream(issueId, stream) { await setOne(issueId, 'stream:', stream); },
     async moveTo(issueId, stateName) {
-      const st = await stateFor(stateName, teamOfId(issueId));
-      if (!st || recent.same(issueId, st.name)) return !!st; // read a moment ago in that state: not written again
+      const st = await stateFor(stateName, teamOfId(issueId)); if (!st || recent.same(issueId, st.name)) return !!st; // read a moment ago in that state: not written again
       const i = (await gql(`mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s}){success issue{${FIELDS} attachments(first:50){nodes{url createdAt}}}}}`, { i: issueId, s: st.id }))?.issueUpdate?.issue;
       if (i?.state) { lastState.set(issueId, i.state); recent.wrote(issueId, i.state.name, api.toTicket(i)); } // the write answers with the issue: no read after it
       return true;
     },
     // One issue read now, as a pull reads it: a status write reads its ticket before and after (core.mjs). Null when there is none.
     async read(id) {
-      const w = recent.answer(id); if (w) return w;
-      const i = await issueOf(id, `${FIELDS} attachments(first:50){nodes{url createdAt}}`), t = i ? api.toTicket(i) : null;
-      lastState.set(id, i?.state ?? null); if (i?.state) recent.saw(id, i.state.name, t); return t;
+      const w = recent.answer(id), i = w ? null : await issueOf(id, `${FIELDS} attachments(first:50){nodes{url createdAt}}`), t = w ?? (i ? api.toTicket(i) : null);
+      if (!w) { lastState.set(id, i?.state ?? null); if (i?.state) recent.saw(id, i.state.name, t); } return t;
     },
     push(db) { // the stop comment goes through `this`, so a wrapper on comment (the outbound screen) sees it
       return pushStages({ db, name: 'linear', out: map.out, intentOut: DEFAULT_STATES.out, pushFrom, scopeOf: teamOfId, moveTo: api.moveTo, read: api.read,
