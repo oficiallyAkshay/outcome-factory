@@ -11,7 +11,7 @@
 //     It changes nothing, and starts only when a proof is left to read (`proofs.any`): when code read every due proof, none starts.
 //   - count (code): an answer the engine cannot read goes back to the same session with the reason (the runner's send-back). Once the
 //     send-backs are used up, each proof gets an unread check-in with that reason: the owner is never asked about an answer's shape.
-//     Then each check-in is stored (a line locked while the run read takes none), each line's mark is set (src/proof-watch.mjs
+//     Then each check-in is stored (a line locked while the run read takes none, unless its proof is read while locked), each line's mark is set (src/proof-watch.mjs
 //     proveLines), and a line whose proof is met closes: its state is met (db.judgeLines, the same line state the outcome's stage,
 //     the live stream, the API and the done report read), the tracker's tick, and the "proof met" event.
 //   - why (agent) and explain (code): only when the count left a proof red, the same session finds out why and picks one of four for
@@ -24,7 +24,7 @@ import { proveLines, lockOn } from './proof-watch.mjs';
 import { homedir } from 'node:os';
 import { runTree } from '../adapters/exec.mjs';
 import { sourceText, ENGINE_MACHINE } from './proof-typed.mjs';
-import { lookMethod, noteLook, staleMethod } from './proof-look.mjs';
+import { lookMethod, noteLook, staleMethod, readsLocked } from './proof-look.mjs';
 import { tickMet } from './outcomes.mjs';
 import { WHY_INDEX, redOf } from './proof-why.mjs';
 
@@ -146,8 +146,9 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
       const p = [...due.proofs, ...coded].find(q => q.line === n), asked = p?.source ? sourceText({ source: p.source, readOn: p.readOn ?? l.proof.readOn }) : sourceText(l.proof);
       const old = asked !== sourceText(l.proof) && Number.isFinite(l.mark?.from);
       if (old) older.add(n);
-      // A line locked while the run read (a build ticket filed under it) takes no check-in.
-      if (!lockOn(db, id, l).locked) db.addCheckIns(id, n, [{ ...checkIn, source: asked, ...(old ? { made: Math.min(checkIn.made, l.mark.from) } : {}), ...(manual ? { manual } : {}) }]);
+      // A line locked while the run read (a build ticket filed under it) takes no check-in, unless its proof is read while locked
+      // (src/proof-typed.mjs readsLocked): that check-in is stored and shown, and never counts until the lock opens.
+      if (!lockOn(db, id, l).locked || readsLocked(l.proof)) db.addCheckIns(id, n, [{ ...checkIn, source: asked, ...(old ? { made: Math.min(checkIn.made, l.mark.from) } : {}), ...(manual ? { manual } : {}) }]);
       if (!manual) noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read && !old ? method : null);
     }
   });

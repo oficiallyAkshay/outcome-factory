@@ -206,6 +206,11 @@ takes no check-in; its mark carries `lock` (the count of open build tickets) and
 and `waitsFor` (that count) and `nextCheck` null. When the last one is done, the proof unlocks: its count starts from that moment and
 check-ins made before never count. A build ticket filed under the line later (by a red check, a review or by hand) locks it again
 until it is done. A line with no build tickets under it is unlocked at once.
+A Clock proof whose source is a command, or that runs at most once a day (src/proof-typed.mjs `readsLocked`), is still read while
+locked: it is due on its clock, its check-ins are stored and shown, and its `nextCheck` is its clock time. A locked line never counts
+them, so it is never met and never closed. Its check-in that misses the target after a build ticket under the line is done is red
+once for each such ticket, with the state `missed after fix`: the proof check may file the next fix while other tickets under the
+line are open. It files nothing while the proof's own fix is open, nor a ticket whose title repeats an open build ticket under the line.
 
 The store reads and writes a line's check-ins with `checkIns(outcome, line)` and `addCheckIns(outcome, line, checkIns)` (they were
 `samples` and `addSamples`); stored rows keep their entry kind `sample`, so every row written before still reads.
