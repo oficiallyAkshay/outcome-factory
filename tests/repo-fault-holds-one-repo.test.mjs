@@ -39,3 +39,11 @@ test('a machine-wide fault still holds every repository', async () => {
   assert.ok(!seen.has('B-1'), 'no ticket of another repository starts');
   assert.ok(!seen.has('A-2'), 'no ticket of the faulted repository starts');
 });
+
+test('a merge GitHub refuses for one pull request holds no other ticket', async () => {
+  for (const message of ["gh exited 1: GraphQL: This branch can't be rebased (mergePullRequest)", 'gh exited 1: GraphQL: Pull request is in draft state (mergePullRequest)']) {
+    const { seen } = await held({ message });
+    assert.ok(seen.has('B-1'), `a ticket of another repository starts: ${message}`);
+    assert.ok(seen.has('A-2'), `a ticket of the same repository starts: ${message}`);
+  }
+});
