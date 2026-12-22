@@ -301,6 +301,13 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               const back = farLost(db, runId, e, far.downSec, ticket?.id);
               if (back) throw back;
               if (!away.bare) await farSync(dir, away.branch).catch(() => {});
+              // A refused push names the branch and both commits: the one the branch moved to and the job's own (its RESULT, else a
+              // commit id it printed), so the question after the last try says what parted.
+              if (e?.pushRefused && !away.bare) {
+                const tip = String(await farGit(dir, 'ls-remote', remote ?? 'origin', `refs/heads/${away.branch}`).catch(() => '')).split(/\s/)[0] || 'unknown';
+                const told = `${e.out ?? ''}\n${e.err ?? ''}`, mine = /"commit"\s*:\s*"([0-9a-f]{7,64})"/i.exec(told)?.[1] ?? /\b[0-9a-f]{40}\b/.exec(told)?.[0] ?? null;
+                e.message = `the push of the other machine to the branch ${away.branch} was refused: the branch moved to ${tip.slice(0, 12)} while the job ran, and its commit ${mine ? mine.slice(0, 12) : '(not named)'} is not on it. ${e.message}`;
+              }
               throw e;
             }
           }
@@ -358,6 +365,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           db.kvDelete(`burst:far:${runId}`); // it runs here now: it counts as a local run (src/burst.mjs)
           db.kv(`${HERE}${ticket.id}`, String(r.result ?? '').trim().slice(0, 500) || 'it needs the engine machine');
           throw Object.assign(new Error(`the other machine lacks what this step needs: ${r.result ?? ''}`), { kind: 'transient', remote: true, retryAt: db.now(), proof });
+        }
+        // Its commits conflict with the branch, which moved while it ran: the run goes back to its build here, in the worktree that
+        // now holds the moved branch, with the conflict named. The same job is not run again there.
+        if (away && !away.bare && r.status === 'failed' && typeof r.conflict === 'string' && r.conflict.trim()) {
+          db.kvDelete(`${PLACE}${runId}`);
+          db.kvDelete(`burst:far:${runId}`); // it runs here now: it counts as a local run (src/burst.mjs)
+          const what = r.conflict.trim().slice(0, 2000);
+          throw Object.assign(new Error(`the work of the other machine conflicts with the branch ${away.branch}, which moved while it ran: ${what}`), { kind: 'fatal', proof,
+            sendBack: `Your step ran on another machine, and the branch ${away.branch} moved while it ran. Its commits conflict with the branch, so they were not pushed. The conflict: ${what}. This worktree holds the branch as it is now: build the change on top of it, keep the intent of the commits the branch already holds, never drop one, and commit.` });
         }
         if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'waiting' ? { waiting: { on: [r.waitsOn ?? []].flat(), reason: r.result ?? '' } } : {}), ...(r.status === 'moved' ? { moved: { repo: typeof r.repo === 'string' ? r.repo.trim() : '', reason: r.result ?? '' } } : {}), ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, ...(typeof r.body === 'string' && r.body.trim() ? { body: r.body } : {}), choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.multi ? { multi: true } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
         const left = moved !== null && !r.noChange ? await farHeld(dir, r, moved, away.branch) : null;
