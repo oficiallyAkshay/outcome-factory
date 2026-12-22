@@ -428,6 +428,9 @@ export function holdContext(db, all = db.tickets()) {
 const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']); // FILING_JOB, REPORT_JOB, the watcher's look and the proof check (src/filing.mjs, src/report.mjs and src/proof-read.mjs import this file; src/posthog-watch.mjs JOB)
 
 // resuming: the tickets of waiting runs that ask the start plan for a free slot (fits); they compete like running work.
+// L.off: the tickets whose run is on a burst cell (src/place.mjs onCells). Such a run is on Railway: it holds a slot of its lane and
+// none of the machine total, in the start plan and in the withdraw plan alike. L.extra: the burst cells a new run may still take.
+// A pick made once the total is full takes one of them and is marked `over`: it may start only on a burst cell.
 function planState(db, L, { fresh = false, resuming = new Set(), alone = false, held = new Set() } = {}) {
   const working = workingRuns(db);
   // A withdrawn run holds its slot in the start plan until its job has ended (cancelling): its slot given at once ran two jobs in a
@@ -457,13 +460,17 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   const ready = all.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
-  let room = shared ? L.total - Object.values(used).reduce((n, x) => n + x, 0) : Infinity;
+  const off = L.off ?? new Set();
+  let room = shared ? L.total - Object.values(off.size ? usage(db, L, B, running.filter(r => !off.has(r.ticket))) : used).reduce((n, x) => n + x, 0) : Infinity;
+  let extra = shared ? L.extra ?? 0 : 0;
   const picks = [], taken = new Set();
   // An Urgent ticket takes a free slot of its lane in the first pass, before any lane's minimum.
   for (const below of [(at, t) => used[at] < (urgent.has(t.id) ? cap[at] : Math.min(min[at], cap[at])), at => used[at] < cap[at]]) for (const t of ready) {
     const at = B.route(t);
-    if (room <= 0 || taken.has(t.id) || !below(at, t)) continue;
-    picks.push({ ticket: t, lane: at }); used[at]++; room--; taken.add(t.id);
+    const away = off.has(t.id), over = !away && room <= 0;
+    if ((over && extra <= 0) || taken.has(t.id) || !below(at, t)) continue;
+    picks.push({ ticket: t, lane: at, ...(over && { over }) }); used[at]++; taken.add(t.id);
+    if (over) extra--; else if (!away) room--;
   }
   return { picks, ready, B, cap };
 }

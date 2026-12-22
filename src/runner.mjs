@@ -22,7 +22,7 @@ import { PROOF_JOB } from './proof-read.mjs';
 import { keyless } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, needsOwner, undoneParts, fileUndone, UNDONE_BACK } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK } from './build-findings.mjs';
 import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey, settledMergeKey } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
@@ -521,6 +521,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (before && !before.goesOn && !found.length && keepHeld(before.found, [], back).list.length) return await askPicks(keepHeld(before.found, [], back).list, capOutput(before.out, cap), before.shots);
         // A result that came after a send-back for something else than pictures stands, and the held list is asked with it.
         const carry = !!before?.goesOn && !found.length && out?.status === 'done' && keepHeld(before.found, [], back).list.length > 0;
+        // A report that says its gate failed and gives no `findings` list goes back once for that list, open items only, before any
+        // list in words is read: the first numbered list of such a report is often the work it finished (src/build-findings.mjs).
+        if (step.kind === 'agent' && out?.status === 'done' && !found.length && !carry && gateFailed(out) && !Array.isArray(out.findings) && !declaresNoFindings(out) && refuse(`gate-fail:${at}`, GATE_BACK)) continue;
         // The last agent step of a job whose ticket must ask the owner never ends with nothing to ask (src/picks.mjs, pickRequired): a numbered
         // list in the result is read as the findings; a result with no readable findings and no plain "no findings" fails the step. It never goes to done.
         let required = false;
@@ -534,11 +537,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (required && !found.length && !declaresNoFindings(out))
             return failStep(db, run, sid, Object.assign(new Error(`the audit ended with no question for the owner: its result holds no findings list the engine can read and does not say there are no findings. Start of the result: ${String(out?.result ?? '').slice(0, 300)}`), { kind: 'fatal' }), rules.classes);
         }
-        // A report that says its gate failed never closes with its findings dropped: a list the result gives in words is read, and
-        // one with none goes back once, then the step fails (src/build-findings.mjs).
+        // A report that says its gate failed never closes with its findings dropped: after the send-back above, a list the result
+        // still gives in words is read, and one with none fails the step (src/build-findings.mjs).
         if (step.kind === 'agent' && out?.status === 'done' && !found.length && !carry && gateFailed(out) && !declaresNoFindings(out)) {
           found = findingsOf(out, { loose: true });
-          if (!found.length && refuse(`gate-fail:${at}`, 'Your result says the gate failed and gives no findings list. Give "findings": one entry for each open item, with "needsOwner": true on each one that is the owner\'s call. Send the whole RESULT line again.')) continue;
           if (!found.length) return failStep(db, run, sid, Object.assign(new Error('the build says its gate failed and names no finding to ask or file'), { kind: 'fatal', shape: true }), rules.classes);
         }
         // A plain "no findings" is recorded, so the card shows why the audit ended with no question (never a silent done).

@@ -151,6 +151,8 @@ change, the open tickets beside it that it is linked to move with it, a note on 
 A build whose done report names part of its Done when as not built ("Not built:", "Not done in this run:", "Left out:",
 "Still open:", or its `leftOut` list) is sent back once to carry on. A part it still names is then filed under the build's parent,
 on the build's line, with "Left undone by" and the build's id, and the build's done comment names each filed ticket before it closes.
+A sentence that only points to the `leftOut` list is no part of its own when the list has entries, and a label the report only
+quotes (a "Not built:" sentence) names no part.
 A build with no repository of its own files the part in the repository of the tickets the part names, one ticket for each
 repository. A part that names none takes the repository the tickets on its Done-when line share; only with no answer there is the
 owner asked.

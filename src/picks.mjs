@@ -31,25 +31,38 @@ export const clip = (s, n) => {
 // Agents still write them, so the loose reader stays: it takes a numbered list that runs 1, 2, 3... with each number after a sentence
 // start. The last step of a job that must ask the owner reads with it (src/runner.mjs), and so does the repair of finished tickets.
 const TAIL = /\s*(?:Lessons:|Fails:|Fails first|Recommendation:|Full list|CI time:|Tests:|No code changed|Nothing (?:is )?filed|RESULT:)[\s\S]*$/;
+// A list of finished work is no findings list (live: a build's "New in this run: (1) a fixture ... (2) a fault found and fixed" was
+// filed as two tickets for work it had just pushed). A list its lead-in names as new, done, built or fixed in this run is skipped, and
+// a later list is read in its place; an item whose first sentence says it is fixed or added is no finding.
+const MADE_LIST = /(?:\b(?:new|done|built|made|fixed|added|shipped|finished|changed)\b[^.;:!?\n]*\b(?:in|during|by) this (?:run|build|change)|\bthis (?:run|build|change) (?:built|made|fixed|added|shipped|changed|did)|(?:^|[.;!?\n]\s*)(?:done|built|made|fixed|added|shipped|changed))\s*:?\s*$/i;
+const NOT_MADE = /\b(?:not|never|nothing)\b|n't\b/i;
+const MADE_ITEM = /\b(?:and|now|is|was|are|were|been|already) (?:fixed|added)\b|^(?:fixed|added)\b|\b(?:fixed|added)$/i;
+const leadIn = s => s.split(/(?<=[.;!?\n])\s*/).at(-1) ?? '';
 function looseFindings(text) {
   const t = String(text ?? '');
   const marker = n => new RegExp(`(?:^|\\n|[.;:)!?]\\s+)\\(?${n}[.)]?\\s+(?=\\**[A-Za-z])`, 'g');
-  const at = [];
-  for (let n = 1; n < 200; n++) {
-    const re = marker(n); re.lastIndex = at.length ? at.at(-1).end : 0;
-    const m = re.exec(t);
-    if (!m) break;
-    at.push({ n, start: m.index, end: m.index + m[0].length });
+  let at = [];
+  for (let from = 0; ;) {
+    at = [];
+    for (let n = 1; n < 200; n++) {
+      const re = marker(n); re.lastIndex = at.length ? at.at(-1).end : from;
+      const m = re.exec(t);
+      if (!m) break;
+      at.push({ n, start: m.index, end: m.index + m[0].length });
+    }
+    if (at.length < 2) return [];
+    const lead = leadIn(t.slice(from, at[0].start + 1));
+    if (!MADE_LIST.test(lead) || NOT_MADE.test(lead)) break;
+    from = at[0].end;
   }
-  if (at.length < 2) return [];
   return at.map((m, i) => {
     let body = t.slice(m.end, i + 1 < at.length ? at[i + 1].start + 1 : t.length).replace(/\*\*/g, '').trim();
     if (i + 1 === at.length) body = body.replace(TAIL, '').trim();
     const named = /^([a-z0-9][a-z0-9-]{5,}):\s+([\s\S]*)$/.exec(body);
     const head = (named ? named[2] : body).split(/(?<=[.:])\s/)[0].replace(/[.:]$/, '');
     const key = slug(named ? named[1] : head) || `finding-${i + 1}`;
-    return { key, title: clip(head, 120), text: (named ? named[2] : body).trim() };
-  }).filter(f => f.text);
+    return { key, title: clip(head, 120), text: (named ? named[2] : body).trim(), made: MADE_ITEM.test(head) };
+  }).filter(f => f.text && !f.made).map(({ made, ...f }) => f);
 }
 
 // A finding's optional `done` (a list of checkable lines, or one line) and `line` (the Done-when line of the outcome it serves).
