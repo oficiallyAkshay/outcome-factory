@@ -57,6 +57,7 @@ test('his move of a waiting ticket to Backlog withdraws the question and its wai
   assert.equal(db.openQuestion('B-1'), null);
   assert.equal(db.run('r-B-1').state, 'cancelled');
   assert.equal(db.run('r-B-1').end_reason, 'withdrawn');
+  assert.equal(db.run('r-B-1').withdrawn_by, 'parked');
   assert.equal(db.ticket('B-1').stage, 'new');
   // Back to Todo: it is ready, and a new ask is a new open question.
   read(db, 'B-1', 'open', 2);

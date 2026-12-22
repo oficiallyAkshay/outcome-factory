@@ -62,11 +62,11 @@ test('after a hot cut, cool verdicts raise the total only once cool has held hea
   const base = Math.floor(Date.now() / 1000) - 20;
   writeFileSync(file, 'hot\n'); at(base); await ctl.tick();
   writeFileSync(file, 'hot\n'); at(base + 1); await ctl.tick();
-  assert.deepEqual(db.heat(), { total: 1, reason: 'hot' });
+  assert.deepEqual(db.heat(), { total: 2, reason: 'hot' });
   writeFileSync(file, 'cool\n'); at(base + 2); await ctl.tick();
   writeFileSync(file, 'cool\n'); at(base + 3); await ctl.tick();
-  assert.deepEqual(db.heat(), { total: 1, reason: 'hot' }, 'cool for 2 seconds raises nothing');
-  assert.equal(running(db), 1, 'no run starts into a slot the next cut would take back');
+  assert.deepEqual(db.heat(), { total: 2, reason: 'hot' }, 'cool for 2 seconds raises nothing');
+  assert.equal(running(db), 2, 'no run starts into a slot the next cut would take back');
   free(); await ctl.settle();
 });
 
@@ -113,4 +113,40 @@ test('SwarmJanitor\'s verdict is read first, and Virama\'s old one is the fallba
   assert.equal(readVerdict(files)?.verdict, 'cool', 'both files: the new one wins');
   put(fresh, 'cool', 60_000);
   assert.equal(readVerdict(files)?.verdict, 'hot', 'a stale new file falls back to the live old one');
+});
+
+test('a hot verdict cuts again only heatRiseMs after the last cut, so one short spike stops one run, not one per write', async () => {
+  const { db, ctl, file, free } = factory({ heatRiseMs: 30_000 });
+  const hot = s => { writeFileSync(file, 'hot\n'); utimesSync(file, s, s); };
+  const base = Math.floor(Date.now() / 1000) - 25;
+  await ctl.tick();
+  assert.equal(running(db), 3);
+  hot(base); await ctl.tick();
+  assert.deepEqual(db.heat(), { total: 2, reason: 'hot' });
+  hot(base + 10); await ctl.tick();
+  hot(base + 20); await ctl.tick();
+  assert.deepEqual(db.heat(), { total: 2, reason: 'hot' }, 'the writes inside the settle time cut nothing more');
+  assert.equal(db.runs().filter(r => r.end_reason === 'withdrawn').length, 1, 'one run withdrawn, not three');
+  hot(base + 30); await ctl.tick();
+  assert.deepEqual(db.heat(), { total: 1, reason: 'hot' }, 'hot past the settle time cuts again');
+  free(); await ctl.settle();
+});
+
+test('a run the heat cap withdraws names heat as its cause', async () => {
+  const { db, ctl, say, free } = factory();
+  await ctl.tick();
+  say('hot'); await ctl.tick();
+  const [r, ...more] = db.runs().filter(x => x.end_reason === 'withdrawn');
+  assert.equal(more.length, 0);
+  assert.equal(r.withdrawn_by, 'heat');
+  free(); await ctl.settle();
+});
+
+test('a run the pause withdraws names pause as its cause', async () => {
+  const { db, ctl, free } = factory();
+  await ctl.tick();
+  ctl.configure({ lanes, slots: 3, paused: true });
+  await ctl.tick();
+  assert.deepEqual(db.runs().map(r => r.withdrawn_by), ['pause', 'pause', 'pause']);
+  free(); await ctl.settle();
 });

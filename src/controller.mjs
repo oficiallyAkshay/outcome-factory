@@ -288,7 +288,7 @@ export function createController(db, cfg) {
     const found = { where: 'engine', kind: 'start-fail', cause: `The job of the run died ${pol('startFails')} times at start, each after a longer wait: ${error}` };
     const fileOrAsk = async () => {
       const fix = await fileFix(db, { ...at, found }, adapters, rules);
-      if (fix) db.moveRun(run.id, ['waiting'], 'cancelled', { reason: 'withdrawn' });
+      if (fix) db.moveRun(run.id, ['waiting'], 'cancelled', { reason: 'withdrawn', by: 'fix' });
       else await askFailure(db, { ...at, cause: found.cause }, adapters, rules);
     };
     chores.set(key, fileOrAsk()
@@ -332,19 +332,22 @@ export function createController(db, cfg) {
   const inMode = m => modeLayout(layoutOf(lanes, slots, pools), m);
 
   // The heat cap (owner, 2026-12-12): while Virama's fresh verdict says hot, the whole factory's total drops by 1 for each new
-  // verdict, down to 1; while it says cool, the total rises by 1 once cool has held heatRiseMs since the cap last moved (a hot
+  // verdict at least heatRiseMs after the last cut, down to 1; while it says cool, the total rises by 1 once cool has held heatRiseMs since the cap last moved (a hot
   // verdict restarts that wait), back to the Settings total. No verdict, or a
   // stale one, applies no cap. A step is taken once per verdict write, not per tick: an event-driven tick can come many times a
   // second, and would cut the total to 1 on one hot reading. The cap only holds back starts and resumes into a slot, and the withdraw plan
   // stops the lowest-ranked runs over the cap, keeping their commits (owner, 2026-12-19). A run with a pull request still finishes. Lanes and pools share what is left as they do under the Settings total.
-  let heatCap = null, heatStamp = null, heatMoved = null;
+  // A cut also waits heatRiseMs after the last cut: the verdict holds hot for its own hold time, so the writes that follow a cut
+  // cannot show what it freed, and a cut on each 10 s write withdrew 3 to 7 builds in one short memory spike, each started again
+  // a minute or two later (live, 2026-12-21: about 150 builds in a day).
+  let heatCap = null, heatStamp = null, heatMoved = null, heatCut = null;
   function checkHeat() {
     const settings = layoutOf(lanes, slots, pools).total;
     const v = readVerdict(typeof heatFile === 'function' ? heatFile() : heatFile);
-    if (!v) { heatCap = null; heatMoved = null; }
+    if (!v) { heatCap = null; heatMoved = null; heatCut = null; }
     else if (v.stamp !== heatStamp) {
       const was = heatCap;
-      if (v.verdict === 'hot') heatCap = Math.max(1, (heatCap ?? settings) - 1);
+      if (v.verdict === 'hot') { if (heatCut == null || v.stamp - heatCut >= heatRiseMs) { heatCap = Math.max(1, (heatCap ?? settings) - 1); heatCut = v.stamp; } }
       else if (heatCap != null && (heatMoved == null || v.stamp - heatMoved >= heatRiseMs)) heatCap = heatCap + 1 >= settings ? null : heatCap + 1;
       if (heatCap !== was || v.verdict === 'hot') heatMoved = v.stamp;
     }
@@ -390,18 +393,21 @@ export function createController(db, cfg) {
     const keep = new Set(ideal(db, heated(inMode('live'))).map(p => p.ticket.id));
     const checking = checkingRuns(db);
     const moves = mover();
+    let cool; // the plan at the Settings total, read once and only while the heat cap holds: a run it keeps is withdrawn by heat
     for (const r of db.runsIn('running', 'interrupted')) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null) || keep.has(t.id)) continue;
       const own = r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || r.job === PROOF_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
       if (moves(r) && (db.pr(r.id) !== null || own || agentDone(db, r))) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
-      // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
-      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn' })) continue;
       const hold = byTracker ? null : holdReason(db, { ...t, stage: 'ready' });
-      if (hold?.code === 'signed') recordStop(r, 'sign', [hold.sign]);
-      else if (hold?.code === 'blocked') recordStop(r, hold.outcome ? 'outcome' : 'blocker', hold.open, hold.outcome);
-      log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : hold?.code === 'signed' ? 'a stop sign holds it; its commits are kept' : hold?.code === 'blocked' ? hold.text : heatCap != null ? 'the Mac is hot; its commits are kept' : 'the order changed: it waits for its turn'}`);
+      const by = byTracker ? null : hold?.code === 'signed' ? 'sign' : hold?.code === 'blocked' ? (hold.outcome ? 'outcome' : 'blocker') : hold ? hold.code
+        : heatCap != null && (cool ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(t.id) ? 'heat' : 'order';
+      // The reason and its cause are fields of the run, written with the move, so a crash cannot leave one without the other.
+      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn', by })) continue;
+      if (by === 'sign') recordStop(r, 'sign', [hold.sign]);
+      else if (hold?.code === 'blocked') recordStop(r, by, hold.open, hold.outcome);
+      log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : by === 'sign' ? 'a stop sign holds it; its commits are kept' : hold?.code === 'blocked' ? hold.text : by === 'heat' ? 'the Mac is hot; its commits are kept' : hold ? `held (${by})` : 'the order changed: it waits for its turn'}`);
     }
   }
 
@@ -410,7 +416,7 @@ export function createController(db, cfg) {
   // so the merged wait arms it again when the run resumes.
   async function hold() {
     for (const r of db.runsIn('running', 'interrupted')) {
-      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', { reason: 'withdrawn' })) continue;
+      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', { reason: 'withdrawn', by: 'pause' })) continue;
       recordStop(r, 'pause', []);
       log(`${r.ticket} withdrawn: paused`);
     }

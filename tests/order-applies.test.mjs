@@ -37,6 +37,7 @@ test('a running build whose outcome must now wait stops, keeps its work, and res
   await ctl.tick();
   assert.equal(db.run(first).state, 'cancelling', 'the build of an outcome that must now wait is told to stop');
   assert.equal(db.run(first).end_reason, 'withdrawn');
+  assert.equal(db.run(first).withdrawn_by, 'outcome', 'the withdrawal names its cause: the outcome above it waits');
   assert.deepEqual(running(), [], 'the stopped build holds its slot until its job ends: the blocker waits');
   held.get('w')(); held.delete('w');
   assert.ok(await until(() => db.run(first).state === 'cancelled'));
@@ -63,6 +64,7 @@ test('a higher place takes the slot: the lowest running build stops and runs aga
   db.placeOutcome('a', { order: 0 }); db.placeOutcome('b', { order: 1 });
   await ctl.tick();
   assert.equal(db.runsOf('low')[0].state, 'cancelling', 'the lowest build stops');
+  assert.equal(db.runsOf('low')[0].withdrawn_by, 'order', 'the withdrawal names its cause: work placed higher');
   assert.deepEqual(running(), [], 'it holds its slot until its job ends');
   await free(); await ctl.tick();
   assert.deepEqual(running(), ['high'], 'then the higher place starts');

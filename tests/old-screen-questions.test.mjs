@@ -36,6 +36,7 @@ test('a stored question stopped only by removed lines is withdrawn and its ticke
   assert.match(db.entries('A-1', 'note').find(e => e.key === `settled:A-1:${round}`).body.text, /removed lines no longer stop/);
   const run = db.runsOf('A-1').at(-1);
   assert.deepEqual([run.state, run.end_reason], ['cancelled', 'withdrawn']); // a withdrawal is no stop: the ticket is ready again
+  assert.equal(run.withdrawn_by, 'settled');
   assert.notEqual(db.ticket('A-1').stage, 'stopped');
 });
 
