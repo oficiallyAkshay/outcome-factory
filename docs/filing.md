@@ -162,7 +162,9 @@ undone, and a part that says the same as the build's own Done when or title woul
 is asked once to end with `"status":"waiting"`, `"waitsFor":"look-again"` and `"lookIn"` (the minutes to its next look). A build
 that names the part again waits too: its first look is in 30 minutes, and each next one is twice as far, up to a day. The ticket
 stays open, its run holds no slot while it waits, and the same run looks again at that time. So a ticket filed from a part left
-undone never files that part again.
+undone never files that part again. A build whose branch holds commits not on main does not wait in its build step: the look may need
+its own merge. Its run goes on through push, checks and merge first, then waits, and the look comes after the merge. A look that
+finds it right ends the ticket; one that finds a fault commits a fix, which goes out as a second change on the same ticket.
 A build with no repository of its own files the part in the repository of the tickets the part names, one ticket for each
 repository. A part that names none takes the repository the tickets on its Done-when line share; only with no answer there is the
 owner asked.

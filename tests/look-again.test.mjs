@@ -12,6 +12,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
 import { LOOK, LOOK_BASE_MS, stillRuns } from '../src/look-again.mjs';
 import { ownPart } from '../src/build-findings.mjs';
+import { builtins } from '../src/steps.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] };
 const LANES = [{ id: 'main', catchAll: true, slots: 1 }];
@@ -145,4 +146,80 @@ test('what reads as still running, and as the same as the ticket', () => {
   assert.ok(ownPart(t, 'the export of the archive finishes'));
   assert.ok(!ownPart(t, 'the size report page'));
   assert.ok(!ownPart({ title: 'Find and fix every fault on the desk', body: '' }, 'the findings page, the second reviewer\'s walk'));
+});
+
+// A look that needs the merge comes after it (live, 2026-12-22): two finished builds stood still for about an hour, each waiting in
+// its build step for a release or a job that could only move once its own change merged, and the merge comes after that step.
+const SHIPS = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'push', kind: 'code', run: 'github.push' },
+  { id: 'pr', kind: 'code', run: 'github.pr.open' }, { id: 'merged', kind: 'wait', until: 'github.pr.merged' }] };
+const lookWait = (lookIn, reason) => () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn, reason } }); };
+function shipping(answers, { commits = true } = {}) {
+  let t = 1_000_000_000;
+  const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'L-1', source: 'local', title: 'The nightly job runs on its new code', body: '## Done when\n- The nightly job runs on the new code', job: 'build', intent: 'open', repo: 'app' });
+  const s = { db, told: [], prs: [], bodies: [], ahead: commits, starts: 0, add: ms => (t += ms) };
+  const hub = {
+    changed: async () => s.ahead, push: async () => 'pushed',
+    openPr: async ({ body }) => { s.bodies.push(body); s.prs.push({ n: 10 + s.prs.length, merged: false }); return `https://github.com/o/r/pull/${s.prs.at(-1).n}`; },
+    pr: async n => { const p = s.prs.find(x => x.n === n); p.merged = true; s.ahead = false; return { state: 'merged', checks: { pending: [], failing: [], cancelled: [] }, branch: null, head: 'h' }; },
+  };
+  const adapters = { tracker: local({ db }), githubFor: () => hub,
+    agent: { run: async ({ instructions }) => { s.told.push(instructions.join('\n')); const a = answers[Math.min(s.starts++, answers.length - 1)]; return typeof a === 'function' ? a(s) : { status: 'done', result: a }; } } };
+  const { code, waits } = builtins(adapters);
+  db.startRun({ id: 'L-1#1', ticket: 'L-1', job: 'build' });
+  s.go = () => runJob(db, { run: 'L-1#1', runbook: SHIPS, ticket: db.ticket('L-1'), code, waits, adapters });
+  return s;
+}
+
+test('a build with commits that waits to look again is pushed and merged first, then waits, and the look closes it', async () => {
+  const s = shipping([lookWait(20, 'the job moves to its new code once this change is merged'), 'The job ran on the new code. Tests: job 3/3.']), { db } = s;
+  const res = await s.go();
+  assert.equal(res.state, 'waiting', 'the run waits for its look');
+  assert.ok(res.look, 'the wait is the look');
+  assert.equal(s.prs.length, 1, 'the pull request opened');
+  assert.ok(s.prs[0].merged, 'and merged before the wait');
+  assert.doesNotMatch(s.bodies[0], /^Closes /, 'the merge does not close the ticket before its look');
+  assert.equal(db.waitingStep('L-1#1')?.output.until.at, db.now() + 20 * 60_000, 'the look is the build\'s own minutes after the merge');
+  assert.match(db.entries('L-1', 'note').at(-1).body.text, /merged.*looks again in 20 minutes/i);
+  s.add(20 * 60_000 + 1);
+  const end = await s.go();
+  assert.equal(end.state, 'done', 'the look closes the ticket');
+  assert.match(s.told[1], /Your change is merged\. It is time for look 1/);
+  assert.equal(s.prs.length, 1, 'a look that finds it right opens no second change');
+});
+
+test('a build with no commits that waits to look again waits as before and opens no pull request', async () => {
+  const s = shipping([lookWait(45, 'the deploy still runs'), 'The deploy ended.'], { commits: false }), { db } = s;
+  const res = await s.go();
+  assert.equal(res.state, 'waiting');
+  assert.equal(s.prs.length, 0, 'no pull request');
+  assert.ok(!db.step('L-1#1', 'build/push'), 'the run never left its build step');
+  assert.equal(db.waitingStep('L-1#1')?.output.until.at, db.now() + 45 * 60_000);
+  s.add(45 * 60_000 + 1);
+  assert.equal((await s.go()).state, 'done');
+  assert.equal(s.prs.length, 0);
+});
+
+test('a look after the merge that finds a fault opens a second change on the same ticket', async () => {
+  const fix = s => { s.ahead = true; return { status: 'done', result: 'The job ran the old path: fixed its start line. Tests: job 4/4.' }; };
+  const s = shipping([lookWait(20, 'the job moves once this is merged'), fix]), { db } = s;
+  await s.go();
+  s.add(20 * 60_000 + 1);
+  const end = await s.go();
+  assert.equal(end.state, 'done');
+  assert.equal(s.prs.length, 2, 'a second pull request');
+  assert.ok(s.prs[1].merged);
+  assert.equal(db.runsOf('L-1').length, 1, 'on the same ticket and run');
+});
+
+test('a build with commits that names only "still runs" as left undone is merged first, and the engine sets the look after it', async () => {
+  const s = shipping([RUNS, RUNS, 'The export job ended. Tests: export 6/6.']), { db } = s;
+  const res = await s.go();
+  assert.equal(res.state, 'waiting');
+  assert.equal(s.prs.length, 1);
+  assert.ok(s.prs[0].merged);
+  assert.equal(db.waitingStep('L-1#1')?.output.until.at, db.now() + LOOK_BASE_MS);
+  s.add(LOOK_BASE_MS + 1);
+  assert.equal((await s.go()).state, 'done');
+  assert.equal(s.prs.length, 1);
 });
