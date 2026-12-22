@@ -2809,6 +2809,14 @@
                       ],
                       "description": "With adapters.agent.burst only: the open burst (id, openedAt, cells asked, running, state), or null when none is open."
                     },
+                    "burstHeldUntil": {
+                      "type": "integer",
+                      "description": "With a burst block, set only while Railway limits the engine's calls (it answered 429): the time (ms) when the next Railway call goes. No Railway call goes before it."
+                    },
+                    "burstHeldReason": {
+                      "type": "string",
+                      "description": "Set with burstHeldUntil: why no Railway call goes, and when the next one goes."
+                    },
                     "burstCells": {
                       "type": "array",
                       "description": "With a burst block only: the burst cells (Railway instances) that are up or starting, each with its run, or null when it is free.",
@@ -2867,7 +2875,7 @@
         ],
         "responses": {
           "200": {
-            "description": "What stopped. A cell with gone false is not confirmed gone: it has an alarm, and the engine asks Railway again on each tick.",
+            "description": "What stopped. A cell with gone false is not confirmed gone: it has an alarm, and the engine asks Railway again after a growing wait (1, 2, 4 ... minutes, at most one hour).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2880,6 +2888,10 @@
                     "closed": {
                       "type": "boolean",
                       "description": "true when a burst was open and is now closed."
+                    },
+                    "held": {
+                      "type": "string",
+                      "description": "Set only while Railway limits the engine's calls: no stop went out, and the engine stops each cell when the hold ends."
                     },
                     "cells": {
                       "type": "array",

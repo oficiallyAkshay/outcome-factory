@@ -13,6 +13,9 @@ export const LOST = 'burst:lost:'; // burst:lost:<run id> = the cell that went d
 export const JOB = 'burst:job:'; // burst:job:<cell id> = the run whose job was sent to that cell and has not ended there (adapters/agent/cells.mjs cellJob)
 export const SLOT = 'burst:slot:'; // burst:slot:<run id>: the run took a burst cell (src/place.mjs takeCell); read once at its end
 export const COST = 'burst:cost'; // the alarm of a burst the cost cap stopped
+export const HELD = 'burst:railway:held'; // { until, n, why }: Railway answered 429, and no Railway call goes before `until` (adapters/agent/railway.mjs)
+// The hold of every Railway call while it lasts (GET /api/cells burstHeldUntil, burstHeldReason), else null.
+export const railwayHeld = db => { try { const h = JSON.parse(db.kv(HELD) ?? 'null'); return h && h.until > db.now() ? h : null; } catch { return null; } };
 const NO_CELL = 'burst:no-cell'; // the alarm an earlier version raised when a burst closed with no cell; the next cell start clears it
 const OLD = ['burst:streak', 'burst:far:']; // the rows of the run count an earlier version kept; burstTick drops them
 const DONE = 'burst:done', AT = 'burst:at', OPEN = 'burst:open', ROW = 'burst:row:', STOPPED = 'burst:stopped';
