@@ -244,5 +244,9 @@ export function createMeters({
       const [heatNow, units, credit, remote] = await Promise.all([thermal(m), ...['units', 'credit', 'remote'].map(n => (sources[n] ? sourced(n) : null))]);
       return { at: now(), ...m, ...(p && { procs: p }), thermal: heatNow, ...(units && { units }), ...(credit && { credit }), ...(remote && { remote }) };
     },
+    // The other machine's meter alone, as `read` gives it, with its period in seconds (the remote guard, src/place.mjs); null with no source.
+    async remote() {
+      return sources.remote ? { ...(await sourced('remote')), everySec: sources.remote.everySec ?? EVERY.remote } : null;
+    },
   };
 }

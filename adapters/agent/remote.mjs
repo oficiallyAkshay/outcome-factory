@@ -25,10 +25,12 @@ export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a 
 const KEEP = 4 * 1024 * 1024;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 
+const finite = v => typeof v === 'number' && Number.isFinite(v);
+
 // The settings as the engine uses them, or null when remote slots are off (none, or 0 slots).
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots > 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }) };
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(r.guard && typeof r.guard === 'object' && { guard: { ...(finite(r.guard.loadPerCore) && { loadPerCore: r.guard.loadPerCore }), ...(finite(r.guard.freeRatio) && { freeRatio: r.guard.freeRatio }) } }) };
 }
 
 // How the agent there says the step needs this machine: the engine then runs it here and asks nobody.
