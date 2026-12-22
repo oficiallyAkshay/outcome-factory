@@ -32,7 +32,7 @@ const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok
 // unpushed, unnamed and none (it does not push: see below), limit and saved (it is stopped at its limit: see below), late and lateTop (it finishes after its saver ran: see below), moved, clash and refused (the branch moves while it works: see below), rewrote (it rewrites the branch: see below), busy (exit 3, nothing taken), fail (exit 1),
 // closed, unreachable and rejected (the live job runner's words, 2026-12-22, its name made up: its service port refuses the connection,
 // exit 3; its service address does not answer, exit 5; its service refuses a repository it does not hold, exit 1), hang (takes the job and never answers),
-// shots (it also pushes two pictures as the note tells). With --steps it says two step lines, the second with FAKE_STEP_TEXT. Like a real one it refuses a brief that names a push to another branch (exit 2), and each flag FAKE_UNKNOWN names as an unknown argument (exit 2). `cancel <id>` writes FAKE_LOG.
+// shots (it also pushes two pictures as the note tells). With --steps it says two step lines in a real runner's form ('[runner] step <text>'), the second with FAKE_STEP_TEXT. Like a real one it refuses a brief that names a push to another branch (exit 2), and each flag FAKE_UNKNOWN names as an unknown argument (exit 2). `cancel <id>` writes FAKE_LOG.
 function fakeRunner(dir) {
   const file = join(dir, 'runner.mjs');
   writeFileSync(file, `import { execFileSync } from 'node:child_process';
@@ -54,7 +54,7 @@ if (e.FAKE_MODE === 'closed') { process.stderr.write('[runner] lane=none reason=
 if (e.FAKE_MODE === 'unreachable') { process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] settled: no answer from the job service after the request left (UND_ERR_CONNECT_TIMEOUT); the job may be running there. It may be billed; do not re-run\\n'); process.exit(5); }
 if (e.FAKE_MODE === 'rejected') { process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: the job service rejected the job: repo must be one of alpha, beta, gamma\\n'); process.exit(1); }
 process.stderr.write('[runner] job abc12345 is queued on the job service\\n[runner] job abc12345 is running on the job service\\n');
-if (rest.includes('--steps')) process.stderr.write('step Reading src/app.mjs\\nstep ' + (e.FAKE_STEP_TEXT ?? 'Running the tests') + '\\n');
+if (rest.includes('--steps')) process.stderr.write('[runner] step Reading src/app.mjs\\n[runner] step ' + (e.FAKE_STEP_TEXT ?? 'Running the tests') + '\\n');
 if (e.FAKE_MODE === 'fail') { process.stderr.write('the model call failed\\n'); process.exit(1); }
 if (e.FAKE_MODE === 'hang') setInterval(() => {}, 1000);
 else if (e.FAKE_MODE === 'needs') process.stdout.write('No 1Password sign-in here.\\nRESULT: {"status":"blocked","needs":"engine","result":"it needs the 1Password sign-in"}\\n');
@@ -217,6 +217,7 @@ test('the command gets the job without the job tag, the answer comes back, and e
   await assert.rejects(remoteCall({ ...base, env: w.env('busy') }), e => e.remoteDown === true && /no account has room/.test(e.message));
   await assert.rejects(remoteCall({ ...base, env: w.env('usage') }), e => e.remoteDown === true && /push it first \| usage: runner/.test(e.message), 'a call the command does not accept starts no job: the step may run here');
   await assert.rejects(remoteCall({ ...base, env: w.env('fail') }), e => !e.remoteDown && e.code === 1 && e.kind === 'transient' && /the model call failed/.test(e.message));
+  await assert.rejects(remoteCall({ ...base, steps: true, env: w.env('fail') }), e => /the model call failed/.test(e.message) && !/Reading src\/app\.mjs/.test(e.message), 'a step line is no part of the reason');
   await assert.rejects(remoteCall({ ...base, cmd: [join(w.root, 'no-such-command')], env: w.env('ok') }), e => e.remoteDown === true);
   assert.equal((await remoteCall({ ...base, timeoutMs: 9 * 3_600_000, timeoutMin: 120, model: 'm1', env: w.env('ok') }), JSON.parse(w.said().at(-1).slice(4)).timeout), '120', 'the step limit is cut to the most the other machine allows');
 });
