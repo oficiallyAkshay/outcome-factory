@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { placeRun, cellView } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { remoteCall, remoteOf, PLACE, DOWN } from '../adapters/agent/remote.mjs';
+import { remoteCall, remoteOf, PLACE, DOWN, HERE } from '../adapters/agent/remote.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-remote-test-'));
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
@@ -32,6 +32,7 @@ if (e.FAKE_MODE === 'busy') { process.stderr.write('[runner] lane=none reason=no
 process.stderr.write('[runner] job abc12345 is queued on the job service\\n[runner] job abc12345 is running on the job service\\n');
 if (e.FAKE_MODE === 'fail') { process.stderr.write('the model call failed\\n'); process.exit(1); }
 if (e.FAKE_MODE === 'hang') setInterval(() => {}, 1000);
+else if (e.FAKE_MODE === 'needs') process.stdout.write('No 1Password sign-in here.\\nRESULT: {"status":"blocked","needs":"engine","result":"it needs the 1Password sign-in"}\\n');
 else {
   const g = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
   const work = mkdtempSync(join(e.FAKE_TMP, 'far-'));
@@ -136,20 +137,20 @@ setTimeout(() => process.kill(process.pid, 'SIGKILL'), 1500);`);
   assert.ok(await until(() => w.said().includes('cancel abc12345'), 10_000), w.said().join('\n'));
 });
 
-function agentRig(w, mode) {
+function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here"}\n') {
   let t = 1e12;
   const db = open(':memory:', { now: () => t });
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'Add a file', body: 'Add made-there.txt' });
   assert.ok(db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' }));
   db.kv(`${PLACE}T-1#1`, 'remote');
-  const here = [];
-  const local = async (cmd, args, o) => { if (cmd !== 'git') { here.push(cmd); return 'RESULT: {"status":"done","result":"ran here"}\n'; } return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' }); };
+  const here = [], prompts = [];
+  const local = async (cmd, args, o) => { if (cmd !== 'git') { here.push(cmd); prompts.push(o?.input); return answer; } return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' }); };
   const saved = { ...process.env };
   Object.assign(process.env, w.env(mode));
   const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'] } });
   const done = () => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); };
   const go = () => agent.run({ db, run: 'T-1#1', step: { id: 's1' }, ticket: db.ticket('T-1'), outputs: {} });
-  return { db, agent, go, done, here, now: () => t };
+  return { db, agent, go, done, here, prompts, now: () => t };
 }
 
 test('a run placed there: the ticket branch goes out first, the step runs through the command, and its commits come into the worktree', async () => {
@@ -209,6 +210,45 @@ test('a job the other machine does not take: the run loses its place, placements
     const out = await rig.go();
     assert.equal(out.result, 'ran here');
     assert.deepEqual(rig.here, ['claude']);
+  } finally { rig.done(); }
+});
+
+test('a step there that needs the engine machine: the run loses its place, asks nobody, runs here with the reason, and the ticket stays here', async () => {
+  const w = world(), rig = agentRig(w, 'needs');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient', e.message);
+    assert.equal(e.remote, true);
+    assert.equal(e.blocked, undefined, 'no question to the owner');
+    assert.equal(e.retryAt, rig.now());
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), null);
+    assert.equal(rig.db.kv(DOWN), null, 'the other machine is fine: other runs still go there');
+    assert.equal(rig.db.kv(`${HERE}T-1`), 'it needs the 1Password sign-in');
+    assert.ok(w.said()[0].includes('"told":true'));
+    // Placed again, the same step runs here with the reason in its prompt.
+    const out = await rig.go();
+    assert.equal(out.result, 'ran here');
+    assert.deepEqual(rig.here, ['claude']);
+    assert.match(rig.prompts[0], /The other machine could not run this ticket's step: it needs the 1Password sign-in\. You run on the engine machine/);
+    // A later run of the ticket takes a local cell while the remote one is free; another ticket of the repository still goes there.
+    const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
+    assert.equal(placeRun(rig.db, rig.db.ticket('T-1'), { remote, total: 3 }), 'local');
+    rig.db.upsertTicket({ id: 'T-2', source: 'test', job: 'build', repo: 'r', title: 'Another' });
+    assert.equal(placeRun(rig.db, rig.db.ticket('T-2'), { remote, total: 3 }), 'remote');
+  } finally { rig.done(); }
+});
+
+test('a step here that needs the engine machine asks the owner once, as any blocked step', async () => {
+  const w = world(), rig = agentRig(w, 'ok', 'RESULT: {"status":"blocked","needs":"engine","result":"Sign in to the 1Password app?","class":"accounts","suggestion":"Sign in","evidence":"op says signed out"}\n');
+  try {
+    rig.db.kvDelete(`${PLACE}T-1#1`);
+    rig.db.kv(`${HERE}T-1`, 'it needs the 1Password sign-in');
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.blocked, true, e.message);
+    assert.equal(e.kind, 'fatal');
+    assert.equal(e.question.text, 'Sign in to the 1Password app?');
+    assert.deepEqual(w.said(), [], 'nothing went to the other machine');
+    assert.equal(rig.db.kv(`${HERE}T-1`), 'it needs the 1Password sign-in');
   } finally { rig.done(); }
 });
 

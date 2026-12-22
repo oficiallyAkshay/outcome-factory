@@ -1,0 +1,1 @@
+Remote slots: an agent on the other machine that needs an app, a sign-in or a file only the engine machine has ends `blocked` with `"needs": "engine"`. The engine then runs that step in a free local cell with the reason in its prompt and asks nobody, and the ticket's later runs stay local. A local step that answers the same asks the owner once, as before.

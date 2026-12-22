@@ -16,6 +16,7 @@ import { join } from 'node:path';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken
+export const HERE = 'here:'; // here:<ticket id> = why the other machine could not run its step: the ticket's runs stay on this machine
 export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a job that never started: a call it does not accept, no room, a refusal
 const KEEP = 4 * 1024 * 1024;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
@@ -26,12 +27,15 @@ export function remoteOf(r) {
   return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }) };
 }
 
+// How the agent there says the step needs this machine: the engine then runs it here and asks nobody.
+const needsHere = ' When the step needs an app, a sign-in or a file that this machine lacks and the engine machine has, end with status "blocked", "needs": "engine" and the reason in "result": the engine runs the step on its own machine and asks nobody.';
+
 // What the agent on the other machine must know: its checkout is not the engine's, so only what it pushes comes back.
 // Its RESULT line names its last commit: the engine checks that the branch it fetches back holds it (adapters/agent/cli.mjs).
-export const remoteNote = branch => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`git push origin HEAD:${branch}\` before you write the RESULT line: work that is not pushed is lost. A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.\n`;
+export const remoteNote = branch => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`git push origin HEAD:${branch}\` before you write the RESULT line: work that is not pushed is lost. A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${needsHere}\n`;
 
 // The same for a run with no repository of its own: it works there in a checkout of the home repository and pushes nothing.
-export const homeNote = '\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there. Your answer is the text you write, ending with the RESULT line.';
+export const homeNote = `\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there. Your answer is the text you write, ending with the RESULT line.${needsHere}`;
 
 // A process outside the job's group and without its tag: when the job's process is gone (a cancel ends it with a kill that cannot
 // be caught) while the command still waits, it ends the command and cancels the job on the other machine.
