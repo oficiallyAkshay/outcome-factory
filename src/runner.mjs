@@ -20,7 +20,7 @@ import { keyless } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenChange, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, needsOwner, undoneParts, fileUndone, UNDONE_BACK } from './build-findings.mjs';
-import { diagnose, fileFix } from './diagnose.mjs';
+import { diagnose, fileFix, retryTag, retryInstruction, shapeCause } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 
@@ -139,9 +139,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           text: `The step failed and the owner asked you to try again. ${failure.error}${said.words ? `\nThe owner said: ${said.words}` : ''}` });
         if (r) return r;
       }
+      retryInstruction(db, { ticket: ticket.id, run, sid, failure, where: said.where }); // names the fault, and opens fresh send-backs
       db.setStep(run, sid, 'redo'); // its retry and cut-off counts start again
       prior = db.step(run, sid);
     }
+    // The once-only send-backs of this try (src/diagnose.mjs retryTag): each "Try again" of the owner gives them once more.
+    const at = `${run}:${sid}${retryTag(db, ticket.id, run, sid)}`;
     const ctx = { db, run, ticket, outputs, key: `${run}/${sid}`, step: { ...step.with, ...step } };
     // An agent step with `when` starts its agent only when that code check says yes; else it is done with nothing to give.
     if (step.when) {
@@ -282,7 +285,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     let tries = 0;
     const dirOf = async () => adapters.agent?.dir?.({ run, ticket });
     // Findings held while the agent was asked for their pictures: a second pass that fails or reports none never loses them.
-    const heldKey = `pick-pictures:${run}:${sid}`;
+    const heldKey = `pick-pictures:${at}`;
     // An open pick sent back at engine start for its Before and After pictures (src/picks.mjs, reaskForPairs) holds them the same way.
     const held = () => { const e = db.entries(ticket.id, 'instruction').findLast(x => x.key === heldKey || x.key === `pick-pairs:${run}:${sid}`); return e?.body?.note ? JSON.parse(e.body.note) : null; };
     const askPicks = async (found, out, shots) => {
@@ -374,7 +377,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           for (const pr of mergeTargets(db.ticket(ticket.id) ?? ticket)) if (await Promise.resolve(hub?.merged?.(pr)).catch(() => null) === false) open.push(pr);
           if (open.length) {
             const text = `pull request ${open.join(', ')} is not merged, and this ticket's job is to take it to merge`;
-            if (refuse(`not-merged:${run}:${sid}`, `You ended "done", but ${text}. The ticket is done only once it is merged. Take it to merge; if it waits on a check, a review or the owner, end "waiting" or "blocked" with why, never "done".`)) continue;
+            if (refuse(`not-merged:${at}`, `You ended "done", but ${text}. The ticket is done only once it is merged. Take it to merge; if it waits on a check, a review or the owner, end "waiting" or "blocked" with why, never "done".`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(text), { kind: 'fatal' }), rules.classes);
           }
         }
@@ -390,7 +393,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (seenChange(out, files)) {
             const { lacks, screens } = seenFaults(db, await dirOf(), out, hasMock(db, live));
             if (lacks.length && !gave) {
-              if (refuse(`seen-build:${run}:${sid}`, SEEN_BACK(lacks))) continue;
+              if (refuse(`seen-build:${at}`, SEEN_BACK(lacks))) continue;
               return failStep(db, run, sid, Object.assign(new Error(`blocked: the build changes something the owner sees and ended without ${lacks.join(' and ')} after it was sent back once`), { kind: 'fatal', shape: true }), rules.classes);
             }
             if (!lacks.length) db.recordInputs(run, step.id, { screens: JSON.stringify({ screens, mock: out.mock ?? [] }) });
@@ -412,7 +415,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A finding never reaches the owner cut mid sentence: its report gives the rest, else the run hands it over whole.
         if (cutFindings(found).length) found = mendFindings(found, reports);
         const cut = cutFindings(found);
-        if (cut.length && refuse(`cut-findings:${run}:${sid}`, CUT_BACK(cut.map(f => f.title || f.key)))) continue;
+        if (cut.length && refuse(`cut-findings:${at}`, CUT_BACK(cut.map(f => f.title || f.key)))) continue;
         // An agent whose ticket says no repository change says `noChange`: nothing is pushed and no pull request opens. A branch
         // that does hold commits goes back to it once, then fails, so such a change never goes out.
         const later = runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push');
@@ -421,7 +424,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (claimed) {
           const moved = await branchMoved(adapters, db.ticket(ticket.id) ?? ticket, out, later);
           if (moved === true) {
-            if (refuse(`no-change:${run}:${sid}`, 'You ended with "noChange": true, and your branch holds commits. If the ticket says no repository change, take your commits back (reset the branch to where it started, keep your report uncommitted) and end the same way. If the change is wanted, leave out "noChange".')) continue;
+            if (refuse(`no-change:${at}`, 'You ended with "noChange": true, and your branch holds commits. If the ticket says no repository change, take your commits back (reset the branch to where it started, keep your report uncommitted) and end the same way. If the change is wanted, leave out "noChange".')) continue;
             return failStep(db, run, sid, Object.assign(new Error('the agent said noChange and its branch holds commits; nothing is pushed'), { kind: 'fatal', shape: true }), rules.classes);
           }
           untouched = moved === false;
@@ -447,7 +450,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // one with none goes back once, then the step fails (src/build-findings.mjs).
         if (step.kind === 'agent' && out?.status === 'done' && !found.length && gateFailed(out) && !declaresNoFindings(out)) {
           found = findingsOf(out, { loose: true });
-          if (!found.length && refuse(`gate-fail:${run}:${sid}`, 'Your result says the gate failed and gives no findings list. Give "findings": one entry for each open item, with "needsOwner": true on each one that is the owner\'s call. Send the whole RESULT line again.')) continue;
+          if (!found.length && refuse(`gate-fail:${at}`, 'Your result says the gate failed and gives no findings list. Give "findings": one entry for each open item, with "needsOwner": true on each one that is the owner\'s call. Send the whole RESULT line again.')) continue;
           if (!found.length) return failStep(db, run, sid, Object.assign(new Error('the build says its gate failed and names no finding to ask or file'), { kind: 'fatal', shape: true }), rules.classes);
         }
         // A plain "no findings" is recorded, so the card shows why the audit ended with no question (never a silent done).
@@ -455,7 +458,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A build whose report names part of its Done when as not done never closes with that part on no ticket: it goes back once to
         // carry on, and a part still named after that is filed under the same parent and linked before the build closes.
         const undone = step.kind === 'agent' && !required ? undoneParts(out) : [];
-        if (undone.length && refuse(`undone:${run}:${sid}`, UNDONE_BACK(undone))) continue;
+        if (undone.length && refuse(`undone:${at}`, UNDONE_BACK(undone))) continue;
         if (undone.length) {
           const filed = await fileUndone(db, adapters, db.ticket(ticket.id) ?? ticket, undone);
           out = { ...out, result: `${out.result ?? ''} Filed the parts left undone: ${filed.map(f => `${f.id} (${f.part.slice(0, 120)})`).join('; ')}.`.trim(), undoneFiled: filed.map(f => f.id) };
@@ -504,7 +507,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (e?.waiting && step.kind === 'agent') {
           const on = [...new Set(e.waiting.on.filter(b => typeof b === 'string' && b.trim() && b !== ticket.id).map(b => b.trim()))];
           if (!on.length) {
-            if (refuse(`wait-on:${run}:${sid}`, 'You ended with status waiting and named no ticket to wait for. Give "waitsOn": the ids of the tickets this one waits for, or end with another status. Send the whole RESULT line again.')) continue;
+            if (refuse(`wait-on:${at}`, 'You ended with status waiting and named no ticket to wait for. Give "waitsOn": the ids of the tickets this one waits for, or end with another status. Send the whole RESULT line again.')) continue;
             return failStep(db, run, sid, Object.assign(new Error('the agent waits and names no ticket to wait for'), { kind: 'fatal', shape: true }), rules.classes);
           }
           // A wait on a ticket in no work stream would never end (live, 2026-12-18: a run filed its prerequisite with no parent and
@@ -516,7 +519,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           }
           if (loose.length) {
             const under = ticket.parent ?? ticket.id;
-            if (refuse(`wait-stream:${run}:${sid}`, `${loose.join(', ')} is in no work stream, so nothing would ever run it and this wait would never end. In the tracker, set its parent to ${under}, then send the whole RESULT line again.`)) continue;
+            if (refuse(`wait-stream:${at}`, `${loose.join(', ')} is in no work stream, so nothing would ever run it and this wait would never end. In the tracker, set its parent to ${under}, then send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${loose.join(', ')}, which no work stream runs`), { kind: 'fatal', shape: true }), rules.classes);
           }
           // A ticket it needs under another outcome links the two outcomes, so the whole outcome waits (src/ring.mjs waitLink); inside
@@ -529,7 +532,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             const p = planWait(db, held, home, ticket.id, b, { parentJob: adapters?.tracker?.parentJob });
             if ((held.find(x => x.id === p.link.waiter)?.blockers ?? []).includes(p.link.blocker)) { links.push(p.link); continue; }
             if (p.problem) {
-              if (refuse(`wait-ring:${run}:${sid}`, `This ticket cannot wait on ${b}: ${p.problem}, so neither could finish. The step that needs ${b} belongs under the later outcome: end with another status and say so, then send the whole RESULT line again.`)) { held = null; break; }
+              if (refuse(`wait-ring:${at}`, `This ticket cannot wait on ${b}: ${p.problem}, so neither could finish. The step that needs ${b} belongs under the later outcome: end with another status and say so, then send the whole RESULT line again.`)) { held = null; break; }
               return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${b}, and ${p.problem}`), { kind: 'fatal', shape: true }), rules.classes);
             }
             links.push(p.link);
@@ -557,7 +560,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const to = repoKey(e.moved.repo, known, rules.repoInfo);
           if (!to || to === ticket.repo) {
             const why = !to ? `"${e.moved.repo ?? ''}" is not a repository this engine runs` : `the ticket is already in ${to}`;
-            if (refuse(`move-to:${run}:${sid}`, `You ended with status moved, but ${why}. The repositories are: ${known.join(', ') || 'none'}. Give "repo" as one of them, or end with another status. Send the whole RESULT line again.`)) continue;
+            if (refuse(`move-to:${at}`, `You ended with status moved, but ${why}. The repositories are: ${known.join(', ') || 'none'}. Give "repo" as one of them, or end with another status. Send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent moves the ticket and ${why}`), { kind: 'fatal', shape: true }), rules.classes);
           }
           const cur = db.ticket(ticket.id);
@@ -582,7 +585,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const read = files.map(f => (isDocument(f) ? keepDocument(db, dirname(f), basename(f)) ?? { lost: basename(f) } : { hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
           const missing = [...lost, ...read.filter(a => a.lost).map(a => a.lost)];
           if (missing.length && step.kind === 'agent') {
-            if (refuse(`ask-report:${run}:${sid}`, `${lostDocument(missing)} Your question was: ${q.text.slice(0, 1500)}`)) continue;
+            if (refuse(`ask-report:${at}`, `${lostDocument(missing)} Your question was: ${q.text.slice(0, 1500)}`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's report is not there: ${missing.join(', ')}`), { kind: 'fatal', shape: true }), rules.classes);
           }
           const attached = [...kept, ...read.filter(a => !a.lost)];
@@ -603,7 +606,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // one retry that says what is missing; a second bare question fails the step with that reason.
           const lacks = [!q.suggestion && 'a recommendation', !(Array.isArray(q.evidence) ? q.evidence.length : q.evidence) && 'its evidence'].filter(Boolean).join(' and ');
           if (lacks) {
-            if (refuse(`ask-lacks:${run}:${sid}`, `Your question (${q.text.slice(0, 1500)}) left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.`)) continue;
+            if (refuse(`ask-lacks:${at}`, `Your question (${q.text.slice(0, 1500)}) left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked without ${lacks}: ${q.text.slice(0, 1500)}`), { kind: 'fatal', shape: true }), rules.classes);
           }
           // The owner is never asked what no answer can change, nor the same thing twice (src/choice-rules.mjs): the question is not
@@ -612,24 +615,24 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const had = step.kind === 'agent' && asksWhichFixes(q) ? pickedBefore(db, ticket.id, { own: true }) : null;
           if (had) settled.push(`the owner already picked on ${had.ticket}: ${had.said}`);
           if (settled.length) {
-            if (refuse(`ask-settled:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, askSettled(q.text, settled))) continue;
+            if (refuse(`ask-settled:${at}:${db.entries(ticket.id, 'question').length}`, askSettled(q.text, settled))) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked again what is settled: ${settled.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
           }
           // One choice for each thing, each with its impact (src/choice-rules.mjs): an agent that bundles them is asked once more.
           const faults = step.kind === 'agent' ? choiceFaults({ ...q, report: documentsOf({ attachments }).length > 0 }, { strict: true }) : [];
           if (faults.length) {
-            if (refuse(`ask-choices:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, askAgain(q.text, faults))) continue;
+            if (refuse(`ask-choices:${at}:${db.entries(ticket.id, 'question').length}`, askAgain(q.text, faults))) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's question was refused twice: ${faults.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
           }
           // A report with no ways to apply it goes back once; after that the question is asked as it is, report and all.
           const unapplied = step.kind === 'agent' ? reportFaults(q, documentsOf({ attachments }).length) : [];
-          if (unapplied.length && refuse(`ask-apply:${run}:${sid}`, askAgain(q.text, unapplied))) continue;
+          if (unapplied.length && refuse(`ask-apply:${at}`, askAgain(q.text, unapplied))) continue;
           // Pictures go back once for each question, whatever is wrong with them: pairs attached with no choice for each (the guess
           // reads file names), or a pick of several seen things with a picture missing. Then the question is asked as it is.
           // A very wide picture on a choice is several screens stitched into one strip: it goes back once, to be split.
           const refs = new Set(shown.flatMap(c => [c.image, ...(c.images ?? []).map(x => x.image)]));
           const wide = step.kind === 'agent' ? [...new Set(attachments.filter(a => (refs.has(a.hash) || refs.has(a.name)) && stitched(db.blob(a.hash)?.data)).map(a => a.name))] : [];
-          if (wide.length && refuse(`ask-split:${run}:${sid}`, `${ASK_SPLIT(wide)} Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(given).slice(0, 8000)}`)) continue;
+          if (wide.length && refuse(`ask-split:${at}`, `${ASK_SPLIT(wide)} Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(given).slice(0, 8000)}`)) continue;
           // A look question (one pick among designs, not a list of things to tick) whose option pictures the owner cannot tell apart, or
           // whose before and after does not say which side is which, never reaches him: it goes back to the agent with the reason,
           // twice; a third such question fails the step (src/pictures.mjs, lookFaults).
@@ -637,26 +640,26 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const byHash = shown.map(c => ({ ...c, ...(c.image ? { image: fileOf(c.image)?.hash ?? c.image } : {}), ...(c.images ? { images: c.images.map(x => ({ ...x, image: fileOf(x.image)?.hash ?? x.image })) } : {}) }));
           const look = step.kind === 'agent' && !q.multi ? lookFaults(byHash, ref => db.blob(ref)?.data ?? null, ref => fileOf(ref)?.name ?? '') : [];
           if (look.length) {
-            const sent = db.entries(ticket.id, 'instruction').filter(x => x.key?.startsWith(`ask-alike:${run}:${sid}:`)).length;
-            if (sent < 2 && refuse(`ask-alike:${run}:${sid}:${sent}`, `${ASK_ALIKE(look)} Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(given).slice(0, 8000)}`)) continue;
+            const sent = db.entries(ticket.id, 'instruction').filter(x => x.key?.startsWith(`ask-alike:${at}:`)).length;
+            if (sent < 2 && refuse(`ask-alike:${at}:${sent}`, `${ASK_ALIKE(look)} Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(given).slice(0, 8000)}`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the look question's pictures were sent back twice and still cannot be told apart: ${look.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
           }
           const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
           const bare = q.multi ? unpictured(shown.filter(isThing)) : [];
           if (loose.length || bare.length || doubt.length) {
             const text = [loose.length && askAgain(q.text, loose), doubt.length && `${ASK_SHOWS(doubt.map(c => c.label))} Your question was: ${q.text.slice(0, 1500)}`, bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(shown.map(({ label, description }) => ({ label, description }))).slice(0, 8000)}`].filter(Boolean).join(' ');
-            if (refuse(`ask-pictures:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, text)) continue;
+            if (refuse(`ask-pictures:${at}:${db.entries(ticket.id, 'question').length}`, text)) continue;
           }
           // A question is a short whole title and a plain short body: one that is not goes back once; then a long title is split.
           const long = step.kind === 'agent' ? [...titleFaults(q.text), ...readingFaults(q)] : [];
-          if (long.length && refuse(`ask-title:${run}:${sid}`, `${ASK_TITLE(long)} Your question was: ${q.text.slice(0, 1500)}`)) continue;
+          if (long.length && refuse(`ask-title:${at}`, `${ASK_TITLE(long)} Your question was: ${q.text.slice(0, 1500)}`)) continue;
           const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments }, adapters, rules);
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), until: question(ticket.id, round) });
           return { state: 'waiting', step: sid, asked: round };
         }
         // A failed result says why, what was tried and what the agent recommends: a bare one is asked for once (src/failure.mjs).
         if (e?.failed && step.kind === 'agent' && !(e.failed.tried && e.failed.suggestion)
-          && refuse(`fail-lacks:${run}:${sid}`, `You ended with status failed (${String(e.failed.reason ?? '').slice(0, 1500)}) and left out ${[!e.failed.tried && 'what you tried ("tried")', !e.failed.suggestion && 'what you recommend ("suggestion")'].filter(Boolean).join(' and ')}. Try the work again; if you still cannot finish it, end failed with "result" (why), "tried" and "suggestion".`)) continue;
+          && refuse(`fail-lacks:${at}`, `You ended with status failed (${String(e.failed.reason ?? '').slice(0, 1500)}) and left out ${[!e.failed.tried && 'what you tried ("tried")', !e.failed.suggestion && 'what you recommend ("suggestion")'].filter(Boolean).join(' and ')}. Try the work again; if you still cannot finish it, end failed with "result" (why), "tried" and "suggestion".`)) continue;
         if (kindOf(e) === 'transient' && transientLeft(prior, policy, e))
           return holdTransient(db, { run, sid, prior, e, policy });
         const waiting = step.kind === 'agent' ? held() : null;
@@ -865,14 +868,14 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
       sid = res.step ?? db.runSteps(runId).filter(s => ['failed', 'running'].includes(s.state)).at(-1)?.id ?? `${runbook.id}/${runbook.steps[0]?.id}`;
       const adapters = engine.adapters?.tracker ? { ...engine.adapters, tracker: engine.adapters.tracker.forDb?.(db) ?? engine.adapters.tracker } : engine.adapters;
       // The break is diagnosed from the run's record first (src/diagnose.mjs): an engine cause files a fix and waits on it, a known
-      // fix runs, and only a cause in his classes, or none found, asks him; his question names the cause.
+      // fix runs, and only a cause in his classes, or none found, asks him; his question names the cause, and a fault sent back once by name.
       const at = { ticket: ticket.id, run: runId, sid, error: res.error, kind: res.kind, class: res.class, failed: res.failed, shape: res.shape };
       // No cause found: the step runs again after a growing wait, and after unknownTries the fault files a fix like an engine cause.
       let found = diagnose(db, at);
       const again = found ? null : unknownFault(db, at, engine.policy ?? DEFAULT_POLICY);
       found ??= again?.found ?? null;
       res = again?.res ?? (found && await actOn(db, { ...at, runbook, found }, adapters, engine.rules))
-        ?? await askFailure(db, { ...at, cause: found?.cause }, adapters, engine.rules);
+        ?? await askFailure(db, { ...at, cause: found?.cause ?? shapeCause(db, at) }, adapters, engine.rules);
     }
   } catch (e) {
     if (isLocalFault(e)) { try { raw.interruptSteps(runId); } catch {} throw e; }
