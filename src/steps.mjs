@@ -75,7 +75,7 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
 }
 
 const REPORT_ROOM = 30_000; // characters of the children's reports a review reads, in all
-const MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60;
+const MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60, MERGE_SOON_MS = 60_000;
 
 export function builtins(adapters, rules = {}) {
   const hub = ticket => adapters.githubFor?.(ticket) ?? adapters.github;
@@ -288,6 +288,8 @@ export function builtins(adapters, rules = {}) {
       };
       let why = checks.pending.length ? `checks still pending: ${checks.pending.join(', ')}` : 'the host does not merge it';
       const armed = Object.values(outputs).some(o => o === 'armed' || o === MERGE_LATER);
+      // Armed and green, the host merges in seconds, and no event names the ticket after a merge: read it again in a minute.
+      if (armed && !checks.pending.length && !checks.failing.length) ctx.soon = MERGE_SOON_MS;
       if (armed && !checks.pending.length && !checks.failing.length && past(`green:${run}:${head}`, MERGE_GRACE_MINUTES)) {
         try { const said = await hub(ticket).mergeIfReady?.(n); if (said && said !== 'merged') why = said; }
         catch (e) { if (e.kind === 'transient') throw e; why = e.message; }

@@ -802,7 +802,7 @@ export function createController(db, cfg) {
   function waitAt(held) {
     const u = held?.output?.until;
     if (!held) return db.now();
-    return u?.kind === 'time' ? u.at : u?.kind === 'event' && u.recheck !== false ? held.at + recheck : Infinity;
+    return u?.kind === 'time' ? u.at : u?.kind === 'event' ? Math.min(Number.isFinite(u.at) ? u.at : Infinity, u.recheck !== false ? held.at + recheck : Infinity) : Infinity;
   }
   // Has what a held step waits for come? A question wait ends at its answer, or at the engine's decision (src/questions.mjs,
   // settleChoice); one without `answer` also when it closes (the same fault's question on another ticket). A failure's own question

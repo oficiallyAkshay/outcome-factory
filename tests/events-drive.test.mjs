@@ -70,6 +70,39 @@ test('the merge wait records the merge as an event on its ticket', async () => {
   assert.ok(db.eventSeen('A-1', 0, ['pr.merged']), 'a pr.merged event is stored on A-1');
 });
 
+// Live 2026-12-22: the host's auto-merge merged a green pull request in seconds, but no event names the ticket after a merge, so its run
+// sat at the merge step until the 10-minute recheck before it wrote its report. A wait that expects the host to merge soon says so.
+test('a wait that expects a merge soon is read again after a minute, not at the slow recheck', async () => {
+  const now = clock();
+  const db = open(':memory:', { now });
+  let reads = 0;
+  const waits = { merged: Object.assign(ctx => { reads++; ctx.soon = 60_000; return false; }, { wake: ['pr.merged'] }) };
+  const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }], slots: 1, runbooks: { ship: { id: 'ship', steps: [{ id: 'merge', kind: 'wait', until: 'merged' }] } }, waits, recheck: 600_000 });
+  db.upsertTicket(T('A-1'));
+  await turn(c);
+  assert.equal(reads, 1);
+  now.jump(60_000);
+  await turn(c);
+  assert.equal(reads, 2, 'read again after a minute');
+});
+
+test('the merge wait asks to be read soon once its pull request is armed and green', async () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('A-1', { repo: 'app' }));
+  db.startRun({ id: 'A-1#1', ticket: 'A-1', job: 'ship' });
+  db.meta('pr:A-1#1', '7');
+  const pr = { state: 'open', conflicting: false, behind: false, checks: { pending: [], failing: [], cancelled: [] }, branch: 'b', head: 'h' };
+  const github = { pr: async () => pr, mergeIfReady: async () => 'waiting' };
+  const { waits } = builtins({ github });
+  const green = { db, run: 'A-1#1', ticket: db.ticket('A-1'), outputs: { arm: 'armed' } };
+  assert.equal(await waits['github.pr.merged'](green), false);
+  assert.equal(green.soon, 60_000);
+  const pending = { db, run: 'A-1#1', ticket: db.ticket('A-1'), outputs: { arm: 'armed' } };
+  pr.checks = { pending: ['test'], failing: [], cancelled: [] };
+  await waits['github.pr.merged'](pending);
+  assert.equal(pending.soon, undefined, 'checks that still run wake it by their own event');
+});
+
 test('a wait no event woke is checked again after the slow fallback', async () => {
   const { c, now, checks } = waitingBoard({ recheck: 60_000 });
   await turn(c);

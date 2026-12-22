@@ -197,7 +197,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         return failStep(db, run, sid, e, rules.classes);
       }
       // What the wait last read (ctx.said: its pull request and what it waits for) stays on the step for the explainer.
-      if (!met) { db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : {}), until: event(check.wake) }); return { state: 'waiting', step: sid }; }
+      // ctx.soon (ms): the wait expects its end soon with no event to say so (a merge the host makes in seconds): read it again then.
+      if (!met) { db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : {}), until: event(check.wake, { at: ctx.soon > 0 ? db.now() + ctx.soon : null }) }); return { state: 'waiting', step: sid }; }
       db.setStep(run, sid, 'done', true); outputs[step.id] = true; continue;
     }
     // A step that ended with findings waits for the owner's picks: the answer files them, then the step ends with its own output.
