@@ -17,6 +17,7 @@ import { coveredBy, linkLine } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { noteGap, noteOf, OUTCOME } from '../scripts/pr-kind.mjs';
+import { mendNote } from '../scripts/plain-note.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf, rootOf } from './filing.mjs';
@@ -142,7 +143,7 @@ export function builtins(adapters, rules = {}) {
       if ((await hub(ticket).changed?.(a)) === false) return none();
       return hub(ticket).push(a);
     },
-    'github.pr.open': async ({ db, run, ticket, outputs, step }) => {
+    'github.pr.open': async ({ db, run, key = '', ticket, outputs, step }) => {
       if (noPr(outputs)) return NO_CHANGE;
       const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
       // Its kind, from the agent's result: the gate check fails a pull request without one, and the release sets the version from it.
@@ -175,7 +176,12 @@ export function builtins(adapters, rules = {}) {
       if (kind) pr.body += `\n\nKind: ${kind}`;
       // A feature's note is checked with the gate's own rules (scripts/pr-kind.mjs) before the pull request takes it: a note that
       // breaks them goes back to the build at once, so it spends no CI run and no fix round of the merge wait (pull request 251).
-      const gap = kind === 'feature' ? noteGap(pr.body) : null;
+      let gap = kind === 'feature' ? noteGap(pr.body) : null;
+      // Once those send-backs are spent, a note of several sentences is cut to its first one that passes, so the run goes on.
+      const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${key.slice(run.length + 1)}:`)).length;
+      const was = gap && sent >= (step.maxRedo ?? 2) ? noteOf(pr.body).note : null, mended = was && mendNote(was);
+      const fixed = mended && pr.body.replace(`Note: ${was}`, `Note: ${mended}`);
+      if (fixed && !noteGap(fixed)) { pr.body = fixed; gap = null; }
       if (gap) throw Object.assign(new Error(gap), { sendBack: `The pull request was not opened or updated: the gate check would refuse its release note. ${gap} Give a note that passes in your result, with the same "prKind", "title", "note", "picture" and "steps" fields, and end again.` });
       const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
       // The run's one pull request fact: later steps and the controller read it, never an output.

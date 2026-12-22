@@ -69,3 +69,11 @@ export function noteFaults(note, words = leakWords()) {
   if (dev) faults.push(`Rule 11, felt by a user: "${dev[0]}" is a change only a developer feels; give it no note (write "No note: <why>") and give it only its changelog entry, a file in docs/changes/.`);
   return faults;
 }
+
+// A note of several sentences cut to its first sentence that passes every rule alone, or null when none does. The engine opens the
+// pull request with it once the build's send-backs for the note are spent: a note rule never stops a build (a run broke 4 times
+// on a note of 2 sentences, its build sent back twice).
+export function mendNote(note, words = leakWords()) {
+  const parts = sentences(String(note ?? '').trim());
+  return parts.length > 1 ? parts.map(s => s.trim()).find(s => !noteFaults(s, words).length) ?? null : null;
+}
