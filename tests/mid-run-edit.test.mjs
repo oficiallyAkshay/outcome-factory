@@ -60,3 +60,15 @@ test('mid-run-none: a ticket nobody touched, or only re-keyed by the engine, end
   assert.equal((await go()).state, 'done');
   assert.equal(calls.length, 1);
 });
+
+// Live 2026-12-22: an outcome review was sent back with "the ticket text changed while you worked" when the only change was the
+// engine's own tick of the lines it had judged met. A checkbox the engine ticks or unticks is no change; a new line still is.
+test('mid-run-ticked: a line the engine ticks during the run is no news; the run ends on its first done', async () => {
+  const boxed = BODY.replace('- The calendar', '- [ ] The calendar');
+  for (const [from, to] of [[BODY, BODY.replace('- The calendar', '- [x] The calendar')], [boxed, boxed.replace('[ ]', '[x]')]]) {
+    const { db, go, calls } = setup({ during: db => db.upsertTicket({ id: 'B-1', source: 'test', body: to }) });
+    db.upsertTicket({ id: 'B-1', source: 'test', body: from });
+    assert.equal((await go()).state, 'done');
+    assert.equal(calls.length, 1, `ticked from ${JSON.stringify(from.split('\n').at(-1))}`);
+  }
+});

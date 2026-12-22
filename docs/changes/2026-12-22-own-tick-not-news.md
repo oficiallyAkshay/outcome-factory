@@ -1,0 +1,1 @@
+A line the engine ticks while an agent works is no longer news to that agent. Before, an outcome review whose lines the engine ticked as met was sent back once with "the ticket text changed while you worked", and spent a second agent turn on its own tick.
