@@ -3,7 +3,7 @@
 // count back to 0, and a run still working counts for nothing. At `after` in a row it opens one burst: a burst row and the kept
 // event `burst-opened`, which the cell provider reads. One burst at a time; it closes when the provider says its cells are gone
 // (closeBurst) or at `endsAt`, and the count then starts again from 0. No burst block: nothing here runs or writes.
-import { SIDE_JOBS } from './place.mjs';
+export const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']); // an outcome's side work: it runs here and holds no cell (src/place.mjs)
 
 export const FAR = 'burst:far:'; // burst:far:<run id>: the run took a remote cell (src/controller.mjs); read once at its end
 const COUNT = 'burst:count', AT = 'burst:at', OPEN = 'burst:open', ROW = 'burst:row:';

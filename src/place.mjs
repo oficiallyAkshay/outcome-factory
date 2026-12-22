@@ -4,9 +4,9 @@
 // is local and nothing here limits it.
 import { workingRuns } from './router.mjs';
 import { PLACE, DOWN, HERE } from '../adapters/agent/remote.mjs';
-import { openBurst } from './burst.mjs';
+import { openBurst, SIDE_JOBS } from './burst.mjs';
 
-export const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']); // an outcome's side work: it runs here and holds no cell
+export { SIDE_JOBS };
 const KEPT = ['running', 'waiting', 'interrupted', 'cancelling']; // a run in one of these may go on: its place stays
 
 // The runs that hold a cell now: { remote: [run], local: [run] }. A place of a run that has ended is dropped.

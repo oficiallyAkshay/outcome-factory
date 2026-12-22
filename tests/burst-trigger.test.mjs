@@ -19,7 +19,8 @@ function rig(settings = {}) {
     t += 1000;
     return burstTick(db, burst);
   };
-  const opened = () => db.eventsOf(null).filter(e => e.type === 'burst-opened');
+  // The burst-opened events raised so far, found by key from each burst row (eventsOf lists only the events a proof waits for).
+  const opened = () => db.kvKeys('burst:row:').map(k => db.event(`engine:burst-opened:${k.slice('burst:row:'.length)}`)).filter(Boolean);
   return { db, burst, end, opened, at: v => { t = v; }, now: () => t };
 }
 
@@ -78,7 +79,7 @@ test('a burst closes at endsAt and the count restarts at 0', () => {
   r.at(1e12 + 3_600_000);
   assert.equal(burstTick(r.db, r.burst), null, 'at endsAt the burst closes');
   assert.equal(r.db.kv('burst:count'), '0');
-  assert.equal(r.db.eventsOf(null).filter(e => e.type === 'burst-closed').length, 1);
+  assert.equal(r.db.kvKeys('burst:row:').filter(k => r.db.event(`engine:burst-closed:${k.slice('burst:row:'.length)}`)).length, 1);
   // The cell provider's close works the same way.
   const s = rig({ after: 1 });
   s.db.kv('burst:at', `${s.now() - 1}:0`);
