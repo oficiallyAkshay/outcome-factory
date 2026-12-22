@@ -214,6 +214,46 @@ test('a job there that made no commit and says so ends done: the branch did not 
   } finally { rig.done(); }
 });
 
+// The replay of a build step that broke 4 times: the ticket branch on the remote held an earlier run's history, and the run's
+// worktree started again from a main that had moved on. The side that holds all the work wins, clean changes merge, and only
+// changes that conflict stop the step.
+test('a ticket branch an earlier run left on the remote does not stop a step there: its work is kept or merged, never asked about', async () => {
+  const parted = (w, file, text, { inMain = false } = {}) => {
+    sh(w.repo, 'checkout', '-q', '-b', 'old');
+    writeFileSync(join(w.repo, file), text);
+    sh(w.repo, 'add', '.'); sh(w.repo, 'commit', '-q', '-m', 'an earlier run');
+    sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+    sh(w.repo, 'checkout', '-q', 'main'); sh(w.repo, 'branch', '-q', '-D', 'old');
+    if (inMain) { writeFileSync(join(w.repo, file), text); sh(w.repo, 'add', '.'); sh(w.repo, 'commit', '-q', '-m', 'main took it (squashed)'); }
+    writeFileSync(join(w.repo, 'later.txt'), 'main moved on\n');
+    sh(w.repo, 'add', '.'); sh(w.repo, 'commit', '-q', '-m', 'main moved on'); sh(w.repo, 'push', '-q', 'origin', 'HEAD:main');
+    return sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim();
+  };
+  for (const [name, file, text, inMain] of [['stale', 'old.txt', 'old\n', true], ['kept', 'left.txt', 'left there\n', false]]) {
+    const w = world(), old = parted(w, file, text, { inMain }), rig = agentRig(w, 'ok');
+    try {
+      const out = await rig.go();
+      assert.equal(out.status, 'done', `${name}: the step ends done`);
+      assert.deepEqual(rig.here, [], `${name}: no question and no local run`);
+      const dir = rig.agent.dir({ run: 'T-1#1' });
+      for (const f of [file, 'later.txt', 'made-there.txt']) assert.ok(existsSync(join(dir, f)), `${name}: the worktree holds ${f}`);
+      assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim());
+      const kept = (() => { try { sh(dir, 'merge-base', '--is-ancestor', old, 'HEAD'); return true; } catch { return false; } })();
+      assert.equal(kept, name === 'kept', `${name}: work main lacks is merged in; a history main holds is replaced`);
+    } finally { rig.done(); }
+  }
+  const w = world();
+  parted(w, 'a.txt', 'one way\n');
+  writeFileSync(join(w.repo, 'a.txt'), 'another way\n'); sh(w.repo, 'commit', '-q', '-am', 'main changed it too'); sh(w.repo, 'push', '-q', 'origin', 'HEAD:main');
+  const rig = agentRig(w, 'ok');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'fatal');
+    assert.match(e.message, /changes conflict/);
+    assert.equal(w.said().length, 0, 'no job went out');
+  } finally { rig.done(); }
+});
+
 test('a job the other machine does not take: the run loses its place, placements hold, and the step waits as a fault that charges no try', async () => {
   const w = world(), rig = agentRig(w, 'busy');
   try {

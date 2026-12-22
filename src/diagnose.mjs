@@ -25,42 +25,17 @@ const SENT_BACK = /^([a-z][\w-]*):(.+)$/;
 const CHECKS_FAILED = /^checks failed on pull request \d+/i;
 const WORDS_KEPT_ERROR = `outbound screen refused: ${WORDS_KEPT}`;
 
-// Each "Try again" of the owner on a step opens a fresh allowance of its once-only send-backs: their keys take the try's tag
-// (`<kind>:<run>:<sid>~try<n>`). Before, a retried build found the send-back used and stopped at once, told nothing.
-const RETRY = 'retry:';
-export const retryTag = (db, ticket, run, sid) => {
-  const n = db.keyed(`${RETRY}${run}:${sid}:`).filter(x => x.ticket === ticket).length; // an instruction, or a note when the try went back to this step
-  return n ? `~try${n}` : '';
-};
-
-// The send-backs that may be given once in this try (refuse keys `<kind>:<run>:<sid><tag>`) and the redo instructions of this run, in the order given.
+// The send-backs that may be given once (refuse keys `<kind>:<run>:<sid>`) and the redo instructions of this run, in the order given.
 function record(db, ticket, run, sid) {
-  const given = db.entries(ticket, 'instruction'), at = `${run}:${sid}${retryTag(db, ticket, run, sid)}`;
+  const given = db.entries(ticket, 'instruction');
   const once = [], redos = [];
   given.forEach((x, i) => {
     const m = SENT_BACK.exec(x.key ?? '');
-    if (!m || ['g', 'answer', 'changed', 'retry'].includes(m[1])) return;
+    if (!m || ['g', 'answer', 'changed'].includes(m[1])) return;
     if (m[1] === 'redo' && m[2].startsWith(`${run}:`)) redos.push({ at: i, text: String(x.body?.text ?? '') });
-    else if (m[2] === at || m[2].startsWith(`${at}:`)) once.push({ at: i, kind: m[1], text: String(x.body?.text ?? ''), exact: m[2] === at });
+    else if (m[2] === `${run}:${sid}`) once.push({ at: i, kind: m[1] });
   });
   return { once, redos };
-}
-
-// The fault of a step that ended with an answer of the wrong shape after its send-back, in plain words, for the owner's question.
-export function shapeCause(db, { ticket, run, sid, error, shape }) {
-  if (!shape) return null;
-  const last = record(db, ticket, run, sid).once.at(-1);
-  const fault = String(error ?? '').replace(/^blocked: /, '').slice(0, 300);
-  return last ? `The agent was sent back once to fix this, and its answer still had the fault: ${fault}` : `The agent's answer had the wrong shape: ${fault}`;
-}
-
-// What a step told again by the owner's "Try again" must know: the fault of its last try and, for a once-only send-back, what that
-// send-back asked the RESULT to hold. The instruction is also the try's mark (retryTag).
-export function retryInstruction(db, { ticket, run, sid, failure, where }) {
-  const last = failure.shape ? record(db, ticket, run, sid).once.at(-1) : null;
-  const text = [`The owner answered "Try again". Your last try of this step ended with this fault: ${String(failure.error ?? '').slice(0, 1500)}`,
-    last && `The engine sent your answer back once with this instruction, and it still had the fault. Do what it says before you end, or the step stops again: ${last.text.slice(0, 4000)}`].filter(Boolean).join('\n');
-  db.addEntry({ ticket, kind: 'instruction', key: `${RETRY}${run}:${sid}:${where.ticket}:${where.round}`, body: { text } });
 }
 
 // The cause of a failed step, read from the run's record: { where, kind, cause } or null when none is found.
@@ -70,7 +45,7 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
   if (cls && cls !== 'other') return { where: 'owner', kind: cls, cause: `This is in the ${cls} class, which only you decide. ${text.slice(0, 300)}` };
   if (shape) {
     const { once, redos } = record(db, ticket, run, sid);
-    const first = once.find(x => x.exact), redo = first && redos.find(r => r.at > first.at);
+    const first = once[0], redo = first && redos.find(r => r.at > first.at);
     if (redo) {
       const step = sid.split('/').at(-1);
       const screens = db.runInputs(run).filter(i => i.step === step && i.role === 'screens').length;

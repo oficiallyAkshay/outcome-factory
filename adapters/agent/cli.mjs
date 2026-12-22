@@ -121,7 +121,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const farName = async dir => basename(String(await farGit(dir, 'remote', 'get-url', remote ?? 'origin')).trim()).replace(/\.git$/, '');
   const farGit = (dir, ...a) => run('git', ['-C', dir, ...a], { timeout: policy.pushTimeout });
   // The worktree and the ticket branch on the remote hold the same commit: what the other machine pushed comes in (fast-forward
-  // only), and with `push` what only this machine has goes out. Histories that parted stop the step.
+  // only), and with `push` what only this machine has goes out. Histories that parted (a branch an earlier run pushed, a worktree
+  // that started again from fresh main, a branch squashed there) are settled by their trees: the side that holds all the other's
+  // changes wins (this one goes out over the old tip, under a lease), changes that merge cleanly are merged, and only changes
+  // that conflict stop the step (a build step broke 4 times on a ticket branch an earlier run had left on the remote, 2026-12-22).
   async function farSync(dir, branch, { push = false } = {}) {
     const at = remote ?? 'origin';
     const tip = String(await farGit(dir, 'ls-remote', at, `refs/heads/${branch}`)).split(/\s/)[0] || null;
@@ -134,7 +137,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const base = String(await farGit(dir, 'merge-base', 'HEAD', tip).catch(() => '')).trim();
     if (base === head) await farGit(dir, 'merge', '-q', '--ff-only', tip);
     else if (base === tip) { if (push) await farGit(dir, 'push', '-q', at, `HEAD:refs/heads/${branch}`); }
-    else throw Object.assign(new Error(`the branch ${branch} on ${at} and the run's worktree have parted; nothing is merged`), { kind: 'fatal' });
+    else {
+      const tree = async c => String(await farGit(dir, 'rev-parse', `${c}^{tree}`)).trim();
+      // merge-tree exits 1 on a conflict: no tree then.
+      const merged = String(await farGit(dir, 'merge-tree', '--write-tree', 'HEAD', tip).catch(() => '')).trim().split('\n')[0];
+      if (merged && merged === await tree(tip)) await farGit(dir, 'reset', '-q', '--keep', tip);
+      else if (merged && merged === await tree('HEAD')) { if (push) await farGit(dir, 'push', '-q', `--force-with-lease=refs/heads/${branch}:${tip}`, at, `HEAD:refs/heads/${branch}`); }
+      else if (merged) { await farGit(dir, 'merge', '-q', '--no-edit', tip); if (push) await farGit(dir, 'push', '-q', at, `HEAD:refs/heads/${branch}`); }
+      else throw Object.assign(new Error(`the branch ${branch} on ${at} and the run's worktree have parted, and their changes conflict; nothing is merged`), { kind: 'fatal' });
+    }
   }
   // A step on the other machine comes back only through what it pushed. A commit it names that the fetched branch does not hold,
   // or no new commit and none named, is work left there: the step fails with the reason, never closed as "main already held the work".
