@@ -18,7 +18,7 @@ import { totals } from './totals.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
 import { VERSION, notesSince } from './update.mjs';
-import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, saveStates } from './config.mjs';
+import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setSlotCounts, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
@@ -860,6 +860,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       onSettings(saved); // the controller takes the pause at once: a reload that fails on an unrelated file must not drop it
       watcher.config();
       json(res, 200, saved);
+    } },
+    // The machine total and the remote slots, set together: the placing rule and GET /api/cells take them at once, with no restart.
+    // A lower remote count stops no run there: its cells empty as runs end.
+    { method: 'PUT', path: '/api/config/slots', handler: async ({ req, res }) => {
+      if (!configFile) throw httpError(409, 'no config file');
+      const r = setSlotCounts(configFile, await body(req));
+      L = r.layout;
+      agent?.setRemote?.(r.remoteSlots);
+      placeMemo = null;
+      watcher.config();
+      json(res, 200, { total: r.total, local: r.local, remote: r.remote });
     } },
     { method: 'GET', path: '/api/roles', handler: async ({ res, signal }) => {
       if (!configFile) throw httpError(409, 'no config file');
