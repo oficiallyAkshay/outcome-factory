@@ -408,6 +408,10 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       await fetchBase(base, dir, remote);
       return String(await run('git', ['diff', '--name-only', `refs/remotes/${remote}/${base}...${commit ?? `refs/heads/${branch}`}`], dir ? { cwd: dir } : undefined)).split('\n').filter(Boolean);
     },
+    // A file's text on the branch, for the build check that reads whether a Swift file draws: null when it is not there.
+    async fileAt({ branch, commit, path, cwd: dir = cwd }) {
+      return run('git', ['show', `${commit ?? `refs/heads/${branch}`}:${path}`], dir ? { cwd: dir } : undefined).then(String, () => null);
+    },
     async named(text, { base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote } = {}) {
       base = bare(base, remote);
       await fetchBase(base, dir, remote);
