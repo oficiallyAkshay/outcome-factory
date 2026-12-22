@@ -8,8 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        node: [22, 24]
+        include: [{ os: ubuntu-latest, node: 22 }, { os: ubuntu-latest, node: 24 }, { os: macos-latest, node: 24 }]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
