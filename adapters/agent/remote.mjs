@@ -27,6 +27,8 @@ export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a 
 const KEEP = 4 * 1024 * 1024;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 const STEP_LINE = /^step (\S.*)$/; // with --steps: what the agent there does now
+// A push the remote refused (not a fast-forward, a hook): the fault of that ticket's branch, never of either machine.
+export const PUSH_REFUSED = /! \[(?:remote )?rejected\]|failed to push some refs|Updates were rejected/i;
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 
@@ -53,7 +55,10 @@ const NO_PICTURES = 'A picture does not come back from this machine: when the st
 // What the agent on the other machine must know: its checkout is not the engine's, so only what it pushes comes back.
 // Its RESULT line names its last commit: the engine checks that the branch it fetches back holds it (adapters/agent/cli.mjs).
 // Every push it is told of goes to the ticket branch alone: a job runner refuses a brief that names any other.
-export const remoteNote = branch => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`git push origin HEAD:${branch}\` before you write the RESULT line: work that is not pushed is lost. A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${needsHere}\n${picturesNote(branch)}`;
+// The branch may move while the job runs (live, 2026-12-22: five refused pushes in a row), so the push puts the job's commits on
+// top of the branch as it is then; a conflict comes back typed ("conflict"), and the run goes back to its build here (./cli.mjs).
+export const PUSH_WORK = branch => `git fetch origin ${branch} && git rebase origin/${branch} && git push origin HEAD:${branch}`;
+export const remoteNote = branch => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`${PUSH_WORK(branch)}\` before you write the RESULT line: work that is not pushed is lost. The branch may have moved while you worked: that command puts your commits on top of it. Never force a push and never drop a commit the branch holds. When the rebase conflicts, run \`git rebase --abort\` and end with status "failed" and "conflict": the conflicting files, the branch and both commits (yours and the branch's). A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${needsHere}\n${picturesNote(branch)}`;
 
 // The same for a run with no repository of its own: it works there in a checkout of the home repository and pushes nothing.
 export const homeNote = () => `\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there. Your answer is the text you write, ending with the RESULT line.${needsHere}\n${NO_PICTURES}`;
@@ -177,7 +182,9 @@ export function remoteCall({ cmd, cwd, repo, branch, prompt, model, timeoutMs, t
       if (code === 0) return settle(resolve, out);
       // Exit 2: the command does not accept this call (a brief it refuses): the same call is refused again, so it is not tried again.
       if (NOT_TAKEN.has(code)) return settle(reject, Object.assign(new Error(`the other machine took no job: ${said || 'no reason given'}`), { remoteDown: true, ...(code === 2 && { refused: said || 'the command does not accept the call' }) }));
-      settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, out: out.slice(-2000), err: err.slice(-2000), kind: 'transient' }));
+      // A refused push is marked remote: it holds this ticket alone, never every new run as a machine-wide fault would (src/controller.mjs).
+      const refused = PUSH_REFUSED.test(err) || PUSH_REFUSED.test(out.slice(-4000));
+      settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, out: out.slice(-2000), err: err.slice(-2000), kind: 'transient', ...(refused && { remote: true, pushRefused: true }) }));
     });
     child.stdin.on('error', () => {});
     child.stdin.end(prompt ?? '');
