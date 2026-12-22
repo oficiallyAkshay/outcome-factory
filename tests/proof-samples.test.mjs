@@ -88,6 +88,13 @@ test('a reading a later look returns again counts once and is seen at that look'
   assert.equal(db.checkIns('G', 1)[0].got, T0 + 7 * DAY, 'an unread look does not move when a reading came');
 });
 
+test('a check-in that says what the reader saw is stored with it', () => {
+  const { db, clock } = world();
+  clock.now = T0 + DAY;
+  assert.equal(db.addCheckIns('G', 1, [{ value: 1, made: T0, saw: 'the daily report said 0 mismatches' }]), 1);
+  assert.equal(db.checkIns('G', 1)[0].saw, 'the daily report said 0 mismatches');
+});
+
 test('a source that cannot be read stores an unread sample', () => {
   const { db, clock } = world();
   clock.now = T0 + DAY;
