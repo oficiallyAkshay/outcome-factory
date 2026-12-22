@@ -41,6 +41,8 @@ function isNetworkFault(e) {
   if ((status >= 500 && status <= 599) || status === 401) return true;
   return NETWORK_TEXT.test(msg(e)) || AUTH_TEXT.test(msg(e));
 }
+// GitHub's words for a push to a repository that was archived: it is read only, so no try can clear it.
+export const ARCHIVED_TEXT = /repository was archived|archived so it is read-only/i;
 // GitHub's refusal of a rebase merge for a branch it cannot replay (one that holds a merge commit with resolved conflicts).
 export const NO_REBASE_TEXT = /(can'?t|cannot) be rebased/i;
 // GitHub's refusal of one pull request's merge: its words end with the mutation's name. It is that ticket's own fault, never
@@ -49,7 +51,8 @@ export const isMergeRefusal = e => /\((mergePullRequest|enablePullRequestAutoMer
 // A GraphQL error (GitHub's or Linear's) is the server's own fault unless it names a thing that is not there, or refuses one merge.
 const isGraphqlFault = e => /GraphQL/i.test(msg(e)) && !isMergeRefusal(e) && !/could not resolve to|not found|not exist|forbidden|unauthori[sz]ed|permission|invalid|validation/i.test(msg(e));
 
-export const isShortFault = e => !!e && (!!e.timedOut || isRateFault(e) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
+// A refusal for an archived repository is never short: no try clears it (src/archived-wait.mjs holds the step).
+export const isShortFault = e => !!e && !ARCHIVED_TEXT.test(msg(e)) && (!!e.timedOut || isRateFault(e) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
 
 // A git lock in one clone (a ref or config lock another git process holds) is that repository's own fault: it holds new
 // starts in that repository only, whatever words of the failed command surround it (live: a fetch's "cannot lock ref").

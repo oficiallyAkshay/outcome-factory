@@ -321,6 +321,11 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (!repo) return null;
       try { return (await json('api', api)).private === true ? 'private' : 'public'; } catch (e) { if (isRateFault(e) || e.rateLimited) throw e; return null; }
     },
+    // Whether GitHub keeps the repository archived (read only): true or false; a failed read throws (src/archived-wait.mjs).
+    async archived() {
+      if (!repo) return false;
+      return (await json('api', api))?.archived === true;
+    },
     // Idempotent: read the remote branch, then push with that value as the lease, so a branch that moved since the read
     // is refused; a branch that is not there yet must still not be. Same tip: nothing to push.
     // Pushes the screened commit to the named branch, never HEAD or what the branch name points at now.

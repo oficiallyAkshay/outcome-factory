@@ -9,6 +9,7 @@ import { unservedLines } from './filing-check.mjs';
 import { isGate } from './board-facts.mjs';
 import { isRepoFault } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
+import { ARCHIVED_REASON } from './archived-wait.mjs';
 import { HERE } from '../adapters/agent/remote.mjs';
 
 export { signOf };
@@ -485,6 +486,7 @@ function waitWhy(db, t) {
     if (u?.kind === 'event') {
       if (o.release) return `waits for ${o.release.tool} ${o.release.version} on ${o.release.machine}`;
       if (o.quiet) return 'waits for a moment with no run in progress on the other machine';
+      if (o.archived) return `held: ${ARCHIVED_REASON}`;
       const n = u.events.includes('pr.merged') && (o.said?.pr ?? db.pr(r.id));
       if (n) return o.said?.on === 'checks' ? `waits for checks on pull request ${n}` : `waits for pull request ${n} to merge`;
       return u.events.length ? `waits for ${u.events.join(', ')}` : `waits at step ${step.id}`;

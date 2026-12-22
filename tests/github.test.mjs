@@ -708,3 +708,9 @@ test('a rerun of a check that already runs is a rerun that worked: the call and 
   const hub = fakeHub({ pr: async () => view({ checks: { failing: [], pending: [], cancelled: ['https://github.com/o/r/actions/runs/5/job/95'] } }), rerun: g.rerun });
   assert.equal(await builtins({ github: hub }).waits['github.pr.merged'](ctx()), false);
 });
+
+test('archived reads whether GitHub keeps the repository read only', async () => {
+  assert.equal(await gh([['api repos/o/r', { archived: true }]]).g.archived(), true);
+  assert.equal(await gh([['api repos/o/r', { archived: false }]]).g.archived(), false);
+  assert.equal(await github({ run: fake([]).run, guard: rateGuard() }).archived(), false, 'no repository: nothing to hold');
+});
