@@ -18,7 +18,8 @@
 //     each red proof; the engine acts on the pick (src/proof-why.mjs).
 // A paused work stream's proofs are still read, with no why step. A stream with 0 slots starts nothing: each due proof gets the check-in "skipped: stream paused". A stream with
 // no free slot keeps the check pending: it waits in the stream's queue and starts when a slot frees.
-import { dueProofs, checkEnded, holdEvent, PROOF_MET } from './proof-schedule.mjs';
+import { dueProofs, checkEnded, holdEvent, askCheck, PROOF_MET } from './proof-schedule.mjs';
+import { httpError } from './http-error.mjs';
 import { proveLines, lockOn } from './proof-watch.mjs';
 import { homedir } from 'node:os';
 import { runTree } from '../adapters/exec.mjs';
@@ -46,7 +47,7 @@ const pending = (db, outcome) => dueProofs(db).find(d => d.outcome === outcome) 
 // The run that reads an outcome's pending check, kept on the check so an ended run is seen.
 export function checkStarted(db, outcome, run, { quiet = false } = {}) {
   const d = pending(db, outcome);
-  if (d) db.kv(PENDING + outcome, JSON.stringify({ at: d.at, lines: d.lines, run, ...(d.extra ? { extra: d.extra } : {}), ...(quiet ? { quiet } : {}) }));
+  if (d) db.kv(PENDING + outcome, JSON.stringify({ at: d.at, lines: d.lines, run, ...(d.extra ? { extra: d.extra } : {}), ...(quiet ? { quiet } : {}), ...(d.manual ? { manual: true } : {}) }));
 }
 
 // A paused work stream: each due proof gets the check-in "skipped: stream paused", and the check ends. Nothing starts.
@@ -124,6 +125,8 @@ const sent = (db, ticket, run) => db.entries(ticket, 'instruction').filter(x => 
 // The count step. Returns { checked, met, red }: red lists the proofs the count left red, for the why step (src/proof-why.mjs).
 export async function countProofs(db, run, ticket, outputs, adapters = {}, rules = {}) {
   const due = outputs.due ?? proofsDue(db, ticket), now = db.now(), id = ticket.id, coded = due.coded ?? [];
+  // A check the owner asked for (checkNow) stores manual check-ins: shown, never counted, no line closes and nothing is filed.
+  const { quiet, extra = [], manual = false } = pending(db, id) ?? {};
   let got, refused = null;
   try { got = due.proofs.length ? readCheckIns(outputs.read, due.proofs, now) : new Map(); }
   catch (e) {
@@ -144,12 +147,12 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
       const old = asked !== sourceText(l.proof) && Number.isFinite(l.mark?.from);
       if (old) older.add(n);
       // A line locked while the run read (a build ticket filed under it) takes no check-in.
-      if (!lockOn(db, id, l).locked) db.addCheckIns(id, n, [{ ...checkIn, source: asked, ...(old ? { made: Math.min(checkIn.made, l.mark.from) } : {}) }]);
-      noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read && !old ? method : null);
+      if (!lockOn(db, id, l).locked) db.addCheckIns(id, n, [{ ...checkIn, source: asked, ...(old ? { made: Math.min(checkIn.made, l.mark.from) } : {}), ...(manual ? { manual } : {}) }]);
+      if (!manual) noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read && !old ? method : null);
     }
   });
   await proveLines(db, id);
-  const closing = db.lines(id).filter(l => got.has(l.line) && l.mark?.state === 'met' && l.state !== 'met');
+  const closing = manual ? [] : db.lines(id).filter(l => got.has(l.line) && l.mark?.state === 'met' && l.state !== 'met');
   if (closing.length) {
     db.tx(() => {
       db.judgeLines(id, run, closing.map(l => ({ line: l.line, state: 'met', value: lastValue(db, id, l), evidence: `its proof met its target (${sourceText(l.proof)})`, method: l.method ?? null })));
@@ -158,9 +161,32 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
     met.push(...closing.map(l => l.line));
     await tickMet(db, db.ticket(id), adapters);
   }
-  const { quiet, extra = [] } = pending(db, id) ?? {};
   checkEnded(db, id);
-  return { checked: [...got.keys()], met, red: quiet ? [] : redOf(db, id, new Map([...got].filter(([n]) => !older.has(n) && !extra.includes(n)))) };
+  return { checked: [...got.keys()], met, red: quiet || manual ? [] : redOf(db, id, new Map([...got].filter(([n]) => !older.has(n) && !extra.includes(n)))) };
+}
+
+// The owner's check of one proof now (POST /api/tickets/:id/lines/:line/check, owner 2026-12-22). Only an unmet, unlocked proof of an
+// open outcome is checked (409 else). Code reads it when it can (byCode): its manual check-in is stored at once, { read: 'code',
+// checkIn }. Else the line is queued (src/proof-schedule.mjs askCheck) and the next tick starts the proof check run for it, in a paused
+// or full work stream too: { read: 'queued' }. While the whole engine is paused no run starts, so that read is refused (409). A manual
+// check-in never counts for or against the target (src/db.mjs checkIns), moves no schedule and files nothing.
+export async function checkNow(db, outcome, l, { run = shell, paused = false } = {}) {
+  const t = db.ticket(outcome), no = (code, text) => { throw httpError(409, text, { code }); };
+  if (!t || t.intent !== 'open' || t.stage === 'done') no('closed', 'the outcome is closed');
+  if (!l.proof) no('no_proof', `line ${l.line} has no proof`);
+  if (l.state === 'met' || l.mark?.state === 'met') no('met', `the proof of line ${l.line} is met`);
+  const lock = lockOn(db, outcome, l);
+  if (lock.locked) no('locked', `the proof of line ${l.line} waits for ${lock.waitsFor} build ticket${lock.waitsFor > 1 ? 's' : ''} under it`);
+  const p = { source: l.proof.source, readOn: l.proof.readOn, target: l.proof.target };
+  const value = byCode(p) ? await run(p.source.command).then(numberOf, () => null) : null;
+  if (value !== null) {
+    db.addCheckIns(outcome, l.line, [{ value, made: db.now(), manual: true }]);
+    return { read: 'code', checkIn: db.checkIns(outcome, l.line, { manual: true }).at(-1) };
+  }
+  if (paused) no('engine_paused', `the engine is paused: ${paused}`);
+  askCheck(db, outcome, l.line);
+  db.wake();
+  return { read: 'queued' };
 }
 
 const lastValue = (db, id, l) => { const v = db.checkIns(id, l.line).filter(x => x.value != null).at(-1)?.value; return v == null ? null : String(v); };

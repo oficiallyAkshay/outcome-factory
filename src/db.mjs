@@ -238,10 +238,11 @@ function afterOf(text, rows) {
 // A line's check-ins are entries on its outcome, of kind sample (the stored name, kept so older rows still read), keyed by the line (its key, else its number) and the time the proof was made.
 const sampleLine = l => l.key ?? `#${l.line}`;
 const samplePrefix = (outcome, l) => `sample:${outcome}:${sampleLine(l)}:`;
-// Sample entries as check-ins, oldest proof first, each once with `got`: the last time a look returned it.
-function gatherCheckIns(entries) {
+// Sample entries as check-ins, oldest proof first, each once with `got`: the last time a look returned it. Manual ones only with `manual`.
+function gatherCheckIns(entries, manual = false) {
   const by = new Map();
   for (const e of entries) {
+    if (e.body?.manual && !manual) continue;
     const k = e.key.split('@')[0], was = by.get(k);
     if (!was) by.set(k, { ...e.body, got: e.at });
     else was.got = Math.max(was.got, e.at);
@@ -949,17 +950,18 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const unread = r.unread === true, skipped = typeof r.skipped === 'string', made = madeAt(r.made ?? (unread || skipped ? now() : undefined));
         if (!Number.isFinite(made)) throw new Error(`a check-in of ${outcome} line ${line} has no time its proof was made`);
         const body = { line: sampleLine(l), value: unread || skipped ? null : r.value ?? null, source: r.source ?? (l.proof ? sourceText(l.proof) : null), made,
-          ...(unread ? { unread: true, reason: r.reason ?? null } : {}), ...(skipped ? { skipped: r.skipped } : {}) };
+          ...(unread ? { unread: true, reason: r.reason ?? null } : {}), ...(skipped ? { skipped: r.skipped } : {}), ...(r.manual ? { manual: true } : {}) };
         const key = `${samplePrefix(outcome, l)}${made}`;
         if (api.addEntry({ ticket: outcome, kind: 'sample', key, body })) return n + 1;
         if (!unread) api.addEntry({ ticket: outcome, kind: 'sample', key: `${key}@${now()}`, body });
         return n;
       }, 0));
     },
-    // A line's check-ins, oldest proof first, each once with `got`: the last time a look returned it.
-    checkIns(outcome, line) {
+    // A line's check-ins, oldest proof first, each once with `got`: the last time a look returned it. A manual check-in (one the
+    // owner asked for: src/proof-read.mjs checkNow) is shown only, never counted, so only a reader that shows asks for it (manual: true).
+    checkIns(outcome, line, { manual = false } = {}) {
       const l = api.lines(outcome).find(x => x.line === line);
-      return l ? gatherCheckIns(api.keyed(samplePrefix(outcome, l))) : [];
+      return l ? gatherCheckIns(api.keyed(samplePrefix(outcome, l)), manual) : [];
     },
     // The check-ins of every line in one read, as `(outcome, line record) => checkIns` with checkIns' shape: a whole ticket list's
     // one read of them, never one for each line.
@@ -969,7 +971,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const k = e.key.split('@')[0], prefix = k.slice(0, k.lastIndexOf(':') + 1);
         (by.get(prefix) ?? by.set(prefix, []).get(prefix)).push(e);
       }
-      return (outcome, l) => gatherCheckIns(by.get(samplePrefix(outcome, l)) ?? []);
+      return (outcome, l, { manual = false } = {}) => gatherCheckIns(by.get(samplePrefix(outcome, l)) ?? [], manual);
     },
     addEntry(e) {
       assertValid('entry', e);
