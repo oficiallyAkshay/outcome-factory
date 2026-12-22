@@ -6,6 +6,7 @@ import { executeRun, bundleOf } from '../src/runner.mjs';
 import { holdReason, inNoStream, explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { settledMergeKey } from '../src/diagnose.mjs';
 
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] };
 const rules = { filing: { alarms: { under: 'FIXES', repo: 'engine' } } };
@@ -284,6 +285,27 @@ test('a branch GitHub cannot rebase goes back to the build once to be one commit
   assert.match(q.body.body, /sent back once to make the branch one commit on top of main, and GitHub still refuses the merge/);
   assert.equal(fixesUnder(db, 'O-1').length, 0, 'no engine fix');
   assert.equal(told.length, 2, 'sent back once only');
+});
+
+test('a merge commit the engine made after the send-back does not use it up: the build is sent back again, and the owner is not asked', async () => {
+  const db = board();
+  const run = start(db, 'R-2');
+  const told = [];
+  const agent = { run: async ({ instructions }) => { told.push(instructions); return { status: 'done', result: 'ok' }; } };
+  const waits = { merged: () => { throw Object.assign(new Error("gh exited 1: GraphQL: This branch can't be rebased (mergePullRequest)"), { kind: 'refused', noRebase: true }); } };
+  const engine = { runbooks: { build }, rules, waits, adapters: { tracker: local({ db }), agent } };
+  assert.equal((await executeRun(db, run, engine)).redo, 'make');
+  again(db, run);
+  // The build made one commit on main; main moved, and the engine merged main in to settle a conflict (the merge GitHub refuses).
+  db.addEntry({ ticket: 'R-2', kind: 'finding', key: `${settledMergeKey(run)}1`, body: { run, step: 'build/merged', commit: 'abc123' } });
+  const second = await executeRun(db, run, engine);
+  assert.equal(db.openQuestion('R-2'), null, 'no question: the merge commit is the engine\'s');
+  assert.equal(second.redo, 'make', JSON.stringify(second));
+  again(db, run);
+  await executeRun(db, run, engine);
+  assert.ok(told.at(-1).some(i => /engine's own/.test(i)), 'the build is told the merge commit is the engine\'s');
+  assert.equal(told.length, 3);
+  assert.notEqual(db.openQuestion('R-2'), null, 'a refusal with no new engine merge after the send-back asks the owner');
 });
 
 test('with no HOME configured, no engine fix is filed on the user\'s board: it asks', async () => {

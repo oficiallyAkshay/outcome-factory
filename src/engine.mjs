@@ -63,7 +63,10 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const guard = { screen: cfg.screen ?? {}, repo: a.github?.repo, repos: Object.values(a.repos ?? {}).map(r => r.github).filter(Boolean) };
   // The public repository names, read in one GraphQL call and kept an hour in the database for every process (publicWords below).
   const openNames = { batch: slugs => visibilities(slugs), ...(db?.kv && { store: { get: () => db.kv('github:public-names'), set: v => db.kv('github:public-names', v) } }) };
-  const agentCfg = { guard, policy: pol, words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])], openNames), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
+  // Whether a repository (by its repos name; none: the one repository) allows only rebase merges: its worktrees then take in fresh
+  // main by a rebase (adapters/agent/worktree.mjs). Read when a worktree opens, after the adapters below exist.
+  const linearFor = async name => !!(await (name && adapters.githubFor ? adapters.githubFor({ repo: name }) : adapters.github)?.rebaseOnly?.());
+  const agentCfg = { guard, policy: pol, linearFor, linear: () => linearFor(), words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])], openNames), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
   // adapters.github.readToken: a pool lends the token the REST reads go with (adapters/github.mjs lender); one for this process.
   const lend = a.github?.readToken ? lender(a.github.readToken) : null;
   const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }) };
@@ -267,7 +270,7 @@ export function routedAgent(repos, cfg) {
     if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, ...(cfg.remoteSlots?.home && { remoteSlots: { ...cfg.remoteSlots, homeDir: repoOf(repos, cfg.remoteSlots.home)?.path } }) }, cfg.cwd ? {} : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo') }));
     const r = repoOf(repos, name);
     if (!r) throw new Error(`no repo ${name ?? '(none)'} in adapters.repos`);
-    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined }));
+    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }));
   };
   let far = remoteOf(cfg.remoteSlots);
   return {

@@ -115,7 +115,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const p = PRESETS[preset];
   if (!p && !cfg.cmd) throw new Error(`unknown agent preset: ${preset}`);
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
-  const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}) }) : null;
+  const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, ...(cfg.linear && { linear: cfg.linear }), ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}) }) : null;
 
   // Remote slots (./remote.mjs): the settings. The repository's name on the other machine is the last part of its remote's address.
   // A config reload sets them again (setRemote): the next placement and the next step read the new ones.

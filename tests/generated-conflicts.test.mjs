@@ -103,3 +103,72 @@ test('a settle whose push fails is recorded as a finding with the reason, not sw
   assert.equal(found.length, 1);
   assert.match(found[0].body.error, /boom/);
 });
+
+// Where only rebase merges are allowed, GitHub refuses a branch that holds a merge commit ("This branch can't be rebased").
+const merges = (git, work) => git(work, 'rev-list', '--merges', 'origin/main..HEAD').trim();
+const subjects = (git, work) => git(work, 'log', '--format=%s', 'origin/main..HEAD').trim().split('\n');
+
+test('only rebase merges allowed: a generated-file conflict is settled with no merge commit, on top of the newest main', async () => {
+  const { work, git } = conflicted(['package-lock.json', 'CHANGELOG.md']);
+  const generated = [{ name: 'package-lock.json', take: 'main', run: 'echo regenerated >> package-lock.json' }, { name: 'CHANGELOG.md', take: 'union' }];
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', generated, run, rebase: true }), true);
+  assert.equal(merges(git, work), '', 'no merge commit on the branch');
+  assert.equal(git(work, 'rev-parse', 'HEAD~1'), git(work, 'rev-parse', 'origin/main'), 'the branch\'s commit sits on the newest main');
+  assert.equal(readFileSync(join(work, 'package-lock.json'), 'utf8'), 'base\nmain\nregenerated\n');
+  assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/T-1')); // pushed over the old head
+});
+
+test('only rebase merges allowed: both sides of a changelog conflict are kept, and no commit of the branch is lost', async () => {
+  const { work, git } = conflicted(['CHANGELOG.md']);
+  writeFileSync(join(work, 'feature.js'), 'one\n'); git(work, 'add', '.'); git(work, 'commit', '-q', '-m', 'second');
+  // An earlier settle merged main in: the rebase drops that merge commit and keeps every commit of the branch's own.
+  git(work, 'fetch', '-q', 'origin');
+  assert.throws(() => git(work, 'merge', '-q', '--no-edit', 'origin/main'));
+  writeFileSync(join(work, 'CHANGELOG.md'), 'base\nticket\nmain\n'); git(work, 'commit', '-q', '-am', 'merge main');
+  writeFileSync(join(work, 'CHANGELOG.md'), 'base\nticket\nmain\nthird\n'); git(work, 'commit', '-q', '-am', 'third');
+  git(work, 'push', '-q', 'origin', 'of/T-1');
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', run, rebase: true }), true);
+  assert.equal(merges(git, work), '');
+  assert.deepEqual(subjects(git, work), ['third', 'second', 'ticket']);
+  const log = readFileSync(join(work, 'CHANGELOG.md'), 'utf8');
+  for (const line of ['ticket', 'third', 'main']) assert.match(log, new RegExp(`^${line}$`, 'm'), `the changelog keeps "${line}"`);
+  assert.equal(readFileSync(join(work, 'feature.js'), 'utf8'), 'one\n');
+});
+
+test('only rebase merges allowed: the push leases the head it read, so a branch that moved meanwhile is not overwritten', async () => {
+  const { work, git } = conflicted(['CHANGELOG.md']);
+  const remote = git(work, 'remote', 'get-url', 'origin').trim();
+  const moved = async (cmd, args, o) => {
+    if (cmd === 'git' && args[0] === '-c' && args.includes('rebase') && !args.includes('--continue')) {
+      const other = join(work, '..', 'mover');
+      git(join(work, '..'), 'clone', '-q', '-b', 'of/T-1', remote, other);
+      writeFileSync(join(other, 'late.txt'), 'late\n'); git(other, 'add', '.'); git(other, 'commit', '-q', '-m', 'late'); git(other, 'push', '-q', 'origin', 'of/T-1');
+    }
+    return run(cmd, args, o);
+  };
+  await assert.rejects(settleGenerated({ cwd: work, branch: 'of/T-1', run: moved, rebase: true }), /stale info|rejected/);
+  assert.equal(git(work, 'ls-remote', 'origin', 'refs/heads/of/T-1').split(/\s+/)[0], git(join(work, '..', 'mover'), 'rev-parse', 'HEAD').trim());
+});
+
+test('a repository that allows merge commits settles with a merge as before, and the engine\'s merge commit is told', async () => {
+  const { work, git } = conflicted(['CHANGELOG.md']);
+  const told = [];
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', run, merged: c => told.push(c) }), true);
+  assert.notEqual(merges(git, work), '');
+  assert.deepEqual(told, [git(work, 'rev-parse', 'HEAD').trim()]);
+});
+
+test('main moves after the one-commit send-back where only rebase merges are allowed: the engine settles with no merge commit and asks no one', async () => {
+  const { work, git } = conflicted(['CHANGELOG.md']);
+  const pushed = [];
+  const hub = { rebaseOnly: async () => true, push: async ({ branch, lease }) => { pushed.push(lease); git(work, 'push', `--force-with-lease=refs/heads/${branch}:${lease ?? ''}`, 'origin', `HEAD:refs/heads/${branch}`); } };
+  const before = git(work, 'rev-parse', 'origin/of/T-1').trim();
+  const { db, r } = await conflictRun(work, { agent: { dir: async () => work }, github: hub });
+  assert.equal(r.state, 'waiting');
+  assert.equal(db.entries('T-1', 'instruction').length, 0, 'no send-back used');
+  assert.equal(db.entries('T-1', 'question').length, 0, 'no question to the owner');
+  assert.deepEqual(pushed, [before], 'pushed with a lease on the head it read');
+  assert.equal(merges(git, work), '');
+  assert.equal(db.keyed('settled-merge:').length, 0);
+  assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/T-1'));
+});
