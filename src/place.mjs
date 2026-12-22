@@ -86,17 +86,30 @@ export function takeCell(db, runId) {
   return true;
 }
 
+// The tickets whose run holds a burst cell, or keeps its place on one while it waits. Such a run is on Railway, so the planner
+// counts it against no machine total (src/router.mjs planState, L.off).
+export function onCells(db) {
+  const out = new Set();
+  for (const key of db.kvKeys(PLACE)) {
+    if (!String(db.kv(key)).startsWith('burst:')) continue;
+    const r = db.run(key.slice(PLACE.length));
+    if (r && KEPT.includes(r.state)) out.add(r.ticket);
+  }
+  return out;
+}
+
 // 'remote', 'burst', 'local', or null when no cell of the kind this ticket may take is free. A ticket whose step the other machine
 // could not run (HERE, adapters/agent/cli.mjs) stays here, and so does one whose next step rewrites its branch (rewriteDue). A side job never takes a remote or burst cell. Every new run also stays off
 // the other machine while `held` (remoteHold) says it is over its guard; a run already there keeps its place. A burst cell runs on
-// Railway, not on that machine, so the guard does not hold it.
-export function placeRun(db, ticket, { remote, total, longestMs = 0, held = null }) {
-  if (!remote) return 'local';
+// Railway, not on that machine, so the guard does not hold it. full: the machine total has no slot left for this run (the planner's
+// `over` pick), so only a burst cell takes it.
+export function placeRun(db, ticket, { remote, total, longestMs = 0, held = null, full = false }) {
+  if (!remote) return full ? null : 'local';
   const used = cells(db);
   const down = Number(db.kv(DOWN) ?? 0) > db.now();
-  if (!down && !held && farOk(db, ticket, remote, longestMs) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && remote.home)) && used.remote.length < limitOf(db, 'remote', remote.slots)) return 'remote';
+  if (!full && !down && !held && farOk(db, ticket, remote, longestMs) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && remote.home)) && used.remote.length < limitOf(db, 'remote', remote.slots)) return 'remote';
   if (burstOk(db, ticket, remote, longestMs) && freeCell(db)) return 'burst';
-  return used.local.length < Math.max(0, total - remote.slots) ? 'local' : null;
+  return !full && used.local.length < Math.max(0, total - remote.slots) ? 'local' : null;
 }
 
 // May a run that goes on (a waiting run's resume, an interrupted run's restart) take a local cell now? A new pick asks placeRun; a
