@@ -2779,8 +2779,117 @@
                         "null"
                       ],
                       "description": "With adapters.agent.burst only: the open burst (id, openedAt, cells asked, running, state), or null when none is open."
+                    },
+                    "burstCells": {
+                      "type": "array",
+                      "description": "With a burst block only: the burst cells (Railway instances) that are up or starting, each with its run, or null when it is free.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "cell": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": [
+                              "starting",
+                              "up"
+                            ]
+                          },
+                          "run": {
+                            "type": [
+                              "object",
+                              "null"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "limits": {
+                      "type": "object",
+                      "description": "With a burst block only: the cell limit of each remote source now (set in the app, else the settings) and maxCells.",
+                      "properties": {
+                        "remote": {
+                          "type": "integer"
+                        },
+                        "burst": {
+                          "type": "integer"
+                        },
+                        "maxCells": {
+                          "type": "integer"
+                        }
+                      }
                     }
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cells/limits": {
+      "put": {
+        "summary": "Set the cell limit of each remote source on its own: production (remote) and the burst cells (burst). It applies on the next tick, with no restart; a lower limit starts nothing new and lets running work finish. null goes back to the settings (remoteSlots.slots, burst.cells).",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "remote": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "burst": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "At most burst.maxCells."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The cells, as GET /api/cells gives them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An unknown limit, a value that is not a whole number of 0 or more, or a burst limit over maxCells.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Remote slots are off, or a burst limit with no burst block.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -4240,6 +4349,47 @@
           "409": {
             "description": "The engine runs without a config file."
           }
+        }
+      }
+    },
+    "/api/config/slots": {
+      "put": {
+        "summary": "Set the machine total (config key slots) and the remote cells (adapters.agent.remoteSlots.slots) in one write. The placing rule and GET /api/cells take them at once, with no restart; a lower remote count stops no run on the other machine.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["total", "remote"],
+                "properties": {
+                  "total": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                  "remote": { "type": "integer", "minimum": 0, "description": "At most total." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new layout.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["total", "local", "remote"],
+                  "properties": {
+                    "total": { "type": "integer" },
+                    "local": { "type": "integer", "description": "total less remote." },
+                    "remote": { "type": "integer" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "A count that is not a whole number, a total under 1 or over 1000, a negative remote, or a remote above total: the error names the rule. Nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "No config file, remote cells with no adapters.agent.remoteSlots in the config, or a total the lanes' own slots do not add up to. Nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
