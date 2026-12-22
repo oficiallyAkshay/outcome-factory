@@ -1,0 +1,7 @@
+# Test files whose tests hold a time or idle-share limit (scripts/test.mjs): they run after every other file, one at a
+# time, each in its own process, so the load of other tests does not fail them. In the 24 failed gate runs before
+# 2026-12-22, each of these failed under load, and never alone.
+tests/serve-idle-clients.test.mjs # the live client load leaves the engine idle 90 percent of 10 s
+tests/serve-idle-live.test.mjs # the live board and app leave the engine idle 90 percent of 10 s
+tests/tick-live-board-budget.test.mjs # one tick on 3,200 tickets takes under 60 ms
+tests/stop-update.test.mjs # a stop while the timed update runs

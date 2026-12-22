@@ -1,0 +1,1 @@
+A feature's release note now waits until its outcome is done. The code still ships at merge. The first release after the outcome is done announces the note, a cancelled outcome drops it, and a state that cannot be read keeps it held with a warning.

@@ -368,7 +368,8 @@ const commands = {
       exit: code => process.exit(code) });
     const check = serial(e => console.error(e.message))(async () => { // its own chain: a slow update fetch never holds the tick
       if (!auto()) return;
-      const r = await runUpdate();
+      const t = Date.now(), r = await runUpdate();
+      if (r.state === 'installed') console.log(new Date().toISOString(), `update ${r.version} installed and checked in ${Date.now() - t} ms`);
       if (r.state === 'failed') fault(b.db, 'update', r.error); else healed(b.db, 'update'); // a failed check or install is an engine alarm until a good one
       if (r.state === 'installed') return restartOnce(r.version);
       if (r.state !== 'current') console.log(new Date().toISOString(), `update ${r.state}${r.version ? ` ${r.version}` : ''}${r.error ? `: ${r.error}` : ''}`);

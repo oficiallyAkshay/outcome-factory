@@ -54,3 +54,27 @@ test('the files not on the isolated list share one process; a listed file runs i
     assert.notEqual(pid.a, pid.c);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a file on the timed list runs after every other file, one at a time, each in its own process', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-runner-'));
+  try {
+    const repo = join(dir, 'repo'), log = join(dir, 'log');
+    mkdirSync(join(repo, 'tests'), { recursive: true });
+    const timed = name => `import { appendFileSync } from 'node:fs';\nconst at = () => appendFileSync(${JSON.stringify(log)}, '${name} ' + process.pid + ' ' + Date.now() + '\\n');\n`
+      + 'at();\nawait new Promise(r => setTimeout(r, 300));\nat();\n';
+    for (const n of ['t1', 'a', 't2', 'b']) writeFileSync(join(repo, 'tests', `${n}.test.mjs`), timed(n));
+    writeFileSync(join(repo, 'tests', 'timed.txt'), '# made-up list\ntests/t1.test.mjs # a time limit\ntests/t2.test.mjs\n');
+    execFileSync('git', ['init', '-q', repo]);
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir };
+    const r = spawnSync(process.execPath, [runner, ...['t1', 'a', 't2', 'b'].map(n => `tests/${n}.test.mjs`)], { cwd: repo, encoding: 'utf8', env });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const rows = readFileSync(log, 'utf8').trim().split('\n').map(l => l.split(' '));
+    const span = n => { const t = rows.filter(x => x[0] === n).map(x => Number(x[2])); return [Math.min(...t), Math.max(...t)]; };
+    const pid = n => rows.find(x => x[0] === n)[1];
+    assert.equal(pid('a'), pid('b'), 'the other files still share one process');
+    assert.equal(new Set([pid('a'), pid('t1'), pid('t2')]).size, 3, 'each timed file has its own process');
+    const [a, b, t1, t2] = ['a', 'b', 't1', 't2'].map(span), done = Math.max(a[1], b[1]);
+    assert.ok(t1[0] >= done && t2[0] >= done, 'the timed files start after every other file ended');
+    assert.ok(t1[1] <= t2[0] || t2[1] <= t1[0], 'the timed files never run at the same time');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
