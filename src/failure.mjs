@@ -62,6 +62,21 @@ function sameBreak(db, ticket, run, error) {
   return null;
 }
 
+// The open question of another ticket whose blocked agent named the same browser cause (src/signed-in-browser.mjs, browserCause), as
+// { ticket, round }; null when there is none. The signed-in browser is the machine's, so tickets of any repository join.
+export function sameBrowser(db, ticket, cause) {
+  if (!cause) return null;
+  for (const t of db.openQuestionIds()) {
+    if (t === ticket) continue;
+    const round = db.openQuestion(t)?.round;
+    for (const r of db.runsOf(t)) {
+      const out = db.runSteps(r.id).find(s => s.state === 'waiting')?.output;
+      if (out?.browser === cause && out.asked === round) return { ticket: t, round };
+    }
+  }
+  return null;
+}
+
 // Ask about the failure of step `sid`: the step waits on the question, or on the open question of the same break on another
 // ticket. Returns the waiting result. The check for that question and the new question are one transaction, so three runs
 // that break at once make one question.
