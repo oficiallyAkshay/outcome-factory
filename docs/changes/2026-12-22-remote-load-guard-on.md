@@ -1,0 +1,1 @@
+Remote slots: the other machine's load guard is on by default. With no `adapters.agent.remoteSlots.guard`, the engine uses `{ "loadPerCore": 1.5, "freeRatio": 0.1 }`, so a busy other machine with a `meters.remote` source takes no new run. `"guard": false`, or an object with no limit in it, turns the guard off. Without a `meters.remote` source nothing changes.
