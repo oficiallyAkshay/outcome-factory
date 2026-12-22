@@ -127,6 +127,25 @@ export function settledFaults({ text, choices = [], multi = false, commands = nu
 export const askSettled = (text, faults) => `The engine did not show the owner your question (${String(text ?? '').slice(0, 1500)}): ${faults.join('; ')}. `
   + 'Do not ask it again: use what he already said and finish the work. Push your own branch, or the review branch the ticket asks for, yourself. The engine opens the pull request and merges.';
 
+// A choice that has the engine act on the run's branch ("The engine resets the branch", "Let the engine force-push the clean
+// commit"). An answer is stored and handed to the build as words: no code resets, rewrites or force-pushes a branch for it. So the
+// engine never takes such a choice by itself (src/questions.mjs settleChoice), and the build gets the question back once with what
+// the engine does do (src/runner.mjs): at its push it sets a private author or committer to its own identity, and a build that must
+// rewrite its branch runs on the engine machine, where its push with a lease can land.
+const BRANCH_ACT = '(?:re-?sets?|re-?writes?|re-?authors?|rebases?|squash(?:es)?|amends?|force[- ]?push(?:es)?|cleans?|repairs?|re-?creates?|replaces?|deletes?|drops?)';
+const BRANCH = '(?:branch(?:es)?|commits?|history|authors?|committers?)';
+const ENGINE_ACTS = [
+  new RegExp(`\\bengine(?:\\s+machine)?\\s+(?:(?:will|can|could|should|must|may|then|now|itself|to)\\s+){0,3}${BRANCH_ACT}\\b[^.;?]{0,80}?\\b${BRANCH}\\b`, 'i'),
+  new RegExp(`\\b(?:let|have|ask|make|wait\\s+for)\\s+the\\s+engine\\s+(?:to\\s+)?${BRANCH_ACT}\\b`, 'i'),
+  new RegExp(`\\b${BRANCH}\\b[^.;?]{0,60}?\\b(?:re-?set|re-?written|re-?authored|rebased|squashed|amended|force[- ]?pushed|cleaned|repaired|re-?created|replaced)\\s+by\\s+the\\s+engine\\b`, 'i'),
+];
+export const engineAct = c => ENGINE_ACTS.some(p => p.test(typeof c === 'string' ? c : `${c?.label ?? ''}. ${c?.description ?? ''}`));
+export const engineActs = ({ choices = [] } = {}) => (choices ?? []).filter(engineAct).map(c => (typeof c === 'string' ? c : c.label));
+export const askEngineAct = (text, labels) => `The engine did not show the owner your question (${String(text ?? '').slice(0, 1500)}): the choice ${labels.map(l => `"${l}"`).join(', ')} asks the engine to act on the branch, and no answer makes the engine do that. `
+  + 'At its own push the engine already sets the author and committer of your commits to its identity when those are the only private words, so do not ask for that. '
+  + 'Any other rewrite is your work, and this step now runs on the engine machine, where it can be done: change the commit that holds the fault (git commit --amend, or git reset --soft to the base and one clean commit) and end done. '
+  + 'Ask again only for a call that is the owner\'s, with no choice that has the engine reset, rewrite or force-push a branch.';
+
 // A question that carries a report or a plan offers what to do with it (owner, 2026-12-09: "it should suggest options on what to do with
 // the report"): 2 or more ways, each with its effort and its impact.
 export function reportFaults({ choices = [] } = {}, documents = 0) {
