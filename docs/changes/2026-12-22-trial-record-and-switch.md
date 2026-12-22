@@ -1,0 +1,1 @@
+Each memory change ships off and turns on only with a passed trial record. `outcome-factory trial check <change>` prints 1 only when the change is on, its record is valid and its live readings of the last 24 hours are clean; `trial check --unproved` counts the changes on without a valid record.

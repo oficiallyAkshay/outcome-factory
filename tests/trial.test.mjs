@@ -1,0 +1,123 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { trialGuard, CHANGES, READERS, DAY_MS } from '../src/trial.mjs';
+
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), 'trial-test-'));
+  writeFileSync(join(dir, 'own.mjs'), 'one');
+  const own = Object.fromEntries(CHANGES.map(c => [c, ['own.mjs']]));
+  let t = 1_000_000, alarms = [];
+  const g = trialGuard({ file: join(dir, 'trial.json'), root: dir, own, now: () => t, alarm: a => alarms.push(a) });
+  return { dir, g, alarms, own, tick: ms => { t += ms; } };
+}
+const pass = { checks: 5, mismatches: 0 };
+
+test('a switch with no record, a failed record or a stale record stays off', () => {
+  const { dir, g } = setup();
+  assert.throws(() => g.turnOn('jobs'), /stays off/);
+  g.record('jobs', { checks: 5, mismatches: 1 });
+  assert.throws(() => g.turnOn('jobs'), /stays off/);
+  g.record('jobs', { checks: 0, mismatches: 0 });
+  assert.throws(() => g.turnOn('jobs'), /stays off/);
+  g.record('jobs', pass);
+  writeFileSync(join(dir, 'own.mjs'), 'two'); // the change's own files moved: the record is stale
+  assert.throws(() => g.turnOn('jobs'), /stays off/);
+  assert.equal(g.active('jobs'), false);
+});
+
+test('an update that leaves the own files keeps the record; one that touches them runs the quick trial and falls back if it fails', async () => {
+  const { dir, own, g } = setup();
+  g.record('sleep', pass); g.turnOn('sleep');
+  const again = trialGuard({ file: join(dir, 'trial.json'), root: dir, own }); // a new engine process, same files
+  assert.equal(await again.decide('sleep', async () => { throw new Error('must not run'); }), 'new');
+  writeFileSync(join(dir, 'own.mjs'), 'changed');
+  assert.equal(again.valid('sleep'), false);
+  assert.equal(await again.decide('sleep', async () => ({ checks: 3, mismatches: 2 })), 'old');
+  assert.equal(again.active('sleep'), false);
+  g.record('sleep', pass); g.turnOn('sleep');
+  writeFileSync(join(dir, 'own.mjs'), 'changed again');
+  assert.equal(await again.decide('sleep', async () => ({ checks: 3, mismatches: 0 })), 'new');
+});
+
+test('a fault after the switch puts the old way back at once and raises one alarm', () => {
+  const { g, alarms } = setup();
+  g.record('watcher', pass); g.turnOn('watcher');
+  assert.equal(g.active('watcher'), true);
+  g.fault('watcher', new Error('boom')); g.fault('watcher', new Error('boom again'));
+  assert.equal(g.active('watcher'), false);
+  assert.equal(alarms.length, 1);
+  assert.equal(alarms[0].key, 'trial:watcher');
+});
+
+test('an owner override turns a change off, never on without a passed record', () => {
+  const { g } = setup();
+  assert.throws(() => g.override('jobs', 'on'), /only turn a change off/);
+  g.record('jobs', pass); g.turnOn('jobs');
+  g.override('jobs', 'off');
+  assert.equal(g.active('jobs'), false);
+  assert.throws(() => g.turnOn('jobs'), /owner turned it off/);
+  g.override('jobs', null);
+  g.turnOn('jobs');
+  assert.equal(g.active('jobs'), true);
+});
+
+test('check prints 1 only when on, valid and every reading of 24 hours is clean; a planted bad reading gives 0; none is an error', () => {
+  const { g, tick } = setup();
+  assert.equal(g.check('changes'), 0); // off
+  g.record('changes', pass); g.turnOn('changes');
+  assert.throws(() => g.check('changes'), /no live reading/);
+  g.reading('changes', READERS.changes({ differences: 0 }));
+  assert.equal(g.check('changes'), 1);
+  g.reading('changes', READERS.changes({ differences: 2 }));
+  assert.equal(g.check('changes'), 0);
+  tick(DAY_MS + 1); // the bad reading is older than 24 hours; no reading is left
+  assert.throws(() => g.check('changes'), /no live reading/);
+  assert.throws(() => g.check('nope'), /unknown change "nope"/);
+});
+
+test('each change gives its own reading', () => {
+  assert.equal(READERS.jobs({ leftOutServers: 0, missingToolFailures: 1 }).ok, false);
+  assert.equal(READERS['light-window']({ differences: 0 }).ok, true);
+  assert.equal(READERS.sleep({ hiddenReads: 0, draftSame: false }).ok, false);
+  assert.equal(READERS.watcher({ watchers: 1, bytes: 49e6, orphans: 0 }).ok, true);
+  assert.equal(READERS.watcher({ watchers: 1, bytes: 51 * 1024 * 1024, orphans: 0 }).ok, false);
+  assert.equal(READERS.watcher({ watchers: 2, bytes: 1, orphans: 0 }).ok, false);
+});
+
+test('unproved counts the changes that are on without a valid record', () => {
+  const { dir, g } = setup();
+  assert.equal(g.unproved(), 0);
+  g.record('jobs', pass); g.turnOn('jobs'); g.record('sleep', pass); g.turnOn('sleep');
+  assert.equal(g.unproved(), 0);
+  writeFileSync(join(dir, 'own.mjs'), 'moved');
+  assert.equal(g.unproved(), 2);
+});
+
+test('the trial runs on a copy and never writes the live board', async () => {
+  const { dir, g } = setup();
+  const board = join(dir, 'board'); mkdirSync(board); writeFileSync(join(board, 'a.txt'), 'live');
+  let seen;
+  await g.trial(board, async copy => { seen = copy; writeFileSync(join(copy, 'a.txt'), 'trial'); writeFileSync(join(copy, 'new.txt'), 'x'); });
+  assert.notEqual(seen, board);
+  assert.equal(readFileSync(join(board, 'a.txt'), 'utf8'), 'live');
+  assert.equal(spawnSync('test', ['-e', join(board, 'new.txt')]).status, 1);
+});
+
+test('the command prints the number alone, and an error with no number', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'trial-cli-'));
+  try {
+    writeFileSync(join(dir, 'outcome-factory.json'), '{}');
+    const bin = new URL('../bin/of.mjs', import.meta.url).pathname;
+    const run = (...a) => spawnSync(process.execPath, [bin, ...a, '--config', join(dir, 'outcome-factory.json')], { encoding: 'utf8' });
+    const u = run('trial', 'check', '--unproved');
+    assert.equal(u.stdout, '0\n', u.stderr);
+    const off = run('trial', 'check', 'jobs');
+    assert.equal(off.stdout, '0\n', off.stderr);
+    const bad = run('trial', 'check', 'nope');
+    assert.equal(bad.stdout, ''); assert.notEqual(bad.status, 0); assert.match(bad.stderr, /unknown change/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
