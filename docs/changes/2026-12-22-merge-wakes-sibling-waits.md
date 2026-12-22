@@ -1,0 +1,1 @@
+A merge wakes the other merge waits of its repository. Before, a pull request that the merge left in conflict ran no checks, so nothing woke its wait, and it slept until the 10-minute recheck before it was sent back to fix the conflict. Now the merge wait stores the merge as an event, and each waiting pull request of the same repository is read again at once.

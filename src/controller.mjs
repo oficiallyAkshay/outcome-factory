@@ -807,14 +807,16 @@ export function createController(db, cfg) {
   // Has what a held step waits for come? A question wait ends at its answer, or at the engine's decision (src/questions.mjs,
   // settleChoice); one without `answer` also when it closes (the same fault's question on another ticket). A failure's own question
   // ends only at its answer: a question his tracker move closed with no answer never gets one, and a job started for it read no answer
-  // and waited again (live, 2026-12-20). An event wait ends at one of its events on the ticket, or at an answer since it began.
+  // and waited again (live, 2026-12-20). An event wait ends at one of its events on the ticket, or at an answer since it began. A merge
+  // wait also ends at a merge of another ticket of its repository (live, 2026-12-22: a pull request left in conflict by it slept).
   function ended(r, held) {
     if (!held || db.now() >= waitAt(held)) return true;
     const u = held.output?.until;
     if (u?.kind === 'question') return db.entries(u.ticket, 'answer').some(a => a.round === u.round) || db.entrySeq(`decided:${u.ticket}:${u.round}`) > 0
       || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);
     if (u?.kind === 'ticket') { const t = db.ticket(u.ticket); return !t || t.stage === 'done' || t.stage === 'stopped'; }
-    if (u?.kind === 'event') return (u.events.length > 0 && db.eventSeen(r.ticket, held.at, u.events)) || db.entries(r.ticket, 'answer').some(a => a.at >= held.at);
+    if (u?.kind === 'event') return (u.events.length > 0 && db.eventSeen(r.ticket, held.at, u.events)) || (u.events.includes('pr.merged') && db.mergedBeside(r.ticket, held.at))
+      || db.entries(r.ticket, 'answer').some(a => a.at >= held.at);
     return u?.kind !== 'time'; // no way out named: the writer refuses it (src/db.mjs setStep)
   }
 

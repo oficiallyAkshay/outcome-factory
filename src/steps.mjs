@@ -234,6 +234,8 @@ export function builtins(adapters, rules = {}) {
       ctx.said = { pr: n, on: checks.pending.length ? 'checks' : 'merge' };
       if (state === 'merged') {
         db.clearAlarm(`merge-stuck:${ticket.id}`);
+        // The merge as an event on the ticket: it wakes the merge waits of the other tickets of its repository (src/controller.mjs).
+        db.addEvent({ key: `engine:merged:${run}:${n}`, source: 'engine', type: 'pr.merged', ticket: ticket.id, payload: { number: n } }, { handled: true });
         // A watch finding fixed by this ticket is fixed now, in the state that holds the merge (src/watch.mjs).
         await fixMerged(db, ticket.id, hub(ticket), n);
         if (branch) await hub(ticket).deleteBranch?.(branch);
