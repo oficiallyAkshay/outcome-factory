@@ -20,7 +20,7 @@ import { fixCrossings } from './old-links.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proveLines } from './proof-watch.mjs';
 import { scheduleProofs, proofClockDue, dueProofs, checkEnded, triggerOf } from './proof-schedule.mjs';
-import { PROOF_JOB, checkStarted, skipCheck } from './proof-read.mjs';
+import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
@@ -803,7 +803,7 @@ export function createController(db, cfg) {
     let n = 0, paused, B, used, room;
     for (const d of dueProofs(db)) {
       const t = db.ticket(d.outcome);
-      if (d.run) { if (!OPEN_RUN.includes(db.run(d.run)?.state)) checkEnded(db, d.outcome); continue; }
+      if (d.run) { if (!OPEN_RUN.includes(db.run(d.run)?.state)) (d.manual ? manualEnded(db, d) : checkEnded(db, d.outcome)); continue; }
       if (!t || t.intent !== 'open') { checkEnded(db, d.outcome); continue; }
       // A paused stream still has its proofs read, quietly: no why step runs, so nothing is filed for it (owner, 2026-12-22).
       // Only a stream with no slot at all reads nothing.

@@ -1527,7 +1527,7 @@
           "202": { "description": "Queued for a proof check run: read queued, and the line's proof view, its next check running.", "content": { "application/json": { "schema": { "type": "object", "required": ["read", "proof"], "properties": { "read": { "const": "queued" }, "proof": { "description": "The same view GET .../proof gives." } } } } } },
           "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No such ticket or Done-when line.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "409": { "description": "code no_proof (the line has no proof), met (its proof is met), locked (build tickets under the line are open; the message gives how many), closed (the outcome is closed), or engine_paused (a run is needed and the whole engine is paused).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "409": { "description": "code no_proof (the line has no proof), met (its proof is met), locked (build tickets under the line are open; the message gives how many), held (an open question watches the line), busy (code reads the same line now), closed (the outcome is closed), or engine_paused (a run is needed while the engine starts nothing: the owner's pause, the capacity wait or the guard; the message gives which).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },

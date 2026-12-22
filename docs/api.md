@@ -262,8 +262,11 @@ number target read on the engine Mac is run by code: 200 with `{ read: "code", c
 prints no number) is queued, and the next tick starts the proof check run for it, in a paused or full work stream too: 202 with
 `{ read: "queued", proof }`, its `next` `{ kind: "running", manual: true }`. The check-in is stored manual (`manual: true`, `counts:
 false`): it is shown, but it never counts for or against the target, files no why step or ticket, and moves no schedule. A line the
-outcome's pending check already holds is read by that check and counts as usual. 409 with code `no_proof`, `met`, `locked` (the message
-gives how many build tickets block it), `closed`, or `engine_paused` (a run is needed while the whole engine is paused).
+outcome's pending check already holds is read by that check and counts as usual. A queued check whose run ends with no reading (it
+failed, was cancelled, or an open question came to watch the line) stores one unread manual check-in with the reason. 409 with code
+`no_proof`, `met`, `locked` (the message gives how many build tickets block it), `held` (an open question watches the line), `busy`
+(code reads the same line now), `closed`, or `engine_paused` (a run is needed while the engine starts nothing: the owner's pause, the
+capacity wait or the guard; the message gives which).
 
 Each Done-when line carries a key in brackets at its end in the tracker, such as `Linear wins [linear-wins]`; the record gives it as `key` and `text` has it taken off. The engine makes a key from the line's first words and writes it to the tracker when a line has none; a key stays when its line is reworded or moved. A child ticket ties to one line by that key in its title, read on every tracker read, so a ticket filed by hand ties and a rebuilt database gets every tie back. A child whose title names no key, a key no line has, or two keys carries `tie` (`none`, `unknown` or `several`); it still runs. The review heals a flag with `ties: [{ ticket, line }]`: the engine puts that line's key in the child's title. A tie stored before keys existed gets its key in the child's title once.
 
