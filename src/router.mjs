@@ -502,6 +502,7 @@ function waitWhy(db, t) {
       if (o.kind === 'retry') return `runs its step again after a fault with no cause found (try ${o.retry}): ${words}`;
       if (o.kind === 'transient') return `waits out a fault, then tries again: ${words}`;
       if (o.failure) return `runs its step again at ${clockOf(u.at)} after a failure: ${words}`;
+      if (o.look) return `looks again at ${clockOf(u.at)} at what still runs${o.look.reason ? `: ${o.look.reason.slice(0, 120)}` : ''}`;
       return `waits until ${clockOf(u.at)} at step ${step.id}`;
     }
     return `waits at step ${step.id}`;
