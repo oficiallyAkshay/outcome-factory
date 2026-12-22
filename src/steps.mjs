@@ -110,13 +110,15 @@ export function builtins(adapters, rules = {}) {
     // The push, the pull request and the release name their ticket: the engine's outbound screen (src/engine.mjs) reads them.
     // A branch whose merge would change nothing (main already holds the work) is not pushed: no pull request, the build ends done.
     // Unless the owner had its stopped lines taken out (OSS-3502): then main holds none of it, and the ticket stops, not done.
+    // The same holds when the agent itself says it changed nothing after the lines were taken out: that check comes first.
     'github.push': async ({ db, ticket, outputs, step }) => {
-      if (noPr(outputs)) return NO_CHANGE;
-      const a = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), base: step.base, cwd: step.cwd, ticket: ticket.id };
-      if ((await hub(ticket).changed?.(a)) === false) {
+      const none = () => {
         if (db && takenOut(db, ticket.id)) throw Object.assign(new Error('the change was taken out: the owner had the outbound screen take out its stopped lines, and no change is left. Main does not hold the work, so the ticket is not done.'), { kind: 'fatal', class: 'owner' });
         return NO_CHANGE;
-      }
+      };
+      if (noPr(outputs)) return none();
+      const a = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), base: step.base, cwd: step.cwd, ticket: ticket.id };
+      if ((await hub(ticket).changed?.(a)) === false) return none();
       return hub(ticket).push(a);
     },
     'github.pr.open': async ({ db, run, ticket, outputs, step }) => {
