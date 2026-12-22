@@ -9,10 +9,13 @@ import { watch as watchFile } from 'node:fs';
 import { open } from './db.mjs';
 import { executeRun } from './runner.mjs';
 import { startOf } from './proc-start.mjs';
+import { tagJob } from '../adapters/group-track.mjs';
 
 const { values: o } = parseArgs({ options: {
   db: { type: 'string' }, run: { type: 'string' }, engine: { type: 'string' }, config: { type: 'string' }, ttl: { type: 'string' }, 'kill-grace': { type: 'string' } } });
 
+// Every process this job starts carries its tag: when the job ends, by success, failure or kill, its watcher ends them all.
+tagJob();
 let stopping = false;
 // A SIGTERM from the engine is either a shutdown (the step finishes) or a cancel: the job looks at its run at once, since the engine's
 // own write of the cancel does not touch the wake file (live 2026-12-15: a withdraw took 16 s, waiting on the late kill).

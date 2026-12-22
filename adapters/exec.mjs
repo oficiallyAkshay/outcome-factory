@@ -29,7 +29,9 @@ export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd} aborted`), { aborted: true }));
     // A git call of the engine never runs hooks: the agent writes the repository's hooks dir, and a hook would see the engine's environment.
     const noHooks = cmd === 'git' && { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/dev/null' };
-    const p = spawn(cmd, args, { cwd, env: { ...(bare ? {} : process.env), ...noHooks, ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    // The job's tag goes to every command, a bare one too, so the job's end finds what the command left running.
+    const tag = process.env.OF_JOB_TAG && { OF_JOB_TAG: process.env.OF_JOB_TAG };
+    const p = spawn(cmd, args, { cwd, env: { ...(bare ? {} : process.env), ...tag, ...noHooks, ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     trackGroup(p); // a kill of the job group, or the job's death, must reach this group too
     let out = '', err = '', settled = false, cut = false, fault, quiet, hard;
     const group = sig => { try { process.kill(-p.pid, sig); } catch {} };
