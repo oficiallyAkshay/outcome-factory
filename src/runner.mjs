@@ -25,6 +25,7 @@ import { askBuildFindings, gateFailed, needsOwner, undoneParts, fileUndone, UNDO
 import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey, settledMergeKey } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
+import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -325,6 +326,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // A step that waited for a self-updating tool's release (src/release-wait.mjs) is told what the updater pass read, and asks no second wait.
     const released = prior?.state === 'waiting' && prior.output?.release?.read !== undefined ? prior.output.release : null;
     if (released) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `release:${run}:${sid}`, body: { text: releaseCame(released) } });
+    // A step that waited for a moment with no run on the other machine (src/quiet-wait.mjs) looks again: it waits on while one is in
+    // progress there, and is told when none is.
+    const quiet = prior?.state === 'waiting' && step.kind === 'agent' ? prior.output?.quiet : null;
+    if (quiet) {
+      if (farRuns(db, run).length) { db.setStep(run, sid, 'waiting', { ...prior.output, until: quietUntil(db) }); return { state: 'waiting', step: sid, quiet }; }
+      db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `quiet:${run}:${sid}:${quiet.n}`, body: { text: quietCame() } });
+    }
     let tries = 0;
     const dirOf = async () => adapters.agent?.dir?.({ run, ticket });
     // Findings held while the agent was asked for their pictures: a second pass that fails or reports none never loses them.
@@ -550,6 +558,19 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         noteProof(db, ticket, `${run}:${step.id}`, e?.proof);
         // The agent ends behind other tickets: they become its blockers, in the tracker and on the board, and the run is withdrawn,
         // so the ticket reads ready, held by them, and its next run carries on from this branch. Nothing is asked.
+        // The agent waits for a condition, not for tickets (src/quiet-wait.mjs): this run alone is held and looks again by itself.
+        // The tickets it may also name get no link.
+        if (e?.waiting?.condition != null && step.kind === 'agent') {
+          const fault = quietFault(db, run, { condition: e.waiting.condition, remote: adapters.agent?.remoteSlots });
+          if (fault) {
+            if (refuse(`wait-quiet:${at}`, `You ended with status waiting and "waitsFor", but ${fault}. Go on with the work, or end with another status. Send the whole RESULT line again.`)) continue;
+            return failStep(db, run, sid, Object.assign(new Error(`the agent waits for a condition, and ${fault}`), { kind: 'fatal', shape: true }), rules.classes);
+          }
+          const q = { n: (quiet?.n ?? 0) + 1, reason: String(e.waiting.reason ?? '').slice(0, 500) };
+          db.addEntry({ ticket: ticket.id, kind: 'note', key: `waits-quiet:${run}:${sid}:${q.n}`, body: { text: `Waits for a moment with no run in progress on the other machine${q.reason ? `: ${q.reason}` : ''}. Only this ticket is held; nothing is linked.` } });
+          db.setStep(run, sid, 'waiting', { quiet: q, until: quietUntil(db) });
+          return { state: 'waiting', step: sid, quiet: q };
+        }
         if (e?.waiting && step.kind === 'agent') {
           const on = [...new Set(e.waiting.on.filter(b => typeof b === 'string' && b.trim() && b !== ticket.id).map(b => b.trim()))];
           if (!on.length) {

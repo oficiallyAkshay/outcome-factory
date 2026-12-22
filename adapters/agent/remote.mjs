@@ -8,7 +8,7 @@
 //     Exit 2 is the same answer to the same call: the step runs on this machine and the ticket's later runs stay here.
 //     Any other code: the job failed.
 //     A stderr line "job <id> is queued" or "job <id> is running" names the job.
-//     --steps (see stepsOf): each step the agent there takes is one stderr line "step <text>", for the card.
+//     --steps (see stepsOf): each step the agent there takes is one stderr line "[<name>] step <text>" or "step <text>", for the card.
 //     A command that refuses --steps or --caller as an unknown argument (exit 2) gets the same job again without it (remoteCall).
 //   <cmd...> cancel <id>
 //     stops that job on the other machine.
@@ -38,7 +38,7 @@ const REJECTED = /the job service rejected the job/i;
 const LIMIT_HIT = /(?:^|[:\]] ?)timed out(?:;|$)/i;
 const KEEP = 4 * 1024 * 1024;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
-const STEP_LINE = /^step (\S.*)$/; // with --steps: what the agent there does now
+const STEP_LINE = /^(?:\[[^\]\s]+\] )?step (\S.*)$/; // with --steps: what the agent there does now, after the command's own "[<name>] " when it writes one
 // A push the remote refused (not a fast-forward, a hook): the fault of that ticket's branch, never of either machine.
 export const PUSH_REFUSED = /! \[(?:remote )?rejected\]|failed to push some refs|Updates were rejected/i;
 
@@ -99,7 +99,7 @@ export const UNFINISHED_MARK = 'of: unfinished';
 const SAVE_LEAD = 240; // seconds
 export const saveLead = minutes => Math.min(SAVE_LEAD, minutes * 30);
 const saveWait = (wait, lead) => `f=.git; [ -d .git ] && f=.git/description; s=$(( $(date -r $f +%s 2>/dev/null || date +%s) + ${wait} - $(date +%s) )); [ $s -gt ${wait} ] && s=${wait}; [ $s -lt -${lead} ] && s=${wait}; [ $s -lt 0 ] && s=0; sleep $s`;
-export const SAVE_EDITS = (branch, minutes) => `nohup sh -c '${saveWait(minutes * 60 - saveLead(minutes), saveLead(minutes))}; git add -A -- . ":!.proof" ":!${REPORT_FOLDER}"; git -c user.name="${BOARD_NAME}" -c user.email=${BOARD_EMAIL} commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:${branch} ;' >/dev/null 2>&1 &`;
+export const SAVE_EDITS = (branch, minutes) => `nohup sh -c '${saveWait(minutes * 60 - saveLead(minutes), saveLead(minutes))}; git add -A -- . ":!.proof" ":!${REPORT_FOLDER}"; GIT_AUTHOR_NAME="${BOARD_NAME}" GIT_AUTHOR_EMAIL=${BOARD_EMAIL} GIT_COMMITTER_NAME="${BOARD_NAME}" GIT_COMMITTER_EMAIL=${BOARD_EMAIL} git commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:${branch} ;' >/dev/null 2>&1 &`;
 const limitNote = (branch, minutes) => (minutes ? ` This job is stopped ${minutes} minutes after it starts, and its checkout is removed then. Before any other work, start this command in the checkout's top folder and leave it running: \`${SAVE_EDITS(branch, minutes)}\`. Shortly before the stop it saves the edits that no commit holds as one commit "${UNFINISHED_MARK}" on the branch, and the next run goes on from them; what you change after that is lost unless you commit and push it. When that commit is already there as you finish, leave it: commit and push on top of it as before, and the engine takes it out of the branch. Still commit and push after each part of the work, with the first command, so a job that is stopped goes on from what the branch holds.` : '');
 // Takes every saver's commit (one parent, the message UNFINISHED_MARK) out of `from..HEAD` in the worktree `dir`, on the
 // first-parent line: a job that was stopped leaves one on top, and a job that finished after its saver ran leaves one under its
