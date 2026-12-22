@@ -8,7 +8,8 @@
 //    holdReason), and is neither guessed nor asked for a repository. Children added by hand close a "which repository" question too:
 //    its cause is gone.
 // 2. An outcome with only parked tickets left in it can never finish: the owner is asked, once for that set, whether or not
-//    other work waits on it.
+//    other work waits on it. A ticket a person parked while it was in progress (src/hand-park.mjs) is not asked about for a day;
+//    after that the question shows the newest comment written since the move and suggests leaving them parked.
 // 3. An outcome no work stream holds (it sits in the catch-all, on a board with real streams) asks once which stream runs it, the live
 //    streams as choices. His answer is written as its stream:<id> label; a stream label or repository added meanwhile closes the question.
 // 4. A blocker that stopped for a reason other than a cancel (failed, gave up) asks once, on each ticket that waits on it: drop the
@@ -21,6 +22,7 @@ import { modeOf, streamOf, withStream } from './lanes.mjs';
 import { raise, titleBody } from './questions.mjs';
 import { repoFrom } from './child.mjs';
 import { revertRepo } from './watch.mjs';
+import { handParked, commentSince, HAND_QUIET_MS } from './hand-park.mjs';
 
 const DROP = 'Drop it', NOW = 'Do them now', DROP_ALL = 'Drop them', KEEP = 'Leave them parked', UNBLOCK = 'Drop the blocker', WAIT = 'Keep waiting';
 const open = t => !!t && !settled(t) && !['closed', 'cancelled'].includes(t.intent);
@@ -229,13 +231,24 @@ function parkedRule(db, L, B, idx, adapters, rules, todo) {
     if ([...stuck.keys()].some(o => o !== id && under(id, o, idx))) continue;
     const x = idx.byId.get(id), set = leaves.join(',');
     if (db.keyed(`unstick:${id}:`).some(e => e.key.endsWith(':parked') && setOf(e) === set) || db.openQuestion(id)) continue;
+    // Parked by hand: nothing is asked until a day has passed since the newest such move (his own work is under way elsewhere).
+    const byHand = new Map(leaves.map(l => [l, handParked(db, idx.byId.get(l))]).filter(([, at]) => at !== null));
+    if ([...byHand.values()].some(at => db.now() - at < HAND_QUIET_MS)) continue;
     const behind = idx.all.filter(t => open(t) && t.id !== id && !under(t.id, id, idx) && [...leavesOf(t.id, idx, memo)].some(l => leaves.includes(l))).length;
-    todo.push(() => put(db, id, 'parked', set, {
-      ...titleBody(`Start the parked tickets of "${x.title}"?`, 'Start the parked tickets of this outcome?', [`Only parked tickets are left in "${x.title}", so it cannot finish.${behind ? ` ${behind} ticket${behind === 1 ? '' : 's'} wait${behind === 1 ? 's' : ''} behind it.` : ''}`,
-        ...leaves.slice(0, 8).map(l => `- ${l}: ${idx.byId.get(l).title}`), ...(leaves.length > 8 ? [`- and ${leaves.length - 8} more`] : [])].join('\n')),
-      choices: [{ label: NOW, description: 'They move to To Do and start.' }, { label: DROP_ALL, description: `They are cancelled${behind ? ', and the waiting work goes on' : ''}.` }, { label: KEEP, description: 'Nothing changes. Not asked again for these.' }],
-      suggestion: NOW, evidence: `Parked: ${leaves.join(', ')}`,
-    }, adapters, rules));
+    todo.push(async () => {
+      const said = new Map();
+      for (const [l, at] of byHand) { const c = await commentSince(db, l, at, adapters.tracker); if (c?.text) said.set(l, c.text); }
+      const line = l => {
+        const at = byHand.get(l), c = said.get(l);
+        return `- ${l}: ${idx.byId.get(l).title}${at === undefined ? '' : ' (parked by hand)'}${c ? `\n  Comment since: "${c.replace(/\s+/g, ' ').trim().slice(0, 300)}"` : ''}`;
+      };
+      await put(db, id, 'parked', set, {
+        ...titleBody(`Start the parked tickets of "${x.title}"?`, 'Start the parked tickets of this outcome?', [`Only parked tickets are left in "${x.title}", so it cannot finish.${behind ? ` ${behind} ticket${behind === 1 ? '' : 's'} wait${behind === 1 ? 's' : ''} behind it.` : ''}${byHand.size ? ` ${byHand.size === leaves.length ? (leaves.length === 1 ? 'It was' : 'They were') : `${byHand.size} of them were`} parked by hand after work began.` : ''}`,
+          ...leaves.slice(0, 8).map(line), ...(leaves.length > 8 ? [`- and ${leaves.length - 8} more`] : [])].join('\n')),
+        choices: [{ label: NOW, description: `They move to To Do and start.${byHand.size ? ' A ticket parked by hand may then be built twice.' : ''}` }, { label: DROP_ALL, description: `They are cancelled${behind ? ', and the waiting work goes on' : ''}.` }, { label: KEEP, description: 'Nothing changes. Not asked again for these.' }],
+        suggestion: byHand.size ? KEEP : NOW, evidence: `Parked: ${leaves.join(', ')}${byHand.size ? `. Parked by hand while in progress: ${[...byHand.keys()].join(', ')}` : ''}`,
+      }, adapters, rules);
+    });
   }
 }
 

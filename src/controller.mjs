@@ -3,6 +3,7 @@
 // renews its claim with a heartbeat, and writes its own end state. A run whose job died resumes at its first
 // unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
 import { unstick, unfiledPass } from './unstick.mjs';
+import { markHandPark } from './hand-park.mjs';
 import { reapJob } from './proc-start.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -126,7 +127,7 @@ export function createController(db, cfg) {
       // (a whole ticket row) states its intent by a stage that differs from the stored one.
       // A ticket the adapter refuses (such as two repo labels) is kept with no job; the reason is a finding, once.
       const { stage, refused, unmapped, ...rest } = p;
-      const { stage: before, parent: was } = db.ticket(p.id) ?? {};
+      const prior = db.ticket(p.id), { stage: before, parent: was } = prior ?? {};
       // A move to another parent can make the ticket's links, and those of the tickets under it, cross two outcomes (fixCrossings).
       if (before !== undefined && p.parent !== undefined && (p.parent ?? null) !== (was ?? null)) moved = true;
       const said = stage !== undefined && (p.intent === undefined || stage !== before);
@@ -145,6 +146,7 @@ export function createController(db, cfg) {
       }
       if (isOutcomeHead({ ...db.ticket(p.id), ...t }, runbooks)) createOutcome(db, t, { job: adapters.tracker?.parentJob });
       else db.upsertTicket(t);
+      markHandPark(db, p.id, prior); // a started ticket a person moved to Backlog: asked about after a day only (src/hand-park.mjs)
       if (refused) db.addEntry({ ticket: p.id, kind: 'finding', body: { error: refused }, key: `refused:${p.id}:${refused}` });
       if (unmapped) askStatus(p.id, ev.source, unmapped);
       // A stopped ticket the tracker moves to a state mapped to 'ready' starts again; an "In Progress" echo does not.
