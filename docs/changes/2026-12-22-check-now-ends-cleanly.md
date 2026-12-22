@@ -1,0 +1,1 @@
+A proof check the owner asks for now ends cleanly in every engine state: it is refused with its reason while the capacity wait or the guard holds the engine, refused while an open question watches its line, and refused while code already reads the same line. A queued check whose run fails stores one unread manual check-in with the reason, so the line card shows why.

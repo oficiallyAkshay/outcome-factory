@@ -135,6 +135,8 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
     got = new Map(due.proofs.map(p => [p.line, { unread: true, reason: `the engine could not read the answer: ${e.message}`, made: now }]));
   }
   for (const p of coded) got.set(p.line, p.checkIn);
+  // A manual check of a line an open question came to watch after the ask reads nothing: its card says why.
+  if (manual) for (const n of due.held ?? []) got.set(n, { unread: true, reason: HELD, made: now });
   const lines = db.lines(id), met = [], older = new Set();
   db.tx(() => {
     for (const [n, c] of got) {
@@ -166,11 +168,29 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
   return { checked: [...got.keys()], met, red: quiet || manual ? [] : redOf(db, id, new Map([...got].filter(([n]) => !older.has(n) && !extra.includes(n)))) };
 }
 
+// A manual check whose run ended with no reading for a line (the run failed or was cancelled): each such line gets one unread manual
+// check-in with the reason, so its card shows why, and the check ends. Only a check-in stored since the check was taken is a reading.
+export function manualEnded(db, d) {
+  const lines = db.lines(d.outcome), run = d.run ? db.run(d.run) : null;
+  const error = d.run ? db.runSteps(d.run).filter(s => s.state === 'failed').at(-1)?.output?.error : null;
+  const reason = `the manual check run ${run?.state ?? 'ended'}${error ? `: ${String(error).slice(0, 400)}` : ' before it read the proof'}`;
+  db.tx(() => {
+    for (const l of d.lines.map(n => lines.find(x => x.line === n)).filter(x => x?.proof))
+      if (!db.checkIns(d.outcome, l.line, { manual: true }).some(c => c.got >= d.at)) db.addCheckIns(d.outcome, l.line, [{ unread: true, reason, manual: true }]);
+    checkEnded(db, d.outcome);
+  });
+}
+
+const HELD = 'an open question watches this line: its proof waits for the answer';
+const reading = new WeakMap(); // the store → the lines (outcome and line) whose code read runs now
+
 // The owner's check of one proof now (POST /api/tickets/:id/lines/:line/check, owner 2026-12-22). Only an unmet, unlocked proof of an
 // open outcome is checked (409 else). Code reads it when it can (byCode): its manual check-in is stored at once, { read: 'code',
-// checkIn }. Else the line is queued (src/proof-schedule.mjs askCheck) and the next tick starts the proof check run for it, in a paused
-// or full work stream too: { read: 'queued' }. While the whole engine is paused no run starts, so that read is refused (409). A manual
-// check-in never counts for or against the target (src/db.mjs checkIns), moves no schedule and files nothing.
+// checkIn }; a second code read of the same line while one runs is refused (409 busy). Else the line is queued (src/proof-schedule.mjs
+// askCheck) and the next tick starts the proof check run for it, in a paused or full work stream too: { read: 'queued' }. While the
+// engine starts nothing (`paused`: the owner's pause, the capacity wait or the guard, with its reason) that read is refused (409). A
+// line an open owner question watches waits for his answer (409 held). A manual check-in never counts for or against the target
+// (src/db.mjs checkIns), moves no schedule and files nothing.
 export async function checkNow(db, outcome, l, { run = shell, paused = false } = {}) {
   const t = db.ticket(outcome), no = (code, text) => { throw httpError(409, text, { code }); };
   if (!t || t.intent !== 'open' || t.stage === 'done') no('closed', 'the outcome is closed');
@@ -178,8 +198,12 @@ export async function checkNow(db, outcome, l, { run = shell, paused = false } =
   if (l.state === 'met' || l.mark?.state === 'met') no('met', `the proof of line ${l.line} is met`);
   const lock = lockOn(db, outcome, l);
   if (lock.locked) no('locked', `the proof of line ${l.line} waits for ${lock.waitsFor} build ticket${lock.waitsFor > 1 ? 's' : ''} under it`);
+  if (asked(db, outcome).has(l.line)) no('held', `an open question watches line ${l.line}: its proof waits for the answer`);
   const p = { source: l.proof.source, readOn: l.proof.readOn, target: l.proof.target };
-  const value = byCode(p) ? await run(p.source.command).then(numberOf, () => null) : null;
+  const busy = reading.get(db) ?? reading.set(db, new Set()).get(db), key = `${outcome}\n${l.line}`;
+  if (byCode(p) && busy.has(key)) no('busy', `the proof of line ${l.line} is being read now`);
+  let value = null;
+  if (byCode(p)) { busy.add(key); try { value = await run(p.source.command).then(numberOf, () => null); } finally { busy.delete(key); } }
   if (value !== null) {
     db.addCheckIns(outcome, l.line, [{ value, made: db.now(), manual: true }]);
     return { read: 'code', checkIn: db.checkIns(outcome, l.line, { manual: true }).at(-1) };
