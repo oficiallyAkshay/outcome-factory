@@ -128,6 +128,23 @@ test('a cell record that names the template service is dropped and the template 
   } finally { await s.close(); }
 });
 
+// The live store held an up, free record of the template from the first start. A tick must drop it at once: kept, a waiting
+// ticket would take the template service as its cell, and its cost would count against the burst until it idled out.
+test('the first tick drops an up record of the template service, so no run takes it', async () => {
+  const s = await standIn();
+  try {
+    const { db, burst } = world();
+    const lines = [];
+    const p = provider(s, l => lines.push(l));
+    s.services.set('svc-template', { status: 'SUCCESS', url: 't.example.invalid', n: 0 }); // live, the template is deployed and reads up
+    db.kv(`burst:cell:svc-template`, JSON.stringify({ id: 'svc-template', state: 'up', url: 'https://t.example.invalid', startedAt: db.now(), upAt: db.now(), idleSince: db.now(), run: null }));
+    await p.tick(db, burst);
+    assert.deepEqual(burstCells(db), [], 'the record is gone after one tick');
+    assert.equal(s.ops('cellStop'), 0, 'no delete is sent for the template');
+    assert.ok(lines.some(l => /named the template service/.test(l)), lines.join('\n'));
+  } finally { await s.close(); }
+});
+
 test('a copy Railway never shows is a failed start, and a copy whose upload fails is removed', async () => {
   const s = await standIn();
   try {

@@ -150,8 +150,9 @@ export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_
   const b = openBurst(db), now = db.now();
   const runOn = runsOn(db);
   const all = () => burstCells(db);
-  // A cell that was told to stop and is not gone yet is asked again.
-  for (const c of all().filter(c => c.state === 'stopping' || c.state === 'leaked' || c.state === 'dead')) await stop(db, api, c, c.why ?? 'stopped', say);
+  // A cell that was told to stop and is not gone yet is asked again. A record that names the template is dropped at once, whatever
+  // its state: an up one would take a run onto the template service and count its cost.
+  for (const c of all().filter(c => c.id === api.template || c.state === 'stopping' || c.state === 'leaked' || c.state === 'dead')) await stop(db, api, c, c.why ?? 'stopped', say);
   const stopAll = async why => { for (const c of all()) await stop(db, api, c, why, say); };
   if (!b) return stopAll('the burst is closed');
   // The running cost: the cell-time of the cells that are starting or up, added on each tick, for the whole burst (ms) and for
