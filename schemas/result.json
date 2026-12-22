@@ -15,6 +15,7 @@
  "evidence":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},
  "attachments":{"type":"array","items":{"type":"string"}},
  "noChange":{"type":"boolean"},
+ "commit":{"type":["string","null"],"description":"A step on another machine: the id of the last commit it made, or null when it made none (adapters/agent/remote.mjs)."},
  "prKind":{"type":"string","enum":["feature","fix"]},
  "title":{"type":"string"},
  "note":{"type":"string","maxLength":300},
