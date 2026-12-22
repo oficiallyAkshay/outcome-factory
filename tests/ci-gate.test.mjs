@@ -74,7 +74,7 @@ test('ci-gate: the test job runs the legs the scope job printed, each in its sha
   const t = block(gate, 'test');
   assert.match(t, /needs: scope/);
   assert.match(t, /include: \$\{\{ fromJSON\(needs\.scope\.outputs\.legs\) \}\}/);
-  assert.match(t, /--test-shard=\$\{\{ matrix\.shard \}\} tests\/\*\.test\.mjs/);
+  assert.match(t, /run: node scripts\/test\.mjs --shard=\$\{\{ matrix\.shard \}\}/, 'the shared-process runner, one shard a leg');
   assert.doesNotMatch(t, /--test-concurrency/, 'a test file on every core fails the tick budgets measured in wall time');
   assert.equal(SHARDS, 3);
 });
