@@ -2,19 +2,52 @@
   "routes": [
     {
       "method": "GET",
+      "path": "/api/cells"
+    },
+    {
+      "method": "GET",
       "path": "/api/config"
+    },
+    {
+      "method": "POST",
+      "path": "/api/config"
+    },
+    {
+      "method": "POST",
+      "path": "/api/events"
     },
     {
       "method": "GET",
       "path": "/api/integrations"
     },
     {
+      "method": "POST",
+      "path": "/api/integrations/{id}",
+      "pending": "the settings page drops this call"
+    },
+    {
+      "method": "POST",
+      "path": "/api/integrations/{id}/install"
+    },
+    {
       "method": "GET",
       "path": "/api/lanes"
     },
     {
+      "method": "PUT",
+      "path": "/api/lanes"
+    },
+    {
+      "method": "POST",
+      "path": "/api/lanes/{id}"
+    },
+    {
       "method": "GET",
       "path": "/api/lessons"
+    },
+    {
+      "method": "POST",
+      "path": "/api/lessons/{id}"
     },
     {
       "method": "GET",
@@ -29,6 +62,18 @@
       "path": "/api/next"
     },
     {
+      "method": "POST",
+      "path": "/api/outcomes/{id}/chat"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/outcomes/{id}/place"
+    },
+    {
+      "method": "POST",
+      "path": "/api/planner"
+    },
+    {
       "method": "GET",
       "path": "/api/runs"
     },
@@ -38,6 +83,10 @@
     },
     {
       "method": "GET",
+      "path": "/api/statuses"
+    },
+    {
+      "method": "PUT",
       "path": "/api/statuses"
     },
     {
@@ -53,47 +102,6 @@
       "path": "/api/tickets/{id}"
     },
     {
-      "method": "GET",
-      "path": "/api/tickets/{id}/why"
-    },
-    {
-      "method": "GET",
-      "path": "/api/version"
-    },
-    {
-      "method": "POST",
-      "path": "/api/config"
-    },
-    {
-      "method": "POST",
-      "path": "/api/events"
-    },
-    {
-      "method": "POST",
-      "path": "/api/integrations/{id}",
-      "pending": "the settings page drops this call"
-    },
-    {
-      "method": "POST",
-      "path": "/api/integrations/{id}/install"
-    },
-    {
-      "method": "POST",
-      "path": "/api/lanes/{id}"
-    },
-    {
-      "method": "POST",
-      "path": "/api/lessons/{id}"
-    },
-    {
-      "method": "POST",
-      "path": "/api/outcomes/{id}/chat"
-    },
-    {
-      "method": "POST",
-      "path": "/api/planner"
-    },
-    {
       "method": "POST",
       "path": "/api/tickets/{id}/attachments"
     },
@@ -102,16 +110,12 @@
       "path": "/api/tickets/{id}/notes"
     },
     {
-      "method": "PUT",
-      "path": "/api/lanes"
+      "method": "GET",
+      "path": "/api/tickets/{id}/why"
     },
     {
-      "method": "PUT",
-      "path": "/api/statuses"
-    },
-    {
-      "method": "PUT",
-      "path": "/api/outcomes/{id}/place"
+      "method": "GET",
+      "path": "/api/version"
     }
   ]
 }
