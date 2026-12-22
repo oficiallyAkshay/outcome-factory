@@ -85,8 +85,12 @@ export const jobMinutes = (timeoutMs, timeoutMin = 120) => Math.max(1, Math.min(
 // were stopped at 60 minutes, and the second left nothing on the branch). So the agent there starts a saver first: SAVE_LEAD before
 // the stop (half the job, when the job is shorter than twice that) it commits every edit as one commit with the message
 // UNFINISHED_MARK and pushes it to the ticket branch, the one push a job runner takes. It skips the commit hooks (a check there
-// would refuse half-done work, and the commit never stays), never the push's. The engine takes that commit off the branch again
-// and leaves its edits in the run's worktree with no commit (./cli.mjs), so the next try, here, goes on from them.
+// would refuse half-done work, and the commit never stays), never the push's. The engine takes that commit out of the branch
+// again (dropUnfinished), so the next try, here, goes on from its edits.
+// The saver counts from the start of the job, not from its own: the checkout is made when the job starts, so the age of a file
+// git wrote then and never again (.git itself in a worktree, .git/description in a clone) is the time the job has run. An agent
+// that starts the saver late still saves at the same minute, and one that starts it after that minute saves at once. A checkout
+// older than the job's limit is not this job's (a folder that was used again): the saver then counts from its own start.
 // The commit is the board's own (worktree.mjs BOARD_NAME): a checkout with no git identity (a burst cell) refuses a commit
 // without one, and the saver then saved nothing; and the identity of that machine never reaches the remote. It leaves out the
 // run's own notes and reports (.proof/, .report/): a checkout there may not hide them from git as a run's worktree does, they are
@@ -94,13 +98,35 @@ export const jobMinutes = (timeoutMs, timeoutMin = 120) => Math.max(1, Math.min(
 export const UNFINISHED_MARK = 'of: unfinished';
 const SAVE_LEAD = 240; // seconds
 export const saveLead = minutes => Math.min(SAVE_LEAD, minutes * 30);
-export const SAVE_EDITS = (branch, minutes) => `nohup sh -c 'sleep ${minutes * 60 - saveLead(minutes)}; git add -A -- . ":!.proof" ":!${REPORT_FOLDER}"; git -c user.name="${BOARD_NAME}" -c user.email=${BOARD_EMAIL} commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:${branch} ;' >/dev/null 2>&1 &`;
-const limitNote = (branch, minutes) => (minutes ? ` This job is stopped ${minutes} minutes after it starts, and its checkout is removed then. Before any other work, start this command in the checkout's top folder and leave it running: \`${SAVE_EDITS(branch, minutes)}\`. Shortly before the stop it saves the edits that no commit holds as one commit "${UNFINISHED_MARK}" on the branch, and the next run goes on from them; what you change after that is lost. Still commit and push after each part of the work, with the first command, so a job that is stopped goes on from what the branch holds.` : '');
-// The saver's commit at `tip` (one parent, the message UNFINISHED_MARK): its parent, else null.
-export async function unfinishedCommit(git, dir, tip) {
-  const [subject, parents = ''] = String(await git(['-C', dir, 'log', '-1', '--format=%s%x00%P', tip])).replace(/\n$/, '').split('\0');
-  const parent = parents.trim().split(' ');
-  return subject === UNFINISHED_MARK && parent.length === 1 && parent[0] ? parent[0] : null;
+const saveWait = (wait, lead) => `f=.git; [ -d .git ] && f=.git/description; s=$(( $(date -r $f +%s 2>/dev/null || date +%s) + ${wait} - $(date +%s) )); [ $s -gt ${wait} ] && s=${wait}; [ $s -lt -${lead} ] && s=${wait}; [ $s -lt 0 ] && s=0; sleep $s`;
+export const SAVE_EDITS = (branch, minutes) => `nohup sh -c '${saveWait(minutes * 60 - saveLead(minutes), saveLead(minutes))}; git add -A -- . ":!.proof" ":!${REPORT_FOLDER}"; git -c user.name="${BOARD_NAME}" -c user.email=${BOARD_EMAIL} commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:${branch} ;' >/dev/null 2>&1 &`;
+const limitNote = (branch, minutes) => (minutes ? ` This job is stopped ${minutes} minutes after it starts, and its checkout is removed then. Before any other work, start this command in the checkout's top folder and leave it running: \`${SAVE_EDITS(branch, minutes)}\`. Shortly before the stop it saves the edits that no commit holds as one commit "${UNFINISHED_MARK}" on the branch, and the next run goes on from them; what you change after that is lost unless you commit and push it. When that commit is already there as you finish, leave it: commit and push on top of it as before, and the engine takes it out of the branch. Still commit and push after each part of the work, with the first command, so a job that is stopped goes on from what the branch holds.` : '');
+// Takes every saver's commit (one parent, the message UNFINISHED_MARK) out of `from..HEAD` in the worktree `dir`, on the
+// first-parent line: a job that was stopped leaves one on top, and a job that finished after its saver ran leaves one under its
+// own commits. Each commit after one is written again on the commit before it, with the same files, author, date and message (a
+// graft), so no later commit and no pull request shows the saver's. The branch on the remote moves to the new tip only while it
+// still holds the old one; then the worktree follows, and the edits of a saver's commit that no later commit holds stay in it
+// with no commit, as a step stopped here leaves them. Returns null when there is none or the remote moved, else
+// { tip, edits, now }: the new tip, whether such edits are left, and now(id) = the commit that stands for the old commit `id`.
+export async function dropUnfinished(git, dir, from, { remote = 'origin', branch }) {
+  const g = (...a) => git(['-C', dir, ...a]).then(o => String(o).trim());
+  const tip = await g('rev-parse', 'HEAD');
+  if (!from || tip === from) return null;
+  const rows = (await g('log', '--first-parent', '--reverse', '--format=%H%x00%P%x00%s', `${from}..${tip}`)).split('\n').filter(Boolean).map(l => l.split('\0'));
+  const savers = new Set(rows.filter(([, p, s]) => s === UNFINISHED_MARK && p.trim() && !p.trim().includes(' ')).map(([id]) => id));
+  if (!savers.size) return null;
+  const map = new Map();
+  for (const [id, p] of rows) {
+    const parents = p.trim().split(' ').filter(Boolean), next = parents.map(x => map.get(x) ?? x);
+    if (savers.has(id)) { map.set(id, next[0]); continue; }
+    if (next.every((x, i) => x === parents[i])) continue;
+    try { await g('replace', '-f', '--graft', id, ...next); map.set(id, await g('rev-parse', `refs/replace/${id}`)); }
+    finally { await g('replace', '-d', id).catch(() => {}); }
+  }
+  const to = map.get(tip) ?? tip;
+  if (!await g('push', '-q', `--force-with-lease=refs/heads/${branch}:${tip}`, remote, `${to}:refs/heads/${branch}`).then(() => true, () => false)) return null;
+  await g('reset', '-q', to);
+  return { tip: to, edits: await g('rev-parse', `${to}^{tree}`) !== await g('rev-parse', `${tip}^{tree}`), now: id => map.get(id) ?? id };
 }
 export const PUSH_WORK = branch => `git fetch origin ${branch} && git rebase origin/${branch} && git push origin HEAD:${branch}`;
 export const remoteNote = (branch, minutes = 0) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`${PUSH_WORK(branch)}\` before you write the RESULT line: work that is not pushed is lost. The branch may have moved while you worked: that command puts your commits on top of it. Never force a push and never drop a commit the branch holds. When the rebase conflicts, run \`git rebase --abort\` and end with status "failed" and "conflict": the conflicting files, the branch and both commits (yours and the branch's). A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${limitNote(branch, minutes)}${needsHere}\n${picturesNote(branch)}`;

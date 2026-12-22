@@ -3,13 +3,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { placeRun, cellView, longestAgentMs } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { remoteCall, remoteOf, remoteNote, homeNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, PLACE, DOWN, HERE, FAILS, FAILS_IN_ROW, STAYS } from '../adapters/agent/remote.mjs';
+import { remoteCall, remoteOf, remoteNote, homeNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, HERE, FAILS, FAILS_IN_ROW, STAYS } from '../adapters/agent/remote.mjs';
 import { farFailed, OUT } from '../adapters/agent/cells.mjs';
 import { CELL, JOB } from '../src/burst.mjs';
 import { freeCell } from '../src/place.mjs';
@@ -29,7 +29,7 @@ export const otherPushes = (brief, branch) => [...String(brief).matchAll(/\bgit\
 const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return ok(); };
 
 // A job runner with the shape the engine asks for. FAKE_MODE: ok (works in a clone of FAKE_ORIGIN and pushes the branch),
-// unpushed, unnamed and none (it does not push: see below), limit and saved (it is stopped at its limit: see below), moved, clash and refused (the branch moves while it works: see below), rewrote (it rewrites the branch: see below), busy (exit 3, nothing taken), fail (exit 1),
+// unpushed, unnamed and none (it does not push: see below), limit and saved (it is stopped at its limit: see below), late and lateTop (it finishes after its saver ran: see below), moved, clash and refused (the branch moves while it works: see below), rewrote (it rewrites the branch: see below), busy (exit 3, nothing taken), fail (exit 1),
 // closed, unreachable and rejected (the live job runner's words, 2026-12-22, its name made up: its service port refuses the connection,
 // exit 3; its service address does not answer, exit 5; its service refuses a repository it does not hold, exit 1), hang (takes the job and never answers),
 // shots (it also pushes two pictures as the note tells). With --steps it says two step lines, the second with FAKE_STEP_TEXT. Like a real one it refuses a brief that names a push to another branch (exit 2), and each flag FAKE_UNKNOWN names as an unknown argument (exit 2). `cancel <id>` writes FAKE_LOG.
@@ -74,11 +74,20 @@ else {
   // the job made itself before it removes the checkout, as the live one does.
   // saved: the same, after the saver the brief gives has run (its wait cut to nothing): one commit of the edit, pushed; an edit
   // made after it is lost. The checkout there has no git identity of its own and does not hide the run's notes from git.
-  if (e.FAKE_MODE === 'saved') {
+  // late: the saver has run, and the job then finishes: it commits one more file on top and pushes with the command the brief
+  // gives. lateTop: the same with nothing more to commit, and it names the saver's commit.
+  if (['saved', 'late', 'lateTop'].includes(e.FAKE_MODE)) {
     writeFileSync(join(work, 'c', 'half-done.txt'), 'no commit holds this\\n');
     for (const d of ['.proof', '.report']) { mkdirSync(join(work, 'c', d)); writeFileSync(join(work, 'c', d, 'note.md'), 'a note of the run\\n'); }
-    execFileSync('sh', ['-c', /nohup sh -c '([^']*)'/.exec(prompt)[1].replace(/sleep \\d+/, 'sleep 0')], { cwd: join(work, 'c'), env: { ...e, HOME: mkdtempSync(join(e.FAKE_TMP, 'home-')), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
+    execFileSync('sh', ['-c', /nohup sh -c '([^']*)'/.exec(prompt)[1].replace('sleep $s', 'sleep 0')], { cwd: join(work, 'c'), env: { ...e, HOME: mkdtempSync(join(e.FAKE_TMP, 'home-')), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
     writeFileSync(join(work, 'c', 'too-late.txt'), 'made after the saver\\n');
+    if (e.FAKE_MODE !== 'saved') {
+      const c = join(work, 'c');
+      if (e.FAKE_MODE === 'late') { g(c, 'add', 'too-late.txt'); g(c, 'commit', '-q', '-m', 'finished after the saver'); }
+      execFileSync('bash', ['-c', /Commit your work and push it with \`([^\`]+)\`/.exec(prompt)[1]], { cwd: c, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
+      process.exit(0);
+    }
     process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: timed out\\n'); process.exit(1);
   }
   if (e.FAKE_MODE === 'limit') { writeFileSync(join(work, 'c', 'half-done.txt'), 'no commit holds this\\n'); g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch')); process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: timed out\\n'); process.exit(1); }
@@ -945,8 +954,9 @@ test('the job there is told its limit, the same minutes the command gets, and a 
   assert.equal(jobMinutes(0, 120), 120, 'a step with no limit of its own gets the longest job');
   const note = remoteNote('of/T-1', 60);
   assert.match(note, /This job is stopped 60 minutes after it starts, and its checkout is removed then\. Before any other work, start this command/);
-  assert.ok(note.includes(`\`${SAVE_EDITS('of/T-1', 60)}\``) && SAVE_EDITS('of/T-1', 60).includes(`sleep ${56 * 60}; git add -A -- . ":!.proof" ":!.report"; git -c user.name="Outcome Factory" -c user.email=noreply@outcome-factory.invalid commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:of/T-1 ;`), 'the saver runs 4 minutes before the stop, commits as the board, and leaves out the notes of the run');
-  assert.match(SAVE_EDITS('of/T-1', 2), /sleep 60;/, 'a short job: at its half');
+  assert.ok(note.includes(`\`${SAVE_EDITS('of/T-1', 60)}\``) && SAVE_EDITS('of/T-1', 60).includes(`+ ${56 * 60} - $(date +%s) )); [ $s -gt ${56 * 60} ] && s=${56 * 60}; [ $s -lt -240 ] && s=${56 * 60}; [ $s -lt 0 ] && s=0; sleep $s; git add -A -- . ":!.proof" ":!.report"; git -c user.name="Outcome Factory" -c user.email=noreply@outcome-factory.invalid commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:of/T-1 ;`), 'the saver runs 4 minutes before the stop, commits as the board, and leaves out the notes of the run');
+  assert.match(SAVE_EDITS('of/T-1', 2), /\+ 60 - \$\(date \+%s\) \)\); \[ \$s -gt 60 \]/, 'a short job: at its half');
+  assert.match(note, /When that commit is already there as you finish, leave it: commit and push on top of it as before/);
   assert.match(note, /Still commit and push after each part of the work/);
   assert.deepEqual(otherPushes(note, 'of/T-1'), [], 'a job runner takes the brief: it names no push to another branch');
   assert.doesNotMatch(remoteNote('of/T-1'), /This job is stopped/);
@@ -955,6 +965,65 @@ test('the job there is told its limit, the same minutes the command gets, and a 
   const book = { steps: [{ id: 'make', kind: 'agent', timeout: 121 * 60 }] }, limitMs = s => s.timeout * 1000;
   assert.equal(placeRun(db, db.ticket('T-1'), { remote, total: 3, longestMs: longestAgentMs(book, limitMs) }), 'local', 'a 121-minute step: a local cell');
   assert.equal(placeRun(db, db.ticket('T-1'), { remote, total: 3, longestMs: longestAgentMs({ steps: [{ id: 'make', kind: 'agent', timeout: 120 * 60 }] }, limitMs) }), 'remote', 'a 120-minute step: the other machine');
+});
+
+test('the saver counts its wait from the start of the job, so an agent that starts it late still saves at the same minute', () => {
+  // The wait the saver would sleep, in a checkout made `age` seconds ago: a clone (.git/description) and a worktree (.git, a file).
+  const waitIn = (dir, age, minutes = 60) => {
+    const made = Date.now() / 1000 - age;
+    utimesSync(statSync(join(dir, '.git')).isDirectory() ? join(dir, '.git', 'description') : join(dir, '.git'), made, made);
+    return Number(execFileSync('sh', ['-c', /nohup sh -c '([^']*)'/.exec(SAVE_EDITS('of/T-1', minutes))[1].split('; git add')[0].replace('sleep $s', 'echo $s')], { cwd: dir, encoding: 'utf8' }).trim());
+  };
+  const near = (got, want) => Math.abs(got - want) <= 5;
+  const root = tmp(), clone = join(root, 'clone'), tree = join(root, 'tree');
+  sh(root, 'init', '-q', clone); sh(clone, 'commit', '-q', '--allow-empty', '-m', 'first'); sh(clone, 'worktree', 'add', '-q', '--detach', tree);
+  for (const dir of [clone, tree]) {
+    assert.ok(near(waitIn(dir, 0), 56 * 60), 'started with the job: 56 minutes');
+    assert.ok(near(waitIn(dir, 30 * 60), 26 * 60), 'started 30 minutes late: 26 minutes, the same minute of the job');
+    assert.equal(waitIn(dir, 58 * 60), 0, 'started after that minute: it saves at once');
+    assert.equal(waitIn(dir, 3 * 3600), 56 * 60, 'a checkout older than the limit is not this job\'s: it counts from its own start');
+    assert.equal(waitIn(dir, -3600), 56 * 60, 'a time that cannot be: never longer than from its own start');
+  }
+});
+
+test('a job that finishes after its saver ran: the saver\'s commit leaves the branch, and the job\'s own commit holds its edits', async () => {
+  const w = world(), rig = agentRig(w, 'late');
+  try {
+    const out = await rig.go();
+    assert.equal(out.status, 'done');
+    const dir = rig.agent.dir({ run: 'T-1#1' });
+    assert.deepEqual(sh(w.origin, 'log', '--format=%s|%an', 'refs/heads/main..refs/heads/of/T-1').trim().split('\n'), ['finished after the saver|t', 'work from the other machine|t'], 'no commit of the saver is on the branch');
+    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim());
+    assert.equal(sh(dir, 'status', '--porcelain').trim(), '', 'nothing is left with no commit');
+    assert.deepEqual(sh(dir, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort(), ['half-done.txt', 'too-late.txt'], 'the job\'s commit holds the edits the saver took and its own');
+    assert.deepEqual(rig.here, [], 'no agent ran on this machine: the commit the agent named is read as the one that stands for it');
+    assert.deepEqual(sh(dir, 'for-each-ref', 'refs/replace').trim(), '', 'no graft is left behind');
+  } finally { rig.done(); }
+});
+
+test('a job that finishes with only its saver\'s commit: the commit leaves the branch and its edits stay in the worktree with no commit', async () => {
+  const w = world(), rig = agentRig(w, 'lateTop');
+  try {
+    const out = await rig.go();
+    assert.equal(out.status, 'done');
+    const dir = rig.agent.dir({ run: 'T-1#1' });
+    assert.equal(sh(w.origin, 'log', '-1', '--format=%s', 'refs/heads/of/T-1').trim(), 'work from the other machine');
+    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim());
+    assert.equal(sh(dir, 'status', '--porcelain').trim(), '?? half-done.txt');
+  } finally { rig.done(); }
+});
+
+test('the saver\'s commit stays where the remote moved meanwhile, and a branch with none is left as it is', async () => {
+  const root = tmp(), origin = join(root, 'o.git'), a = join(root, 'a'), b = join(root, 'b');
+  const git = async args => sh(root, ...args);
+  sh(root, 'init', '-q', '--bare', origin); sh(root, 'clone', '-q', origin, a);
+  const add = (dir, name, m) => { writeFileSync(join(dir, name), name); sh(dir, 'add', '.'); sh(dir, 'commit', '-q', '-m', m); return sh(dir, 'rev-parse', 'HEAD').trim(); };
+  const from = add(a, 'one', 'first'); add(a, 'two', 'second'); sh(a, 'push', '-q', 'origin', 'HEAD:refs/heads/w');
+  assert.equal(await dropUnfinished(git, a, from, { branch: 'w' }), null, 'no saver\'s commit: nothing changes');
+  add(a, 'three', UNFINISHED_MARK); const tip = add(a, 'four', 'fourth'); sh(a, 'push', '-q', 'origin', 'HEAD:refs/heads/w');
+  sh(root, 'clone', '-q', '--branch', 'w', origin, b); add(b, 'five', 'another push'); sh(b, 'push', '-q', 'origin', 'HEAD:refs/heads/w');
+  assert.equal(await dropUnfinished(git, a, from, { branch: 'w' }), null, 'the remote moved: nothing is replaced');
+  assert.equal(sh(a, 'rev-parse', 'HEAD').trim(), tip, 'and the worktree keeps its commits');
 });
 
 test('commits that conflict with the moved branch send the run back to its build here with the conflict named, not to the same job', async () => {
