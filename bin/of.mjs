@@ -72,7 +72,7 @@ async function bootOne(cfg) {
   const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo });
   sweepCodePictures(db); // once: open questions asked before the picture check lose their pictures of code
   let b;
-  const { adapters, rules, code, waits, repos, setRepos } = await buildEngine(cfg, { db });
+  const { adapters, rules, code, waits, repos, setRepos, lend } = await buildEngine(cfg, { db });
   const problems = checkConfig(cfg, { code, waits });
   if (problems.length) throw new Error(`runbooks refused:\n${problems.join('\n')}`);
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
@@ -83,7 +83,7 @@ async function bootOne(cfg) {
     mapStatus: (name, meaning) => adapters.tracker?.setStates?.(saveStatus(o.config, name, meaning)), // a status question's answer, saved as Settings > Statuses saves it
     awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
-  b = { cfg, pinned: cfg, booted: cfg, code, waits, db, adapters, rules, ctl, proc, hooks, hooked: !!hooks, repos, setRepos };
+  b = { cfg, pinned: cfg, booted: cfg, code, waits, db, adapters, rules, ctl, proc, hooks, hooked: !!hooks, repos, setRepos, lend };
   restartNeeded(db, []); // a start applies every key
   moveLists(db, cfg);
   // A board ticket that is not in the connected tracker is filed there now, and its copy closed (src/off-tracker.mjs).
@@ -382,7 +382,7 @@ const commands = {
     const releasesOne = serial(e => console.error(`release wait: ${e.message}`))(() => checkReleases(b.db, b.cfg.updaters));
     const screensOne = serial(e => console.error(`screen status: ${e.message}`))(() => b.adapters.screenOpen?.());
     // Pull requests, CI runs and releases of repositories a proof waits on are read from GitHub (no webhook reaches this machine).
-    const polled = githubPoll(b.db, { repos: () => b.cfg.adapters?.repos, prefix: b.cfg.adapters?.agent?.branchPrefix, log: m => console.log(new Date().toISOString(), m) });
+    const polled = githubPoll(b.db, { repos: () => b.cfg.adapters?.repos, prefix: b.cfg.adapters?.agent?.branchPrefix, log: m => console.log(new Date().toISOString(), m), ...(b.lend && { lend: b.lend }) });
     const pollOne = serial(e => console.error(`github poll: ${e.message}`))(work.track('github-poll', async () => {
       try { await polled.pass(); healed(b.db, 'github-poll'); } catch (e) { fault(b.db, 'github-poll', e); }
     }));

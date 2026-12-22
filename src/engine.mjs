@@ -11,7 +11,7 @@ import { linear } from '../adapters/tracker/linear.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { githubIssues } from '../adapters/tracker/github-issues.mjs';
 import { jira } from '../adapters/tracker/jira.mjs';
-import { github } from '../adapters/github.mjs';
+import { github, visibilities, lender } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize } from './screen.mjs';
 import { mask } from './secrets.mjs';
@@ -57,14 +57,18 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   // adapters.repos is live (setRepos below): every reader holds these same objects, which a reload changes in place.
   const repoMap = a.repos ? { ...a.repos } : null, names = Object.keys(repoMap ?? {});
   const guard = { screen: cfg.screen ?? {}, repo: a.github?.repo, repos: Object.values(a.repos ?? {}).map(r => r.github).filter(Boolean) };
-  const agentCfg = { guard, policy: pol, words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])]), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
-  const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }) };
+  // The public repository names, read in one GraphQL call and kept an hour in the database for every process (publicWords below).
+  const openNames = { batch: slugs => visibilities(slugs), ...(db?.kv && { store: { get: () => db.kv('github:public-names'), set: v => db.kv('github:public-names', v) } }) };
+  const agentCfg = { guard, policy: pol, words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])], openNames), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
+  // adapters.github.readToken: a pool lends the token the REST reads go with (adapters/github.mjs lender); one for this process.
+  const lend = a.github?.readToken ? lender(a.github.readToken) : null;
+  const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }) };
   const adapters = {
     tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: names }), ...a.tracker })
       : a.tracker?.kind === 'github-issues' ? githubIssues({ ...(a.repos && { repos: names }), ...a.tracker })
       : a.tracker?.kind === 'jira' ? jira({ ...(a.repos && { repos: names }), ...a.tracker })
       : (!a.tracker || a.tracker.kind === 'local') && db ? local({ db, gateTitles: a.tracker?.gateTitles ?? [], ...(a.tracker?.parentJob && { parentJob: a.tracker.parentJob }), ...(a.tracker?.defaultJob && { defaultJob: a.tracker.defaultJob }) }) : null,
-    github: github({ ...where, ...(a.github ?? {}), limits: lim }),
+    github: github({ ...(a.github ?? {}), ...where, limits: lim }),
     agent: a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow })) : null,
@@ -86,7 +90,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     agentBase: a.agent?.base, agentRemote: a.agent?.remote,
     ...(cfg.updaters?.length && { updaters: cfg.updaters }),
   };
-  const out = screened(adapters, { screen: rules.screen, db });
+  const out = screened(adapters, { screen: rules.screen, db, names: openNames });
   const { code, waits } = await allSteps(cfg, out, { ...rules, policy: pol });
   // A reload that changes only adapters.repos: a ticket for a new repository starts with no restart. The tracker reads its tickets again
   // (one held with no job while its repository was unknown gets its job), and an agent made for a changed repository is made anew.
@@ -102,22 +106,33 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     if (['linear', 'github-issues', 'jira'].includes(adapters.tracker?.name)) db?.kvDelete?.(`${adapters.tracker.name}:since`);
     return true;
   };
-  return { runbooks: cfg.runbooks, adapters: out, rules, code, waits, policy: pol, repos: repoMap, setRepos };
+  return { runbooks: cfg.runbooks, adapters: out, rules, code, waits, policy: pol, repos: repoMap, setRepos, lend };
 }
 
 // The private words a public place is held to: screen.wordsFile, read again at each call, less the names of public repositories.
 // A public repository's name is no private word, anywhere (owner, 2026-12-09): a listed word that is just that name is not read.
-// ghs: the GitHub adapters whose public names are taken out.
-export function publicWords(screen, ghs) {
+// ghs: the GitHub adapters whose public names are taken out. The answer is kept an hour. With `batch` (many slugs -> Map of
+// visibility, adapters/github.mjs visibilities) all repositories are read in one call; when that fails each is asked by itself, as
+// with no batch. With `store` ({ get, set }, the database) every process of the engine shares the one answer: a job process reads
+// it there and asks GitHub nothing (a run asked once for each repository before: 46 repositories, 46 calls a run).
+export function publicWords(screen, ghs, { batch, store } = {}) {
   let open = null; // { names, until }
   const publicNames = async () => {
     if (open && open.until > Date.now()) return open.names;
+    const hubs = ghs().filter(g => g?.slug && g.visibility), key = hubs.map(g => g.slug).sort().join(' ');
+    let kept = null;
+    try { kept = JSON.parse(store?.get() ?? 'null'); } catch {}
+    if (kept?.key === key && kept.until > Date.now() && Array.isArray(kept.names)) { open = { names: new Set(kept.names), until: kept.until }; return open.names; }
     const names = new Set();
-    let whole = true;
-    for (const g of ghs().filter(g => g?.slug && g.visibility)) {
-      try { if (await g.visibility() === 'public') names.add(g.slug.split('/').pop().toLowerCase()); } catch { whole = false; }
+    let whole = true, seen = null;
+    if (batch && hubs.length) { try { seen = await batch(hubs.map(g => g.slug)); } catch { seen = null; } }
+    for (const g of hubs) {
+      try { if ((seen ? seen.get(g.slug) : await g.visibility()) === 'public') names.add(g.slug.split('/').pop().toLowerCase()); } catch { whole = false; }
     }
-    if (whole) open = { names, until: Date.now() + 3600000 };
+    if (whole) {
+      open = { names, until: Date.now() + 3600000 };
+      try { store?.set(JSON.stringify({ key, names: [...names], until: open.until })); } catch {}
+    }
     return names;
   };
   return async () => {
@@ -130,8 +145,8 @@ export function publicWords(screen, ghs) {
 
 // The words an agent step's prompt names for the repository `slug` (adapters/agent/cli.mjs): none for a private repository; a public
 // one, or one whose visibility cannot be read, gets the listed words. Read again at each step.
-export function agentWords(screen, ghs) {
-  const listed = publicWords(screen, ghs);
+export function agentWords(screen, ghs, shared) {
+  const listed = publicWords(screen, ghs, shared);
   return async slug => {
     let seen = null;
     try { seen = await ghs().find(g => g?.slug && g.slug === slug)?.visibility?.(); } catch {}
@@ -142,7 +157,7 @@ export function agentWords(screen, ghs) {
 // The outbound screen (src/screen.mjs), applied once, here: every adapter method that sends text or code out of the engine runs it
 // first. A stop with a ticket asks the owner (a typed question tied to the exact lines); with no ticket or no database it refuses.
 // A push or pull request names its ticket in its arguments. The screen reads the push's diff and changed paths itself.
-export function screened(adapters, { screen = {}, db } = {}) {
+export function screened(adapters, { screen = {}, db, names } = {}) {
   const gate = (ticket, stops) => {
     if (!stops.length) return;
     // A stop quotes its lines to the owner: a secret value in one is masked first.
@@ -154,7 +169,7 @@ export function screened(adapters, { screen = {}, db } = {}) {
     cleared(db, ticket, stops);
   };
   const closed = async g => (await g.visibility?.()) === 'private'; // the destination repository is private
-  const listed = publicWords(screen, () => [adapters.github, ...(adapters.githubs ?? [])]);
+  const listed = publicWords(screen, () => [adapters.github, ...(adapters.githubs ?? [])], names);
   const say = async (ticket, texts) => gate(ticket, screenText(texts, await listed()));
   const wrap = (obj, fns) => obj && { ...obj, ...Object.fromEntries(Object.keys(fns).filter(k => obj[k]).map(k => [k, (...a) => fns[k](obj[k].bind(obj), ...a)])) };
   // The stops of a push or an open pull request: its branch name, then each commit it adds to its base. commit: its head, read first.
