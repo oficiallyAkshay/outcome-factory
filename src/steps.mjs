@@ -5,6 +5,7 @@ import { exec } from '../adapters/exec.mjs';
 import { takenOut, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
 import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
+import { refuseCut } from './runner.mjs';
 import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
@@ -36,6 +37,11 @@ import { shapeFaults, ownerAnswerFaults, ownerAnswers, judgedRows, recordFinding
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
+// A step that reads an earlier step's output as a list or an object never reads a cut one as whole: it says which output is cut,
+// in plain words (src/runner.mjs, refuseCut). A step marked `reads` gives the same output when it runs twice and sends nothing, so the runner runs it again
+// when its saved output is cut (one an older engine saved), and the steps after it get the whole output.
+const data = fn => ctx => (refuseCut(ctx.outputs, ctx.step?.id ?? 'that reads it'), fn(ctx));
+const reads = fn => Object.assign(fn, { reads: true });
 // No pull request is due: a step said so (NO_CHANGE), or an audit ended with its pick or with no findings (`noChange`: an audit changes nothing, so no push, no pull request, no title for the outbound screen to stop on).
 const noPr = outputs => Object.values(outputs).some(v => v === NO_CHANGE || v?.noChange === true);
 
@@ -185,7 +191,7 @@ export function builtins(adapters, rules = {}) {
     'github.pr.merge': async ({ db, run, ticket, step }) => hub(ticket).merge(pullOf(db, run), { auto: !!step.auto }),
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
-    'outcome.children': ({ db, ticket }) => {
+    'outcome.children': reads(({ db, ticket }) => {
       // The owner's answer at a watched line's date is written first, so this review reads the lines as he left them.
       applyWatchAnswer(db, ticket.id, rules.policy ?? DEFAULT_POLICY, adapters.tracker?.name);
       const alarmed = t => { const a = db.alarms(t.id); return a.length ? { ...t, alarms: a } : t; };
@@ -220,28 +226,28 @@ export function builtins(adapters, rules = {}) {
       return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, ...(t.tie ? { tie: t.tie } : {}), blockers: t.blockers, ...pulled(t), ...reported(t), ...unaskedOf(t) })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : []),
         ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(judge.length ? { judge } : {}), ...(fixes.length ? { fixes } : {}), ...(answers.length ? { answers } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
-    },
+    }),
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
     // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
     // The done report of a closed outcome (src/report.mjs): its board data, then the agent's report checked and saved.
-    'report.data': ({ db, ticket }) => reportData(db, ticket),
-    'report.save': ctx => saveAgentReport(ctx.db, ctx),
+    'report.data': reads(({ db, ticket }) => reportData(db, ticket)),
+    'report.save': data(ctx => saveAgentReport(ctx.db, ctx)),
     // The proof check of an outcome's due proofs (src/proof-read.mjs): the due proofs, whether one is left to read, then the count.
     'proofs.due': ({ db, ticket }) => readDue(db, ticket),
-    'proofs.any': ({ outputs }) => (outputs.due?.proofs?.length ?? 0) > 0,
-    'proofs.count': ({ db, run, ticket, outputs }) => countProofs(db, run, ticket, outputs, adapters, rules),
+    'proofs.any': data(({ outputs }) => (outputs.due?.proofs?.length ?? 0) > 0),
+    'proofs.count': data(({ db, run, ticket, outputs }) => countProofs(db, run, ticket, outputs, adapters, rules)),
     // The why step runs only when the count left a proof red; explain acts on its picks (src/proof-why.mjs).
-    'proofs.red': ({ outputs }) => (outputs.count?.red?.length ?? 0) > 0,
-    'proofs.explain': ({ db, run, ticket, outputs }) => explainRed(db, run, ticket, outputs, adapters, rules, PROOF_SENDS),
-    'outcome.filing': ({ db, ticket, step }) => ({ ...filingContext(db, rules, ticket, { parentJob: adapters.tracker?.parentJob ?? 'review' }), ...(step.only ? { only: true } : {}) }),
+    'proofs.red': data(({ outputs }) => (outputs.count?.red?.length ?? 0) > 0),
+    'proofs.explain': data(({ db, run, ticket, outputs }) => explainRed(db, run, ticket, outputs, adapters, rules, PROOF_SENDS)),
+    'outcome.filing': reads(({ db, ticket, step }) => ({ ...filingContext(db, rules, ticket, { parentJob: adapters.tracker?.parentJob ?? 'review' }), ...(step.only ? { only: true } : {}) })),
     // Any fault in applying a review sends the review back with review words, never the build's "fix it and commit".
     // A child's findings left unasked (Gate FAIL in its report) are asked or filed first: never closed with the outcome (src/build-findings.mjs).
-    'outcome.apply': async ({ db, run, ticket, outputs, step }) => (await askChildFindings(db, adapters, rules, ticket.id), applyReview(db, run, ticket, outputs, adapters, rules, { rounds: step.rounds ?? rules.policy?.reviewRounds ?? REVIEW_ROUNDS, redo: !!step.onFail })
-      .catch(e => { throw e?.reask ? e : Object.assign(e instanceof Error ? e : new Error(String(e)), { reask: reviewRedo(e) }); })),
+    'outcome.apply': data(async ({ db, run, ticket, outputs, step }) => (await askChildFindings(db, adapters, rules, ticket.id), applyReview(db, run, ticket, outputs, adapters, rules, { rounds: step.rounds ?? rules.policy?.reviewRounds ?? REVIEW_ROUNDS, redo: !!step.onFail })
+      .catch(e => { throw e?.reask ? e : Object.assign(e instanceof Error ? e : new Error(String(e)), { reask: reviewRedo(e) }); }))),
     // The PostHog watcher's look (src/posthog-watch.mjs): its answer is an outcome review that waits, read by outcome.apply.
     'posthog.look': ({ db, ticket, step }) => posthogLook({ db, ticket, step, adapters, fetchFn: adapters.fetch }),
     // A grouping look starts its agent only when the look found new reports (src/watch.mjs groupContext).
-    'watch.fresh': ({ outputs }) => Object.values(outputs).some(v => Array.isArray(v?.fresh) && v.fresh.length > 0),
+    'watch.fresh': data(({ outputs }) => Object.values(outputs).some(v => Array.isArray(v?.fresh) && v.fresh.length > 0)),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
   const waits = {

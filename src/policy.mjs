@@ -2,7 +2,7 @@
 // the job process and the code steps. A key the config leaves out keeps its default.
 export const DEFAULT_LIMITS = {
   claimTtlSeconds: 60,     // a run's claim lasts this long unless its heartbeat renews it
-  outputCap: 64 * 1024,    // the largest step output kept, in characters of JSON
+  outputCap: 64 * 1024,    // an agent's answer longer than this, in characters of JSON, has its long texts cut (src/runner.mjs, capOutput)
   resumes: 3,              // how many times a step cut off by a crash is tried again, on top of its own retries
   transientTries: 6,       // how many short faults in a row a step waits out before it fails
   recheckMinutes: 10,      // a wait that no event woke is checked again after this long
