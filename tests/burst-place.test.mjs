@@ -11,6 +11,9 @@ import { createApi } from '../src/api.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { mkdtempSync, writeFileSync, utimesSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const remote = remoteOf({ cmd: ['runner'], slots: 1, repos: ['priv'] }), total = 2; // one remote slot, one local
 const up = (db, id) => db.kv(`${CELL}${id}`, JSON.stringify({ id, state: 'up', url: `${id}.example.invalid`, startedAt: db.now(), upAt: db.now(), idleSince: db.now(), run: null }));
@@ -150,4 +153,62 @@ test('a run on a burst cell is not withdrawn while the machine is full: its cell
   for (let i = 0; i < 3; i++) await c.tick();
   assert.deepEqual(placed(), ['burst:svc-9', 'local', 'remote'], 'the run on the cell keeps running');
   assert.deepEqual(db.runsIn('cancelling', 'cancelled').map(r => r.end_reason), [], 'and no run is withdrawn');
+});
+
+// Live, 2026-12-22 (engine 0.76.29, three bursts in a row): the Mac was hot, a burst opened, and the start plan added the burst's
+// cells to the total while no cell was up yet. The picks over the heat cap found no cell and started here, and the withdraw plan
+// stopped them a second later, again on every tick (about 80 starts in 2 minutes). A pick the cells' room let in takes a cell or waits.
+let said = 0;
+const say = f => { writeFileSync(f, 'hot\n'); const at = Date.now() / 1000 + ++said / 1000; utimesSync(f, at, at); return f; };
+const hotFile = () => say(join(mkdtempSync(join(tmpdir(), 'burst-heat-')), 'verdict'));
+function hotWorld({ cellUp = false } = {}) {
+  const w = world();
+  const cellsFake = { tick: async d => { if (cellUp && !burstCells(d).length) up(d, 'svc-9'); } };
+  const BUILD = { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] };
+  const adapters = { tracker: local({ db: w.db }), agent: { remoteSlots: remoteOf({ cmd: ['runner'], slots: 1, repos: ['priv'] }), burst: w.burst, cells: cellsFake, run: () => new Promise(() => {}) } };
+  const { code, waits } = builtins(adapters), file = hotFile();
+  // Settings total 3: one remote slot, two local. The hot verdict cuts it to 2.
+  const c = createController(w.db, { lanes: [{ id: 'side', slots: 9 }, { id: 'rest', catchAll: true, slots: 0 }], slots: 3, runbooks: { build: BUILD }, code, waits, adapters, heatFile: file, heatRiseMs: 0, minFreeGb: 0, disk: () => 1e12 });
+  w.db.upsertTicket({ id: 'H', source: 'local', title: 'Outcome H', job: 'review', intent: 'open', blockers: [], labels: ['stream:side'] });
+  for (const id of ['T1', 'T2', 'T3', 'T4']) w.db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', parent: 'H', outcome: 'H', blockers: [], repo: 'priv' });
+  return { ...w, c, file };
+}
+
+test('on a hot Mac a pick the burst lets in waits for a cell: nothing starts here only to be withdrawn', async () => {
+  const { db, c } = hotWorld();
+  for (let i = 0; i < 4; i++) await c.tick();
+  assert.equal(db.heat()?.total, 2);
+  assert.equal(db.runsIn('running').length, 2, 'two runs: the heat cap');
+  assert.deepEqual(db.runsIn('cancelling', 'cancelled').map(r => `${r.ticket} ${r.withdrawn_by}`), [], 'and none withdrawn');
+  assert.equal(db.kv(WANT), '2', 'the other two wait for a cell');
+});
+
+test('a run on a burst cell keeps its cell on a hot Mac, and the runs here stay at the cap', async () => {
+  const { db, c } = hotWorld({ cellUp: true });
+  // A ticket the cells may not take (its repository is not listed) waits for a slot here, and never displaces the run on the cell.
+  db.upsertTicket({ id: 'O1', source: 'local', title: 'O1', job: 'build', intent: 'open', parent: 'H', outcome: 'H', blockers: [], repo: 'other' });
+  const placed = () => db.runsIn('running').map(r => db.kv(`${PLACE}${r.id}`) ?? 'local').sort();
+  for (let i = 0; i < 6; i++) await c.tick();
+  assert.deepEqual(placed(), ['burst:svc-9', 'local', 'remote'], 'two runs at the cap, and one on the cell');
+  assert.deepEqual(db.runsIn('cancelling', 'cancelled').map(r => `${r.ticket} ${r.withdrawn_by}`), [], 'and none withdrawn');
+});
+
+// Live, 2026-12-22: a run on a cell ranked below work that waited here, so the withdraw plan stopped it ("the order changed")
+// while its job ran on the cell. A cell is no slot of this machine: neither the order nor the heat cap takes it back.
+test('a run on a burst cell is not withdrawn when work of an earlier outcome ranks above it', async () => {
+  const { db, c, file } = hotWorld({ cellUp: true });
+  db.kv(`${LIMIT}remote`, 0);
+  for (const id of ['T1', 'T2', 'T3', 'T4']) db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', parent: 'H', outcome: 'H', blockers: [], repo: 'other' });
+  db.upsertTicket({ id: 'K', source: 'local', title: 'Outcome K', job: 'review', intent: 'open', blockers: [], labels: ['stream:side'] });
+  db.upsertTicket({ id: 'K1', source: 'local', title: 'K1', job: 'build', intent: 'open', parent: 'K', outcome: 'K', blockers: [], repo: 'priv' });
+  const placed = () => db.runsIn('running').map(r => `${r.ticket} ${db.kv(`${PLACE}${r.id}`) ?? 'local'}`).sort();
+  for (let i = 0; i < 5; i++) await c.tick();
+  assert.deepEqual(placed(), ['K1 burst:svc-9', 'T1 local', 'T2 local']);
+  assert.deepEqual(db.runsIn('cancelling', 'cancelled').map(r => `${r.ticket} ${r.withdrawn_by}`), [], 'none withdrawn');
+  // The Mac gets hotter: the cap drops to 1, and a run here stops for it, never the run on the cell.
+  say(file);
+  await c.tick();
+  assert.equal(db.heat()?.total, 1);
+  assert.deepEqual(placed(), ['K1 burst:svc-9', 'T1 local']);
+  assert.deepEqual(db.runsIn('cancelling', 'cancelled').map(r => `${r.ticket} ${r.withdrawn_by}`), ['T2 heat']);
 });

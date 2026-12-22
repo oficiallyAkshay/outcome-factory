@@ -370,6 +370,19 @@ export function createController(db, cfg) {
     const n = adapters.agent?.cells ? cells(db).burst.length + (also && String(db.kv(`${PLACE}${also.id}`) ?? '').startsWith('burst:') ? 1 : 0) : 0;
     return n ? { ...L, total: L.total + n } : L;
   };
+  const onCell = r => String(db.kv(`${PLACE}${r.id}`) ?? '').startsWith('burst:');
+  // The tickets the withdraw plan keeps at total L. A run on a cell is never withdrawn by the order or the heat cap, so the plan holds
+  // one slot more only for each run on a cell it ranks in: a cell run it ranks out held a slot that a run here then kept, over the cap.
+  const keepAt = L => {
+    const mine = new Set(adapters.agent?.cells ? cells(db).burst.map(r => r.ticket) : []);
+    let n = mine.size, ids;
+    for (;;) {
+      ids = new Set(ideal(db, n ? { ...L, total: L.total + n } : L).map(p => p.ticket.id));
+      const m = [...mine].filter(t => ids.has(t)).length;
+      if (m >= n) return ids;
+      n = m;
+    }
+  };
 
   function roomOnDisk() {
     let free;
@@ -421,7 +434,7 @@ export function createController(db, cfg) {
   // nothing: the ticket is ready again, and its API data carries the stop as `stopped` until its next run starts (db.stops).
   const recordStop = (r, reason, on, outcome) => db.addEntry({ ticket: r.ticket, kind: 'stopped', key: `stopped:${r.id}`, body: { run: r.id, reason, on, ...(outcome && { outcome }) } });
   function withdraw() {
-    const keep = new Set(ideal(db, withCells(heated(inMode('live')))).map(p => p.ticket.id));
+    const keep = keepAt(heated(inMode('live')));
     const checking = checkingRuns(db);
     const moves = mover();
     let cool; // the plan at the Settings total, read once and only while the heat cap holds: a run it keeps is withdrawn by heat
@@ -432,8 +445,10 @@ export function createController(db, cfg) {
       if (moves(r) && (db.pr(r.id) !== null || own || agentDone(db, r))) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       const hold = byTracker ? null : holdReason(db, { ...t, stage: 'ready' });
+      // A run on a burst cell holds no slot of this machine: neither the order nor the heat cap stops it, only the tracker or a hold.
+      if (!byTracker && !hold && onCell(r)) continue;
       const by = byTracker ? null : hold?.code === 'signed' ? 'sign' : hold?.code === 'blocked' ? (hold.outcome ? 'outcome' : 'blocker') : hold ? hold.code
-        : heatCap != null && (cool ??= new Set(ideal(db, withCells(inMode('live'))).map(p => p.ticket.id))).has(t.id) ? 'heat' : 'order';
+        : heatCap != null && (cool ??= keepAt(inMode('live'))).has(t.id) ? 'heat' : 'order';
       // The reason and its cause are fields of the run, written with the move, so a crash cannot leave one without the other.
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn', by })) continue;
       if (by === 'sign') recordStop(r, 'sign', [hold.sign]);
@@ -719,11 +734,16 @@ export function createController(db, cfg) {
     // waits and is counted, so a cell starts for it (adapters/agent/railway.mjs).
     const B = adapters.agent?.burst && adapters.agent?.cells && openBurst(db) ? adapters.agent.burst : null, hot = heated(layoutOf(lanes, slots, pools));
     const picks = schedule(db, B ? { ...hot, total: hot.total + Math.min(B.maxCells, limitOf(db, 'burst', B.cells)) } : hot, { busy: load?.busy || !!room || outage, held: heldRepos });
+    // The picks past the heated total are the cells' room: such a pick takes a cell or waits. Started here, it was withdrawn by the
+    // heat cap a second later, and started again on the next tick (live, 2026-12-22: about 80 starts in 2 minutes of a burst).
+    let roomHere = B ? (c => hot.total - c.local.length - c.remote.length)(cells(db)) : Infinity;
     for (const { ticket, lane } of picks) {
       // With remote slots on, the run takes a cell: on the other machine, or here; with no free cell of its kind it waits (src/place.mjs).
       const longestMs = longestAgentMs(runbookOf(ticket.job), adapters.agent?.limitMs);
-      const where = placeRun(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld });
+      const placed = placeRun(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld });
+      const where = placed && placed !== 'burst' && roomHere <= 0 ? null : placed;
       if (!where) { if (burstOk(db, ticket, adapters.agent?.remoteSlots, longestMs)) wanted++; continue; }
+      if (where !== 'burst') roomHere--;
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job) })) return false;
