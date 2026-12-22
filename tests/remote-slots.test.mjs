@@ -9,9 +9,12 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { placeRun, cellView } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { remoteCall, remoteOf, PLACE, DOWN, HERE } from '../adapters/agent/remote.mjs';
+import { remoteCall, remoteOf, namedPictures, PLACE, DOWN, HERE } from '../adapters/agent/remote.mjs';
+import { seenFaults } from '../src/seen-build.mjs';
+import { pictured } from '../src/pictures.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-remote-test-'));
+const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex'); // a picture's first bytes: enough to keep
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
 const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return ok(); };
 
@@ -20,7 +23,7 @@ const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok
 function fakeRunner(dir) {
   const file = join(dir, 'runner.mjs');
   writeFileSync(file, `import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 const [verb, ...rest] = process.argv.slice(2), e = process.env, log = l => appendFileSync(e.FAKE_LOG, l + '\\n');
 if (verb === 'cancel') { log('cancel ' + rest[0]); process.exit(0); }
@@ -44,9 +47,18 @@ else {
   if (e.FAKE_MODE === 'unpushed') process.stdout.write('NOT PUSHED: the push hook refused the branch.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n');
   else if (e.FAKE_MODE === 'unnamed') process.stdout.write('NOT PUSHED.\\nRESULT: {"status":"done","result":"added made-there.txt"}\\n');
   else if (e.FAKE_MODE === 'none') process.stdout.write('Main already holds it.\\nRESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
-  else {
+  else if (e.FAKE_MODE !== 'shots') {
     g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
     process.stdout.write('I added the file.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n');
+  } else {
+    g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
+    // A build of a screen: two pictures in the checkout, never committed, pushed with the command the note gives.
+    mkdirSync(join(work, 'c', 'shots'));
+    writeFileSync(join(work, 'c', 'shots', 'home.png'), Buffer.from(e.FAKE_PNG, 'hex'));
+    writeFileSync(join(work, 'c', 'shots', 'menu.png'), Buffer.from(e.FAKE_PNG + '00', 'hex'));
+    const told = /with this command \\(<the paths> is the list of their paths\\): \`([^\`]+)\`/.exec(prompt)[1];
+    execFileSync('bash', ['-c', told.replace('<the paths>', 'shots/home.png shots/menu.png')], { cwd: join(work, 'c'), env: { ...e, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' } });
+    process.stdout.write('RESULT: ' + JSON.stringify({ status: 'done', result: 'built the home screen', commit: made, images: [{ label: 'Home', image: 'shots/home.png', shows: 'screen' }], findings: [{ key: 'f1', title: 'The menu overlaps the footer', problem: 'p', detail: 'd', image: './shots/menu.png' }] }) + '\\n');
   }
 }
 `);
@@ -61,7 +73,7 @@ function world() {
   writeFileSync(join(repo, 'a.txt'), 'a\n');
   sh(repo, 'add', '.'); sh(repo, 'commit', '-q', '-m', 'first'); sh(repo, 'push', '-q', 'origin', 'HEAD:main');
   const cmd = fakeRunner(root);
-  const env = mode => ({ ...process.env, FAKE_MODE: mode, FAKE_LOG: log, FAKE_ORIGIN: origin, FAKE_TMP: root });
+  const env = mode => ({ ...process.env, FAKE_MODE: mode, FAKE_LOG: log, FAKE_ORIGIN: origin, FAKE_TMP: root, FAKE_PNG: PNG.toString('hex') });
   const said = () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean);
   return { root, origin, repo, cmd, env, said };
 }
@@ -143,14 +155,19 @@ function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'Add a file', body: 'Add made-there.txt' });
   assert.ok(db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' }));
   db.kv(`${PLACE}T-1#1`, 'remote');
-  const here = [], prompts = [];
-  const local = async (cmd, args, o) => { if (cmd !== 'git') { here.push(cmd); prompts.push(o?.input); return answer; } return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' }); };
+  const here = [], prompts = [], cut = { fetches: 0, down: false };
+  const local = async (cmd, args, o) => {
+    if (cmd !== 'git') { here.push(cmd); prompts.push(o?.input); return answer; }
+    // A transfer that breaks: the pictures cannot be fetched while `cut.down` holds.
+    if (args.includes('fetch') && args.some(a => String(a).includes('refs/of-pictures/'))) { cut.fetches++; if (cut.down) throw new Error('the network is down'); }
+    return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
+  };
   const saved = { ...process.env };
   Object.assign(process.env, w.env(mode));
   const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'] } });
   const done = () => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); };
   const go = () => agent.run({ db, run: 'T-1#1', step: { id: 's1' }, ticket: db.ticket('T-1'), outputs: {} });
-  return { db, agent, go, done, here, prompts, now: () => t };
+  return { db, agent, go, done, here, prompts, cut, now: () => t };
 }
 
 test('a run placed there: the ticket branch goes out first, the step runs through the command, and its commits come into the worktree', async () => {
@@ -278,4 +295,57 @@ test('a run with no repository: with a home repository it takes a remote cell an
     assert.equal((await make({ cmd: w.cmd, slots: 1 }).run({ db, run: 'R-1#1', step: { id: 's1' }, ticket: db.ticket('R-1'), outputs: {} })).result, 'ran here');
     assert.equal(w.said().length, 1);
   } finally { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); }
+});
+
+// Pictures (OSS bug: a build of a screen placed on the other machine lost its screenshots, was sent back once and ended blocked).
+test('a remote step whose RESULT names screenshots ends with those pictures kept, and the ticket branch holds none of them', async () => {
+  const w = world(), rig = agentRig(w, 'shots');
+  try {
+    const out = await rig.go();
+    assert.equal(out.status, 'done');
+    const dir = rig.agent.dir({ run: 'T-1#1' });
+    const { lacks, screens } = seenFaults(rig.db, dir, out, false);
+    assert.deepEqual(lacks, [], 'the build is not sent back for missing screenshots');
+    assert.equal(screens.length, 1);
+    assert.deepEqual(Buffer.from(rig.db.blob(screens[0].hash).data), PNG, 'the kept picture is the one made there');
+    assert.match(pictured(rig.db, dir, out.findings[0]).image, /^[0-9a-f]{64}$/, 'a finding picture is kept too');
+    // Neither the ticket branch nor anything the engine adds in the worktree holds a picture.
+    assert.equal(sh(w.origin, 'ls-tree', '-r', '--name-only', out.branch).split('\n').filter(f => /\.png$/.test(f)).length, 0);
+    sh(dir, 'add', '-A');
+    assert.equal(sh(dir, 'diff', '--cached', '--name-only', 'HEAD').trim(), '', 'git add takes no picture');
+    assert.equal(sh(w.origin, 'branch', '--list', 'pictures/*').trim(), '', 'the pictures branch is deleted once they came back');
+  } finally { rig.done(); }
+});
+
+test('a picture transfer that fails is a transfer fault: the step waits, asks nothing, and the next try brings the pictures without a new job', async () => {
+  const w = world(), rig = agentRig(w, 'shots');
+  try {
+    rig.cut.down = true;
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient', 'the step waits and tries again');
+    assert.equal(e.transfer, true);
+    assert.equal(e.blocked, undefined, 'no question for the owner');
+    assert.equal(e.question, undefined);
+    assert.equal(rig.cut.fetches, 3, 'the fetch is tried three times');
+    rig.cut.down = false;
+    const out = await rig.go();
+    assert.equal(out.status, 'done');
+    assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the job ran once: its answer was kept');
+    assert.deepEqual(seenFaults(rig.db, rig.agent.dir({ run: 'T-1#1' }), out, false).lacks, []);
+  } finally { rig.done(); }
+});
+
+test('the pictures a RESULT names: relative paths of picture files, anywhere in it', () => {
+  assert.deepEqual(namedPictures('RESULT: ' + JSON.stringify({ status: 'blocked', result: 'Which?', attachments: ['shots/a.png', 'notes.md'], choices: [{ label: 'A', description: 'd', images: [{ label: 'Before', image: './b.jpg' }] }, { label: 'B', description: 'd', image: 'data:image/png;base64,AA' }], evidence: '/tmp/x.png ../up.png' })), ['shots/a.png', 'b.jpg']);
+  assert.deepEqual(namedPictures('no result line'), []);
+});
+
+test('a job that fails there is a fault that waits, and the place is kept', async () => {
+  const w = world(), rig = agentRig(w, 'fail');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient');
+    assert.equal(e.remote, undefined);
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote');
+  } finally { rig.done(); }
 });

@@ -33,7 +33,7 @@ export function seenFaults(db, dir, out, mock) {
 
 export const SEEN_BACK = lacks => `Your build changes something the owner can see, and your RESULT has no ${lacks.map(l => (l === 'images' ? 'screenshots of the built app ("images")' : 'comparison with the approved mock ("mock")')).join(' and no ')}. ` +
   'Change no code. ' +
-  (lacks.includes('images') ? 'Run the built app, take a screenshot of each screen your change touches with a headless browser, save each in your worktree and do not commit it. ' : '') +
+  (lacks.includes('images') ? 'Run the built app, take a screenshot of each screen your change touches with a headless browser, save each in your worktree and do not commit it to your branch. ' : '') +
   'Send the whole RESULT line again with ' +
   [lacks.includes('images') && '"images":[{"label":"<the screen>","image":"<path of the picture in the worktree>","shows":"screen"}]',
     lacks.includes('mock') && '"mock": one line for each difference from the approved mock, or ["matches"]'].filter(Boolean).join(' and ') + '.';
