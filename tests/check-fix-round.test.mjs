@@ -287,3 +287,70 @@ test('every script the engine imports, and each script those import, is in the p
   }
   for (const s of seen) assert.ok(pkg.files.includes(s), `${s} is not in the package files`);
 });
+
+// Replay of a live run: a fix build in another repository whose pull request kept one failing check, a README check that
+// failed on main too (no change of the branch touches the README). Each fix round was sent its log, the build rightly left the
+// README alone, the rounds ran out and the engine filed itself a fix. A failing check whose newest run on the base branch's
+// head failed too is not the branch's fault: it starts no fix round and does not hold the merge.
+// Live shape: the check rollup and base branch of that pull request (`gh pr view --json statusCheckRollup,baseRefName`) and the
+// check runs of main's head (`gh api repos/<repo>/commits/main/check-runs`), names and states only, captured 2026-12-22.
+test('a check that fails on main too starts no fix round and does not hold the merge: no fault and no question', async () => {
+  const ok = (name, conclusion = 'SUCCESS') => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion });
+  const rollup = [ok('readmerlin', 'FAILURE'), ok('auto-merge', 'SKIPPED'), ...['checks', 'analyze (python)', 'consumers', 'dependency-review', 'audit',
+    'analyze (actions)', 'scans', 'test (3.11)', 'test (3.12)', 'test (3.14)', 'ci', 'CodeQL'].map(n => ok(n)), { __typename: 'StatusContext', context: 'public-scan', state: 'SUCCESS' }];
+  const onMain = [['ci', 'success'], ['checks', 'success'], ['test (3.12)', 'success'], ['audit', 'failure'], ['analyze (python)', null, 'in_progress'],
+    ['readmerlin', 'failure'], ['analyze', 'success']].map(([name, conclusion, status = 'completed'], i) => ({ id: 100 - i, name, status, conclusion }));
+  const pr = { open: false, merged: false };
+  const calls = [];
+  const gh = async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    calls.push(line);
+    if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.open ? [{ number: 94, url: 'https://github.com/o/r/pull/94', body: '' }] : []);
+    if (line.startsWith('gh pr create')) { pr.open = true; return 'https://github.com/o/r/pull/94'; }
+    if (line.includes('commits/main/check-runs')) return JSON.stringify({ check_runs: onMain });
+    if (line.startsWith('gh pr view 94')) return JSON.stringify({ state: pr.merged ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'UNSTABLE', statusCheckRollup: rollup,
+      headRefName: 'of/S-1', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, changedFiles: 1, title: 't' });
+    if (line.startsWith('git rev-parse --verify refs/heads/of/S-1')) return 'abc\n';
+    if (line.startsWith('gh pr merge 94')) { pr.merged = true; return ''; }
+    return '';
+  };
+  const hub = github({ repo: 'o/r', run: gh, guard: rateGuard() });
+  assert.deepEqual((await hub.pr(94)).checks.failing, [], 'the README check, red on main too, is not counted');
+  assert.equal(await hub.mergeIfReady(94), 'merged', 'the host says unstable (a check it does not require failed), and that check is red on main too');
+  pr.merged = false;
+  const { code, waits } = builtins({ github: hub });
+  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open' },
+    { id: 'arm', kind: 'code', run: 'github.pr.arm' }, { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 }] };
+  const { db, run } = board(flow);
+  const prompts = [];
+  const engine = { runbooks: { build: flow }, rules, code, waits,
+    adapters: { tracker: local({ db }), github: hub, agent: { run: async ({ instructions }) => { prompts.push(instructions.join('\n')); return { status: 'done', result: 'fixed the lint', prKind: 'fix' }; } } } };
+  const res = await drive(db, run, engine);
+  assert.equal(prompts.length, 1, 'the build only: no fix round for a check red on main');
+  assert.ok(calls.some(c => c.startsWith('gh pr merge 94 --auto')), 'the merge is armed');
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(db.tickets().filter(t => t.parent === 'FIXES' || /^Fix the engine fault/.test(t.title ?? '')).length, 0, 'no engine fix filed');
+  assert.equal(db.entries('S-1', 'question').length, 0, 'no question to the owner');
+});
+
+test('a failing check counts when main is green, still running or holds no run of it', async () => {
+  const view = main => {
+    const gh = async (cmd, args) => {
+      const line = [cmd, ...args].join(' ');
+      if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+      if (line.includes('commits/main/check-runs')) return JSON.stringify({ check_runs: main });
+      if (line.startsWith('gh pr view')) return JSON.stringify({ state: 'OPEN', baseRefName: 'main', statusCheckRollup: [{ __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' }] });
+      return '';
+    };
+    return github({ repo: 'o/r', run: gh, guard: rateGuard() });
+  };
+  for (const [name, main] of [['green on main', [{ id: 1, name: 'lint', status: 'completed', conclusion: 'success' }]],
+    ['running on main', [{ id: 1, name: 'lint', status: 'in_progress', conclusion: null }]],
+    ['no run on main', [{ id: 1, name: 'other', status: 'completed', conclusion: 'failure' }]],
+    ['an older red run, a newer green one', [{ id: 1, name: 'lint', status: 'completed', conclusion: 'failure' }, { id: 2, name: 'lint', status: 'completed', conclusion: 'success' }]]]) {
+    assert.deepEqual((await view(main).pr(3)).checks.failing, ['lint'], name);
+    assert.deepEqual((await view(main).checks(3)).failing, ['lint'], name);
+  }
+  assert.deepEqual((await view([{ id: 2, name: 'lint', status: 'completed', conclusion: 'failure' }, { id: 1, name: 'lint', status: 'completed', conclusion: 'success' }]).checks(3)).failing, [], 'newest run on main red');
+});
