@@ -1,0 +1,1 @@
+The saver commit of a job stopped at its time limit on the other machine is now made as the board there too when that machine's environment names another git identity: the identity now goes in through the git environment, which outranks the one that was given as config, so main's test, its release and the saved edits no longer fail on such a machine.
