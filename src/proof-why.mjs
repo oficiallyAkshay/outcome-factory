@@ -21,7 +21,7 @@ import { meets, valueOf, sourceText, withEngine } from './proof-typed.mjs';
 import { raise } from './questions.mjs';
 import { faultOf } from './stage.mjs';
 import { recheckOn } from './proof-look.mjs';
-import { spent, triggerOf } from './proof-schedule.mjs';
+import { spent, triggerOf, nextClock, MAX_GAP } from './proof-schedule.mjs';
 
 export const WHY_INDEX = 'index/proof-why.md';
 export const PICKS = ['not-yet', 'work', 'unread', 'wrong'];
@@ -55,13 +55,18 @@ export function redOf(db, outcome, got) {
     if (!c || !l.proof || l.state === 'met' || l.mark?.state === 'met' || l.mark?.state === 'locked') continue;
     const from = l.mark?.from ?? null, ins = db.checkIns(outcome, l.line);
     const values = ins.filter(x => (from == null || x.made > from) && x.unread !== true && x.value != null), hit = x => meets(l.proof.target, valueOf(l.proof.target, x.value));
-    const broke = c.unread !== true && values.length > 1 && !hit(values.at(-1)) && hit(values.at(-2));
+    const clock = triggerOf(l)?.clock, every = clock ? nextClock({ ...clock, at: null }, 0) : 0;
+    // A clock proof is compared over its own interval, so the extra readings between (MAX_GAP) neither hide a break nor make one.
+    const before = every > MAX_GAP ? values.filter(x => x.made <= values.at(-1)?.made - every * 0.9).at(-1) : values.at(-2);
+    const broke = c.unread !== true && values.length > 1 && !hit(values.at(-1)) && !!before && hit(before);
     const missed = c.unread !== true && c.value != null && !hit(c) && spent(db, outcome, l);
-    const never = c.unread !== true && c.value != null && !!triggerOf(l)?.clock && values.length >= NEVER_MET && !values.some(hit) && !openProofTicket(db, outcome, l);
+    // Extra readings do not bring "never met" forward: the misses must span the intervals the proof names.
+    const never = c.unread !== true && c.value != null && !!clock && values.length >= NEVER_MET && values.at(-1).made - values[0].made >= (NEVER_MET - 1) * every * 0.9
+      && !values.some(hit) && !openProofTicket(db, outcome, l);
     const state = l.mark?.state === 'not met' ? 'not met' : c.unread === true ? 'unread' : broke ? 'broke' : missed ? 'missed' : never ? 'never met' : null;
     if (!state) continue;
     out.push({ line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, state,
-      reason: state === 'unread' ? c.reason ?? 'the source could not be read' : state === 'broke' ? `the check-in gave ${values.at(-1).value} after the one before met the target`
+      reason: state === 'unread' ? c.reason ?? 'the source could not be read' : state === 'broke' ? `the check-in gave ${values.at(-1).value} after an earlier one met the target`
         : state === 'missed' ? `the check-in gave ${c.value}, which misses the target, and its trigger ("proof met" of ${l.proof.trigger.line}) cannot come again`
         : state === 'never met' ? `the last ${NEVER_MET} check-ins gave ${values.slice(-NEVER_MET).map(x => x.value).join(', ')}, and no check-in has met the target` : l.mark.reason,
       source: sourceText(l.proof), proof: l.proof,

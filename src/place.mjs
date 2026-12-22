@@ -24,10 +24,19 @@ export function cells(db) {
   return { remote: working.filter(r => far.has(r.id) && !on(r)), burst: working.filter(r => far.has(r.id) && on(r)), local: working.filter(r => !far.has(r.id)) };
 }
 
-// May this ticket run on the other machine's kind of cell at all: no side job, not held here, its repository listed.
-const farOk = (db, ticket) => !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null;
+// The longest limit, in ms, of the agent steps a runbook holds, those of the runbooks it reaches through workflow steps included
+// (src/runner.mjs bundleOf); 0 for none. limitMs: the agent's own limit of a step (adapters/agent/cli.mjs).
+export function longestAgentMs(runbook, limitMs) {
+  if (!runbook || !limitMs) return 0;
+  const books = [runbook, ...Object.values(runbook.children ?? {})];
+  return Math.max(0, ...books.flatMap(rb => (rb.steps ?? []).filter(s => s.kind === 'agent').map(s => Number(limitMs(s)) || 0)));
+}
+
+// May this ticket run on the other machine's kind of cell at all: no side job, not held here, and no agent step longer than the
+// longest job that machine takes (that step runs here, so a far cell would be held for nothing).
+const farOk = (db, ticket, remote, longestMs) => !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null;
 // A ticket that may take a burst cell: its repository is in remoteSlots.repos (a run with no repository never does).
-export const burstOk = (db, ticket, remote) => !!remote && farOk(db, ticket) && !!ticket?.repo && remote.repos.includes(ticket.repo);
+export const burstOk = (db, ticket, remote, longestMs = 0) => !!remote && farOk(db, ticket, remote, longestMs) && !!ticket?.repo && remote.repos.includes(ticket.repo);
 
 // A burst cell that is up and holds no run, or null.
 export function freeCell(db) {
@@ -46,12 +55,12 @@ export function takeCell(db, runId) {
 
 // 'remote', 'burst', 'local', or null when no cell of the kind this ticket may take is free. A ticket whose step the other machine
 // could not run (HERE, adapters/agent/cli.mjs) stays here. A side job never takes a remote or burst cell.
-export function placeRun(db, ticket, { remote, total }) {
+export function placeRun(db, ticket, { remote, total, longestMs = 0 }) {
   if (!remote) return 'local';
   const used = cells(db);
   const down = Number(db.kv(DOWN) ?? 0) > db.now();
-  if (!down && farOk(db, ticket) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && remote.home)) && used.remote.length < limitOf(db, 'remote', remote.slots)) return 'remote';
-  if (burstOk(db, ticket, remote) && freeCell(db)) return 'burst';
+  if (!down && farOk(db, ticket, remote, longestMs) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && remote.home)) && used.remote.length < limitOf(db, 'remote', remote.slots)) return 'remote';
+  if (burstOk(db, ticket, remote, longestMs) && freeCell(db)) return 'burst';
   return used.local.length < Math.max(0, total - remote.slots) ? 'local' : null;
 }
 

@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
-import { placeRun, cellView } from '../src/place.mjs';
+import { placeRun, cellView, longestAgentMs } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { remoteCall, remoteOf, namedPictures, remoteNote, homeNote, PLACE, DOWN, HERE } from '../adapters/agent/remote.mjs';
 import { seenFaults } from '../src/seen-build.mjs';
@@ -125,6 +125,18 @@ test('placement: a listed repository takes a remote cell first, every other run 
   assert.equal(placeRun(db, db.ticket('P3'), { remote, total }), 'remote');
 });
 
+test('placement: a run whose longest agent step is longer than the other machine allows is placed local, and holds no remote cell', () => {
+  const db = open(':memory:', { now: () => 1e12 });
+  const remote = remoteOf({ cmd: ['x'], slots: 2, repos: ['priv'], timeoutMin: 120 }), total = 3;
+  db.upsertTicket({ id: 'L1', source: 'test', job: 'build', repo: 'priv' });
+  const limitMs = s => (s.timeout ?? 600) * 1000;
+  const book = mins => ({ steps: [{ id: 'a', kind: 'agent', timeout: 30 * 60 }, { id: 'c', kind: 'code', timeout: 900 * 60 }, { id: 'b', kind: 'agent', timeout: mins * 60 }] });
+  assert.equal(longestAgentMs(book(180), limitMs), 180 * 60_000, 'a code step does not count');
+  assert.equal(longestAgentMs({ steps: [{ id: 'w', kind: 'workflow', workflow: 'child' }], children: { child: book(150) } }, limitMs), 150 * 60_000, 'a reached runbook counts');
+  assert.equal(placeRun(db, db.ticket('L1'), { remote, total, longestMs: longestAgentMs(book(180), limitMs) }), 'local', 'a 180-minute step: the run is placed local');
+  assert.equal(placeRun(db, db.ticket('L1'), { remote, total, longestMs: longestAgentMs(book(60), limitMs) }), 'remote', 'a 60-minute step still goes there');
+});
+
 test('the command gets the job without the job tag, the answer comes back, and each kind of end is told apart', async () => {
   const w = world();
   sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
@@ -198,6 +210,20 @@ test('a run placed there: the ticket branch goes out first, the step runs throug
     assert.equal(JSON.parse(w.said()[0].slice(4)).repo, 'origin', 'the repository is named by the last part of its remote address');
     assert.equal(realpathSync(JSON.parse(w.said()[0].slice(4)).cwd), realpathSync(dir), 'the command starts in the run worktree');
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the run keeps its place for its next step');
+  } finally { rig.done(); }
+});
+
+test('a step longer than the other machine allows runs here in the run worktree; a shorter one goes there with its own limit', async () => {
+  const w = world(), rig = agentRig(w, 'ok');
+  try {
+    const out = await rig.agent.run({ db: rig.db, run: 'T-1#1', step: { id: 's1', timeout: 180 * 60 }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    assert.equal(out.result, 'ran here');
+    assert.deepEqual(w.said(), [], 'a 180-minute step: the command is not called (timeoutMin 120)');
+    assert.equal(rig.here.length, 1, 'the agent runs on this machine');
+    const far = await rig.agent.run({ db: rig.db, run: 'T-1#1', step: { id: 's2', timeout: 60 * 60 }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    assert.equal(far.result, 'added made-there.txt');
+    assert.equal(JSON.parse(w.said()[0].slice(4)).timeout, '60', 'a 60-minute step goes there with --timeout 60');
+    assert.equal(rig.here.length, 1, 'and no agent ran here for it');
   } finally { rig.done(); }
 });
 
