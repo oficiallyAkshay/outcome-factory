@@ -158,3 +158,23 @@ test('init and install leave a new factory with exactly one catch-all workstream
   const r = await install(src, { home: tmp('of-home-'), run: okRun, service: false });
   one(loadConfig(r.config).lanes);
 });
+
+test('doctor takes the gh sign-in for GitHub Issues with no GITHUB_TOKEN, and checks the repository is reachable and private', async () => {
+  const src = configRepo();
+  const file = join(src, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), adapters: { tracker: { kind: 'github-issues', repo: 'o/r' } } }));
+  const runWith = visibility => async (cmd, args) => (cmd === 'gh' && args[0] === 'repo' ? (visibility ? JSON.stringify({ visibility }) : Promise.reject(new Error('not found')))
+    : cmd === 'gh' && args.join(' ') === 'auth token' ? 'gho_madeUpToken\n' : okRun(cmd, args));
+  const at = async visibility => Object.fromEntries((await doctor(file, { run: runWith(visibility), env: { PATH: '/bin' }, node: '22.13.0', ...here })).lines.map(l => [l.name, l]));
+  const priv = await at('PRIVATE');
+  assert.deepEqual([priv['tracker key'].ok, priv['tracker key'].detail], [true, 'GITHUB_TOKEN not set: the gh sign-in is used']);
+  assert.deepEqual([priv['tracker repo'].ok, priv['tracker repo'].detail], [true, 'o/r is private']);
+  const pub = await at('PUBLIC');
+  assert.deepEqual([pub['tracker repo'].ok, pub['tracker repo'].detail], [false, 'o/r is public']);
+  assert.match(pub['tracker repo'].fix, /private/);
+  const gone = await at(null);
+  assert.deepEqual([gone['tracker repo'].ok, gone['tracker repo'].detail], [false, 'o/r cannot be reached']);
+  const none = await doctor(file, { run: async (cmd, args) => (cmd === 'gh' && args[0] !== 'auth' ? Promise.reject(new Error('no')) : cmd === 'gh' && args[1] === 'token' ? Promise.reject(new Error('no')) : okRun(cmd, args)), env: { PATH: '/bin' }, node: '22.13.0', ...here });
+  const key = none.lines.find(l => l.name === 'tracker key');
+  assert.deepEqual([key.ok, key.detail], [false, 'GITHUB_TOKEN not found and gh is not signed in']);
+});

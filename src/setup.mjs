@@ -112,9 +112,18 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   if (!tracker || tracker.kind === 'local') line('tracker key', true, 'local board: tickets live in the work database');
   else {
     const name = tracker.kind === 'github-issues' ? 'GITHUB_TOKEN' : `${tracker.kind.toUpperCase()}_API_KEY`;
-    let key = tracker.apiKey;
-    key ||= env[name];
-    line('tracker key', !!key, key ? `${name} found` : `${name} not found`, `export ${name}`);
+    const key = tracker.apiKey || env[name];
+    if (tracker.kind !== 'github-issues') line('tracker key', !!key, key ? `${name} found` : `${name} not found`, `export ${name}`);
+    else {
+      // GitHub Issues: with no key the adapter uses the gh sign-in. The issues hold the work, so the repository must be private.
+      let gh = '';
+      if (!key) try { gh = String(await run('gh', ['auth', 'token'])).trim(); } catch {}
+      line('tracker key', !!(key || gh), key ? `${name} found` : gh ? `${name} not set: the gh sign-in is used` : `${name} not found and gh is not signed in`, `run: gh auth login, or export ${name}`);
+      let seen = null;
+      try { seen = JSON.parse(await run('gh', ['repo', 'view', tracker.repo, '--json', 'visibility'])).visibility; } catch {}
+      line('tracker repo', seen === 'PRIVATE', !seen ? `${tracker.repo} cannot be reached` : `${tracker.repo} is ${seen.toLowerCase()}`,
+        !seen ? `check the name in adapters.tracker.repo and that the gh sign-in can read it` : `make ${tracker.repo} private: its issues hold your work`);
+    }
   }
 
   if (cfgError) line('config', false, cfgError, `fix ${configPath}; the README next to it explains each field`);

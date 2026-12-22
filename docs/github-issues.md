@@ -4,8 +4,9 @@ The engine can use one GitHub repository's issues as its tickets. The adapter is
 
 ## Set it up
 
-1. Make a token that can read and write issues of the repository: a fine-grained token with **Issues: read and
-   write** on that repository. The engine reads it from `GITHUB_TOKEN`, or from `apiKey` in the config.
+1. Sign in to the GitHub CLI (`gh auth login`): with no other key, the engine uses its token. To use another token,
+   make one that can read and write issues of the repository (a fine-grained token with **Issues: read and write**)
+   and put it in `GITHUB_TOKEN`, or in `apiKey` in the config. Keep the repository private: its issues hold your work.
 2. Put the tracker in the config:
 
    ```json
@@ -16,8 +17,9 @@ The engine can use one GitHub repository's issues as its tickets. The adapter is
 
    `repo` is the repository that holds the issues. `team` is the ticket id prefix: issue 12 is ticket `GH-12`
    (default `GH`). `readyLabel` names the start label (default `for-of`). `teamRepos` (`{ "GH": "app" }`) names the
-   repository a ticket with no `repo:` label is built in.
-3. Run `outcome-factory doctor`. The `tracker key` line says whether the token is found.
+   repository a ticket with no `repo:` label is built in; with one repository in `adapters.repos`, it is that one.
+3. Run `outcome-factory doctor`. The `tracker key` line says which sign-in is used. The `tracker repo` line says
+   whether the repository can be reached and is private.
 
 ## How issues map to tickets
 
