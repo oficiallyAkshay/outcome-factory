@@ -5,6 +5,8 @@
 //    waits on it. No question.
 //  - rebase: the pull request branch cannot be brought up to date, or still conflicts after its resolve rounds. The fix is known: the build is sent back
 //    once with the rebase and the cause named. A repeat is an engine cause.
+//  - rebase, too: GitHub cannot rebase-merge the branch (it holds a merge commit) and the repository allows no squash merge. The build
+//    is sent back once to make the branch one commit on top of main. A repeat asks the owner, with the cause named.
 //  - engine, too: a pull request's checks that still fail after the build's fix rounds, each sent with the failing log (OSS-3372:
 //    the answer to a failed check is always to retry, never "Try again or drop it").
 //  - engine, too: a private word the build kept after its send-backs (src/questions.mjs cleared): a private word never goes out.
@@ -18,10 +20,13 @@ import { planWait, applyMove } from './wait-link.mjs';
 import { inNoStream } from './router.mjs';
 import { WORD_TRIES, WORDS_KEPT } from './questions.mjs';
 import { ended, isOpenOutcome } from './board-facts.mjs';
+import { NO_REBASE_TEXT } from './error-kind.mjs';
 
 // A branch the host cannot bring up to date, or a pull request that still conflicts after its resolve rounds (src/runner.mjs CONFLICT_ROUNDS).
 const UPDATE_CONFLICT = /cannot update (?:the )?(?:pr|pull request) branch due to conflicts|^merge conflict on pull request \d+/i;
 const SENT_BACK = /^([a-z][\w-]*):(.+)$/;
+// The key of the one send-back a run gets for a branch GitHub cannot rebase, whichever merge step (arm or wait) met the refusal.
+export const noRebaseKey = run => `diagnosed:${run}:no-rebase`;
 const CHECKS_FAILED = /^checks failed on pull request \d+/i;
 const WORDS_KEPT_ERROR = `outbound screen refused: ${WORDS_KEPT}`;
 
@@ -84,6 +89,12 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
     return { where: 'engine', kind: 'checks-failed', cause: `The pull request's checks ${why}: ${text.slice(0, 300)}. The build does not get its branch to green checks.` };
   }
   if (text.startsWith(WORDS_KEPT_ERROR)) return { where: 'engine', kind: 'private-words', cause: `The build was sent each private word back ${WORD_TRIES} times in this run, with its file and the word, and the change still holds one: ${text.slice(text.indexOf('\n') + 1).replace(/\s+/g, ' ').trim().slice(0, 300)}. The runbook or the word screen does not get the build to a clean change, and a private word is never sent out.` };
+  if (NO_REBASE_TEXT.test(text)) {
+    const refused = `GitHub cannot rebase the pull request branch onto main (it holds a merge commit), and the repository allows no squash merge: ${text.slice(0, 300)}`;
+    return db.entrySeq(noRebaseKey(run))
+      ? { where: 'owner', kind: 'no-rebase', cause: `${refused}. The build was sent back once to make the branch one commit on top of main, and GitHub still refuses the merge.` }
+      : { where: 'rebase', kind: 'no-rebase', cause: refused };
+  }
   if (UPDATE_CONFLICT.test(text)) return { where: 'rebase', kind: 'update-conflict', cause: `The pull request branch cannot be brought up to date with main because it conflicts: ${text.slice(0, 300)}` };
   return null;
 }

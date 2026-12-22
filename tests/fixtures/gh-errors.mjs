@@ -12,4 +12,6 @@ export const GH = {
   // A conflict, and a race with another merge.
   notMergeable: () => gh('X Pull request o/r#33 is not mergeable: the merge commit cannot be cleanly created.'),
   baseModified: () => gh('GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)'),
+  // A rebase merge of a branch that holds a merge commit (live, 2026-12-22).
+  noRebase: () => gh("GraphQL: This branch can't be rebased (mergePullRequest)"),
 };

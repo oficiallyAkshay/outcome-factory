@@ -266,6 +266,26 @@ test('a branch that cannot update for conflicts goes back to the build to rebase
   assert.equal(fix.parent, 'O-1');
 });
 
+test('a branch GitHub cannot rebase goes back to the build once to be one commit on main; a second refusal asks the owner', async () => {
+  const db = board();
+  const run = start(db, 'R-1');
+  const told = [];
+  const agent = { run: async ({ instructions }) => { told.push(instructions); return { status: 'done', result: 'ok' }; } };
+  const waits = { merged: () => { throw Object.assign(new Error("gh exited 1: GraphQL: This branch can't be rebased (mergePullRequest)"), { kind: 'refused', noRebase: true }); } };
+  const engine = { runbooks: { build }, rules, waits, adapters: { tracker: local({ db }), agent } };
+  const first = await executeRun(db, run, engine);
+  assert.equal(first.redo, 'make', JSON.stringify(first));
+  assert.equal(db.openQuestion('R-1'), null, 'no question on the first refusal');
+  again(db, run);
+  await executeRun(db, run, engine);
+  assert.ok(told.at(-1).some(i => /Cause: GitHub cannot rebase.*one commit on top of the newest main.*git reset --soft origin\/main/s.test(i)), 'the build is told the cause and the one-commit fix');
+  const q = db.openQuestion('R-1');
+  assert.notEqual(q, null, 'the second refusal asks the owner');
+  assert.match(q.body.body, /sent back once to make the branch one commit on top of main, and GitHub still refuses the merge/);
+  assert.equal(fixesUnder(db, 'O-1').length, 0, 'no engine fix');
+  assert.equal(told.length, 2, 'sent back once only');
+});
+
 test('with no HOME configured, no engine fix is filed on the user\'s board: it asks', async () => {
   const db = board();
   const run = start(db, 'N-0');
