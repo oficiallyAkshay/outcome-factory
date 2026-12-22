@@ -27,6 +27,8 @@ A cell is a copy of one Railway service, the cell service (`burst.railway.servic
 
 A copy that gets no address or no code is removed. The engine never deletes the cell service itself: a cell record that names it is dropped on the next tick, and no run takes it.
 
+A cell runs one job at a time, and the job runner's cancel does not reach a cell. So when the engine stops a step on a cell (a cancelled run, a step past its limit), or the run ends while its job still runs there, the cell takes no new run and stops on the next tick. Railway's removal ends the job, and a new cell starts when a ticket waits for one.
+
 ## What a cell costs
 
 Railway bills what an instance uses, each minute: $0.000463 for one vCPU and $0.000231 for one GB of memory (Railway's pricing page, read 2026-12-22). The cell service is held to 2 vCPU and 4 GB, and each copy takes that size, so a cell at full use costs $0.111 an hour. `dollarsPerCellHour` is 0.11.

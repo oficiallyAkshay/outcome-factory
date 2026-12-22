@@ -11,6 +11,8 @@ import { placeRun, cellView, longestAgentMs } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { remoteCall, remoteOf, remoteNote, homeNote, PLACE, DOWN, HERE, FAILS_IN_ROW, STAYS } from '../adapters/agent/remote.mjs';
 import { farFailed, OUT } from '../adapters/agent/cells.mjs';
+import { CELL, JOB } from '../src/burst.mjs';
+import { freeCell } from '../src/place.mjs';
 import { seenFaults } from '../src/seen-build.mjs';
 import { pictured } from '../src/pictures.mjs';
 import { remember, forget, MASK } from '../src/secrets.mjs';
@@ -458,6 +460,35 @@ test('a job there that made no commit and says so ends done: the branch did not 
     assert.equal(out.status, 'done');
     assert.equal(out.commit, null);
   } finally { rig.done(); }
+});
+
+test('a step on a burst cell that is stopped here leaves that cell unused, since its job may still run there; a step that ends there frees it', async () => {
+  const w = world(), rig = agentRig(w, 'hang');
+  try {
+    const cell = { id: 'cell-1', state: 'up', url: 'https://cell-1.example.invalid', startedAt: 1, upAt: 1, idleSince: null, run: 'T-1#1' };
+    rig.db.kv(`${CELL}cell-1`, JSON.stringify(cell));
+    rig.db.kv(`${PLACE}T-1#1`, 'burst:cell-1');
+    const stop = new AbortController();
+    const going = rig.agent.run({ db: rig.db, run: 'T-1#1', step: { id: 's1' }, ticket: rig.db.ticket('T-1'), outputs: {}, signal: stop.signal }).catch(e => e);
+    assert.ok(await until(() => w.said().some(l => l.startsWith('run '))), w.said().join('\n'));
+    const open = rig.db.kv(`${JOB}cell-1`);
+    stop.abort();
+    assert.equal(open, 'T-1#1', 'the job is open on the cell while the call runs');
+    assert.equal((await going).aborted, true);
+    // The job runner's cancel reaches only the production host: the cell still runs the job, so it takes no new run.
+    assert.equal(JSON.parse(rig.db.kv(`${CELL}cell-1`)).state, 'dead');
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), null, 'the run is placed again');
+    assert.equal(freeCell(rig.db), null);
+  } finally { rig.done(); }
+  // A job that ends there with an answer closes its mark: the cell is free for the next run.
+  const w2 = world(), ok = agentRig(w2, 'ok');
+  try {
+    ok.db.kv(`${CELL}cell-2`, JSON.stringify({ id: 'cell-2', state: 'up', url: 'https://cell-2.example.invalid', startedAt: 1, upAt: 1, idleSince: null, run: 'T-1#1' }));
+    ok.db.kv(`${PLACE}T-1#1`, 'burst:cell-2');
+    assert.equal((await ok.go()).status, 'done');
+    assert.equal(ok.db.kv(`${JOB}cell-2`), null);
+    assert.equal(JSON.parse(ok.db.kv(`${CELL}cell-2`)).state, 'up');
+  } finally { ok.done(); }
 });
 
 test('a job the other machine does not take: the run loses its place, placements hold, and the step waits as a fault that charges no try', async () => {

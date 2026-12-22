@@ -1,0 +1,1 @@
+A burst cell whose job was stopped here no longer takes the next run. Before, the job kept running on the cell, the next job there was refused as "at capacity", and the engine stopped the cell as one that "did not take the job". Now that cell stops on the next tick, which ends the job, and a new cell starts on demand.
