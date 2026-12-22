@@ -121,7 +121,12 @@ test('remote slots are off without a command or with 0 slots, and the settings g
   assert.equal(remoteOf(undefined), null);
   assert.equal(remoteOf({ cmd: ['x'], slots: 0 }), null);
   assert.equal(remoteOf({ cmd: [], slots: 2 }), null);
-  assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300, guard: { loadPerCore: 1.5, freeRatio: 0.1 } });
+  assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300, steps: true, guard: { loadPerCore: 1.5, freeRatio: 0.1 } });
+  assert.equal(remoteOf({ cmd: ['/opt/bin/runner'], slots: 1 }).steps, true, 'a job runner gets live steps with no setting');
+  assert.equal(remoteOf({ cmd: ['/opt/bin/runner'], slots: 1, steps: false }).steps, undefined, 'steps: false turns them off');
+  assert.equal(remoteOf({ cmd: ['/opt/bin/poolshark', 'x'], slots: 1 }).steps, undefined, 'poolshark does not take --steps: off by default');
+  assert.equal(remoteOf({ cmd: ['node', 'x'], slots: 1 }).steps, true);
+  assert.equal(remoteOf({ cmd: ['poolshark.mjs'], slots: 1, steps: true }).steps, true, 'steps: true turns them on for it too');
 });
 
 test('placement: a listed repository takes a remote cell first, every other run needs a free local cell, and a full kind waits', () => {
@@ -179,8 +184,8 @@ test('the command gets the job without the job tag, the answer comes back, and e
   assert.equal((await remoteCall({ ...base, timeoutMs: 9 * 3_600_000, timeoutMin: 120, model: 'm1', env: w.env('ok') }), JSON.parse(w.said().at(-1).slice(4)).timeout), '120', 'the step limit is cut to the most the other machine allows');
 });
 
-test('step lines reach the card: with the steps setting each one is the run\'s live act, in order', async () => {
-  const w = world(), rig = agentRig(w, 'ok', undefined, undefined, { steps: true });
+test('step lines reach the card: by default each one is the run\'s live act, in order', async () => {
+  const w = world(), rig = agentRig(w, 'ok');
   const acts = [], note = rig.db.noteAct;
   rig.db.noteAct = (id, text) => { acts.push(text); note(id, text); };
   try {
@@ -191,8 +196,8 @@ test('step lines reach the card: with the steps setting each one is the run\'s l
   } finally { rig.done(); }
 });
 
-test('without the steps setting the command gets no --steps, and no step line is read', async () => {
-  const w = world(), rig = agentRig(w, 'ok');
+test('with steps: false the command gets no --steps, and no step line is read', async () => {
+  const w = world(), rig = agentRig(w, 'ok', undefined, undefined, { steps: false });
   const acts = [], note = rig.db.noteAct;
   rig.db.noteAct = (id, text) => { acts.push(text); note(id, text); };
   try {
