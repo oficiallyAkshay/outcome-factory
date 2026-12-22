@@ -11,7 +11,9 @@ import { proofFaults, faultText } from './proof-typed.mjs';
 import { holdsNoWork } from './stage.mjs';
 
 const DAY = 86_400_000;
-export const RESULTS = ['met', 'wait', 'not met'];
+// waived and dropped: the owner's earlier answer settles the line with no check (ownerAnswerFaults); the line is stored met with `settled`.
+export const SETTLED = ['waived', 'dropped'];
+export const RESULTS = ['met', 'wait', 'not met', ...SETTLED];
 export const WATCH_MORE = 'Watch 30 more days', WATCH_STOP = 'Stop watching', WATCH_KEEP = 'Keep watching';
 export const FIX_IT = 'Fix it', SKIP = 'Skip';
 // The role of a revert ticket: it merges without the owner's yes (src/steps.mjs ownerYes; owner, 2026-12-11).
@@ -42,6 +44,8 @@ export function shapeFaults(r, count = Infinity, lines = [], { machines } = {}) 
     if (l?.afterRow !== undefined && !lines.find(x => x.line === l?.line)?.after) { const why = typeof l.afterRow === 'string' || Array.isArray(l.afterRow) ? afterFault(lines, l.line, l.afterRow) : 'it is not text'; if (why) out.push(`${at} has an "afterRow" that cannot be written: ${why}`); }
     if (l?.result === undefined) { out.push(`${at} has no "result": give met, wait or not met`); continue; }
     if (!RESULTS.includes(l.result)) { out.push(`${at} has "result" ${JSON.stringify(l.result)}: give met, wait or not met`); continue; }
+    if (SETTLED.includes(l.result) && !(typeof l.answer?.ticket === 'string' && l.answer.ticket && Number.isInteger(l.answer.round)))
+      out.push(`${at} is ${l.result} with no "answer": give {"ticket":"<id>","round":<n>}, the owner's answer that ${l.result === 'waived' ? 'waived its check' : 'dropped it'}`);
     if (l.result !== 'wait') continue;
     if (!(typeof l.next === 'number' && l.next > 0)) out.push(`${at} waits with no "next": the minutes until the next look`);
     if (l.value == null || l.value === '') out.push(`${at} waits with no "value": what you measured now`);
@@ -527,6 +531,10 @@ export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new 
       const state = states.get(l.line)?.state === 'met' ? 'met' : stored.due == null ? (stored.state === 'open' ? 'wait' : stored.state) : 'wait';
       return { line: l.line, state, value: stored.value ?? null, evidence: stored.evidence ?? null, method: stored.method ?? null, waits: stored.waits ?? null, next: null, wake: null };
     }
+    if (SETTLED.includes(l.result)) {
+      const { ticket, round } = l.answer;
+      return { line: l.line, state: 'met', value: l.result, evidence: `${l.result === 'waived' ? 'Waived' : 'Dropped'} by the owner's answer on ${ticket}, round ${round}${l.evidence ? `: ${l.evidence}` : ''}`, method: null, waits: null, settled: { kind: l.result, ticket, round } };
+    }
     const state = l.result;
     const row = { line: l.line, state, value: l.value, evidence: l.evidence, method: typeof l.method === 'string' ? l.method : null, waits: l.waits ?? null };
     if (state !== 'wait') return row;
@@ -688,4 +696,25 @@ export function missedDue(db, now = db.now(), policy = DEFAULT_POLICY, resumed =
     if (d && !db.entrySeq(missedKey(id, d.last)) && !db.openQuestion(id)) due.push(d.late + 1);
   }
   return due.length ? Math.min(...due) : null;
+}
+
+// The owner's answers on an outcome and on every ticket under it, each { ticket, round, asked, said }, oldest ticket first. An answer
+// the engine decided for him (src/questions.mjs decide, which writes a decision entry) is no answer of his and is left out.
+export function ownerAnswers(db, outcome) {
+  const tree = [outcome];
+  for (let i = 0; i < tree.length; i++) tree.push(...db.children(tree[i]).map(c => c.id).filter(c => !tree.includes(c)));
+  return tree.flatMap(id => {
+    const decided = new Set(db.entries(id, 'decision').map(d => d.round)), questions = db.entries(id, 'question');
+    return db.entries(id, 'answer').filter(a => !decided.has(a.round)).map(a => ({ ticket: id, round: a.round,
+      asked: String(questions.findLast(q => q.round === a.round)?.body?.text ?? '').slice(0, 300), said: [a.body?.choice, a.body?.text].filter(Boolean).join(': ').slice(0, 600) }));
+  });
+}
+
+// The faults of a review's waived and dropped lines, one plain sentence each: each names an answer, { ticket, round }, of the owner
+// on this outcome or on a ticket under it (ownerAnswers). An answer that does not exist, or that the engine gave, is refused.
+export function ownerAnswerFaults(db, outcome, lines = []) {
+  const settled = lines.filter(l => SETTLED.includes(l?.result));
+  const his = settled.length ? ownerAnswers(db, outcome) : [];
+  return settled.filter(l => !his.some(a => a.ticket === l.answer.ticket && a.round === l.answer.round))
+    .map(l => `line ${l.line} is ${l.result} on an answer on ${l.answer.ticket}, round ${l.answer.round}, that is no answer of the owner on this outcome or a ticket under it`);
 }
