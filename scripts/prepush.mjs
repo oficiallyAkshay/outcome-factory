@@ -7,6 +7,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { kindFault } from './pr-kind.mjs';
+import { runTests } from './test.mjs';
 
 const CODE = /^(src|adapters|bin)\/.+\.mjs$/;
 const ENGINE = /^(src|adapters|bin|template|schemas)\/|^package\.json$/;
@@ -42,7 +43,7 @@ function prBody() {
   try { return execFileSync('gh', ['pr', 'view', '--json', 'body', '-q', '.body'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; }
 }
 
-function main() {
+async function main() {
   const run = args => spawnSync(process.execPath, args, { stdio: 'inherit' }).status ?? 1;
   if (run(['scripts/leak-scan.mjs'])) process.exit(1);
   const body = prBody();
@@ -53,7 +54,7 @@ function main() {
   const picked = pickTests(changedFiles(), testFiles, f => readFileSync(f, 'utf8'));
   if (!picked.length) { console.log('prepush: no engine change, no tests to run'); return; }
   console.log(`prepush: ${picked.length} of ${testFiles.length} test files`);
-  process.exit(run(['--no-warnings', '--test', ...picked]));
+  process.exit(await runTests(picked));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
