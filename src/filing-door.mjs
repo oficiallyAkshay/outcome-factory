@@ -134,7 +134,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   // A plan ticket that waits on an open ticket under another outcome is refused: the outcomes link instead (src/ring.mjs crossingOf).
   const every = [...db.tickets().filter(x => x.id !== outcome.id), outcome, ...tickets], crossing = (w, b) => crossingOf(every, w, b, x => x.id === outcome.id);
   // Into an open outcome: its own filing faults are not this plan's, so only the faults of the plan's tickets count.
-  const all = checkFiling(outcome, home ? [...db.children(home.id), ...tickets] : tickets, { streamOf, repos, labels, team, crossing, home: fixHome });
+  const all = checkFiling(outcome, home ? [...db.children(home.id), ...tickets] : tickets, { streamOf, repos, labels, team, crossing, home: fixHome, board: every });
   const mine = new Set(tickets.map(t => t.id));
   const checked = home ? { faults: all.faults.filter(f => mine.has(f.ticket)), notes: all.notes.filter(n => mine.has(n.ticket)) } : all;
   // The fates: each named fate names an open outcome; another open outcome of the work stream with none is kept (defaulted).
