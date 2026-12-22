@@ -1,0 +1,1 @@
+Remote slots: a run with no repository of its own (an outcome's review) can go to the other machine too. `adapters.agent.remoteSlots.home` names one repository of `adapters.repos`; such a run then takes a remote cell while one is free, works there in a checkout of that repository's default branch and pushes nothing. Without the setting such a run stays local.
