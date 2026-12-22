@@ -11,6 +11,7 @@ import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
+import { stayHere } from '../adapters/agent/cells.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault, isTrackerLimit } from './error-kind.mjs';
@@ -199,7 +200,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A conflict is routine build work, never the owner's (OSS-3451): it has its own CONFLICT_ROUNDS resolve rounds, apart from
         // the check redos, so a run that spent its check redos still resolves a conflict with main.
         if ((e?.conflict || e?.checksFailed) && step.onConflict) {
-          const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head, conflict: !!e.conflict,
+          const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head, conflict: !!e.conflict, rewrites: !!e.conflict,
             // The checks text names the failing tests when the logs showed them. A fix round runs those and the tests of the
             // files it changes, never the full suite: on a developer machine the local full run was a main source of heat, and
             // the required CI check runs the whole suite on the push (owner, 2026-12-07; supersedes the full-suite rule of 2026-12-10).
@@ -780,7 +781,11 @@ function failStep(db, run, sid, e, classes) {
 // fault: the kind of a shape fault a code step sends back for (faultKey). Each kind has its own maxRedo, so a review that fixed one
 // fault is sent back once more for a different one, not held for the owner (OSS-2423, 2026-12-12); all kinds together stop at three times
 // maxRedo. A redo with no fault counts toward every kind.
-function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner, fault = null, conflict = false }) {
+// rewrites: the instruction makes the build rewrite its branch (a rebase on main, one commit on top of main), which needs a force
+// push. A run placed on the other machine stays here from then on (adapters/agent/cells.mjs stayHere): the job service there refuses
+// every force push, so the step could never end there (live, 2026-12-22: four tries of one build, each a whole job lost). The
+// instruction keeps the mark, so a new run that takes it is placed here too (src/place.mjs rewriteDue).
+function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner, fault = null, conflict = false, rewrites = false }) {
   const target = runbook.steps.findIndex(s => s.id === to);
   const made = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`));
   const redos = made.length;
@@ -792,8 +797,9 @@ function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head,
   // The instruction and every step reset are one transaction: a cut part-way (a lost claim, SQLITE_BUSY, a crash)
   // leaves no redo at all, never a reset agent step with the push and pull request steps still done.
   db.tx(() => {
-    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}), ...(conflict ? { conflict } : {}), ...(fault ? { fault, ...sessionOf(db, ticket.id, run, to) } : {}) } });
+    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}), ...(conflict ? { conflict } : {}), ...(rewrites ? { rewrites } : {}), ...(fault ? { fault, ...sessionOf(db, ticket.id, run, to) } : {}) } });
     for (const s of runbook.steps.slice(target)) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
+    if (rewrites) stayHere(db, run);
   });
   return { state: 'waiting', step: sid, redo: to };
 }
@@ -809,7 +815,7 @@ async function actOn(db, { ticket, run, sid, error, runbook, found }, adapters, 
   if (found.where === 'rebase') {
     const step = runbook.steps.find(s => `${runbook.id}/${s.id}` === sid);
     const to = step && (step.onConflict ?? runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent')?.id);
-    const back = to && redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, owner: found.kind === 'no-rebase' ? (found.owner ?? noRebaseKey(run)) : `diagnosed:${run}:${sid}:${found.kind}`,
+    const back = to && redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, rewrites: true, owner: found.kind === 'no-rebase' ? (found.owner ?? noRebaseKey(run)) : `diagnosed:${run}:${sid}:${found.kind}`,
       text: found.kind === 'no-rebase' ? `The step "${step.id}" broke. Cause: ${found.cause}. ${ONE_COMMIT} ${SCOPED_TESTS} Fix what fails before you push.`
         : `The step "${step.id}" broke. Cause: ${found.cause}. Fetch origin, rebase this branch on origin/main and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.` });
     if (back) return back;

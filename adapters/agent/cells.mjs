@@ -1,10 +1,22 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
-import { PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW } from './remote.mjs';
+import { PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS } from './remote.mjs';
 import { CELL, LIMIT, LOST, FAR } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
 
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
+// Is the run placed on the other machine or a burst cell now? A run that stays here (STAYS) is not.
+export const isAway = (db, id) => { const at = placeOf(db, id); return at !== null && at !== STAYS; };
+
+// The run's steps from now on run on this machine, in a local cell, and no fault of a job there places it away again: a step
+// that rewrites its branch (a rebase on main, one commit on top of main) needs a force push, and the job service on the other
+// machine refuses every one by design. A run that was never placed away keeps no record: it is local as it is.
+export function stayHere(db, runId) {
+  if (!isAway(db, runId)) return false;
+  db.kv(`${PLACE}${runId}`, STAYS);
+  db.kvDelete(`${FAR}${runId}`); // it runs here now: it counts as a local run (src/burst.mjs)
+  return true;
+}
 
 // The cell limits the owner set in the app (PUT /api/cells/limits), else the settings: remoteSlots.slots and burst.cells. Read on
 // every placement, so a change applies with no restart; a lower limit starts nothing new and lets running work finish.

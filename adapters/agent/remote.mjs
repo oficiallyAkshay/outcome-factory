@@ -21,6 +21,7 @@ import { parseResult } from './result.mjs';
 import { mask } from '../../src/secrets.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
+export const STAYS = 'here'; // place:<run id> = STAYS: the run stays on this machine for the rest of its steps, in a local cell (./cells.mjs stayHere)
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken, or its jobs keep failing alike
 export const DOWN_WHY = 'remote:down:why'; // the reason line of that hold: what the command gave for that job, or the words of the failures (GET /api/cells remoteDownReason)
 export const FAILS = 'remote:fails'; // { words, n }: the jobs that failed there in a row with the same words (./cells.mjs farFailed)

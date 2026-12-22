@@ -1,0 +1,105 @@
+// A build told to rewrite its branch (a rebase on main after a conflict, one commit on top of main) needs a force push. The job
+// service on the other machine refuses every force push by design, so that step can never end there: it runs on this machine, in a
+// local cell, and waits for one when none is free. A step that does not rewrite its branch keeps its place on the other machine.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { cellView, placeRun, rewriteDue } from '../src/place.mjs';
+import { remoteOf, PLACE, STAYS } from '../adapters/agent/remote.mjs';
+
+const remote = remoteOf({ cmd: ['runner'], slots: 2, repos: ['x'] }), total = 3; // 2 remote cells, 1 local cell
+const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] };
+const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise(r => setTimeout(r, 10)); } return false; };
+
+// The agent says where each of its steps runs, as the real adapter reads it (adapters/agent/cli.mjs): the run's place at that time.
+// `breaks`: what the merge wait throws the first time it reads each ticket's pull request.
+function rig(breaks) {
+  let t = 1000;
+  const db = open(':memory:', { now: () => ++t });
+  const ran = [], told = [], blocks = new Map(), broke = new Set(), logs = [];
+  const agent = { name: 'x', remoteSlots: remote, finish: async () => {}, async run({ run, ticket, instructions = [] }) {
+    const at = db.kv(`${PLACE}${run}`);
+    ran.push(`${ticket.id} ${at === 'remote' ? 'there' : 'here'}`);
+    told.push(...instructions);
+    if (ticket.id === 'L-1') await new Promise(ok => blocks.set(ticket.id, ok)); // holds its cell until the test lets it go
+    return { status: 'done', result: 'ok' };
+  } };
+  const waits = { merged: async ({ ticket }) => {
+    if (ticket.id === 'L-1' || broke.has(ticket.id)) return true;
+    broke.add(ticket.id);
+    throw Object.assign(new Error('the branch conflicts with main'), breaks);
+  } };
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: total }], slots: total, runbooks: { build }, adapters: { agent }, code: {}, waits, rules: {}, minFreeGb: 0, disk: () => 1e12, log: l => logs.push(l) });
+  const cellsNow = () => { const v = cellView(db, { remote, total }); return { local: v.local.filter(Boolean).map(c => c.ticket), remote: v.remote.filter(Boolean).map(c => c.ticket) }; };
+  return { db, ctl, ran, told, blocks, logs, cellsNow };
+}
+const T = (id, repo) => ({ id, source: 'test', title: id, job: 'build', intent: 'open', repo });
+
+test('a build sent back to rebase runs on this machine while the other machine has free cells, and waits for a local cell', async () => {
+  const w = rig({ conflict: true });
+  w.db.upsertTicket(T('L-1', 'other')); // a repository the other machine does not take: it holds the one local cell
+  w.db.upsertTicket(T('R-1', 'x'));
+  await w.ctl.tick();
+  assert.ok(await until(() => w.db.runsIn('waiting').some(r => r.ticket === 'R-1')), 'the conflict sends the build back');
+  const run = w.db.runsOf('R-1')[0].id;
+  assert.deepEqual(w.ran.filter(l => l.startsWith('R-1')), ['R-1 there'], 'the first build ran on the other machine');
+  assert.equal(w.db.kv(`${PLACE}${run}`), STAYS, 'the run stays here from the send-back on');
+  assert.equal(rewriteDue(w.db, 'R-1'), true);
+  // Both remote cells are free and the one local cell is taken: the build waits for the local cell.
+  await w.ctl.tick(); await w.ctl.tick();
+  assert.deepEqual(w.cellsNow(), { local: ['L-1'], remote: [] });
+  assert.equal(w.db.run(run).state, 'waiting', 'it does not go to a free remote cell');
+  assert.ok(w.logs.some(l => l.startsWith(`${run} waits for a free local cell: 1 of 1`)), w.logs.join('\n'));
+  // The local cell frees: the build runs here, with the rebase instruction.
+  w.blocks.get('L-1')();
+  assert.ok(await until(() => w.db.run(w.db.runsOf('L-1')[0].id).state === 'done'));
+  await w.ctl.tick();
+  assert.ok(await until(() => w.db.run(run).state === 'done'), w.logs.join('\n'));
+  assert.deepEqual(w.ran.filter(l => l.startsWith('R-1')), ['R-1 there', 'R-1 here']);
+  assert.ok(w.told.some(i => /rebase this branch on origin\/main/.test(i)));
+  assert.equal(rewriteDue(w.db, 'R-1'), false, 'the instruction was taken');
+  await w.ctl.settle();
+});
+
+test('a build sent back for failed checks does not rewrite its branch: it keeps its place on the other machine', async () => {
+  const w = rig({ checksFailed: true });
+  w.db.upsertTicket(T('R-1', 'x'));
+  await w.ctl.tick();
+  assert.ok(await until(() => w.db.runsIn('waiting').some(r => r.ticket === 'R-1')), 'the failed checks send the build back');
+  const run = w.db.runsOf('R-1')[0].id;
+  assert.equal(w.db.kv(`${PLACE}${run}`), 'remote');
+  assert.equal(rewriteDue(w.db, 'R-1'), false);
+  await w.ctl.tick();
+  assert.ok(await until(() => w.db.run(run).state === 'done'), w.logs.join('\n'));
+  assert.deepEqual(w.ran, ['R-1 there', 'R-1 there'], 'both builds ran on the other machine');
+  assert.ok(w.told.some(i => /checks failed/.test(i)));
+  await w.ctl.settle();
+});
+
+test('a new run of a ticket whose rebase instruction no build has taken is placed here; with it taken, on the other machine', () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('R-1', 'x'));
+  assert.equal(placeRun(db, db.ticket('R-1'), { remote, total }), 'remote');
+  db.addEntry({ ticket: 'R-1', kind: 'instruction', key: 'redo:R-1#1:build/merged:1', body: { text: 'Fetch origin, rebase this branch on origin/main.', conflict: true, rewrites: true } });
+  assert.equal(placeRun(db, db.ticket('R-1'), { remote, total }), 'local');
+  db.addEntry({ ticket: 'R-1', kind: 'instruction', key: 'g:redo:R-1#1:build/merged:1', body: { given: 'redo:R-1#1:build/merged:1', run: 'R-1#2', step: 'build/make' } });
+  assert.equal(placeRun(db, db.ticket('R-1'), { remote, total }), 'remote');
+});
+
+test('a run that stays here after a refused push of a rewritten branch takes a local cell for its next try, never a remote one', async () => {
+  const w = rig({});
+  w.db.upsertTicket(T('R-1', 'x'));
+  const run = 'R-1#1';
+  assert.ok(w.db.startRun({ id: run, ticket: 'R-1', job: 'build', lane: 'm', ttl: 60_000, runbook: build }));
+  // As the adapter leaves it (adapters/agent/cli.mjs): the place says it stays, and the step waits out a fault of the other machine.
+  w.db.kv(`${PLACE}${run}`, STAYS);
+  w.db.setStep(run, 'build/make', 'waiting', { retryAt: w.db.now(), tries: 1, faults: 1, kind: 'transient', remote: true, error: 'the push of the other machine to the branch of/R-1 was refused: the job rewrote the branch', until: { kind: 'time', at: w.db.now() } });
+  assert.ok(w.db.moveRun(run, ['running'], 'waiting'));
+  await w.ctl.tick();
+  assert.ok(await until(() => w.ran.length === 1), w.logs.join('\n'));
+  assert.deepEqual(w.ran, ['R-1 here']);
+  assert.equal(w.db.kv(`${PLACE}${run}`), STAYS);
+  assert.ok(w.logs.some(l => l.startsWith(`${run} resumes from waiting local`)), w.logs.join('\n'));
+  await w.ctl.settle();
+});

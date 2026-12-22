@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { placeRun, cellView, longestAgentMs } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { remoteCall, remoteOf, namedPictures, remoteNote, homeNote, PLACE, DOWN, HERE, FAILS_IN_ROW } from '../adapters/agent/remote.mjs';
+import { remoteCall, remoteOf, namedPictures, remoteNote, homeNote, PLACE, DOWN, HERE, FAILS_IN_ROW, STAYS } from '../adapters/agent/remote.mjs';
 import { farFailed, HOLDS } from '../adapters/agent/cells.mjs';
 import { seenFaults } from '../src/seen-build.mjs';
 import { pictured } from '../src/pictures.mjs';
@@ -27,7 +27,7 @@ export const otherPushes = (brief, branch) => [...String(brief).matchAll(/\bgit\
 const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return ok(); };
 
 // A job runner with the shape the engine asks for. FAKE_MODE: ok (works in a clone of FAKE_ORIGIN and pushes the branch),
-// unpushed, unnamed and none (it does not push: see below), moved, clash and refused (the branch moves while it works: see below), busy (exit 3, nothing taken), fail (exit 1), hang (takes the job and never answers),
+// unpushed, unnamed and none (it does not push: see below), moved, clash and refused (the branch moves while it works: see below), rewrote (it rewrites the branch: see below), busy (exit 3, nothing taken), fail (exit 1), hang (takes the job and never answers),
 // shots (it also pushes two pictures as the note tells). With --steps it says two step lines, the second with FAKE_STEP_TEXT. Like a real one it refuses a brief that names a push to another branch (exit 2). `cancel <id>` writes FAKE_LOG.
 function fakeRunner(dir) {
   const file = join(dir, 'runner.mjs');
@@ -80,6 +80,12 @@ else {
       process.exit(0);
     }
     process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
+  } else if (e.FAKE_MODE === 'rewrote') {
+    // The job rewrites the branch (as a rebase on main does) while nobody else pushes: its plain push is no fast-forward, so the
+    // remote refuses it, and the job ends with exit 1.
+    const c = join(work, 'c');
+    g(c, 'checkout', '-q', '--orphan', 'rewritten'); g(c, 'commit', '-q', '-m', 'the same work on a new base');
+    try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"rebased","commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n'); process.exit(1); }
   } else if (e.FAKE_MODE === 'unpushed') process.stdout.write('NOT PUSHED: the push hook refused the branch.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n');
   else if (e.FAKE_MODE === 'unnamed') process.stdout.write('NOT PUSHED.\\nRESULT: {"status":"done","result":"added made-there.txt"}\\n');
   else if (e.FAKE_MODE === 'none') process.stdout.write('Main already holds it.\\nRESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
@@ -693,6 +699,27 @@ test('a push the remote refused because the branch moved is a fault of that tick
     assert.match(e.message, new RegExp(`branch of/T-1 was refused: the branch moved to ${tip.slice(0, 12)}`));
     assert.match(e.message, /its commit [0-9a-f]{12} is not on it/);
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the run keeps its place');
+  } finally { rig.done(); }
+});
+
+test('a refused push to a branch that did not move says the job rewrote the branch, and the next try runs here', async () => {
+  const w = world(), rig = agentRig(w, 'rewrote');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient', e.message);
+    assert.equal(e.remote, true, 'no outage of either machine');
+    assert.equal(e.pushRefused, true);
+    const tip = sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim();
+    assert.equal(tip, sh(w.origin, 'rev-parse', 'refs/heads/main').trim(), 'the branch on the remote did not move');
+    assert.match(e.message, new RegExp(`branch of/T-1 was refused: the job rewrote the branch\\. The branch still holds ${tip.slice(0, 12)}, the commit the job started from`));
+    assert.match(e.message, /The next try runs on this machine/);
+    assert.doesNotMatch(e.message, /the branch moved/);
+    assert.equal(e.retryAt, rig.now(), 'the next try waits for nothing');
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
+    const out = await rig.go();
+    assert.equal(out.result, 'ran here');
+    assert.deepEqual(rig.here, ['claude'], 'the next try ran on this machine');
+    assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the same job did not run there again');
   } finally { rig.done(); }
 });
 

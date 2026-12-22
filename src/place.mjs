@@ -4,8 +4,8 @@
 // listed repository takes a free burst cell (a Railway instance, adapters/agent/railway.mjs); every other run needs a free local slot
 // (the machine total less the remote slots). With remote slots off every run is local and nothing here limits it.
 import { workingRuns } from './router.mjs';
-import { PLACE, DOWN, DOWN_WHY, HERE } from '../adapters/agent/remote.mjs';
-import { burstCells, limitOf, placeOf, farLost } from '../adapters/agent/cells.mjs';
+import { PLACE, DOWN, DOWN_WHY, HERE, STAYS } from '../adapters/agent/remote.mjs';
+import { burstCells, limitOf, placeOf, isAway, farLost } from '../adapters/agent/cells.mjs';
 import { openBurst, SIDE_JOBS, CELL } from './burst.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 
@@ -14,11 +14,12 @@ const KEPT = ['running', 'waiting', 'interrupted', 'cancelling']; // a run in on
 
 
 // The runs that hold a cell now: { remote: [run], burst: [run], local: [run] }. A place of a run that has ended is dropped.
+// A run that stays here (STAYS: a step of it rewrites its branch) holds a local cell.
 export function cells(db) {
   const working = workingRuns(db).filter(r => !SIDE_JOBS.has(r.job)), open = new Set(working.map(r => r.id)), far = new Set();
   for (const key of db.kvKeys(PLACE)) {
     const id = key.slice(PLACE.length);
-    if (open.has(id)) far.add(id);
+    if (open.has(id)) { if (db.kv(key) !== STAYS) far.add(id); }
     else if (!KEPT.includes(db.run(id)?.state)) db.kvDelete(key);
   }
   const on = r => String(placeOf(db, r.id)).startsWith('burst:');
@@ -43,9 +44,17 @@ export function remoteHold(meter, guard, now) {
   return why ? 'load' : null;
 }
 
-// May this ticket run on the other machine's kind of cell at all: no side job, not held here, and no agent step longer than the
-// longest job that machine takes (that step runs here, so a far cell would be held for nothing).
-const farOk = (db, ticket, remote, longestMs) => !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null;
+// Does an instruction no agent has taken yet tell the ticket's build to rewrite its branch (src/runner.mjs redo: a rebase on main,
+// one commit on top of main)? That step needs a force push, which the job service on the other machine refuses by design.
+export function rewriteDue(db, id) {
+  if (!id) return false;
+  const all = db.entries(id, 'instruction'), given = new Set(all.map(e => e.body?.given).filter(Boolean));
+  return all.some(e => e.body?.rewrites && !given.has(e.key));
+}
+
+// May this ticket run on the other machine's kind of cell at all: no side job, not held here, no agent step longer than the
+// longest job that machine takes (that step runs here, so a far cell would be held for nothing), and no step that rewrites its branch.
+const farOk = (db, ticket, remote, longestMs) => !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null && !rewriteDue(db, ticket?.id);
 // A ticket that may take a burst cell: its repository is in remoteSlots.repos (a run with no repository never does).
 export const burstOk = (db, ticket, remote, longestMs = 0) => !!remote && farOk(db, ticket, remote, longestMs) && !!ticket?.repo && remote.repos.includes(ticket.repo);
 
@@ -65,7 +74,7 @@ export function takeCell(db, runId) {
 }
 
 // 'remote', 'burst', 'local', or null when no cell of the kind this ticket may take is free. A ticket whose step the other machine
-// could not run (HERE, adapters/agent/cli.mjs) stays here. A side job never takes a remote or burst cell. Every new run also stays off
+// could not run (HERE, adapters/agent/cli.mjs) stays here, and so does one whose next step rewrites its branch (rewriteDue). A side job never takes a remote or burst cell. Every new run also stays off
 // the other machine while `held` (remoteHold) says it is over its guard; a run already there keeps its place. A burst cell runs on
 // Railway, not on that machine, so the guard does not hold it.
 export function placeRun(db, ticket, { remote, total, longestMs = 0, held = null }) {
@@ -83,7 +92,7 @@ export function placeRun(db, ticket, { remote, total, longestMs = 0, held = null
 // only while the local cells in use are under the machine total less the remote slots. Over it (the setting was lowered) nothing
 // is stopped, and nothing more goes on here until the count is back under.
 export function roomHere(db, run, { remote, total }) {
-  if (!remote || SIDE_JOBS.has(run.job) || db.kv(`${PLACE}${run.id}`) !== null) return true;
+  if (!remote || SIDE_JOBS.has(run.job) || isAway(db, run.id)) return true;
   return cells(db).local.length < Math.max(0, total - remote.slots);
 }
 
