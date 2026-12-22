@@ -4,7 +4,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf } from './router.mjs';
-import { cellView } from './place.mjs';
+import { cellView, remoteHold } from './place.mjs';
 import { LIMIT } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
@@ -36,6 +36,7 @@ import { lineRow } from './db.mjs';
 import { lineTree } from './after.mjs';
 import { nextCheckOf, listReads } from './proof-schedule.mjs';
 import { lockOn } from './proof-look.mjs';
+import { checkNow } from './proof-read.mjs';
 import { checkFiling } from './filing-check.mjs';
 import { fileFiling, planTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
@@ -51,7 +52,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.10.2';
+const API_VERSION = '0.11.0';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -308,7 +309,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     const own = streamOf(t)?.id;
     const beside = own ? all.filter(x => x.id !== t.id && ['open', 'held'].includes(x.intent) && isHead(x) && /^\s*parent:/i.test(x.title ?? '') && streamOf(x)?.id === own).map(x => ({ id: x.id, title: x.title })) : [];
     const every = db.tickets(), crossing = (w, b) => crossingOf(every, w, b);
-    return checkFiling(t, db.children(t.id), { streamOf, repos: Object.keys(repos ?? {}), labels: read.labels, team: read.team, beside, childrenOf: db.children, crossing, home: rules.filing?.alarms?.under ?? null });
+    return checkFiling(t, db.children(t.id), { streamOf, repos: Object.keys(repos ?? {}), labels: read.labels, team: read.team, beside, childrenOf: db.children, crossing, home: rules.filing?.alarms?.under ?? null, board: every });
   };
   const outcomeKeyOf = (id, ctx) => {
     if (ctx.B.place.has(id) && db.outcome(id)) return id;
@@ -361,7 +362,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   // store, or the list's reader (listReads), which reads each kind once for the whole list.
   const proofView = (r, id, l, now) => {
     const lock = lockOn(r, id, l), next = nextCheckOf(r, id, l, { locked: lock.locked, now });
-    const v = { ...l, ...lock, live: stateOf(r, id, l, lock, now), samples: r.checkIns(id, l.line) };
+    const v = { ...l, ...lock, live: stateOf(r, id, l, lock, now), samples: r.checkIns(id, l.line, { manual: true }) };
     return { nextCheck: next?.at ?? null, ...lock, typedProof: { ...typedView(v, now), next } };
   };
   // Each line of an outcome with its proof in one shape (GET /api/tickets/:id): proofView's fields, and `parents` (the numbers of the
@@ -446,6 +447,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       await proveLines(db, params.id);
       db.wake();
       json(res, 200, proofLine(params));
+    } },
+    // The owner's check of one proof now (src/proof-read.mjs checkNow): 200 with the manual check-in code read, 202 when the line is
+    // queued for the next tick's proof check run; 409 for no proof, met, locked, a closed outcome, or a run read while the engine is paused.
+    { method: 'POST', path: '/api/tickets/:id/lines/:line/check', handler: async ({ params, res }) => {
+      const { l } = lineOf(params), r = await checkNow(db, params.id, l, { paused: paused() });
+      json(res, r.read === 'code' ? 200 : 202, { read: r.read, ...(r.checkIn ? { checkIn: r.checkIn } : {}), proof: proofLine(params) });
     } },
     // An outcome's done report, its repositories marked private or not from GitHub (an hour's cache), its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache),
     // and its Work counts and building time read from the board, so a report saved before them shows them too.
@@ -655,7 +662,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     } },
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
     // The cells runs take when remote slots are on (src/place.mjs): each local and remote cell, free or with its run and step.
-    { method: 'GET', path: '/api/cells', handler: ({ res }) => json(res, 200, cellView(db, { remote: agent?.remoteSlots ?? null, total: L.total, burst: agent?.burst })) },
+    { method: 'GET', path: '/api/cells', handler: async ({ res }) => {
+      const remote = agent?.remoteSlots ?? null;
+      const held = remote?.guard ? remoteHold(await machine.remote?.().catch(() => null), remote.guard, db.now()) : null;
+      json(res, 200, cellView(db, { remote, total: L.total, burst: agent?.burst, held }));
+    } },
     // The owner's cell limit for each remote source, set on its own: { remote, burst }, each a whole number of 0 or more, or null to
     // go back to the settings (remoteSlots.slots, burst.cells). It applies on the next tick, with no restart; a lower limit lets
     // running work finish. The burst limit is never above burst.maxCells.
@@ -669,7 +680,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         if (k === 'burst' && v > agent.burst.maxCells) throw httpError(400, `burst is over maxCells (${agent.burst.maxCells})`);
       }
       for (const [k, v] of Object.entries(b ?? {})) { if (v === null) db.kvDelete(`${LIMIT}${k}`); else db.kv(`${LIMIT}${k}`, v); }
-      json(res, 200, cellView(db, { remote: agent.remoteSlots, total: L.total, burst: agent.burst }));
+      const held = agent.remoteSlots.guard ? remoteHold(await machine.remote?.().catch(() => null), agent.remoteSlots.guard, db.now()) : null;
+      json(res, 200, cellView(db, { remote: agent.remoteSlots, total: L.total, burst: agent.burst, held }));
     } },
     // What a draft outcome must find before it is filed (scripts/check-filing.mjs --draft): the repository keys of adapters.repos,
     // each work stream's values, the tracker's labels for the team (null: this tracker keeps no team labels), and the machines the

@@ -25,10 +25,20 @@ export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a 
 const KEEP = 4 * 1024 * 1024;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 
+const finite = v => typeof v === 'number' && Number.isFinite(v);
+
 // The settings as the engine uses them, or null when remote slots are off (none, or 0 slots).
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots > 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }) };
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...guardOf(r.guard) };
+}
+
+// The load guard on the other machine (src/place.mjs remoteHold): the documented limits when the settings name none; false or an
+// object with no limit in it turns it off. It holds nothing without a meters.remote source.
+export const LOAD_GUARD = { loadPerCore: 1.5, freeRatio: 0.1 };
+function guardOf(g = LOAD_GUARD) {
+  const out = g && typeof g === 'object' ? { ...(finite(g.loadPerCore) && { loadPerCore: g.loadPerCore }), ...(finite(g.freeRatio) && { freeRatio: g.freeRatio }) } : {};
+  return Object.keys(out).length ? { guard: out } : {};
 }
 
 // How the agent there says the step needs this machine: the engine then runs it here and asks nobody.

@@ -74,6 +74,8 @@ request number and the head before and after the round. The same head failing ag
 A fix round after failed checks carries the failing log: the last lines of each failed job (`gh run view --log-failed`, at
 most 3 runs and 6000 characters). Checks that still fail once the step's fix rounds (`maxRedo`) are used up are diagnosed
 as an engine cause (`checks-failed`): one fix ticket is filed under the outcome of the ticket that broke (`filing.alarms.under` only when the ticket has no open outcome) and the ticket waits on it, with no question.
+A failed check whose newest run on the base branch's head failed too is red on main, not the branch's fault: it starts no fix round
+and does not hold the merge. A check still running on main, or one with no run there, counts as usual.
 
 ## Outcomes
 
@@ -105,6 +107,8 @@ Each Done-when line of an outcome's text is a record (`lines` on the ticket): `l
 changed line is open again, and a tick on the tracker is not a result. The review's RESULT gives one entry per line
 (`lines: [{ line, met, value, evidence }]`), written in one transaction. A `met` verdict is refused while any line is
 not met. Each met line's checkbox is then ticked on the tracker once (a `ticked` entry); nothing else in the text changes.
+
+A line may end `waived` or `dropped` in place of a check: `lines: [{ line, result: "waived", answer: { ticket, round } }]`. The answer must be one the owner gave on the outcome or on a ticket under it; one that does not exist, or that the engine decided for him, sends the review back. The line is stored met, so the outcome can close, with `settled: { kind, ticket, round }`; the done report and every reader show it as waived or dropped, never met. The review reads the owner's answers in the `answers` of its `lines` item.
 
 A whole review (never a line review) also gives two completion audit fields (template/index/review.md, "Completion audit"):
 - `audit`: `{ reviewers: [text], checks: [{ group, lines: [line numbers], did, result }] }`, the evidence of the audit it ran.
@@ -247,6 +251,14 @@ Each edit is kept on the line in `edits`: `[{ by, at, changes: [{ field, from, t
 `typedProof` on each line of `GET /api/tickets/:id` is the same view: `state` is `locked`, `waiting`, `met` or `not met` from the
 engine's live count, `lock` is `{ locked, waitsFor }`, and each check-in is `{ kind, value?, reason?, made, source?, counts }`,
 `reason` naming why a check-in was `skipped` or `unread`. A look stores a skipped check-in as `{ skipped: <reason> }`.
+
+**Check a proof now.** `POST /api/tickets/:id/lines/:line/check` reads one unmet, unlocked proof at once. A command proof with a
+number target read on the engine Mac is run by code: 200 with `{ read: "code", checkIn, proof }`. Any other proof (or a command that
+prints no number) is queued, and the next tick starts the proof check run for it, in a paused or full work stream too: 202 with
+`{ read: "queued", proof }`, its `next` `{ kind: "running", manual: true }`. The check-in is stored manual (`manual: true`, `counts:
+false`): it is shown, but it never counts for or against the target, files no why step or ticket, and moves no schedule. A line the
+outcome's pending check already holds is read by that check and counts as usual. 409 with code `no_proof`, `met`, `locked` (the message
+gives how many build tickets block it), `closed`, or `engine_paused` (a run is needed while the whole engine is paused).
 
 Each Done-when line carries a key in brackets at its end in the tracker, such as `Linear wins [linear-wins]`; the record gives it as `key` and `text` has it taken off. The engine makes a key from the line's first words and writes it to the tracker when a line has none; a key stays when its line is reworded or moved. A child ticket ties to one line by that key in its title, read on every tracker read, so a ticket filed by hand ties and a rebuilt database gets every tie back. A child whose title names no key, a key no line has, or two keys carries `tie` (`none`, `unknown` or `several`); it still runs. The review heals a flag with `ties: [{ ticket, line }]`: the engine puts that line's key in the child's title. A tie stored before keys existed gets its key in the child's title once.
 
@@ -647,7 +659,8 @@ nothing until it has a slot again.
 `GET /api/cells` gives the cells that runs take as two lists, `local` and `remote`. A cell is `null` when it is free; else it
 holds its `run`, `ticket`, `title`, `repo`, `lane` and the `step` that runs now. Without remote slots (`adapters.agent.remoteSlots`)
 `remote` is empty and `local` has one cell for each slot. `remoteDownUntil` is set while no run is placed on the other machine,
-because its last job was not taken. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
+because its last job was not taken. `remoteHeldFor` is `"load"` while no new run is placed there because its last meter is past
+`adapters.agent.remoteSlots.guard`; runs already there go on. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
 `state`), or `null` when none is open, `burstCells` is the third row (each Railway cell that is `up` or `starting`, with its `run` or
 `null` when free), and `limits` gives the cell limit of each source now (`remote`, `burst`) and `maxCells`. `PUT /api/cells/limits` with
 `{ "remote": 6, "burst": 2 }` (either alone, a whole number of 0 or more; `null` goes back to the settings) sets each limit on its own,
@@ -675,8 +688,10 @@ the tracker does not answer. `node scripts/check-filing.mjs --draft` reads it.
 `GET /api/filing/check/:outcome` answers whether an outcome is fully filed: `{ outcome, ok, text?, atFault?, faults, notes, lines }`. Each fault is
 `{ ticket, rule, text, line? }`; `rule` is one of `title`, `done-when`, `stream`, `line-title`, `line-ticket`, `serves`,
 `repository`, `repo-key`, `repo-label`, `held`, `fate` (an open outcome in its work stream with no fate under `## Other
-outcomes`), `fold-in` (a folded-in ticket not under it on a line) and `fate-close` (a replaced or cancelled outcome still open). A
-work stream that is off is a note (`stream-off`, with its `stream` id), not a fault. `lines` gives each Done-when line
+outcomes`), `fold-in` (a folded-in ticket not under it on a line), `fate-close` (a replaced or cancelled outcome still open), `crossing` (a link
+between tickets of two outcomes) and `ring` (a wait of it or a ticket under it that, with the board's other links, makes outcomes wait
+on each other, so none of them can ever start). A work stream that is off is a note (`stream-off`, with its `stream` id), not a
+fault, and so is a wait on open work in a work stream that is off (`wait-off`, with its `stream` id and the outcome in `waitsOn`). `lines` gives each Done-when line
 `{ line, reason }`, the same `reason` as `GET /api/tickets/:id`; an outcome that fails also gives `text` ("Not fully filed") and
 `atFault`, the numbers of the lines at fault. 404 for no
 such ticket, 502 when the tracker does not answer. `node scripts/check-filing.mjs <outcome id>` prints it.

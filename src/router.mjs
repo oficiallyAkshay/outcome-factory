@@ -8,6 +8,7 @@ import { signOf } from './sign.mjs';
 import { unservedLines } from './filing-check.mjs';
 import { isGate } from './board-facts.mjs';
 import { isRepoFault } from './error-kind.mjs';
+import { handParked } from './hand-park.mjs';
 
 export { signOf };
 
@@ -84,7 +85,9 @@ export function holdReason(db, t, ctx) {
   // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
   const asked = id => (ctx ? ctx.asked.has(id) : holdsWork(db, id));
   const n = kids.filter(k => openKid(k, asked)).length;
-  if (n && !staleLeft(db, t, kids) && !finishedLines(db, t, kids, asked).length) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
+  // Children a person parked while in progress are named, so an outcome that waits on work held by hand says so (src/hand-park.mjs).
+  const hand = n ? kids.filter(k => handParked(db, k) !== null).length : 0;
+  if (n && !staleLeft(db, t, kids) && !finishedLines(db, t, kids, asked).length) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}${hand ? `, ${hand === n ? (n === 1 ? 'it' : 'all') : hand} held by hand` : ''}`, n, ...(hand ? { hand } : {}) };
   if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
   // The planner's list is the open questions themselves, so it needs no second query; a caller with no list asks once.
   if (asked(t.id)) return { code: 'question', text: 'Waits for your answer' };

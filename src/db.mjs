@@ -170,6 +170,9 @@ function lineKeys(db) {
   // mark: the state the engine last gave its proof, with when counting began and the check-in the count restarted after (src/proof-watch.mjs).
   // Its edits: each change of its proof, [{ by, at, changes: [{ field, from, to }] }], oldest first (recount).
   for (const c of ['proof', 'after', 'mark', 'edits']) if (!has('lines', c)) db.exec(`ALTER TABLE lines ADD COLUMN ${c} TEXT`);
+  // A line the owner's earlier answer waived or dropped (src/watch.mjs ownerAnswerFaults): { kind, ticket, round }. Its state is met,
+  // so the outcome can close, and every reader that shows it says waived or dropped, never met. Null on every other line.
+  if (!has('lines', 'settled')) db.exec('ALTER TABLE lines ADD COLUMN settled TEXT');
 }
 // The typed proof is the line's only proof (owner, 2026-12-20: the old text proofs were moved, then their system removed). A line's
 // typed proof, kept in its own column beside the row read from the text, becomes its proof; a line with no typed proof has none. Each
@@ -221,8 +224,8 @@ export const MIGRATIONS = [
   lineKeys,
   typedOnly,
 ];
-const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits, proof, after, mark, edits';
-const JSON_COLS = ['waits', 'proof', 'after', 'mark', 'edits'];
+const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits, proof, after, mark, edits, settled';
+const JSON_COLS = ['waits', 'proof', 'after', 'mark', 'edits', 'settled'];
 // A line row as readers see it: its wait reason, proof and After keys parsed. Stored as JSON text, so a row read back compares and writes as stored.
 export const lineRow = r => ({ ...r, ...Object.fromEntries(JSON_COLS.filter(c => r[c] != null).map(c => [c, JSON.parse(r[c])])) });
 const waitsText = w => (w == null ? null : JSON.stringify(w));
@@ -235,10 +238,11 @@ function afterOf(text, rows) {
 // A line's check-ins are entries on its outcome, of kind sample (the stored name, kept so older rows still read), keyed by the line (its key, else its number) and the time the proof was made.
 const sampleLine = l => l.key ?? `#${l.line}`;
 const samplePrefix = (outcome, l) => `sample:${outcome}:${sampleLine(l)}:`;
-// Sample entries as check-ins, oldest proof first, each once with `got`: the last time a look returned it.
-function gatherCheckIns(entries) {
+// Sample entries as check-ins, oldest proof first, each once with `got`: the last time a look returned it. Manual ones only with `manual`.
+function gatherCheckIns(entries, manual = false) {
   const by = new Map();
   for (const e of entries) {
+    if (e.body?.manual && !manual) continue;
     const k = e.key.split('@')[0], was = by.get(k);
     if (!was) by.set(k, { ...e.body, got: e.at });
     else was.got = Math.max(was.got, e.at);
@@ -834,6 +838,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     reopenLines(outcome, joined) {
       for (const l of api.lines(outcome).filter(x => x.state === 'met' && joined.includes(x.line))) {
         st(`UPDATE lines SET state='open', value=NULL, evidence=NULL, run=NULL, at=NULL WHERE outcome=? AND line=?`).run(outcome, l.line);
+        // A proof line's mark is forgotten too, or it still reads as met and is never checked again; the old readings never count.
+        const made = api.checkIns(outcome, l.line).map(x => x.made).filter(Number.isFinite);
+        if (l.proof) api.markLine(outcome, l.line, { since: now(), ...(made.length ? { from: Math.max(...made) } : {}) });
         const body = tickLine(api.ticket(outcome)?.body, l.line, l.text, false);
         if (body !== null) api.rebody(outcome, body);
         changed('line');
@@ -866,7 +873,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           // A line keeps its key when reworded or moved: the key matches first, then the text. A reworded line is open again.
           const was = (key && old.find(o => o.key === key && !used.has(o.line))) || old.find(o => o.text === text && !used.has(o.line));
           if (was) { used.add(was.line); moved.set(was.line, i + 1); }
-          const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays), waits: null, mark: null };
+          const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays), waits: null, mark: null, settled: null };
           // The proof stays with its line (key, then text): it is written by the one proof writer, never read from the text.
           return { ...(was && was.text === text ? was : fresh), line: i + 1, key, text, detail, proof: was?.proof ?? null, after: afterOf(text, rows ?? detail),
             mark: was?.proof ? (was.text === text ? was.mark : fresh.mark) ?? null : null, edits: was?.edits ?? null };
@@ -898,16 +905,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         changed('line');
       });
     },
-    // verdicts: { line, state (met, wait or not met), value, evidence, method, for a wait
+    // verdicts: { line, state (met, wait or not met), value, evidence, method, settled (a met line the owner's answer waived or dropped), for a wait
     // its next look and wake events, and for a line not met its wait reason (the line numbers it waits on, or "owner") }.
     // A method left out keeps the line's last one, so the next look counts the same way.
     judgeLines(outcome, run, verdicts) {
       api.tx(() => {
         for (const v of verdicts) {
           const state = v.state, text = x => (x == null ? null : String(x));
-          const r = st('UPDATE lines SET state=?, value=?, evidence=?, method=coalesce(?, method), next=?, wake=?, waits=?, run=?, at=? WHERE outcome=? AND line=?')
+          const r = st('UPDATE lines SET state=?, value=?, evidence=?, method=coalesce(?, method), next=?, wake=?, waits=?, settled=?, run=?, at=? WHERE outcome=? AND line=?')
             .run(state, text(v.value), text(v.evidence), text(v.method), state === 'wait' ? v.next : null, state === 'wait' ? v.wake ?? null : null,
-              state === 'not met' ? waitsText(v.waits) : null, run, now(), outcome, v.line);
+              state === 'not met' ? waitsText(v.waits) : null, state === 'met' ? waitsText(v.settled) : null, run, now(), outcome, v.line);
           if (r.changes !== 1) throw new Error(`${outcome} has no Done-when line ${v.line}`);
         }
         changed('line');
@@ -946,17 +953,18 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const unread = r.unread === true, skipped = typeof r.skipped === 'string', made = madeAt(r.made ?? (unread || skipped ? now() : undefined));
         if (!Number.isFinite(made)) throw new Error(`a check-in of ${outcome} line ${line} has no time its proof was made`);
         const body = { line: sampleLine(l), value: unread || skipped ? null : r.value ?? null, source: r.source ?? (l.proof ? sourceText(l.proof) : null), made,
-          ...(unread ? { unread: true, reason: r.reason ?? null } : {}), ...(skipped ? { skipped: r.skipped } : {}) };
+          ...(unread ? { unread: true, reason: r.reason ?? null } : {}), ...(skipped ? { skipped: r.skipped } : {}), ...(r.manual ? { manual: true } : {}) };
         const key = `${samplePrefix(outcome, l)}${made}`;
         if (api.addEntry({ ticket: outcome, kind: 'sample', key, body })) return n + 1;
         if (!unread) api.addEntry({ ticket: outcome, kind: 'sample', key: `${key}@${now()}`, body });
         return n;
       }, 0));
     },
-    // A line's check-ins, oldest proof first, each once with `got`: the last time a look returned it.
-    checkIns(outcome, line) {
+    // A line's check-ins, oldest proof first, each once with `got`: the last time a look returned it. A manual check-in (one the
+    // owner asked for: src/proof-read.mjs checkNow) is shown only, never counted, so only a reader that shows asks for it (manual: true).
+    checkIns(outcome, line, { manual = false } = {}) {
       const l = api.lines(outcome).find(x => x.line === line);
-      return l ? gatherCheckIns(api.keyed(samplePrefix(outcome, l))) : [];
+      return l ? gatherCheckIns(api.keyed(samplePrefix(outcome, l)), manual) : [];
     },
     // The check-ins of every line in one read, as `(outcome, line record) => checkIns` with checkIns' shape: a whole ticket list's
     // one read of them, never one for each line.
@@ -966,7 +974,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const k = e.key.split('@')[0], prefix = k.slice(0, k.lastIndexOf(':') + 1);
         (by.get(prefix) ?? by.set(prefix, []).get(prefix)).push(e);
       }
-      return (outcome, l) => gatherCheckIns(by.get(samplePrefix(outcome, l)) ?? []);
+      return (outcome, l, { manual = false } = {}) => gatherCheckIns(by.get(samplePrefix(outcome, l)) ?? [], manual);
     },
     addEntry(e) {
       assertValid('entry', e);
