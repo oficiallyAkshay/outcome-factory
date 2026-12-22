@@ -1,0 +1,1 @@
+A review no longer asks the owner what one of his earlier answers already settles. A Done-when line that his answer on the outcome or on a ticket under it waived or dropped ends that way, with the ticket and round of that answer. The engine refuses an answer that does not exist or that it decided itself, and the done report shows such a line as waived or dropped, never as met.
