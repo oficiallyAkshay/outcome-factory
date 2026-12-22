@@ -1,0 +1,1 @@
+A pull request check that fails on main too no longer sends the build back to fix it. Before, a README check that was already red on main failed each fix round, the build rightly left the README alone, and the ticket stopped on an engine fault. Now such a check starts no fix round and does not hold the merge. A check that fails only on the pull request still counts as before.
