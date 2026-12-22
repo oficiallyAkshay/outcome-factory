@@ -4,18 +4,22 @@
 // never more than the limit (the app's, else burst.cells) or maxCells at once, whatever asks. The stop rules, on every tick:
 //   - a cell that held no run for idleMinutes stops; with nothing running or waiting no instance stays up;
 //   - every cell stops at endsAt, and when the burst closes for any reason;
-//   - the burst stops when its running cost (cell-hours so far x dollarsPerCellHour) passes maxDollarsPerHour;
+//   - the burst stops when the cost of one hour (the cell-hours of that hour x dollarsPerCellHour) passes maxDollarsPerHour; the
+//     hours are counted from the first cell-time of the burst, and each one starts again from $0;
 //   - a cell not up within upMinutes (default 10) of its start is dropped, and the burst goes on with the rest;
 //   - a cell that goes down while it holds a run is not used again: the run goes back to the queue (src/place.mjs farLost).
 // A stop asks Railway to remove the instance, then reads the project to confirm it is gone; one that is not gone raises one alarm and
-// is asked again on each tick. The token is read from the vault (src/secrets.mjs) and masked in every text that leaves.
+// is asked again on each tick. The owner's off switch (`outcome-factory burst stop`, POST /api/burst/stop) is stopNow: it closes
+// the burst and stops every cell at once, a busy one too. The token is read from the vault (src/secrets.mjs) and masked in every
+// text that leaves.
 import { guardedReader, mask } from '../../src/secrets.mjs';
 import { openBurst, closeBurst, CELL, WANT, LOST } from '../../src/burst.mjs';
 import { burstCells, limitOf } from './cells.mjs';
 import { PLACE } from './remote.mjs';
 
 export const API = 'https://backboard.railway.com/graphql/v2';
-const SPEND = 'burst:spend:'; // burst:spend:<burst id> = { ms, at }: the cell-time the burst ran so far
+const SPEND = 'burst:spend:'; // burst:spend:<burst id> = { ms, at, from, hourMs }: the cell-time the burst ran so far, and in the hour that began at `from`
+const HOUR = 3_600_000;
 const LEAK = 'burst:leak:'; // the alarm key of a cell Railway did not confirm gone
 const UP = new Set(['SUCCESS']);
 const STARTING = new Set(['BUILDING', 'DEPLOYING', 'INITIALIZING', 'QUEUED', 'WAITING', 'NEEDS_APPROVAL']);
@@ -61,7 +65,7 @@ export function railwayCells({ settings, vaults = [], reader, fetch, log = () =>
   const token = async () => (held ??= await read(settings.token));
   const api = railwayApi({ ...settings, token, fetch });
   const say = t => log(mask(t));
-  return { api, tick: (db, burst) => cellTick(db, burst, { api, say, upMs: (settings.upMinutes ?? 10) * 60_000 }) };
+  return { api, tick: (db, burst) => cellTick(db, burst, { api, say, upMs: (settings.upMinutes ?? 10) * 60_000 }), stopNow: (db, why) => stopNow(db, { api, say }, why) };
 }
 
 const save = (db, c) => db.kv(`${CELL}${c.id}`, JSON.stringify(c));
@@ -83,24 +87,44 @@ async function stop(db, api, c, why, say) {
   return false;
 }
 
+// The runs that hold a burst cell now: cell id -> run id.
+const runsOn = db => new Map(db.runsIn('running').map(r => [String(db.kv(`${PLACE}${r.id}`)), r.id]).filter(([at]) => at.startsWith('burst:')).map(([at, id]) => [at.slice('burst:'.length), id]));
+
+// The owner's off switch: the open burst closes and every cell stops now, each stop confirmed with Railway. A run a cell held goes
+// back to the queue (src/place.mjs farLost). Returns { closed, cells: [{ id, gone }] }; a cell not confirmed gone has its alarm, and
+// the tick asks again. A new burst can open after `after` more runs in a row.
+export async function stopNow(db, { api, say = () => {} }, why = 'by hand') {
+  const closed = closeBurst(db, why), held = runsOn(db), cells = [];
+  for (const c of burstCells(db)) {
+    const run = held.get(c.id);
+    if (run) { db.kvDelete(`${PLACE}${run}`); db.kv(`${LOST}${run}`, c.id); }
+    cells.push({ id: c.id, gone: await stop(db, api, run ? { ...c, run: null } : c, why, say) });
+  }
+  return { closed, cells };
+}
+
 export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_000 }) {
   if (!burst) return;
   const b = openBurst(db), now = db.now();
-  const runOn = new Map(db.runsIn('running').map(r => [String(db.kv(`${PLACE}${r.id}`)), r.id]).filter(([at]) => at.startsWith('burst:')).map(([at, id]) => [at.slice('burst:'.length), id]));
+  const runOn = runsOn(db);
   const all = () => burstCells(db);
   // A cell that was told to stop and is not gone yet is asked again.
   for (const c of all().filter(c => c.state === 'stopping' || c.state === 'leaked' || c.state === 'dead')) await stop(db, api, c, c.why ?? 'stopped', say);
   const stopAll = async why => { for (const c of all()) await stop(db, api, c, why, say); };
   if (!b) return stopAll('the burst is closed');
-  // The running cost: the cell-time of the cells that are starting or up, added on each tick.
+  // The running cost: the cell-time of the cells that are starting or up, added on each tick, for the whole burst (ms) and for
+  // the hour that runs now (hourMs). A new hour starts from $0: the cap is dollars in one hour, not dollars in the whole burst.
   const spendKey = `${SPEND}${b.id}`, spend = JSON.parse(db.kv(spendKey) ?? `{"ms":0,"at":${now}}`);
-  spend.ms += Math.max(0, now - spend.at) * all().filter(c => c.state === 'up' || c.state === 'starting').length;
+  const added = Math.max(0, now - spend.at) * all().filter(c => c.state === 'up' || c.state === 'starting').length;
+  if (spend.from === undefined || now - spend.from >= HOUR) { spend.from = now; spend.hourMs = 0; }
+  else spend.hourMs += added;
+  spend.ms += added;
   spend.at = now;
   db.kv(spendKey, JSON.stringify(spend));
-  const dollars = spend.ms / 3_600_000 * burst.dollarsPerCellHour;
+  const dollars = spend.hourMs / HOUR * burst.dollarsPerCellHour;
   if (now >= burst.endsAt) { await stopAll('endsAt'); closeBurst(db, 'endsAt'); return; }
   if (dollars > burst.maxDollarsPerHour) {
-    say(`burst ${b.id} stops: its cost ($${dollars.toFixed(2)}) passed maxDollarsPerHour ($${burst.maxDollarsPerHour})`);
+    say(`burst ${b.id} stops: its cost this hour (${dollars.toFixed(2)}) passed maxDollarsPerHour (${burst.maxDollarsPerHour})`);
     await stopAll('cost'); closeBurst(db, 'cost'); return;
   }
   // Each cell's health: a starting cell that is up becomes a slot; one not up in time is dropped; an up cell that went down is

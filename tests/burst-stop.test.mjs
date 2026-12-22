@@ -70,6 +70,18 @@ test('the burst stops when the cost passes maxDollarsPerHour', async () => {
   } finally { await s.close(); }
 });
 
+test('the cost cap is dollars in one hour: a burst under it each hour goes on, whatever it cost in all', async () => {
+  const s = await standIn();
+  try {
+    // 2 cells at $0.40 a cell-hour: $0.80 an hour, under the $1.00 cap in every hour, and $2.40 after three hours.
+    const w = world({ dollarsPerCellHour: 0.4, maxDollarsPerHour: 1, idleMinutes: 600 }), p = provider(s);
+    await started(w, p, 2);
+    for (let i = 0; i < 18; i++) { w.tick(10 * MIN); await p.tick(w.db, w.burst); }
+    assert.equal(s.services.size, 2, 'three hours on, both cells still run');
+    assert.ok(openBurst(w.db), 'and the burst is open');
+  } finally { await s.close(); }
+});
+
 test('a cell Railway does not confirm gone raises one alarm', async () => {
   const s = await standIn();
   try {

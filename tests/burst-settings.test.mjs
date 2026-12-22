@@ -1,8 +1,11 @@
 // The burst settings (adapters.agent.burst, src/burst.mjs): checked at start, a fault names its field; no block, no change.
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { burstOf, burstTick } from '../src/burst.mjs';
+import { assertValid } from '../src/schema.mjs';
+import { RAILWAY } from './fixtures/railway-stand-in.mjs';
 import { placeRun, cellView } from '../src/place.mjs';
 import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 
@@ -17,6 +20,22 @@ test('a bad `after`, `cells` over `maxCells`, or a past `endsAt` is refused with
   assert.throws(() => burstOf({ endsAt: 'soon' }, now), /adapters\.agent\.burst\.endsAt must be an ISO time/);
   assert.throws(() => burstOf({ idleMinutes: 0 }, now), /burst\.idleMinutes/);
   assert.throws(() => burstOf({ maxDollarsPerHour: -1 }, now), /burst\.maxDollarsPerHour/);
+});
+
+test('the live settings file passes the settings check', () => {
+  // docs/reference/burst-live.json: the burst block of the live engine, without the Railway ids (they stay in the engine's own config).
+  const live = JSON.parse(readFileSync(new URL('../docs/reference/burst-live.json', import.meta.url), 'utf8'));
+  const s = burstOf(live, now);
+  assert.deepEqual([s.after, s.cells, s.maxCells, s.idleMinutes], [5, 4, 4, 20]);
+  assert.equal(new Date(s.endsAt).toISOString(), '2027-01-04T00:00:00.000Z', 'Jan 3, 7 PM Eastern');
+  // The cap is the price of every cell running for one hour, and no more than a cent above it.
+  const full = s.maxCells * s.dollarsPerCellHour;
+  assert.ok(s.maxDollarsPerHour >= full && s.maxDollarsPerHour < full + 0.011, `maxDollarsPerHour (${s.maxDollarsPerHour}) is not the price of ${s.maxCells} cells for an hour (${full})`);
+  // The config check takes the same block with its Railway part: the engine starts with it.
+  assert.doesNotThrow(() => assertValid('config', { adapters: { agent: { secretVaults: ['Builds'], burst: { ...live, railway: RAILWAY } } } }));
+  assert.equal(burstOf({ ...live, railway: RAILWAY }, now).railway.service, 'svc-template');
+  // The rehearsal settings pass too: 2 cells after 1 run, $1 an hour.
+  assert.deepEqual((({ after, cells, maxDollarsPerHour }) => [after, cells, maxDollarsPerHour])(burstOf({ ...live, after: 1, cells: 2, maxDollarsPerHour: 1 }, now)), [1, 2, 1]);
 });
 
 test('no `burst` block leaves placeRun and cellView unchanged', () => {
