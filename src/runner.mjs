@@ -4,7 +4,7 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
-import { keep, pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE } from './pictures.mjs';
+import { keep, pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK } from './picks.mjs';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
@@ -638,15 +638,17 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const wide = step.kind === 'agent' ? [...new Set(attachments.filter(a => (refs.has(a.hash) || refs.has(a.name)) && stitched(db.blob(a.hash)?.data)).map(a => a.name))] : [];
           if (wide.length && refuse(`ask-split:${at}`, `${ASK_SPLIT(wide)} Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(given).slice(0, 8000)}`)) continue;
           // A look question (one pick among designs, not a list of things to tick) whose option pictures the owner cannot tell apart, or
-          // whose before and after does not say which side is which, never reaches him: it goes back to the agent with the reason,
-          // twice; a third such question fails the step (src/pictures.mjs, lookFaults).
+          // whose before and after does not say which side is which, never reaches him: it goes back to the agent with the measure and
+          // the crop, twice; a third such question goes back once more to ask with the build's own first choice as one before and
+          // after, and what comes back is asked as it is: never a Try again or Drop it (src/pictures.mjs, lookFaults).
           const fileOf = ref => attachments.find(a => a.hash === ref || a.name === ref);
           const byHash = shown.map(c => ({ ...c, ...(c.image ? { image: fileOf(c.image)?.hash ?? c.image } : {}), ...(c.images ? { images: c.images.map(x => ({ ...x, image: fileOf(x.image)?.hash ?? x.image })) } : {}) }));
           const look = step.kind === 'agent' && !q.multi ? lookFaults(byHash, ref => db.blob(ref)?.data ?? null, ref => fileOf(ref)?.name ?? '') : [];
           if (look.length) {
             const sent = db.entries(ticket.id, 'instruction').filter(x => x.key?.startsWith(`ask-alike:${at}:`)).length;
-            if (sent < 2 && refuse(`ask-alike:${at}:${sent}`, `${ASK_ALIKE(look)} Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(given).slice(0, 8000)}`)) continue;
-            return failStep(db, run, sid, Object.assign(new Error(`the look question's pictures were sent back twice and still cannot be told apart: ${look.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
+            const tail = ` Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(given).slice(0, 8000)}`;
+            if (sent < 2 && refuse(`ask-alike:${at}:${sent}`, `${ASK_ALIKE(look)}${tail}`)) continue;
+            if (refuse(`ask-alike-one:${at}`, `${ASK_ALIKE_ONE(look)}${tail}`)) continue;
           }
           const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
           const bare = q.multi ? unpictured(shown.filter(isThing)) : [];

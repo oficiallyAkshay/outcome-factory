@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { deflateSync } from 'node:zlib';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
@@ -9,7 +10,7 @@ import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { createApi } from '../src/api.mjs';
 import { CONTRACT, parseResult } from '../adapters/agent/result.mjs';
-import { lookFaults } from '../src/pictures.mjs';
+import { lookFaults, ASK_ALIKE } from '../src/pictures.mjs';
 
 const RUNBOOK = { id: 'audit', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
 const finding = more => ({ key: 'footer-gap', title: 'The footer overlaps the text', problem: 'Impact: a line is hidden on a phone.', ...more });
@@ -155,14 +156,14 @@ const fromRounds = ref => readFileSync(join(ROUNDS, ref));
 
 test('the pictures of the 2026-12-20 layout question: rounds 1 and 2 are refused, round 3 passes', () => {
   const one = lookFaults(asLook(round(1)), fromRounds, ref => ref);
-  assert.ok(one.includes('the pictures of "Option 1" and "Option 2" show the same thing'), one.join('; '));
+  assert.ok(one.some(f => f.startsWith('the pictures of "Option 1" and "Option 2" show the same thing (')), one.join('; '));
   assert.ok(one.includes('the before and after picture of "Option 1" does not say which side is which'), 'an unlabeled pair is found by its pixels, whatever its file is called');
-  assert.deepEqual(lookFaults(asLook(round(2)), fromRounds, ref => ref), ['the pictures of "Option 1" and "Option 2" show the same thing']);
+  assert.deepEqual(lookFaults(asLook(round(2)), fromRounds, ref => ref).map(f => f.replace(/ \(.*\)$/, '')), ['the pictures of "Option 1" and "Option 2" show the same thing']);
   assert.deepEqual(lookFaults(asLook(round(3)), fromRounds, ref => ref), []);
-  assert.deepEqual(lookFaults([{ label: 'A', image: 'x.png' }, { label: 'B', image: 'x.png' }], () => null), ['the pictures of "A" and "B" show the same thing'], 'one file on two options');
+  assert.deepEqual(lookFaults([{ label: 'A', image: 'x.png' }, { label: 'B', image: 'x.png' }], () => null), ['the pictures of "A" and "B" show the same thing (0% of the picture differs, at least 10% must)'], 'one file on two options');
   assert.deepEqual(lookFaults(asLook(round(3)), () => Buffer.from('no picture')), [], 'a picture that cannot be read is not compared');
   const twice = [{ label: 'A', images: [{ label: 'Before', image: round(2)[0] }, { label: 'After', image: round(2)[1] }] }];
-  assert.deepEqual(lookFaults(twice, fromRounds), ['the Before and After of "A" show the same thing']);
+  assert.deepEqual(lookFaults(twice, fromRounds).map(f => f.replace(/ \(.*\)$/, '')), ['the Before and After of "A" show the same thing']);
 });
 
 test('a look question whose options look the same goes back to the build, and the owner sees only the different one', async () => {
@@ -175,11 +176,68 @@ test('a look question whose options look the same goes back to the build, and th
   assert.match(heard[2], /the pictures of "Option 1" and "Option 2" show the same thing/);
   assert.equal(db.entries('A', 'question').length, 1, 'only round 3 reached the owner');
   assert.equal(db.openQuestion('A').body.choices.length, 3);
-  const stuck = setup(look(2), look(2), look(2));
-  for (const f of round(2)) copyFileSync(join(ROUNDS, f), join(stuck.dir, f));
-  const r = await stuck.go();
-  assert.equal(r.state, 'failed', 'a third alike question fails the step, never reaches the owner');
-  assert.equal(stuck.db.entries('A', 'question').length, 0);
+});
+
+test('the send-back names the measured share, the share needed and the crop', async () => {
+  const look = blocked(asLook(round(2)));
+  const { go, dir, heard } = setup(look, blocked(asLook(round(3))));
+  for (const f of [...round(2), ...round(3)]) copyFileSync(join(ROUNDS, f), join(dir, f));
+  await go();
+  assert.match(heard[1], /the pictures of "Option 1" and "Option 2" show the same thing \(\d+(\.\d)?% of the picture differs, at least 10% must\)/);
+  assert.match(heard[1], /Crop every picture to the part that changes .*every option at the same size and no more than 4 times wider than high, so that part fills the picture/);
+  assert.match(ASK_ALIKE(['x']), /48 by 48 grid/);
+  assert.match(CONTRACT, /crop the picture of every option to the part that changes, all at one size and no more than 4 times wider than high/);
+});
+
+// Sample pictures of the 2026-12-22 goal row question: a 1440 by 900 screen whose goal row (40 px high) is drawn two ways, once dark
+// on its left half and once dark on its right half. On the full screen the row fills few cells of the grid; cropped to the row it fills it.
+const shot = (w, h, dark) => {
+  const rows = [];
+  for (let y = 0; y < h; y++) { const r = Buffer.alloc(w + 1); for (let x = 0; x < w; x++) r[x + 1] = dark(x, y) ? 40 : 235; rows.push(r); }
+  const chunk = (tag, d) => { const b = Buffer.alloc(12 + d.length); b.writeUInt32BE(d.length, 0); b.write(tag, 4, 'latin1'); d.copy(b, 8); return b; };
+  const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 0;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', head), chunk('IDAT', deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0))]);
+};
+const ROW = [400, 440], inRow = y => y >= ROW[0] && y < ROW[1];
+const frame = (x, y) => y < 60 || (x < 200 && y >= 60); // the app header and side bar, the same in every option
+const SAMPLES = {
+  'left-full.png': shot(1440, 900, (x, y) => frame(x, y) || (inRow(y) && x >= 200 && x < 820)),
+  'right-full.png': shot(1440, 900, (x, y) => frame(x, y) || (inRow(y) && x >= 820)),
+  // Cropped to the row and a little around it, at most 4 times wider than high (a wider picture is sent back as a stitched strip).
+  'left-row.png': shot(1240, 310, (x, y) => y >= 135 && y < 175 && x < 620),
+  'right-row.png': shot(1240, 310, (x, y) => y >= 135 && y < 175 && x >= 620),
+  'empty-row.png': shot(1240, 310, () => false),
+};
+const goalRow = (left, right) => [{ label: 'Left', description: 'The goal row shows its count on the left.', image: left }, { label: 'Right', description: 'The goal row shows its count on the right.', image: right }];
+
+test('two designs that differ only in the goal row of a full screen shot are alike; cropped to the row they pass', () => {
+  const bytes = ref => SAMPLES[ref];
+  const full = lookFaults(goalRow('left-full.png', 'right-full.png'), bytes);
+  assert.equal(full.length, 1, 'the full screen shots measure as the same picture');
+  const share = Number(/\((\d+(?:\.\d)?)% of the picture differs/.exec(full[0])[1]);
+  assert.ok(share > 0 && share < 10, `measured ${share}%`);
+  const cropped = lookFaults(goalRow('left-row.png', 'right-row.png'), bytes);
+  assert.deepEqual(cropped, [], cropped.join('; '));
+});
+
+test('a build whose options stay alike asks the normal look question with one cropped before and after', async () => {
+  const alike = blocked(goalRow('left-full.png', 'right-full.png'));
+  const one = blocked([{ label: 'Left', description: 'The goal row shows its count on the left.', images: [{ label: 'Before', image: 'empty-row.png' }, { label: 'After', image: 'left-row.png' }] }]);
+  const { db, go, dir, heard } = setup(alike, alike, alike, one);
+  for (const [f, b] of Object.entries(SAMPLES)) writeFileSync(join(dir, f), b);
+  const r = await go();
+  assert.equal(r.state, 'waiting', 'the step waits on the owner, never fails');
+  assert.equal(heard.length, 4);
+  assert.match(heard[3], /sent back twice and still look the same.*Take your own first choice and ask the look question with that one choice.*one before and after.*Crop every picture/);
+  assert.equal(db.entries('A', 'question').length, 1);
+  const q = db.openQuestion('A').body;
+  assert.deepEqual(q.choices.map(c => c.label), ['Left']);
+  assert.deepEqual(q.choices[0].images.map(s => s.label), ['Before', 'After']);
+  const stuck = setup(alike, alike, alike, alike);
+  for (const [f, b] of Object.entries(SAMPLES)) writeFileSync(join(stuck.dir, f), b);
+  assert.equal((await stuck.go()).state, 'waiting', 'still alike after the last send-back: the owner gets the question as it is, not Try again or Drop it');
+  assert.equal(stuck.heard.length, 4);
+  assert.equal(stuck.db.entries('A', 'question').length, 1);
 });
 
 test('the contract tells agents to label each side of a before and after and to draw different options', () => {

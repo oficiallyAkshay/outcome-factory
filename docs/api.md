@@ -106,6 +106,8 @@ changed line is open again, and a tick on the tracker is not a result. The revie
 (`lines: [{ line, met, value, evidence }]`), written in one transaction. A `met` verdict is refused while any line is
 not met. Each met line's checkbox is then ticked on the tracker once (a `ticked` entry); nothing else in the text changes.
 
+A line may end `waived` or `dropped` in place of a check: `lines: [{ line, result: "waived", answer: { ticket, round } }]`. The answer must be one the owner gave on the outcome or on a ticket under it; one that does not exist, or that the engine decided for him, sends the review back. The line is stored met, so the outcome can close, with `settled: { kind, ticket, round }`; the done report and every reader show it as waived or dropped, never met. The review reads the owner's answers in the `answers` of its `lines` item.
+
 A whole review (never a line review) also gives two completion audit fields (template/index/review.md, "Completion audit"):
 - `audit`: `{ reviewers: [text], checks: [{ group, lines: [line numbers], did, result }] }`, the evidence of the audit it ran.
   `group` is one of `works`, `trusted`, `finished`, `lean` and `holds`; a check counts when `did` and `result` are both set. On an
@@ -647,7 +649,8 @@ nothing until it has a slot again.
 `GET /api/cells` gives the cells that runs take as two lists, `local` and `remote`. A cell is `null` when it is free; else it
 holds its `run`, `ticket`, `title`, `repo`, `lane` and the `step` that runs now. Without remote slots (`adapters.agent.remoteSlots`)
 `remote` is empty and `local` has one cell for each slot. `remoteDownUntil` is set while no run is placed on the other machine,
-because its last job was not taken. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
+because its last job was not taken. `remoteHeldFor` is `"load"` while no new run is placed there because its last meter is past
+`adapters.agent.remoteSlots.guard`; runs already there go on. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
 `state`), or `null` when none is open, `burstCells` is the third row (each Railway cell that is `up` or `starting`, with its `run` or
 `null` when free), and `limits` gives the cell limit of each source now (`remote`, `burst`) and `maxCells`. `PUT /api/cells/limits` with
 `{ "remote": 6, "burst": 2 }` (either alone, a whole number of 0 or more; `null` goes back to the settings) sets each limit on its own,
