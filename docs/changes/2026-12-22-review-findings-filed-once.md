@@ -1,0 +1,1 @@
+A review's findings are now filed once, by its plan. The engine no longer files a left-undone ticket from a review's summary, which filed the same work twice and asked the owner for a repository. A review that names an open part with no ticket for it in its plan is sent back once to add it, with its repository. A build that leaves a part undone still files it.

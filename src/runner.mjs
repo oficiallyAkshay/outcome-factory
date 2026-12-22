@@ -500,7 +500,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (required && !found.length) db.addEntry({ ticket: ticket.id, kind: 'note', key: `no-findings:${run}`, body: { text: `No findings. ${String(out?.result ?? '').replace(/\s+/g, ' ').slice(0, 400)}`.trim() } });
         // A build whose report names part of its Done when as not done never closes with that part on no ticket: it goes back once to
         // carry on, and a part still named after that is filed under the same parent and linked before the build closes.
-        const undone = step.kind === 'agent' && !required ? undoneParts(out) : [];
+        // A review step files nothing here: its plan is the one place that files its findings, and the step that applies it
+        // (outcome.apply, src/steps.mjs) sends back a review whose plan leaves an open part out.
+        const reviews = runbook.steps.slice(runbook.steps.indexOf(step) + 1).some(x => x.run === 'outcome.apply');
+        const undone = step.kind === 'agent' && !required && !reviews ? undoneParts(out) : [];
         if (undone.length && refuse(`undone:${at}`, UNDONE_BACK(undone))) continue;
         if (undone.length) {
           const filed = await fileUndone(db, adapters, db.ticket(ticket.id) ?? ticket, undone);
