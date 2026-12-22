@@ -22,14 +22,14 @@ const DISK = typedProof({ target: { comparison: '>=', number: 10, unit: 'percent
   source: { type: 'command', command: 'printf 42', read: 'the free disk percent' }, readOn: 'engine Mac' });
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
 
-async function world({ slots = 2, mode = 'live', answer = () => ({ checkIns: [] }), enginePaused = false } = {}) {
+async function world({ slots = 2, mode = 'live', answer = () => ({ checkIns: [] }), enginePaused = false, fail = null } = {}) {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Desk goal', body: LINES });
   [READS, ERRORS, DISK].forEach((p, i) => db.setTypedProof('G', i + 1, p));
   filed(db, 'G');
   const calls = [], said = [];
-  const adapters = { tracker: local({ db }), agent: { run: async a => { calls.push(a); return { ...parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'read', ...answer(a) })}`), proof: { sessionId: `s${calls.length}`, turns: 2 } }; } } };
+  const adapters = { tracker: local({ db }), agent: { run: async a => { calls.push(a); if (fail) throw new Error(fail); return { ...parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'read', ...answer(a) })}`), proof: { sessionId: `s${calls.length}`, turns: 2 } }; } } };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots, mode }], slots: Math.max(slots, 1), runbooks: { [PROOF_JOB]: structuredClone(PROOF_RUNBOOK), review: REVIEW }, code, waits: { ...waits, never: async () => false }, adapters, log: t => said.push(t) });
   const srv = createApi(db, { paused: () => (enginePaused ? 'paused by the owner' : false) }).listen(0, '127.0.0.1');
@@ -128,4 +128,74 @@ test('a check is refused (409) for a line with no proof, a met or locked proof, 
   w.db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'closed', title: 'Desk goal', body: LINES });
   await refused('disk', 'closed');
   assert.equal((await w.check(9)).status, 404, 'no such line');
+});
+
+test('a check that needs a run is refused (409 engine_paused) while the capacity wait or the guard holds the engine, with its reason', async t => {
+  const w = await world();
+  t.after(() => w.srv.close());
+  await w.pass();
+  w.db.setCapacityUntil(T0 + HOUR);
+  let r = await w.check('reads');
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'engine_paused');
+  assert.match(r.body.error, /capacity/);
+  w.db.setCapacityUntil(null);
+  w.db.setGuardReason('the guard holds new starts');
+  r = await w.check('reads');
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'engine_paused');
+  assert.match(r.body.error, /the guard holds new starts/);
+  assert.equal(r.body.proof, undefined);
+  assert.equal(w.db.lines('G')[0].next?.manual, undefined);
+  assert.equal(w.db.kv('proofsched:asked:G'), null, 'nothing is queued');
+});
+
+test('a check on a line an open question watches is refused (409 held) and starts no run', async t => {
+  const w = await world({ answer: a => ({ checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, value: 7 })) }) });
+  t.after(() => w.srv.close());
+  await w.pass();
+  w.db.addEntry({ ticket: 'G', kind: 'question', round: 1, body: { text: 'Keep watching?', choices: [{ label: 'Keep watching' }], watch: [1] } });
+  const r = await w.check('reads');
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'held');
+  assert.equal((await w.check('errors')).status, 202, 'a question on another line stops nothing');
+  await w.pass();
+  assert.deepEqual(w.calls.map(a => a.outputs.due.proofs.map(p => p.line)), [[2]], 'no run reads the held line');
+  assert.deepEqual(w.db.checkIns('G', 1, { manual: true }), []);
+  w.clock.now += MIN;
+  assert.equal((await w.check('errors')).status, 202);
+  w.db.addEntry({ ticket: 'G', kind: 'question', round: 2, body: { text: 'Keep watching errors?', choices: [{ label: 'Keep watching' }], watch: [1, 2] } });
+  await w.pass();
+  assert.equal(w.calls.length, 1, 'a question that came after the ask: no model reads the line');
+  assert.deepEqual(w.db.checkIns('G', 2, { manual: true }).map(c => [c.value, c.unread]), [[7, undefined], [null, true]], 'its card says why it was not read');
+  assert.match(w.db.checkIns('G', 2, { manual: true }).at(-1).reason, /open question/);
+});
+
+test('a manual run that fails leaves one unread manual check-in with its reason, that does not count', async t => {
+  const w = await world({ fail: 'the model refused the read' });
+  t.after(() => w.srv.close());
+  await w.pass();
+  assert.equal((await w.check('reads')).status, 202);
+  await w.pass(4);
+  assert.equal(runs(w.db).length, 1);
+  assert.equal(runs(w.db)[0].state, 'failed');
+  const got = w.db.checkIns('G', 1, { manual: true });
+  assert.equal(got.length, 1, JSON.stringify(got));
+  assert.deepEqual([got[0].unread, got[0].manual], [true, true]);
+  assert.match(got[0].reason, /the model refused the read/);
+  assert.deepEqual(w.db.checkIns('G', 1), [], 'it does not count');
+  assert.deepEqual(dueProofs(w.db), [], 'the check ended');
+  await w.pass();
+  assert.equal(w.db.checkIns('G', 1, { manual: true }).length, 1, 'stored once');
+});
+
+test('two checks at once on one command proof store one manual check-in (409 busy for the second)', async t => {
+  const w = await world();
+  t.after(() => w.srv.close());
+  await w.pass();
+  const both = await Promise.all([w.check('disk'), w.check('disk')]);
+  assert.deepEqual(both.map(r => r.status).sort(), [200, 409], JSON.stringify(both.map(r => r.body)));
+  assert.equal(both.find(r => r.status === 409).body.code, 'busy');
+  assert.equal(w.db.checkIns('G', 3, { manual: true }).length, 1);
+  assert.equal((await w.check('disk')).status, 200, 'the next check after it reads again');
 });

@@ -512,6 +512,24 @@ test('a branch that holds only old copies of the base\'s own commits starts agai
   await wt.close('T-7#1-1');
 });
 
+test('a branch that carries on takes in fresh main by a rebase where only rebase merges are allowed, and by a merge elsewhere', async () => {
+  for (const linear of [true, false]) {
+    const { repo, g } = gitRepo();
+    const commit = f => { writeFileSync(join(repo, f), `${f}\n`); g('add', f); execFileSync('git', ['-c', 'user.name=t', '-c', `user.email=${['t', 'example.invalid'].join('@')}`, '-C', repo, 'commit', '-q', '-m', f]); };
+    g('checkout', '-q', '-b', 'of/T-8');
+    commit('own.txt');
+    g('checkout', '-q', 'main');
+    commit('main.txt');
+    const wt = worktrees({ repo, base: 'main', dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')), linear: async () => linear });
+    const p = await wt.open('T-8#1-1');
+    const merges = String(execFileSync('git', ['-C', p, 'rev-list', '--merges', 'main..HEAD'])).trim();
+    assert.equal(!merges, linear, linear ? 'no merge commit' : 'a merge commit, as before');
+    assert.equal(String(execFileSync('git', ['-C', p, 'merge-base', '--is-ancestor', 'main', 'HEAD'])), '', 'the branch holds main');
+    assert.equal(readFileSync(join(p, 'own.txt'), 'utf8'), 'own.txt\n');
+    await wt.close('T-8#1-1');
+  }
+});
+
 // Two done reports asked the owner "This keeps breaking: RESULT line ... is not valid JSON" because the object ran over several lines (2026-12-11).
 test('a RESULT object broken over several lines, or with a raw line break in a string, is read whole', () => {
   const pretty = 'work done\nRESULT: {"status":"done",\n  "result":"ok",\n  "report":{"outcome":"G"}}\n';

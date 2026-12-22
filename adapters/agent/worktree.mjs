@@ -19,7 +19,9 @@ export function branchFor(ticket, prefix = 'of/') {
 
 // A fetch ends after policy.callTimeout and every other git call after policy.pushTimeout, so a half-open connection
 // or a hung volume never holds a run slot for the exec default.
-export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', run: runRaw = exec, policy = DEFAULT_POLICY }) {
+// linear: async () => true where the repository allows only rebase merges: a branch that carries on takes in fresh main by a rebase,
+// never a merge commit GitHub would refuse to rebase-merge.
+export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', run: runRaw = exec, policy = DEFAULT_POLICY, linear = async () => false }) {
   const run = (cmd, args, o) => runRaw(cmd, args, { timeout: policy.pushTimeout, ...o });
   const root = resolve(dir ?? join(repo, '.worktrees'));
   const name = id => String(id).replace(/[^\w.-]+/g, '-');
@@ -132,7 +134,8 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       if (await has(b) && Number(String(await git('rev-list', '--count', `${start}..refs/heads/${b}`).catch(() => '0')).trim()) > 0 && await own()) {
         await git('worktree', 'add', path, b);
         await identify(path);
-        await run('git', ['-C', path, 'merge', '--no-edit', '-q', start]).catch(() => run('git', ['-C', path, 'merge', '--abort']).catch(() => {}));
+        const how = await linear().catch(() => false) ? 'rebase' : 'merge';
+        await run('git', ['-C', path, how, ...(how === 'merge' ? ['--no-edit'] : []), '-q', start]).catch(() => run('git', ['-C', path, how, '--abort']).catch(() => {}));
         return path;
       }
       await git('worktree', 'add', '--no-track', '-B', b, path, start);
@@ -166,35 +169,61 @@ const GENERATED = [
   { name: 'CHANGELOG.md', take: 'union' }, { name: 'changelog.md', take: 'union' },
 ];
 
-// Merges the remote's main into the branch in cwd and pushes it when every conflict is in a generated file; true when the branch now
-// holds main. Any other conflict undoes the merge and gives false: the session resolves it. Only `branch` (the run's own) is pushed,
+// Brings the branch in cwd up to the remote's main and pushes it when every conflict is in a generated file; true when the branch now
+// holds main. Any other conflict undoes the update and gives false: the session resolves it. Only `branch` (the run's own) is pushed,
 // through push() (the engine passes its screened push); a worktree on any other branch is left alone.
-export async function settleGenerated({ cwd, branch, generated = GENERATED, remote = 'origin', base, run = exec, push, timeout = DEFAULT_POLICY.pushTimeout }) {
+// rebase: the repository allows only rebase merges, where a merge commit makes the pull request one GitHub cannot merge. The branch's
+// commits are then replayed on main (a merge commit already on it drops out), and the push leases the remote head read before.
+// Otherwise main is merged in, as a merge commit; merged(commit) is told of each merge commit the engine makes.
+export async function settleGenerated({ cwd, branch, generated = GENERATED, remote = 'origin', base, run = exec, push, timeout = DEFAULT_POLICY.pushTimeout, rebase = false, merged: madeMerge }) {
   const git = (...a) => run('git', a, { cwd, timeout });
   if (String(await git('rev-parse', '--abbrev-ref', 'HEAD')).trim() !== branch) return false;
   // The base the run started from (agent.base); not set: the remote's default branch, main only when git cannot say.
   base = String(base ?? await git('symbolic-ref', '--short', `refs/remotes/${remote}/HEAD`).then(s => String(s).trim(), () => 'main')).replace(/^refs\/heads\//, '').replace(new RegExp(`^${remote}/`), '');
   await git('fetch', '--quiet', remote, base);
-  const merged = await git('merge', '--no-edit', `${remote}/${base}`).then(() => true, () => false);
-  if (!merged) {
+  const how = f => generated.find(g => g.name === basename(f));
+  // Settles the conflicts of the step in hand. main is the side the update brings in: stage 3 in a merge, stage 2 in a rebase.
+  // A changelog keeps the branch's lines, then main's.
+  const settle = async () => {
     const files = String(await git('diff', '--name-only', '--diff-filter=U')).split('\n').filter(Boolean);
-    const how = f => generated.find(g => g.name === basename(f));
-    if (!files.length || !files.every(how)) { await git('merge', '--abort'); return false; }
+    if (!files.length || !files.every(how)) return false;
+    const [mine, main] = rebase ? [3, 2] : [2, 3];
     for (const f of files) {
       if (how(f).take === 'union') {
         const stage = async n => String(await git('show', `:${n}:${f}`));
         const dir = String(await git('rev-parse', '--absolute-git-dir')).trim();
         const [o, b, t] = ['ours', 'base', 'theirs'].map(n => join(dir, `of-${n}`));
-        writeFileSync(o, await stage(2)); writeFileSync(b, await stage(1)); writeFileSync(t, await stage(3));
+        writeFileSync(o, await stage(mine)); writeFileSync(b, await stage(1)); writeFileSync(t, await stage(main));
         writeFileSync(join(cwd, f), String(await git('merge-file', '-p', '--union', o, b, t)));
       } else {
-        await git('checkout', '--theirs', '--', f);
+        await git('checkout', rebase ? '--ours' : '--theirs', '--', f);
         if (how(f).run) await run('sh', ['-c', how(f).run], { cwd, timeout });
       }
       await git('add', '--', f);
     }
+    return true;
+  };
+  if (rebase) {
+    const ref = `refs/heads/${branch}`;
+    const lease = String(await git('ls-remote', remote, ref)).trim().split(/\s+/)[0] || null;
+    const step = (...a) => git('-c', 'core.editor=true', 'rebase', ...a).then(() => true, () => false);
+    let done = await step(`${remote}/${base}`);
+    while (!done) {
+      if (!(await settle())) { await git('rebase', '--abort'); return false; }
+      // A commit whose change main already holds once settled is still the branch's commit: it is kept, empty, never dropped.
+      if (!String(await git('diff', '--cached', '--name-only')).trim()) await git('commit', '-q', '--allow-empty', '--no-verify', '-C', 'REBASE_HEAD');
+      done = await step('--continue');
+    }
+    await (push ? push({ lease }) : git('push', `--force-with-lease=${ref}:${lease ?? ''}`, remote, `HEAD:${ref}`));
+    return true;
+  }
+  const before = String(await git('rev-parse', 'HEAD')).trim();
+  if (!(await git('merge', '--no-edit', `${remote}/${base}`).then(() => true, () => false))) {
+    if (!(await settle())) { await git('merge', '--abort'); return false; }
     await git('commit', '--no-edit');
   }
+  const head = String(await git('rev-parse', 'HEAD')).trim();
+  if (head !== before && String(await git('rev-list', '--parents', '-n', '1', head)).trim().split(/\s+/).length > 2) await madeMerge?.(head);
   await (push ? push() : git('push', remote, `refs/heads/${branch}`));
   return true;
 }
