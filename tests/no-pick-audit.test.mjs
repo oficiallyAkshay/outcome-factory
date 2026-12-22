@@ -71,6 +71,13 @@ test('a pull request of such a round that changes a look still asks, with its pi
   await assert.rejects(() => arm(db, adapters, id, { build: { result: 'a new header', attachments: ['before-after.png'] } }),
     e => e.blocked && e.question.approval === `merge:${id}:7` && e.question.files.length === 1 && e.question.files[0] === join(dir, 'before-after.png'));
   assert.equal(db.entries(id, 'note').some(e => e.key?.startsWith('no-look:')), false);
+  // A round whose own text does not rule (only its parent's does) still asks for a look, and merges with no question without one.
+  const plain = await fileChild(db, adapters, 'P', { title: 'Sample Audit (2027-01-05)', body: 'Run the weekly audit of the sample repository.', job: 'build', key: 'plain' });
+  await assert.rejects(() => arm(db, adapters, plain, { build: { result: 'a new header', attachments: ['before-after.png'] } }, 8),
+    e => e.blocked && e.question.approval === `merge:${plain}:8` && e.question.files[0] === join(dir, 'before-after.png'));
+  const bare = await fileChild(db, adapters, 'P', { title: 'Sample Audit (2027-01-12)', body: 'Run the weekly audit of the sample repository.', job: 'build', key: 'bare' });
+  assert.equal(await arm(db, adapters, bare, { build: { result: 'code and tests' } }, 9), 1);
+  assert.equal(db.entries(bare, 'note').filter(e => e.key === `no-look:${bare}:9`).length, 1);
 });
 
 test('an open ticket stored with the mark loses it when the database opens, and when the tracker sends it again', () => {

@@ -31,7 +31,7 @@ import { proveLines, lineStates } from './proof-watch.mjs';
 import { readAfterRow } from './after.mjs';
 import { meets, valueOf, checkInOf, withEngine } from './proof-typed.mjs';
 import { writeProofs } from './proof-write.mjs';
-import { asksOwner, rulesNoPick } from './roles.mjs';
+import { asksOwner, noPick } from './roles.mjs';
 import { shapeFaults, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
@@ -51,7 +51,8 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
   if (isWatchFix(db, ticket.id)) { if (!asksOwner(ticket)) return; }
   // An audit ruled no pick asks only for a new look, with its pictures. A question for his look with no picture is never asked:
   // the ticket says why (a round filed with the role asked "Merge it?" for code, docs and tests, 2026-12-22).
-  else if (rulesNoPick(ticket)) {
+  // A round a schedule filed under a ruled audit is ruled by its parent's text (noPick).
+  else if (noPick(ticket, ticket.parent ? db.ticket(ticket.parent) : null)) {
     // The pictures: this run's, or the ones an earlier run of the ticket was asked with (a redo may name none).
     const shown = Object.values(outputs).some(o => o?.attachments?.some?.(f => PICTURE.test(String(f)))) || db.runsOf(ticket.id).some(r => db.runInputs(r.id).some(i => i.role === 'pictures'));
     if (!shown) {
