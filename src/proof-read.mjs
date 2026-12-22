@@ -152,7 +152,8 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
       if (old) older.add(n);
       // A line locked while the run read (a build ticket filed under it) takes no check-in, unless its proof is read while locked
       // (src/proof-typed.mjs readsLocked): that check-in is stored and shown, and never counts until the lock opens.
-      if (!lockOn(db, id, l).locked || readsLocked(l.proof)) db.addCheckIns(id, n, [{ ...checkIn, source: asked, ...(old ? { made: Math.min(checkIn.made, l.mark.from) } : {}), ...(manual ? { manual } : {}) }]);
+      if (manual && lockOn(db, id, l).locked && !readsLocked(l.proof)) db.addCheckIns(id, n, [{ unread: true, reason: LOCKED, manual }]);
+      else if (!lockOn(db, id, l).locked || readsLocked(l.proof)) db.addCheckIns(id, n, [{ ...checkIn, source: asked, ...(old ? { made: Math.min(checkIn.made, l.mark.from) } : {}), ...(manual ? { manual } : {}) }]);
       if (!manual) noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read && !old ? method : null);
     }
   });
@@ -183,6 +184,7 @@ export function manualEnded(db, d) {
   });
 }
 
+const LOCKED = 'the line was locked while it was being read';
 const HELD = 'an open question watches this line: its proof waits for the answer';
 const reading = new WeakMap(); // the store → the lines (outcome and line) whose code read runs now
 
