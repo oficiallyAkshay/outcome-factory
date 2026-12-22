@@ -1,0 +1,61 @@
+// A build whose release note keeps two sentences after its send-backs never stops the run: the engine opens the pull request with
+// the note's first sentence that passes the plain-writing rules. Before, the pull request step broke 4 times on the same note,
+// with no cause found, and filed an engine fix that the ticket waited on.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { open } from '../src/db.mjs';
+import { executeRun, bundleOf } from '../src/runner.mjs';
+import { builtins } from '../src/steps.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+import { mendNote } from '../scripts/plain-note.mjs';
+import { noteOf, noteGap } from '../scripts/pr-kind.mjs';
+
+const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'pr', kind: 'code', run: 'github.pr.open' }] };
+const NOTE = 'Search the loads list by city name. The list shows each match at once.';
+const feature = { status: 'done', result: 'Built.', prKind: 'feature', title: 'Search the loads list', note: NOTE, picture: '.github/notes/search.svg', steps: [{ target: '.oc-search', text: 'Type a city.' }] };
+
+function board(answer = () => feature) {
+  const db = open(':memory:');
+  const dir = mkdtempSync(join(tmpdir(), 'of-mend-'));
+  db.upsertTicket({ id: 'ABC-1', source: 'local', title: 'Search loads', body: 'Let a user search the loads list.', job: 'build', intent: 'open', repo: 'app' });
+  const run = 'ABC-1#1';
+  assert.ok(db.startRun({ id: run, ticket: 'ABC-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
+  const given = [], opened = [];
+  const hub = { changed: async () => true, changedFiles: async () => ['src/search.mjs'], push: async () => 'pushed', openPr: async pr => { opened.push(pr); return 'https://github.com/o/r/pull/7'; } };
+  const adapters = { tracker: local({ db }), githubFor: () => hub, agent: { run: async ({ instructions }) => { given.push(instructions); return answer(given.length); }, dir: async () => dir } };
+  const engine = { runbooks: { build }, rules: {}, adapters, code: builtins(adapters).code };
+  return { db, run, given, opened, go: () => executeRun(db, run, engine) };
+}
+const again = (db, run) => assert.ok(db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }));
+
+test('a note of two sentences after both send-backs opens the pull request with its first sentence, with no fault and no question', async () => {
+  const { db, run, given, opened, go } = board();
+  let res = await go();
+  for (let i = 0; res.state === 'waiting' && i < 5; i++) { again(db, run); res = await go(); }
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(given.length, 3, 'the build was sent back twice with the gate\'s words');
+  assert.match(given[1].join('\n'), /Rule 1, one sentence: the note has 2 sentences/);
+  assert.equal(opened.length, 1);
+  assert.equal(noteOf(opened[0].body).note, 'Search the loads list by city name.');
+  assert.equal(noteGap(opened[0].body), null, 'the gate check passes the body');
+  assert.equal(db.openQuestion('ABC-1'), null, 'no question to the owner');
+  assert.deepEqual(db.keyed(`unknown:${run}:`), [], 'no break with no cause, so no engine fix');
+});
+
+test('a build that fixes its note on a send-back keeps its own note', async () => {
+  const { db, run, opened, go } = board(n => (n === 1 ? feature : { ...feature, note: 'Search the loads list by city name and see each match.' }));
+  let res = await go();
+  for (let i = 0; res.state === 'waiting' && i < 5; i++) { again(db, run); res = await go(); }
+  assert.equal(res.state, 'done');
+  assert.equal(noteOf(opened[0].body).note, 'Search the loads list by city name and see each match.');
+});
+
+test('a note is mended only to a sentence that passes every rule alone', () => {
+  assert.equal(mendNote(NOTE, []), 'Search the loads list by city name.');
+  assert.equal(mendNote('Improves things. Search the loads list by city name.', []), 'Search the loads list by city name.', 'a vague first sentence is skipped');
+  assert.equal(mendNote('Search the loads list by city name.', []), null, 'one sentence needs no mend');
+  assert.equal(mendNote('Things are made better. Improves things.', []), null, 'no sentence passes: no mend');
+});
