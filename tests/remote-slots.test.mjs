@@ -177,3 +177,31 @@ test('a job the other machine does not take: the run loses its place, placements
     assert.deepEqual(rig.here, ['claude']);
   } finally { rig.done(); }
 });
+
+test('a run with no repository: with a home repository it takes a remote cell and its step runs there on the default branch; without one it is local', async () => {
+  let t = 1e12;
+  const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'R-1', source: 'test', job: 'review', title: 'Review the outcome' });
+  const total = 2;
+  assert.equal(placeRun(db, db.ticket('R-1'), { remote: remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] }), total }), 'local', 'no home: a run with no repository is local');
+  assert.equal(placeRun(db, db.ticket('R-1'), { remote: remoteOf({ cmd: ['x'], slots: 1, repos: ['r'], home: 'r' }), total }), 'remote');
+  const w = world();
+  sh(w.repo, 'fetch', '-q', 'origin'); sh(w.repo, 'remote', 'set-head', 'origin', 'main');
+  assert.ok(db.startRun({ id: 'R-1#1', ticket: 'R-1', job: 'review', lane: 'x', owner: 'me' }));
+  db.kv(`${PLACE}R-1#1`, 'remote');
+  const here = [];
+  const local = async (cmd, args, o) => { if (cmd !== 'git') { here.push(cmd); return 'RESULT: {"status":"done","result":"ran here"}\n'; } return execFileSync('git', args, { cwd: o?.cwd, encoding: 'utf8' }); };
+  const saved = { ...process.env };
+  Object.assign(process.env, w.env('ok'));
+  try {
+    const make = slots => cliAgent({ run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: slots }, { scratch: join(w.root, 'scratch') });
+    const out = await make({ cmd: w.cmd, slots: 1, home: 'r', homeDir: w.repo }).run({ db, run: 'R-1#1', step: { id: 's1' }, ticket: db.ticket('R-1'), outputs: {} });
+    assert.equal(out.status, 'done');
+    assert.deepEqual(here, [], 'no agent ran on this machine');
+    const asked = JSON.parse(w.said()[0].slice(4));
+    assert.deepEqual([asked.repo, asked.branch, realpathSync(asked.cwd)], ['origin', 'main', realpathSync(w.repo)]);
+    // The same run with no home repository in the settings runs here.
+    assert.equal((await make({ cmd: w.cmd, slots: 1 }).run({ db, run: 'R-1#1', step: { id: 's1' }, ticket: db.ticket('R-1'), outputs: {} })).result, 'ran here');
+    assert.equal(w.said().length, 1);
+  } finally { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); }
+});

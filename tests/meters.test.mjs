@@ -131,3 +131,20 @@ test('GET /api/meters answers the readings and needs the token', async () => {
   assert.deepEqual(await (await fetch(url, { headers: { authorization: 'Bearer test-token' } })).json(), { cpu: { busy: 7 } });
   srv.close();
 });
+
+test('the other machine: its source gives cores, load, busy share and memory as `remote`, and nothing else it prints', async () => {
+  const out = '{"cores":10,"load":3.25,"busy":41.6,"memory":{"total":16000000000,"free":6000000000},"host":"private-name","note":"secret"}';
+  const { meters, calls, clock } = fake({ config: { remote: { command: ['far'] } }, outputs: { far: out } });
+  const first = (await meters.read()).remote;
+  assert.deepEqual(first, { host: { cores: 10 }, cpu: { busy: 42 }, load: { one: 3.25 }, memory: { total: 16e9, free: 6e9 }, asOf: clock.t });
+  clock.t += 5000;
+  await meters.read();
+  assert.equal(calls.filter(c => c === 'far').length, 1, 'read at most every 15 seconds');
+  clock.t += 11_000;
+  await meters.read();
+  assert.equal(calls.filter(c => c === 'far').length, 2);
+  assert.ok(!('remote' in await fake().meters.read()), 'no source, no remote');
+  assert.deepEqual((await fake({ config: { remote: { command: ['far'] } }, outputs: { far: '{"cores":10,"load":1,"memory":{"total":1,"free":1}}' } }).meters.read()).remote.cpu, null, 'busy is optional');
+  assert.deepEqual((await fake({ config: { remote: { command: ['far'] } }, outputs: { far: '{"load":1}' } }).meters.read()).remote, { error: 'the output has no machine numbers' });
+  assert.deepEqual((await fake({ config: { remote: { command: ['gone'] } } }).meters.read()).remote, { error: 'the command failed' });
+});

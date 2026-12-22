@@ -1,6 +1,6 @@
 // Where a new run's agent steps go when remote slots are on (adapters.agent.remoteSlots, adapters/agent/remote.mjs): the other
 // machine, this one, or nowhere yet. A ticket of a repository the settings list goes to the other machine while it has a free
-// remote slot; every other run needs a free local slot (the machine total less the remote slots). With remote slots off every run
+// remote slot, and so does a run with no repository when the settings name a home repository; every other run needs a free local slot (the machine total less the remote slots). With remote slots off every run
 // is local and nothing here limits it.
 import { workingRuns } from './router.mjs';
 import { PLACE, DOWN } from '../adapters/agent/remote.mjs';
@@ -24,7 +24,7 @@ export function placeRun(db, ticket, { remote, total }) {
   if (!remote) return 'local';
   const used = cells(db);
   const down = Number(db.kv(DOWN) ?? 0) > db.now();
-  if (!down && !SIDE_JOBS.has(ticket?.job) && remote.repos.includes(ticket?.repo) && used.remote.length < remote.slots) return 'remote';
+  if (!down && !SIDE_JOBS.has(ticket?.job) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && remote.home)) && used.remote.length < remote.slots) return 'remote';
   return used.local.length < Math.max(0, total - remote.slots) ? 'local' : null;
 }
 

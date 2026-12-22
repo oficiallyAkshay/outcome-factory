@@ -561,11 +561,12 @@ Claim-to-done is `ended - started` of runs that ended `done`, newest first: the 
   "disk": { "total": 494384795648, "free": 43227361280 },
   "thermal": { "state": "cool", "since": 1796860800000, "exact": true, "from": "engine" },
   "units": { "total": 400, "left": 135, "used": 165, "unread": 100, "accounts": [], "out": [] },
-  "credit": { "usd": 120.5, "keys": [{ "label": "1", "usd": 120.5, "nextAt": null }] }
+  "credit": { "usd": 120.5, "keys": [{ "label": "1", "usd": 120.5, "nextAt": null }] },
+  "remote": { "host": { "cores": 10 }, "cpu": { "busy": 40 }, "load": { "one": 3.2 }, "memory": { "total": 17179869184, "free": 8589934592 } }
 }
 ```
 
-`thermal` comes from the load guard unless the config names a source. `units` and `credit` are present only with a source under `meters` in the config (see the template README); until the first answer they say `{ "reading": true }`, and a source that cannot be read says `{ "error": "..." }` in a fixed sentence. A source's period is `everySec` (units 120 s, credit 600 s, thermal 10 s). `procs` lists the five programs using the most processor and memory, by name only.
+`thermal` comes from the load guard unless the config names a source. `units`, `credit` and `remote` are present only with a source under `meters` in the config (see the template README); until the first answer they say `{ "reading": true }`, and a source that cannot be read says `{ "error": "..." }` in a fixed sentence. A source's period is `everySec` (units 120 s, credit 600 s, thermal 10 s, remote 15 s). `remote` is the machine that takes remote slots: its source prints `{ "cores": 10, "load": 3.2, "busy": 40, "memory": { "total": 0, "free": 0 } }` (`busy` is optional), and only those numbers are shown. `procs` lists the five programs using the most processor and memory, by name only.
 
 ## Stream
 
