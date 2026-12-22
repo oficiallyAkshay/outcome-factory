@@ -14,9 +14,22 @@ A stop closes one burst. A new burst can open after `after` more remote runs in 
 
 A burst is a short time with more cells. The other machine keeps finishing work, so the engine adds Railway instances beside it. With `adapters.agent.burst` ([lanes](lanes.md)), the engine counts the remote runs in a row that end done. At `after` runs it opens one burst. While the burst is open, each ticket that waits for a cell starts one Railway cell, up to `cells` and never more than `maxCells` at once. `outcome-factory status` and `GET /api/cells` show the burst and its cells.
 
+## How a cell starts
+
+A cell is a copy of one Railway service, the cell service (`burst.railway.service`). Railway answers a copy with the id of the service it copied, and the copy shows in the project a few seconds later with no address and no code. So the engine reads the project before and after the copy and takes the new service as the cell. It gives the cell an address. When the cell service was deployed by an upload (`railway up`), a copy has no code: `upload` names the code, and the engine sends it to each copy.
+
+| `burst.railway` setting | Meaning |
+| --- | --- |
+| `project`, `environment`, `service` | The Railway ids of the project, its environment and the cell service. |
+| `token` | Where the Railway token is: `{ vault, item, field }`. The vault must be in `adapters.agent.secretVaults`. |
+| `upload` | The cell's code: `{ repo, paths, ref, cli }`. The engine takes `paths` of the git repository `repo` at `ref` (default `origin/main`) and runs `railway up` (`cli`, default `railway`) into the copy. |
+| `upMinutes` | A cell not up in this time stops (default 10). |
+
+A copy that gets no address or no code is removed. The engine never deletes the cell service itself.
+
 ## What a cell costs
 
-Railway bills what an instance uses, each minute: $0.000463 for one vCPU and $0.000231 for one GB of memory (Railway's pricing page, read 2026-12-22). A cell of 2 vCPU and 4 GB at full use costs $0.111 an hour. `dollarsPerCellHour` is 0.11.
+Railway bills what an instance uses, each minute: $0.000463 for one vCPU and $0.000231 for one GB of memory (Railway's pricing page, read 2026-12-22). The cell service is held to 2 vCPU and 4 GB, and each copy takes that size, so a cell at full use costs $0.111 an hour. `dollarsPerCellHour` is 0.11.
 
 `maxDollarsPerHour` is the most the burst may cost in one hour. The engine adds the cell-hours of each hour and multiplies them by `dollarsPerCellHour`. Each hour starts again from $0. Four cells for a whole hour cost $0.44, so the live cap is $0.45: it stops a burst only when more cell-time runs than the settings allow.
 
