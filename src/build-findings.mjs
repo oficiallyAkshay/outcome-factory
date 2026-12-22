@@ -10,6 +10,7 @@ import { isRef } from './pictures.mjs';
 export const FIX_IT = 'Fix it', KEEP = 'Keep it as it is';
 const ASKED = 'build-finding:', MADE = 'finding-of:'; // the owner's question record; the filed ticket's (entry keys are unique)
 // A report that says its gate failed ("Gate: FAIL", "Gate FAIL").
+export const GATE_BACK = 'Your result says the gate failed and gives no "findings" list. Give "findings": one entry for each item that is still open, with "needsOwner": true on each one that is the owner\'s call. Leave out what this run finished: an item that is built, fixed or added is no finding. With no open item, give "findings": []. Send the whole RESULT line again.';
 export const gateFailed = out => /\bgate:?\s*fail\b/i.test(typeof out?.result === 'string' ? out.result : '');
 // A finding the build left to the owner: it says so (`needsOwner`), or its words name it his call, rule, pick or look.
 const HIS = /\b(?:your|the owner'?s?|his) (?:call|rule|pick|choice|decision|look)\b|\bneeds? (?:your|the owner)\b/i;
@@ -95,17 +96,20 @@ export async function askChildFindings(db, adapters, rules, outcome) {
 // 2026-12-20: "Not done in this run: the findings page, ..." and "Not built: ... exporter progress, Export now and preview badges"
 // both closed Done). The parts a report names as undone: each "Not done:", "Not built:", "Left out:" or "Still open:" sentence of its
 // result (an "in this run" or "yet" between is read too), and each entry of its `leftOut` list. A sentence that names a filed ticket
-// for it ("filed as X-12"), or says nothing is left, is no undone part.
+// for it ("filed as X-12"), or says nothing is left, is no undone part. A sentence that only points to the `leftOut` list ("so they
+// are in leftOut") is no part of its own when the list has entries: the entries are the parts (live, 2026-12-22: such a sentence was
+// filed as a ticket whose Done when named no work that can be built).
 const UNDONE = /\b(?:not (?:yet )?(?:done|built|met|finished|covered|made)(?: (?:in|during) this run| here| yet)?|left (?:out|undone|open)|still open)\s*:\s*/gi;
 const NONE = /^(?:nothing|none|n\/a|-)\b/i, FILED = /\bfiled (?:as|in|on|under)\s+[A-Z][A-Z0-9]*-\d+\b/;
+const POINTS = /\b(?:in|see|under|on) (?:the |its )?["'`]?left\s?out["'`]?(?: list)?(?=[\s.,;)]|$)/i;
 const sentenceOf = s => (/^([\s\S]*?\.)(?=\s+[A-Z(]|$)/.exec(s)?.[1] ?? s).replace(/\.$/, '').replace(/\s+/g, ' ').trim();
 export function undoneParts(out) {
   if (out?.status !== 'done') return [];
-  const text = typeof out.result === 'string' ? out.result : '', parts = [];
-  for (const m of text.matchAll(UNDONE)) parts.push(sentenceOf(text.slice(m.index + m[0].length)));
-  const left = out.leftOut;
-  parts.push(...(Array.isArray(left) ? left : left ? [left] : []).map(x => String(typeof x === 'object' ? x?.title ?? x?.text ?? '' : x).trim()));
-  return [...new Set(parts.filter(p => p && !NONE.test(p) && !FILED.test(p)))];
+  const text = typeof out.result === 'string' ? out.result : '', said = [];
+  for (const m of text.matchAll(UNDONE)) said.push(sentenceOf(text.slice(m.index + m[0].length)));
+  const left = out.leftOut, real = p => p && !NONE.test(p) && !FILED.test(p);
+  const listed = (Array.isArray(left) ? left : left ? [left] : []).map(x => String(typeof x === 'object' ? x?.title ?? x?.text ?? '' : x).trim()).filter(real);
+  return [...new Set([...said.filter(p => real(p) && !(listed.length && POINTS.test(p))), ...listed])];
 }
 
 // A review's plan is the one place that files its findings: the engine files nothing from a review's summary (live, 2026-12-22: a
