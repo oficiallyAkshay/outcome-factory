@@ -11,7 +11,7 @@
 // is asked again on each tick. The token is read from the vault (src/secrets.mjs) and masked in every text that leaves.
 import { guardedReader, mask } from '../../src/secrets.mjs';
 import { openBurst, closeBurst, CELL, WANT, LOST } from '../../src/burst.mjs';
-import { burstCells, cells, limitOf } from '../../src/place.mjs';
+import { burstCells, limitOf } from './cells.mjs';
 import { PLACE } from './remote.mjs';
 
 export const API = 'https://backboard.railway.com/graphql/v2';
@@ -86,7 +86,7 @@ async function stop(db, api, c, why, say) {
 export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_000 }) {
   if (!burst) return;
   const b = openBurst(db), now = db.now();
-  const runOn = new Map(cells(db).burst.map(r => [String(db.kv(`${PLACE}${r.id}`)).slice('burst:'.length), r.id]));
+  const runOn = new Map(db.runsIn('running').map(r => [String(db.kv(`${PLACE}${r.id}`)), r.id]).filter(([at]) => at.startsWith('burst:')).map(([at, id]) => [at.slice('burst:'.length), id]));
   const all = () => burstCells(db);
   // A cell that was told to stop and is not gone yet is asked again.
   for (const c of all().filter(c => c.state === 'stopping' || c.state === 'leaked' || c.state === 'dead')) await stop(db, api, c, c.why ?? 'stopped', say);

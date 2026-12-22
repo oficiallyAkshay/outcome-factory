@@ -5,18 +5,12 @@
 // (the machine total less the remote slots). With remote slots off every run is local and nothing here limits it.
 import { workingRuns } from './router.mjs';
 import { PLACE, DOWN, HERE } from '../adapters/agent/remote.mjs';
-import { openBurst, SIDE_JOBS, CELL, LIMIT, LOST, FAR } from './burst.mjs';
+import { burstCells, limitOf, placeOf, farLost } from '../adapters/agent/cells.mjs';
+import { openBurst, SIDE_JOBS, CELL } from './burst.mjs';
 
-export { SIDE_JOBS };
+export { SIDE_JOBS, burstCells, limitOf, farLost };
 const KEPT = ['running', 'waiting', 'interrupted', 'cancelling']; // a run in one of these may go on: its place stays
 
-// The cell limits the owner set in the app (PUT /api/cells/limits), else the settings: remoteSlots.slots and burst.cells. Read on
-// every placement, so a change applies with no restart; a lower limit starts nothing new and lets running work finish.
-export const limitOf = (db, kind, fallback) => { const v = db.kv(`${LIMIT}${kind}`); return v === null ? fallback : Number(v); };
-
-// The burst cells (adapters/agent/railway.mjs) the engine knows, each { id, state, url, startedAt, upAt, idleSince, run }.
-export const burstCells = db => db.kvKeys(CELL).map(k => { try { return JSON.parse(db.kv(k)); } catch { return null; } }).filter(Boolean);
-const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
 
 // The runs that hold a cell now: { remote: [run], burst: [run], local: [run] }. A place of a run that has ended is dropped.
 export function cells(db) {
@@ -84,21 +78,4 @@ export function cellView(db, { remote, total, burst = null }) {
   const third = () => burstCells(db).filter(c => c.state === 'up' || c.state === 'starting').map(c => ({ cell: c.id, state: c.state, run: byId.has(c.id) ? one(byId.get(c.id)) : null }));
   return { local: row(used.local, remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil } : {}),
     ...(burst && { burst: openBurst(db), burstCells: third(), limits: { remote: slots, burst: Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells)), maxCells: burst.maxCells } }) };
-}
-
-// A step on the other machine or a burst cell that must go back to the queue, or null when the fault `e` is the step's own: the job
-// was not taken (remoteDown), or its burst cell went down while it held the run (LOST, adapters/agent/railway.mjs). The run loses its
-// place and is placed again on the next tick (src/controller.mjs). The production host takes no new run for `downSec`; a burst cell
-// that did not take the job is not used again. A refused call (exit 2) keeps the ticket here (HERE) and holds nothing else.
-export function farLost(db, runId, e, downSec, ticketId = null) {
-  const at = String(placeOf(db, runId) ?? ''), lost = db.kv(`${LOST}${runId}`);
-  if (!e?.remoteDown && lost === null) return null;
-  for (const k of [PLACE, FAR, LOST]) db.kvDelete(`${k}${runId}`);
-  // A call the command does not accept (exit 2) is refused again as it is: the ticket's later runs stay here.
-  if (e?.refused && lost === null) { if (ticketId) db.kv(`${HERE}${ticketId}`, `its job runner refused the step (${e.refused})`.slice(0, 500)); }
-  else if (at.startsWith('burst:')) {
-    const c = burstCells(db).find(x => x.id === at.slice('burst:'.length));
-    if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why: 'it did not take the job' }));
-  } else if (lost === null) db.kv(DOWN, db.now() + downSec * 1000);
-  return Object.assign(new Error(lost !== null ? `the burst cell ${lost} went down while it held the run: ${e?.message ?? 'no words'}` : e.message), { kind: 'transient', remote: true, retryAt: db.now() });
 }
