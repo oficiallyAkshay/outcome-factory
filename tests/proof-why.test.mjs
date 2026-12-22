@@ -222,3 +222,38 @@ test('a miss on a chained proof whose "proof met" already happened is red: nothi
   assert.match(r.reason, /gave 10, which misses the target, and its trigger \("proof met" of reads\) cannot come again/);
   assert.deepEqual(redOf(db, 'G', new Map([[2, { value: 0 }]])), [], 'a check-in that meets is not red');
 });
+
+test('a Clock proof that misses 3 check-ins in a row and never met is red; a work pick files one ticket under its line', async () => {
+  const { redOf } = await import('../src/proof-why.mjs');
+  const db = open(':memory:', { now: () => T0 });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
+  db.setTypedProof('G', 2, ERRORS);
+  filed(db, 'G');
+  const at = (value, n) => { db.addCheckIns('G', 2, [{ value, made: T0 - n * HOUR }]); return new Map([[2, { value }]]); };
+  assert.deepEqual(redOf(db, 'G', at(93, 3)), [], 'a single early miss is not red');
+  assert.deepEqual(redOf(db, 'G', at(56, 2)), [], 'two misses are not red');
+  const red = redOf(db, 'G', at(38, 1));
+  assert.deepEqual(red.map(r => [r.line, r.state]), [[2, 'never met']], 'the third miss in a row, with no met value, is red');
+  assert.match(red[0].reason, /last 3 check-ins gave 93, 56, 38, and no check-in has met the target/);
+  const why = [{ line: 2, pick: 'work', reason: 'the error route throws', ticket: { title: 'Stop the desk errors', body: 'The desk errors.\n\nDone when:\n- Errors stay at 0' } }];
+  await explainRed(db, 'G#x', db.ticket('G'), { count: { red }, why: { why } }, { tracker: local({ db }) }, {}, 0);
+  const made = work(db);
+  assert.deepEqual(made.map(t => t.line), [2], 'one ticket under the line');
+  assert.deepEqual(redOf(db, 'G', at(40, 0)), [], 'a locked line is not red');
+  db.markLine('G', 2, { state: 'waiting', reason: 'no lock' });
+  assert.deepEqual(redOf(db, 'G', at(41, 0)), [], 'a line with an open proof ticket is not red');
+  await explainRed(db, 'G#y', db.ticket('G'), { count: { red }, why: { why } }, { tracker: local({ db }) }, {}, 0);
+  assert.equal(work(db).length, 1, 'a second work pick while the ticket is open files nothing more');
+});
+
+test('a proof that met once, or an event proof, is not red for misses in a row', async () => {
+  const { redOf } = await import('../src/proof-why.mjs');
+  const db = open(':memory:', { now: () => T0 });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
+  db.setTypedProof('G', 2, { ...ERRORS, trigger: { type: 'event', event: 'proof-met', line: 'reads' } });
+  db.addCheckIns('G', 2, [5, 6, 7].map((value, i) => ({ value, made: T0 - (3 - i) * HOUR })));
+  assert.deepEqual(redOf(db, 'G', new Map([[2, { value: 7 }]])), [], 'an event proof waits for its event');
+  db.setTypedProof('G', 1, typed(3));
+  db.addCheckIns('G', 1, [3, 1, 1, 1].map((value, i) => ({ value, made: T0 - (4 - i) * HOUR })));
+  assert.deepEqual(redOf(db, 'G', new Map([[1, { value: 1 }]])), [], 'a proof that met once is red only when it broke');
+});
