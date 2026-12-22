@@ -1095,6 +1095,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     eventsOf: (tickets, since = -Infinity) => st(`SELECT type, ticket, payload, at FROM events WHERE at > ? AND (? IS NULL OR ticket IN (SELECT value FROM json_each(?))) ORDER BY at, rowid`)
       .all(Number.isFinite(since) ? since : -1, tickets ? 1 : null, JSON.stringify(tickets ?? [])).map(r => ({ ...r, payload: JSON.parse(r.payload) })),
     eventSeen: (ticket, since, types) => !!st(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`).get(ticket, since, JSON.stringify(types)),
+    // A pull request of another ticket of the same repository merged since `since`: main moved, so this ticket's pull request may now
+    // conflict or be behind, and a conflicting one runs no checks that would wake its merge wait.
+    mergedBeside: (ticket, since) => !!st(`SELECT 1 FROM events e JOIN tickets o ON o.id=e.ticket JOIN tickets t ON t.id=?
+      WHERE e.type='pr.merged' AND e.at>=? AND e.ticket<>t.id AND t.repo IS NOT NULL AND o.repo=t.repo`).get(ticket, since),
     pendingEvents: (at = now()) => st('SELECT * FROM events WHERE handled=0 AND (retry_at IS NULL OR retry_at<=?) ORDER BY at, rowid').all(at)
       .map(r => ({ ...r, payload: JSON.parse(r.payload) })),
     // after: the time the last read of the pending events used; a retry at or before it was read then, or skipped.
@@ -1193,7 +1197,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
-        'entrySeq', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
+        'entrySeq', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {

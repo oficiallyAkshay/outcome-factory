@@ -160,7 +160,9 @@ export function tickLine(body, line, text, on = true) {
   const rows = String(body ?? '').split('\n');
   const it = items(rows)[line - 1];
   if (it?.text !== text) return null;
-  const ticked = on ? rows[it.i].replace(/^(\s*[-*]\s*)\[ \]/, '$1[x]') : rows[it.i].replace(/^(\s*[-*]\s*)\[[xX]\]/, '$1[ ]');
+  // A line with no checkbox (typed in the app, or written by hand in the tracker) gets one when it is met, so the tracker shows it.
+  const row = rows[it.i], box = /^\s*[-*]\s*\[[ xX]\]/.test(row);
+  const ticked = !on ? row.replace(/^(\s*[-*]\s*)\[[xX]\]/, '$1[ ]') : box ? row.replace(/^(\s*[-*]\s*)\[ \]/, '$1[x]') : row.replace(/^(\s*[-*]\s+)/, '$1[x] ');
   if (ticked === rows[it.i]) return null;
   rows[it.i] = ticked;
   return rows.join('\n');

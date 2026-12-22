@@ -129,7 +129,7 @@ test('a met line is ticked on the tracker once, and no other text changes', asyn
   const ctx = { db, run: 'r1', ticket: db.ticket('G'), outputs: { review }, step: {} };
   await apply({ tracker })(ctx);
   await apply({ tracker })(ctx); // a retry of the same run ticks nothing twice
-  assert.equal(db.ticket('G').body, BODY.replace('- [ ] The page loads', '- [x] The page loads'));
+  assert.equal(db.ticket('G').body, BODY.replace('- [ ] The page loads', '- [x] The page loads').replace('* The log is clean', '* [x] The log is clean'));
   assert.deepEqual(ticks, [['G', 1, 'The page loads'], ['G', 3, 'The log is clean']]);
   assert.equal(db.lines('G')[0].state, 'met');
 });
@@ -187,7 +187,10 @@ test('an indented row under an item is its description, and never an item', asyn
   assert.deepEqual(doneWhenDetail(BODY).map(l => l.detail), [null, null, null]);
   const ticked = tickLine(DESCRIBED, 2, 'Next title');
   assert.match(ticked, /\* \[x\] Next title/);
-  assert.equal(tickLine(DESCRIBED, 1, 'Plan folders are on main.'), null); // no checkbox: nothing to tick
+  // A line typed with no checkbox (a goal typed in the app, an issue written by hand) gets one when it is met: before, it never showed met
+  // on the tracker (live 2026-12-22, a GitHub issue). Unticking a line with no checkbox changes nothing.
+  assert.match(tickLine(DESCRIBED, 1, 'Plan folders are on main.'), /\* \[x\] Plan folders are on main\.\n  The plan folders/);
+  assert.equal(tickLine(DESCRIBED, 1, 'Plan folders are on main.', false), null);
   const box = '## Done when\n- [ ] Title\n  Long words\n';
   assert.match(tickLine(box, 1, 'Title'), /- \[x\] Title\n  Long words/);
 });

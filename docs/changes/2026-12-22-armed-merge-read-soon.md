@@ -1,0 +1,1 @@
+A run whose pull request is armed and green is read again a minute later, not at the 10-minute recheck. The host merges such a pull request in seconds, but no event names the ticket after the merge, so each run waited up to 10 minutes after its merge before it wrote its report and ended.
