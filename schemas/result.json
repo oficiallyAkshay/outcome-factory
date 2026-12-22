@@ -8,7 +8,7 @@
  "needs":{"type":"string","enum":["engine"],"description":"A blocked answer from the other machine (remote slots): the step needs an app, sign-in or file only the engine machine has, so it runs there instead (adapters/agent/cli.mjs)."},
  "result":{"type":"string"},
  "branch":{"type":"string"},
- "choices":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","required":["label"],"properties":{"label":{"type":"string"},"description":{"type":"string"},"image":{"type":"string"},"images":{"type":"array","items":{"type":"object","required":["image"],"properties":{"label":{"type":"string"},"image":{"type":"string"},"shows":{"type":"string"}}}},"visible":{"type":"boolean"},"shows":{"type":"string"}}}]}},
+ "choices":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","required":["label"],"properties":{"label":{"type":"string"},"description":{"type":"string"},"image":{"type":"string"},"images":{"type":"array","items":{"type":"object","required":["image"],"properties":{"label":{"type":"string"},"image":{"type":"string"},"shows":{"type":"string"}}}},"needsOwner":{"type":"boolean"},"visible":{"type":"boolean"},"shows":{"type":"string"}}}]}},
  "class":{"type":"string"},
  "multi":{"type":"boolean"},
  "change":{"type":"string","maxLength":500},
@@ -48,4 +48,7 @@
  "question":{"type":"object"},
  "report":{"type":"object","description":"The done report of the report job (schemas/report.json); the report step checks it."},
  "lessons":{"type":"array","items":{"type":"string"}},
+ "gate":{"type":"string","enum":["pass","fail"],"description":"The state of the build's gate. The engine reads this field and nothing in the prose of result."},
+ "finished":{"type":"array","items":{"type":"string"},"description":"The work this run finished, one entry each. For people to read: the engine files nothing from it."},
+ "leftOut":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","properties":{"part":{"type":"string"},"ticket":{"type":"string"},"plan":{"type":"integer","minimum":1}}}]},"description":"The open work, one entry each; each is filed as a ticket. An entry that an open ticket already holds gives {\"part\", \"ticket\"}; a review's entry that a ticket of its plan holds gives {\"part\", \"plan\"}, the number of that ticket in its plan (from 1)."},
  "findings":{"anyOf":[{"type":"integer"},{"type":"array","items":{"type":"object","required":["key","title","problem"],"properties":{"key":{"type":"string"},"title":{"type":"string"},"problem":{"type":"string"},"evidence":{"type":"string"},"detail":{"type":"string"},"repo":{"type":"string"},"image":{"type":"string"},"images":{"type":"array","items":{"type":"object","required":["image"],"properties":{"label":{"type":"string"},"image":{"type":"string"},"shows":{"type":"string"}}}},"visible":{"type":"boolean"},"shows":{"type":"string"},"done":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"line":{"type":"integer"}}}}]}}}

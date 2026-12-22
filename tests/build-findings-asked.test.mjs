@@ -11,13 +11,13 @@ import { local } from '../adapters/tracker/local.mjs';
 import { FIX_IT, KEEP, needsOwner, gateFailed, unaskedFindings, answerBuildFindings } from '../src/build-findings.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
-const RESULT = 'Design review of the desk, 40 screens. Fixed two faults. Gate: FAIL (3 open items need the owner).';
+const RESULT = 'Design review of the desk, 40 screens. Fixed two faults. Three items are open.';
 const OWNER = [
-  { key: 'sample-draft', title: 'Remove the sample draft from Drafts', problem: 'Current: Drafts shows a sample draft first. Result: the count is one too high. Expected: Drafts holds only real posts.', detail: 'Deleting a live post is your call, so nothing was changed.' },
-  { key: 'posted-count', title: 'Count a post as posted once one platform has it', problem: 'Current: Posted shows 0 while one post is live. Result: you cannot see your live post. Expected: Posted shows it.', detail: 'This changes what Posted means, so it needs your rule.' },
-  { key: 'preview-contrast', title: 'Raise the contrast of the small text in the drawn post', problem: 'Current: the small grey text is under 4.5 to 1. Result: it is hard to read. Expected: you pick the look.', detail: 'This is the look of the posted image, so it is your call.' },
+  { key: 'sample-draft', needsOwner: true, title: 'Remove the sample draft from Drafts', problem: 'Current: Drafts shows a sample draft first. Result: the count is one too high. Expected: Drafts holds only real posts.', detail: 'Deleting a live post is your call, so nothing was changed.' },
+  { key: 'posted-count', needsOwner: true, title: 'Count a post as posted once one platform has it', problem: 'Current: Posted shows 0 while one post is live. Result: you cannot see your live post. Expected: Posted shows it.', detail: 'This changes what Posted means, so it needs your rule.' },
+  { key: 'preview-contrast', needsOwner: true, title: 'Raise the contrast of the small text in the drawn post', problem: 'Current: the small grey text is under 4.5 to 1. Result: it is hard to read. Expected: you pick the look.', detail: 'This is the look of the posted image, so it is your call.' },
 ];
-const out = (findings = OWNER, result = RESULT) => ({ status: 'done', result, findings });
+const out = (findings = OWNER, result = RESULT, gate = 'fail') => ({ status: 'done', result, gate, findings });
 
 function setup(make) {
   const db = open(':memory:');
@@ -66,7 +66,7 @@ test('the build does not close while its questions cannot be filed', async () =>
 });
 
 test('a finding that is not the owner\'s call becomes a build ticket on the same line', async () => {
-  const plain = { key: 'slow-list', title: 'Load the list in pages', problem: 'Current: the list loads 2,000 rows at once. Result: it takes 4 s. Expected: it loads 50 at a time.' };
+  const plain = { key: 'slow-list', needsOwner: false, title: 'Load the list in pages', problem: 'Current: the list loads 2,000 rows at once. Result: it takes 4 s. Expected: it loads 50 at a time.' };
   const { db, go, gates } = setup(() => out([OWNER[0], plain]));
   assert.equal((await go('B-1#1')).state, 'done');
   assert.equal(gates().length, 1);
@@ -78,19 +78,35 @@ test('a finding that is not the owner\'s call becomes a build ticket on the same
 });
 
 test('a findings list with no Gate FAIL and no owner call files nothing, so a filed ticket never files more of its own', async () => {
-  const plain = { key: 'slow-list', title: 'Load the list in pages', problem: 'Current: the list loads 2,000 rows at once. Result: it takes 4 s. Expected: it loads 50 at a time.' };
-  const { db, go, gates } = setup(() => out([plain], 'Built the list. Gate: PASS.'));
+  const plain = { key: 'slow-list', needsOwner: false, title: 'Load the list in pages', problem: 'Current: the list loads 2,000 rows at once. Result: it takes 4 s. Expected: it loads 50 at a time.' };
+  const { db, go, gates } = setup(() => out([plain], 'Built the list.', 'pass'));
   assert.equal((await go('B-1#1')).state, 'done');
   assert.equal(gates().length, 0);
   assert.equal(db.children('O-1').filter(t => t.id !== 'B-1').length, 0);
 });
 
-test('a report with Gate FAIL and no findings list goes back once, then fails', async () => {
-  const { go, calls } = setup(() => ({ status: 'done', result: 'Review done. Gate: FAIL.' }));
+test('a report whose gate field says fail and has no findings list goes back once, then fails', async () => {
+  const { go, calls } = setup(() => ({ status: 'done', result: 'Review done.', gate: 'fail' }));
   const res = await go('B-1#1');
   assert.equal(res.state, 'failed');
   assert.equal(calls(), 2, 'sent back once');
   assert.match(res.error, /gate failed/);
+});
+
+test('a gate that failed with findings that do not say whose call each is goes back once for the field', async () => {
+  const bare = OWNER.map(({ needsOwner, ...f }) => f);
+  const { go, gates, calls } = setup(n => (n === 1 ? out(bare) : out()));
+  assert.equal((await go('B-1#1')).state, 'done');
+  assert.equal(calls(), 2, 'sent back once');
+  assert.equal(gates().length, 3);
+});
+
+test('the prose of a report decides nothing: "Gate: FAIL" and "your call" in words ask and file nothing', async () => {
+  const words = { key: 'slow-list', title: 'Load the list in pages', problem: 'Current: slow.', detail: 'Deleting it is your call.' };
+  const { go, gates, db } = setup(() => ({ status: 'done', result: 'Gate: FAIL. Not built: the list.', findings: [words] }));
+  assert.equal((await go('B-1#1')).state, 'done');
+  assert.equal(gates().length, 0);
+  assert.equal(db.children('O-1').filter(t => t.id !== 'B-1').length, 0);
 });
 
 test('the owner\'s Fix it files one build ticket on the line and closes the question; Keep it as it is files none', async () => {
@@ -131,13 +147,13 @@ test('a child report with Gate FAIL and unasked findings makes the outcome revie
   assert.equal(gates().length, 3, 'a second review asks nothing again');
 });
 
-test('the owner\'s call is read from the finding\'s words or its flag; Gate FAIL from the report', () => {
-  assert.equal(needsOwner({ text: 'x', detail: 'Deleting it is your call.' }), true);
-  assert.equal(needsOwner({ text: 'This needs your rule.' }), true);
-  assert.equal(needsOwner({ text: 'The list is slow.' }), false);
+test('the owner\'s call and the gate are read from their fields only', () => {
+  assert.equal(needsOwner({ text: 'x', detail: 'Deleting it is your call.' }), false);
+  assert.equal(needsOwner({ text: 'This needs your rule.' }), false);
   assert.equal(needsOwner({ text: 'The list is slow.', needsOwner: true }), true);
   assert.equal(needsOwner({ text: 'your call', needsOwner: false }), false);
-  assert.equal(gateFailed({ result: 'Gate: FAIL (3 open items)' }), true);
-  assert.equal(gateFailed({ result: 'Gate FAIL' }), true);
-  assert.equal(gateFailed({ result: 'the gate failed once, then passed' }), false);
+  assert.equal(gateFailed({ result: 'Gate: FAIL (3 open items)' }), false);
+  assert.equal(gateFailed({ gate: 'fail' }), true);
+  assert.equal(gateFailed({ gate: 'Fail' }), true);
+  assert.equal(gateFailed({ gate: 'pass', result: 'Gate FAIL' }), false);
 });

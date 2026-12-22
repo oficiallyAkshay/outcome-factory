@@ -10,6 +10,11 @@ import { withKey, titleKeys } from '../src/stage.mjs';
 const bare = t => withKey(t.title, null); // the title without its line key
 
 const COMMENT = 'Full audit, no break found: all green. Four findings for the owner to pick: (1) codeql-misses-javascript-and-python: the code scan reads only Swift; the website is never scanned. (2) no-security-policy: the repository has no SECURITY.md. (3) pip-without-require-hashes: the window tree installs without hashes. (4) stale-pull-request-105: an open pull request is three weeks old. Nothing filed until the owner picks.';
+const FOUND = [
+  { key: 'codeql-misses-javascript-and-python', title: 'codeql-misses-javascript-and-python', problem: 'the code scan reads only Swift; the website is never scanned.' },
+  { key: 'no-security-policy', title: 'no-security-policy', problem: 'the repository has no SECURITY.md.' },
+  { key: 'pip-without-require-hashes', title: 'pip-without-require-hashes', problem: 'the window tree installs without hashes.' },
+  { key: 'stale-pull-request-105', title: 'stale-pull-request-105', problem: 'an open pull request is three weeks old.' }];
 const picked = async (db, conductor, audit) => { await settle(db, { tracker: local({ db }) }, {}, conductor); return db.children(conductor).filter(c => c.id !== audit); }; // the owner's picks wait for the conductor's review; a review with no plan files them as tickets under the conductor itself
 const AUDIT = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
 
@@ -25,11 +30,9 @@ function setup(out) {
   return { db, go, reported };
 }
 
-test('the findings of the "Four findings for the owner to pick: (1) name: text" comment are read', () => {
-  const f = findingsOf({ status: 'done', result: COMMENT });
-  assert.deepEqual(f.map(x => x.key), ['codeql-misses-javascript-and-python', 'no-security-policy', 'pip-without-require-hashes', 'stale-pull-request-105']);
-  assert.match(f[1].text, /no SECURITY\.md/);
-  assert.doesNotMatch(f[3].text, /Nothing filed/);
+test('the words of a result are never read as findings', () => {
+  assert.deepEqual(findingsOf({ status: 'done', result: COMMENT }), []);
+  assert.deepEqual(findingsOf({ status: 'done', result: COMMENT, findings: FOUND }).map(x => x.key), ['codeql-misses-javascript-and-python', 'no-security-policy', 'pip-without-require-hashes', 'stale-pull-request-105']);
 });
 
 test('structured findings of the result are read before any text', () => {
@@ -41,7 +44,7 @@ test('structured findings of the result are read before any text', () => {
 });
 
 test('an audit step that ends with findings opens a multi-pick question and the ticket does not finish', async () => {
-  const { db, go, reported } = setup({ status: 'done', result: COMMENT });
+  const { db, go, reported } = setup({ status: 'done', result: COMMENT, findings: FOUND });
   const res = await go();
   assert.equal(res.state, 'waiting', res.error);
   const q = db.openQuestion('OSS-2');
@@ -53,7 +56,7 @@ test('an audit step that ends with findings opens a multi-pick question and the 
 });
 
 test('a result with no findings finishes as before and asks nothing', async () => {
-  const { db, go, reported } = setup({ status: 'done', result: 'Full audit, no finding.' });
+  const { db, go, reported } = setup({ status: 'done', result: 'Full audit, no finding.', findings: [] });
   const res = await go();
   assert.equal(res.state, 'done');
   assert.equal(db.openQuestion('OSS-2'), null);
@@ -61,7 +64,7 @@ test('a result with no findings finishes as before and asks nothing', async () =
 });
 
 test('the answer files only the picked findings as tickets under the conductor, then the ticket finishes', async () => {
-  const { db, go, reported } = setup({ status: 'done', result: COMMENT });
+  const { db, go, reported } = setup({ status: 'done', result: COMMENT, findings: FOUND });
   await go();
   const round = db.openQuestion('OSS-2').round;
   assert.ok(answer(db, 'OSS-2', { round, choice: null, text: 'no-security-policy, stale-pull-request-105' }));
@@ -79,7 +82,7 @@ test('the answer files only the picked findings as tickets under the conductor, 
 });
 
 test('"None of these" files nothing and the ticket finishes', async () => {
-  const { db, go } = setup({ status: 'done', result: COMMENT });
+  const { db, go } = setup({ status: 'done', result: COMMENT, findings: FOUND });
   await go();
   answer(db, 'OSS-2', { round: db.openQuestion('OSS-2').round, choice: NONE, text: '' });
   const res = await go();
@@ -88,7 +91,7 @@ test('"None of these" files nothing and the ticket finishes', async () => {
 });
 
 test('"Something else" with words files one ticket from those words', async () => {
-  const { db, go } = setup({ status: 'done', result: COMMENT });
+  const { db, go } = setup({ status: 'done', result: COMMENT, findings: FOUND });
   await go();
   answer(db, 'OSS-2', { round: db.openQuestion('OSS-2').round, choice: ELSE, text: 'Check the release notes too' });
   const res = await go();
@@ -113,7 +116,7 @@ async function finished() {
   db.upsertTicket({ id: 'OSS-2', source: 'test', title: 'Ensemble: full audit', parent: 'OSS-1', job: 'build', intent: 'open' });
   db.startRun({ id: 'OSS-2#1', ticket: 'OSS-2', job: 'build' });
   // The engine before this change: the make step ended with its result, and the ticket went done.
-  db.setStep('OSS-2#1', 'build/make', 'done', { status: 'done', result: COMMENT });
+  db.setStep('OSS-2#1', 'build/make', 'done', { status: 'done', result: COMMENT, findings: FOUND });
   db.setStep('OSS-2#1', 'build/report', 'done', { commentCreate: { success: true } });
   db.moveRun('OSS-2#1', ['running'], 'done');
   db.upsertTicket({ id: 'OSS-2', source: 'test', intent: 'closed' });
@@ -160,13 +163,9 @@ test('an answer to a taken-back ticket files its picks and the run ends done', a
   assert.deepEqual((await picked(db, 'OSS-1', 'OSS-2')).map(bare), ['No security policy']);
 });
 
-test('free-form numbered lists of finished audits are read: "1) Title. Current: ...", "1. **Title**", "(1) Title: ..."', () => {
-  const a = findingsOf({ result: 'Full audit done. Findings to pick (CI 72 s): 1) Skip the release cleanly. Current: it fails. 2) Reject a bad value. Current: it is read. Fails: none.' }, { loose: true });
-  assert.deepEqual(a.map(f => f.key), ['skip-the-release-cleanly', 'reject-a-bad-value']);
-  const b = findingsOf({ result: 'Audit.\n\n1. **Publish the site** (small)\n   Current: by hand.\n\n2. **Refuse plain keys** (small)\n   Current: sent.' }, { loose: true });
-  assert.equal(b.length, 2);
-  assert.equal(findingsOf({ result: 'Built (1) a thing and (2) another.' }).length, 0, 'a live step needs the phrase or a list');
-  assert.equal(findingsOf({ result: 'Fixed 3 things.' }, { loose: true }).length, 0);
+test('free-form numbered lists in the words of a result are not read', () => {
+  assert.deepEqual(findingsOf({ result: 'Full audit done. Findings to pick (CI 72 s): 1) Skip the release cleanly. Current: it fails. 2) Reject a bad value. Current: it is read.' }), []);
+  assert.deepEqual(findingsOf({ result: 'Audit.\n\n1. **Publish the site** (small)\n   Current: by hand.\n\n2. **Refuse plain keys** (small)\n   Current: sent.' }), []);
 });
 
 test('findings given to the repair are used when the last run holds none', async () => {
@@ -184,10 +183,11 @@ test('findings given to the repair are used when the last run holds none', async
 
 // The lost audits (owner, 2026-12-09): the result held a numbered "1. Title. Current: ..." list after "Findings for the owner to pick:", the strict
 // reader found none, and the ticket went to done with no question.
+const NUMBERED_FOUND = [{ key: 'run-ci-as-one-job', title: 'Run CI as one job', problem: 'Current: six jobs each start a runner. Result: six billed minutes. Expected: one job.' }, { key: 'remove-the-lint-job', title: 'Remove the lint job', problem: 'Current: it checks nothing. Result: one billed minute. Expected: no lint job.' }];
 const NUMBERED = 'CI now: 25 s. Findings for the owner to pick:\n1. Run CI as one job. Current: six jobs each start a runner. Result: six billed minutes. Expected: one job.\n2. Remove the lint job. Current: it checks nothing. Result: one billed minute. Expected: no lint job.\nNo finding: no shards to balance. Nothing filed: waiting for the owner\'s pick.';
 
-test('an audit-pick job whose result lists numbered findings asks the owner and never goes to done', async () => {
-  const { db, go, reported } = setup({ status: 'done', result: NUMBERED });
+test('an audit-pick job whose result lists findings asks the owner and never goes to done', async () => {
+  const { db, go, reported } = setup({ status: 'done', result: NUMBERED, findings: NUMBERED_FOUND });
   const res = await go();
   assert.equal(res.state, 'waiting', res.error);
   const q = db.openQuestion('OSS-2');
@@ -223,7 +223,7 @@ test('a build job with no pick role and an unreadable numbered result still fini
 });
 
 test('an audit-pick job that finds nothing records a plain "No findings" note and finishes', async () => {
-  const { db, go } = setup({ status: 'done', result: 'Full audit, no finding. CI median 20 s.' });
+  const { db, go } = setup({ status: 'done', result: 'Full audit, no finding. CI median 20 s.', findings: [] });
   const res = await go();
   assert.equal(res.state, 'done');
   const n = db.entries('OSS-2', 'note').find(e => /^No findings\./.test(e.body.text ?? ''));
@@ -242,7 +242,7 @@ test('an audit-pick job never reaches the push and the pull request, so a privat
   const rb = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'push' }, { id: 'pr', kind: 'code', run: 'pr' }] };
   const { builtins } = await import('../src/steps.mjs');
   const real = builtins({ tracker: local({ db }), github: { push: async () => { called.push('push'); return 'b'; }, openPr: async () => { called.push('pr'); return 'x'; } } }).code;
-  const adapters = { agent: { run: async () => ({ status: 'done', result: 'Full audit, no finding.' }) }, tracker: local({ db }) };
+  const adapters = { agent: { run: async () => ({ status: 'done', result: 'Full audit, no finding.', findings: [] }) }, tracker: local({ db }) };
   const res = await runJob(db, { run: 'OSS-2#1', runbook: rb, ticket: db.ticket('OSS-2'), adapters, code: { push: real['github.push'], pr: real['github.pr.open'] } });
   assert.equal(res.state, 'done');
   assert.deepEqual(called, []);
@@ -274,15 +274,15 @@ test('a runbook that says asks fails an unreadable result, whatever its id', asy
 });
 
 test('a runbook that says asks puts numbered findings to the owner', async () => {
-  const { db, go } = setupWith({ status: 'done', result: NUMBERED }, [], { ...AUDIT, id: 'design', asks: true });
+  const { db, go } = setupWith({ status: 'done', result: NUMBERED, findings: NUMBERED_FOUND }, [], { ...AUDIT, id: 'design', asks: true });
   assert.equal((await go()).state, 'waiting');
   assert.equal(db.openQuestion('OSS-2').body.picks.length, 2);
 });
 
 test('picks answered after the run that asked them was withdrawn are filed by the next run, with no new agent session', async () => {
   let sessions = 0;
-  const { db } = setup({ status: 'done', result: COMMENT });
-  const adapters = { agent: { run: async () => { sessions++; return { status: 'done', result: COMMENT }; } }, tracker: local({ db }) };
+  const { db } = setup({ status: 'done', result: COMMENT, findings: FOUND });
+  const adapters = { agent: { run: async () => { sessions++; return { status: 'done', result: COMMENT, findings: FOUND }; } }, tracker: local({ db }) };
   const code = { report: () => 'reported' };
   await runJob(db, { run: 'OSS-2#1', runbook: AUDIT, ticket: db.ticket('OSS-2'), adapters, code });
   assert.equal(sessions, 1);
@@ -298,7 +298,7 @@ test('picks answered after the run that asked them was withdrawn are filed by th
 });
 
 test('a pick with words of his own is sent back, not filed, and the ticket stays open (OSS-2309)', async () => {
-  const { db, go, reported } = setup({ status: 'done', result: COMMENT });
+  const { db, go, reported } = setup({ status: 'done', result: COMMENT, findings: FOUND });
   await go();
   const first = db.openQuestion('OSS-2').round;
   answer(db, 'OSS-2', { round: first, choice: null, text: 'no-security-policy\nNever show me pictures of code; write the choices by outcome.' });

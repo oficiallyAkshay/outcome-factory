@@ -1,8 +1,8 @@
 // Audit findings go to the owner as a pick. When an agent step ends with findings, the step does not finish: it opens one
 // multi-pick question (one option per finding, "None of these", "Something else") and waits. The owner's answer files the
 // picked findings as Backlog tickets under the ticket's conductor, and only then does the step end (owner, 2026-12-09).
-// Findings come from the result's `findings` list ({ key, title, problem, evidence, done, line, repo }); the comment form
-// "Four findings for the owner to pick: (1) name: text (2) name: text", which agents still write, is read when there is no list.
+// Findings come from the result's `findings` list ({ key, title, problem, evidence, done, line, repo, needsOwner }) and from nothing in
+// its prose.
 import { fileTree } from './outcome-file.mjs';
 import { picksPlan, preferencesFor } from './filing.mjs';
 import { doneWhenDetail } from './stage.mjs';
@@ -27,73 +27,23 @@ export const clip = (s, n) => {
   return `${(at > 0 ? head.slice(0, at) : head).replace(/[\s,;:]+$/, '')}...`;
 };
 
-// A result that skips the `findings` list gives its findings in free forms: "(1) name: text", "1. Title. Current: ...", "1 Title: ...".
-// Agents still write them, so the loose reader stays: it takes a numbered list that runs 1, 2, 3... with each number after a sentence
-// start. The last step of a job that must ask the owner reads with it (src/runner.mjs), and so does the repair of finished tickets.
-const TAIL = /\s*(?:Lessons:|Fails:|Fails first|Recommendation:|Full list|CI time:|Tests:|No code changed|Nothing (?:is )?filed|RESULT:)[\s\S]*$/;
-// A list of finished work is no findings list (live: a build's "New in this run: (1) a fixture ... (2) a fault found and fixed" was
-// filed as two tickets for work it had just pushed). A list its lead-in names as new, done, built or fixed in this run is skipped, and
-// a later list is read in its place; an item whose first sentence says it is fixed or added is no finding.
-const MADE_LIST = /(?:\b(?:new|done|built|made|fixed|added|shipped|finished|changed)\b[^.;:!?\n]*\b(?:in|during|by) this (?:run|build|change)|\bthis (?:run|build|change) (?:built|made|fixed|added|shipped|changed|did)|(?:^|[.;!?\n]\s*)(?:done|built|made|fixed|added|shipped|changed))\s*:?\s*$/i;
-const NOT_MADE = /\b(?:not|never|nothing)\b|n't\b/i;
-const MADE_ITEM = /\b(?:and|now|is|was|are|were|been|already) (?:fixed|added)\b|^(?:fixed|added)\b|\b(?:fixed|added)$/i;
-const leadIn = s => s.split(/(?<=[.;!?\n])\s*/).at(-1) ?? '';
-function looseFindings(text) {
-  const t = String(text ?? '');
-  const marker = n => new RegExp(`(?:^|\\n|[.;:)!?]\\s+)\\(?${n}[.)]?\\s+(?=\\**[A-Za-z])`, 'g');
-  let at = [];
-  for (let from = 0; ;) {
-    at = [];
-    for (let n = 1; n < 200; n++) {
-      const re = marker(n); re.lastIndex = at.length ? at.at(-1).end : from;
-      const m = re.exec(t);
-      if (!m) break;
-      at.push({ n, start: m.index, end: m.index + m[0].length });
-    }
-    if (at.length < 2) return [];
-    const lead = leadIn(t.slice(from, at[0].start + 1));
-    if (!MADE_LIST.test(lead) || NOT_MADE.test(lead)) break;
-    from = at[0].end;
-  }
-  return at.map((m, i) => {
-    let body = t.slice(m.end, i + 1 < at.length ? at[i + 1].start + 1 : t.length).replace(/\*\*/g, '').trim();
-    if (i + 1 === at.length) body = body.replace(TAIL, '').trim();
-    const named = /^([a-z0-9][a-z0-9-]{5,}):\s+([\s\S]*)$/.exec(body);
-    const head = (named ? named[2] : body).split(/(?<=[.:])\s/)[0].replace(/[.:]$/, '');
-    const key = slug(named ? named[1] : head) || `finding-${i + 1}`;
-    return { key, title: clip(head, 120), text: (named ? named[2] : body).trim(), made: MADE_ITEM.test(head) };
-  }).filter(f => f.text && !f.made).map(({ made, ...f }) => f);
-}
-
 // A finding's optional `done` (a list of checkable lines, or one line) and `line` (the Done-when line of the outcome it serves).
 // A finding's labeled pictures (Before and After), in order.
 const shotsOf = f => (Array.isArray(f?.images) ? f.images : []).filter(s => typeof s?.image === 'string' && s.image.trim())
   .map(s => ({ label: String(s.label ?? '').trim().slice(0, 80), image: s.image.trim(), ...(typeof s.shows === 'string' && s.shows.trim() ? { shows: s.shows.trim() } : {}) }));
 const doneOf = d => (Array.isArray(d) ? d : typeof d === 'string' ? [d] : []).map(x => String(x ?? '').trim()).filter(Boolean);
 
-export function findingsOf(out, { loose = false } = {}) {
+// The findings of a result: its `findings` list, and nothing in its prose.
+export function findingsOf(out) {
   if (Array.isArray(out?.findings)) {
     return out.findings.filter(f => f && typeof f === 'object').map((f, i) => ({
       key: slug(f.key ?? f.title) || `finding-${i + 1}`, title: String(f.title ?? f.key ?? '').trim(), ...(typeof f.repo === 'string' && f.repo.trim() ? { repo: f.repo.trim() } : {}),
       ...(doneOf(f.done).length ? { done: doneOf(f.done) } : {}), ...(Number.isInteger(f.line) && f.line >= 1 ? { line: f.line } : {}),
-      ...(typeof f.image === 'string' && f.image.trim() ? { image: f.image.trim() } : {}), ...(shotsOf(f).length ? { images: shotsOf(f) } : {}), ...(typeof f.visible === 'boolean' ? { visible: f.visible } : {}), ...(typeof f.shows === 'string' && f.shows.trim() ? { shows: f.shows.trim() } : {}),
+      ...(typeof f.image === 'string' && f.image.trim() ? { image: f.image.trim() } : {}), ...(shotsOf(f).length ? { images: shotsOf(f) } : {}), ...(typeof f.visible === 'boolean' ? { visible: f.visible } : {}), ...(typeof f.needsOwner === 'boolean' ? { needsOwner: f.needsOwner } : {}), ...(typeof f.shows === 'string' && f.shows.trim() ? { shows: f.shows.trim() } : {}),
       ...(f.problem ? { plain: String(f.problem).trim() } : {}), ...((f.detail ?? f.evidence) ? { detail: String(f.detail ?? f.evidence).trim() } : {}),
       text: [f.problem, (f.detail ?? f.evidence) && `Evidence: ${f.detail ?? f.evidence}`].filter(Boolean).join(' ').trim() || String(f.title ?? '').trim() })).filter(f => f.key);
   }
-  const m = /for the owner to pick:\s*([\s\S]*)$/i.exec(typeof out?.result === 'string' ? out.result : '');
-  if (!m) return loose ? looseFindings(out?.result) : [];
-  const body = m[1].replace(/\s*Nothing (?:is )?filed[\s\S]*$/i, '');
-  const parts = body.split(/\((\d+)\)\s*/).slice(1); // [n, text, n, text...]
-  const found = [];
-  for (let i = 0; i < parts.length; i += 2) {
-    const t = String(parts[i + 1] ?? '').trim();
-    const c = /^([a-z0-9][a-z0-9-]*):\s*([\s\S]*)$/i.exec(t);
-    const key = slug(c ? c[1] : t) || `finding-${found.length + 1}`;
-    found.push({ key, title: key, text: (c ? c[2] : t).trim() });
-  }
-  const listed = found.filter(f => f.text);
-  // The phrase is there but its items are not "(n) name: text" (the lost audits wrote "1. Title. Current: ..." after it): the loose reader takes them.
-  return !listed.length && loose ? looseFindings(out?.result) : listed;
+  return [];
 }
 
 // What the owner reads as a choice: the finding's short title in sentence case, never its slug. Its own title when it has one that is
@@ -272,10 +222,8 @@ export function backfillBodies(db) {
 // Is this step's result put to the owner as a pick? The ticket's role record says so: audit-pick or owner-review (the tracker reads it
 // from the role links), and the audit runbook always does. A role read that fails counts as gated: findings are never filed or dropped
 // unasked, and the owner can answer "None of these".
-// A result that says its findings are "for the owner to pick:" asks too, with no role: the agent itself named them the owner's.
 export async function pickGated(adapters, ticket, runbook, out = null) {
-  if (runbook?.id === 'audit') return true;
-  if (/for the owner to pick:/i.test(typeof out?.result === 'string' ? out.result : '')) return true;
+  if (runbook?.id === 'audit' || runbook?.asks === true) return true;
   try { return isPickGated(await adapters?.tracker?.roles?.(ticket.id)); } catch { return true; }
 }
 
@@ -298,11 +246,7 @@ export async function pickRequired(adapters, ticket, runbook) {
 // Does the result say, in so many words, that there is nothing to pick? An empty `findings` list, or text that says "no finding(s)" /
 // "nothing to fix" and holds no numbered list and no "for the owner's pick" phrase. Anything else with no readable list is a fault.
 export function declaresNoFindings(out) {
-  if (Array.isArray(out?.findings)) return out.findings.length === 0;
-  if (out?.findings === 0) return true;
-  const t = typeof out?.result === 'string' ? out.result : '';
-  if (/for (?:the owner|your|his) (?:to )?pick|\(?\b1[.)]\s+\**[A-Za-z]/i.test(t)) return false;
-  return /\bno findings?\b|\bnothing to (?:fix|pick)\b|\bfound nothing\b|\bno issues? found\b/i.test(t);
+  return Array.isArray(out?.findings) ? out.findings.length === 0 : out?.findings === 0;
 }
 
 // Where the picks go: the audit's conductor (its parent; the audit itself when it has none). line: the Done-when line of that
@@ -365,7 +309,7 @@ export function reopenForPicks(db, id, { result = null, findings = null, tracker
   const steps = db.runSteps(last.id);
   const make = steps.find(s => s.id.endsWith('/make') && s.output && typeof s.output === 'object') ?? steps.find(s => s.output && typeof s.output === 'object' && typeof s.output.result === 'string');
   const out = findings ? { status: 'done', result: make?.output?.result ?? 'findings', findings } : result ? { status: 'done', result } : make?.output;
-  const found = findingsOf(out, { loose: true });
+  const found = findingsOf(out);
   // The step's own output keeps the findings it was given, so the answer files from the question, never from a second reading.
   if (!found.length) return { added: false, reason: 'no findings' };
   const stopped = live && steps.find(s => s.state === 'waiting');

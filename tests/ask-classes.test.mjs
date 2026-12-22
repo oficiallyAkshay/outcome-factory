@@ -20,14 +20,14 @@ import { local } from '../adapters/tracker/local.mjs';
 
 const MAKE = { id: 'make', kind: 'agent', index: '/b.md' };
 // A run over one ticket; the agent records what it is told and does what `act` says.
-const world = (steps, { act = () => ({ status: 'done', result: 'x' }), hub = {}, screen = {} } = {}) => {
+const world = (steps, { act = () => ({ status: 'done', result: 'x' }), hub = {}, screen = {}, asks = false } = {}) => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 's', title: 'Change the page', job: 'build', intent: 'open' });
   const told = [];
   const adapters = screened({ tracker: local({ db }), github: hub, agent: { run: async ({ instructions }) => { told.push(instructions.join('\n')); return act(told.length); } } }, { screen: { tracker: false, ...screen }, db });
   const { code, waits } = builtins(adapters, { screen });
   db.startRun({ id: 'r', ticket: 'T-1', job: 'build' });
-  const go = () => runJob(db, { run: 'r', runbook: { id: 'build', steps }, ticket: db.ticket('T-1'), code, waits, adapters });
+  const go = () => runJob(db, { run: 'r', runbook: { id: 'build', ...(asks ? { asks } : {}), steps }, ticket: db.ticket('T-1'), code, waits, adapters });
   const reply = body => answer(db, 'T-1', { round: db.openQuestion('T-1').round, ...body });
   return { db, go, told, reply };
 };
@@ -60,7 +60,7 @@ test('every no with words goes back, past the step redo count', async () => {
 });
 
 test('"None of these" with words goes back to the agent instead of ending the step', async () => {
-  const { go, told, reply } = world([MAKE], { act: () => ({ status: 'done', result: 'for the owner to pick: (1) one: The first. (2) two: The second.' }) });
+  const { go, told, reply } = world([MAKE], { asks: true, act: () => ({ status: 'done', result: 'Two findings.', findings: [{ key: 'one', title: 'The first', problem: 'The first is wrong.' }, { key: 'two', title: 'The second', problem: 'The second is wrong.' }] }) });
   await go();
   reply({ choice: NONE, text: 'The real fault is the header.' });
   assert.equal((await go()).redo, 'make');

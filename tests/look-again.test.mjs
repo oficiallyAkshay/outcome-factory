@@ -16,7 +16,7 @@ import { builtins } from '../src/steps.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] };
 const LANES = [{ id: 'main', catchAll: true, slots: 1 }];
-const RUNS = 'Started the archive export on the job service and checked its first hour of output. Tests: export 6/6. Not done: the job still runs, about 10 hours in all.';
+const RUNS = { result: 'Started the archive export on the job service and checked its first hour of output. Tests: export 6/6.', leftOut: ['the job still runs, about 10 hours in all'] };
 const idle = async () => { for (let i = 0; i < 20; i++) await new Promise(ok => setTimeout(ok, 5)); };
 
 // One work stream with one slot. W-1 watches the long job; N-2, another build of the same outcome, comes once W-1 has started.
@@ -33,7 +33,7 @@ function world(answers) {
       if (ticket.id !== 'W-1') return 'built';
       s.told.push(instructions.join('\n'));
       const a = answers[Math.min(s.starts['W-1'] - 1, answers.length - 1)];
-      return typeof a === 'function' ? a() : { status: 'done', result: a };
+      return typeof a === 'function' ? a() : { status: 'done', ...(typeof a === 'string' ? { result: a } : a) };
     } },
   };
   s.ctl = createController(db, { lanes: LANES, slots: 1, runbooks: { build: BUILD }, code: {}, adapters: s.adapters, policy: {} });
@@ -113,14 +113,14 @@ function filedOne(result) {
     db.upsertTicket({ id, parent: 'O', source: 'local', title: `Build what W-1 left undone: ${part}`, body: `W-1 closed with this part of its Done when not built: ${part}.\n\nLeft undone by W-1 (Export the archive).\n\n## Done when\n- ${part}`, job: 'build', intent: 'open', line: 1 });
   const go = async id => {
     db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
-    const agent = { run: async ({ instructions }) => { told.push(instructions.join('\n')); return { status: 'done', result: result(id) }; } };
+    const agent = { run: async ({ instructions }) => { told.push(instructions.join('\n')); return { status: 'done', ...result(id) }; } };
     return runJob(db, { run: `${id}#1`, runbook: BUILD, ticket: db.ticket(id), code: {}, waits: {}, adapters: { tracker: local({ db }), agent } });
   };
   return { db, go, told, filed: () => db.children('O').filter(x => !['C-3', 'C-4'].includes(x.id)) };
 }
 
 test('a ticket filed from a part left undone that ends with the same part open stays open and files nothing', async () => {
-  const s = filedOne(id => (id === 'C-3' ? 'Checked the first half. Not done: the export of the archive finishes and is checked.' : 'Looked at the job. Not done: the job still runs, about 10 hours in all.'));
+  const s = filedOne(id => (id === 'C-3' ? { result: 'Checked the first half.', leftOut: ['the export of the archive finishes and is checked'] } : { result: 'Looked at the job.', leftOut: ['the job still runs, about 10 hours in all'] }));
   for (const id of ['C-3', 'C-4']) {
     const res = await s.go(id);
     assert.equal(res.state, 'waiting', `${id} stays open`);
@@ -131,7 +131,7 @@ test('a ticket filed from a part left undone that ends with the same part open s
 });
 
 test('a part that is other work is still filed beside a part that still runs, and the ticket waits for the one that runs', async () => {
-  const s = world(['Started the export. Not built: the size report page for the archive. Still open: the job still runs.']), { db } = s;
+  const s = world([{ result: 'Started the export.', leftOut: ['the size report page for the archive', 'the job still runs'] }]), { db } = s;
   await s.turn();
   const kids = s.filed();
   assert.equal(kids.length, 1);

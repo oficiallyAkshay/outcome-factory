@@ -19,8 +19,9 @@ const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
   { id: 'review', kind: 'agent', index: '/review.md' },
   { id: 'apply', kind: 'code', run: 'outcome.apply' }] };
-const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/build.md' }, { id: 'report', kind: 'code', run: 'report' }] };
+const BUILD = { id: 'build', asks: true, steps: [{ id: 'make', kind: 'agent', index: '/build.md' }, { id: 'report', kind: 'code', run: 'report' }] };
 const LANES = [{ id: 'l', catchAll: true, slots: 4 }];
+const FOUND = [{ key: 'a-first', title: 'a-first', problem: 'the first thing is wrong.' }, { key: 'b-second', title: 'b-second', problem: 'the second thing is wrong.' }];
 const FINDINGS = 'Audit done. Two findings for the owner to pick: (1) a-first: the first thing is wrong. (2) b-second: the second thing is wrong. Nothing filed until the owner picks.';
 
 // ---- A closed child with an open question is open work ----------------------------------------------------------------
@@ -55,7 +56,7 @@ function outcomeWorld(reviews) {
   const adapters = {
     tracker: local({ db }),
     agent: { run: async ({ ticket, step }) => {
-      if (step.id === 'make') return { status: 'done', result: FINDINGS };
+      if (step.id === 'make') return { status: 'done', result: FINDINGS, findings: FOUND };
       reviews.push(ticket.id);
       return { status: 'done', result: 'every line met', verdict: 'met', lines: db.lines(ticket.id).map(l => ({ line: l.line, result: 'met', value: 'ok', evidence: 'e' })) };
     } },
@@ -148,7 +149,7 @@ test('a "more" verdict with every line met and no ticket asks the owner instead 
 });
 
 // ---- A finished audit that has no review of picks yet, and one stopped at the outbound screen -------------------------------
-function auditRun(db, id, parent, { state = 'done', makeOut = { status: 'done', result: FINDINGS } } = {}) {
+function auditRun(db, id, parent, { state = 'done', makeOut = { status: 'done', result: FINDINGS, findings: FOUND } } = {}) {
   db.upsertTicket({ id, source: 's', parent, job: 'build', intent: 'open', line: 1 });
   db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
   db.setStep(`${id}#1`, 'build/make', 'done', makeOut);
