@@ -563,6 +563,8 @@ choice the question does not offer or for neither a choice nor text. A free note
 
 Claim-to-done is `ended - started` of runs that ended `done`, newest first: the last 5, then the 5 before.
 
+`tracker_limit` (Linear): `{ until, remaining, calls }`. `until` is the end of the tracker's rate limit, or `null` when none holds; `calls` lists the tracker calls of the last hour by kind (`issues`, `issueUpdate`, ...), most first. While a limit holds, the board shows one line with its end and the kind that used the most calls.
+
 ## Meters
 
 `GET /api/meters` reads the machine the engine runs on. This machine's figures are at most about a second old; nothing runs on a timer.

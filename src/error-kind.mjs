@@ -56,6 +56,11 @@ export const isShortFault = e => !!e && (!!e.timedOut || isRateFault(e) || SERVE
 // A network, service, rate, login or local resource fault holds the whole machine.
 export const isRepoFault = e => GIT_LOCK_TEXT.test(msg(e));
 
+// A tracker's rate limit (adapters/tracker/core.mjs limitedClient: "<tracker>: rate limit, retry at ..."): it holds the steps
+// that wait on the tracker, never the machine (live, 2026-12-22: one review's Linear limit held every start for an hour).
+const TRACKER_LIMIT_TEXT = /^(linear|jira|github-issues): rate limit\b/i;
+export const isTrackerLimit = e => !!e?.tracker || TRACKER_LIMIT_TEXT.test(msg(e));
+
 export const isRateFault = e => RATE_TEXT.test(msg(e)) || LIMIT_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
 export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
 

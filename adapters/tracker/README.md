@@ -77,6 +77,7 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `pull()` | yes | Returns new events since the last pull (see below). Must be safe to call again: every event has a stable `key`, and the engine ignores a key it has seen. |
 | `attach(ticketId, { name, type, data })` | no | Uploads a file the person added in the app (`POST /api/tickets/:id/attachments`, src/attachments.mjs) to the ticket and returns its address in the tracker. Linear: `fileUpload`, the bytes put at the signed address (`putFile` in core.mjs), then `attachmentCreate`. Without it the file is kept in the engine only; the agent gets it either way. |
 | `comment(ticketId, text, key)` | yes | Posts a comment. `key` is a stable id: a repeat with the same key posts once. |
+| `limit()`, `probe()` | no | The rate limit's state, and one small call that asks whether it still holds (see Rate limits). |
 | `lastComment(ticketId, since)` | no | The newest comment a person wrote on the ticket at or after `since` (ms), the engine's own marked comments left out: `{ text, at }`, or `null`. Shown in the parked-tickets question for a ticket parked by hand (`src/hand-park.mjs`); never read as an answer. Without it, the newest note on the board is shown. |
 | `deadline(ticketId, at)` | no | Sets the time (ms) at which the tracker itself marks the ticket late, with no engine running; `null` clears it. The engine sets it on each watched outcome to the time its next look counts as missed (`src/watch.mjs` `sendDeadlines`). Linear: the issue's SLA. |
 | `push(db)` | no | Sends what the engine did since the last push (stage changes, questions) back to the tracker. Returns how many entries it sent. |
@@ -139,6 +140,16 @@ once with a retry time (`error.retryAt`), and the next tick tries again. When th
 gone, the retry time is the reset. On a rate-limit answer (HTTP 429 or the tracker's error code), it
 is the reset, or a minute when no reset is given. Calls before the retry time fail without going out.
 Take `now` as an option so tests need no real clock.
+
+A limit holds only the steps that wait on the tracker, never the machine: the error carries `tracker` (the adapter's name),
+and a ready build still starts. Give the client a `probe` (one small call): while limited it goes out at most once a minute,
+and an answer lifts the limit at once, so each waiting step goes on before its retry time. `reserve` keeps that many calls for
+writes (`isWrite`) while the budget is near its end. `kindOf` names a call's kind; `state()` gives `{ until, okAt, remaining,
+reset, low, calls }`, `calls` being the last hour's calls by kind, most first. Expose `limit()` (that state) and `probe()` on the
+adapter: the controller names the limit and the top caller on the board, and `/api/stats` gives them as `tracker_limit`.
+`keyedClient` adds read keys a pool lends (Linear: `readKey.column`, `poolshark lend <column>`): writes go with the install's
+own key, a lent key that is limited is reported with 0 left and the read goes on at once with the next lease, and with no room
+in the pool the own key serves the read.
 
 ### Stage mapping
 
