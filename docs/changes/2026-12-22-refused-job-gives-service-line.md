@@ -1,0 +1,1 @@
+A job that the other machine's job service refused (a repository it does not hold) now gives the service's own line as its reason on the card and in the run's note. Before, the reason began with the job command's lane line, so the service's words came second.
