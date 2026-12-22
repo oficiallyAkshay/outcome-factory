@@ -31,13 +31,15 @@ import { proveLines, lineStates } from './proof-watch.mjs';
 import { readAfterRow } from './after.mjs';
 import { meets, valueOf, checkInOf, withEngine } from './proof-typed.mjs';
 import { writeProofs } from './proof-write.mjs';
-import { asksOwner } from './roles.mjs';
+import { asksOwner, noPick } from './roles.mjs';
 import { shapeFaults, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
 // No pull request is due: a step said so (NO_CHANGE), or an audit ended with its pick or with no findings (`noChange`: an audit changes nothing, so no push, no pull request, no title for the outbound screen to stop on).
 const noPr = outputs => Object.values(outputs).some(v => v === NO_CHANGE || v?.noChange === true);
+
+const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i; // a file that shows a look
 
 // Work for the owner's look merges only after his yes (owner, 2026-12-09: a review ticket merged 13 page changes with no pick).
 // What he approved is that yes, and it is not asked a second time (owner, 2026-12-19: "anythign approved is good to merge unless
@@ -47,6 +49,18 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
   if (ticket.roles?.includes(REVERT)) return;
   // A watch files a fix only after he ruled on it, so it merges, unless the fix ticket's own text asks him for a look.
   if (isWatchFix(db, ticket.id)) { if (!asksOwner(ticket)) return; }
+  // An audit ruled no pick asks only for a new look, with its pictures. A question for his look with no picture is never asked:
+  // the ticket says why (a round filed with the role asked "Merge it?" for code, docs and tests, 2026-12-22).
+  // A round a schedule filed under a ruled audit is ruled by its parent's text (noPick).
+  else if (noPick(ticket, ticket.parent ? db.ticket(ticket.parent) : null)) {
+    // The pictures: this run's, or the ones an earlier run of the ticket was asked with (a redo may name none).
+    const shown = Object.values(outputs).some(o => o?.attachments?.some?.(f => PICTURE.test(String(f)))) || db.runsOf(ticket.id).some(r => db.runInputs(r.id).some(i => i.role === 'pictures'));
+    if (!shown) {
+      const key = `no-look:${ticket.id}:${n}`, text = `No merge question: this audit's text rules that the owner gets no pick, and the change names no picture of a new look. Pull request ${n} merges.`;
+      if (db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text } })) try { await adapters.tracker?.comment?.(ticket.id, text, key); } catch {}
+      return;
+    }
+  }
   else if (!ticket.roles?.includes('owner-review')) return;
   const approval = `merge:${ticket.id}:${n}`;
   const q = db.entries(ticket.id, 'question').findLast(e => e.body?.approval === approval);
