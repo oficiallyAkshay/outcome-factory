@@ -417,6 +417,9 @@ export function backList(list, needs, { what = 'finding', name = x => x.key, sho
   return `${many(list.length)}. ${need.length === list.length ? 'In full' : `The ${many(need.length)} named above, in full`}: ${JSON.stringify(need.map(show))}.` +
     (rest.length ? ` The engine holds the other ${many(rest.length)} as you gave ${rest.length === 1 ? 'it' : 'them'}: ${rest.map(name).join('; ')}. Give ${rest.length === 1 ? 'it' : 'them'} again unchanged or leave ${rest.length === 1 ? 'it' : 'them'} out: one you leave out is asked as you first gave it. To take one back, name it in "withdrawn": ["<its name here>"].` : '');
 }
+// The word a send-back for something else (a part not done, a cut finding) gives about the list its result held: no list is sent,
+// each finding is named, and the engine keeps them.
+export const heldWord = list => `The engine holds the ${list.length} finding${list.length === 1 ? '' : 's'} you gave: ${list.map(f => f.key).join('; ')}. In your next result, give ${list.length === 1 ? 'it' : 'them'} again or leave ${list.length === 1 ? 'it' : 'them'} out: one you leave out is asked as you first gave it. To take one back, name it in "withdrawn": ["<its key here>"].`;
 // What the agent takes back by name in its second pass: "withdrawn" on its result (schemas/result.json).
 export const withdrawnOf = out => new Set((Array.isArray(out?.withdrawn) ? out.withdrawn : []).map(sameAs).filter(Boolean));
 // A set of choices as it goes back: each whole, less a picture given as a data address (as long as the picture itself).

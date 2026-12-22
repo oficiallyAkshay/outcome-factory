@@ -83,6 +83,54 @@ test('an open pick that goes back for its pairs at engine start holds its whole 
   assert.match(text, /holds the other 12 findings/);
 });
 
+// ---- A send-back for something else than pictures ------------------------------------------------------------------------------
+const FIRST = [hidden(1), hidden(2), hidden(3)], OTHERS = Array.from({ length: 7 }, (_, i) => hidden(i + 4));
+const LEFT = { leftOut: ['The second page is not checked'] };
+const undoneBack = db => db.entries('A', 'instruction').find(x => x.key.startsWith('undone:')).body.text;
+
+test('an audit that is sent back for an undone part and gives a new list keeps the findings of its first list in the question', async () => {
+  const { db, go, heard } = audit(done(FIRST, LEFT), done(OTHERS));
+  assert.equal((await go()).state, 'waiting');
+  assert.equal(heard.length, 2);
+  assert.deepEqual(db.openQuestion('A').body.picks.map(p => p.key), [...FIRST, ...OTHERS].map(f => f.key), 'the 3 of the first list and the 7 new ones');
+  assert.match(db.openQuestion('A').body.picks[1].text, /step 2 is slow/, 'a finding of the first list keeps its first form');
+  const text = undoneBack(db);
+  assert.match(text, /not done: "The second page is not checked"/);
+  assert.match(text, /The engine holds the 3 findings you gave: slow-step-1; slow-step-2; slow-step-3\./, 'the send-back names what is held');
+  assert.doesNotMatch(text, /\{"key"/, 'and sends no list');
+  assert.match(db.entries('A', 'note').find(x => x.key.startsWith('pick-kept:')).body.text, /left out 3 of the 3 findings held/);
+});
+
+test('a list that went back for a pair and then for an undone part keeps every finding it ever held', async () => {
+  const { db, go, heard } = audit(done([seenOne(), ...FIRST.slice(1)]), done([seenOne(pair), ...FIRST.slice(1)], LEFT), done(OTHERS));
+  assert.equal((await go()).state, 'waiting');
+  assert.equal(heard.length, 3);
+  const q = db.openQuestion('A').body;
+  assert.deepEqual(q.picks.map(p => p.key), ['footer-gap', 'slow-step-2', 'slow-step-3', ...OTHERS.map(f => f.key)]);
+  assert.deepEqual(q.picks[0].images.map(s => s.label), ['Before', 'After'], 'the pictures of the second pass are kept');
+});
+
+test('after a send-back for an undone part, an empty list loses nothing and a finding withdrawn by name is not asked', async () => {
+  const none = audit(done(FIRST, LEFT), done([]));
+  assert.equal((await none.go()).state, 'waiting');
+  assert.deepEqual(none.db.openQuestion('A').body.picks.map(p => p.key), FIRST.map(f => f.key));
+  const less = audit(done(FIRST, LEFT), done(OTHERS, { withdrawn: ['slow-step-2'] }));
+  assert.equal((await less.go()).state, 'waiting');
+  assert.deepEqual(less.db.openQuestion('A').body.picks.map(p => p.key), ['slow-step-1', 'slow-step-3', ...OTHERS.map(f => f.key)]);
+});
+
+test('no instruction of an audit that is sent back twice holds a list cut in the middle', async () => {
+  const long = [seenOne(), ...THIRTEEN.slice(1)];
+  const { db, go } = audit(done(long), done(long.map(f => (f.key === 'footer-gap' ? seenOne(pair) : f)), LEFT), done(OTHERS.slice(0, 2)));
+  await go();
+  const sent = db.entries('A', 'instruction').map(e => e.body.text ?? '');
+  assert.ok(sent.length >= 2);
+  // A list an instruction holds parses whole, and none is sent outside "Your list was:".
+  for (const text of sent) assert.equal(text.includes('{"key"'), text.includes('Your list was:') && listIn(text, 'Your list was:').length >= 1);
+  assert.ok(undoneBack(db).length < 1500, 'the held findings go by name');
+  assert.equal(db.openQuestion('A').body.picks.length, 13);
+});
+
 // ---- The choices of a question that goes back ----------------------------------------------------------------------------------
 const choice = n => ({ label: `Fix the header ${n}`, description: `The page header ${n} changes. ${LONG}` });
 const MANY = Array.from({ length: 12 }, (_, i) => choice(i + 1));

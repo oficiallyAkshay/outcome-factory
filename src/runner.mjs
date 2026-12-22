@@ -5,7 +5,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { keep, pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
-import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
+import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
@@ -338,7 +338,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // Findings held while the agent was asked for their pictures: a second pass that fails or reports none never loses them.
     const heldKey = `pick-pictures:${at}`;
     // An open pick sent back at engine start for its Before and After pictures (src/picks.mjs, reaskForPairs) holds them the same way.
-    const held = () => { const e = db.entries(ticket.id, 'instruction').findLast(x => x.key === heldKey || x.key === `pick-pairs:${run}:${sid}`); return e?.body?.note ? JSON.parse(e.body.note) : null; };
+    // So does every other send-back of a result whose list is the owner's to pick (a part not done, a cut finding, a branch that holds
+    // commits): an audit sent back for a part of its Done when gave a new list, and 2 of its first 3 findings were gone with no word.
+    const holds = [heldKey, `pick-pairs:${run}:${sid}`, `undone:${at}`, `cut-findings:${at}`, `no-change:${at}`];
+    const held = () => { const e = db.entries(ticket.id, 'instruction').findLast(x => holds.includes(x.key) && x.body?.note); return e ? JSON.parse(e.body.note) : null; };
     const askPicks = async (found, out, shots) => {
       const round = await raise(db, ticket.id, pickQuestion(found, { repo: ticket.repo, shots }), adapters, rules);
       db.setStep(run, sid, 'waiting', { picks: { round, out }, until: question(ticket.id, round) });
@@ -471,7 +474,21 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A finding never reaches the owner cut mid sentence: its report gives the rest, else the run hands it over whole.
         if (cutFindings(found).length) found = mendFindings(found, reports);
         const cut = cutFindings(found);
-        if (cut.length && refuse(`cut-findings:${at}`, CUT_BACK(cut.map(f => f.title || f.key)))) continue;
+        // The second list is matched to the held one by key: a finding it takes back by name is not asked, and one it only leaves
+        // out keeps its first form (below).
+        const before = step.kind === 'agent' ? held() : null;
+        const back = before ? withdrawnOf(out) : new Set();
+        if (back.size) found = keepHeld([], found, back).list;
+        // A list that is the owner's to pick is held through any send-back of its result, with the lists held before it: the
+        // instruction says so, and the next result stands for the rest (`goesOn`).
+        const hold = async (list = found) => {
+          if (step.kind !== 'agent' || !list.length || !(before || await pickGated(adapters, ticket, runbook, { result: out?.result }))) return null;
+          const clean = dropCode(list).list, dir = clean.some(f => f.image || f.images?.length) ? await dirOf() : null;
+          const all = keepHeld(before?.found ?? [], clean.map(f => pictured(db, dir, f)), back).list;
+          return { word: ` ${heldWord(all)}`, extra: { note: JSON.stringify({ found: all, out: { status: 'done', result: String(out?.result ?? '').slice(0, 4000) }, shots: [...new Map([...(before?.shots ?? []), ...shots].map(s => [`${s.hash}:${s.name}`, s])).values()], goesOn: true }) } };
+        };
+        const heldCut = cut.length ? await hold(found.filter(f => !cut.includes(f))) : null;
+        if (cut.length && refuse(`cut-findings:${at}`, `${CUT_BACK(cut.map(f => f.title || f.key))}${heldCut?.word ?? ''}`, heldCut?.extra)) continue;
         // An agent whose ticket says no repository change says `noChange`: nothing is pushed and no pull request opens. A branch
         // that does hold commits goes back to it once, then fails, so such a change never goes out.
         const later = runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push');
@@ -480,23 +497,21 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (claimed) {
           const moved = await branchMoved(adapters, db.ticket(ticket.id) ?? ticket, out, later);
           if (moved === true) {
-            if (refuse(`no-change:${at}`, 'You ended with "noChange": true, and your branch holds commits. If the ticket says no repository change, take your commits back (reset the branch to where it started, keep your report uncommitted) and end the same way. If the change is wanted, leave out "noChange".')) continue;
+            const mine = await hold();
+            if (refuse(`no-change:${at}`, `You ended with "noChange": true, and your branch holds commits. If the ticket says no repository change, take your commits back (reset the branch to where it started, keep your report uncommitted) and end the same way. If the change is wanted, leave out "noChange".${mine?.word ?? ''}`, mine?.extra)) continue;
             return failStep(db, run, sid, Object.assign(new Error('the agent said noChange and its branch holds commits; nothing is pushed'), { kind: 'fatal', shape: true }), rules.classes);
           }
           untouched = moved === false;
           const { noChange, ...rest } = out;
           out = rest; // set again below, after the output is cut to its cap
         }
-        // The second list is matched to the held one by key: a finding it takes back by name is not asked, and one it only leaves
-        // out keeps its first form (below).
-        const before = step.kind === 'agent' ? held() : null;
-        const back = before ? withdrawnOf(out) : new Set();
-        if (back.size) found = keepHeld([], found, back).list;
-        if (before && !found.length && keepHeld(before.found, [], back).list.length) return await askPicks(keepHeld(before.found, [], back).list, capOutput(before.out, cap), before.shots);
+        if (before && !before.goesOn && !found.length && keepHeld(before.found, [], back).list.length) return await askPicks(keepHeld(before.found, [], back).list, capOutput(before.out, cap), before.shots);
+        // A result that came after a send-back for something else than pictures stands, and the held list is asked with it.
+        const carry = !!before?.goesOn && !found.length && out?.status === 'done' && keepHeld(before.found, [], back).list.length > 0;
         // The last agent step of a job whose ticket must ask the owner never ends with nothing to ask (src/picks.mjs, pickRequired): a numbered
         // list in the result is read as the findings; a result with no readable findings and no plain "no findings" fails the step. It never goes to done.
         let required = false;
-        if (step.kind === 'agent' && out?.status === 'done' && !found.length && !(runbook.steps ?? []).slice(runbook.steps.indexOf(step) + 1).some(x => x.kind === 'agent')) {
+        if (step.kind === 'agent' && out?.status === 'done' && !found.length && !carry && !(runbook.steps ?? []).slice(runbook.steps.indexOf(step) + 1).some(x => x.kind === 'agent')) {
           required = await pickRequired(adapters, ticket, runbook);
           if (required) found = findingsOf(out, { loose: true });
           if (required === 'should' && !found.length) {
@@ -508,7 +523,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         // A report that says its gate failed never closes with its findings dropped: a list the result gives in words is read, and
         // one with none goes back once, then the step fails (src/build-findings.mjs).
-        if (step.kind === 'agent' && out?.status === 'done' && !found.length && gateFailed(out) && !declaresNoFindings(out)) {
+        if (step.kind === 'agent' && out?.status === 'done' && !found.length && !carry && gateFailed(out) && !declaresNoFindings(out)) {
           found = findingsOf(out, { loose: true });
           if (!found.length && refuse(`gate-fail:${at}`, 'Your result says the gate failed and gives no findings list. Give "findings": one entry for each open item, with "needsOwner": true on each one that is the owner\'s call. Send the whole RESULT line again.')) continue;
           if (!found.length) return failStep(db, run, sid, Object.assign(new Error('the build says its gate failed and names no finding to ask or file'), { kind: 'fatal', shape: true }), rules.classes);
@@ -521,7 +536,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // (outcome.apply, src/steps.mjs) sends back a review whose plan leaves an open part out.
         const reviews = runbook.steps.slice(runbook.steps.indexOf(step) + 1).some(x => x.run === 'outcome.apply');
         const undone = step.kind === 'agent' && !required && !reviews ? undoneParts(out) : [];
-        if (undone.length && refuse(`undone:${at}`, UNDONE_BACK(undone))) continue;
+        const heldUndone = undone.length ? await hold() : null;
+        if (undone.length && refuse(`undone:${at}`, `${UNDONE_BACK(undone)}${heldUndone?.word ?? ''}`, heldUndone?.extra)) continue;
         if (undone.length) {
           const filed = await fileUndone(db, adapters, db.ticket(ticket.id) ?? ticket, undone);
           out = { ...out, result: `${out.result ?? ''} Filed the parts left undone: ${filed.map(f => `${f.id} (${f.part.slice(0, 120)})`).join('; ')}.`.trim(), undoneFiled: filed.map(f => f.id) };
@@ -532,13 +548,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         const push = step.kind === 'agent' && Array.isArray(out?.findings) && out.status === 'done' ? runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push') : null;
         const readOnly = !!push && await changedNothing(adapters, db.ticket(ticket.id) ?? ticket, out, push);
         out = step.kind === 'agent' ? capOutput(out, cap) : out ?? null;
-        if ((required || readOnly || untouched) && !found.length && out && typeof out === 'object') out = { ...out, noChange: true };
+        if ((required || readOnly || untouched) && !found.length && !carry && out && typeof out === 'object') out = { ...out, noChange: true };
         // A pick he made once on this ticket or in its review is not asked again (src/questions.mjs, pickedBefore).
-        const had = found.length && runbook.id !== 'audit' && runbook.asks !== true ? pickedBefore(db, ticket.id, { own: true }) : null;
+        const had = (found.length || carry) && runbook.id !== 'audit' && runbook.asks !== true ? pickedBefore(db, ticket.id, { own: true }) : null;
         if (had) {
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `picked-before:${run}:${sid}`, body: { text: `No new pick: you already picked on ${had.ticket} (${had.said}). ${found.length} listed again: ${found.map(f => f.title || f.key).join('; ')}`.slice(0, 1500) } });
           if (readOnly && out && typeof out === 'object') out = { ...out, noChange: true };
-        } else if (found.length && (required || readOnly || before || await pickGated(adapters, ticket, runbook, gatedBy))) {
+        } else if ((found.length || carry) && (required || readOnly || before || await pickGated(adapters, ticket, runbook, gatedBy))) {
           // No picture of code reaches the owner (src/pictures.mjs, dropCode): one in doubt goes back with the pictures asked for.
           const doubt = doubtful(found), clean = dropCode(found);
           const gone = new Set(clean.dropped.map(d => basename(String(d))));
