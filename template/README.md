@@ -35,6 +35,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `runbooks` | `runbooks` | The folder of runbooks. |
 | `workflows` | `workflows` | The folder of workflows. |
 | `lanes` | | The lanes. Each outcome lives in one lane and its tickets run there. See below. |
+| `laneOrder` | | The order the app lists the lanes in, as lane ids. The app saves it with `PUT /api/lanes/order`. A lane it does not name comes after, in config order. It changes no routing, slot or scheduling order. |
 | `pools` | `[]` | Pools of slots for some jobs (triage, review) over every lane. See below. |
 | `adapters` | | How the engine reaches the outside. See below. |
 | `tools` | none | The file that lists the tools, usually `tools.json`. |
