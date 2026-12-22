@@ -20,6 +20,7 @@ import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, leaveFar, cellJob, cellStopped } from './cells.mjs';
 import { browserEnv } from '../../src/signed-in-browser.mjs';
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
+import { buildPack, namesPins } from './pack.mjs';
 
 export { PRESETS };
 
@@ -100,7 +101,8 @@ export const CHECK_MODEL = 'haiku';
 export const FOLLOW_MODEL = 'default';
 // scratch: where a run with no repository gets its folder. The engine sets it; it is no config option.
 // secretReader: how a step's 1Password items are read; tests pass a fake.
-export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree }) } = {}) {
+// packRun: how the pack filler is run (./pack.mjs); tests pass a fake.
+export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree }), packRun } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules } = cfg; // pushRules: set by the engine, no config key
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const folderOf = runId => (!wt && scratch && runId ? join(scratch, String(runId).replace(/[^\w.-]+/g, '-')) : null);
@@ -278,7 +280,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // longer than the longest job the other machine takes (timeoutMin): there it would be killed with its work half done.
       // A run with no repository works there in the home repository's default branch and pushes nothing (remoteSlots.home).
       const at = far && db && runId ? String(db.kv(`${PLACE}${runId}`) ?? '') : '';
-      const placed = (at === 'remote' || at.startsWith('burst:')) && !Object.keys(secrets ?? {}).length && limitMs(step) <= far.timeoutMin * 60_000;
+      const canGo = (at === 'remote' || at.startsWith('burst:')) && !Object.keys(secrets ?? {}).length && limitMs(step) <= far.timeoutMin * 60_000;
+      // The rule files the runbook names by their place on this machine (the pins folder): filled here and sent with the job
+      // (./pack.mjs). A step whose files cannot be given there is placed here from the start, with no try there first.
+      const pack = canGo && namesPins(text) ? await buildPack({ repoUrl: await farGit(dir ?? far.homeDir ?? repo, 'remote', 'get-url', remote ?? 'origin').then(u => String(u).trim(), () => null), extra: far.files ?? [], ...(packRun && { run: packRun }) }) : null;
+      if (pack?.reason) { stayHere(db, runId); if (db && runId) { try { db.noteAct(runId, `This step runs on the engine machine: ${pack.reason}`); } catch {} } }
+      const placed = canGo && !pack?.reason;
       // A burst cell (adapters/agent/railway.mjs): the same job runner sends the job to that cell's address (--host).
       const host = placed && at.startsWith('burst:') ? burstCells(db).find(c => c.id === at.slice('burst:'.length))?.url ?? null : null;
       const homeBranch = placed && !dir && !wt && far.homeDir ? await farGit(far.homeDir, 'rev-parse', '--abbrev-ref', `${remote ?? 'origin'}/HEAD`).then(b => String(b).trim().split('/').slice(1).join('/') || null, () => null) : null;
@@ -314,7 +321,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
             // A job on a burst cell is open there until the call ends with the job over (./cells.mjs cellJob).
             if (away.host) cellJob(db, runId, true);
-            try { got = await call(`${sent}${away.bare ? homeNote() : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin))}`, opts); farWorked(db, runId); if (away.host) cellJob(db, runId, false); else farUp(db); }
+            try { got = await call(`${sent}${pack?.text ?? ''}${away.bare ? homeNote() : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin))}`, opts); farWorked(db, runId); if (away.host) cellJob(db, runId, false); else farUp(db); }
             catch (e) {
               // Stopped here (a cancel, the step's limit): the job may still run on its cell, so the cell is not used again.
               const stopped = !!away.host && !!(e?.aborted || e?.timedOut);

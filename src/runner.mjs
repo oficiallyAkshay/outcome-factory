@@ -8,7 +8,7 @@ import { keep, pictured, unpictured, unpaired, stitched, doubtful, dropCode, loo
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
-import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
+import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct } from './choice-rules.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { stayHere, isAway } from '../adapters/agent/cells.mjs';
@@ -760,6 +760,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (refuse(`ask-settled:${at}:${db.entries(ticket.id, 'question').length}`, askSettled(q.text, settled))) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked again what is settled: ${settled.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
           }
+          // A choice that has the engine act on the branch gets the question back once, and the step runs here from then on: the
+          // rewrite it asks for is the build's own work, and only this machine lets its push land (src/choice-rules.mjs engineAct).
+          const acts = step.kind === 'agent' ? engineActs(q) : [];
+          if (acts.length && refuse(`ask-engine-act:${at}`, askEngineAct(q.text, acts), { rewrites: true })) { stayHere(db, run); continue; }
           // One choice for each thing, each with its impact (src/choice-rules.mjs): an agent that bundles them is asked once more.
           const faults = step.kind === 'agent' ? choiceFaults({ ...q, report: documentsOf({ attachments }).length > 0 }, { strict: true }) : [];
           if (faults.length) {
@@ -812,7 +816,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (waiting) return await askPicks(waiting.found, waiting.out, waiting.shots);
         if (e?.sendBack) {
           const to = (step.kind === 'agent' ? step : runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent'))?.id;
-          const back = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: e.sendBack, owner: e.ownerKey });
+          const back = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: e.sendBack, owner: e.ownerKey, rewrites: !!e.rewrites });
           if (back) return back;
         }
         // A fault that already names its cause (a private word the build kept after its send-backs) is diagnosed at once: no retry, no redo.
@@ -896,7 +900,8 @@ function failStep(db, run, sid, e, classes) {
 // fault: the kind of a shape fault a code step sends back for (faultKey). Each kind has its own maxRedo, so a review that fixed one
 // fault is sent back once more for a different one, not held for the owner (OSS-2423, 2026-12-12); all kinds together stop at three times
 // maxRedo. A redo with no fault counts toward every kind.
-// rewrites: the instruction makes the build rewrite its branch (a rebase on main, one commit on top of main), which needs a force
+// rewrites: the instruction makes the build rewrite its branch (a rebase on main, one commit on top of main, an amend or squash of
+// a commit the outbound screen refused: src/questions.mjs cleared), which needs a force
 // push. A run placed on the other machine stays here from then on (adapters/agent/cells.mjs stayHere): the job service there refuses
 // every force push, so the step could never end there (live, 2026-12-22: four tries of one build, each a whole job lost). The
 // instruction keeps the mark, so a new run that takes it is placed here too (src/place.mjs rewriteDue).

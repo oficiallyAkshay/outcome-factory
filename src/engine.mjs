@@ -13,7 +13,8 @@ import { githubIssues } from '../adapters/tracker/github-issues.mjs';
 import { jira } from '../adapters/tracker/jira.mjs';
 import { github, visibilities, lender } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
-import { privateWords, screenText, screenDiff, refusal, generalize } from './screen.mjs';
+import { privateWords, screenText, screenDiff, refusal, generalize, identityHits } from './screen.mjs';
+import { BOARD_NAME, BOARD_EMAIL } from '../adapters/agent/worktree.mjs';
 import { mask, opReader } from './secrets.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { runTree } from '../adapters/exec.mjs';
@@ -222,6 +223,19 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
     async push(go, a) {
       let stops;
       ({ a, stops } = await stopsOf(g, a, () => g.tip?.(a)));
+      // A private word only in the author or committer of the branch's own commits (a build on another machine committed under
+      // that machine's identity) is the engine's to clear: it sets those to its own identity, every file unchanged, and the push
+      // below replaces the remote branch under its lease. No build and no question (live, 2026-12-22: three tickets were sent
+      // back to amend on a machine that refuses every force push, one of them seven times). Tried once a push: what still stops
+      // is gated as before.
+      const who = db && a.ticket && g.reauthor ? identityHits(stops) : null;
+      if (who) {
+        const from = a.commit, to = await g.reauthor({ ...a, fields: who, name: BOARD_NAME, email: BOARD_EMAIL });
+        if (to !== from) {
+          ({ a, stops } = await stopsOf(g, a, async () => to));
+          db.addEntry({ ticket: a.ticket, kind: 'note', key: `reauthored:${a.ticket}:${to}`, body: { text: `The engine set the private author or committer of ${Object.keys(who).length} commit(s) of ${a.branch} to its own identity, with every file unchanged: ${from} became ${to}.` } });
+        }
+      }
       gate(a.ticket, stops);
       const pushed = await go(a);
       // screen.status: a commit status posted on the pushed head once the screen passed it (a repository rule may require it, such as
