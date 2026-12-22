@@ -32,7 +32,7 @@ import { readAfterRow } from './after.mjs';
 import { meets, valueOf, checkInOf, withEngine } from './proof-typed.mjs';
 import { writeProofs } from './proof-write.mjs';
 import { asksOwner } from './roles.mjs';
-import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { shapeFaults, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -188,7 +188,10 @@ export function builtins(adapters, rules = {}) {
       // them from, read-only: each look measures again the same way.
       const iso = ms => (ms == null ? null : new Date(ms).toISOString());
       // A line with a proof carries its `proof` (the spec, or { reason }): the review never judges it, and the proof check reads it.
-      const lines = db.lines(ticket.id).map(l => ({ line: l.line, ...(l.key ? { key: l.key } : {}), ...(l.after ? { after: l.after } : {}), text: l.text, state: l.state, value: l.value, method: l.method, next: iso(l.next), date: iso(l.due), ...(l.proof ? { proof: l.proof } : {}) }));
+      const lines = db.lines(ticket.id).map(l => ({ line: l.line, ...(l.key ? { key: l.key } : {}), ...(l.after ? { after: l.after } : {}), text: l.text, state: l.state, value: l.value, method: l.method, next: iso(l.next), date: iso(l.due), ...(l.proof ? { proof: l.proof } : {}), ...(l.settled ? { settled: l.settled } : {}) }));
+      // The owner's answers on this outcome and the tickets under it: a line one of them waives or drops is ended "waived" or
+      // "dropped" with that answer, never asked again.
+      const answers = ownerAnswers(db, ticket.id).slice(-40);
       // A line review (other work of the outcome is still open): `judge` names the finished lines, the only ones this run judges.
       const judge = finishedLines(db, ticket);
       // The merged fixes of this watch's findings: a look says for each one it sees again whether its state holds the fix (holdsFix).
@@ -202,7 +205,7 @@ export function builtins(adapters, rules = {}) {
       };
       return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, ...(t.tie ? { tie: t.tie } : {}), blockers: t.blockers, ...pulled(t), ...reported(t), ...unaskedOf(t) })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : []),
-        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(judge.length ? { judge } : {}), ...(fixes.length ? { fixes } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
+        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(judge.length ? { judge } : {}), ...(fixes.length ? { fixes } : {}), ...(answers.length ? { answers } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
     },
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
     // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
@@ -323,7 +326,8 @@ const said = x => typeof x === 'string' && x.trim() !== '';
 const unaudited = (audit, lines) => {
   const done = (Array.isArray(audit?.checks) ? audit.checks : []).filter(c => said(c?.did) && said(c?.result));
   const seen = new Set(done.filter(c => c.group === 'works').flatMap(c => c.lines ?? []));
-  return [...AUDIT_GROUPS.filter(g => !done.some(c => c.group === g)), ...lines.filter(l => !seen.has(l.line)).map(l => `line ${l.line} (no live check in "works")`)];
+  // A line the owner waived or dropped has no check to run.
+  return [...AUDIT_GROUPS.filter(g => !done.some(c => c.group === g)), ...lines.filter(l => !seen.has(l.line) && !l.settled).map(l => `line ${l.line} (no live check in "works")`)];
 };
 const mergedUnder = (db, id) => db.children(id).some(c => db.runsOf(c.id).some(r => db.pr(r.id)) || mergedUnder(db, c.id));
 // The last audit of an outcome, which the next review reads, so it audits again only what was reopened.
@@ -373,6 +377,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, db.lines(ticket.id), { machines: withEngine(rules.filing?.machines) });
   if (!only && Array.isArray(r.lines) && !lineReviewOf(outputs)) r = { ...r, lines: [...r.lines, ...[...proven].map(line => ({ line }))] };
   if (faults.length) throw reask(`the review's answer has the wrong shape: ${faults.join('; ')}`, `The engine refused the shape of your answer: ${faults.join('; ')}. Each line without a proof gives "result": met, wait or not met; a wait also gives "next" (minutes until the next look), "value" and "method"; a line not met with no ticket gives "waits". Send the whole RESULT line again.`);
+  // A line waived or dropped on an answer that is not the owner's, or that does not exist, is refused (the line would close unchecked).
+  const unowned = only ? [] : ownerAnswerFaults(db, ticket.id, r.lines ?? []);
+  if (unowned.length) throw reask(`the review named no answer of the owner: ${unowned.join('; ')}`, `The engine refused your waived or dropped lines: ${unowned.join('; ')}. Name the owner's own answer that settles the line, or judge the line met, wait or not met, or ask him when no answer of his covers it. Send the whole RESULT line again.`);
   // A line about something seen is met only on screenshots of the live app beside the approved mock, one for each state of the
   // mock (src/seen-review.mjs): a met without them goes back; a difference keeps the line open and files its fix ticket.
   if (!only && r.lines?.length) {

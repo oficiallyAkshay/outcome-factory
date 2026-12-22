@@ -92,6 +92,20 @@ export function reportStarted(db, id) {
   db.kvDelete(`${WANT}${id}`);
 }
 
+// A line's state as the report shows it: a line the owner's answer waived or dropped (its `settled`, src/watch.mjs) is stored met
+// so the outcome can close, and reads waived or dropped, never met.
+const stateOf = l => l.settled?.kind ?? l.state;
+// Each report line of a waived or dropped line takes that state, and its evidence names the answer when the agent's does not.
+function settleLines(db, id, r) {
+  const settled = new Map(db.lines(id).filter(l => l.settled).map(l => [l.line, l]));
+  for (const x of Array.isArray(r.lines) ? r.lines : []) {
+    const l = settled.get(x?.line);
+    if (!l) continue;
+    x.state = l.settled.kind;
+    if (!String(x.evidence ?? '').includes(l.settled.ticket)) x.evidence = l.evidence;
+  }
+}
+
 // What the report's agent reads: the outcome, its lines, child tickets, merged pull requests, runs, alarms, review verdicts and
 // the owner's questions and answers. The database is named read-only, so the agent can read more and a measure can name it.
 export function reportData(db, ticket) {
@@ -113,7 +127,7 @@ export function reportData(db, ticket) {
     title: t.title, body: t.body, stage: t.stage, intent: t.intent, repo: t.repo ?? null,
     started: iso(created), ended: iso(close?.at),
     stopped: kindOf(t) === 'short' ? { cancelled: t.intent === 'cancelled', failure: cut(failure, 2000), lastRun: failed ? runRow(failed) : null } : null,
-    lines: db.lines(t.id).map(l => ({ line: l.line, key: l.key, text: l.text, detail: l.detail, state: l.state, value: l.value, evidence: l.evidence, method: l.method })),
+    lines: db.lines(t.id).map(l => ({ line: l.line, key: l.key, text: l.text, detail: l.detail, state: stateOf(l), value: l.value, evidence: l.evidence, method: l.method })),
     children: kids.map(k => ({ id: k.id, title: k.title, stage: k.stage, kind: k.kind, line: k.line ?? null, repo: k.repo ?? null, pulls: pulls(k.id), alarms: db.alarms(k.id).map(a => cut(a.text, 500)) })),
     runs: [t, ...kids].flatMap(x => runsOf(x.id)).map(runRow).slice(-200),
     alarms: db.alarms(t.id).map(a => ({ text: cut(a.text, 500), count: a.count })),
@@ -262,6 +276,7 @@ export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
   else {
     try {
       mendTexts(r);
+      settleLines(db, ticket.id, r);
       // An order still left out after the send-back is listed as not checked, so the section never drops one.
       if (unsaid(r, want).length) r.constraints = [...(Array.isArray(r.constraints) ? r.constraints : []), ...unsaid(r, want).map(o => ({ text: o.text, result: NOT_CHECKED }))];
       Object.assign(r, boardFacts(db, db.ticket(ticket.id) ?? ticket, r));
