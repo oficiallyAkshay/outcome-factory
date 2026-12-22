@@ -31,7 +31,7 @@ only what is its tracker's own.
    - `pullChanged`: polling from a read position. Give it `page(since, after, ids)` (one page of items changed at or after
      `since`, or of the items `ids` names) and `visit(item, since, mark)` (the item's events, or `null` to leave it out).
      Optional `linked(from)` returns `{ ids, newest }`: items changed in a way the read position cannot see (Linear: an
-     issue whose link changed). `wholeEvery(ms)` says when a pull reads everything: at start, then every `ms`.
+     issue whose link changed). `wholeEvery(ms, now, key)` says when a pull reads everything: at the first pull, then every `ms`. With a `key` the time of the last whole read is kept in the work database, so a restart inside `ms` does not read everything again (Linear).
    - `statusMap(defaults, config.states)`: your status defaults with the config's overrides layered over them.
      `stageOf(status)` and `intentOf(stage)` translate a tracker status to the engine's words: open, held, closed, cancelled.
      `unmapped(status)` names a status nothing maps; send it as the ticket's `unmapped` field and the engine asks about it once.

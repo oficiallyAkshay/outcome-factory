@@ -184,9 +184,15 @@ export function outcomeScope(outcomes, parentOf, createdOf = () => null) {
 
 // Whole reads: the first pull of the process, then one every `everyMs`, so a change the tracker's change time misses (a
 // rename, a removed link) is taken within that time. `done()` is called once the read is stored; a failed read stays due.
-export function wholeEvery(everyMs, now = Date.now) {
+export function wholeEvery(everyMs, now = Date.now, key = null) {
   let last = null;
-  return { due: () => last === null || now() - last >= everyMs, done: () => { last = now(); } };
+  // With a `key`, the time of the last whole read is kept in the work database, so a restart does not read everything again: the
+  // limit of `everyMs` between two whole reads holds across restarts. A stored time ahead of the clock counts as due.
+  const stored = db => { const v = key && db?.kv ? db.kv(key) : null; return v == null ? null : Number(v); };
+  return {
+    due(db) { last ??= stored(db); return last === null || now() - last >= everyMs || last > now(); },
+    done(db) { last = now(); if (key && db?.kv) db.kv(key, String(last)); },
+  };
 }
 
 // Polling with a read position: only items changed at or after the stored position are asked for. `page(since, after)`
@@ -266,6 +272,7 @@ export async function unpark({ db, name, issue, map, moveTo, moved }) {
 // maps that stage to null. One it still has no status for stays owed with an alarm; it is never dropped in silence.
 // `fits(id, status)`: the tracker statuses a write lands on for that ticket (fitsOf). Two or more is an open ask on the Statuses
 // screen: nothing is written, one finding says so, and the write stays owed until the owner picks one.
+const OWED_RECHECK_MS = 2 * 60_000;
 export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'now', moveTo, comment, statusOf, read = null, inBacklog = null, scopeOf = () => '', fits = null }) {
   const stored = db.kv(`${name}:pushed`) ?? undefined;
   const pushed = stored !== undefined ? Number(stored) : (pushFrom === 'start' ? 0 : db.entrySeq());
@@ -321,12 +328,20 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
   }
   // Level check: a ticket whose entry was given up is compared with the tracker as it is now. The desired status is the
   // derived stage (its latest stage entry) mapped through `out`; the ticket moves only when the two differ.
+  // A ticket owed a write costs tracker calls each time it is checked, and a push runs on every loop and every wake. So a ticket still
+  // behind a stop sign is not asked about at all (the sign lifting is the engine's own record), and any other owed ticket is checked
+  // at most once in OWED_RECHECK_MS (`<name>:owed-at:<id>`). A lifted sign makes the write due at once; any other change is seen within two minutes.
+  const gap = `${name}:owed-at:`;
   for (const k of db.kvKeys(owed)) {
     const id = k.slice(owed.length);
     try {
       const want = out[db.entries(id, 'stage').at(-1)?.body?.stage];
-      if (want && (await asked(id, want) || (statusKey(await statusOf(id)) !== statusKey(want) && !await move(id, want)))) continue; // still behind a sign or an ask
-      db.kvDelete(k);
+      const t = db.ticket(id);
+      if (want && statusKey(want) !== statusKey(out.done) && t && signOf(t, x => db.ticket(x), x => db.children(x))) continue; // behind a sign: no call
+      const last = Number(db.kv(`${gap}${id}`) ?? 0);
+      if (want && last && Date.now() - last < OWED_RECHECK_MS) continue;
+      if (want && (await asked(id, want) || (statusKey(await statusOf(id)) !== statusKey(want) && !await move(id, want)))) { db.kv(`${gap}${id}`, String(Date.now())); continue; } // still behind a sign or an ask
+      db.kvDelete(k); db.kvDelete(`${gap}${id}`);
     } catch { /* still owed: the next push checks again */ }
   }
   for (const k of db.kvKeys(OWED_INTENT)) {
