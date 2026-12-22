@@ -3,7 +3,7 @@
 // Each fault is data: { ticket, rule, text, line? }. A work stream that is off is no fault: it is a note. Each Done-when line also
 // carries the reason nothing of it runs (`lines`), and a failing outcome says "Not fully filed" with the lines at fault.
 import { doneWhenDetail } from './stage.mjs';
-import { crossingAdvice } from './ring.mjs';
+import { crossingAdvice, ringOf } from './ring.mjs';
 
 // The ticket the engine files itself for a Done-when line its review found not met (src/steps.mjs): it serves no line of the filing.
 export const ENGINE_LINE_TICKET = /^Make this true: /;
@@ -71,7 +71,8 @@ export function ticketFaults(c, { repos = null, lines = 0, stated = false } = {}
 //  - childrenOf(id): the tickets under an outcome, for a fold-in.
 //  - crossing(waiter, blocker): the outcome link to use in place of a link between tickets of two outcomes, or null (src/ring.mjs crossingOf).
 //  - home: the fix outcome (config filing.alarms.under), which never takes an outcome link: a fault with it at an end says so.
-export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null, beside = [], childrenOf = () => [], crossing = () => null, home: fixHome = null } = {}) {
+//  - board: every ticket of the board ({ id, parent, blockers, stage }), for the waits of the outcome on work outside it.
+export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null, beside = [], childrenOf = () => [], crossing = () => null, home: fixHome = null, board = [] } = {}) {
   const faults = [], notes = [];
   const fault = (ticket, rule, text, line) => faults.push({ ticket, rule, text, ...(line ? { line } : {}) });
   const off = new Set();
@@ -88,9 +89,19 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
   for (const f of lineTitleFaults(lines)) fault(outcome.id, 'line-title', f.text, f.line);
   const live = tickets.filter(c => c.intent !== 'cancelled' && c.kind !== 'gate');
   // A link between tickets of two outcomes is a fault: only the link, which goes on the two outcomes (named in the fault).
+  // A wait that can never end is a fault: a link of the outcome or a ticket under it that closes a ring of outcomes on the board
+  // (src/ring.mjs ringOf), each ring named once. A wait on open work in a work stream that is off is a note: it ends only when that
+  // work stream is live again.
+  const byId = new Map([...board, outcome, ...tickets].map(t => [t.id, t])), every = [...byId.values()], rings = new Set(), offWaits = new Set();
+  const topOf = id => { let x = byId.get(id); for (let n = 0; x?.parent && byId.has(x.parent) && n < 50; n++) x = byId.get(x.parent); return x; };
   for (const c of [outcome, ...live]) for (const b of c.blockers ?? []) {
     const link = crossing(c.id, b);
     if (link) fault(c.id, 'crossing', `waits on ${b}, which sits under another outcome: ${crossingAdvice(link, fixHome)}`);
+    const ring = ringOf(every.map(x => (x.id === c.id ? { ...x, blockers: (x.blockers ?? []).filter(y => y !== b) } : x)), c.id, b);
+    const key = ring && [...ring.outcomes].sort().join(' ');
+    if (ring && !rings.has(key)) { rings.add(key); fault(c.id, 'ring', `waits on ${b}, and ${ringWords(ring.outcomes)}: none of them can ever start until one link is taken off`); }
+    const w = byId.get(b), s = w && !['done', 'stopped'].includes(w.stage) && w.intent !== 'cancelled' ? streamOf(w) : null, o = topOf(b)?.id;
+    if (s?.mode === 'off' && o !== outcome.id && !offWaits.has(o)) { offWaits.add(o); notes.push({ ticket: c.id, rule: 'wait-off', stream: s.id, waitsOn: o, text: `waits on ${o}, in work stream ${s.id}, which is off: the wait ends only when that work stream is live again` }); }
   }
   const session = sessionTickets(tickets);
   for (const n of unservedLines(lines.map((l, i) => ({ line: i + 1 })), tickets)) fault(outcome.id, 'line-ticket', `line ${n} "${lines[n - 1].text}" has no session ticket`, n);
@@ -109,6 +120,7 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
 }
 
 export const NOT_FILED = 'Not fully filed';
+const ringWords = o => (o.length === 1 ? `${o[0]} waits on itself` : `${o.slice(0, -1).join(', ')} and ${o.at(-1)} wait on each other`);
 
 // The lines a fault sits on: its own line, or each line the faulted ticket serves.
 function faultLines(faults, session) {
