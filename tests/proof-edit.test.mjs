@@ -143,3 +143,15 @@ test('loosenings names each lower bar, and proofChanges each changed field', () 
   assert.deepEqual(loosenings(null, proof()), [], 'a first proof loosens nothing');
   assert.deepEqual(proofChanges(p, proof()).map(c => c.field), ['window']);
 });
+
+test('a source change opens a line its proof met; a line a review met stays met', () => {
+  const db = open(':memory:', { now: () => T0 });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'goal', body: BODY });
+  const other = { ...SRC, name: 'desk posts' };
+  for (const [evidence, state] of [['its proof met its target (metric)', 'open'], ['a review saw it', 'met']]) {
+    db.setTypedProof('G', 1, proof());
+    db.judgeLines('G', 'r', [{ line: 1, state: 'met', value: '3', evidence }]);
+    db.setTypedProof('G', 1, proof({ source: other }));
+    assert.equal(db.lines('G')[0].state, state);
+  }
+});

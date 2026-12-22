@@ -1,0 +1,1 @@
+A proof no longer reads an empty set as zero: a count whose source holds nothing to count is unread. A line its proof met opens again when the proof's source changes, so a wrong source can be corrected.
