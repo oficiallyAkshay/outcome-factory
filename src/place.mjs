@@ -1,0 +1,38 @@
+// Where a new run's agent steps go when remote slots are on (adapters.agent.remoteSlots, adapters/agent/remote.mjs): the other
+// machine, this one, or nowhere yet. A ticket of a repository the settings list goes to the other machine while it has a free
+// remote slot; every other run needs a free local slot (the machine total less the remote slots). With remote slots off every run
+// is local and nothing here limits it.
+import { workingRuns } from './router.mjs';
+import { PLACE, DOWN } from '../adapters/agent/remote.mjs';
+
+const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']); // an outcome's side work: it runs here and holds no cell
+const KEPT = ['running', 'waiting', 'interrupted', 'cancelling']; // a run in one of these may go on: its place stays
+
+// The runs that hold a cell now: { remote: [run], local: [run] }. A place of a run that has ended is dropped.
+export function cells(db) {
+  const working = workingRuns(db).filter(r => !SIDE_JOBS.has(r.job)), open = new Set(working.map(r => r.id)), far = new Set();
+  for (const key of db.kvKeys(PLACE)) {
+    const id = key.slice(PLACE.length);
+    if (open.has(id)) far.add(id);
+    else if (!KEPT.includes(db.run(id)?.state)) db.kvDelete(key);
+  }
+  return { remote: working.filter(r => far.has(r.id)), local: working.filter(r => !far.has(r.id)) };
+}
+
+// 'remote', 'local', or null when no cell of the kind this ticket may take is free.
+export function placeRun(db, ticket, { remote, total }) {
+  if (!remote) return 'local';
+  const used = cells(db);
+  const down = Number(db.kv(DOWN) ?? 0) > db.now();
+  if (!down && !SIDE_JOBS.has(ticket?.job) && remote.repos.includes(ticket?.repo) && used.remote.length < remote.slots) return 'remote';
+  return used.local.length < Math.max(0, total - remote.slots) ? 'local' : null;
+}
+
+// The cells as a person reads them (GET /api/cells): each cell is free or holds one run, with the step that run is in.
+export function cellView(db, { remote, total }) {
+  const used = cells(db);
+  const one = r => { const t = db.ticket(r.ticket); return { run: r.id, ticket: r.ticket, title: t?.title ?? null, repo: t?.repo ?? null, lane: r.lane ?? null, step: db.runSteps(r.id).filter(s => s.state === 'running').at(-1)?.id ?? null, since: r.started ?? null }; };
+  const row = (runs, n) => [...runs.map(one), ...Array.from({ length: Math.max(0, n - runs.length) }, () => null)];
+  const downUntil = Number(db.kv(DOWN) ?? 0);
+  return { local: row(used.local, remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, remote.slots) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil } : {}) };
+}

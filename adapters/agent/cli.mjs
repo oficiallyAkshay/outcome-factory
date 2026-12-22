@@ -9,6 +9,7 @@ import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
+import { remoteOf, remoteCall, remoteNote, PLACE, DOWN } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
@@ -115,6 +116,30 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
   const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}) }) : null;
 
+  // Remote slots (./remote.mjs): the settings, and this repository's name on the other machine (its GitHub name, else its folder's).
+  const far = remoteOf(cfg.remoteSlots), farName = cfg.remoteName ?? (repo ? basename(repo) : null);
+  const farGit = (dir, ...a) => run('git', ['-C', dir, ...a], { timeout: policy.pushTimeout });
+  // The worktree and the ticket branch on the remote hold the same commit: what the other machine pushed comes in (fast-forward
+  // only), and with `push` what only this machine has goes out. Histories that parted stop the step.
+  async function farSync(dir, branch, { push = false } = {}) {
+    const at = remote ?? 'origin';
+    const tip = String(await farGit(dir, 'ls-remote', at, `refs/heads/${branch}`)).split(/\s/)[0] || null;
+    if (!tip) { if (push) await farGit(dir, 'push', '-q', at, `HEAD:refs/heads/${branch}`); return; }
+    await farGit(dir, 'fetch', '-q', at, `+refs/heads/${branch}:refs/remotes/${at}/${branch}`);
+    const head = String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
+    if (head === tip) return;
+    const base = String(await farGit(dir, 'merge-base', 'HEAD', tip).catch(() => '')).trim();
+    if (base === head) await farGit(dir, 'merge', '-q', '--ff-only', tip);
+    else if (base === tip) { if (push) await farGit(dir, 'push', '-q', at, `HEAD:refs/heads/${branch}`); }
+    else throw Object.assign(new Error(`the branch ${branch} on ${at} and the run's worktree have parted; nothing is merged`), { kind: 'fatal' });
+  }
+  // May this step go to the other machine? Not with edits that no commit holds: they exist only here.
+  async function farReady(dir, branch) {
+    if (String(await farGit(dir, 'status', '--porcelain')).trim()) return false;
+    await farSync(dir, branch, { push: true });
+    return true;
+  }
+
   function argv({ maxTurns, permissionMode, model, resume }) {
     const a = [...spec.args];
     if (resume && spec.resume) a.push(spec.resume, String(resume));
@@ -126,9 +151,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
 
   const limitMs = (step = {}) => (step.timeout ?? cfg.timeout ?? policy.stepTimeout / 1000) * 1000;
 
-  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', onAct, resume } = {}) {
+  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', onAct, resume, away } = {}) {
     const set = k => step[k] ?? cfg[k];
     const timeout = limitMs(step), silent = (set('silent') ?? 20 * 60) * 1000;
+    if (away) {
+      // The other machine's own login and model defaults serve the step; a model the step names goes with it.
+      const model = step.model ?? cfg.models?.[purpose] ?? cfg.model;
+      const text = await remoteCall({ cmd: far.cmd, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, permissionMode: set('permissionMode'), caller: away.caller, signal, onNote: onAct });
+      return { text, raw: text };
+    }
     const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model, resume });
     let raw;
     // Claude exits 1 on a stopped run (max turns, for one) and says why in its result line on stdout, not stderr.
@@ -155,6 +186,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     name: preset,
     branchPrefix,
     limitMs,
+    remoteSlots: far,
     // A code step's own vault read (the PostHog watcher): the same guard as an agent step's `secrets`, and the values are masked.
     secrets: list => secretEnv(list, { vaults: cfg.secretVaults ?? [], reader: secretReader }),
     async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], resume, follows, lessons = [], merges = [], signal }) {
@@ -186,14 +218,36 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       if (db && runId) db.recordInputs(runId, step.id ?? '', { runbook: runbook && JSON.stringify(runbook), rules: text, brief: `${ticket.title ?? ''}\n${ticket.body ?? ''}`, lessons: lessons.length ? lessons.join('\n') : null, merges: merged || null, labels: ticket.labels?.join('\n') || null, prompt, lockfile: lockfile(dir) });
       // The 1Password items the step names (src/secrets.mjs), as environment variables; their values are masked in all it writes.
       const secrets = await secretEnv(step.secrets, { vaults: cfg.secretVaults ?? [], reader: secretReader });
+      // A run the engine placed on the other machine (src/place.mjs) sends this step there. A step with 1Password items, or with
+      // edits in the worktree that no commit holds, runs here: neither reaches the other machine.
+      const placed = !!(far && db && runId && dir && farName && db.kv(`${PLACE}${runId}`) === 'remote');
+      const away = placed && !Object.keys(secrets ?? {}).length && await farReady(dir, wt.branch(runId, ticket?.id)) ? { repo: farName, branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}` } : null;
       return env(async (vars, account) => {
-        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...secrets }, account, signal, onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); } catch {} } : undefined };
+        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...secrets }, account, signal, ...(away && { away }), onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
         // that is gone (another account, a cleaned folder) never starts, and the step starts fresh with the whole prompt.
-        let said = resume && spec.resume ? await call(sendBackPrompt(instructions), { ...opts, resume }) : null, r, proof;
+        // The step on the other machine: a fresh session there each time (its checkout does not outlive the job, so no session is
+        // resumed). A job that was not taken frees the run's place and holds new placements there for a while; the engine then
+        // places the run again, there or in a free local cell. Whatever the job pushed comes into the worktree, also after a fault.
+        const farStep = async () => {
+          let got;
+          try { got = await call(`${sent}${remoteNote(away.branch)}`, opts); }
+          catch (e) {
+            if (e?.remoteDown) {
+              db.kvDelete(`${PLACE}${runId}`);
+              db.kv(DOWN, db.now() + far.downSec * 1000);
+              throw Object.assign(new Error(e.message), { kind: 'transient', remote: true, retryAt: db.now() });
+            }
+            await farSync(dir, away.branch).catch(() => {});
+            throw e;
+          }
+          await farSync(dir, away.branch);
+          return got;
+        };
+        let said = !away && resume && spec.resume ? await call(sendBackPrompt(instructions), { ...opts, resume }) : null, r, proof;
         // A step that goes on in an earlier step's session (follows) sends its whole prompt there; a session that is gone starts fresh.
-        if (!said && follows && spec.resume) said = await call(sent, { ...opts, resume: follows });
-        if (!said || (said.stream?.isError && said.stream.turns === 0)) said = await call(sent, opts);
+        if (!said && !away && follows && spec.resume) said = await call(sent, { ...opts, resume: follows });
+        if (!said || (said.stream?.isError && said.stream.turns === 0)) said = away ? await farStep() : await call(sent, opts);
         // A RESULT line of the wrong shape goes back to the same agent session with the reason, so the agent sends it again with
         // nothing redone (OSS-2709 lost a finished 2-hour run to one, 2026-12-17). Only a repeat after RESULT_RESENDS reaches the owner.
         for (let resends = 0; ; resends++) {

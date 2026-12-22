@@ -11,6 +11,8 @@ import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
+import { placeRun } from './place.mjs';
+import { PLACE } from '../adapters/agent/remote.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
@@ -614,10 +616,15 @@ export function createController(db, cfg) {
       const held = db.waitingStep(r.id);
       if (held?.output?.kind === 'transient') {
         if (!held.output.auth && !held.output.credit && isRepoFault(held.output.error)) heldRepos.add(db.ticket(r.ticket)?.repo ?? '');
-        else outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
+        else if (!held.output.remote) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
       }
       if (!ended(r, held) || !mayGo(r, held, dead)) continue;
+      // A run whose job the other machine did not take has no place (adapters/agent/cli.mjs): it is placed again, there or in a
+      // free local cell, and waits while neither has room.
+      const again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, db.ticket(r.ticket) ?? { id: r.ticket }, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total }) : 'kept';
+      if (!again) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
+      if (again === 'remote') db.kv(`${PLACE}${r.id}`, 'remote');
       launch(r.id); started++;
     }
     const known = new Set(db.alarms().filter(a => a.key.startsWith('stuck:')).map(a => a.key));
@@ -650,9 +657,13 @@ export function createController(db, cfg) {
     try { started += startProofChecks(load?.busy || !!room || outage); } catch (e) { log(`proof checks not started: ${e.message ?? e}`); }
     const picks = schedule(db, heated(layoutOf(lanes, slots, pools)), { busy: load?.busy || !!room || outage, held: heldRepos });
     for (const { ticket, lane } of picks) {
+      // With remote slots on, the run takes a cell: on the other machine, or here; with no free cell of its kind it waits (src/place.mjs).
+      const where = placeRun(db, ticket, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total });
+      if (!where) continue;
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job) })) return false;
+        if (where === 'remote') db.kv(`${PLACE}${runId}`, 'remote');
         db.upsertTicket({ id: ticket.id, source: ticket.source, lane });
         return true;
       });
