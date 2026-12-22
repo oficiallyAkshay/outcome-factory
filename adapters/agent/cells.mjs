@@ -2,7 +2,7 @@
 // runs on top of these.
 import { PLACE, DOWN, DOWN_WHY, HERE } from './remote.mjs';
 import { CELL, LIMIT, LOST, FAR } from '../../src/burst.mjs';
-import { fault, healed } from '../../src/intake.mjs';
+import { fault, healed } from '../../src/engine-alarm.mjs';
 
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
 
@@ -31,7 +31,7 @@ export function farLost(db, runId, e, downSec, ticketId = null) {
 }
 
 // A hold of the production host keeps the command's reason line (GET /api/cells remoteDownReason). The holds are counted with no
-// finished step there between them: the HOLDS_ALARM-th raises one engine alarm with the reason (src/intake.mjs fault, which files
+// finished step there between them: the HOLDS_ALARM-th raises one engine alarm with the reason (src/engine-alarm.mjs fault; src/intake.mjs files
 // a fix under filing.alarms.under when it keeps coming back); farUp, a finished step there, clears the count and the alarm.
 export const HOLDS = 'remote:holds', HOLDS_ALARM = 3;
 function farDown(db, downSec, why) {
