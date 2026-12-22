@@ -1,0 +1,23 @@
+# Temporary: finds the test files that fail or hang in one shared process. Removed before merge.
+name: probe-shared
+on:
+  push: { branches: [of/OSS-3613] }
+permissions: { contents: read }
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ matrix.node }}' }
+      - run: node scripts/probe-shared.mjs
+        env:
+          PROBE_EXCLUDE: ${{ vars.PROBE_EXCLUDE }}
+      - uses: actions/upload-artifact@v4
+        with: { name: 'excluded-${{ matrix.os }}-${{ matrix.node }}', path: probe-excluded.txt }
