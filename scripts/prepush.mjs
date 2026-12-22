@@ -7,6 +7,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { kindFault } from './pr-kind.mjs';
+import { runTests } from './test.mjs';
 
 const CODE = /^(src|adapters|bin)\/.+\.mjs$/;
 const ENGINE = /^(src|adapters|bin|template|schemas)\/|^package\.json$/;
@@ -15,14 +16,13 @@ const WHOLE = ['tests/doc-facts.test.mjs'];
 
 // Which test files to run for a list of changed paths.
 // A changed test runs itself; a changed module runs every test that names it;
-// a changed engine file that no test names runs the whole suite; any change runs the tests that read the whole tree.
+// a changed engine file that no test names is left to CI, which runs everything; any change runs the tests that read the whole tree.
 export function pickTests(changed, testFiles, read) {
   const picked = new Set(changed.length ? WHOLE : []);
   for (const f of changed) {
     if (testFiles.includes(f)) { picked.add(f); continue; }
     if (!ENGINE.test(f)) continue;
     const users = CODE.test(f) ? testFiles.filter(t => read(t).includes(f)) : [];
-    if (!users.length) return [...testFiles];
     users.forEach(t => picked.add(t));
   }
   return testFiles.filter(t => picked.has(t));
@@ -42,7 +42,7 @@ function prBody() {
   try { return execFileSync('gh', ['pr', 'view', '--json', 'body', '-q', '.body'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; }
 }
 
-function main() {
+async function main() {
   const run = args => spawnSync(process.execPath, args, { stdio: 'inherit' }).status ?? 1;
   if (run(['scripts/leak-scan.mjs'])) process.exit(1);
   const body = prBody();
@@ -53,7 +53,7 @@ function main() {
   const picked = pickTests(changedFiles(), testFiles, f => readFileSync(f, 'utf8'));
   if (!picked.length) { console.log('prepush: no engine change, no tests to run'); return; }
   console.log(`prepush: ${picked.length} of ${testFiles.length} test files`);
-  process.exit(run(['--no-warnings', '--test', ...picked]));
+  process.exit(await runTests(picked));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
