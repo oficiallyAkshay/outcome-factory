@@ -670,8 +670,9 @@ nothing until it has a slot again.
 holds its `run`, `ticket`, `title`, `repo`, `lane` and the `step` that runs now. Without remote slots (`adapters.agent.remoteSlots`)
 `remote` is empty and `local` has one cell for each slot. `remoteDownUntil` is set while no run is placed on the other machine,
 because its last job was not taken or 3 jobs in a row failed there with the same words, with `remoteDownReason`, the reason line the job runner gave
-(or the words of those failures). Three holds for a job not taken in a row with no
-finished step there between them raise one engine alarm (`engine:remote-down`) with that reason; a finished step there closes it.
+(or the words of those failures). A hold that comes once the other machine has taken no job for longer than `downSec` (no
+finished step there since the first hold) raises one engine alarm (`engine:remote-down`) with that reason; a shorter outage raises
+none, however many runs it held. A finished step there closes it, and the stream sends the cleared alarm (`recovered`).
 `remoteHeldFor` is `"load"` while no new run is placed there because its last meter is past
 `adapters.agent.remoteSlots.guard`; runs already there go on. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
 `state`), or `null` when none is open, `burstCells` is the third row (each Railway cell that is `up` or `starting`, with its `run` or

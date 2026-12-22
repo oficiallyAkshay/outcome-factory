@@ -10,7 +10,7 @@ import { open } from '../src/db.mjs';
 import { placeRun, cellView, longestAgentMs } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { remoteCall, remoteOf, remoteNote, homeNote, PLACE, DOWN, HERE, FAILS_IN_ROW, STAYS } from '../adapters/agent/remote.mjs';
-import { farFailed, HOLDS } from '../adapters/agent/cells.mjs';
+import { farFailed, OUT } from '../adapters/agent/cells.mjs';
 import { seenFaults } from '../src/seen-build.mjs';
 import { pictured } from '../src/pictures.mjs';
 import { remember, forget, MASK } from '../src/secrets.mjs';
@@ -27,7 +27,9 @@ export const otherPushes = (brief, branch) => [...String(brief).matchAll(/\bgit\
 const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return ok(); };
 
 // A job runner with the shape the engine asks for. FAKE_MODE: ok (works in a clone of FAKE_ORIGIN and pushes the branch),
-// unpushed, unnamed and none (it does not push: see below), moved, clash and refused (the branch moves while it works: see below), rewrote (it rewrites the branch: see below), busy (exit 3, nothing taken), fail (exit 1), hang (takes the job and never answers),
+// unpushed, unnamed and none (it does not push: see below), moved, clash and refused (the branch moves while it works: see below), rewrote (it rewrites the branch: see below), busy (exit 3, nothing taken), fail (exit 1),
+// closed, unreachable and rejected (the live job runner's words, 2026-12-22, its name made up: its service port refuses the connection,
+// exit 3; its service address does not answer, exit 5; its service refuses a repository it does not hold, exit 1), hang (takes the job and never answers),
 // shots (it also pushes two pictures as the note tells). With --steps it says two step lines, the second with FAKE_STEP_TEXT. Like a real one it refuses a brief that names a push to another branch (exit 2), and each flag FAKE_UNKNOWN names as an unknown argument (exit 2). `cancel <id>` writes FAKE_LOG.
 function fakeRunner(dir) {
   const file = join(dir, 'runner.mjs');
@@ -46,6 +48,9 @@ if (other.length) { log('refused ' + other[0]); process.stderr.write('usage: the
 log('run ' + JSON.stringify({ repo: arg('--repo'), branch: arg('--branch'), timeout: arg('--timeout'), mode: arg('--permission-mode'), model: rest.includes('--model') ? arg('--model') : null, caller: rest.includes('--caller') ? arg('--caller') : null, cwd: process.cwd(), tag: e.OF_JOB_TAG ?? null, told: /another machine/.test(prompt), steps: rest.includes('--steps') }));
 if (e.FAKE_MODE === 'usage') { process.stderr.write('[runner] branch has not been pushed; push it first\\nusage: runner run\\n'); process.exit(2); }
 if (e.FAKE_MODE === 'busy') { process.stderr.write('[runner] lane=none reason=no account has room\\n'); process.exit(3); }
+if (e.FAKE_MODE === 'closed') { process.stderr.write('[runner] lane=none reason=credit: a judgment job without --text-only keeps its pool tools; pool: this machine sends pool jobs to the job service; remote service: unavailable (the job service is unreachable (ECONNREFUSED))\\n'); process.exit(3); }
+if (e.FAKE_MODE === 'unreachable') { process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] settled: no answer from the job service after the request left (UND_ERR_CONNECT_TIMEOUT); the job may be running there. It may be billed; do not re-run\\n'); process.exit(5); }
+if (e.FAKE_MODE === 'rejected') { process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: the job service rejected the job: repo must be one of alpha, beta, gamma\\n'); process.exit(1); }
 process.stderr.write('[runner] job abc12345 is queued on the job service\\n[runner] job abc12345 is running on the job service\\n');
 if (rest.includes('--steps')) process.stderr.write('step Reading src/app.mjs\\nstep ' + (e.FAKE_STEP_TEXT ?? 'Running the tests') + '\\n');
 if (e.FAKE_MODE === 'fail') { process.stderr.write('the model call failed\\n'); process.exit(1); }
@@ -303,7 +308,7 @@ function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here
   const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'], ...remote } });
   const done = () => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); };
   const go = () => agent.run({ db, run: 'T-1#1', step: { id: 's1' }, ticket: db.ticket('T-1'), outputs: {} });
-  return { db, agent, go, done, here, prompts, cut, now: () => t };
+  return { db, agent, go, done, here, prompts, cut, now: () => t, wait: ms => { t += ms; } };
 }
 
 test('a run placed there: the ticket branch goes out first, the step runs through the command, and its commits come into the worktree', async () => {
@@ -485,36 +490,77 @@ test('a hold keeps the reason line the command gave, and GET /api/cells carries 
 const holdThere = async rig => { rig.db.kv(`${PLACE}T-1#1`, 'remote'); return rig.go().catch(x => x); };
 const downAlarms = db => db.alarms().filter(a => a.key === 'engine:remote-down');
 
-test('three holds in a row raise one alarm with the reason; a finished step there closes it', async () => {
-  const w = world(), rig = agentRig(w, 'busy');
+test('holds for a short outage raise no alarm, however many: a hold once it has taken no job for longer than downSec raises one with the reason; a finished step there closes it', async () => {
+  const w = world(), rig = agentRig(w, 'closed');
   try {
-    for (let i = 0; i < 2; i++) await holdThere(rig);
-    assert.equal(downAlarms(rig.db).length, 0, 'two holds: no alarm yet');
+    for (let i = 0; i < 5; i++) await holdThere(rig);
+    rig.wait(300_000);
     await holdThere(rig);
-    assert.equal(downAlarms(rig.db).length, 1, 'the third hold raises the alarm');
-    assert.match(downAlarms(rig.db)[0].text, /took no job 3 times in a row: \[runner\] lane=none reason=no account has room/);
+    assert.equal(downAlarms(rig.db).length, 0, 'out for exactly downSec: no alarm yet');
+    rig.wait(20_000);
     await holdThere(rig);
-    assert.deepEqual(downAlarms(rig.db).map(a => a.count), [1], 'a fourth hold raises no second alarm');
+    assert.equal(downAlarms(rig.db).length, 1, 'out for longer than downSec: one alarm');
+    assert.match(downAlarms(rig.db)[0].text, /has taken no job for 5 minutes: .*the job service is unreachable \(ECONNREFUSED\)/);
+    rig.wait(300_000);
+    await holdThere(rig);
+    assert.deepEqual(downAlarms(rig.db).map(a => a.count), [1], 'a later hold raises no second alarm');
     process.env.FAKE_MODE = 'ok';
     rig.db.kv(`${PLACE}T-1#1`, 'remote');
     assert.equal((await rig.go()).result, 'added made-there.txt');
     assert.equal(downAlarms(rig.db).length, 0, 'a finished step there closes the alarm');
-    assert.equal(rig.db.alarmed(HOLDS).count, 0);
+    assert.equal(JSON.parse(rig.db.kv("recover:engine:remote-down")).at.length, 1, "one recovery is kept: the line that says it is back");
+    assert.equal(rig.db.kv(OUT), null);
   } finally { rig.done(); }
 });
 
-test('two holds then a finished step there: no alarm, and the count starts again', async () => {
-  const w = world(), rig = agentRig(w, 'busy');
+test('an outage that ends within downSec raises nothing, and the count starts again after it', async () => {
+  const w = world(), rig = agentRig(w, 'closed');
   try {
-    for (let i = 0; i < 2; i++) await holdThere(rig);
-    assert.equal(rig.db.alarmed(HOLDS).count, 2);
+    await holdThere(rig);
+    rig.wait(200_000);
     process.env.FAKE_MODE = 'ok';
     rig.db.kv(`${PLACE}T-1#1`, 'remote');
     assert.equal((await rig.go()).result, 'added made-there.txt');
-    assert.equal(rig.db.alarmed(HOLDS).count, 0, 'the count is back at 0');
-    process.env.FAKE_MODE = 'busy';
+    assert.equal(rig.db.kv(OUT), null, 'the count is gone');
+    process.env.FAKE_MODE = 'closed';
+    rig.wait(200_000);
     await holdThere(rig);
     assert.equal(downAlarms(rig.db).length, 0, 'one hold after the finished step raises nothing');
+    // A hold long after the last one, with no work there between them, starts a new count too.
+    rig.wait(601_000);
+    await holdThere(rig);
+    assert.equal(downAlarms(rig.db).length, 0, 'no work went there for 10 minutes: nothing says it was out');
+  } finally { rig.done(); }
+});
+
+test('a machine that does not answer at all (the job runner exits 5): its failures hold it, and once out for longer than downSec, one alarm', async () => {
+  const w = world(), rig = agentRig(w, 'unreachable');
+  try {
+    for (let i = 0; i < FAILS_IN_ROW; i++) { const e = await rig.go().catch(x => x); assert.equal(e.remote, true, e.message); }
+    assert.equal(Number(rig.db.kv(DOWN)), rig.now() + 300_000, 'no new run goes there');
+    assert.equal(downAlarms(rig.db).length, 0);
+    rig.wait(330_000);
+    await rig.go().catch(x => x);
+    assert.equal(downAlarms(rig.db).length, 1, 'out for longer than downSec: one alarm');
+    assert.match(downAlarms(rig.db)[0].text, /has taken no job for 6 minutes: .*UND_ERR_CONNECT_TIMEOUT/);
+    process.env.FAKE_MODE = 'ok';
+    assert.equal((await rig.go()).result, 'added made-there.txt');
+    assert.equal(downAlarms(rig.db).length, 0, 'back: the alarm is closed');
+  } finally { rig.done(); }
+});
+
+test('a job for a repository the other machine does not hold: the card gives its reason, the step runs here at once, and nothing else is held', async () => {
+  const w = world(), rig = agentRig(w, 'rejected');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient', e.message);
+    assert.equal(e.retryAt, rig.now(), 'tried again at once');
+    assert.match(e.message, /the job service rejected the job: repo must be one of alpha, beta, gamma/);
+    assert.doesNotMatch(e.message, /no lane/);
+    assert.match(rig.db.kv(`${HERE}T-1`), /refused the step \(.*repo must be one of alpha, beta, gamma/);
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), null, 'the run is placed again');
+    assert.equal(rig.db.kv(DOWN), null, 'the other machine still takes the other tickets');
+    assert.equal(rig.db.kv(OUT), null);
   } finally { rig.done(); }
 });
 
@@ -740,7 +786,7 @@ test('failures there with different words, or of a refused push, are no row: pla
   farFailed(db, 'T-9#1', fault('job 9009 on of/T-9: the model call failed'), 300, 'of/T-9');
   assert.equal(Number(db.kv(DOWN)), 1e12 + 300_000);
   assert.match(cellView(db, { remote: remoteOf({ cmd: ['job'], slots: 1, repos: ['r'] }), total: 2 }).remoteDownReason, /^3 jobs in a row failed there with the same words: .*the model call failed/);
-  assert.equal(db.kv(HOLDS), null, 'no hold for a job not taken is counted');
+  assert.equal(JSON.parse(db.kv(OUT)).since, 1e12, 'the hold starts the count of time out');
 });
 
 test('a branch that moved while the job ran: the job\'s commits land on top of it, and the commit already there stays', async () => {
