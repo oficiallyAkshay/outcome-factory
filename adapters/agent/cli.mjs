@@ -9,7 +9,7 @@ import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
-import { remoteOf, remoteCall, remoteNote, homeNote, picturesCommit, liftPictures, PLACE, HERE } from './remote.mjs';
+import { remoteOf, remoteCall, remoteNote, homeNote, jobMinutes, picturesCommit, liftPictures, PLACE, HERE } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
@@ -258,7 +258,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const told = (instructions.length ? `Instructions from a person on this ticket:\n${instructions.map(i => `- ${i}`).join('\n')}\n` : '') +
         (lessons.length ? `Lessons kept from earlier work (follow them):\n${lessons.map(l => `- ${l}`).join('\n')}\n` : '') +
         (merged ? `Pull requests merged in the last 14 days on the files this ticket names (do not undo their work):\n${merged}\n` : '') +
-        (here ? `The other machine could not run this ticket's step: ${here}. You run on the engine machine, which has it.\n` : '');
+        (here ? `The other machine could not run this ticket's step: ${here}. You run on the engine machine${/^its job there was stopped/.test(here) ? ': commit after each part of the work' : ', which has it'}.\n` : '');
       // The earlier step outputs are data the agent judges on (a review reads every child ticket of its outcome there): they go in
       // whole, outside the budget. Cut, a review judged on part of the list and could not know it.
       const { parts, cut } = fitBudget({ rules: text ?? '', brief: String(ticket.body ?? ''), told, attached }, step.promptBudget ?? cfg.promptBudget ?? 60_000);
@@ -303,7 +303,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
             // A job on a burst cell is open there until the call ends with the job over (./cells.mjs cellJob).
             if (away.host) cellJob(db, runId, true);
-            try { got = await call(`${sent}${away.bare ? homeNote() : remoteNote(away.branch)}`, opts); farWorked(db, runId); if (away.host) cellJob(db, runId, false); else farUp(db); }
+            try { got = await call(`${sent}${away.bare ? homeNote() : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin))}`, opts); farWorked(db, runId); if (away.host) cellJob(db, runId, false); else farUp(db); }
             catch (e) {
               // Stopped here (a cancel, the step's limit): the job may still run on its cell, so the cell is not used again.
               const stopped = !!away.host && !!(e?.aborted || e?.timedOut);
@@ -330,6 +330,18 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
                   e.retryAt = db.now();
                   e.message = `the push of the other machine to the branch ${away.branch} was refused: the job rewrote the branch. The branch still holds ${tip.slice(0, 12)}, the commit the job started from, and a rewritten branch needs a force push, which the other machine never makes. The next try runs on this machine. ${e.message}`;
                 } else e.message = `the push of the other machine to the branch ${away.branch} was refused: the branch moved to ${tip.slice(0, 12)} while the job ran, and its commit ${mine ? mine.slice(0, 12) : '(not named)'} is not on it. ${e.message}`;
+              }
+              // The job service stopped the job at its limit and removed its checkout. The commits the job made are on the branch (the
+              // agent pushed them, or the job service did when it stopped the job) and now in this worktree; edits no commit held
+              // are gone. The same step there would be stopped at the same minute again (live, 2026-12-22: a second hour there left
+              // nothing on the branch, and a third job began), so the next try runs here, at once, from what the branch holds, and
+              // so does every later run of the ticket (HERE).
+              if (e?.limitHit) {
+                const n = away.bare ? 0 : Number(String(await farGit(dir, 'rev-list', '--count', `${before}..HEAD`).catch(() => '')).trim()) || 0;
+                stayHere(db, runId);
+                if (ticket?.id) db.kv(`${HERE}${ticket.id}`, `its job there was stopped at the ${e.minutes}-minute limit of the step, and its checkout there was removed; this worktree holds the commits it made`);
+                e.retryAt = db.now();
+                e.message = `the job on the other machine was stopped at its limit of ${e.minutes} minutes. ${away.bare ? 'It works in no branch of its own, so nothing of it is kept' : `${n ? `${n} commit${n === 1 ? '' : 's'} of it ${n === 1 ? 'is' : 'are'} on the branch ${away.branch} and in this worktree` : `It left no commit on the branch ${away.branch}`}; edits it had not committed are lost with its checkout there`}. The next try runs on this machine. ${e.message}`;
               }
               if (stopped) cellStopped(db, runId, 'its job was stopped here and may still run there');
               throw e;
