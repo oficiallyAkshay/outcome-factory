@@ -16,10 +16,17 @@ import { pictured } from '../src/pictures.mjs';
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-remote-test-'));
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex'); // a picture's first bytes: enough to keep
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
+// A job runner's own brief check: a job may push only its own branch, so a `git push` command in the brief to any other branch
+// refuses the whole job before it starts (exit 2). The branches each such push names, other than `branch`.
+export const otherPushes = (brief, branch) => [...String(brief).matchAll(/\bgit\s+push\b([^\n`;&|]*)/g)]
+  .flatMap(m => m[1].split(/\s+/).filter(t => t && !t.startsWith('-')).slice(1))
+  .map(spec => spec.replace(/^\+/, '').split(':').pop().replace(/^refs\/heads\//, '').replace(/^["'<]|["'>.,]$/g, ''))
+  .filter(d => d && d !== 'HEAD' && d !== branch);
 const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return ok(); };
 
 // A job runner with the shape the engine asks for. FAKE_MODE: ok (works in a clone of FAKE_ORIGIN and pushes the branch),
-// unpushed, unnamed and none (it does not push: see below), busy (exit 3, nothing taken), fail (exit 1), hang (takes the job and never answers). `cancel <id>` writes FAKE_LOG.
+// unpushed, unnamed and none (it does not push: see below), busy (exit 3, nothing taken), fail (exit 1), hang (takes the job and never answers),
+// shots (it also pushes two pictures as the note tells). Like a real one it refuses a brief that names a push to another branch (exit 2). `cancel <id>` writes FAKE_LOG.
 function fakeRunner(dir) {
   const file = join(dir, 'runner.mjs');
   writeFileSync(file, `import { execFileSync } from 'node:child_process';
@@ -29,6 +36,9 @@ const [verb, ...rest] = process.argv.slice(2), e = process.env, log = l => appen
 if (verb === 'cancel') { log('cancel ' + rest[0]); process.exit(0); }
 const arg = n => rest[rest.indexOf(n) + 1];
 const prompt = readFileSync(0, 'utf8');
+const otherPushes = ${otherPushes.toString()};
+const other = arg('--branch') ? otherPushes(prompt, arg('--branch')) : [];
+if (other.length) { log('refused ' + other[0]); process.stderr.write('usage: the brief asks to push to branch ' + other[0] + ', but this job may push only to ' + arg('--branch') + '\\n'); process.exit(2); }
 log('run ' + JSON.stringify({ repo: arg('--repo'), branch: arg('--branch'), timeout: arg('--timeout'), mode: arg('--permission-mode'), model: rest.includes('--model') ? arg('--model') : null, caller: arg('--caller'), cwd: process.cwd(), tag: e.OF_JOB_TAG ?? null, told: /another machine/.test(prompt) }));
 if (e.FAKE_MODE === 'usage') { process.stderr.write('[runner] branch has not been pushed; push it first\\nusage: runner run\\n'); process.exit(2); }
 if (e.FAKE_MODE === 'busy') { process.stderr.write('[runner] lane=none reason=no account has room\\n'); process.exit(3); }
@@ -52,13 +62,16 @@ else {
     process.stdout.write('I added the file.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n');
   } else {
     g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
-    // A build of a screen: two pictures in the checkout, never committed, pushed with the command the note gives.
+    // A build of a screen: two pictures in the checkout, not committed with the work, pushed with the command the note gives.
     mkdirSync(join(work, 'c', 'shots'));
     writeFileSync(join(work, 'c', 'shots', 'home.png'), Buffer.from(e.FAKE_PNG, 'hex'));
     writeFileSync(join(work, 'c', 'shots', 'menu.png'), Buffer.from(e.FAKE_PNG + '00', 'hex'));
     const told = /with this command \\(<the paths> is the list of their paths\\): \`([^\`]+)\`/.exec(prompt)[1];
+    writeFileSync(join(work, 'c', '.gitignore'), 'shots/\\n'); // a folder git ignores, as .proof is in a run's worktree
+    g(join(work, 'c'), 'add', '.gitignore'); g(join(work, 'c'), 'commit', '-q', '-m', 'ignore the shots'); g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
+    const last = g(join(work, 'c'), 'rev-parse', 'HEAD').trim();
     execFileSync('bash', ['-c', told.replace('<the paths>', 'shots/home.png shots/menu.png')], { cwd: join(work, 'c'), env: { ...e, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' } });
-    process.stdout.write('RESULT: ' + JSON.stringify({ status: 'done', result: 'built the home screen', commit: made, images: [{ label: 'Home', image: 'shots/home.png', shows: 'screen' }], findings: [{ key: 'f1', title: 'The menu overlaps the footer', problem: 'p', detail: 'd', image: './shots/menu.png' }] }) + '\\n');
+    process.stdout.write('RESULT: ' + JSON.stringify({ status: 'done', result: 'built the home screen', commit: e.FAKE_NAME_SHOTS ? g(join(work, 'c'), 'rev-parse', 'HEAD').trim() : last, images: [{ label: 'Home', image: 'shots/home.png', shows: 'screen' }], findings: [{ key: 'f1', title: 'The menu overlaps the footer', problem: 'p', detail: 'd', image: './shots/menu.png' }] }) + '\\n');
   }
 }
 `);
@@ -149,22 +162,22 @@ setTimeout(() => process.kill(process.pid, 'SIGKILL'), 1500);`);
   assert.ok(await until(() => w.said().includes('cancel abc12345'), 10_000), w.said().join('\n'));
 });
 
-function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here"}\n') {
+function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here"}\n', body = 'Add made-there.txt') {
   let t = 1e12;
   const db = open(':memory:', { now: () => t });
-  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'Add a file', body: 'Add made-there.txt' });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'Add a file', body });
   assert.ok(db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' }));
   db.kv(`${PLACE}T-1#1`, 'remote');
-  const here = [], prompts = [], cut = { fetches: 0, down: false };
+  const here = [], prompts = [], cut = { fetches: 0, downFrom: Infinity };
   const local = async (cmd, args, o) => {
     if (cmd !== 'git') { here.push(cmd); prompts.push(o?.input); return answer; }
-    // A transfer that breaks: the pictures cannot be fetched while `cut.down` holds.
-    if (args.includes('fetch') && args.some(a => String(a).includes('refs/of-pictures/'))) { cut.fetches++; if (cut.down) throw new Error('the network is down'); }
+    // A transfer that breaks: the ticket branch cannot be fetched from fetch number `cut.downFrom` on.
+    if (args.includes('fetch') && args.some(a => /^\+refs\/heads\/(?!main:).*:refs\/remotes\//.test(String(a)))) { cut.fetches++; if (cut.fetches >= cut.downFrom) throw new Error('the network is down'); }
     return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
   };
   const saved = { ...process.env };
   Object.assign(process.env, w.env(mode));
-  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'], pictures: mode === 'shots' } });
+  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'] } });
   const done = () => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); };
   const go = () => agent.run({ db, run: 'T-1#1', step: { id: 's1' }, ticket: db.ticket('T-1'), outputs: {} });
   return { db, agent, go, done, here, prompts, cut, now: () => t };
@@ -299,49 +312,76 @@ test('a run with no repository: with a home repository it takes a remote cell an
 
 // Pictures (OSS bug: a build of a screen placed on the other machine lost its screenshots, was sent back once and ended blocked).
 test('a remote step whose RESULT names screenshots ends with those pictures kept, and the ticket branch holds none of them', async () => {
-  const w = world(), rig = agentRig(w, 'shots');
-  try {
-    const out = await rig.go();
-    assert.equal(out.status, 'done');
-    const dir = rig.agent.dir({ run: 'T-1#1' });
-    const { lacks, screens } = seenFaults(rig.db, dir, out, false);
-    assert.deepEqual(lacks, [], 'the build is not sent back for missing screenshots');
-    assert.equal(screens.length, 1);
-    assert.deepEqual(Buffer.from(rig.db.blob(screens[0].hash).data), PNG, 'the kept picture is the one made there');
-    assert.match(pictured(rig.db, dir, out.findings[0]).image, /^[0-9a-f]{64}$/, 'a finding picture is kept too');
-    // Neither the ticket branch nor anything the engine adds in the worktree holds a picture.
-    assert.equal(sh(w.origin, 'ls-tree', '-r', '--name-only', out.branch).split('\n').filter(f => /\.png$/.test(f)).length, 0);
-    sh(dir, 'add', '-A');
-    assert.equal(sh(dir, 'diff', '--cached', '--name-only', 'HEAD').trim(), '', 'git add takes no picture');
-    assert.equal(sh(w.origin, 'branch', '--list', 'pictures/*').trim(), '', 'the pictures branch is deleted once they came back');
-  } finally { rig.done(); }
+  for (const named of ['work', 'pictures']) {
+    const w = world(), rig = agentRig(w, 'shots');
+    if (named === 'pictures') process.env.FAKE_NAME_SHOTS = '1'; // the agent names its pictures commit as its last
+    try {
+      const out = await rig.go();
+      assert.equal(out.status, 'done', named);
+      assert.ok(!w.said().some(l => l.startsWith('refused')), 'the runner took the brief');
+      const dir = rig.agent.dir({ run: 'T-1#1' });
+      const { lacks, screens } = seenFaults(rig.db, dir, out, false);
+      assert.deepEqual(lacks, [], 'the build is not sent back for missing screenshots');
+      assert.equal(screens.length, 1);
+      assert.deepEqual(Buffer.from(rig.db.blob(screens[0].hash).data), PNG, 'the kept picture is the one made there');
+      assert.match(pictured(rig.db, dir, out.findings[0]).image, /^[0-9a-f]{64}$/, 'a finding picture is kept too');
+      // Neither the ticket branch nor anything the engine adds in the worktree holds a picture; the pictures commit left the branch.
+      assert.equal(sh(w.origin, 'ls-tree', '-r', '--name-only', out.branch).split('\n').filter(f => /\.png$/.test(f)).length, 0);
+      assert.equal(sh(w.origin, 'log', '-1', '--format=%s', out.branch).trim(), 'ignore the shots');
+      assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', out.branch).trim());
+      sh(dir, 'add', '-A');
+      assert.equal(sh(dir, 'diff', '--cached', '--name-only', 'HEAD').trim(), '', 'git add takes no picture');
+      assert.equal(sh(w.origin, 'branch', '--list', 'pictures/*').trim(), '', 'no second branch');
+    } finally { delete process.env.FAKE_NAME_SHOTS; rig.done(); }
+  }
 });
 
-test('a picture transfer that fails is a transfer fault: the step waits, asks nothing, and the next try brings the pictures without a new job', async () => {
+test('a branch that does not come back is a transfer fault: the step waits, asks nothing, and the next try brings the pictures without a new job', async () => {
   const w = world(), rig = agentRig(w, 'shots');
   try {
-    rig.cut.down = true;
+    rig.cut.downFrom = 1; // the first fetch is the one after the step
     const e = await rig.go().catch(x => x);
-    assert.equal(e.kind, 'transient', 'the step waits and tries again');
+    assert.equal(e.kind, 'transient', e.message);
     assert.equal(e.transfer, true);
     assert.equal(e.blocked, undefined, 'no question for the owner');
     assert.equal(e.question, undefined);
-    assert.equal(rig.cut.fetches, 3, 'the fetch is tried three times');
-    rig.cut.down = false;
+    rig.cut.downFrom = Infinity;
     const out = await rig.go();
     assert.equal(out.status, 'done');
     assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the job ran once: its answer was kept');
     assert.deepEqual(seenFaults(rig.db, rig.agent.dir({ run: 'T-1#1' }), out, false).lacks, []);
+    assert.equal(sh(w.origin, 'ls-tree', '-r', '--name-only', out.branch).split('\n').filter(f => /\.png$/.test(f)).length, 0, 'the pictures commit left the branch');
   } finally { rig.done(); }
 });
 
-// The runner refuses a brief that names a push to any branch but the ticket's, so by default the brief names no other.
-test('with no pictures setting the brief names no push but the ticket branch', () => {
-  assert.equal(remoteOf({ cmd: ['x'], slots: 1 }).pictures, undefined);
-  for (const note of [remoteNote('of/T-1', null), homeNote(null)]) {
-    assert.deepEqual([...note.matchAll(/git push[^`]*/g)].map(m => m[0]).filter(c => c !== 'git push origin HEAD:of/T-1'), []);
-    assert.match(note, /needs a screenshot/);
-  }
+// The runner refuses a brief that names a push to any branch but the ticket's (0.69.4 named a second pictures branch: every job refused).
+test('the full brief of a repository step passes the job runner\'s own check, and a run with no repository is told to push nothing', () => {
+  const branch = 'of/T-1', note = remoteNote(branch);
+  assert.deepEqual(otherPushes(note, branch), []);
+  assert.ok([...note.matchAll(/git push origin HEAD:(\S+?)`/g)].length >= 2, 'the work and the pictures both go to the ticket branch');
+  assert.deepEqual(otherPushes(homeNote(), 'main'), []);
+  assert.doesNotMatch(homeNote(), /git push/);
+  assert.match(homeNote(), /needs a screenshot/);
+  // The check itself catches what 0.69.4 sent.
+  assert.ok(otherPushes(`push them with \`git push -q -f origin "$(git commit-tree x)":refs/heads/pictures/${branch}\``, branch).length);
+});
+
+test('a brief the job runner refuses: the step runs here at once, the ticket stays here, and the same remote try is not made again', async () => {
+  const w = world(), rig = agentRig(w, 'ok', undefined, 'Publish the page: run `git push origin HEAD:gh-pages`.');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient', e.message);
+    assert.equal(e.remote, true);
+    assert.equal(e.retryAt, rig.now(), 'no wait');
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), null);
+    assert.equal(rig.db.kv(DOWN), null, 'the other machine is fine: other runs still go there');
+    assert.match(rig.db.kv(`${HERE}T-1`), /refused the step \(.*may push only to/);
+    const out = await rig.go();
+    assert.equal(out.result, 'ran here');
+    assert.deepEqual(rig.here, ['claude']);
+    assert.equal(w.said().filter(l => /^(run|refused) /.test(l)).length, 1, 'one try there');
+    assert.equal(placeRun(rig.db, rig.db.ticket('T-1'), { remote: remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] }), total: 3 }), 'local', 'its later runs stay here');
+  } finally { rig.done(); }
 });
 
 test('the pictures a RESULT names: relative paths of picture files, anywhere in it', () => {
