@@ -362,6 +362,14 @@ export function createController(db, cfg) {
     db.setHeat(reason ? { total: heatCap ?? settings, reason } : null);
   }
   const heated = L => (heatCap == null ? L : { ...L, total: Math.min(L.total, heatCap) });
+  // A run on a burst cell holds that cell, not a slot of this machine: the plans that judge running work (the withdraw plan, a
+  // waiting run's way back) count one slot more for each. Without it a burst on a full machine had every run on a cell, or a local
+  // run in its place, withdrawn as one too many (live, 2026-12-22: both cells of a burst lost their run within 2 minutes, and the
+  // burst closed with no run done on a cell). `also`: a waiting run that still holds its cell counts too.
+  const withCells = (L, also = null) => {
+    const n = adapters.agent?.cells ? cells(db).burst.length + (also && String(db.kv(`${PLACE}${also.id}`) ?? '').startsWith('burst:') ? 1 : 0) : 0;
+    return n ? { ...L, total: L.total + n } : L;
+  };
 
   function roomOnDisk() {
     let free;
@@ -413,7 +421,7 @@ export function createController(db, cfg) {
   // nothing: the ticket is ready again, and its API data carries the stop as `stopped` until its next run starts (db.stops).
   const recordStop = (r, reason, on, outcome) => db.addEntry({ ticket: r.ticket, kind: 'stopped', key: `stopped:${r.id}`, body: { run: r.id, reason, on, ...(outcome && { outcome }) } });
   function withdraw() {
-    const keep = new Set(ideal(db, heated(inMode('live'))).map(p => p.ticket.id));
+    const keep = new Set(ideal(db, withCells(heated(inMode('live')))).map(p => p.ticket.id));
     const checking = checkingRuns(db);
     const moves = mover();
     let cool; // the plan at the Settings total, read once and only while the heat cap holds: a run it keeps is withdrawn by heat
@@ -425,7 +433,7 @@ export function createController(db, cfg) {
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       const hold = byTracker ? null : holdReason(db, { ...t, stage: 'ready' });
       const by = byTracker ? null : hold?.code === 'signed' ? 'sign' : hold?.code === 'blocked' ? (hold.outcome ? 'outcome' : 'blocker') : hold ? hold.code
-        : heatCap != null && (cool ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(t.id) ? 'heat' : 'order';
+        : heatCap != null && (cool ??= new Set(ideal(db, withCells(inMode('live'))).map(p => p.ticket.id))).has(t.id) ? 'heat' : 'order';
       // The reason and its cause are fields of the run, written with the move, so a crash cannot leave one without the other.
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn', by })) continue;
       if (by === 'sign') recordStop(r, 'sign', [hold.sign]);
@@ -866,7 +874,7 @@ export function createController(db, cfg) {
   function mayGo(r, held, dead) {
     if (r.job === FILING_JOB || r.job === REPORT_JOB || r.job === PROOF_JOB || !resumesIntoWork(db, r, held)) return true;
     const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
-    if (!why) return fits(db, heated(inMode('live')), r.ticket, { alone: held?.output?.kind === 'transient' });
+    if (!why) return fits(db, withCells(heated(inMode('live')), r), r.ticket, { alone: held?.output?.kind === 'transient' });
     if (held || db.children(r.ticket).length > 0) return true;
     if (why.code === 'nojob' || why.code === 'tworepos' || why.code === 'gate') dead?.set(r.id, [r.ticket, why.text]);
     return false;

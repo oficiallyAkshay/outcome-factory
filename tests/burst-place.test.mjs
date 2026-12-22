@@ -130,3 +130,24 @@ test('the controller counts the tickets that wait for a cell, ticks the cells, a
   assert.deepEqual(ticks, [0, 1]);
   assert.equal(db.kv(WANT), '0');
 });
+
+// Live, 2026-12-22: a burst opened on a full machine, two runs took its two cells, and both were withdrawn within 2 minutes ("the
+// order changed"): the withdraw plan counted the machine total without the cells, so each run on a cell was one run too many.
+// Its job process was killed with the job still open on the cell, and the cell stopped ("its run ended while its job still ran there").
+test('a run on a burst cell is not withdrawn while the machine is full: its cell is a slot of its own', async () => {
+  const { db, burst } = world();
+  const cellsFake = { tick: async d => { if (!burstCells(d).length) up(d, 'svc-9'); } };
+  const BUILD = { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] };
+  const adapters = { tracker: local({ db }), agent: { remoteSlots: remote, burst, cells: cellsFake, run: () => new Promise(() => {}) } };
+  const { code, waits } = builtins(adapters);
+  const c = createController(db, { lanes: [{ id: 'side', slots: 9 }, { id: 'rest', catchAll: true, slots: 0 }], slots: total, runbooks: { build: BUILD }, code, waits, adapters });
+  db.upsertTicket({ id: 'H', source: 'local', title: 'Outcome H', job: 'review', intent: 'open', blockers: [], labels: ['stream:side'] });
+  for (const id of ['T1', 'T2', 'T3']) db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', parent: 'H', outcome: 'H', blockers: [], repo: 'priv' });
+  await c.tick();
+  await c.tick();
+  const placed = () => db.runsIn('running').map(r => db.kv(`${PLACE}${r.id}`) ?? 'local').sort();
+  assert.deepEqual(placed(), ['burst:svc-9', 'local', 'remote']);
+  for (let i = 0; i < 3; i++) await c.tick();
+  assert.deepEqual(placed(), ['burst:svc-9', 'local', 'remote'], 'the run on the cell keeps running');
+  assert.deepEqual(db.runsIn('cancelling', 'cancelled').map(r => r.end_reason), [], 'and no run is withdrawn');
+});

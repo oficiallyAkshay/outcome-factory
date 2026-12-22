@@ -167,6 +167,14 @@ test('a cell whose run ended while its job still ran there takes no new run, and
     cellJob(w.db, 'B2#1', false);
     await p.tick(w.db, w.burst);
     assert.ok(burstCells(w.db).some(c => c.state === 'up' && c.run === 'B2#1'));
+    // A job that ended after its run lost its place there (the run stays here now) closes its mark too: the cell is free, not stopped.
+    const cell = w.db.kv(`${PLACE}B2#1`).slice('burst:'.length);
+    cellJob(w.db, 'B2#1', true);
+    w.db.kvDelete(`${PLACE}B2#1`);
+    cellJob(w.db, 'B2#1', false);
+    assert.equal(w.db.kv(`${JOB}${cell}`), null);
+    await p.tick(w.db, w.burst);
+    assert.ok(burstCells(w.db).some(c => c.id === cell && c.state === 'up'), 'the cell is kept');
   } finally { await s.close(); }
 });
 
