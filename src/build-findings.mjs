@@ -108,6 +108,27 @@ export function undoneParts(out) {
   return [...new Set(parts.filter(p => p && !NONE.test(p) && !FILED.test(p)))];
 }
 
+// A review's plan is the one place that files its findings: the engine files nothing from a review's summary (live, 2026-12-22: a
+// review's "what is left open" was filed as a build's part left undone, with no repository, before its plan filed the same work).
+// The open parts a review names (as undoneParts reads them) that no ticket of its plan holds: a ticket holds a part when it names a
+// ticket the part names, or shares two of its words (every one, when the part has fewer). A review that asks or waits files nothing.
+const SMALL = new Set('this that with from have been will were when each both into them they their there which what also only more still open done left part parts ticket tickets line lines'.split(' '));
+const stems = s => new Set((String(s ?? '').toLowerCase().match(/[a-z][a-z0-9]{3,}/g) ?? []).filter(w => !SMALL.has(w)).map(w => w.slice(0, 4)));
+const idsIn = s => String(s ?? '').match(/\b[A-Z][A-Z0-9]*-\d+\b/g) ?? [];
+const leavesOf = node => (node?.children?.length ? node.children.flatMap(leavesOf) : [node]);
+const wordsOf = t => [t?.title, t?.body, t?.goal, t?.done, t?.lines].flat().filter(x => typeof x === 'string').join(' ');
+export function leftOutParts(r) {
+  if (!r || ['ask', 'wait'].includes(r.verdict)) return [];
+  const plan = [...(r.verdict === 'more' ? r.tickets ?? [] : []), ...(r.verdict === 'files' ? (r.files ?? []).flatMap(leavesOf) : [])].map(wordsOf);
+  const holds = (text, part) => {
+    if (idsIn(part).some(id => idsIn(text).includes(id))) return true;
+    const want = [...stems(part)], have = stems(text);
+    return want.length > 0 && want.filter(w => have.has(w)).length >= Math.min(2, want.length);
+  };
+  return undoneParts({ ...r, status: 'done' }).filter(part => !plan.some(text => holds(text, part)));
+}
+export const OPEN_BACK = parts => `Your summary names these parts as open, and your plan has no ticket for them: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. The engine files nothing from a review's summary: your plan is the one place that files its findings. Add a ticket for each part to "tickets" with verdict more, each with its "line" and its "repo" (the repository it changes). A part that is no missing work (it waits on a date, on the owner or on another line, or an open ticket already holds it) is no open part: say so in plain words, or name the ticket that holds it ("filed as X-12"). Send the whole RESULT line again.`;
+
 const slugOf = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
 export const UNDONE_BACK = parts => `Your result says these parts of the Done when are not done: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Carry on and build them now. If a part cannot be built in this ticket, end done again and keep that part in your result or in "leftOut" (one entry each): the engine files each one as a ticket under the same parent, links it, and then closes this one.`;
 
