@@ -10,6 +10,7 @@ import { openBurst, SIDE_JOBS, CELL, SLOT } from './burst.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 
 export { SIDE_JOBS, burstCells, limitOf, farLost };
+const GOES = 'cell:goes:'; // cell:goes:<run id>: the run went on into work and its job has not marked its step yet (goOn)
 const KEPT = ['running', 'waiting', 'interrupted', 'cancelling']; // a run in one of these may go on: its place stays
 
 // The mark that keeps a ticket's runs here (HERE) lasts as long as its ticket: it is dropped once the ticket is done, cancelled
@@ -25,8 +26,15 @@ function dropMarks(db) {
 // The runs that hold a cell now: { remote: [run], burst: [run], local: [run] }. A place of a run that has ended is dropped, and
 // so is the stay-here mark of a ticket that has (dropMarks).
 // A run that stays here (STAYS: a step of it rewrites its branch) holds a local cell.
+// A run that went on into work (goOn) holds its cell from that moment: its step stays marked waiting until its job starts, and
+// until then it reads as a run that only re-checks a wait (src/router.mjs checkingRuns), which holds none.
 export function cells(db) {
-  const working = workingRuns(db).filter(r => !SIDE_JOBS.has(r.job)), open = new Set(working.map(r => r.id)), far = new Set();
+  const counted = workingRuns(db), self = new Set(counted.map(r => r.id)), going = [];
+  for (const key of db.kvKeys(GOES)) {
+    const r = db.run(key.slice(GOES.length));
+    if (r?.state === 'running' && !self.has(r.id)) going.push(r); else db.kvDelete(key);
+  }
+  const working = [...counted, ...going].filter(r => !SIDE_JOBS.has(r.job)), open = new Set(working.map(r => r.id)), far = new Set();
   dropMarks(db);
   for (const key of db.kvKeys(PLACE)) {
     const id = key.slice(PLACE.length);
@@ -120,6 +128,20 @@ export function placeRun(db, ticket, { remote, total, longestMs = 0, held = null
 export function roomHere(db, run, { remote, total }) {
   if (!remote || SIDE_JOBS.has(run.job) || isAway(db, run.id)) return true;
   return cells(db).local.length < Math.max(0, total - remote.slots);
+}
+
+// The one way a run gets to work on a cell: a new pick placed here, a waiting run's resume, an interrupted run's restart, a run whose
+// job the other machine did not take. In one transaction it asks for a local cell when the run needs one (roomHere), makes the
+// move `go` (false: the move was lost) and counts the run on its cell from then on (cells). Each run asked the count by itself
+// before, and a run that went on was not counted until its job started: the runs of one pass each took the last free cell (live,
+// 2026-12-22: 5 local runs of 3, three within a minute). away: placeRun gave the run a cell on the other machine or a burst cell
+// in this pass, so it asks for none here. False: no local cell is free, or the move was lost; nothing is changed.
+export function goOn(db, run, at, go, away = false) {
+  return db.tx(() => {
+    if ((!away && !roomHere(db, run, at)) || !go()) return false;
+    if (at.remote) db.kv(`${GOES}${run.id}`, db.now());
+    return true;
+  });
 }
 
 // The cells as a person reads them (GET /api/cells): each cell is free or holds one run, with the step that run is in. With a
