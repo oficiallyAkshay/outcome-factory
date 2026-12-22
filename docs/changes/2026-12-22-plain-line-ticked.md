@@ -1,0 +1,1 @@
+A met Done-when line typed with no checkbox (a goal typed in the app, an issue written by hand) is now ticked on the tracker: it gets `[x]`. Before, only a line that already had `[ ]` showed met, so a GitHub issue filed from a typed goal never showed a met line.
