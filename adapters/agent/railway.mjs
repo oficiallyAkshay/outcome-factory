@@ -12,7 +12,15 @@
 // is asked again on each tick. The owner's off switch (`outcome-factory burst stop`, POST /api/burst/stop) is stopNow: it closes
 // the burst and stops every cell at once, a busy one too. The token is read from the vault (src/secrets.mjs) and masked in every
 // text that leaves.
+// Railway's live answers (read 2026-12-22): serviceDuplicate answers with the template's own id, and the copy shows in the project
+// a few seconds later, with no address and, when the template was deployed by an upload, no code. So a start reads the project
+// before and after the duplicate and takes the new service, gives it an address, and uploads the code (`upload`). The template
+// service is never a cell and is never deleted.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { guardedReader, mask } from '../../src/secrets.mjs';
+import { runTree } from '../exec.mjs';
 import { openBurst, closeBurst, CELL, WANT, LOST } from '../../src/burst.mjs';
 import { burstCells, limitOf } from './cells.mjs';
 import { PLACE } from './remote.mjs';
@@ -27,12 +35,15 @@ const STARTING = new Set(['BUILDING', 'DEPLOYING', 'INITIALIZING', 'QUEUED', 'WA
 const Q = {
   start: 'mutation cellStart($environment: String!, $service: String!) { serviceDuplicate(environmentId: $environment, serviceId: $service) { id } }',
   health: 'query cellHealth($environment: String!, $id: String!) { deployments(first: 1, input: { environmentId: $environment, serviceId: $id }) { edges { node { status staticUrl } } } }',
+  domain: 'mutation cellDomain($environment: String!, $id: String!) { serviceDomainCreate(input: { environmentId: $environment, serviceId: $id }) { domain } }',
   stop: 'mutation cellStop($environment: String!, $id: String!) { serviceDelete(id: $id, environmentId: $environment) }',
   list: 'query cellList($project: String!) { project(id: $project) { services { edges { node { id } } } } }',
 };
 
-// The GraphQL calls. token(): the token, read when first needed. Every error is masked before it leaves.
-export function railwayApi({ api = API, project, environment, service, token, fetch = globalThis.fetch }) {
+// The GraphQL calls. token(): the token, read when first needed. Every error is masked before it leaves. upload: { repo, ref, paths,
+// cli }: the code of a cell, the paths of that git repository at ref, sent to each copy with `railway up`. wait, tries: how often a
+// start reads the project for the copy.
+export function railwayApi({ api = API, project, environment, service, token, fetch = globalThis.fetch, upload, run = runTree, wait = 2000, tries = 30 }) {
   const ask = async (query, variables) => {
     const t = await token();
     let res, body;
@@ -43,14 +54,40 @@ export function railwayApi({ api = API, project, environment, service, token, fe
     if (!res.ok || body.errors?.length) throw new Error(mask(`Railway refused the call (${res.status}): ${body.errors?.[0]?.message ?? res.statusText}`).replaceAll(t, '[secret]'));
     return body.data ?? {};
   };
+  const ids = async () => new Set(((await ask(Q.list, { project })).project?.services?.edges ?? []).map(e => e.node?.id));
+  const send = async id => {
+    const t = await token(), dir = mkdtempSync(join(tmpdir(), 'of-cell-'));
+    try {
+      await run('git', ['-C', upload.repo, 'archive', '-o', join(dir, 'cell.tar'), upload.ref ?? 'origin/main', '--', ...upload.paths], { timeout: 120_000 });
+      await run('tar', ['-xf', 'cell.tar'], { cwd: dir, timeout: 120_000 });
+      rmSync(join(dir, 'cell.tar'), { force: true });
+      await run(upload.cli ?? 'railway', ['up', '--detach', '--project', project, '--environment', environment, '--service', id], { cwd: dir, env: { RAILWAY_API_TOKEN: t }, timeout: 300_000 });
+    } catch (e) { throw new Error(mask(`the code did not reach the cell: ${e.message ?? e}`).replaceAll(t, '[secret]')); } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
   return {
-    start: async () => (await ask(Q.start, { environment, service })).serviceDuplicate.id,
+    template: service,
+    // The new service in the project, never the template. A copy with no address or code is removed by the caller (e.cell).
+    start: async () => {
+      const before = await ids();
+      await ask(Q.start, { environment, service });
+      let id = null;
+      for (let i = 0; i < tries && !id; i++) {
+        id = [...await ids()].find(x => x && x !== service && !before.has(x)) ?? null;
+        if (!id) await new Promise(r => setTimeout(r, wait));
+      }
+      if (!id) throw new Error(`Railway made no copy of the service in ${Math.round(tries * wait / 1000)} seconds`);
+      try {
+        await ask(Q.domain, { environment, id });
+        if (upload) await send(id);
+      } catch (e) { throw Object.assign(e, { cell: id }); }
+      return id;
+    },
     // 'up' with its address, 'starting', or 'down'.
     health: async id => {
       const n = (await ask(Q.health, { environment, id })).deployments?.edges?.[0]?.node;
       if (!n) return { state: 'starting' };
       // An instance with no address yet cannot take a job: it is still starting.
-      return UP.has(n.status) && n.staticUrl ? { state: 'up', url: n.staticUrl } : STARTING.has(n.status) || UP.has(n.status) ? { state: 'starting' } : { state: 'down', status: n.status };
+      return UP.has(n.status) && n.staticUrl ? { state: 'up', url: /^https?:\/\//.test(n.staticUrl) ? n.staticUrl : `https://${n.staticUrl}` } : STARTING.has(n.status) || UP.has(n.status) ? { state: 'starting' } : { state: 'down', status: n.status };
     },
     stop: id => ask(Q.stop, { environment, id }),
     gone: async id => !(await ask(Q.list, { project })).project?.services?.edges?.some(e => e.node?.id === id),
@@ -59,11 +96,11 @@ export function railwayApi({ api = API, project, environment, service, token, fe
 
 // The provider the controller calls on each tick. settings: the burst.railway block (src/burst.mjs railwayOf); vaults:
 // adapters.agent.secretVaults; reader: how a vault item is read (src/secrets.mjs opReader).
-export function railwayCells({ settings, vaults = [], reader, fetch, log = () => {} }) {
+export function railwayCells({ settings, vaults = [], reader, fetch, run, wait, tries, log = () => {} }) {
   let held = null;
   const read = guardedReader([{ env: 'RAILWAY_TOKEN', ...settings.token }], vaults, reader);
   const token = async () => (held ??= await read(settings.token));
-  const api = railwayApi({ ...settings, token, fetch });
+  const api = railwayApi({ ...settings, token, fetch, run, wait, tries });
   const say = t => log(mask(t));
   return { api, tick: (db, burst) => cellTick(db, burst, { api, say, upMs: (settings.upMinutes ?? 10) * 60_000 }), stopNow: (db, why) => stopNow(db, { api, say }, why) };
 }
@@ -72,6 +109,11 @@ const save = (db, c) => db.kv(`${CELL}${c.id}`, JSON.stringify(c));
 
 // Asks Railway to remove the cell, then reads that it is gone. Gone: its record goes. Not gone: one alarm, and the next tick asks again.
 async function stop(db, api, c, why, say) {
+  if (c.id === api.template) { // never delete the template service: a record that names it is only dropped
+    db.kvDelete(`${CELL}${c.id}`);
+    say(`burst cell record ${c.id} named the template service: dropped, the service is kept`);
+    return true;
+  }
   save(db, { ...c, state: c.state === 'dead' ? 'dead' : 'stopping', why });
   try { await api.stop(c.id); } catch (e) { say(`burst cell ${c.id} stop: ${e.message}`); }
   let gone = false;
@@ -160,7 +202,11 @@ export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_
   const room = Math.min(limit - all().filter(c => c.state === 'up' || c.state === 'starting').length, burst.maxCells - alive);
   for (let i = 0; i < Math.min(want, room); i++) {
     let id;
-    try { id = await api.start(); } catch (e) { say(`burst cell not started: ${e.message}`); break; }
+    try { id = await api.start(); } catch (e) {
+      say(`burst cell not started: ${e.message}`);
+      if (e.cell) await stop(db, api, { id: e.cell, state: 'starting', url: null, startedAt: now, upAt: null, idleSince: null, run: null }, 'its start failed', say);
+      break;
+    }
     save(db, { id, state: 'starting', url: null, startedAt: now, upAt: null, idleSince: null, run: null });
     say(`burst cell ${id} starting`);
   }

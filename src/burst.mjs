@@ -33,13 +33,16 @@ export function burstOf(b, now = Date.now()) {
 }
 
 // The Railway block (adapters/agent/railway.mjs): the ids of the project, environment and service whose instances are the cells,
-// and where the token lives in the vault ({ vault, item, field }; the vault must be in adapters.agent.secretVaults).
+// and where the token lives in the vault ({ vault, item, field }; the vault must be in adapters.agent.secretVaults); upload: the
+// cell's code ({ repo, paths, ref, cli }), sent to each copy when the template was deployed by an upload.
 function railwayOf(r, at) {
   if (typeof r !== 'object' || Array.isArray(r)) throw new Error(`${at} must be an object`);
   for (const f of ['project', 'environment', 'service']) if (typeof r[f] !== 'string' || !r[f].trim()) throw new Error(`${at}.${f} must be the Railway id`);
   const t = r.token;
   if (!t || typeof t !== 'object' || !['vault', 'item', 'field'].every(k => typeof t[k] === 'string' && t[k].trim())) throw new Error(`${at}.token must name { vault, item, field } in the vault`);
-  return { project: r.project, environment: r.environment, service: r.service, token: { vault: t.vault, item: t.item, field: t.field }, ...(r.api && { api: String(r.api) }), upMinutes: r.upMinutes ?? 10 };
+  const u = r.upload;
+  if (u != null && (typeof u !== 'object' || typeof u.repo !== 'string' || !u.repo.trim() || !Array.isArray(u.paths) || !u.paths.length || !u.paths.every(p => typeof p === 'string' && p.trim()))) throw new Error(`${at}.upload must name { repo, paths } of the cell's code`);
+  return { project: r.project, environment: r.environment, service: r.service, token: { vault: t.vault, item: t.item, field: t.field }, ...(r.api && { api: String(r.api) }), ...(u && { upload: { repo: u.repo, paths: u.paths, ref: u.ref ?? 'origin/main', ...(u.cli && { cli: String(u.cli) }) } }), upMinutes: r.upMinutes ?? 10 };
 }
 
 // A build run pushed its branch: its push step (template/runbooks/build.json) ended done with the branch name, not 'no-change'.

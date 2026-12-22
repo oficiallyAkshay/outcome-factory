@@ -22,7 +22,7 @@ test('burst-opened asks Railway for `cells` instances through a stand-in API', a
     tick(30_000);
     await p.tick(db, burst);
     assert.deepEqual(burstCells(db).map(c => c.state), ['up', 'up', 'up', 'up'], 'each instance that reads up is a slot');
-    assert.ok(burstCells(db).every(c => /^cell-\d\.example\.invalid$/.test(c.url)));
+    assert.ok(burstCells(db).every(c => /^https:\/\/cell-\d\.example\.invalid$/.test(c.url)), 'the address the job runner takes: https and the host');
     await p.tick(db, burst);
     assert.equal(s.ops('cellStart'), 4, 'cells that are up and free serve the waiting tickets: no more starts');
   } finally { await s.close(); }
@@ -82,4 +82,68 @@ test('the engine makes the Railway provider from burst.railway, and none without
   const plain = await buildEngine({ adapters: { agent: { burst: { endsAt: '2099-01-01T00:00:00Z' } } }, db: '/nonexistent/x.db', runbooks: {} });
   assert.equal(plain.adapters.agent.cells, undefined);
   await assert.rejects(buildEngine({ adapters: { agent: { burst: { endsAt: '2099-01-01T00:00:00Z', railway } } }, db: '/nonexistent/x.db', runbooks: {} }), /does not allow/, 'a vault the config does not allow stops the start');
+});
+
+// Railway's live shape (2026-12-22): serviceDuplicate answers with the template's own id, and the copy shows seconds later with no
+// code and no address. The engine once took the template for the cell, so a stop would have deleted the template service.
+test('a start finds the copy Railway made, never the template, and gives it an address and the code', async () => {
+  const s = await standIn();
+  try {
+    const { db, burst, tick } = world();
+    s.lag = 2; // the copy shows on the third list call after the duplicate
+    const runs = [];
+    const run = async (cmd, args, o) => { runs.push({ cmd, args, cwd: o?.cwd, token: o?.env?.RAILWAY_API_TOKEN }); return ''; };
+    const upload = { repo: '/made/up/repo', ref: 'origin/main', paths: ['svc', 'railway.json'], cli: 'railway' };
+    const p = railwayCells({ settings: { ...RAILWAY, api: s.url, upload }, vaults: ['Builds'], reader: async () => TOKEN, run, wait: 1 });
+    db.kv(WANT, 1);
+    await p.tick(db, burst);
+    assert.deepEqual(burstCells(db).map(c => c.id), ['svc-1'], 'the cell is the copy, not the template');
+    assert.equal(s.ops('cellDomain'), 1, 'the copy gets an address');
+    const up = runs.find(r => r.cmd === 'railway');
+    assert.deepEqual(up?.args, ['up', '--detach', '--project', 'proj-1', '--environment', 'env-1', '--service', 'svc-1'], 'the code is uploaded into the copy');
+    assert.equal(up.token, TOKEN);
+    assert.deepEqual(runs.find(r => r.cmd === 'git').args.slice(0, 2), ['-C', '/made/up/repo']);
+    assert.ok(!runs.some(r => r.cwd === undefined && r.cmd === 'railway'), 'the upload runs in its own folder');
+    tick(30_000);
+    await p.tick(db, burst);
+    assert.equal(burstCells(db)[0].url, 'https://cell-1.example.invalid');
+    tick(burst.idleMinutes * 60_000);
+    db.kv(WANT, 0);
+    await p.tick(db, burst);
+    assert.deepEqual(burstCells(db), [], 'the idle copy stops');
+    assert.equal(s.templateGone, undefined, 'the template service is never deleted');
+  } finally { await s.close(); }
+});
+
+test('a cell record that names the template service is dropped and the template is kept', async () => {
+  const s = await standIn();
+  try {
+    const { db, burst } = world();
+    const p = provider(s);
+    db.kv(`burst:cell:svc-template`, JSON.stringify({ id: 'svc-template', state: 'up', url: 'https://t.example.invalid', startedAt: db.now(), upAt: db.now(), idleSince: db.now(), run: null }));
+    const r = await p.stopNow(db, 'by hand');
+    assert.deepEqual(r.cells, [{ id: 'svc-template', gone: true }]);
+    assert.equal(s.ops('cellStop'), 0, 'no delete is sent for the template');
+    assert.deepEqual(burstCells(db), []);
+  } finally { await s.close(); }
+});
+
+test('a copy Railway never shows is a failed start, and a copy whose upload fails is removed', async () => {
+  const s = await standIn();
+  try {
+    const { db, burst } = world();
+    const lines = [];
+    s.lag = 1000;
+    const p = railwayCells({ settings: { ...RAILWAY, api: s.url }, vaults: ['Builds'], reader: async () => TOKEN, wait: 1, tries: 3, log: l => lines.push(l) });
+    db.kv(WANT, 1);
+    await p.tick(db, burst);
+    assert.deepEqual(burstCells(db), []);
+    assert.ok(lines.some(l => /made no copy/.test(l)), lines.join('\n'));
+    s.lag = 0;
+    const bad = railwayCells({ settings: { ...RAILWAY, api: s.url, upload: { repo: '/r', paths: ['a'] } }, vaults: ['Builds'], reader: async () => TOKEN, run: async () => { throw new Error('upload refused'); } });
+    await bad.tick(db, burst);
+    const copies = [...s.services.keys()];
+    assert.ok(copies.length === 0 || (await (async () => { await bad.tick(db, burst); return s.services.size; })()) === 0, 'the copy with no code is removed');
+    assert.ok(!burstCells(db).some(c => c.state === 'up' || c.state === 'starting'));
+  } finally { await s.close(); }
 });
