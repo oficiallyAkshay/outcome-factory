@@ -132,18 +132,55 @@ test('POST /api/runs/:id/cancel stops a running job and ends a waiting run', asy
   assert.equal(db.ticket('w').stage, 'stopped');
 });
 
-test('a large step output is kept cut to the cap', async () => {
+test("an agent's answer over the cap keeps its shape: its long text is cut, its fields and lists stay whole", async () => {
   const db = open(':memory:');
-  const runbook = { id: 'b', steps: [{ id: 'big', kind: 'code', run: 'big' }, { id: 'small', kind: 'code', run: 'small' }] };
-  const res = await runJob(db, { run: 'r', runbook, ticket: T('a', 'b'), cap: 1000, code: { big: () => 'x'.repeat(50_000), small: () => 'ok' } });
+  const runbook = { id: 'b', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'read', kind: 'code', run: 'read' }] };
+  const lines = Array.from({ length: 20 }, (_, i) => ({ line: i + 1, result: 'met' }));
+  const answer = { status: 'done', result: 'x'.repeat(50_000), verdict: 'met', lines, branch: 'of/a' };
+  let read;
+  const res = await runJob(db, { run: 'r', runbook, ticket: T('a', 'b'), cap: 1000, adapters: { agent: { run: async () => answer } }, code: { read: ({ outputs }) => { read = outputs.make; return 'ok'; } } });
   assert.equal(res.state, 'done');
-  const out = db.step('r', 'b/big').output;
+  const out = db.step('r', 'b/make').output;
   assert.equal(out.truncated, true);
-  assert.equal(out.head.length, 1000);
-  assert.equal(out.bytes, 50_002);
-  assert.equal(db.step('r', 'b/small').output, 'ok');
-  const dflt = await runJob(db, { run: 'r2', runbook, ticket: T('a', 'b'), code: { big: () => 'x'.repeat(200_000), small: () => 1 } });
-  assert.ok(JSON.stringify(dflt.outputs.big).length < 70_000);
+  assert.equal(out.bytes, Buffer.byteLength(JSON.stringify(answer)));
+  assert.deepEqual(out.cutTexts, ['result']);
+  assert.ok(out.result.startsWith('x'.repeat(256)) && out.result.length < 1000 && / \[cut: \d+ more characters\]$/.test(out.result), out.result.slice(-60));
+  assert.deepEqual([out.status, out.verdict, out.branch, out.lines], ['done', 'met', 'of/a', lines], 'the data a later step reads is whole');
+  assert.deepEqual(read, out, 'the later step reads the same answer');
+  assert.equal(db.step('r', 'b/read').output, 'ok');
+  // Data alone over the cap is kept whole, with no cut mark; an answer that is no object keeps its first characters and is marked cut.
+  const data = await runJob(db, { run: 'r2', runbook, ticket: T('a', 'b'), cap: 1000, adapters: { agent: { run: async () => ({ status: 'done', result: 'short', lines: [...lines, ...lines, ...lines] }) } }, code: { read: () => 'ok' } });
+  assert.deepEqual(data.outputs.make, { status: 'done', result: 'short', lines: [...lines, ...lines, ...lines] });
+  const text = await runJob(db, { run: 'r3', runbook, ticket: T('a', 'b'), cap: 1000, adapters: { agent: { run: async () => 'y'.repeat(5000) } }, code: { read: () => 'ok' } });
+  assert.deepEqual(text.outputs.make, { truncated: true, bytes: 5002, head: 'y'.repeat(1000) });
+});
+
+test("a code step's output is never cut: a later step reads its list whole, at any length", async () => {
+  const db = open(':memory:');
+  const runbook = { id: 'b', steps: [{ id: 'big', kind: 'code', run: 'big' }, { id: 'count', kind: 'code', run: 'count' }] };
+  const list = Array.from({ length: 5000 }, (_, i) => ({ id: `K-${i}`, title: 'a made-up ticket' }));
+  const res = await runJob(db, { run: 'r', runbook, ticket: T('a', 'b'), code: { big: () => list, count: ({ outputs }) => outputs.big.map(k => k.id).length } });
+  assert.equal(res.state, 'done');
+  assert.ok(JSON.stringify(list).length > 64 * 1024);
+  assert.deepEqual(db.step('r', 'b/big').output, list);
+  assert.equal(res.outputs.count, 5000);
+});
+
+test('a read step whose saved output is cut runs again on a resume; any other cut output stays as it was saved', async () => {
+  const db = open(':memory:');
+  const runbook = { id: 'b', steps: [{ id: 'list', kind: 'code', run: 'list' }, { id: 'sent', kind: 'code', run: 'send' }, { id: 'count', kind: 'code', run: 'count' }] };
+  const cut = { truncated: true, bytes: 70_000, head: '[{"id":"K-0"},' };
+  db.upsertTicket(T('a', 'b'));
+  db.startRun({ id: 'r', ticket: 'a', job: 'b' });
+  db.setStep('r', 'b/list', 'done', cut);
+  db.setStep('r', 'b/sent', 'done', cut);
+  let sends = 0;
+  const code = { list: Object.assign(() => [{ id: 'K-0' }, { id: 'K-1' }], { reads: true }), send: () => { sends++; return 'sent'; }, count: ({ outputs }) => outputs.list.length };
+  const res = await runJob(db, { run: 'r', runbook, ticket: T('a', 'b'), code });
+  assert.equal(res.state, 'done');
+  assert.equal(res.outputs.count, 2, 'the list was read again');
+  assert.equal(sends, 0, 'a step that sends is never run a second time');
+  assert.deepEqual(db.step('r', 'b/sent').output, cut);
 });
 
 test('a graceful shutdown lets the running step finish and the run resumes after', async t => {

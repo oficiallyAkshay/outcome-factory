@@ -351,9 +351,23 @@ test('a prompt budget trims the largest inputs first and records what it cut', a
   const agent = cliAgent({ preset: 'codex', run, promptBudget: 3000 });
   const out = await agent.run({ ticket: { ...ticket, body: 'b'.repeat(5000) }, instructions: ['keep this whole'], outputs: { prior: 'o'.repeat(2000) } });
   assert.match(prompt, /keep this whole/, 'the small input stays whole');
-  assert.ok(prompt.includes('b'.repeat(1400)) && !prompt.includes('b'.repeat(1600)), 'the brief is cut most');
-  assert.ok(out.cut.brief > 3500 && out.cut.outputs > 500, JSON.stringify(out.cut));
+  assert.ok(prompt.includes('b'.repeat(2900)) && !prompt.includes('b'.repeat(3000)), 'the brief is cut');
+  assert.ok(out.cut.brief > 2000, JSON.stringify(out.cut));
   assert.equal(out.cut.told, undefined);
+  // The earlier step outputs are data: they are outside the budget and never cut.
+  assert.equal(out.cut.outputs, undefined);
+  assert.ok(prompt.includes(`Earlier step outputs: ${JSON.stringify({ prior: 'o'.repeat(2000) })}\n`), 'the outputs are whole');
+});
+
+test('earlier step outputs longer than the prompt budget reach the agent whole', async () => {
+  let prompt;
+  const run = async (cmd, args, { input }) => { prompt = input; return 'RESULT: {"status":"done","result":"ok"}'; };
+  const children = Array.from({ length: 400 }, (_, i) => ({ id: `KID-${i}`, title: `Child ticket ${i}: ${'a made-up piece of work '.repeat(8)}`, stage: 'done', kind: 'work', line: null, blockers: [] }));
+  assert.ok(JSON.stringify({ children }).length > 60_000, 'longer than the default budget');
+  const out = await cliAgent({ preset: 'codex', run }).run({ ticket: { ...ticket, body: 'b'.repeat(5000) }, outputs: { children } });
+  assert.deepEqual(JSON.parse(prompt.match(/^Earlier step outputs: (.*)$/m)[1]), { children });
+  assert.ok(prompt.includes('b'.repeat(5000)), 'the brief keeps its share of the budget');
+  assert.equal(out.cut, undefined);
 });
 
 test("a lane ability catalog goes into the run package's prompt", async () => {
