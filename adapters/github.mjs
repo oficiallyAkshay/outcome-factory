@@ -344,6 +344,35 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       catch (e) { throw pushError(e, branch); }
       return branch;
     },
+    // The branch with the author or committer of the named commits set to `name <email>`, every tree, message and date as it was:
+    // fields is { <commit id>: Set of 'author' and 'committer' } (src/screen.mjs identityHits). Only the commits the branch adds
+    // to its base are written again (a later one only for its new parent), and a signature is dropped, since it signed the old
+    // commit. The local branch moves to the new tip when its tree is the old tip's; nothing is pushed here. Returns the new tip.
+    async reauthor({ branch, commit, fields = {}, name, email, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
+      const git = (args, opts) => run('git', ['--no-replace-objects', ...args], { ...(dir && { cwd: dir }), ...opts });
+      const ref = `refs/heads/${branch}`, old = commit ?? String(await git(['rev-parse', '--verify', `${ref}^{commit}`])).trim();
+      const list = String(await git(['rev-list', '--reverse', '--topo-order', `refs/remotes/${remote}/${bare(base, remote)}..${old}`])).split('\n').filter(Boolean);
+      const made = new Map();
+      for (const id of list) {
+        const raw = String(await git(['cat-file', 'commit', id], { whole: true })), cut = raw.indexOf('\n\n');
+        const set = fields[id] ?? new Set(), head = [];
+        let signed = false; // inside a signature header, whose next lines start with a space
+        for (const line of raw.slice(0, cut).split('\n')) {
+          if (signed && line.startsWith(' ')) continue;
+          signed = /^gpgsig(-sha256)? /.test(line);
+          if (signed) continue;
+          const who = /^(author|committer) .*? (\d+ [+-]\d{4})$/.exec(line), parent = /^parent ([0-9a-f]+)$/.exec(line);
+          head.push(who && set.has(who[1]) ? `${who[1]} ${name} <${email}> ${who[2]}` : parent ? `parent ${made.get(parent[1]) ?? parent[1]}` : line);
+        }
+        made.set(id, String(await git(['hash-object', '-t', 'commit', '-w', '--stdin'], { input: `${head.join('\n')}${raw.slice(cut)}` })).trim());
+      }
+      const tip = made.get(old) ?? old;
+      if (tip === old) return old;
+      const tree = async c => String(await git(['rev-parse', '--verify', `${c}^{tree}`])).trim();
+      if (await tree(tip) !== await tree(old)) throw new Error(`the commits of ${branch} written again do not hold the same files`);
+      await git(['update-ref', ref, tip, old]);
+      return tip;
+    },
     // A commit status on the pushed head: { branch, commit?, context, state, description }.
     async status({ branch, commit, cwd: dir = cwd, context, state = 'success', description = '' }) {
       const sha = commit ?? String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}`], dir ? { cwd: dir } : undefined)).trim();
