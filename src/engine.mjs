@@ -264,10 +264,21 @@ export function routedAgent(repos, cfg) {
     if (!r) throw new Error(`no repo ${name ?? '(none)'} in adapters.repos`);
     return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined }));
   };
+  let far = remoteOf(cfg.remoteSlots);
   return {
     name: cfg.preset ?? 'claude-code',
     branchPrefix: cfg.branchPrefix,
-    remoteSlots: remoteOf(cfg.remoteSlots),
+    get remoteSlots() { return far; },
+    // A reload that changes adapters.agent.remoteSlots (slots, repos, home): placement reads the new settings at once, and each
+    // repository's agent is made anew at its next step. A run already on the other machine keeps its place: a lower count stops
+    // nothing, the cells empty as runs end. True when they changed.
+    setRemote: r => {
+      if (JSON.stringify(r ?? null) === JSON.stringify(cfg.remoteSlots ?? null)) return false;
+      cfg = { ...cfg, remoteSlots: r ?? undefined };
+      far = remoteOf(r);
+      for (const n of Object.keys(made)) delete made[n];
+      return true;
+    },
     forget: names => { for (const n of names) delete made[n]; }, // a repository whose entry changed gets a new agent at its next run
     run: async ctx => forRepo(ctx.ticket?.repo).run(ctx),
     dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),

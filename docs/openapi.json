@@ -4243,6 +4243,47 @@
         }
       }
     },
+    "/api/config/slots": {
+      "put": {
+        "summary": "Set the machine total (config key slots) and the remote cells (adapters.agent.remoteSlots.slots) in one write. The placing rule and GET /api/cells take them at once, with no restart; a lower remote count stops no run on the other machine.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["total", "remote"],
+                "properties": {
+                  "total": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                  "remote": { "type": "integer", "minimum": 0, "description": "At most total." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new layout.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["total", "local", "remote"],
+                  "properties": {
+                    "total": { "type": "integer" },
+                    "local": { "type": "integer", "description": "total less remote." },
+                    "remote": { "type": "integer" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "A count that is not a whole number, a total under 1 or over 1000, a negative remote, or a remote above total: the error names the rule. Nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "No config file, remote cells with no adapters.agent.remoteSlots in the config, or a total the lanes' own slots do not add up to. Nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/roles": {
       "get": {
         "summary": "The companion roles (agent, logins, cleanup, resources): each one's question, the tools that can fill it (the engine's own and the config's tools file entries that name the role), whether each is installed, and the one chosen.",
