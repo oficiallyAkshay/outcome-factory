@@ -8,8 +8,9 @@ import { httpError } from './http-error.mjs';
 
 const GH = 'https://github.com/';
 const TOOLS = [
-  { id: 'trash-panda', name: 'trash-panda', role: 'cleanup', os: ['darwin'], cmd: 'trash-panda', repo: null,
-    description: 'Clears what coding agents leave behind, so long runs do not fill the disk. Its install adds a background job that starts in preview and deletes nothing until you say so.',
+  // swarmjanitor with no command prints its version; --version is an unknown command to it.
+  { id: 'swarmjanitor', name: 'SwarmJanitor', role: 'cleanup', os: ['darwin'], cmd: 'swarmjanitor', args: [], repo: null,
+    description: 'Frees the disk that coding agents fill, and ends the processes that waste memory and CPU after a run, so long runs keep going. It runs as a background job.',
     install: null },
   { id: 'claude-swap', name: 'claude-swap', role: 'logins', cmd: 'cswap', repo: `${GH}realiti4/claude-swap`,
     description: 'For two or more Claude logins. When it holds them, each run uses the login with the most room left.',

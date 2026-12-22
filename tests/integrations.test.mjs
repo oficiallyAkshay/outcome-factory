@@ -34,13 +34,13 @@ test('integrations list what is installed, and install runs only the fixed comma
   const ran = [];
   const have = new Set();
   const tools = integrations({ os: 'darwin', run: async (c, a) => {
-    if (a[0] === '--version' || a[0] === 'help') { if (!have.has(c)) throw new Error('ENOENT'); return ''; }
+    if (!a.length || a[0] === '--version' || a[0] === 'help') { if (!have.has(c)) throw new Error('ENOENT'); return ''; }
     ran.push([c, ...a].join(' ')); have.add('poolshark'); return '';
   } });
-  assert.deepEqual((await tools.list()).map(t => [t.id, t.installed]), [['trash-panda', false], ['claude-swap', false], ['poolshark', false]]);
+  assert.deepEqual((await tools.list()).map(t => [t.id, t.installed]), [['swarmjanitor', false], ['claude-swap', false], ['poolshark', false]]);
   assert.equal((await tools.install('poolshark')).installed, true);
   assert.deepEqual(ran, ['npm install -g poolshark']);
-  await assert.rejects(tools.install('trash-panda'), { status: 409 });
+  await assert.rejects(tools.install('swarmjanitor'), { status: 409 });
   await assert.rejects(tools.install('rm'), { status: 404 });
 });
 

@@ -32,9 +32,9 @@ test('POST /api/config writes a partial change to the config file and refuses an
   const file = configFile({ port: 7999 });
   const { srv, base } = await serve(open(), { configFile: file });
   try {
-    const r = await post(base, '/api/config', { paused: true, companions: { cleanup: 'trash-panda' } });
+    const r = await post(base, '/api/config', { paused: true, companions: { cleanup: 'swarmjanitor' } });
     assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { paused: true, companions: { agent: null, logins: null, cleanup: 'trash-panda', resources: null } });
+    assert.deepEqual(await r.json(), { paused: true, companions: { agent: null, logins: null, cleanup: 'swarmjanitor', resources: null } });
     const raw = JSON.parse(readFileSync(file, 'utf8'));
     assert.equal(raw.port, 7999, 'the rest of the file is kept');
     assert.equal(raw.paused, true);
