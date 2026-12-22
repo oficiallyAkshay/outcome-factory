@@ -207,6 +207,18 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
   };
   const required = (rollup = []) => newest(requiredCheck ? (rollup ?? []).filter(c => (c.name ?? c.context) === requiredCheck) : rollup);
   const api = `repos/${repo ?? '{owner}/{repo}'}`;
+  // The checks that count for a pull request: the required ones, less each failing check whose newest run on the base branch's
+  // head failed too. A check red on main is not the branch's fault: it never sends the build to a fix round, which cannot make it
+  // green, and never holds the merge. The base is read only when a check fails.
+  const gated = async (rollup, base) => {
+    const checks = required(rollup), { failing } = summarizeChecks(checks);
+    if (!failing.length || !base) return checks;
+    const last = new Map();
+    for (const r of (await json('api', `${api}/commits/${base}/check-runs?per_page=100`))?.check_runs ?? []) if (r?.name && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
+    const red = new Set(failing.filter(n => { const r = last.get(n); return r && String(r.status).toLowerCase() === 'completed' && !['success', 'neutral', 'skipped'].includes(String(r.conclusion).toLowerCase()); }));
+    return red.size ? checks.filter(c => !red.has(c.name ?? c.context)) : checks;
+  };
+  const rollupOf = async number => { const p = await json('pr', 'view', String(number), '--json', 'statusCheckRollup,baseRefName'); return gated(p?.statusCheckRollup, p?.baseRefName); };
   // Whether the commit holds a workflow that runs on a pull request: its checks are still to come while none has reported.
   const prWorkflows = async sha => {
     const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
@@ -394,9 +406,9 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     },
     // The pull request in no host's words, so another host could fit; state is 'open', 'merged' or 'closed'.
     async pr(number) {
-      const p = await json('pr', 'view', String(number), '--json', 'state,mergeable,mergeStateStatus,statusCheckRollup,headRefName,headRefOid');
+      const p = await json('pr', 'view', String(number), '--json', 'state,mergeable,mergeStateStatus,statusCheckRollup,headRefName,headRefOid,baseRefName');
       if (!p) return p;
-      const rollup = required(p.statusCheckRollup);
+      const rollup = await gated(p.statusCheckRollup, p.baseRefName);
       const { failing, pending } = summarizeChecks(rollup);
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND',
         checks: { failing, pending, cancelled: [...new Set((rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => runUrlOf(c.detailsUrl)))] }, branch: p.headRefName, head: p.headRefOid };
@@ -428,7 +440,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       catch (e) { if (!/reference does not exist|HTTP 422|HTTP 404/i.test(String(e.message))) throw e; }
     },
     async checks(number) {
-      const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
+      const rollup = await rollupOf(number);
       const sum = summarizeChecks(rollup);
       for (const c of rollup ?? []) {
         const id = sum.failing.includes(c.name ?? c.context) && checkRunId(c.detailsUrl);
@@ -441,7 +453,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // The failing tests named in the logs of the failed jobs, as [{ name, file }]: at most 3 runs are read, and a read that
     // fails is skipped, so the answer is only ever shorter (owner, 2026-12-10).
     async failedTests(number) {
-      const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
+      const rollup = await rollupOf(number);
       const { failing } = summarizeChecks(rollup);
       const ids = [...new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean))].slice(0, 3);
       const found = [];
@@ -451,7 +463,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // The last lines of each failed job's log, for the fix round's prompt (OSS-3372): at most 3 runs are read, a read that fails
     // is skipped, so the answer is only ever shorter, and '' when no log can be read.
     async failedLog(number) {
-      const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
+      const rollup = await rollupOf(number);
       const { failing } = summarizeChecks(rollup);
       const ids = [...new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean))].slice(0, 3);
       const logs = [];
@@ -459,7 +471,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       return failedLogTail(logs.join('\n'));
     },
     async rerunFailed(number) {
-      const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
+      const rollup = await rollupOf(number);
       const { failing } = summarizeChecks(rollup);
       const runs = new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean));
       for (const id of runs) await rerunRun(id);
@@ -511,7 +523,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       // any merge call (gh's --auto included), and right after a push the head has no check yet: an empty list is not
       // green while the head holds a workflow that runs on pull requests, or a required check is named.
       const rollup = p?.statusCheckRollup ?? [];
-      const { state } = summarizeChecks(required(rollup));
+      const { state } = summarizeChecks(await gated(rollup, p?.baseRefName));
       const waiting = rollup.some(c => classify(c) === 'pending');
       if (waiting || (state === 'none' ? !!requiredCheck || await prWorkflows(ours) : state !== 'pass'))
         refuse(`the checks of ${ours} ${state === 'none' ? 'have not reported yet' : waiting ? 'still run' : `are ${state}`}`, { kind: 'transient', notGreen: true });
@@ -574,7 +586,8 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // in turn. Answers 'merged', or in words why it is not ready.
     async mergeIfReady(number) {
       const p = await json('pr', 'view', String(number), '--json', 'mergeStateStatus');
-      if (p?.mergeStateStatus !== 'CLEAN') return `the host says ${String(p?.mergeStateStatus ?? 'nothing').toLowerCase()}`;
+      // UNSTABLE: a check the host does not require failed; merge() reads whether it counts (red on main too, or not).
+      if (!['CLEAN', 'UNSTABLE'].includes(p?.mergeStateStatus)) return `the host says ${String(p?.mergeStateStatus ?? 'nothing').toLowerCase()}`;
       let last;
       const tried = new Set();
       for (const m of await allowed()) {
