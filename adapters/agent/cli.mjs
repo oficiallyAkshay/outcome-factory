@@ -127,7 +127,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // only), and with `push` what only this machine has goes out. Histories that parted (an earlier run's branch left on the remote,
   // and a worktree that started again from fresh main): a remote copy whose merge would change nothing (main took it as a squash)
   // is stale and is replaced, only while it still holds that tip; one with work the worktree lacks is merged in. A merge that conflicts
-  // takes the remote copy when the worktree holds no work of its own; only a conflict with work of the worktree's own stops the step.
+  // takes the remote copy when the worktree holds no work of its own; when both hold work, the newer side goes on and the other is kept.
   // A pictures commit on top (./remote.mjs picturesCommit) is lifted off: its pictures come into the worktree, hidden from git, the
   // worktree follows the commit before it, and the branch on the remote goes back there (only while it still holds that commit).
   async function farSync(dir, branch, { push = false } = {}) {
@@ -155,11 +155,16 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           await farGit(dir, 'merge', '--abort').catch(() => {});
           // A worktree with no commit the remote lacks and no edits (it started again from fresh main) loses nothing when it takes the
           // remote copy: the earlier run's work goes on, and its conflict with main is left for the agent, as a local branch's is
-          // (./worktree.mjs open). Only a worktree with work of its own stops the step.
-          const own = String(await farGit(dir, 'rev-list', '-n', '1', 'HEAD', '--not', `--remotes=${at}`).catch(() => 'unknown')).trim()
-            || String(await farGit(dir, 'status', '--porcelain', '--untracked-files=no')).trim();
-          if (own) throw Object.assign(new Error(`the branch ${branch} on ${at} and the run's worktree have parted, and their work conflicts; nothing is merged`), { kind: 'fatal' });
-          await farGit(dir, 'reset', '-q', '--hard', tip);
+          // (./worktree.mjs open).
+          const edits = String(await farGit(dir, 'status', '--porcelain', '--untracked-files=no')).trim();
+          const own = edits || String(await farGit(dir, 'rev-list', '-n', '1', 'HEAD', '--not', `--remotes=${at}`).catch(() => 'unknown')).trim();
+          // Both hold work of their own (a run here built on fresh main while an earlier run's work sat on the remote): the newer
+          // work goes on, as the run that made it started after the other. The other side's tip is kept in this clone under
+          // refs/parted/, so no work is lost. Edits no commit holds are the newest work: the worktree keeps them.
+          const time = async c => Number(String(await farGit(dir, 'log', '-1', '--format=%ct', c)).trim());
+          const mine = own && (edits || await time('HEAD') >= await time(tip));
+          if (own) await farGit(dir, 'update-ref', `refs/parted/${branch}/${(mine ? tip : head).slice(0, 12)}`, mine ? tip : head);
+          if (mine) { if (push) lease = lifted ?? tip; } else await farGit(dir, 'reset', '-q', '--hard', tip);
         } else if (push && !lease) await farGit(dir, 'push', '-q', at, `HEAD:refs/heads/${branch}`);
       }
     }
@@ -301,6 +306,13 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               const back = farLost(db, runId, e, far.downSec, ticket?.id);
               if (back) throw back;
               if (!away.bare) await farSync(dir, away.branch).catch(() => {});
+              // A refused push names the branch and both commits: the one the branch moved to and the job's own (its RESULT, else a
+              // commit id it printed), so the question after the last try says what parted.
+              if (e?.pushRefused && !away.bare) {
+                const tip = String(await farGit(dir, 'ls-remote', remote ?? 'origin', `refs/heads/${away.branch}`).catch(() => '')).split(/\s/)[0] || 'unknown';
+                const told = `${e.out ?? ''}\n${e.err ?? ''}`, mine = /"commit"\s*:\s*"([0-9a-f]{7,64})"/i.exec(told)?.[1] ?? /\b[0-9a-f]{40}\b/.exec(told)?.[0] ?? null;
+                e.message = `the push of the other machine to the branch ${away.branch} was refused: the branch moved to ${tip.slice(0, 12)} while the job ran, and its commit ${mine ? mine.slice(0, 12) : '(not named)'} is not on it. ${e.message}`;
+              }
               throw e;
             }
           }
@@ -358,6 +370,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           db.kvDelete(`burst:far:${runId}`); // it runs here now: it counts as a local run (src/burst.mjs)
           db.kv(`${HERE}${ticket.id}`, String(r.result ?? '').trim().slice(0, 500) || 'it needs the engine machine');
           throw Object.assign(new Error(`the other machine lacks what this step needs: ${r.result ?? ''}`), { kind: 'transient', remote: true, retryAt: db.now(), proof });
+        }
+        // Its commits conflict with the branch, which moved while it ran: the run goes back to its build here, in the worktree that
+        // now holds the moved branch, with the conflict named. The same job is not run again there.
+        if (away && !away.bare && r.status === 'failed' && typeof r.conflict === 'string' && r.conflict.trim()) {
+          db.kvDelete(`${PLACE}${runId}`);
+          db.kvDelete(`burst:far:${runId}`); // it runs here now: it counts as a local run (src/burst.mjs)
+          const what = r.conflict.trim().slice(0, 2000);
+          throw Object.assign(new Error(`the work of the other machine conflicts with the branch ${away.branch}, which moved while it ran: ${what}`), { kind: 'fatal', proof,
+            sendBack: `Your step ran on another machine, and the branch ${away.branch} moved while it ran. Its commits conflict with the branch, so they were not pushed. The conflict: ${what}. This worktree holds the branch as it is now: build the change on top of it, keep the intent of the commits the branch already holds, never drop one, and commit.` });
         }
         if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'waiting' ? { waiting: { on: [r.waitsOn ?? []].flat(), reason: r.result ?? '' } } : {}), ...(r.status === 'moved' ? { moved: { repo: typeof r.repo === 'string' ? r.repo.trim() : '', reason: r.result ?? '' } } : {}), ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, ...(typeof r.body === 'string' && r.body.trim() ? { body: r.body } : {}), choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.multi ? { multi: true } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
         const left = moved !== null && !r.noChange ? await farHeld(dir, r, moved, away.branch) : null;

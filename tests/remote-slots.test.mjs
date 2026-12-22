@@ -25,12 +25,12 @@ export const otherPushes = (brief, branch) => [...String(brief).matchAll(/\bgit\
 const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return ok(); };
 
 // A job runner with the shape the engine asks for. FAKE_MODE: ok (works in a clone of FAKE_ORIGIN and pushes the branch),
-// unpushed, unnamed and none (it does not push: see below), busy (exit 3, nothing taken), fail (exit 1), hang (takes the job and never answers),
+// unpushed, unnamed and none (it does not push: see below), moved, clash and refused (the branch moves while it works: see below), busy (exit 3, nothing taken), fail (exit 1), hang (takes the job and never answers),
 // shots (it also pushes two pictures as the note tells). Like a real one it refuses a brief that names a push to another branch (exit 2). `cancel <id>` writes FAKE_LOG.
 function fakeRunner(dir) {
   const file = join(dir, 'runner.mjs');
   writeFileSync(file, `import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 const [verb, ...rest] = process.argv.slice(2), e = process.env, log = l => appendFileSync(e.FAKE_LOG, l + '\\n');
 if (verb === 'cancel') { log('cancel ' + rest[0]); process.exit(0); }
@@ -54,7 +54,30 @@ else {
   g(join(work, 'c'), 'add', '.'); g(join(work, 'c'), 'commit', '-q', '-m', 'work from the other machine');
   const made = g(join(work, 'c'), 'rev-parse', 'HEAD').trim();
   // unpushed: the push there is refused, and the agent names its commit; unnamed: the same, and it names none; none: no commit at all.
-  if (e.FAKE_MODE === 'unpushed') process.stdout.write('NOT PUSHED: the push hook refused the branch.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n');
+  // moved, clash and refused: another push moves the branch while the job works, with a commit to another file (moved, refused) or to
+  // the same file (clash). moved and clash push with the command the brief gives, as an agent there does; refused pushes with a bare
+  // git push, so the remote refuses it, and the job ends with exit 1.
+  const gitEnv = { ...e, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' };
+  if (['moved', 'clash', 'refused'].includes(e.FAKE_MODE)) {
+    const m = join(mkdtempSync(join(e.FAKE_TMP, 'mover-')), 'm');
+    g(e.FAKE_TMP, 'clone', '-q', '--branch', arg('--branch'), e.FAKE_ORIGIN, m);
+    writeFileSync(join(m, e.FAKE_MODE === 'clash' ? 'made-there.txt' : 'moved.txt'), 'pushed while the job ran\\n');
+    g(m, 'add', '.'); g(m, 'commit', '-q', '-m', 'a push while the job ran'); g(m, 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
+    const c = join(work, 'c');
+    if (e.FAKE_MODE === 'refused') {
+      try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n'); process.exit(1); }
+    }
+    const push = /Commit your work and push it with \`([^\`]+)\`/.exec(prompt)[1];
+    try { execFileSync('bash', ['-c', push], { cwd: c, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (x) {
+      if (!existsSync(join(c, '.git', 'rebase-merge')) && !existsSync(join(c, '.git', 'rebase-apply'))) { process.stderr.write(String(x.stderr)); process.exit(1); }
+      const theirs = g(c, 'rev-parse', 'origin/' + arg('--branch')).trim();
+      g(c, 'rebase', '--abort');
+      process.stdout.write('RESULT: ' + JSON.stringify({ status: 'failed', result: 'my commits conflict with the branch', conflict: 'made-there.txt, branch ' + arg('--branch') + ', mine ' + made + ', the branch ' + theirs }) + '\\n');
+      process.exit(0);
+    }
+    process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
+  } else if (e.FAKE_MODE === 'unpushed') process.stdout.write('NOT PUSHED: the push hook refused the branch.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n');
   else if (e.FAKE_MODE === 'unnamed') process.stdout.write('NOT PUSHED.\\nRESULT: {"status":"done","result":"added made-there.txt"}\\n');
   else if (e.FAKE_MODE === 'none') process.stdout.write('Main already holds it.\\nRESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
   else if (e.FAKE_MODE !== 'shots') {
@@ -284,26 +307,38 @@ test('a ticket branch on the remote that conflicts with a fresh worktree: the ea
   } finally { rig.done(); }
 });
 
-test('a ticket branch on the remote whose work conflicts with work of the worktree\'s own stops the step and merges nothing', async () => {
-  const w = world();
-  sh(w.repo, 'checkout', '-q', '-b', 'old');
-  writeFileSync(join(w.repo, 'a.txt'), 'the earlier run\n');
-  sh(w.repo, 'commit', '-q', '-am', 'an earlier run'); sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
-  sh(w.repo, 'checkout', '-q', 'main'); sh(w.repo, 'branch', '-q', '-D', 'old');
-  // A paused run left a local ticket branch with a commit only this machine has; the new worktree carries on from it.
-  sh(w.repo, 'checkout', '-q', '-b', 'of/T-1');
-  writeFileSync(join(w.repo, 'a.txt'), 'here only\n');
-  sh(w.repo, 'commit', '-q', '-am', 'work only here');
-  sh(w.repo, 'checkout', '-q', 'main');
-  const rig = agentRig(w, 'ok');
-  try {
-    const e = await rig.go().catch(x => x);
-    assert.match(String(e?.message), /parted, and their work conflicts/);
-    assert.equal(e.kind, 'fatal');
-    const dir = rig.agent.dir({ run: 'T-1#1' });
-    assert.equal(sh(dir, 'status', '--porcelain').trim(), '', 'the merge was undone');
-    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'here only\n', 'the worktree keeps its own work');
-  } finally { rig.done(); }
+// Replays a run record: a run on the other machine pushed its work to the ticket branch and was stopped; a later run here started
+// again from fresh main, made commits of its own and was stopped before it pushed them. The next run, placed there, held both, the
+// two conflict, and the step broke 4 times with "have parted, and their work conflicts". The newer work goes on, the other is kept.
+test('a ticket branch on the remote whose work conflicts with work of the worktree\'s own: the newer work goes on, the other is kept, and the run ends with no question', async () => {
+  for (const newer of ['worktree', 'remote']) {
+    const w = world();
+    const at = (s, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd: w.repo, encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: `${s} +0000`, GIT_AUTHOR_DATE: `${s} +0000` } });
+    sh(w.repo, 'checkout', '-q', '-b', 'old');
+    writeFileSync(join(w.repo, 'a.txt'), 'the earlier run\n');
+    at(newer === 'worktree' ? 1_800_000_000 : 1_800_009_000, 'commit', '-q', '-am', 'the run there');
+    sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+    sh(w.repo, 'checkout', '-q', 'main'); sh(w.repo, 'branch', '-q', '-D', 'old');
+    // A stopped run left a local ticket branch with commits only this machine has; the new worktree carries on from it.
+    sh(w.repo, 'checkout', '-q', '-b', 'of/T-1');
+    writeFileSync(join(w.repo, 'a.txt'), 'here only\n');
+    at(1_800_005_000, 'commit', '-q', '-am', 'work only here');
+    sh(w.repo, 'checkout', '-q', 'main');
+    const there = sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim(), here = sh(w.repo, 'rev-parse', 'of/T-1').trim();
+    const rig = agentRig(w, 'ok');
+    try {
+      const out = await rig.go();
+      assert.equal(out.status, 'done', `${newer}: the run ends done`);
+      assert.equal(out.blocked, undefined, `${newer}: and asks the owner nothing`);
+      const dir = rig.agent.dir({ run: 'T-1#1' });
+      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), newer === 'worktree' ? 'here only\n' : 'the earlier run\n', `${newer}: the newer work goes on`);
+      assert.ok(existsSync(join(dir, 'made-there.txt')), `${newer}: the work made there came back`);
+      assert.equal(sh(dir, 'status', '--porcelain').trim(), '', `${newer}: no merge is left half done`);
+      assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim());
+      const kept = newer === 'worktree' ? there : here;
+      assert.equal(sh(w.repo, 'rev-parse', `refs/parted/of/T-1/${kept.slice(0, 12)}`).trim(), kept, `${newer}: the other side's work is kept`);
+    } finally { rig.done(); }
+  }
 });
 
 test('a commit the other machine could not push: the step fails with the reason, and nothing closes it as already on main', async () => {
@@ -501,5 +536,51 @@ test('a job that fails there is a fault that waits, and the place is kept', asyn
     assert.equal(e.kind, 'transient');
     assert.equal(e.remote, undefined);
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote');
+  } finally { rig.done(); }
+});
+
+test('a branch that moved while the job ran: the job\'s commits land on top of it, and the commit already there stays', async () => {
+  const w = world(), rig = agentRig(w, 'moved');
+  try {
+    const out = await rig.go();
+    assert.equal(out.status, 'done', out.result);
+    const dir = rig.agent.dir({ run: 'T-1#1' });
+    assert.ok(existsSync(join(dir, 'made-there.txt')), 'the job\'s commit is in the run worktree');
+    assert.ok(existsSync(join(dir, 'moved.txt')), 'the commit that moved the branch is kept');
+    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', `refs/heads/${out.branch}`).trim());
+    assert.deepEqual(sh(dir, 'log', '--format=%s', '-2').trim().split('\n'), ['work from the other machine', 'a push while the job ran'], 'the job\'s commit sits on top of the moved branch');
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote');
+  } finally { rig.done(); }
+});
+
+test('a push the remote refused because the branch moved is a fault of that ticket alone, and it names the branch and both commits', async () => {
+  const w = world(), rig = agentRig(w, 'refused');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient', e.message);
+    assert.equal(e.remote, true, 'no outage of either machine');
+    assert.equal(e.pushRefused, true);
+    const tip = sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim();
+    assert.match(e.message, new RegExp(`branch of/T-1 was refused: the branch moved to ${tip.slice(0, 12)}`));
+    assert.match(e.message, /its commit [0-9a-f]{12} is not on it/);
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the run keeps its place');
+  } finally { rig.done(); }
+});
+
+test('commits that conflict with the moved branch send the run back to its build here with the conflict named, not to the same job', async () => {
+  const w = world(), rig = agentRig(w, 'clash');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'fatal', e.message);
+    assert.equal(e.remote, undefined);
+    assert.match(e.sendBack, /branch of\/T-1 moved while it ran/);
+    assert.match(e.sendBack, /The conflict: made-there\.txt, branch of\/T-1, mine [0-9a-f]{40}, the branch [0-9a-f]{40}/);
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), null, 'the build runs here next');
+    const dir = rig.agent.dir({ run: 'T-1#1' });
+    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim(), 'the worktree holds the moved branch');
+    const out = await rig.go();
+    assert.equal(out.result, 'ran here');
+    assert.deepEqual(rig.here, ['claude'], 'the build ran on this machine');
+    assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the same job did not run there again');
   } finally { rig.done(); }
 });
