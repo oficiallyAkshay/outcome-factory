@@ -1,0 +1,1 @@
+Remote slots: a build on the other machine whose commit did not reach the remote fails with the reason. Before, its run was closed as done with "main already held the work". The agent there names its last commit in its RESULT line, and the engine checks that the branch it fetches back holds it.
