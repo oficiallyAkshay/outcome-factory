@@ -99,7 +99,9 @@ export async function askChildFindings(db, adapters, rules, outcome) {
 // for it ("filed as X-12"), or says nothing is left, is no undone part. A sentence that only points to the `leftOut` list ("so they
 // are in leftOut") is no part of its own when the list has entries: the entries are the parts (live, 2026-12-22: such a sentence was
 // filed as a ticket whose Done when named no work that can be built).
-const UNDONE = /\b(?:not (?:yet )?(?:done|built|met|finished|covered|made)(?: (?:in|during) this run| here| yet)?|left (?:out|undone|open)|still open)\s*:\s*/gi;
+// A label a report only quotes (a "Not built:" sentence) names no part: the closing quote follows its colon (live, 2026-12-22: a
+// report that said how such a sentence is read was sent back to build that sentence).
+const UNDONE = /\b(?:not (?:yet )?(?:done|built|met|finished|covered|made)(?: (?:in|during) this run| here| yet)?|left (?:out|undone|open)|still open)\s*:(?!["'`])\s*/gi;
 const NONE = /^(?:nothing|none|n\/a|-)\b/i, FILED = /\bfiled (?:as|in|on|under)\s+[A-Z][A-Z0-9]*-\d+\b/;
 const POINTS = /\b(?:in|see|under|on) (?:the |its )?["'`]?left\s?out["'`]?(?: list)?(?=[\s.,;)]|$)/i;
 const sentenceOf = s => (/^([\s\S]*?\.)(?=\s+[A-Z(]|$)/.exec(s)?.[1] ?? s).replace(/\.$/, '').replace(/\s+/g, ' ').trim();

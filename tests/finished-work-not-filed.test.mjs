@@ -89,3 +89,11 @@ test('a "Not built:" sentence that points to leftOut files no ticket of its own:
   assert.match(kids[0].title, /ask the 3 sites/);
   assert.ok(!kids.some(t => /still gave none/.test(`${t.title} ${t.body}`)), 'the sentence is filed nowhere');
 });
+
+test('a label a report only quotes names no undone part', () => {
+  const said = result => undoneParts({ status: 'done', result });
+  assert.deepEqual(said(`A 'Not built:' sentence that only points to leftOut is no part of its own when leftOut has entries; the entries are filed.`), []);
+  assert.deepEqual(said('A "Still open:" list is read after a list of finished work. A `Left out:` label is read too.'), []);
+  // A real label whose part opens with a quoted word is still a part.
+  assert.deepEqual(said('Not built: "Export now" on the small screen.'), ['"Export now" on the small screen']);
+});
