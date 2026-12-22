@@ -124,7 +124,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // The worktree and the ticket branch on the remote hold the same commit: what the other machine pushed comes in (fast-forward
   // only), and with `push` what only this machine has goes out. Histories that parted (an earlier run's branch left on the remote,
   // and a worktree that started again from fresh main): a remote copy whose merge would change nothing (main took it as a squash)
-  // is stale and is replaced, only while it still holds that tip; one with work the worktree lacks is merged in. Only a merge conflict stops the step.
+  // is stale and is replaced, only while it still holds that tip; one with work the worktree lacks is merged in. A merge that conflicts
+  // takes the remote copy when the worktree holds no work of its own; only a conflict with work of the worktree's own stops the step.
   // A pictures commit on top (./remote.mjs picturesCommit) is lifted off: its pictures come into the worktree, hidden from git, the
   // worktree follows the commit before it, and the branch on the remote goes back there (only while it still holds that commit).
   async function farSync(dir, branch, { push = false } = {}) {
@@ -150,9 +151,14 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         const merged = await farGit(dir, 'merge', '--no-edit', '-q', tip).then(() => true, () => false);
         if (!merged) {
           await farGit(dir, 'merge', '--abort').catch(() => {});
-          throw Object.assign(new Error(`the branch ${branch} on ${at} and the run's worktree have parted, and their work conflicts; nothing is merged`), { kind: 'fatal' });
-        }
-        if (push && !lease) await farGit(dir, 'push', '-q', at, `HEAD:refs/heads/${branch}`);
+          // A worktree with no commit the remote lacks and no edits (it started again from fresh main) loses nothing when it takes the
+          // remote copy: the earlier run's work goes on, and its conflict with main is left for the agent, as a local branch's is
+          // (./worktree.mjs open). Only a worktree with work of its own stops the step.
+          const own = String(await farGit(dir, 'rev-list', '-n', '1', 'HEAD', '--not', `--remotes=${at}`).catch(() => 'unknown')).trim()
+            || String(await farGit(dir, 'status', '--porcelain', '--untracked-files=no')).trim();
+          if (own) throw Object.assign(new Error(`the branch ${branch} on ${at} and the run's worktree have parted, and their work conflicts; nothing is merged`), { kind: 'fatal' });
+          await farGit(dir, 'reset', '-q', '--hard', tip);
+        } else if (push && !lease) await farGit(dir, 'push', '-q', at, `HEAD:refs/heads/${branch}`);
       }
     }
     if (lease) await farGit(dir, 'push', '-q', `--force-with-lease=refs/heads/${branch}:${lease}`, at, `HEAD:refs/heads/${branch}`);
