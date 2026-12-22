@@ -351,6 +351,14 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
                 const edits = saved ? `the edits it had not committed ${Math.round(saveLead(e.minutes) / 60)} minutes before the stop are in this worktree, ${saved.edits ? 'with no commit' : 'in the commit it made after them'}` : 'edits it had not committed are lost with its checkout there';
                 e.message = `the job on the other machine was stopped at its limit of ${e.minutes} minutes. ${away.bare ? 'It works in no branch of its own, so nothing of it is kept' : `${n ? `${n} commit${n === 1 ? '' : 's'} of it ${n === 1 ? 'is' : 'are'} on the branch ${away.branch} and in this worktree` : `It left no commit on the branch ${away.branch}`}; ${edits}`}. The next try runs on this machine. ${e.message}`;
               }
+              // The command settled the job (exit 5: it may have run there, so it is never sent again): every later try there gets the
+              // same refusal at once (live, 2026-12-22, the Poolshark command). The next try runs here, from what the worktree holds.
+              if (e?.settled && !e.limitHit) {
+                stayHere(db, runId);
+                if (ticket?.id) db.kv(`${HERE}${ticket.id}`, `its job runner settled its job there and will not run it again (${String(e.message).slice(0, 300)})`.slice(0, 500));
+                e.retryAt = db.now();
+                e.message = `the job runner settled the job on the other machine and will not run it again: ${e.message}. The next try runs on this machine.`;
+              }
               if (stopped) cellStopped(db, runId, 'its job was stopped here and may still run there');
               throw e;
             }
