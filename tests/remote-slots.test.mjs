@@ -16,7 +16,7 @@ const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.
 const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return ok(); };
 
 // A job runner with the shape the engine asks for. FAKE_MODE: ok (works in a clone of FAKE_ORIGIN and pushes the branch),
-// busy (exit 3, nothing taken), fail (exit 1), hang (takes the job and never answers). `cancel <id>` writes FAKE_LOG.
+// unpushed, unnamed and none (it does not push: see below), busy (exit 3, nothing taken), fail (exit 1), hang (takes the job and never answers). `cancel <id>` writes FAKE_LOG.
 function fakeRunner(dir) {
   const file = join(dir, 'runner.mjs');
   writeFileSync(file, `import { execFileSync } from 'node:child_process';
@@ -37,8 +37,16 @@ else {
   const work = mkdtempSync(join(e.FAKE_TMP, 'far-'));
   g(work, 'clone', '-q', '--branch', arg('--branch'), e.FAKE_ORIGIN, 'c');
   writeFileSync(join(work, 'c', 'made-there.txt'), 'built on the other machine ' + Date.now() + '\\n');
-  g(join(work, 'c'), 'add', '.'); g(join(work, 'c'), 'commit', '-q', '-m', 'work from the other machine'); g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
-  process.stdout.write('I added the file.\\nRESULT: {"status":"done","result":"added made-there.txt"}\\n');
+  g(join(work, 'c'), 'add', '.'); g(join(work, 'c'), 'commit', '-q', '-m', 'work from the other machine');
+  const made = g(join(work, 'c'), 'rev-parse', 'HEAD').trim();
+  // unpushed: the push there is refused, and the agent names its commit; unnamed: the same, and it names none; none: no commit at all.
+  if (e.FAKE_MODE === 'unpushed') process.stdout.write('NOT PUSHED: the push hook refused the branch.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n');
+  else if (e.FAKE_MODE === 'unnamed') process.stdout.write('NOT PUSHED.\\nRESULT: {"status":"done","result":"added made-there.txt"}\\n');
+  else if (e.FAKE_MODE === 'none') process.stdout.write('Main already holds it.\\nRESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
+  else {
+    g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
+    process.stdout.write('I added the file.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n');
+  }
 }
 `);
   return [process.execPath, file];
@@ -159,6 +167,32 @@ test('a run placed there: the ticket branch goes out first, the step runs throug
     assert.equal(JSON.parse(w.said()[0].slice(4)).repo, 'origin', 'the repository is named by the last part of its remote address');
     assert.equal(realpathSync(JSON.parse(w.said()[0].slice(4)).cwd), realpathSync(dir), 'the command starts in the run worktree');
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the run keeps its place for its next step');
+  } finally { rig.done(); }
+});
+
+test('a commit the other machine could not push: the step fails with the reason, and nothing closes it as already on main', async () => {
+  for (const mode of ['unpushed', 'unnamed']) {
+    const w = world(), rig = agentRig(w, mode);
+    try {
+      const e = await rig.go().catch(x => x);
+      assert.ok(e instanceof Error, `${mode}: the step does not end done`);
+      assert.equal(e.kind, 'fatal');
+      assert.equal(e.final, true, 'no retry: the same push is refused again there');
+      assert.match(e.failed.reason, /did not reach|named no commit/);
+      assert.ok(e.failed.tried && e.failed.suggestion, 'the owner reads what was tried and what to do');
+      if (mode === 'unpushed') assert.match(e.message, /[0-9a-f]{12}/, 'the commit the other machine kept is named');
+      assert.ok(!existsSync(join(rig.agent.dir({ run: 'T-1#1' }), 'made-there.txt')), 'the worktree holds no work, so no later step may call it on main');
+      assert.equal(JSON.parse(w.said()[0].slice(4)).told, true, 'the agent there was told to push and name its commit');
+    } finally { rig.done(); }
+  }
+});
+
+test('a job there that made no commit and says so ends done: the branch did not move and nothing was left there', async () => {
+  const w = world(), rig = agentRig(w, 'none');
+  try {
+    const out = await rig.go();
+    assert.equal(out.status, 'done');
+    assert.equal(out.commit, null);
   } finally { rig.done(); }
 });
 
