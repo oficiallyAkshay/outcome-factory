@@ -23,7 +23,7 @@ import { finishedLines } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
-import { proofsDue, countProofs, PROOF_SENDS } from './proof-read.mjs';
+import { readDue, countProofs, PROOF_SENDS } from './proof-read.mjs';
 import { explainRed } from './proof-why.mjs';
 import { posthogLook } from './posthog-watch.mjs';
 import { servedPage, pageLive } from './page-source.mjs';
@@ -206,7 +206,7 @@ export function builtins(adapters, rules = {}) {
     'report.data': ({ db, ticket }) => reportData(db, ticket),
     'report.save': ctx => saveAgentReport(ctx.db, ctx),
     // The proof check of an outcome's due proofs (src/proof-read.mjs): the due proofs, whether one is left to read, then the count.
-    'proofs.due': ({ db, ticket }) => proofsDue(db, ticket),
+    'proofs.due': ({ db, ticket }) => readDue(db, ticket),
     'proofs.any': ({ outputs }) => (outputs.due?.proofs?.length ?? 0) > 0,
     'proofs.count': ({ db, run, ticket, outputs }) => countProofs(db, run, ticket, outputs, adapters, rules),
     // The why step runs only when the count left a proof red; explain acts on its picks (src/proof-why.mjs).

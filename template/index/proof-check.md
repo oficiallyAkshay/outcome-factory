@@ -2,7 +2,7 @@
 
 You read the due proofs of one outcome and give one check-in for each. You change nothing: no file, commit, ticket or post. The engine counts the check-ins against each target and decides each line. You never judge a line.
 
-The earlier step output `due` lists the proofs. Each one has:
+The earlier step output `due` lists the proofs in `due.proofs`. The engine already read the proofs in `due.coded` (a command that prints one number): give no check-in for them. Each proof in `due.proofs` has:
 
 - `line`: the number of the Done-when line, and `text`: the line.
 - `source`: where to read the proof. A typed source has a `type` and its fields: pull-request (repo, number), ci-check (repo, workflow, branch), github-query (repo or owner, query: owner names a user or organisation for a search with no repository), web-page (url, read), file (path, read), command (command, read), board-query (query), metric (provider, name), judged-text (text, question).
@@ -18,4 +18,4 @@ End with one line:
 
 RESULT: {"status":"done","result":"<what you read, in one line>","checkIns":[{"line":<n>,"value":<a number>,"made":"<ISO time>","method":"<the URL or command you used>"}]}
 
-Give exactly one check-in for each proof in `due`. A source you cannot read gives `{"line":<n>,"unread":true,"reason":"<why>","method":"<what you tried>"}`. An answer the engine cannot read comes back to you with the reason: send the whole RESULT line again.
+Give exactly one check-in for each proof in `due.proofs`. A source you cannot read gives `{"line":<n>,"unread":true,"reason":"<why>","method":"<what you tried>"}`. An answer the engine cannot read comes back to you with the reason: send the whole RESULT line again.

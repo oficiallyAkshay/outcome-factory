@@ -12,6 +12,7 @@ import { planErrors } from '../src/filing.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { proofsFaults, writeProofs } from '../src/proof-write.mjs';
 import { PROOF_ASK, proofFaults, proofChanges } from '../src/proof-typed.mjs';
+import { byCode } from '../src/proof-read.mjs';
 import { checkPlan } from '../src/filing-door.mjs';
 import { draftProblems } from '../scripts/check-filing.mjs';
 import { shapeFaults } from '../src/watch.mjs';
@@ -106,6 +107,18 @@ test('the one prompt text asks for a typed proof, with one check-in by default a
   assert.equal(example.window, null);
   assert.deepEqual(proofFaults(example), []);
   assert.doesNotMatch(PROOF_ASK, /3 days|every 6 hours/);
+});
+
+test('the one prompt text asks for a live limit as a command proof read every 10 minutes or faster, which code reads', () => {
+  const rule = /A proof that watches a live limit \(free disk, memory, CPU[^]*?costs nothing\./.exec(PROOF_ASK)?.[0];
+  assert.ok(rule, 'the planner and the review get the live-limit rule');
+  assert.match(rule, /command source whose command prints only that number/);
+  const clock = JSON.parse(/(\{"type":"clock"[^}]*\})/.exec(rule)[1]);
+  assert.ok(clock.unit === 'minutes' && clock.every <= 10, 'its clock is every 10 minutes or faster');
+  const proof = { target: { comparison: '>=', number: 10, unit: 'percent' }, window: { count: 1, unit: 'days', reason: 'free disk must keep holding' }, trigger: clock,
+    source: { type: 'command', command: 'free-disk-percent', read: 'the number' }, readOn: 'engine Mac' };
+  assert.deepEqual(proofFaults(proof, { machines: ['engine Mac', ...machines] }), [], 'such a proof is valid');
+  assert.ok(byCode(proof), 'and the proof check reads it by code, with no model');
 });
 
 test('an outcome a review files gets its typed proofs on its lines through the one writer', async () => {

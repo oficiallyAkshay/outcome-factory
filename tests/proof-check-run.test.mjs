@@ -23,10 +23,10 @@ const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never
 const proof = session => ({ sessionId: session, turns: 2 });
 
 // Open outcomes (each with both proof lines, every line's build ticket done), and an agent whose answer `answer` gives.
-function world({ ids = ['G'], slots = 2, answer, hold = false, proofs = PROOFS } = {}) {
+function world({ ids = ['G'], slots = 2, answer, hold = false, proofs = PROOFS, lines = LINES } = {}) {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
-  for (const id of ids) { db.upsertTicket({ id, source: 's', job: 'review', intent: 'open', title: `Goal ${id}`, body: LINES }); proofs.forEach((p, i) => db.setTypedProof(id, i + 1, p)); filed(db, id); }
+  for (const id of ids) { db.upsertTicket({ id, source: 's', job: 'review', intent: 'open', title: `Goal ${id}`, body: lines }); proofs.forEach((p, i) => db.setTypedProof(id, i + 1, p)); filed(db, id); }
   const calls = [], waiting = [];
   const adapters = { tracker: local({ db }) };
   adapters.agent = {
@@ -211,4 +211,56 @@ test('a check that read a judged proof\'s old question is kept as history and ne
   assert.notEqual(db.lines('G')[0].mark.state, 'met', 'an answer to the old question does not meet the new one');
   assert.deepEqual(r.met, []);
   assert.equal(lookMethod(db, 'G', db.lines('G')[0]), null, 'the old question\'s method is not kept for the new one');
+});
+
+// A live limit (owner ticket, 2026-12-22: free disk fell under its floor and the hourly model read would have seen it hours late):
+// a command proof with a number target, read on the engine's own Mac, is run and read by the engine's code, with no model session.
+const FREE_DISK = (command, more = {}) => typedProof({ target: { comparison: '>=', number: 10, unit: 'percent' }, trigger: { type: 'clock', every: 5, unit: 'minutes' },
+  source: { type: 'command', command, read: 'the free disk percent' }, readOn: 'engine Mac', ...more });
+
+test('a due command proof with a number target is run and read by code: no model session, and its line is decided', async () => {
+  const w = world({ answer: () => { throw new Error('no model read'); }, proofs: [FREE_DISK("printf '42%%\\n'"), FREE_DISK('printf 3')] });
+  await w.pass();
+  w.clock.now = T0 + 5 * MIN;
+  await w.pass();
+  assert.equal(checks(w.db).length, 1, 'one proof check run');
+  assert.deepEqual(w.calls, [], 'no model session read the proofs');
+  assert.equal(w.db.checkIns('G', 1)[0].value, 42, 'the number the command printed, with its percent sign');
+  assert.equal(w.db.checkIns('G', 2)[0].value, 3);
+  assert.equal(w.db.lines('G')[0].state, 'met', '42 percent free meets "at least 10 percent": the line is met');
+  assert.notEqual(w.db.lines('G')[1].mark.state, 'met', '3 percent free does not');
+  assert.equal(lookMethod(w.db, 'G', w.db.lines('G')[0]), "printf '42%%\\n'", 'the command is kept as the method');
+  assert.deepEqual(dueProofs(w.db), [], 'the check ended');
+});
+
+test('the model reads only what code cannot: another source, another machine, or an output that is not one number', async () => {
+  const web = typedProof({ trigger: { type: 'clock', every: 5, unit: 'minutes' } });
+  const proofs = [FREE_DISK('printf 50'), web, FREE_DISK('printf 50', { readOn: 'build Mac' }), FREE_DISK("printf 'Use: 50 percent'")];
+  const w = world({ answer: read({ 2: 1, 3: 60, 4: 50 }), proofs, lines: '## Done when\n- Disk here\n- Reads\n- Disk there\n- Disk in words' });
+  await w.pass();
+  w.clock.now = T0 + 5 * MIN;
+  await w.pass();
+  assert.equal(w.calls.length, 1, 'one model session');
+  assert.deepEqual(w.calls[0].outputs.due.proofs.map(p => p.line), [2, 3, 4], 'it gets only the proofs code did not read');
+  assert.deepEqual([1, 2, 3, 4].map(n => w.db.checkIns('G', n)[0]?.value), [50, 1, 60, 50], 'every due proof has its check-in');
+});
+
+test('a live limit that breaks after it held: code reads it, and a model runs only for the why step', async () => {
+  const held = FREE_DISK('cat "$FREE_FILE"', { window: { count: 1, unit: 'days', reason: 'free disk must keep holding' } });
+  process.env.FREE_FILE = new URL('./fixtures/free-disk.txt', import.meta.url).pathname;
+  const { writeFileSync, rmSync } = await import('node:fs');
+  writeFileSync(process.env.FREE_FILE, '40\n');
+  try {
+    const w = world({ answer: a => (a.step.id === 'why' ? { why: [{ line: 1, pick: 'not-yet', reason: 'a large download fills it' }] } : { checkIns: [] }), proofs: [held] });
+    await w.pass();
+    w.clock.now = T0 + 5 * MIN;
+    await w.pass();
+    assert.deepEqual(w.calls, [], 'the first read is code only');
+    writeFileSync(process.env.FREE_FILE, '6\n');
+    w.clock.now = T0 + 10 * MIN;
+    await w.pass();
+    assert.deepEqual(w.db.checkIns('G', 1).map(c => c.value), [40, 6], 'read every 5 minutes by code');
+    assert.deepEqual(w.calls.map(a => a.step.id), ['why'], 'the only model session is the why step');
+    assert.deepEqual(w.calls[0].outputs.count.red.map(r => r.line), [1]);
+  } finally { rmSync(process.env.FREE_FILE, { force: true }); delete process.env.FREE_FILE; }
 });
