@@ -11,7 +11,7 @@ import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
-import { placeRun } from './place.mjs';
+import { placeRun, roomHere, cells } from './place.mjs';
 import { burstTick, FAR } from './burst.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
@@ -365,6 +365,24 @@ export function createController(db, cfg) {
     return free < minFreeGb * 2 ** 30 ? `low disk: ${(free / 2 ** 30).toFixed(1)} GB free` : null;
   }
 
+  // With remote slots on, a run that goes on here back into work takes a local cell only while one is free (src/place.mjs roomHere);
+  // otherwise it keeps its state and goes on before any new pick, since resumes come first in a tick. `step` is the step it goes on
+  // at: a run that only re-checks a wait holds no cell. The wait is logged once, and each resume says where it went.
+  const cellsOf = () => ({ remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total });
+  const noCell = new Set();
+  function localCell(r, step) {
+    const at = cellsOf();
+    if (!at.remote || !resumesIntoWork(db, r, step) || roomHere(db, r, at)) { noCell.delete(r.id); return true; }
+    if (!noCell.has(r.id)) { noCell.add(r.id); log(`${r.id} waits for a free local cell: ${cells(db).local.length} of ${Math.max(0, at.total - at.remote.slots)} in use`); }
+    return false;
+  }
+  function saidResume(r, from) {
+    const at = cellsOf();
+    if (!at.remote) return;
+    const c = cells(db);
+    log(`${r.id} resumes from ${from} ${c.remote.some(x => x.id === r.id) ? 'remote' : 'local'}: ${c.local.length} of ${Math.max(0, at.total - at.remote.slots)} local cells, ${c.remote.length} of ${at.remote.slots} remote`);
+  }
+
   // May this ticket's work move now (router.mayMove)? One question for the resume of a waiting run and the stop of a running one.
   // A closed ticket still finishes a waiting run, and a running one that has a pull request. Behind a stop sign only a run whose
   // pull request waits to merge (its merge was asked for) goes on; any other run stops and keeps its commits.
@@ -587,6 +605,7 @@ export function createController(db, cfg) {
         if (h.child && r.state === 'running' && r.claim_until < db.now() - ttl) { log(`${r.id} job wedged: killed`); signal(h.child, 'SIGKILL', true); }
         continue;
       }
+      if (r.state === 'interrupted' && !localCell(r, db.runSteps(r.id).filter(s => s.state === 'running').at(-1) ?? null)) continue;
       const took = r.state === 'interrupted'
         ? db.moveRun(r.id, ['interrupted'], 'running', { claimUntil: db.now() + ttl, owner })
         : db.claim(r.id, { owner, ttl });
@@ -594,7 +613,7 @@ export function createController(db, cfg) {
       // The job of an earlier engine process (after a handoff or a restart) may still be alive and writing in the
       // worktree: its group stops before the new job starts.
       if (r.state === 'running' && reapJob(r)) log(`${r.id} earlier job killed on takeover`);
-      if (r.state === 'interrupted') db.interruptSteps(r.id);
+      if (r.state === 'interrupted') { db.interruptSteps(r.id); saidResume(r, 'interrupted'); }
       launch(r.id); started++;
     }
     // A waiting run resumes only when what it waits for came: its retry time, an answer, or an event its wait names on its
@@ -630,9 +649,10 @@ export function createController(db, cfg) {
       // A run whose job the other machine did not take has no place (adapters/agent/cli.mjs): it is placed again, there or in a
       // free local cell, and waits while neither has room.
       const again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, db.ticket(r.ticket) ?? { id: r.ticket }, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total }) : 'kept';
-      if (!again) continue;
+      if (!again || (again === 'kept' && !localCell(r, held))) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
       if (again === 'remote') { db.kv(`${PLACE}${r.id}`, 'remote'); if (adapters.agent?.burst) db.kv(`${FAR}${r.id}`, 1); }
+      saidResume(r, 'waiting');
       launch(r.id); started++;
     }
     const known = new Set(db.alarms().filter(a => a.key.startsWith('stuck:')).map(a => a.key));

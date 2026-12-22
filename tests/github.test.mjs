@@ -99,6 +99,26 @@ test('armMerge answers each recorded gh refusal the way the merged wait expects'
   }
 });
 
+test('a branch GitHub cannot rebase merges by squash where the repository allows it', async () => {
+  const { g, calls } = gh([['--rebase', GH.noRebase()]]);
+  assert.equal(await g.armMerge(3, 'rebase'), 'armed');
+  assert.ok(calls.includes('gh pr merge 3 --auto --squash --match-head-commit abc --subject Pull request #3 --body  --repo o/r'), calls.join('\n'));
+});
+
+test('a branch GitHub cannot rebase, where no squash is allowed, is refused for its own ticket: never a short fault', async () => {
+  const { classify } = await import('../src/error-kind.mjs');
+  const flags = ['api repos/o/r', { allow_squash_merge: false, allow_rebase_merge: true, allow_merge_commit: true }];
+  const own = e => e.noRebase && e.kind === 'refused' && classify(e) === 'refused' && /can't be rebased/.test(e.message);
+  const arm = gh([flags, ['--rebase', GH.noRebase()]]);
+  await assert.rejects(arm.g.armMerge(3), own);
+  assert.ok(!arm.calls.some(c => c.includes('--squash') || c.includes('--merge ')), 'no other method: the build makes the branch one commit');
+  const now = gh([flags, ['mergeStateStatus', { mergeStateStatus: 'CLEAN' }], ['--rebase', GH.noRebase()]]);
+  await assert.rejects(now.g.mergeIfReady(3), own);
+  // A ruleset that refuses the squash leaves the rebase refusal standing.
+  const rules = gh([['--rebase', GH.noRebase()], ['--squash', GH.squashRefused()]]);
+  await assert.rejects(rules.g.armMerge(3, 'rebase'), own);
+});
+
 test('armMerge stops with the full gh text when the error is one it does not know', async () => {
   const text = 'gh exited 1: GraphQL: Something GitHub worded newly (mergePullRequest)';
   const { g } = gh([['pr merge', new Error(text)]]);

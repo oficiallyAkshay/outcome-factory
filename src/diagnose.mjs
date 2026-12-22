@@ -5,6 +5,8 @@
 //    waits on it. No question.
 //  - rebase: the pull request branch cannot be brought up to date, or still conflicts after its resolve rounds. The fix is known: the build is sent back
 //    once with the rebase and the cause named. A repeat is an engine cause.
+//  - rebase, too: GitHub cannot rebase-merge the branch (it holds a merge commit) and the repository allows no squash merge. The build
+//    is sent back once to make the branch one commit on top of main. A repeat asks the owner, with the cause named.
 //  - engine, too: a pull request's checks that still fail after the build's fix rounds, each sent with the failing log (OSS-3372:
 //    the answer to a failed check is always to retry, never "Try again or drop it").
 //  - engine, too: a private word the build kept after its send-backs (src/questions.mjs cleared): a private word never goes out.
@@ -18,24 +20,52 @@ import { planWait, applyMove } from './wait-link.mjs';
 import { inNoStream } from './router.mjs';
 import { WORD_TRIES, WORDS_KEPT } from './questions.mjs';
 import { ended, isOpenOutcome } from './board-facts.mjs';
+import { NO_REBASE_TEXT } from './error-kind.mjs';
 
 // A branch the host cannot bring up to date, or a pull request that still conflicts after its resolve rounds (src/runner.mjs CONFLICT_ROUNDS).
 const UPDATE_CONFLICT = /cannot update (?:the )?(?:pr|pull request) branch due to conflicts|^merge conflict on pull request \d+/i;
 const SENT_BACK = /^([a-z][\w-]*):(.+)$/;
+// The key of the one send-back a run gets for a branch GitHub cannot rebase, whichever merge step (arm or wait) met the refusal.
+export const noRebaseKey = run => `diagnosed:${run}:no-rebase`;
 const CHECKS_FAILED = /^checks failed on pull request \d+/i;
 const WORDS_KEPT_ERROR = `outbound screen refused: ${WORDS_KEPT}`;
 
-// The send-backs that may be given once (refuse keys `<kind>:<run>:<sid>`) and the redo instructions of this run, in the order given.
+// Each "Try again" of the owner on a step opens a fresh allowance of its once-only send-backs: their keys take the try's tag
+// (`<kind>:<run>:<sid>~try<n>`). Before, a retried build found the send-back used and stopped at once, told nothing.
+const RETRY = 'retry:';
+export const retryTag = (db, ticket, run, sid) => {
+  const n = db.keyed(`${RETRY}${run}:${sid}:`).filter(x => x.ticket === ticket).length; // an instruction, or a note when the try went back to this step
+  return n ? `~try${n}` : '';
+};
+
+// The send-backs that may be given once in this try (refuse keys `<kind>:<run>:<sid><tag>`) and the redo instructions of this run, in the order given.
 function record(db, ticket, run, sid) {
-  const given = db.entries(ticket, 'instruction');
+  const given = db.entries(ticket, 'instruction'), at = `${run}:${sid}${retryTag(db, ticket, run, sid)}`;
   const once = [], redos = [];
   given.forEach((x, i) => {
     const m = SENT_BACK.exec(x.key ?? '');
-    if (!m || ['g', 'answer', 'changed'].includes(m[1])) return;
+    if (!m || ['g', 'answer', 'changed', 'retry'].includes(m[1])) return;
     if (m[1] === 'redo' && m[2].startsWith(`${run}:`)) redos.push({ at: i, text: String(x.body?.text ?? '') });
-    else if (m[2] === `${run}:${sid}`) once.push({ at: i, kind: m[1] });
+    else if (m[2] === at || m[2].startsWith(`${at}:`)) once.push({ at: i, kind: m[1], text: String(x.body?.text ?? ''), exact: m[2] === at });
   });
   return { once, redos };
+}
+
+// The fault of a step that ended with an answer of the wrong shape after its send-back, in plain words, for the owner's question.
+export function shapeCause(db, { ticket, run, sid, error, shape }) {
+  if (!shape) return null;
+  const last = record(db, ticket, run, sid).once.at(-1);
+  const fault = String(error ?? '').replace(/^blocked: /, '').slice(0, 300);
+  return last ? `The agent was sent back once to fix this, and its answer still had the fault: ${fault}` : `The agent's answer had the wrong shape: ${fault}`;
+}
+
+// What a step told again by the owner's "Try again" must know: the fault of its last try and, for a once-only send-back, what that
+// send-back asked the RESULT to hold. The instruction is also the try's mark (retryTag).
+export function retryInstruction(db, { ticket, run, sid, failure, where }) {
+  const last = failure.shape ? record(db, ticket, run, sid).once.at(-1) : null;
+  const text = [`The owner answered "Try again". Your last try of this step ended with this fault: ${String(failure.error ?? '').slice(0, 1500)}`,
+    last && `The engine sent your answer back once with this instruction, and it still had the fault. Do what it says before you end, or the step stops again: ${last.text.slice(0, 4000)}`].filter(Boolean).join('\n');
+  db.addEntry({ ticket, kind: 'instruction', key: `${RETRY}${run}:${sid}:${where.ticket}:${where.round}`, body: { text } });
 }
 
 // The cause of a failed step, read from the run's record: { where, kind, cause } or null when none is found.
@@ -45,7 +75,7 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
   if (cls && cls !== 'other') return { where: 'owner', kind: cls, cause: `This is in the ${cls} class, which only you decide. ${text.slice(0, 300)}` };
   if (shape) {
     const { once, redos } = record(db, ticket, run, sid);
-    const first = once[0], redo = first && redos.find(r => r.at > first.at);
+    const first = once.find(x => x.exact), redo = first && redos.find(r => r.at > first.at);
     if (redo) {
       const step = sid.split('/').at(-1);
       const screens = db.runInputs(run).filter(i => i.step === step && i.role === 'screens').length;
@@ -59,6 +89,12 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
     return { where: 'engine', kind: 'checks-failed', cause: `The pull request's checks ${why}: ${text.slice(0, 300)}. The build does not get its branch to green checks.` };
   }
   if (text.startsWith(WORDS_KEPT_ERROR)) return { where: 'engine', kind: 'private-words', cause: `The build was sent each private word back ${WORD_TRIES} times in this run, with its file and the word, and the change still holds one: ${text.slice(text.indexOf('\n') + 1).replace(/\s+/g, ' ').trim().slice(0, 300)}. The runbook or the word screen does not get the build to a clean change, and a private word is never sent out.` };
+  if (NO_REBASE_TEXT.test(text)) {
+    const refused = `GitHub cannot rebase the pull request branch onto main (it holds a merge commit), and the repository allows no squash merge: ${text.slice(0, 300)}`;
+    return db.entrySeq(noRebaseKey(run))
+      ? { where: 'owner', kind: 'no-rebase', cause: `${refused}. The build was sent back once to make the branch one commit on top of main, and GitHub still refuses the merge.` }
+      : { where: 'rebase', kind: 'no-rebase', cause: refused };
+  }
   if (UPDATE_CONFLICT.test(text)) return { where: 'rebase', kind: 'update-conflict', cause: `The pull request branch cannot be brought up to date with main because it conflicts: ${text.slice(0, 300)}` };
   return null;
 }

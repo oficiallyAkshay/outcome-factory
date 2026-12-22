@@ -30,6 +30,16 @@ export function placeRun(db, ticket, { remote, total }) {
   return used.local.length < Math.max(0, total - remote.slots) ? 'local' : null;
 }
 
+// May a run that goes on (a waiting run's resume, an interrupted run's restart) take a local cell now? A new pick asks placeRun; a
+// resume asked only the lane plan, which counts the whole total, remote runs and local runs alike: a waiting run came back into a
+// full local side while remote cells stood free (seen: 5 local cells of 3, 2026-12-22). Yes with remote slots off, for side work, and for a run placed on the other machine (it keeps its place); otherwise
+// only while the local cells in use are under the machine total less the remote slots. Over it (the setting was lowered) nothing
+// is stopped, and nothing more goes on here until the count is back under.
+export function roomHere(db, run, { remote, total }) {
+  if (!remote || SIDE_JOBS.has(run.job) || db.kv(`${PLACE}${run.id}`) !== null) return true;
+  return cells(db).local.length < Math.max(0, total - remote.slots);
+}
+
 // The cells as a person reads them (GET /api/cells): each cell is free or holds one run, with the step that run is in. With a
 // burst block (src/burst.mjs) it also gives the open burst, or null.
 export function cellView(db, { remote, total, burst = null }) {

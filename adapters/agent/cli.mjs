@@ -9,7 +9,7 @@ import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
-import { remoteOf, remoteCall, remoteNote, homeNote, namedPictures, bringPictures, picturesBranch, PLACE, DOWN, HERE } from './remote.mjs';
+import { remoteOf, remoteCall, remoteNote, homeNote, picturesCommit, liftPictures, PLACE, DOWN, HERE } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
@@ -119,27 +119,50 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // Remote slots (./remote.mjs): the settings. The repository's name on the other machine is the last part of its remote's address.
   const far = remoteOf(cfg.remoteSlots);
   const farName = async dir => basename(String(await farGit(dir, 'remote', 'get-url', remote ?? 'origin')).trim()).replace(/\.git$/, '');
-  const farGit = (dir, ...a) => run('git', ['-C', dir, ...a], { timeout: policy.pushTimeout });
+  const farRun = a => run('git', a, { timeout: policy.pushTimeout });
+  const farGit = (dir, ...a) => farRun(['-C', dir, ...a]);
   // The worktree and the ticket branch on the remote hold the same commit: what the other machine pushed comes in (fast-forward
-  // only), and with `push` what only this machine has goes out. Histories that parted stop the step.
+  // only), and with `push` what only this machine has goes out. Histories that parted (an earlier run's branch left on the remote,
+  // and a worktree that started again from fresh main): a remote copy whose merge would change nothing (main took it as a squash)
+  // is stale and is replaced, only while it still holds that tip; one with work the worktree lacks is merged in. Only a merge conflict stops the step.
+  // A pictures commit on top (./remote.mjs picturesCommit) is lifted off: its pictures come into the worktree, hidden from git, the
+  // worktree follows the commit before it, and the branch on the remote goes back there (only while it still holds that commit).
   async function farSync(dir, branch, { push = false } = {}) {
     const at = remote ?? 'origin';
-    const tip = String(await farGit(dir, 'ls-remote', at, `refs/heads/${branch}`)).split(/\s/)[0] || null;
+    let tip = String(await farGit(dir, 'ls-remote', at, `refs/heads/${branch}`)).split(/\s/)[0] || null;
     // The branch follows its copy on the remote (-u, --set-upstream-to): a job runner may ask that the branch it is given is pushed.
     if (!tip) { if (push) await farGit(dir, 'push', '-q', '-u', at, `HEAD:refs/heads/${branch}`); return; }
     await farGit(dir, 'fetch', '-q', at, `+refs/heads/${branch}:refs/remotes/${at}/${branch}`);
     await farGit(dir, 'branch', '-q', `--set-upstream-to=${at}/${branch}`).catch(() => {});
+    const shots = await picturesCommit(farRun, dir, tip).catch(() => null);
+    const lifted = shots ? tip : null;
+    if (shots) tip = await liftPictures(farRun, dir, lifted, shots);
     const head = String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
-    if (head === tip) return;
-    const base = String(await farGit(dir, 'merge-base', 'HEAD', tip).catch(() => '')).trim();
-    if (base === head) await farGit(dir, 'merge', '-q', '--ff-only', tip);
-    else if (base === tip) { if (push) await farGit(dir, 'push', '-q', at, `HEAD:refs/heads/${branch}`); }
-    else throw Object.assign(new Error(`the branch ${branch} on ${at} and the run's worktree have parted; nothing is merged`), { kind: 'fatal' });
+    // The tip the remote holds now, which a push that replaces it leases.
+    let lease = lifted;
+    if (head !== tip) {
+      const base = String(await farGit(dir, 'merge-base', 'HEAD', tip).catch(() => '')).trim();
+      if (base === head) await farGit(dir, 'merge', '-q', '--ff-only', tip);
+      else if (base === tip) { if (push && !lease) await farGit(dir, 'push', '-q', at, `HEAD:refs/heads/${branch}`); }
+      else if (String(await farGit(dir, 'merge-tree', '--write-tree', 'HEAD', tip).catch(() => '')).split('\n')[0].trim() === String(await farGit(dir, 'rev-parse', 'HEAD^{tree}')).trim()) {
+        if (push) lease = lifted ?? tip;
+      } else {
+        const merged = await farGit(dir, 'merge', '--no-edit', '-q', tip).then(() => true, () => false);
+        if (!merged) {
+          await farGit(dir, 'merge', '--abort').catch(() => {});
+          throw Object.assign(new Error(`the branch ${branch} on ${at} and the run's worktree have parted, and their work conflicts; nothing is merged`), { kind: 'fatal' });
+        }
+        if (push && !lease) await farGit(dir, 'push', '-q', at, `HEAD:refs/heads/${branch}`);
+      }
+    }
+    if (lease) await farGit(dir, 'push', '-q', `--force-with-lease=refs/heads/${branch}:${lease}`, at, `HEAD:refs/heads/${branch}`);
   }
   // A step on the other machine comes back only through what it pushed. A commit it names that the fetched branch does not hold,
   // or no new commit and none named, is work left there: the step fails with the reason, never closed as "main already held the work".
   async function farHeld(dir, r, moved, branch) {
-    const named = typeof r.commit === 'string' && /^[0-9a-f]{7,64}$/i.test(r.commit.trim()) ? r.commit.trim() : r.commit === null ? null : undefined;
+    let named = typeof r.commit === 'string' && /^[0-9a-f]{7,64}$/i.test(r.commit.trim()) ? r.commit.trim() : r.commit === null ? null : undefined;
+    // An agent that names its pictures commit, which the engine took off the branch: its work is the commit before it.
+    if (named) named = (await picturesCommit(farRun, dir, named).catch(() => null))?.parent ?? named;
     if (named === undefined ? moved : named === null || await farGit(dir, 'merge-base', '--is-ancestor', named, 'HEAD').then(() => true, () => false)) return null;
     return named ? `the other machine made commit ${named.slice(0, 12)}, and it did not reach the branch ${branch} on ${remote ?? 'origin'}: its push was refused or never made, so the work stays on that machine`
       : `the branch ${branch} came back from the other machine with no new commit, and the agent there named no commit: its work, if any, did not reach ${remote ?? 'origin'}`;
@@ -236,10 +259,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A run with no repository works there in the home repository's default branch and pushes nothing (remoteSlots.home).
       const placed = !!(far && db && runId && db.kv(`${PLACE}${runId}`) === 'remote') && !Object.keys(secrets ?? {}).length;
       const homeBranch = placed && !dir && !wt && far.homeDir ? await farGit(far.homeDir, 'rev-parse', '--abbrev-ref', `${remote ?? 'origin'}/HEAD`).then(b => String(b).trim().split('/').slice(1).join('/') || null, () => null) : null;
-      const pictures = far?.pictures ? picturesBranch(branchFor(ticket?.id, branchPrefix)) : null;
-      const away = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id)) ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}`, pictures }
-        : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true, pictures } : null;
-      // The answer of a remote step whose pictures did not come back: the next try brings them again and does not redo the step.
+      const away = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id)) ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}` }
+        : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true } : null;
+      // The answer of a remote step whose branch did not come back (a fetch or push that failed): the next try fetches it again and
+      // does not redo the step.
       const kept = `remote-answer:${runId}:${step.id ?? ''}`;
       if (!away && db && runId) db.kvDelete?.(kept);
       return env(async (vars, account) => {
@@ -249,32 +272,37 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // The step on the other machine: a fresh session there each time (its checkout does not outlive the job, so no session is
         // resumed). A job that was not taken frees the run's place and holds new placements there for a while; the engine then
         // places the run again, there or in a free local cell. Whatever the job pushed comes into the worktree, also after a fault.
-        // The pictures its RESULT names come into the run's folder (./remote.mjs bringPictures); a transfer fault keeps the answer,
-        // with whether the branch came back with a new commit, so the next try brings the pictures again and does not redo the step.
+        // The pictures it pushed as a last commit come into the run's folder, and that commit leaves the branch (farSync). A fetch or
+        // push that fails then keeps the answer, so the next try brings the branch back again and does not redo the step.
         let moved = null; // a step there: whether the branch came back with a new commit
         const farStep = async () => {
           const was = (() => { try { return JSON.parse(db.kv(kept) ?? 'null'); } catch { return null; } })();
-          let got = was ? { text: was.text, raw: was.text } : null;
-          if (got) moved = was.moved ?? null;
-          else {
-            const before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
-            try { got = await call(`${sent}${away.bare ? homeNote(away.pictures) : remoteNote(away.branch, away.pictures)}`, opts); }
+          let got = was ? { text: was.text, raw: was.text } : null, before = was?.before ?? null;
+          if (!got) {
+            before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
+            try { got = await call(`${sent}${away.bare ? homeNote() : remoteNote(away.branch)}`, opts); }
             catch (e) {
               if (e?.remoteDown) {
                 db.kvDelete(`${PLACE}${runId}`);
                 db.kvDelete(`burst:far:${runId}`); // the run is placed again: it counts where it ends (src/burst.mjs)
-                db.kv(DOWN, db.now() + far.downSec * 1000);
+                // A call the command does not accept (a brief it refuses) is refused again as it is: the step runs here at once and the
+                // ticket's later runs stay here. Other runs still go there. Any other job not taken holds new placements for a while.
+                if (e.refused) db.kv(`${HERE}${ticket.id}`, `its job runner refused the step (${e.refused})`.slice(0, 500));
+                else db.kv(DOWN, db.now() + far.downSec * 1000);
                 throw Object.assign(new Error(e.message), { kind: 'transient', remote: true, retryAt: db.now() });
               }
               if (!away.bare) await farSync(dir, away.branch).catch(() => {});
               throw e;
             }
-            if (!away.bare) { await farSync(dir, away.branch); moved = String(await farGit(dir, 'rev-parse', 'HEAD')).trim() !== before; }
           }
-          const into = away.bare ? own : dir, paths = namedPictures(got.text);
-          if (away.pictures && into && paths.length) {
-            try { await bringPictures({ git: a => run('git', a, { timeout: policy.pushTimeout }), gitDir: away.bare ? far.homeDir : dir, into, remote: remote ?? 'origin', branch: away.pictures, paths, hide: !away.bare }); }
-            catch (e) { if (e?.transfer) db.kv(kept, JSON.stringify({ text: got.text, moved })); throw e; }
+          if (!away.bare) {
+            try { await farSync(dir, away.branch); }
+            catch (e) {
+              if (e?.kind === 'fatal') { db.kvDelete(kept); throw e; }
+              db.kv(kept, JSON.stringify({ text: got.text, before }));
+              throw Object.assign(new Error(`the work of the step on the other machine did not come back: ${String(e?.message ?? e).slice(0, 300)}`), { kind: 'transient', transfer: true });
+            }
+            moved = was && !('before' in was) ? was.moved ?? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim() !== before;
           }
           db.kvDelete(kept);
           return got;

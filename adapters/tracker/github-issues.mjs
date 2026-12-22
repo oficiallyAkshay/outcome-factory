@@ -17,6 +17,7 @@ export function ghToken() {
   catch { return ''; }
 }
 export const MARKER = '[outcome-factory]';
+export const READY_LABEL = 'for-of'; // the default readyLabel: doctor checks the repository still has it
 
 // GitHub has two states, open and closed, and a close reason. The adapter names five statuses from them: Ready (open,
 // labeled for-of), Open (open, no label: parked like a Backlog, so an outcome there is a stop sign), Closed (completed),
@@ -26,7 +27,7 @@ const DEFAULT_STATES = { in: { ready: 'open', backlog: 'held', completed: 'done'
 
 export function githubIssues({
   apiKey = process.env.GITHUB_TOKEN, repo, team = 'GH', // repo: "owner/name"; team: the ticket id prefix (GH-12 is issue 12)
-  fetchImpl = fetch, readyLabel = 'for-of', tokenOf = ghToken, // tokenOf: with no key, the token of the gh sign-in, read at the first call
+  fetchImpl = fetch, readyLabel = READY_LABEL, tokenOf = ghToken, // tokenOf: with no key, the token of the gh sign-in, read at the first call
   jobLabels = {}, defaultJob = 'build', parentJob = 'review',
   states = {}, pushFrom = 'now', repos = null, teamRepos = {}, // teamRepos[team]: the repository a ticket with no repo: label lands in
   skipTitles = [], gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(),
