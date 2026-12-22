@@ -284,10 +284,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   // A page of the list as sent, kept with the memo: the pages and the windows that read the board after one change send the same
   // bytes, so the list is written to JSON once per change and page, not once per read (live 2026-12-20: three app pages each read
   // the whole board, seven pages of 500, after each agent step).
-  const listPage = (offset, limit) => {
-    const ctx = placeCtx(), list = placedAll(), key = `${offset}:${limit}`;
+  // With `short` (?closed=short), a closed ticket (done or stopped) is sent as a short row: the board draws a closed card, counts it and
+  // reads it as a blocker from these fields alone, and its text, lines and reasons are most of the list's bytes (a board of 3,200
+  // tickets, most of them closed, is about 12.5 MB whole). Every ticket stays in the list at its place, so the total and the pages
+  // are the same; GET /api/tickets/:id gives the whole ticket. A closed ticket a run works on now keeps its whole row.
+  const closedRow = t => (!['done', 'stopped'].includes(t.stage) || t.now ? t
+    : { id: t.id, title: t.title, stage: t.stage, intent: t.intent, parent: t.parent, line: t.line, created: t.created, opened: t.opened, updated: t.updated, short: true });
+  const listPage = (offset, limit, short = false) => {
+    const ctx = placeCtx(), list = placedAll(), key = `${offset}:${limit}${short ? ':short' : ''}`;
     const pages = (ctx.pages ??= new Map());
-    if (!pages.has(key)) pages.set(key, Buffer.from(JSON.stringify(list.slice(offset, offset + limit)))); // bytes, so a send encodes nothing
+    if (!pages.has(key)) { const rows = list.slice(offset, offset + limit); pages.set(key, Buffer.from(JSON.stringify(short ? rows.map(closedRow) : rows))); } // bytes, so a send encodes nothing
     return { total: list.length, body: pages.get(key) };
   };
   // A sign holds work when nothing before it is still open: no card that links into the signed outcome (a blocker of it or of a
@@ -423,8 +429,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       setTimeout(() => u.restart(), 200);
     } },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
-      const { limit, offset } = page(url, 100);
-      const { total, body } = listPage(offset, limit);
+      const { limit, offset } = page(url, 100), closed = url.searchParams.get('closed');
+      if (closed !== null && closed !== 'short') throw httpError(400, 'closed must be short');
+      const { total, body } = listPage(offset, limit, closed === 'short');
       res.writeHead(200, { 'content-type': 'application/json', 'x-total-count': total });
       res.end(body);
     } },
