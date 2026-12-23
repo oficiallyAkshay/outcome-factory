@@ -40,6 +40,7 @@ import { checkNow } from './proof-read.mjs';
 import { checkFiling } from './filing-check.mjs';
 import { fileFiling, planTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
+import { heldRows } from './held-rows.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -90,7 +91,10 @@ function nowOf(db, label) {
 // number read and pushed oldest first. A message's id: is its row's change number, so a client that reconnects with Last-Event-ID (or
 // ?since=) gets what it missed. A `board` signal follows a change that moves other tickets' explain, lane or order. A reconnect further
 // behind than maxReplay gets a `reset`, so one client cannot make the engine read the whole database.
-function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {} } = {}) {
+// With the `changes` memory change on (`changes.on()`, src/held-rows.mjs), the `board` signal after a change is replaced by a `ticket`
+// message for each row of the full list that moved (`changes.rows()`), and the catch-up read sends the rows a clock time moved. A
+// reconnect that missed a change, and the moment the change turns on, get a `reset`: the moved rows of a gap are not kept.
+function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000 } = {}) {
   const src = (table, shape, batch = null) => ({ table, shape, batch });
   const sources = {
     ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
@@ -105,9 +109,13 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
   const moves = (k, d) => BOARD.has(k) || (k === 'entry' && (d.kind === 'question' || d.kind === 'answer' || d.kind === 'finding'));
   const clients = new Set();
   const frame = (id, event, data) => `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  function replay(kinds, from, to = {}) {
+  const held = changes && heldRows(changes);
+  const isOn = () => { try { return !!changes?.on(); } catch { return false; } };
+  const movedText = change => { const m = held.moved(); return m.rows.map(t => frame(change, 'ticket', t)).join('') + (m.gone ? frame(change, 'board', { change }) : ''); };
+  function replay(kinds, from, to = {}, on = false) {
     const out = [];
     for (const k of kinds) {
+      if (on && k === 'ticket') continue; // the moved rows carry each changed ticket, as the full list gives it
       const rows = db.changesAfter(sources[k].table, from[k] ?? 0).filter(r => r.change <= (to[k] ?? Infinity));
       const shaped = sources[k].shape ? rows.map(sources[k].shape) : rows;
       const views = sources[k].batch ? sources[k].batch(shaped) : shaped;
@@ -115,7 +123,7 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
     }
     out.sort((x, y) => x[0] - y[0]);
     const text = out.map(([c, k, d]) => frame(c, k, d));
-    if (out.some(([, k, d]) => moves(k, d))) text.push(frame(out.at(-1)[0], 'board', { change: out.at(-1)[0] }));
+    if (!on && out.some(([, k, d]) => moves(k, d))) text.push(frame(out.at(-1)[0], 'board', { change: out.at(-1)[0] }));
     return text;
   }
   let mark = {};
@@ -127,7 +135,11 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
     const from = mark, now = top();
     // Only the kinds replayed move their marks, and only once the replay worked: a kind whose notification has not
     // arrived yet keeps its old mark, and a read that throws leaves its kinds dirty to be tried again.
-    const texts = replay(kinds, from, now);
+    const on = isOn();
+    if (held && !on) held.stop();
+    const texts = replay(kinds, from, now, on);
+    if (on && !held.holding) { held.reset(); const c = Math.max(0, ...Object.values(now)); texts.push(frame(c, 'reset', { change: c })); }
+    else if (on) { const t = movedText(Math.max(0, ...Object.values(now))); if (t) texts.push(t); }
     for (const text of texts) for (const c of clients) send(c, text);
     mark = { ...mark, ...Object.fromEntries(kinds.map(k => [k, now[k]])) };
     for (const k of kinds) dirty.delete(k);
@@ -136,7 +148,7 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
   const schedule = () => {
     if (scheduled) return;
     scheduled = true;
-    setImmediate(() => { scheduled = false; try { read(); } catch (e) { log(`stream read failed: ${e?.message ?? e}`); /* a busy database; the kinds stay dirty and the next change or catchup reads again */ } });
+    setImmediate(() => { scheduled = false; try { read(); } catch (e) { log(`stream read failed: ${e?.message ?? e}`); if (isOn()) changes.fault?.(e); /* a busy database; the kinds stay dirty and the next change or catchup reads again */ } });
   };
   const onChange = kind => {
     for (const k of kind === undefined ? Object.keys(sources) : sources[kind] ? [kind] : []) dirty.add(k);
@@ -153,19 +165,20 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
   return {
     // State that is no row (pause, lane layout or mode, a config reload) changed: send `config` with a new number from the one
     // counter, then `board`, so a client reloads the views that depend on it. Rows already waiting go first, so the ids stay in order.
-    config() { signal(change => frame(change, 'config', { change }) + frame(change, 'board', { change })); },
+    config() { signal(change => frame(change, 'config', { change }) + (held?.holding && isOn() ? movedText(change) : frame(change, 'board', { change }))); },
     // A work stream's layout was written: send `layout` naming the stream, so a client reloads that stream's layout.
     layout(stream) { signal(change => frame(change, 'layout', { change, stream })); },
     add(res, from = null) {
       if (!clients.size) {
         mark = top(); db.on('change', onChange);
-        catchup = setInterval(() => onChange(), 10_000); catchup.unref();
+        catchup = setInterval(() => onChange(), catchupMs); catchup.unref();
+        if (held) { held.stop(); if (isOn()) held.reset(); }
       }
       const latest = Math.max(...Object.values(mark), Number(db.meta('change') ?? 0)); // a config frame's number is no row mark, but a client may hold it
       if (from !== null) {
         const kinds = Object.keys(sources);
         const behind = () => kinds.reduce((n, k) => n + db.countAfter(sources[k].table, from), 0);
-        if (from > latest || behind() > maxReplay) send(res, frame(latest, 'reset', { change: latest }));
+        if (from > latest || behind() > maxReplay || (held?.holding && isOn() && from < latest)) send(res, frame(latest, 'reset', { change: latest }));
         else for (const text of replay(kinds, Object.fromEntries(kinds.map(k => [k, from])), mark)) send(res, text);
       }
       clients.add(res);
@@ -184,7 +197,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   const tracker = trackerOpt ?? hookOpts?.tracker ?? null; // the tracker that owns the tickets: it writes the blocks the graph asks for
   const hooks = createHooks(db, hookOpts); // they carry their own signature, not the token
   const visibilities = new Map(); // a repository's visibility as GitHub gave it, kept an hour for the done reports (markPrivate)
@@ -206,7 +219,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   };
   const labelOf = labeler(db); // a step's runbook label
   const record = id => { const r = db.runRecord(id); return r && { ...r, steps: r.steps.map(x => ({ ...x, label: labelOf(x.run, x.id) })) }; };
-  const watcher = createWatcher(db, { ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)) });
+  // `changes`: { on, fault } of the `changes` memory change (bin/of.mjs passes its trial guard); off by default, as it ships.
+  const watcher = createWatcher(db, { ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)), changes: changes && { ...changes, rows: () => placedAll() } });
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   let L = layoutOf(lanes, slots, pools);
   // The free places a reason line counts with (src/place.mjs seats): a ticket passed over for a place says so, not "starts next".
