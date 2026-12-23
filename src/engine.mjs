@@ -334,6 +334,8 @@ export function routedAgent(repos, cfg) {
     repoList: () => forRepo('').repoList(),
     // A run that moves to another machine: its own repository's agent commits and pushes its worktree.
     handOff: async ctx => forRepo(ctx.ticket?.repo).handOff?.(ctx),
+    // A run that comes back from the other machine: its own repository's agent brings in what the other machine pushed.
+    handBack: async ctx => forRepo(ctx.ticket?.repo).handBack?.(ctx),
     limitMs: step => cliAgent(cfg).limitMs(step),
     secrets: list => cliAgent(cfg).secrets(list), // a code step's own vault read (the PostHog watcher's look)
     interpret: (...x) => cliAgent(cfg).interpret?.(...x),
