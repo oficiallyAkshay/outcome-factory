@@ -155,7 +155,7 @@ test('a merge conflict sends the run back to its build step with a rebase instru
   for (let i = 0; i < 3 && db.ticket('C-1').stage !== 'done'; i++) { await c.tick(); await c.settle(); }
   assert.equal(db.ticket('C-1').stage, 'done');
   assert.equal(made, 2);
-  assert.match(seen.join(' '), /rebase this branch on origin\/main/);
+  assert.match(seen.join(' '), /merge origin\/main into this branch/);
 });
 
 test('failed checks send the run back to its build step with the failing checks named, then it finishes', async () => {
