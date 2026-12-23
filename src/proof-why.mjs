@@ -103,7 +103,7 @@ function afterFix(db, outcome, l, c) {
 }
 
 // The picks of the session's answer, one for each red proof, by line; throws with the reason when the engine cannot read it.
-export function readWhy(answer, red, { machines } = {}) {
+export function readWhy(answer, red, { machines, repos = null } = {}) {
   const list = answer?.why;
   if (!Array.isArray(list)) throw new Error('the answer has no "why" list: give one pick for each red proof');
   const out = new Map();
@@ -119,6 +119,10 @@ export function readWhy(answer, red, { machines } = {}) {
       const title = typeof x.ticket?.title === 'string' ? x.ticket.title.trim() : '', body = typeof x.ticket?.body === 'string' ? x.ticket.body.trim() : '';
       if (!title || !body) throw new Error(`line ${r.line} picks work with no "ticket": give {"title","body"}, the body with what is missing or broke and a "Done when" list`);
       pick.ticket = { title: title.slice(0, 200), body: body.slice(0, 8000) };
+      // repo: the one repository whose files change, from the board's list. With a list, a missing or unknown one goes back to the session.
+      const repo = typeof x.ticket?.repo === 'string' ? x.ticket.repo.trim() : '';
+      if (repos?.length && !repos.includes(repo)) throw new Error(`line ${r.line} picks work with ${repo ? `"repo" ${JSON.stringify(repo)}, which is not a known repository` : 'no "repo" in its ticket'}: give "repo", one of ${repos.join(', ')}, the one whose files change`);
+      if (repos?.includes(repo)) pick.ticket.repo = repo;
       // covered: the open ticket of the outcome that already covers the cause (its id), or the line of another work pick of this
       // answer whose ticket does.
       if (typeof x.covered === 'string' && x.covered.trim()) pick.covered = x.covered.trim();
@@ -144,11 +148,14 @@ export async function explainRed(db, run, ticket, outputs, adapters = {}, rules 
   const red = outputs.count?.red ?? [], id = ticket.id, machines = withEngine(rules.filing?.machines);
   if (!red.length) return { explained: [] };
   let got;
-  try { got = readWhy(outputs.why, red, { machines }); }
+  const repos = Array.isArray(outputs.count?.repos) ? outputs.count.repos : null;
+  try { got = readWhy(outputs.why, red, { machines, repos }); }
   catch (e) {
     if (sent(db, id, run) < sends) throw Object.assign(e, { reask: `The engine cannot read your answer: ${e.message}. Change nothing. Send the whole RESULT line again, with "why" holding one pick for each red proof.` });
+    // A missing repository alone is not fatal: the ticket is filed with none, and the engine's guess and question apply.
+    try { got = readWhy(outputs.why, red, { machines }); } catch { got = null; }
     // The owner is never asked about an answer's shape: each red proof waits for its next trigger.
-    got = new Map(red.map(r => [r.line, { pick: 'not-yet', reason: `the engine could not read the why answer: ${e.message}` }]));
+    got ??= new Map(red.map(r => [r.line, { pick: 'not-yet', reason: `the engine could not read the why answer: ${e.message}` }]));
   }
   // A pick covered by the ticket of another line goes after that line, and takes the ticket that line filed or waits for.
   const out = [], after = r => Number.isInteger(got.get(r.line).covered), took = new Map();
@@ -189,7 +196,7 @@ async function fileWork(db, adapters, outcome, run, l, r, t, reason, covered = n
     note(db, outcome, run, l, `Line ${l.line} is red (${r.reason}): ${reason}. ${had} is open in this outcome and already covers the cause, so nothing new is filed: line ${l.line} is linked to ${on}, and its proof is locked until ${on} is done.`);
     return { filed: null, linked: on };
   }
-  const { id } = await writeFix(db, adapters, 'proof', { outcome, l, run, title: t.title, body: `${t.body}\n\nThe proof check of ${outcome} filed this ticket: line ${l.line} is red (${r.reason}). The proof of the line is locked until this ticket is done, then it is checked again.` });
+  const { id } = await writeFix(db, adapters, 'proof', { outcome, l, run, title: t.title, repo: t.repo ?? null, body: `${t.body}\n\nThe proof check of ${outcome} filed this ticket: line ${l.line} is red (${r.reason}). The proof of the line is locked until this ticket is done, then it is checked again.` });
   recheckOn(db, outcome, l);
   note(db, outcome, run, l, `Line ${l.line} is red (${r.reason}): ${reason}. ${id} is filed under the line, and its proof is locked until ${id} is done.`);
   return { filed: id };
