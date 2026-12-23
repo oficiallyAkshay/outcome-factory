@@ -300,9 +300,21 @@ test('a ticket with a line about something seen in the Mac app is not placed on 
   const db = open(':memory:');
   const t = body => ({ id: 'T-1', repo: 'app', job: 'build', body });
   assert.equal(burstOk(db, t('Add a setting.'), remote), true);
-  assert.equal(burstOk(db, t('Add a setting.\nThe Mac app window shows the new toggle.'), remote), false);
+  assert.equal(burstOk(db, t('Add a setting.\nTake a screenshot of the Mac app window with the new toggle.'), remote), false);
   assert.equal(macSeen('Done when: a screenshot of the Mac menu bar shows the count'), true);
   assert.equal(macSeen('Fix the Mac build script.'), false);
+});
+
+test('a ticket that only speaks of a Mac, a screen and a word like shows may take a burst cell; a review is never held', () => {
+  const remote = { repos: ['app'], timeoutMin: 60 };
+  const db = open(':memory:');
+  const t = (body, job = 'build') => ({ id: 'T-1', repo: 'app', job, body });
+  const spec = 'Write a spec for the settings screen of the Mac app.\nThe report shows counts on the Mac and a screen of numbers looks the same.';
+  const report = 'The numbers in the weekly report show on the Mac app screen as totals.';
+  const audit = 'Audit the code. The Mac app view shows what each module does, and the screen looks small.';
+  for (const body of [spec, report, audit]) assert.equal(burstOk(db, t(body), remote), true, body);
+  assert.equal(burstOk(db, t('Photograph the Mac app window and run the Mac app.'), remote), false);
+  assert.equal(burstOk(db, t('Photograph the Mac app window.', 'review'), remote), true, 'a review is not held');
 });
 
 test('the changed lines of a Swift file are read against the base, a deletion included', async () => {
