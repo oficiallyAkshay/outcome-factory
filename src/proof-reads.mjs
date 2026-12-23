@@ -2,13 +2,15 @@
 // The goal is zero agent reads of lines that code can read. A read is a stored check-in (not manual, not skipped) that began inside
 // the window, on a line whose proof code does not read (src/proof-read.mjs byCode). Each rule reads the proof's shape, never a line's words.
 import { byCode } from './proof-read.mjs';
-import { triggerOf, nextCheckOf } from './proof-schedule.mjs';
+import { SOURCES } from './proof-typed.mjs';
+import { triggerOf } from './proof-schedule.mjs';
 import { faultOf } from './stage.mjs';
 import { lockOn } from './proof-look.mjs';
 
 const HOUR = 3_600_000, UNIT = { minute: 60_000, hour: HOUR, day: 24 * HOUR };
 const isOpen = t => t?.intent === 'open' && t.stage !== 'done';
 const when = c => (Number.isFinite(c.began) ? c.began : c.made);
+const TYPED = new Set(Object.keys(SOURCES).filter(t => t !== 'judged-text'));
 const typedSource = p => p.source?.type !== 'judged-text';
 const unreadOf = c => c.unread === true || typeof c.unread === 'string';
 // The wait of a line's clock between two reads, or null for an event trigger.
@@ -25,18 +27,15 @@ function proofLines(db) {
 }
 const reads = (x, from, to) => x.ins.filter(c => typeof c.skipped !== 'string' && when(c) >= from && when(c) <= to);
 
-// --typed: agent reads of typed-source proofs in the window, plus typed proofs due in the window that code does not read (one for
-// each line, unless its last check-in is unread: its source is out of reach), plus 1 when code read no proof at all.
+// --typed: agent reads of typed-source proofs in the window. Code reads every typed source (src/proof-read.mjs byCode), so an agent
+// read of one is a read of a judged-text proof whose check-in names a typed source: the proof was moved from a typed source to
+// judged-text. Plus 1 when code read no proof at all, so a zero is never a board that reads nothing.
 export function typedCount(db, hours) {
-  const now = db.now(), from = now - hours * HOUR, rows = proofLines(db);
+  const now = db.now(), from = now - hours * HOUR;
   let n = 0, coded = false;
-  for (const x of rows) {
+  for (const x of proofLines(db)) {
     if (byCode(x.l.proof)) { if (reads(x, from, now).length) coded = true; continue; }
-    if (!typedSource(x.l.proof)) continue;
-    n += reads(x, from, now).length;
-    if (!x.open || x.l.mark?.state === 'met' || x.ins.at(-1) && unreadOf(x.ins.at(-1))) continue;
-    const next = nextCheckOf(db, x.outcome, x.l, { now });
-    if (next && ['due', 'clock', 'running'].includes(next.kind) && next.at <= now + hours * HOUR) n += 1;
+    n += reads(x, from, now).filter(c => TYPED.has(String(c.source ?? '').split(' ')[0])).length;
   }
   return n + (coded ? 0 : 1);
 }
