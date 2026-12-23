@@ -1,0 +1,1 @@
+A step that a Railway cell cannot do now goes next to the other Mac when it has room, and the ticket waits for the engine's Mac only when the other Mac lacked it too or the answer named the engine's own machine. The card names the place the ticket cannot use.

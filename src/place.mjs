@@ -4,7 +4,7 @@
 // listed repository takes a free burst cell (a Railway instance, adapters/agent/railway.mjs); every other run needs a free local slot
 // (the machine total less the remote slots). With remote slots off every run is local and nothing here limits it.
 import { workingRuns, cancelled } from './router.mjs';
-import { PLACE, DOWN, DOWN_WHY, HERE, STAYS, optionalFlagIn } from '../adapters/agent/remote.mjs';
+import { PLACE, DOWN, DOWN_WHY, HERE, NOCELL, STAYS, optionalFlagIn } from '../adapters/agent/remote.mjs';
 import { burstCells, limitOf, placeOf, isAway, farLost, jobLeft } from '../adapters/agent/cells.mjs';
 import { openBurst, railwayHeld, SIDE_JOBS, CELL, SLOT } from './burst.mjs';
 import { macSeen, signedInSeen } from './seen-build.mjs';
@@ -21,6 +21,10 @@ function dropMarks(db) {
   for (const key of db.kvKeys(HERE)) {
     const t = db.ticket(key.slice(HERE.length));
     if (!t || t.stage === 'done' || cancelled(t) || optionalFlagIn(db.kv(key))) db.kvDelete(key);
+  }
+  for (const key of db.kvKeys(NOCELL)) {
+    const t = db.ticket(key.slice(NOCELL.length));
+    if (!t || t.stage === 'done' || cancelled(t)) db.kvDelete(key);
   }
 }
 
@@ -76,7 +80,7 @@ export function rewriteDue(db, id) {
 // longest job that machine takes (that step runs here, so a far cell would be held for nothing), and no step that rewrites its branch.
 const farOk = (db, ticket, remote, longestMs) => !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null && !rewriteDue(db, ticket?.id) && !signedInSeen(ticket?.body);
 // A ticket that may take a burst cell: its repository is in remoteSlots.repos (a run with no repository never does).
-export const burstOk = (db, ticket, remote, longestMs = 0) => !!remote && farOk(db, ticket, remote, longestMs) && !!ticket?.repo && remote.repos.includes(ticket.repo) && !macSeen(ticket.body);
+export const burstOk = (db, ticket, remote, longestMs = 0) => !!remote && farOk(db, ticket, remote, longestMs) && !!ticket?.repo && remote.repos.includes(ticket.repo) && !macSeen(ticket.body) && db.kv(`${NOCELL}${ticket.id}`) === null;
 
 // The burst cells that are up and hold no run. A cell whose last job is still open there (its run ended with the job running,
 // adapters/agent/cells.mjs cellJob) takes no job: it is busy until it stops.
