@@ -61,6 +61,7 @@ import { installFilingHooks } from '../src/filing-hook.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 import { noteRunnerFile } from '../src/caller.mjs';
 import * as phone from '../src/phone.mjs';
+import { createAlerts } from '../src/push.mjs';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -353,8 +354,12 @@ const commands = {
     loop();
     const beat = () => sched.timeout(async () => { try { await loop(); } finally { beat(); } }, pullSeconds(o.every, b.cfg, b.adapters?.tracker) * 1000);
     beat();
+    // Alerts to the saved phones (src/push.mjs): a new question, no work left, and the stop. A look every 10 s, never inside the tick.
+    const alerts = createAlerts(b.db, { subject: b.cfg.proxy?.origin, log: m => console.error(m),
+      idle: () => !b.cfg.paused && !b.ctl.isPaused() && b.db.openRuns().length === 0 && schedule(b.db, layoutOf(b.cfg.lanes ?? [], b.cfg.machineSlots ?? b.cfg.slots ?? 1, b.cfg.pools ?? [])).length === 0 });
+    sched.interval(serial(e => console.error(`alerts: ${e.message}`))(() => alerts.look()), 10_000).unref();
     let restarting = false; // a stop sets it too: an update that ends while the engine stops never starts a new engine
-    const stop = () => (restarting = true, markStopping(), stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), endBrowser: () => reapBrowser(b.cfg.adapters?.agent?.browser, { force: true }), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) }));
+    const stop = () => (restarting = true, markStopping(), Promise.race([alerts.stopping(), new Promise(r => setTimeout(r, 3000))]).then(() => stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), endBrowser: () => reapBrowser(b.cfg.adapters?.agent?.browser, { force: true }), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) })));
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
