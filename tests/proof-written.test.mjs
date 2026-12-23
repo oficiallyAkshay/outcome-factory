@@ -65,3 +65,20 @@ test('a review that finds a proof line with none writes its typed proof on the l
   assert.deepEqual(db.lines('G')[0].proof, proof);
   assert.equal(db.lines('G')[1].proof, null);
 });
+
+test('a first proof clears the value and evidence written before it, and a review row of a proofed line keeps its time', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'P', source: 's', job: 'review', intent: 'open', body: '## Done when\n- 15 README PRs are merged\n- The page is shown' });
+  filed(db, 'P');
+  db.judgeLines('P', 'r0', [{ line: 1, state: 'wait', value: 'old text', evidence: 'old evidence', next: T0 }]);
+  const proof = { target: { comparison: '>=', number: 15, unit: 'count' }, window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'github-query', repo: 'readme', query: 'merged pull requests' }, readOn: 'anywhere' };
+  db.setTypedProof('P', 1, proof);
+  const [one, two] = db.lines('P');
+  assert.deepEqual([one.value, one.evidence], [null, null]);
+  assert.equal(two.value, null);
+  // A review that judges the proofed line leaves its time where it was.
+  const had = db.lines('P')[0].at;
+  const rows = judgedRows({ lines: [{ line: 1, result: 'met' }] }, db.lines('P'), T0 + 5e6, undefined, new Map());
+  db.judgeLines('P', 'r1', rows);
+  assert.equal(db.lines('P')[0].at, had);
+});
