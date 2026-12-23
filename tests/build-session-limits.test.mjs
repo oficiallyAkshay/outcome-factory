@@ -31,6 +31,7 @@ async function start(caller) {
 const WRITES = [
   ['PUT', '/api/cells/limits', { remote: 0 }],
   ['PUT', '/api/config/slots', { total: 6, remote: 0 }],
+  ['PUT', '/api/config/models', { build: 'opus' }],
   ['POST', '/api/lanes/web', { slots: 0 }],
 ];
 
@@ -49,7 +50,7 @@ test('a call from a build session that sets a cell limit, lane slots or the mach
     assert.equal(readFileSync(s.file, 'utf8'), before, 'the settings file is unchanged');
     assert.equal(s.db.kv(`${LIMIT}remote`), null, 'no limit is set');
     const shown = (await (await fetch(`${s.base}/api/config`)).json()).runnerChanges;
-    assert.equal(shown.length, 3);
+    assert.equal(shown.length, WRITES.length);
     assert.ok(shown.every(c => c.refused && c.by === 'build session run-42'), 'each refusal shows on the Settings page');
     assert.equal((await s.call('POST', '/api/lanes/web', { mode: 'off' })).status, 200, 'a lane mode is not a limit');
   } finally { s.srv.close(); }

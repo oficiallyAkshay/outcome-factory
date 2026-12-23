@@ -1,6 +1,6 @@
 // A review's findings are filed once, by its plan. The engine read a review's summary of what is left open as a build's part left
 // undone and filed it at once, with no repository, before the review's plan filed the same work (live, 2026-12-22: the part's ticket
-// asked the owner for a repository and said the outcome had closed). A review step files nothing from its summary; a review whose
+// asked the owner for a repository and said the outcome had closed). A review step files nothing from its summary text; a review whose
 // plan leaves a named open part out goes back once to add it; a build keeps its rule (src/build-findings.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,7 +15,8 @@ const REVIEW = { id: 'review', steps: [
   { id: 'review', kind: 'agent', index: '/review.md' },
   { id: 'apply', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/build.md' }, { id: 'report', kind: 'code', run: 'report' }] };
-const OPEN = 'Line 1 is not met. Still open: the retry counter resets on a restart. Still open: the dead poll path is still called. I plan one fix ticket and one cleanup ticket.';
+const OPEN = 'Line 1 is not met. I plan one fix ticket and one cleanup ticket.';
+const PARTS = [{ part: 'the retry counter resets on a restart', plan: 1 }, { part: 'the dead poll path is still called', plan: 2 }];
 const lines = [{ line: 1, result: 'not met', value: 'the counter reads 0 after a restart', evidence: 'a restart on the desk' }];
 const FIX = { title: 'Keep the retry counter across a restart', body: 'The retry counter resets on a restart.\n\nDone when\n- it holds', line: 1, repo: 'desk' };
 const CLEAN = { title: 'Remove the dead poll path', body: 'The dead poll path is still called.\n\nDone when\n- it is gone', line: 1, repo: 'phone' };
@@ -36,7 +37,7 @@ function world(answers) {
 }
 
 test('a review whose summary names an open part its plan covers files each part once, with its repository and no question', async () => {
-  const { db, go, filed, calls } = world([{ status: 'done', result: OPEN, verdict: 'more', lines, tickets: [FIX, CLEAN] }]);
+  const { db, go, filed, calls } = world([{ status: 'done', result: OPEN, leftOut: PARTS, verdict: 'more', lines, tickets: [FIX, CLEAN] }]);
   const res = await go();
   assert.equal(res.state, 'done', res.error);
   assert.equal(calls(), 1, 'the review is not sent back to build its open part');
@@ -49,8 +50,8 @@ test('a review whose summary names an open part its plan covers files each part 
 
 test('a review that names an open part its plan leaves out goes back once with that part named, then files it by its plan', async () => {
   const { db, go, filed, calls } = world([
-    { status: 'done', result: OPEN, verdict: 'more', lines, tickets: [FIX] },
-    { status: 'done', result: OPEN, verdict: 'more', lines, tickets: [FIX, CLEAN] }]);
+    { status: 'done', result: OPEN, leftOut: PARTS, verdict: 'more', lines, tickets: [FIX] },
+    { status: 'done', result: OPEN, leftOut: PARTS, verdict: 'more', lines, tickets: [FIX, CLEAN] }]);
   const back = await go();
   assert.equal(back.redo, 'review', 'sent back to the review step');
   assert.equal(filed().length, 0, 'nothing is filed before the plan is whole');
@@ -65,7 +66,7 @@ test('a review that names an open part its plan leaves out goes back once with t
 });
 
 test('a review that still leaves the part out after going back once is not sent back again: the part is noted on the outcome', async () => {
-  const { db, go, filed, calls } = world([{ status: 'done', result: OPEN, verdict: 'more', lines, tickets: [FIX] }]);
+  const { db, go, filed, calls } = world([{ status: 'done', result: OPEN, leftOut: PARTS, verdict: 'more', lines, tickets: [FIX] }]);
   assert.equal((await go()).redo, 'review');
   assert.equal((await go()).state, 'done');
   assert.equal(calls(), 2, 'once, never a loop');
@@ -78,7 +79,7 @@ test('a build that leaves a part undone still files it', async () => {
   db.upsertTicket({ id: 'G', source: 's', title: 'The desk retries', job: 'review', intent: 'open', body: '## Done when\n- a retry survives a restart' });
   db.upsertTicket({ id: 'B', source: 's', title: 'Count the retries', parent: 'G', job: 'build', intent: 'open', repo: 'desk', line: 1 });
   let n = 0;
-  const adapters = { tracker: local({ db }), agent: { run: async () => (n++, { status: 'done', result: 'Built the counter. Not built: the dead poll path is still called.' }) } };
+  const adapters = { tracker: local({ db }), agent: { run: async () => (n++, { status: 'done', result: 'Built the counter.', leftOut: ['the dead poll path is still called'] }) } };
   db.startRun({ id: 'B#1', ticket: 'B', job: 'build' });
   const res = await runJob(db, { run: 'B#1', runbook: BUILD, ticket: db.ticket('B'), adapters, code: { report: () => 'reported' } });
   assert.equal(res.state, 'done', res.error);
@@ -89,14 +90,17 @@ test('a build that leaves a part undone still files it', async () => {
   assert.equal(kids[0].repo, 'desk');
 });
 
-test('a part is held by a plan ticket that shares its words or names its ticket; a review that asks or waits has none left out', () => {
-  const r = { result: OPEN, verdict: 'more', tickets: [FIX, CLEAN] };
+test('a part is held by the plan ticket its entry numbers or the open ticket it names, never by shared words; a review that asks or waits has none left out', () => {
+  const r = { result: OPEN, leftOut: PARTS, verdict: 'more', tickets: [FIX, CLEAN] };
   assert.deepEqual(leftOutParts(r), []);
-  assert.deepEqual(leftOutParts({ ...r, tickets: [] }), ['the retry counter resets on a restart', 'the dead poll path is still called']);
+  assert.deepEqual(leftOutParts({ ...r, tickets: [] }), PARTS.map(p => p.part));
   assert.equal(leftOutParts({ ...r, verdict: 'met', tickets: undefined }).length, 2);
   assert.deepEqual(leftOutParts({ ...r, tickets: [FIX] }), ['the dead poll path is still called']);
-  assert.deepEqual(leftOutParts({ result: 'Still open: what T-7 shows.', verdict: 'files', files: [{ title: 'Fix', children: [{ title: 'Mend the page', body: 'See T-7.' }] }] }), []);
+  // The same words with no number: the plan ticket that says the same thing holds nothing.
+  assert.deepEqual(leftOutParts({ ...r, leftOut: PARTS.map(p => p.part) }), PARTS.map(p => p.part));
+  assert.deepEqual(leftOutParts({ result: 'Done.', leftOut: [{ part: 'what T-7 shows', ticket: 'T-7' }], verdict: 'files', files: [{ title: 'Fix', children: [{ title: 'Mend the page', body: 'See T-7.' }] }] }), []);
+  assert.deepEqual(leftOutParts({ result: 'Done.', leftOut: [{ part: 'the page', plan: 1 }], verdict: 'files', files: [{ title: 'Fix', children: [{ title: 'Mend the page' }] }] }), []);
   assert.deepEqual(leftOutParts({ ...r, verdict: 'wait', tickets: [] }), []);
   assert.deepEqual(leftOutParts({ ...r, verdict: 'ask', tickets: [] }), []);
-  assert.deepEqual(leftOutParts({ result: 'Every line is met. Still open: nothing.', verdict: 'met' }), []);
+  assert.deepEqual(leftOutParts({ result: 'Every line is met.', leftOut: [], verdict: 'met' }), []);
 });

@@ -1012,8 +1012,27 @@ test('failures there with different words, or of a refused push, are no row: pla
   assert.equal(db.kv(DOWN), null, 'the first of these had other words');
   farFailed(db, 'T-9#1', fault('job 9009 on of/T-9: the model call failed'), 300, 'of/T-9');
   assert.equal(Number(db.kv(DOWN)), 1e12 + 300_000);
-  assert.match(cellView(db, { remote: remoteOf({ cmd: ['job'], slots: 1, repos: ['r'] }), total: 2 }).remoteDownReason, /^3 jobs in a row failed there with the same words: .*the model call failed/);
+  assert.match(cellView(db, { remote: remoteOf({ cmd: ['job'], slots: 1, repos: ['r'] }), total: 2 }).remoteDownReason, /^the job on the other machine failed .*the model call failed \(3 jobs in a row failed there with the same words\)$/);
   assert.equal(JSON.parse(db.kv(OUT)).since, 1e12, 'the hold starts the count of time out');
+});
+
+// A copy engine whose job runner pointed at a closed address (2026-12-22): every job ended with no answer (exit 5), and the card
+// read "8 jobs in a row failed there with the same words: the job on the other machine failed (exit 5): [runner] settled: no answ",
+// the engine's own words in all of its 120 characters, and the alarm said "for 1 minutes".
+test('a row of failures there: the card and the alarm begin with what the job runner said', () => {
+  let now = 1e12;
+  const db = open(':memory:', { now: () => now });
+  const said = '[runner] settled: no answer from the job service after the request left (TypeError); the job may be running there';
+  const fault = () => Object.assign(new Error(`the job on the other machine failed (exit 5): ${said}`), { kind: 'transient', remote: true, settled: true, code: 5, reason: said });
+  for (let i = 1; i <= FAILS_IN_ROW; i++) farFailed(db, `T-${i}#1`, fault(), 60, `of/T-${i}`);
+  const card = cellView(db, { remote: remoteOf({ cmd: ['job'], slots: 1, repos: ['r'] }), total: 2 }).remoteDownReason;
+  assert.match(card.slice(0, 120), /^settled: no answer from the job service after the request left \(TypeError\)/);
+  assert.match(card, /3 jobs in a row failed there with the same words/);
+  now += 61_000;
+  farFailed(db, 'T-9#1', fault(), 60, 'of/T-9');
+  const alarms = db.alarms().filter(a => a.key === 'engine:remote-down');
+  assert.equal(alarms.length, 1);
+  assert.match(alarms[0].text, /has taken no job for 1 minute: settled: no answer from the job service/);
 });
 
 test('a branch that moved while the job ran: the job\'s commits land on top of it, and the commit already there stays', async () => {

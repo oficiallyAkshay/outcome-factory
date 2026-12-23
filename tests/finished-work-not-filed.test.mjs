@@ -1,7 +1,7 @@
-// A build's list of finished work is never filed as new tickets (src/picks.mjs looseFindings, src/runner.mjs, src/build-findings.mjs
-// undoneParts). A report whose gate failed and that gives no `findings` list goes back once for its open items before any list in
-// words is read; the reader of lists in words never takes a list of what the run made or fixed; and a "Not built:" sentence that
-// only points to `leftOut` files no ticket of its own: the `leftOut` entries are filed.
+// A build's list of finished work is never filed as new tickets. The engine reads the fields of a result (`gate`, `findings`,
+// `leftOut`) and nothing in its prose: a report whose gate field says fail and that gives no `findings` list goes back once for its
+// open items, the words of `result` never decide what is filed, and a "Not built:" sentence files no ticket of its own: the
+// `leftOut` entries are filed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -11,8 +11,8 @@ import { findingsOf } from '../src/picks.mjs';
 import { undoneParts } from '../src/build-findings.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
-// The shape of a build's done report: a failed gate in words, a numbered list of what the run made, one open item, no findings list.
-const MADE = 'Design review of the board page at 1440, 1000 and 390 px. New in this run: (1) a live-shape fixture of the board list, captured from the served page, with counts and ids only; (2) a fault found on the served page and fixed: the empty lane showed a stale count. Gate: FAIL-UNVERIFIED (no second reviewer). open: 1, at 390 px the top bar scrolls sideways. Tests: board-page 14/14.';
+// The shape of a build's done report: a numbered list of what the run made, one open item.
+const MADE = 'Design review of the board page at 1440, 1000 and 390 px. New in this run: (1) a live-shape fixture of the board list, captured from the served page, with counts and ids only; (2) a fault found on the served page and fixed: the empty lane showed a stale count. One open item, at 390 px the top bar scrolls sideways. Tests: board-page 14/14.';
 const OPEN = { key: 'top-bar-390', title: 'The top bar scrolls sideways at 390 px', problem: 'Current: at 390 px the top bar is wider than the screen. Result: the page scrolls sideways. Expected: the bar fits the screen.' };
 // The shape of a build's done report that points to its leftOut list in a "Not built:" sentence.
 const POINTS = 'Asked the 12 sites for their feed and stored 9 answers. Not built: the sites that gave no answer on the first day were asked again today and still gave none, so they are in leftOut. Tests: feeds 9/9.';
@@ -32,7 +32,7 @@ function setup(make) {
 }
 
 test('a done report with a failed gate and a list of finished work: no ticket for the finished items, and the open item is asked for and filed', async () => {
-  const { go, filed, back, calls } = setup(n => (n === 1 ? { status: 'done', result: MADE } : { status: 'done', result: MADE, findings: [OPEN] }));
+  const { go, filed, back, calls } = setup(n => (n === 1 ? { status: 'done', result: MADE, gate: 'fail' } : { status: 'done', result: MADE, gate: 'fail', findings: [{ ...OPEN, needsOwner: false }] }));
   const res = await go('B-1#1');
   assert.equal(res.state, 'done', res.error);
   assert.equal(calls(), 2, 'sent back once for the findings list');
@@ -43,17 +43,17 @@ test('a done report with a failed gate and a list of finished work: no ticket fo
   assert.ok(!kids.some(t => /fixture|fault found/.test(`${t.title} ${t.body}`)), 'no ticket for a finished item');
 });
 
-test('a failed gate with no findings list goes back once before a list in words is read', async () => {
+test('a failed gate field with no findings list goes back once, and a list in words is never read', async () => {
   // The words alone would read as two findings: the engine asks for the list first, and files what the list gives.
   const words = 'Review done. Gate: FAIL. 1. The list loads slowly. Current: 2,000 rows load at once. 2. The date is cut. Current: the year is missing.';
-  const { go, filed, calls } = setup(n => (n === 1 ? { status: 'done', result: words } : { status: 'done', result: words, findings: [OPEN] }));
+  const { go, filed, calls } = setup(n => (n === 1 ? { status: 'done', result: words, gate: 'fail' } : { status: 'done', result: words, gate: 'fail', findings: [{ ...OPEN, needsOwner: false }] }));
   assert.equal((await go('B-1#1')).state, 'done');
   assert.equal(calls(), 2, 'sent back once');
   assert.deepEqual(filed().map(t => t.title), [OPEN.title], 'the list is filed, never the words');
 });
 
 test('a report that keeps its list of finished work after the send-back files nothing from it and does not close', async () => {
-  const { go, filed, calls } = setup(() => ({ status: 'done', result: MADE }));
+  const { go, filed, calls } = setup(() => ({ status: 'done', result: MADE, gate: 'fail' }));
   const res = await go('B-1#1');
   assert.equal(calls(), 2, 'sent back once');
   assert.equal(res.state, 'failed');
@@ -62,26 +62,31 @@ test('a report that keeps its list of finished work after the send-back files no
 });
 
 test('an empty findings list after the send-back closes the build with nothing filed', async () => {
-  const { go, filed } = setup(n => (n === 1 ? { status: 'done', result: MADE } : { status: 'done', result: MADE, findings: [] }));
+  const { go, filed } = setup(n => (n === 1 ? { status: 'done', result: MADE, gate: 'fail' } : { status: 'done', result: MADE, gate: 'pass', findings: [] }));
   assert.equal((await go('B-1#1')).state, 'done');
   assert.equal(filed().length, 0);
 });
 
-test('the reader of lists in words takes no list of finished work and no item that says it is fixed or added', () => {
-  const loose = result => findingsOf({ status: 'done', result }, { loose: true }).map(f => f.title);
-  assert.deepEqual(loose(MADE), [], 'a list introduced as new in this run');
-  assert.deepEqual(loose('Done in this run: 1. The page loads in pages. 2. The date shows its year.'), []);
-  assert.deepEqual(loose('What this run built: (1) the export button; (2) the progress bar.'), []);
-  assert.deepEqual(loose('Review of the page. 1. The list loads slowly. Current: 2,000 rows. 2. The date was cut, and fixed in this run. 3. The export button is added now.'), ['The list loads slowly'], 'a fixed or added item is no finding');
-  // A list of open items is still read, and one that follows a list of finished work is read too.
-  assert.deepEqual(loose('Audit of the page. 1. The list loads slowly. Current: 2,000 rows. 2. The date is cut. Current: no year.'), ['The list loads slowly', 'The date is cut']);
-  assert.deepEqual(loose('New in this run: (1) a fixture; (2) a helper. Still open: (1) The list loads slowly. Current: 2,000 rows. (2) The date is cut. Current: no year.'), ['The list loads slowly', 'The date is cut']);
+test('a result with the same fields files the same tickets however its prose is worded', async () => {
+  const prose = [MADE, 'Gate: PASS. Everything is fixed. Not built: nothing.', 'Still open: (1) The list loads slowly. (2) The date is cut. For the owner to pick: both.', ''];
+  const titles = [];
+  for (const result of prose) {
+    const { go, filed } = setup(() => ({ status: 'done', result, gate: 'fail', findings: [{ ...OPEN, needsOwner: false }] }));
+    assert.equal((await go('B-1#1')).state, 'done');
+    titles.push(filed().map(t => t.title));
+  }
+  for (const t of titles) assert.deepEqual(t, [OPEN.title]);
 });
 
-test('a "Not built:" sentence that points to leftOut files no ticket of its own: the leftOut entries are filed', async () => {
+test('the reader of findings takes the findings list and nothing in the words', () => {
+  assert.deepEqual(findingsOf({ status: 'done', result: MADE }), []);
+  assert.deepEqual(findingsOf({ status: 'done', result: 'Done in this run: 1. The page loads in pages. 2. The date shows its year.' }), []);
+  assert.deepEqual(findingsOf({ status: 'done', result: 'Audit. 1. The list loads slowly. Current: 2,000 rows.', findings: [OPEN] }).map(f => f.title), [OPEN.title]);
+});
+
+test('a leftOut entry files a ticket and the sentence that points to leftOut files none', async () => {
   assert.deepEqual(undoneParts({ status: 'done', result: POINTS, leftOut: LEFT }), LEFT);
-  // With no leftOut list the sentence is all there is: it stays a part, so the build is sent back for the list.
-  assert.equal(undoneParts({ status: 'done', result: POINTS }).length, 1);
+  assert.equal(undoneParts({ status: 'done', result: POINTS }).length, 0, 'prose names no part');
   const { go, filed } = setup(() => ({ status: 'done', result: POINTS, leftOut: LEFT }));
   assert.equal((await go('B-1#1')).state, 'done');
   const kids = filed();
@@ -92,8 +97,6 @@ test('a "Not built:" sentence that points to leftOut files no ticket of its own:
 
 test('a label a report only quotes names no undone part', () => {
   const said = result => undoneParts({ status: 'done', result });
-  assert.deepEqual(said(`A 'Not built:' sentence that only points to leftOut is no part of its own when leftOut has entries; the entries are filed.`), []);
-  assert.deepEqual(said('A "Still open:" list is read after a list of finished work. A `Left out:` label is read too.'), []);
-  // A real label whose part opens with a quoted word is still a part.
-  assert.deepEqual(said('Not built: "Export now" on the small screen.'), ['"Export now" on the small screen']);
+  assert.deepEqual(said(`A 'Not built:' sentence that only points to leftOut.`), []);
+  assert.deepEqual(said('Not built: "Export now" on the small screen.'), []);
 });
