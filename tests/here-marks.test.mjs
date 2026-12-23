@@ -144,7 +144,61 @@ test('a day passing takes a pin away once; the same cause marked again at the sa
     later(db, 3 * DAY);
     assert.equal(place(r, 'T-1'), 'local', 'refused twice at the same versions: no third try');
     noteVersions(db, { engine: '2' });
-    assert.equal(place(r, 'T-1'), 'remote', 'a new version is the next try');
+    assert.equal(place(r, 'T-1'), 'local', 'a new engine version alone is not the next try for the same cause');
+    db.addEntry({ ticket: 'T-1', kind: 'answer', round: 1, body: { text: 'yes' } });
+    assert.equal(place(r, 'T-1'), 'remote', 'an owner answer can cure it');
+  } finally { db.close(); }
+});
+
+const SIGNIN = 'its step needs the sign-in "vault-a", which this machine lacks';
+
+test('a mark of kind signin is lifted by one new engine version, is marked again, and stays through the next three versions', () => {
+  const r = rig(), { db } = r;
+  try {
+    db.upsertTicket(T('T-1'));
+    noteVersions(db, { engine: '1.0.0', runner: 'runner 1' });
+    markHere(db, 'T-1', SIGNIN);
+    assert.equal(metaOf(db, 'T-1').kind, 'signin');
+    noteVersions(db, { engine: '1.0.1' });
+    assert.equal(place(r, 'T-1'), 'remote', 'one new engine version lifts it once');
+    markHere(db, 'T-1', SIGNIN);
+    for (const v of ['1.0.2', '1.0.3', '1.0.4']) {
+      noteVersions(db, { engine: v });
+      assert.equal(place(r, 'T-1'), 'local', `engine ${v}: the same cause stays`);
+    }
+    noteVersions(db, { runner: 'runner 2' });
+    assert.equal(place(r, 'T-1'), 'local', 'a new runner version stays too');
+  } finally { db.close(); }
+});
+
+test('a sign-in added to the cells lifts a repeated mark again', () => {
+  const r = rig(), { db } = r;
+  try {
+    db.upsertTicket(T('T-1'));
+    noteVersions(db, { engine: '1.0.0', runner: 'runner 1', has: ['tool:git'] });
+    markHere(db, 'T-1', SIGNIN);
+    noteVersions(db, { engine: '1.0.1' });
+    assert.equal(place(r, 'T-1'), 'remote');
+    markHere(db, 'T-1', SIGNIN);
+    noteVersions(db, { engine: '1.0.2' });
+    assert.equal(place(r, 'T-1'), 'local');
+    noteVersions(db, { has: ['tool:git', 'signin:vault-a'] });
+    assert.equal(place(r, 'T-1'), 'remote', 'what the cells have changed: one more try');
+    markHere(db, 'T-1', SIGNIN);
+    assert.equal(JSON.parse(db.kv('heretry:T-1')).n, 1, 'a cure starts the count again');
+  } finally { db.close(); }
+});
+
+test('two marks whose sentences differ and whose lacked thing is the same count as one cause', () => {
+  const r = rig(), { db } = r;
+  try {
+    db.upsertTicket(T('T-1'));
+    noteVersions(db, { engine: '1.0.0' });
+    markHere(db, 'T-1', 'the other machine lacks the sign-in "Vault-A" for this step');
+    markHere(db, 'T-1', 'no way to read the page: the sign-in " vault-a " is only on the engine machine');
+    assert.equal(JSON.parse(db.kv('heretry:T-1')).n, 2);
+    markHere(db, 'T-1', 'it needs the sign-in "vault-b"');
+    assert.equal(JSON.parse(db.kv('heretry:T-1')).n, 1, 'another thing is another cause');
   } finally { db.close(); }
 });
 

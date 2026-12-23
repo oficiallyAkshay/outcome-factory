@@ -521,7 +521,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           // A lack found on a Railway cell keeps the ticket off Railway cells only: the other machine may have it. A lack found on the other machine, or an answer naming the engine, keeps it here.
           const why = String(r.result ?? '').trim().slice(0, 500) || 'it needs the engine machine';
           if (away.host && (r.needs !== 'engine' || macLack(why))) db.kv(`${NOCELL}${ticket.id}`, why); else markHere(db, ticket.id, why);
-          throw Object.assign(new Error(`the other machine lacks what this step needs: ${r.result ?? ''}`), { kind: 'transient', remote: true, retryAt: db.now(), proof });
+          throw Object.assign(new Error(`the other machine lacks what this step needs: ${r.result ?? ''}`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now(), proof });
         }
         // Its commits conflict with the branch, which moved while it ran: the run goes back to its build here, in the worktree that
         // now holds the moved branch, with the conflict named. The same job is not run again there.

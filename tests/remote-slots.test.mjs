@@ -829,6 +829,7 @@ test('a step there that needs the engine machine: the run loses its place, asks 
     const e = await rig.go().catch(x => x);
     assert.equal(e.kind, 'transient', e.message);
     assert.equal(e.remote, true);
+    assert.equal(e.lacks, true, 'a try that ends in the other machine lacks adds no fault to the step');
     assert.equal(e.blocked, undefined, 'no question to the owner');
     assert.equal(e.retryAt, rig.now());
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), null);
