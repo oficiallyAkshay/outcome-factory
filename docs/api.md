@@ -539,7 +539,7 @@ its first heading. Read or save it from `GET /api/blobs/:hash?name=<name>`, whic
 `content-disposition: attachment; filename="<name>"`. A question that names a document that is not there is sent back to the
 agent, and one with fewer than 2 described choices is sent back once. The agent that reads the answer gets the document's text
 with it. An agent whose ticket says no repository change ends its RESULT with `"noChange": true`: no push and no pull
-request follow, and a branch that holds commits is never pushed.
+request follow. A branch that holds commits of its own is a finished build instead: the engine drops `noChange`, takes the newest commit of the branch and goes on to the push.
 
 A build whose change can be seen (it says `"seen": true`, or its branch changes a page or style file, a file in a folder of
 views, or a Swift file that holds a view or a window; a tool or a data reader in Swift draws nothing) ends a done with
@@ -594,6 +594,8 @@ choice the question does not offer or for neither a choice nor text. A free note
 Claim-to-done is `ended - started` of runs that ended `done`, newest first: the last 5, then the 5 before.
 
 `tracker_limit` (Linear): `{ until, remaining, calls }`. `until` is the end of the tracker's rate limit, or `null` when none holds; `calls` lists the tracker calls of the last hour by kind (`issues`, `issueUpdate`, ...), most first. While a limit holds, the board shows one line with its end and the kind that used the most calls.
+
+`proof_canary`: present once a canary has run after an engine update: `{ version, at, ok, error, results: [{ name, result, readings, seconds }] }`, `result` being `pass`, `fail` or `skip`. A pass is recorded as well as a failure. `outcome-factory proof canary` with no `--repo` prints it.
 
 ## Meters
 

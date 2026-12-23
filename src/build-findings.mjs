@@ -4,7 +4,7 @@
 // second run, or the outcome review that finds them unasked in a child's report, asks and files nothing again.
 import { fileChild } from './child.mjs';
 import { raise, ruling, titleBody } from './questions.mjs';
-import { findingsOf, labelOf, plainOf } from './picks.mjs';
+import { findingsOf, labelOf, plainOf, TECH } from './picks.mjs';
 import { isRef } from './pictures.mjs';
 import { doneWhenDetail } from './stage.mjs';
 
@@ -19,6 +19,28 @@ export const gateFailed = out => /^fail(?:ed)?$/i.test(String(out?.gate ?? '').t
 // A finding the build left to the owner says so in its `needsOwner` field. Its words decide nothing.
 export const needsOwner = f => f?.needsOwner === true;
 export const NEEDS_BACK = names => `Your result has "gate": "fail" and these findings have no "needsOwner" field: ${names.map(n => `"${n}"`).join('; ')}. Give "needsOwner": true on each finding that is the owner's call and "needsOwner": false on each other one. Send the whole RESULT line again.`;
+
+// An owner's question has four parts (ticket OSS-4193): a title of at most 12 plain words that asks one question, its impact, what he
+// decides and why it is his, and two choices with what each changes for him, the recommended one first. No path, code, ticket id or
+// run id shows in them: those stay in the evidence. A finding that lacks a part goes back to its run once, with the part named.
+const IDS = /\b[A-Z][A-Z0-9]+-\d+\b|#\d+\b/;
+const noCode = t => !TECH.test(t) && !IDS.test(t);
+const words = t => String(t ?? '').trim().split(/\s+/).filter(Boolean).length;
+const impactOf = f => /\b(?:Impact|Result):\s*(\S[^]*)/i.exec(f.plain ?? '')?.[1]?.split(/\b(?:Expected|Fix):/i)[0].trim() ?? '';
+export const QUESTION_WORDS = 12;
+export function questionFaults(f) {
+  const faults = [], q = f.question ?? '';
+  if (!q || !q.endsWith('?') || words(q) > QUESTION_WORDS) faults.push(`"question": one question of at most ${QUESTION_WORDS} plain words that ends with "?" and names the result`);
+  if (impactOf(f).length < 8) faults.push('"problem": start the impact with "Impact:" and say what goes wrong now, with a real number or the effect he feels');
+  if (!f.decides) faults.push('"decides": one sentence on what he decides and why it is his call');
+  if (!f.ifFix) faults.push('"ifFix": what picking "Fix it" changes for him');
+  if (!f.ifKeep) faults.push('"ifKeep": what picking "Keep it as it is" changes for him');
+  if (![FIX_IT, KEEP].includes(f.suggestion)) faults.push(`"suggestion": "${FIX_IT}" or "${KEEP}", your recommendation`);
+  const dirty = [['title', f.title], ['question', q], ['problem', f.plain], ['decides', f.decides], ['ifFix', f.ifFix], ['ifKeep', f.ifKeep]].filter(([, t]) => t && !noCode(t)).map(([k]) => k);
+  if (dirty.length) faults.push(`${dirty.map(k => `"${k}"`).join(', ')} hold a file path, code, ticket id or run id: put those in "detail" and say it in plain words`);
+  return faults;
+}
+export const QUESTION_BACK = list => `The owner reads each question as four parts: a short question, its impact, what he decides, and two choices with what each changes for him, the recommended one first. These findings lack a part: ${list.map(([f, x]) => `"${f.key}": ${x.join('; ')}`).join(' | ')}. Use short sentences, the active voice and one word for one meaning. Send the whole RESULT line again with the parts as fields of each finding.`;
 
 const holderOf = (db, ticket) => (ticket.parent && db.ticket(ticket.parent) ? ticket.parent : ticket.id);
 const lineOf = ticket => [ticket.line].flat().find(x => Number.isInteger(x) && x >= 1) ?? null;
@@ -38,11 +60,15 @@ export async function askBuildFindings(db, adapters, rules, ticket, found) {
     const gate = await fileChild(db, adapters, holder, { key: made, title: `Your call: ${label}`.slice(0, 200), kind: 'gate', line, body: `${f.text}\n\nFound by ${ticket.id}.` });
     if (!db.entries(gate, 'question').length) {
       const plain = plainOf(f, label) || label;
-      await raise(db, gate, { ...titleBody(`${label}: fix it, or keep it as it is?`, 'Fix this finding of the build, or keep it as it is?', plain), quoted: true, class: 'owner',
+      const sure = !questionFaults(f).length, keep = f.suggestion === KEEP;
+      const fix = { label: FIX_IT, description: sure ? f.ifFix : `One build ticket is filed under ${holder} to fix it.`, ...(isRef(f.image) ? { image: f.image } : {}) };
+      const stay = { label: KEEP, description: sure ? f.ifKeep : 'Nothing is filed. It stays as it is now.' };
+      const asked = sure ? titleBody(f.question, 'Fix this finding, or keep it as it is?', `Impact: ${impactOf(f)}\nYou decide: ${f.decides}`)
+        : titleBody(`${label}: fix it, or keep it as it is?`, 'Fix this finding of the build, or keep it as it is?', plain);
+      await raise(db, gate, { ...asked, quoted: true, class: 'owner',
         suggestion: f.suggestion && [FIX_IT, KEEP].includes(f.suggestion) ? f.suggestion : FIX_IT, evidence: [`${ticket.id}: ${f.text}`],
         ...(f.picture ? { attachments: [f.picture] } : {}),
-        choices: [{ label: FIX_IT, description: `One build ticket is filed under ${holder} to fix it.`, ...(isRef(f.image) ? { image: f.image } : {}) },
-          { label: KEEP, description: 'Nothing is filed. It stays as it is now.' }] }, adapters, rules);
+        choices: keep ? [stay, fix] : [fix, stay] }, adapters, rules);
     }
     db.addEntry({ ticket: ticket.id, kind: 'buildask', key, body: { text: `Asked the owner about "${label}" on ${gate}.`, ask: gate, holder, line, finding: f } });
     asked.push(gate);

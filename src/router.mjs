@@ -10,7 +10,9 @@ import { isGate } from './board-facts.mjs';
 import { isRepoFault } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
-import { HERE, NOCELL } from '../adapters/agent/remote.mjs';
+import { HERE, NOCELL, PLACE, STAYS } from '../adapters/agent/remote.mjs';
+import { rewriteDue } from './rewrite-due.mjs';
+import { isAway } from '../adapters/agent/cells.mjs';
 
 export { signOf };
 
@@ -445,10 +447,23 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
   const ctx = holdContext(db, all);
-  // An open Urgent ticket's open blockers, and theirs, rank as Urgent too: the hold that keeps it waiting lifts first.
-  const urgent = new Set();
-  const lift = t => { if (!t || urgent.has(t.id) || settled(t)) return; urgent.add(t.id); for (const b of t.blockers ?? []) lift(ctx.byId.get(b)); lift(ctx.byId.get(t.parent)); };
-  for (const t of all) if (isUrgent(t)) lift(t);
+  // An open Urgent ticket's open blockers, and theirs, rank as Urgent too: the hold that keeps it waiting lifts first. So does its parent.
+  // An outcome that is Urgent because a person marked it, or because it holds back an Urgent ticket (`source`), also lifts its open
+  // work children and their blockers. One that is Urgent only because a child is Urgent does not lift its other children.
+  const urgent = new Set(), source = new Set();
+  const lift = (t, src = false) => {
+    if (!t || settled(t)) return;
+    urgent.add(t.id);
+    if (!src || source.has(t.id)) return;
+    source.add(t.id);
+    for (const b of t.blockers ?? []) lift(ctx.byId.get(b), true);
+    for (const k of ctx.kids.get(t.id) ?? []) if (!isGate(k)) lift(k, true);
+  };
+  const up = t => { if (!t || settled(t) || up.seen.has(t.id)) return; up.seen.add(t.id); urgent.add(t.id); for (const b of t.blockers ?? []) lift(ctx.byId.get(b), true); up(ctx.byId.get(t.parent)); };
+  up.seen = new Set();
+  for (const t of all) if (isUrgent(t)) lift(t, true);
+  for (const id of [...urgent]) up(ctx.byId.get(ctx.byId.get(id)?.parent));
+  for (const id of [...urgent]) up(ctx.byId.get(ctx.byId.get(id)?.parent)); // parents of tickets the first pass lifted
   const B = board(db, L, all);
   const cap = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.slots]));
   const used = usage(db, L, B, running);
@@ -490,10 +505,23 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // request and whether checks still run; a run that joined another ticket's question names that ticket; a fault names its words; a release
 // wait names the tool and version.
 const clockOf = ms => new Date(ms).toISOString().slice(11, 16) + ' UTC';
+// What a run that goes back into work waits for: a free slot. One that must run on this machine (a step that rewrites its branch,
+// a step the other machine could not run) says so, why, and which tickets hold the local slots now.
+function slotWhy(db, r, t) {
+  const rewrite = db.kv(`${PLACE}${r.id}`) === STAYS || rewriteDue(db, t.id);
+  const here = db.kv(`${HERE}${t.id}`);
+  const why = rewrite ? 'its branch is rewritten, and the other machine cannot push that' : here ? `the other machine could not run its step: ${here}` : null;
+  if (!why || isAway(db, r.id)) return 'waits for a free slot to go on';
+  const held = [...new Set(workingRuns(db).filter(x => !SIDE_JOBS.has(x.job) && !isAway(db, x.id)).map(x => x.ticket).filter(x => x !== t.id))];
+  return `waits for a free slot on this machine: ${why}${held.length ? `. Its slots are held by ${held.join(', ')}` : ''}`;
+}
+
 function waitWhy(db, t) {
   for (const r of db.runsOf(t.id).filter(x => x.state === 'waiting')) {
     const step = db.waitingStep(r.id), o = step?.output ?? {}, u = o.until;
-    if (!step) continue;
+    if (!step) return slotWhy(db, r, t); // sent back to a step: no step to wait on, a slot to take
+    // A time that has come: the wait is over and the run needs a slot to go on, so the card names that, not the old time.
+    if (u?.kind === 'time' && u.at <= db.now() && o.kind !== 'transient' && resumesIntoWork(db, r, step)) return slotWhy(db, r, t);
     const words = String(o.failure?.error ?? o.error ?? 'no words').slice(0, 120);
     if (u?.kind === 'question') return u.ticket !== t.id ? `waits on question ${u.round} of ${u.ticket}: the same ${o.browser ? 'missing browser' : 'fault'} stopped both` : 'Waits for your answer';
     if (u?.kind === 'ticket') return `waits for ${u.ticket} to finish`;
@@ -502,6 +530,7 @@ function waitWhy(db, t) {
       if (o.quiet) return 'waits for a moment with no run in progress on the other machine';
       if (o.archived) return `held: ${ARCHIVED_REASON}`;
       const n = u.events.includes('pr.merged') && (o.said?.pr ?? db.pr(r.id));
+      if (n && o.said?.on === 'turn') return `waits for pull request ${o.said.ahead} to merge first, then pull request ${n} is brought up to date`;
       if (n) return o.said?.on === 'checks' ? `waits for checks on pull request ${n}` : `waits for pull request ${n} to merge`;
       return u.events.length ? `waits for ${u.events.join(', ')}` : `waits at step ${step.id}`;
     }
@@ -559,10 +588,12 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
   // The start plan it explains by: what schedule() picks when starts are not paused.
   return Object.assign(t => {
     if (t.stage === 'done') return 'done';
-    // A run sent back to an earlier step reads as running and holds no slot until it is picked again: say what it waits for.
+    // A run sent back to an earlier step holds no slot until it is picked again: its ticket waits, and the card says what for.
+    if (t.stage === 'waiting' && db.runsOf(t.id).some(r => r.state === 'waiting' && !db.waitingStep(r.id)) && !db.runsOf(t.id).some(r => r.state === 'running') && !holdsWork(db, t.id)) {
+      const hold = holdReason(db, { ...t, stage: 'ready' }, holds());
+      if (hold) return hold.text;
+    }
     if (t.stage === 'running') {
-      const back = db.runsOf(t.id).some(r => r.state === 'waiting' && !db.waitingStep(r.id)) && !db.runsOf(t.id).some(r => r.state === 'running');
-      if (back) return `not running: ${holdReason(db, { ...t, stage: 'ready' }, holds())?.text ?? 'waits for a free slot to go on'}`;
       // A ticket the other machine could not run (a repository its job service does not hold, a step past its limit) runs here: the
       // card says why, not only that it runs (adapters/agent/remote.mjs HERE).
       const here = db.kv(`${HERE}${t.id}`);
@@ -588,6 +619,9 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
     const fault = (faults ??= repoFaults(db)).get(t.repo ?? '');
     if (fault && fault !== t.id) return `waits: ${fault} met a git fault in the ${t.repo || 'default'} clone, so no new run starts in that repository until it clears`;
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}${note}`;
+    // A ticket kept for this machine (it may not go to the other one) while this machine has no slot: say that, not a place in line.
+    const sp = seat?.();
+    if (sp && !sp.far(t) && sp.localSlots <= 0) return `waits: it may run only on this machine, and this machine has no slot${noCell(t)}${note}`;
     // Passed over for a place (planState, L.seat): its turn came and no cell of a kind it may take was free.
     if (st.passed.has(t.id)) return `${st.passed.get(t.id) ? 'waits for a free slot on this machine or the other one' : 'waits for a free local slot: it cannot go to the other machine now'}${noCell(t)}${note}`;
     // Each ready ticket's place in its lane's line, counted once for every ticket this explainer explains.
