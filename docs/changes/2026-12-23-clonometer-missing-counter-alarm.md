@@ -1,0 +1,1 @@
+The engine raises one alarm for each public repository on its list that has no clone counter, no counter run that finished, or no README badge that reads the counts. It also raises the alarm when the last finished counter run failed, and clears it when the counter, the badge and a good run are all there. Forks, archived and private repositories are not asked.
