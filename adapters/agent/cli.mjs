@@ -10,7 +10,7 @@ import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
-import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL } from './remote.mjs';
+import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
@@ -270,6 +270,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     branchPrefix,
     limitMs,
     get remoteSlots() { return far; },
+    // The repositories the job service holds now (null: not read), for a mark kept because it did not know one (src/controller.mjs).
+    repoList: () => (far ? jobRepos({ cmd: far.cmd, cwd: far.homeDir ?? cwd }) : Promise.resolve(null)),
     setRemote: r => { far = remoteOf(r); },
     // A config reload (and PUT /api/config/models) sets the models again: the next call names the new one. A call already made keeps its own.
     setModels: ({ model, models } = {}) => { cfg = { ...cfg, model, models }; },

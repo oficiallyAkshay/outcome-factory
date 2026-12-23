@@ -10,6 +10,7 @@ import { open } from '../src/db.mjs';
 import { NOCELL } from '../adapters/agent/remote.mjs';
 import { placeRun, cellView, longestAgentMs, seats, burstOk } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
+import { repoMarkOf, releaseRepoMarks, jobRepos } from '../adapters/agent/remote.mjs';
 import { remoteCall, remoteOf, remoteNote, homeNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, HERE, FAILS, FAILS_IN_ROW, STAYS, DOWN_WHY } from '../adapters/agent/remote.mjs';
 import { farFailed, OUT } from '../adapters/agent/cells.mjs';
 import { CELL, JOB } from '../src/burst.mjs';
@@ -1437,4 +1438,24 @@ test('a Linux cell that lacks a Mac sends the ticket on to the other Mac; after 
     assert.equal(placeRun(rig.db, t, { remote, total: 3 }), 'local', 'after one return from there it stays here');
     assert.equal(seats(rig.db, { remote, total: 3 })(t), 'local');
   } finally { rig.done(); }
+});
+
+// OSS-4347: a mark kept because the job service did not know the repository is dropped once the service lists it.
+test('a mark kept for an unknown repository is dropped when the job service lists the repository now, and any other mark stays', async () => {
+  const db = open(':memory:');
+  db.kv(`${HERE}T-1`, 'its job runner refused the step (web-app: the job service rejected the job: repo must be one of alpha, beta)');
+  db.kv(`${HERE}T-2`, 'its job runner refused the step (other-app: the job service rejected the job: repo must be one of alpha, beta)');
+  db.kv(`${HERE}T-3`, 'the other machine lacks what this step needs: the board database');
+  assert.equal(repoMarkOf(db.kv(`${HERE}T-1`)), 'web-app');
+  assert.equal(repoMarkOf(db.kv(`${HERE}T-3`)), null);
+  assert.deepEqual(releaseRepoMarks(db, null), []);
+  assert.deepEqual(releaseRepoMarks(db, ['alpha']), []);
+  assert.deepEqual(releaseRepoMarks(db, ['alpha', 'web-app']), ['T-1']);
+  assert.equal(db.kv(`${HERE}T-1`), null);
+  assert.notEqual(db.kv(`${HERE}T-2`), null);
+  assert.notEqual(db.kv(`${HERE}T-3`), null);
+  const fake = (code, text) => () => ({ stdout: { on: (e, f) => { if (e === 'data') setImmediate(() => f(text)); } }, on: (e, f) => { if (e === 'close') setTimeout(() => f(code), 5); }, kill() {} });
+  assert.deepEqual(await jobRepos({ cmd: ['x'], spawner: fake(0, 'alpha\nweb-app, beta\n') }), ['alpha', 'web-app', 'beta']);
+  assert.equal(await jobRepos({ cmd: ['x'], spawner: fake(2, 'alpha') }), null);
+  assert.equal(await jobRepos({ cmd: ['x'], spawner: fake(0, '') }), null);
 });

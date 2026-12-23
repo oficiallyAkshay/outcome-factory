@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
-import { PLACE, HERE } from '../adapters/agent/remote.mjs';
+import { PLACE, HERE, repoMarkOf, releaseRepoMarks } from '../adapters/agent/remote.mjs';
 import { macSeen, engineBound } from './seen-build.mjs';
 import { cellGone, leaveFar, isAway } from '../adapters/agent/cells.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
@@ -115,6 +115,7 @@ export function createController(db, cfg) {
   // cfg.watcher: { dir, on() } (bin/of.mjs); none, or a fault reading the switch, keeps each job's own watcher.
   const sharedWatcher = () => { try { return proc && cfg.watcher?.on() ? ensureWatcher(cfg.watcher.dir) : null; } catch { return null; } };
   const live = new Map(); // run id -> { done: Promise, child? }
+  let repoRead = 0; // when the job service's repository list was last read for a kept mark
   let farWas = null; // the other machine's last hold, logged when it changes
   let trackerUp = 0; // when the tracker last answered with no limit in force (trackerTick)
   const chores = new Map(); // event key -> the note being read
@@ -784,6 +785,11 @@ export function createController(db, cfg) {
     const farHeld = far?.guard && farMeter ? remoteHold(farMeter, far.guard, db.now()) : null; // read at the start of the tick (readFar)
     if (farHeld !== farWas) log(farHeld ? 'the other machine is over its guard: no new run goes there' : 'the other machine is under its guard again');
     farWas = farHeld;
+    // A ticket kept here because the job service did not know its repository goes out again once the service lists it (read at most once a minute).
+    if (far && adapters.agent?.repoList && db.now() - repoRead >= 60_000 && db.kvKeys(HERE).some(k => repoMarkOf(db.kv(k)))) {
+      repoRead = db.now();
+      for (const id of releaseRepoMarks(db, await adapters.agent.repoList().catch(() => null))) log(`${id} may go to the other machine again: the job service knows its repository now`);
+    }
     const heldRepos = new Set(); // a run held on a git fault in its own clone holds new starts in that repository only
     const dead = new Map(); // run id -> [ticket, why]: a run to go on that no plan will ever pick
     // A run whose Railway cell is still its own goes on before one placed again, which could take that idle cell (placedAgain).
