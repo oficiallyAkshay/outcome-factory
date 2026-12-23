@@ -349,7 +349,9 @@ async function askPick(c) {
 async function buildFindings(c) {
   if (c.had || c.pick || !c.found.length || c.step.kind !== 'agent' || !(gateFailed(c.out) || c.found.some(needsOwner))) return GO;
   const dir = c.found.some(f => f.image || f.images?.length) ? await c.dirOf() : null;
-  const { asked, filed } = await askBuildFindings(c.db, c.adapters, c.rules, nowTicket(c), dropCode(c.found).list.map(f => pictured(c.db, dir, f)));
+  // The audit runbook files its own fixes: of its findings only those that are the owner's call are asked here, never one filed twice.
+  const own = c.runbook.id === 'audit' ? c.found.filter(needsOwner) : c.found;
+  const { asked, filed } = await askBuildFindings(c.db, c.adapters, c.rules, nowTicket(c), dropCode(own).list.map(f => pictured(c.db, dir, f)));
   if (c.out && typeof c.out === 'object') c.out = { ...c.out, ...(asked.length ? { asked } : {}), ...(filed.length ? { filed } : {}) };
   return GO;
 }

@@ -23,6 +23,10 @@ export const RETIRED = [
   { file: 'review.md', old: 'It never gets a Proof row or a `proofRow`', now: 'It never gets a proof or an `addProof`' },
   // The old proof system is removed: nothing reads a proof as text any more.
   { file: 'review.md', old: 'and a `proofRow` (the old text form) is sent back too', now: 'The engine writes an `addProof` on the line' },
+  // An audit files its own fixes with a proof and asks only an owner's call (OSS-4192): the pick lines are gone.
+  { file: 'audit.md', old: 'The owner reads each finding as a choice', now: 'Rank the findings, most serious first' },
+  { file: 'audit.md', old: 'the owner gets one question to pick which findings', now: 'File the fixes yourself' },
+  { file: 'review.md', old: 'The findings you picked from the', now: 'Every fix the <Audit> audit filed is done' },
   { file: 'proof-why.md', old: '`late` (no reading came in time)', now: '- `state`: `not met` (its due date passed)' },
 ];
 const real = t => t.split('\n').filter(l => l.trim());
