@@ -37,18 +37,18 @@ function world() {
 
 test('a line ticket the engine files takes the repository its line used last, and the review is not sent back for it', async () => {
   const { db, c, reviews } = world();
-  await c.tick(); await c.settle();
+  for (let i = 0; i < 2; i++) { await c.tick(); await c.settle(); } // the review is asked once for its tickets first (OSS-4236)
   const said = db.entries('G', 'instruction').map(e => e.body.text).join('\n');
   assert.doesNotMatch(said, /names no repository|needs "repo"/, 'no send-back for tickets the engine wrote');
   const made = db.children('G').filter(k => !['K1', 'K2', 'K9'].includes(k.id)).slice(0, 2);
   assert.deepEqual(made.map(k => [[k.line].flat()[0], k.repo ?? null]), [[1, 'app'], [2, null]]);
-  assert.equal(reviews(), 1, 'one review run filed both');
+  assert.equal(reviews(), 2, 'the second answer, asked for its tickets, filed both');
 });
 
 test('a review that files nothing gives no second ticket to a line whose ticket is still open', async () => {
   const { db, c } = world();
   db.upsertTicket({ id: 'K3', source: 's', parent: 'G', job: 'build', intent: 'open', repo: 'engine', line: 2 });
-  await c.tick(); await c.settle();
+  for (let i = 0; i < 2; i++) { await c.tick(); await c.settle(); } // the review is asked once for its tickets first (OSS-4236)
   const made = db.children('G').filter(k => !['K1', 'K2', 'K3', 'K9'].includes(k.id));
   assert.deepEqual(made.map(k => [k.line].flat()[0]), [1], 'line 2 waits for K3');
 });
