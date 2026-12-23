@@ -55,6 +55,7 @@ import { linear } from '../adapters/tracker/linear.mjs';
 import { openStream, openStreamText } from '../src/open-stream.mjs';
 import { auditProofs, auditLines, reachOf } from '../src/proof-check.mjs';
 import { runScenarios, scenarioLines } from '../src/proof-scenarios.mjs';
+import { proofWaits } from '../src/proof-schedule.mjs';
 import { installFilingHooks } from '../src/filing-hook.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 import { noteRunnerFile } from '../src/caller.mjs';
@@ -164,7 +165,7 @@ const servingApi = async (method, path, body) => {
   return answer;
 };
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof scenarios | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof scenarios | proof waits | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -678,7 +679,14 @@ const commands = {
       if (lines.at(-1) !== 'yes') process.exitCode = 1;
       return;
     }
-    if (sub !== 'audit') return console.log('usage: proof audit | proof scenarios | proof canary');
+    if (sub === 'waits') {
+      const db = open(loadConfig(o.config).db);
+      let w;
+      try { w = proofWaits(db, 20); } finally { db.close(); }
+      console.log(w.length ? w.map(x => `${new Date(x.started).toISOString()}\t${x.outcome}\twaited ${Math.round(x.waited_ms / 1000)} s${x.held ? ` (${x.held})` : ''}${x.manual ? ' manual' : ''}`).join('\n') : 'no proof check has started since waits were recorded');
+      return;
+    }
+    if (sub !== 'audit') return console.log('usage: proof audit | proof scenarios | proof canary | proof waits');
     const cfg = loadConfig(o.config), db = open(cfg.db);
     let faults;
     try { faults = await auditProofs(db, { machines: cfg.filing?.machines, repos: Object.keys(cfg.adapters?.repos ?? {}), reach: reachOf({ repos: cfg.adapters?.repos ?? {} }), parentJob: cfg.adapters?.tracker?.parentJob }); } finally { db.close(); }

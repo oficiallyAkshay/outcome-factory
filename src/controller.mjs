@@ -22,7 +22,7 @@ import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proveLines } from './proof-watch.mjs';
-import { HELD_ON, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, triggerOf } from './proof-schedule.mjs';
+import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, triggerOf } from './proof-schedule.mjs';
 import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
@@ -1000,7 +1000,8 @@ export function createController(db, cfg) {
       const quiet = (paused ??= pausedLanes())(t);
       if (busy) continue;
       // A run on a Railway cell holds a slot of no machine and of no stream cap for a check (L.off); at most PROOF_BESIDE checks run
-      // beside builds that hold every slot, when no heat cut holds the machine (live, 2026-12-23: 5 runs on cells stopped every check).
+      // beside builds that hold every slot, a hot machine too: a check is a short read that takes the next free place ahead of build
+      // work (live, 2026-12-23: 5 runs on cells stopped every check; 2026-12-22: a woken check waited 51 minutes).
       B ??= board(db, L);
       if (!used) { const here = workingRuns(db).filter(r => !L.off?.has(r.ticket)); used = usage(db, L, B, here); room = L.total - Object.values(used).reduce((a, x) => a + x, 0); beside = here.filter(r => r.job === PROOF_JOB).length; builds = here.length - beside; }
       // A paused stream is not among the live ones: its own slots and the whole total bound its quiet reads.
@@ -1008,16 +1009,18 @@ export function createController(db, cfg) {
       const lane = B.route(t) ?? (full ? board(db, full).route(t) : null) ?? t.lane ?? null, cap = [...of.lanes, ...of.pools].find(x => x.id === lane)?.slots;
       // A check the owner asked for (d.manual: src/proof-read.mjs checkNow) starts in a paused or full stream too.
       if (lane != null && cap === 0 && !d.manual) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
-      const free = room + (quiet ? full.total - L.total : clocked(d) ? set.total - L.total : 0) > 0 && (used[lane] ?? 0) < (cap ?? 0), cool = set.total === L.total, room2 = cool && builds > 0 && beside < PROOF_BESIDE;
+      const free = room + (quiet ? full.total - L.total : clocked(d) ? set.total - L.total : 0) > 0 && (used[lane] ?? 0) < (cap ?? 0), room2 = builds > 0 && beside < PROOF_BESIDE;
       if (lane != null && !d.manual && !free && !room2) {
-        db.kv(`${HELD_ON}${d.outcome}`, !cool ? 'the machine is hot' : beside >= PROOF_BESIDE ? `every slot is held by builds, and ${PROOF_BESIDE} proof checks already run` : 'its work stream has no free slot');
+        db.kv(`${HELD_ON}${d.outcome}`, beside >= PROOF_BESIDE ? `every slot is held by builds, and ${PROOF_BESIDE} proof checks already run` : 'its work stream has no free slot');
         continue;
       }
+      const heldOn = db.kv(`${HELD_ON}${d.outcome}`);
       db.kvDelete(`${HELD_ON}${d.outcome}`);
       const runId = `${d.outcome}#proof-${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: d.outcome, job: PROOF_JOB, lane, ttl, owner, runbook: runbookOf(PROOF_JOB) })) return false;
         checkStarted(db, d.outcome, runId, { quiet });
+        proofWaited(db, d, runId, heldOn);
         return true;
       });
       if (!began) continue;
