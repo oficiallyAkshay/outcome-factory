@@ -861,3 +861,17 @@ test('when checks start again the alarm clears and every waiting pull request ru
   assert.equal(db.alarms().filter(a => a.key === 'budget:actions').length, 0, 'the alarm is cleared');
   assert.ok(started);
 });
+
+// Replay of a run that stopped on "checks failed" (live, 2026-12-23): two fix rounds for real failures, then a third push whose job
+// never started because the Actions budget was used up (no steps, the annotation names the budget). The run waits: no fault, no
+// third fix round, no question to the owner.
+test('a budget refusal after two fix rounds leaves the run waiting, never "checks failed"', async () => {
+  const red = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/11/job/22' };
+  const live = gh([['pr view', { statusCheckRollup: [red] }], ['check-runs/22/annotations', [{ path: '.github', annotation_level: 'failure', message: BUDGET_NOTE }]]]);
+  const db = open(':memory:'), c = budgetCtx(db, 'T-1');
+  for (const n of [1, 2]) db.addEntry({ ticket: 'T-1', kind: 'instruction', key: `redo:T-1#1:build/merged:${n}`, body: { text: "The pull request's checks failed. Fix it." } });
+  const hub = fakeHub({ pr: async () => view({ checks: { failing: ['gate'], pending: [], cancelled: [] } }), checks: n => live.g.checks(n) });
+  assert.equal(await builtins({ github: hub }).waits['github.pr.merged'](c), false);
+  assert.deepEqual(c.said, { pr: 9, on: 'budget' });
+  assert.equal(db.entries('T-1', 'instruction').length, 2, 'no third fix round');
+});
