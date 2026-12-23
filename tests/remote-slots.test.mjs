@@ -7,13 +7,13 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
-import { placeRun, cellView, longestAgentMs } from '../src/place.mjs';
+import { placeRun, cellView, longestAgentMs, seats, burstOk } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { remoteCall, remoteOf, remoteNote, homeNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, HERE, FAILS, FAILS_IN_ROW, STAYS, DOWN_WHY } from '../adapters/agent/remote.mjs';
 import { farFailed, OUT } from '../adapters/agent/cells.mjs';
 import { CELL, JOB } from '../src/burst.mjs';
 import { freeCell } from '../src/place.mjs';
-import { seenFaults } from '../src/seen-build.mjs';
+import { seenFaults, signedInSeen } from '../src/seen-build.mjs';
 import { pictured } from '../src/pictures.mjs';
 import { runJob } from '../src/runner.mjs';
 import { remember, forget, MASK } from '../src/secrets.mjs';
@@ -63,6 +63,8 @@ process.stderr.write('[runner] job abc12345 is queued on the job service\\n[runn
 if (rest.includes('--steps')) process.stderr.write('[runner] step Reading src/app.mjs\\n[runner] step ' + (e.FAKE_STEP_TEXT ?? 'Running the tests') + '\\n');
 if (e.FAKE_MODE === 'fail') { process.stderr.write('the model call failed\\n'); process.exit(1); }
 if (e.FAKE_MODE === 'hang') setInterval(() => {}, 1000);
+else if (e.FAKE_MODE === 'browser') process.stdout.write('RESULT: {"status":"blocked","result":"The app opens a Google sign-in page. Can you sign the browser in?","class":"accounts","suggestion":"Sign in once","evidence":"The page showed a sign-in page and neither OF_BROWSER_CDP nor OF_BROWSER_ERROR is set"}\\n');
+else if (e.FAKE_MODE === 'other') process.stdout.write('RESULT: {"status":"blocked","result":"Which colour should the badge be?","class":"brand","suggestion":"Blue","evidence":"The ticket does not say"}\\n');
 else if (e.FAKE_MODE === 'needs') process.stdout.write('No 1Password sign-in here.\\nRESULT: {"status":"blocked","needs":"engine","result":"it needs the 1Password sign-in"}\\n');
 else {
   const g = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
@@ -840,6 +842,39 @@ test('a run placed there for an archived repository runs its step here, asks nob
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
     assert.equal(placeRun(rig.db, rig.db.ticket('T-1'), { remote: remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] }), total: 3 }), 'local', 'a later run of the ticket is placed here');
   } finally { rig.done(); }
+});
+
+test('a remote run blocked on a missing signed-in browser runs again here with no question, and the ticket stays here', async () => {
+  const w = world(), rig = agentRig(w, 'browser');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient', e.message);
+    assert.equal(e.blocked, undefined, 'no question to the owner');
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), null);
+    assert.match(rig.db.kv(`${HERE}T-1`), /sign-in page/);
+    assert.equal((await rig.go()).result, 'ran here');
+  } finally { rig.done(); }
+});
+
+test('a remote run blocked on anything else still asks the owner', async () => {
+  const w = world(), rig = agentRig(w, 'other');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.blocked, true, e.message);
+    assert.equal(e.question.text, 'Which colour should the badge be?');
+    assert.equal(rig.db.kv(`${HERE}T-1`), null);
+  } finally { rig.done(); }
+});
+
+test('a ticket that checks an app signed in takes no remote or burst place', () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
+  const db = open(':memory:');
+  const t = body => ({ id: 'T-9', repo: 'r', body });
+  assert.equal(seats(db, { remote, total: 3 })(t('Check the page signed in to the app.')), 'local');
+  assert.equal(seats(db, { remote, total: 3 })(t('Fix the footer text.')), 'remote');
+  assert.equal(burstOk(db, t('Check the page signed in to the app.'), remote), false);
+  assert.equal(signedInSeen('Open the app behind a sign-in and click each task.'), true);
+  assert.equal(signedInSeen('The user can sign up. Add a badge.'), false);
 });
 
 test('a step here that needs the engine machine asks the owner once, as any blocked step', async () => {

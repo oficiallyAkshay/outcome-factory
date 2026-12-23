@@ -18,7 +18,7 @@ import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
-import { browserEnv } from '../../src/signed-in-browser.mjs';
+import { browserEnv, needsEngineBrowser } from '../../src/signed-in-browser.mjs';
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
 import { buildPack, namesPins } from './pack.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
@@ -482,7 +482,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // A step there that needs what only this machine has (an app, a sign-in): the run loses its place, the ticket stays here for
         // every later run, and the step runs again in a free local cell with the reason in its prompt. Nobody is asked; a step here
         // that answers the same is a question to the owner like any other blocked answer.
-        if (away && r.status === 'blocked' && r.needs === 'engine') {
+        if (away && r.status === 'blocked' && (r.needs === 'engine' || needsEngineBrowser(r))) {
           leaveFar(db, runId);
           db.kv(`${HERE}${ticket.id}`, String(r.result ?? '').trim().slice(0, 500) || 'it needs the engine machine');
           throw Object.assign(new Error(`the other machine lacks what this step needs: ${r.result ?? ''}`), { kind: 'transient', remote: true, retryAt: db.now(), proof });
