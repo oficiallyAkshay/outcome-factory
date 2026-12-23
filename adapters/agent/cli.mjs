@@ -2,6 +2,7 @@
 // Another CLI: pick a preset (presets.mjs) or pass cmd, args and output. The prompt goes to the CLI on stdin, never on
 // the command line: a prompt of any size fits (a long one made the spawn fail with E2BIG).
 import { PRESETS, childEnv } from './presets.mjs';
+import { denyArgs } from './deny.mjs';
 import { findClaude, putOnPath, sideKeys, authLost } from './claude-env.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, ARCHIVED_TEXT } from '../../src/error-kind.mjs';
 import { parseStream, actWatcher } from './stream.mjs';
@@ -220,9 +221,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     if (model && spec.model) a.push(spec.model, String(model));
     if (maxTurns && spec.maxTurns) a.push(spec.maxTurns, String(maxTurns));
     if (permissionMode && spec.permissionMode) a.push(spec.permissionMode, permissionMode);
-    // Tool servers to leave out, by name. Denied by name only (never the strict mode, which drops every other server and login connector).
-    const names = (Array.isArray(denyServers) ? denyServers : []).filter(n => typeof n === 'string' && n.trim());
-    if (names.length && spec.settings) a.push(spec.settings, JSON.stringify({ deniedMcpServers: names.map(serverName => ({ serverName })) }));
+    a.push(...denyArgs(spec, denyServers));
     return a;
   }
 

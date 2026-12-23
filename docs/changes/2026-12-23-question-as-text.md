@@ -1,0 +1,1 @@
+An agent's result that gives its `question` as one text is read as that question's text. It no longer fails the step after every resend and asks the owner "This keeps breaking: invalid result: $.question: expected object, got string".

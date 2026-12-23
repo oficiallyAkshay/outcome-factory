@@ -219,20 +219,27 @@ const eventTime = (record, field, now) => Date.parse(record?.[field] ?? '') || n
 
 // The canary once after each engine update ("proofCanary" in the config): no restart, its outcome parked, an alarm names what
 // failed. A stream that is off is left alone and tried again at the next start.
-export async function canaryAfterUpdate(db, { repo, stream = 'OF-System' }, version, { api, repoName, run = runLiveCanary, log = () => {} }) {
+export async function canaryAfterUpdate(db, { repo, stream = 'OF-System' }, version, { api, repoName, run = runLiveCanary, log = () => {}, now = () => Date.now() }) {
   const KEY = 'proofcanary:version';
   if (db.kv(KEY) === version) return null;
   if ((await api('GET', '/api/lanes')).lanes?.find(l => l.id === stream)?.mode !== 'live') return null;
   db.kv(KEY, version); // once for each version, also when it fails
-  let text = null;
+  let text = null, results = [];
   try {
-    const bad = (await run(repo, { api, repoName, stream, log, restart: false })).filter(r => !r.ok && !r.skipped);
+    results = await run(repo, { api, repoName, stream, log, restart: false });
+    const bad = results.filter(r => !r.ok && !r.skipped);
     if (bad.length) text = `The proof canary failed after the update to ${version}: ${bad.map(r => r.name).join(', ')}.`;
   } catch (e) { text = `The proof canary did not run after the update to ${version}: ${String(e.message ?? e).slice(0, 200)}`; }
+  // The last run, a pass too: silence is then a canary that never ran.
+  db.kv(LAST, JSON.stringify({ version, at: new Date(now()).toISOString(), ok: !text, error: text,
+    results: results.map(r => ({ name: r.name, result: r.skipped ? 'skip' : r.ok ? 'pass' : 'fail', readings: r.readings ?? 0, seconds: r.seconds ?? null })) }));
   db.clearAlarm('proof-canary');
   if (text) db.alarm({ key: 'proof-canary', text });
   return text;
 }
+
+export const LAST = 'proofcanary:last';
+export const lastCanary = db => { try { return JSON.parse(db.kv(LAST) ?? 'null'); } catch { return null; } };
 
 export const canaryLines = results => [...results.map(r => `${r.skipped ? 'skip' : r.ok ? 'pass' : 'fail'}\t${r.name}\t${r.readings} reading${r.readings === 1 ? '' : 's'}${r.seconds == null ? '' : `\t${r.seconds} s`}`),
   results.length && results.every(r => r.ok || r.skipped) ? 'yes' : 'no'];

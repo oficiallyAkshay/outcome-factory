@@ -101,7 +101,7 @@ test('a new run of a ticket whose rebase instruction no build has taken is place
   const db = open(':memory:');
   db.upsertTicket(T('R-1', 'x'));
   assert.equal(placeRun(db, db.ticket('R-1'), { remote, total }), 'remote');
-  db.addEntry({ ticket: 'R-1', kind: 'instruction', key: 'redo:R-1#1:build/merged:1', body: { text: 'Fetch origin, rebase this branch on origin/main.', conflict: true, rewrites: true } });
+  db.addEntry({ ticket: 'R-1', kind: 'instruction', key: 'redo:R-1#1:build/merged:1', body: { text: 'Fetch origin, rebase this branch on origin/main.', conflict: true, rewrites: true, rebase: true } });
   assert.equal(placeRun(db, db.ticket('R-1'), { remote, total }), 'local');
   db.addEntry({ ticket: 'R-1', kind: 'instruction', key: 'g:redo:R-1#1:build/merged:1', body: { given: 'redo:R-1#1:build/merged:1', run: 'R-1#2', step: 'build/make' } });
   assert.equal(placeRun(db, db.ticket('R-1'), { remote, total }), 'remote');

@@ -226,6 +226,8 @@ export function builtins(adapters, rules = {}) {
       const judge = finishedLines(db, ticket);
       // The merged fixes of this watch's findings: a look says for each one it sees again whether its state holds the fix (holdsFix).
       const fixes = db.findings(ticket.id).filter(f => f.state === 'fixed' && f.fixedIn).map(f => ({ fingerprint: f.fingerprint, ticket: f.fix, fixedIn: f.fixedIn }));
+      // A fixed finding with no `fixedIn` has no fix that anything holds: the proof counts it as a problem, never as fixed.
+      const unfixed = db.findings(ticket.id).filter(f => f.state === 'fixed' && !f.fixedIn).map(f => ({ fingerprint: f.fingerprint, ticket: f.fix ?? null }));
       // A child whose report says Gate FAIL with findings nobody asked: the apply step asks or files them (src/build-findings.mjs).
       const unaskedOf = t => { const f = t.kind === 'gate' ? [] : unaskedFindings(db, t.id); return f.length ? { unasked: f.map(x => x.title || x.key) } : {}; };
       // A child's last pull request and the kind it was marked with, so the review can check the kind against the change.
@@ -236,7 +238,7 @@ export function builtins(adapters, rules = {}) {
       // `created` is when the child was made (the stored creation time, never a later sync): a rule that counts days from a ticket reads it.
       return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, created: iso(t.created), line: t.line ?? null, ...(t.tie ? { tie: t.tie } : {}), blockers: t.blockers, ...pulled(t), ...reported(t), ...unaskedOf(t) })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : []),
-        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(judge.length ? { judge } : {}), ...(fixes.length ? { fixes } : {}), ...(answers.length ? { answers } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
+        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(judge.length ? { judge } : {}), ...(fixes.length ? { fixes } : {}), ...(unfixed.length ? { problems: unfixed.map(u => `${u.fingerprint} is fixed with no fixedIn${u.ticket ? ` (fix ${u.ticket})` : ''}: no merged change holds it`) } : {}), ...(answers.length ? { answers } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
     }),
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
     // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
