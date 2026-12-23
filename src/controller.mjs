@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { schedule, hereFirst, workingRuns, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
-import { PLACE, HERE, repoMarkOf, releaseRepoMarks } from '../adapters/agent/remote.mjs';
+import { PLACE, HERE, STAYS, repoMarkOf, releaseRepoMarks } from '../adapters/agent/remote.mjs';
 import { noteVersions, runnerVersion } from '../adapters/agent/here.mjs';
 import { macSeen, engineBound } from './seen-build.mjs';
 import { cellGone, leaveFar, isAway } from '../adapters/agent/cells.mjs';
@@ -417,7 +417,14 @@ export function createController(db, cfg) {
   // against no total, capped or not, so every plan gets those tickets as `off` (src/router.mjs planState). The start plan and the
   // withdraw plan then count the same slots.
   const cooled = L => ({ ...L, ...(adapters.agent?.burst && { off: onCells(db) }) });
-  const heated = L => { const m = machineSlots(), cut = m.local - m.localCap + m.remote - m.remoteCap; return { ...cooled(L), ...(cut > 0 && { total: Math.max(0, L.total - cut) }) }; };
+  // Each machine is counted against its own cap: a run over the cap of its machine (heat cut the slots under it) is `spare` and uses no
+// slot of the other machine's share of the total, so one hot machine never stops the other (live, 2026-12-23).
+  const heated = L => {
+    const m = machineSlots(), cut = m.local - m.localCap + m.remote - m.remoteCap;
+    if (!(cut > 0)) return cooled(L);
+    const c = cells(db), spare = Math.max(0, c.local.length - m.localCap) + Math.max(0, c.remote.length - m.remoteCap);
+    return { ...cooled(L), total: Math.max(0, L.total - cut), spare };
+  };
   const caps = () => { const m = machineSlots(); return { local: m.localCap, remote: m.remoteCap }; };
 
   function roomOnDisk() {
@@ -1064,12 +1071,20 @@ export function createController(db, cfg) {
     if (r.job === FILING_JOB || r.job === REPORT_JOB || r.job === PROOF_JOB || !resumesIntoWork(db, r, held)) return true;
     const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
     if (!why) {
-      const alone = held?.output?.kind === 'transient', L = heated(inMode('live'));
-      if (fits(db, L, r.ticket, { alone })) return true;
+      // The same free places as the start pass, made fresh for each ask: a ready ticket with no place uses no slot here either, and this
+      // run is asked for the place it holds (the other machine, or here).
+      const far = adapters.agent?.remoteSlots ?? null, place = db.kv(`${PLACE}${r.id}`);
+      const seatNow = () => seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farWas, caps: caps(), longestOf: t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs) });
+      // Only a run with a place it keeps is asked for it: one placed on the other machine, one that stays here. Any other run is asked by
+      // localCell, which says on the board why it waits for a local cell.
+      const holds = new Map([[r.ticket, place === 'remote' ? 'remote' : place === STAYS && db.kv(`${HERE}${r.ticket}`) === null ? 'local' : undefined]]);
+      const alone = held?.output?.kind === 'transient', L = { ...heated(inMode('live')), holds };
+      if (fits(db, { ...L, seat: seatNow() }, r.ticket, { alone })) return true;
+      if (holds.get(r.ticket) === 'local') localCell(r, held); // it waits for a local cell: the board says why
       // The machine total is full: a run that may take a Railway cell goes on through the cells the start pass may still take (extra),
       // and only onto one of them (overRuns): it never takes a slot over the total here or on the other machine.
       const extra = burstExtra(), t = db.ticket(r.ticket);
-      if (!(extra > 0) || !burstOk(db, t ?? { id: r.ticket }, adapters.agent?.remoteSlots, longestOf(r)) || !fits(db, { ...L, extra }, r.ticket, { alone })) return false;
+      if (!(extra > 0) || !burstOk(db, t ?? { id: r.ticket }, adapters.agent?.remoteSlots, longestOf(r)) || !fits(db, { ...L, seat: seatNow(), extra }, r.ticket, { alone })) return false;
       overRuns.add(r.id);
       return true;
     }
