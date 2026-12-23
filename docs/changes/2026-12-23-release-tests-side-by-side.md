@@ -1,0 +1,1 @@
+A release goes out sooner. The Linux tests ran in one piece after the macOS tests, about 8 to 10 minutes of each release. They now run in five parts beside the macOS parts. The same tests still must pass on both before a version goes out.

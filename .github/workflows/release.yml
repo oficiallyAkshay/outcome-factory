@@ -15,22 +15,31 @@ permissions:
   contents: write
   pull-requests: read # the kind of each merged pull request
 jobs:
-  # The engine runs on Macs, and a test can fail only there: no version goes out before the whole suite passed on macOS
-  # at this commit. The release job below runs it on Linux.
-  mac:
-    runs-on: macos-latest
+  # The engine runs on Macs, and a test can fail only there: no version goes out before the whole suite passed on macOS and
+  # on Linux at this commit. The parts run side by side, so a release waits for the slowest part, not for their sum.
+  test:
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix: { shard: ['1/3', '2/3', '3/3'] }
+      matrix:
+        include:
+          - { os: macos-latest, node: 24, shard: '1/3' }
+          - { os: macos-latest, node: 24, shard: '2/3' }
+          - { os: macos-latest, node: 24, shard: '3/3' }
+          - { os: ubuntu-latest, node: 22, shard: '1/5' }
+          - { os: ubuntu-latest, node: 22, shard: '2/5' }
+          - { os: ubuntu-latest, node: 22, shard: '3/5' }
+          - { os: ubuntu-latest, node: 22, shard: '4/5' }
+          - { os: ubuntu-latest, node: 22, shard: '5/5' }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 24 }
+        with: { node-version: '${{ matrix.node }}' }
       - run: node scripts/test.mjs --shard=${{ matrix.shard }}
         env: { OF_TEST_AGAIN: 1 }
   release:
-    needs: mac # a failed or cancelled leg skips the release
+    needs: test # a failed or cancelled leg skips the release
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -50,7 +59,7 @@ jobs:
           v="v$ver"
           if git ls-remote --exit-code --tags origin "refs/tags/$v" >/dev/null; then echo "$v already tagged; nothing to release"; exit 0; fi
           npm version "$ver" --no-git-tag-version --allow-same-version >/dev/null # the package carries its release version
-          npm test
+          node --no-warnings --test tests/release.test.mjs # the package with its new version; the whole suite passed above
           printf '{"repo":"%s"}\n' "$GITHUB_REPOSITORY" > release.json # tells the installed engine where its updates come from
           npm pack
           node scripts/release-notes.mjs --repo "$GITHUB_REPOSITORY" --version "$ver" "${tagv[@]}" # release-notes.md, notes.json, held.json, notes-assets/

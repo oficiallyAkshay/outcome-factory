@@ -123,15 +123,17 @@ test('a change to any file the notes build reads starts a release', () => {
   assert.deepEqual(unwatched, [], `release.yml push paths miss files the notes build reads: ${unwatched.join(', ')}`);
 });
 
-test('a release waits for the whole suite on macOS: every shard, and no condition that skips the wait', () => {
+test('a release waits for the whole suite on macOS and on Linux: every part of each, and no condition that skips the wait', () => {
   const wf = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
-  const mac = wf.slice(wf.indexOf('\n  mac:'), wf.indexOf('\n  release:')), release = wf.slice(wf.indexOf('\n  release:'));
-  assert.match(mac, /runs-on: macos-latest/);
-  const shards = [...mac.matchAll(/'(\d+)\/(\d+)'/g)].map(m => [Number(m[1]), Number(m[2])]);
-  assert.ok(shards.length > 0);
-  assert.deepEqual(shards, shards.map((_, i) => [i + 1, shards.length]), 'the shards cover the suite once');
-  assert.match(mac, /run: node scripts\/test\.mjs --shard=\$\{\{ matrix\.shard \}\}/);
-  assert.doesNotMatch(mac, /continue-on-error/);
-  assert.match(release, /^\s+needs: mac\b/m);
+  const legs = wf.slice(wf.indexOf('\n  test:'), wf.indexOf('\n  release:')), release = wf.slice(wf.indexOf('\n  release:'));
+  for (const os of ['macos-latest', 'ubuntu-latest']) {
+    const shards = [...legs.matchAll(new RegExp(`os: ${os}, node: \\d+, shard: '(\\d+)/(\\d+)'`, 'g'))].map(m => [Number(m[1]), Number(m[2])]);
+    assert.ok(shards.length > 0, os);
+    assert.deepEqual(shards, shards.map((_, i) => [i + 1, shards.length]), `the parts on ${os} cover the suite once`);
+  }
+  assert.match(legs, /runs-on: \$\{\{ matrix\.os \}\}/);
+  assert.match(legs, /run: node scripts\/test\.mjs --shard=\$\{\{ matrix\.shard \}\}/);
+  assert.doesNotMatch(legs, /continue-on-error/);
+  assert.match(release, /^\s+needs: test\b/m);
   assert.doesNotMatch(release.slice(0, release.indexOf('steps:')), /^\s+if:/m, 'an if on the job would run it after a failed leg');
 });
