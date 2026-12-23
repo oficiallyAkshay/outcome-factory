@@ -9,7 +9,10 @@
 // runs in a child process, so its CPU time is its own. Besides the idle bar, the live load has a budget that does not depend on the
 // machine: an act write, or the write of a running step, never builds the ticket list again (live 0.47.1 with 3 jobs: built again by
 // most reads, 15 percent busy; main after pull request 427: built again by each step write, 10.6 percent busy with one job on CI).
-// Raise the bar by environment variable to see the test fail: OF_REPLAY_IDLE_MIN=1 node --test tests/serve-idle-*.test.mjs
+// The bar is the work the engine does, never how fast the machine is: the engine's CPU time over the window is divided by the CPU
+// time of a fixed loop that the same process ran just before and just after the window (calibrate below), so a machine that runs
+// every loop slower raises the bar in step. Ticks, whole-board reads and list builds are counted against fixed limits.
+// Lower the bar by environment variable to see the test fail: OF_REPLAY_BUSY_MAX=1 node --test tests/serve-idle-*.test.mjs
 import { spawn } from 'node:child_process';
 import { Agent, request } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -22,7 +25,11 @@ import { createApi } from '../../src/api.mjs';
 import { serial } from '../../src/intake.mjs';
 import { runbooks, waits } from './replay-engine.mjs';
 
-const IDLE_MIN = Number(process.env.OF_REPLAY_IDLE_MIN ?? 0.9);
+// The engine's CPU time in the window, in calibration loops. Measured 2026-12-22 on a Mac at load 2: 21 to 24 loops (0.7 to 1.1 CPU s
+// against a 28 to 50 ms loop); the bar leaves room for the noise of one loop, and a pass of the engine that builds the list again or
+// answers a read with another pass over every ticket costs several times more.
+const BUSY_MAX = Number(process.env.OF_REPLAY_BUSY_MAX ?? 60);
+const TICKS_MAX = 4; // the 10 s beat and the events of the window: 1 tick in each measured window
 const WINDOW_MS = 10_000;
 const DAY = 86_400_000;
 const RUNNING = 'K-0-0#1';
@@ -104,6 +111,23 @@ const liveTracker = wake => ({ name: 'test', parentJob: 'review',
 
 // The engine: the serve loop of bin/of.mjs (one tick at a time, woken by an event and by the timer of its next deadline) with the
 // API on a free port. Each job runs in its own process, as on the live Mac. It reports its CPU time over the window the parent names.
+// A fixed loop of the engine's own kind of work (JSON of a ticket-sized record, text building, arithmetic): its CPU time in ms.
+// The median of five runs, so one preempted run does not move it.
+let sink = 0;
+function calibrate() {
+  const row = { id: 'K-1-1', title: 'ticket', body: 'The ticket text of a live board. '.repeat(40), lines: Array.from({ length: 4 }, (_, i) => ({ i, text: 'line '.repeat(20) })) };
+  const runs = [];
+  for (let r = 0; r < 5; r++) {
+    const c0 = process.cpuUsage();
+    let n = 0;
+    for (let i = 0; i < 4000; i++) { const s = JSON.stringify({ ...row, i }); n += JSON.parse(s).body.length + s.indexOf('line') + (i * 2654435761) % 7; }
+    const c = process.cpuUsage(c0);
+    sink = n; // keeps the loop from being optimised away
+    runs.push((c.user + c.system) / 1000);
+  }
+  return runs.sort((a, b) => a - b)[2];
+}
+
 async function engine(path) {
   const db = open(path, { log: () => {} });
   const slots = Number(process.env.OF_REPLAY_JOBS ?? 1); // a slot for each running job, so the engine stops none of them
@@ -122,6 +146,7 @@ async function engine(path) {
   process.on('message', async m => {
     if (m.measure) {
       const prof = process.env.OF_REPLAY_PROFILE && await profiler(process.env.OF_REPLAY_PROFILE);
+      const before = calibrate();
       const stamp = () => db.raw.prepare("SELECT n FROM stamps WHERE tbl='tickets'").get().n, w0 = stamp();
       const c0 = process.cpuUsage(), t0 = performance.now();
       let n = 0;
@@ -134,7 +159,7 @@ async function engine(path) {
       const c = process.cpuUsage(c0), wall = performance.now() - t0;
       await prof?.();
       db.allLines = lines;
-      process.send({ busy: (c.user + c.system) / 1000 / wall, ticks: n, builds, writes: stamp() - w0 });
+      process.send({ busy: (c.user + c.system) / 1000 / wall, cpuMs: (c.user + c.system) / 1000, calibMs: (before + calibrate()) / 2, ticks: n, builds, writes: stamp() - w0 });
     }
     if (m.stop) { clearTimeout(timer); clearInterval(beat); api.closeAllConnections?.(); api.close(); await ctl.shutdown({ grace: 10 }); db.close(); process.exit(0); }
   });
@@ -188,11 +213,11 @@ async function replay(load, outcomes, jobs = 1, live = false) {
       timers.push(setTimeout(() => { step(); timers.push(setInterval(step, 30_000)); }, 3000 + j * 10_000));
     });
     // An engine too busy to answer within 5 s of the window's end counts as busy the whole window.
-    const measured = Promise.race([reply(), new Promise(ok => setTimeout(ok, WINDOW_MS + 5000, { busy: 1, ticks: 'unknown', builds: Infinity }))]);
+    const measured = Promise.race([reply(), new Promise(ok => setTimeout(ok, WINDOW_MS + 5000, { busy: 1, cpuMs: WINDOW_MS, calibMs: 1, ticks: 'unknown', builds: Infinity }))]);
     child.send({ measure: WINDOW_MS });
-    const { busy, ticks, builds, writes } = await measured;
+    const { busy, cpuMs, calibMs, ticks, builds, writes } = await measured;
     const waiting = job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='waiting'`).get().n + job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='running'`).get().n - jobs;
-    return { idle: 1 - busy, busy, ticks, waiting, builds, steps, writes };
+    return { busy, units: cpuMs / calibMs, cpuMs, calibMs, ticks, waiting, builds, steps, writes };
   } finally {
     clearTimeout(watchdog);
     for (const t of timers) { clearInterval(t); clearTimeout(t); }
@@ -208,7 +233,7 @@ async function replay(load, outcomes, jobs = 1, live = false) {
   }
 }
 
-const report = ({ idle, busy, ticks }, what) => console.log(`${what}: engine idle ${(idle * 100).toFixed(1)} percent of ${WINDOW_MS / 1000} s (${(busy * WINDOW_MS / 1000).toFixed(2)} CPU s, ${ticks} ticks); bar ${IDLE_MIN * 100} percent`);
+const report = ({ units, cpuMs, calibMs, ticks }, what) => console.log(`${what}: engine used ${units.toFixed(1)} calibration loops of CPU in ${WINDOW_MS / 1000} s (${(cpuMs / 1000).toFixed(2)} CPU s, loop ${calibMs.toFixed(1)} ms, ${ticks} ticks); bar ${BUSY_MAX}`);
 const headers = { authorization: 'Bearer t' };
 
 // The live client load of 2026-12-20: 18 connections to the engine, 12 from the Mac app (two windows) and 6 from a third page of
@@ -270,7 +295,7 @@ function poller(base, cards) {
   return { stop: () => { clearInterval(t); agent.destroy(); }, reads: () => reads };
 }
 
-export { IDLE_MIN, WINDOW_MS, DAY, LIVE_OUTCOMES, CARDS, headers, replay, report, page, poller };
+export { BUSY_MAX, TICKS_MAX, WINDOW_MS, DAY, LIVE_OUTCOMES, CARDS, headers, replay, report, page, poller };
 
 // The engine child: replay starts this file again with the board's path.
 if (process.env.OF_REPLAY_ENGINE) await engine(process.env.OF_REPLAY_ENGINE);
