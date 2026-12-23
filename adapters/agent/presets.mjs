@@ -22,6 +22,7 @@ export const PRESETS = {
   'claude-code': {
     cmd: 'claude', args: ['-p', '--output-format', 'stream-json', '--verbose'], output: 'stream-json',
     model: '--model', maxTurns: '--max-turns', permissionMode: '--permission-mode', // default | acceptEdits | plan | bypassPermissions
+    settings: '--settings', // the flag that takes a JSON settings string: used to deny tool servers by name
     resume: '--resume', // a RESULT line of the wrong shape goes back to the same session
     env: KEY_VARS, pass: 'claude', // pass: also every variable isClaudeVar matches (a name, so a preset stays data)
   },
