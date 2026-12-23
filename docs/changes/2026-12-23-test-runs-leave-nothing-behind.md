@@ -1,0 +1,1 @@
+A local or CI test run ends a test that runs over 120 seconds (`OF_TEST_TIMEOUT` sets another limit in milliseconds), and a run that is stopped ends every process its tests started. The page-check scripts close the browser they started when they fail too.

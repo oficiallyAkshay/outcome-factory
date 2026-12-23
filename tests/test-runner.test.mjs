@@ -78,3 +78,51 @@ test('a file on the timed list runs after every other file, one at a time, each 
     assert.ok(t1[1] <= t2[0] || t2[1] <= t1[0], 'the timed files never run at the same time');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+const sandbox = (files, env = {}) => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-runner-'));
+  const repo = join(dir, 'repo');
+  mkdirSync(join(repo, 'tests'), { recursive: true });
+  for (const [n, body] of Object.entries(files)) writeFileSync(join(repo, 'tests', n), body);
+  execFileSync('git', ['init', '-q', repo]);
+  return { dir, repo, env: { ...process.env, HOME: dir, USERPROFILE: dir, ...env } };
+};
+
+test('a test that never ends fails at the time limit and the run ends', () => {
+  const { dir, repo, env } = sandbox({
+    'hang.test.mjs': "import test from 'node:test';\ntest('hangs', () => new Promise(() => setInterval(() => {}, 1000)));\n",
+  }, { OF_TEST_TIMEOUT: '500' });
+  try {
+    const t = Date.now();
+    const r = spawnSync(process.execPath, [runner, 'tests/hang.test.mjs'], { cwd: repo, encoding: 'utf8', env, timeout: 30000 });
+    assert.notEqual(r.status, 0, r.stdout);
+    assert.equal(r.signal, null);
+    assert.ok(Date.now() - t < 25000);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a run that is stopped ends the processes its tests started', async () => {
+  const { dir, repo, env } = sandbox({
+    'kid.test.mjs': "import { spawn } from 'node:child_process';\nimport { writeFileSync } from 'node:fs';\n"
+      + "const k = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });\n"
+      + `writeFileSync(${JSON.stringify(join('PIDFILE'))}, String(k.pid));\nawait new Promise(() => setInterval(() => {}, 1000));\n`,
+  });
+  const pidFile = join(dir, 'kid-pid');
+  writeFileSync(join(repo, 'tests', 'kid.test.mjs'), readFileSync(join(repo, 'tests', 'kid.test.mjs'), 'utf8').replace('"PIDFILE"', JSON.stringify(pidFile)).replace('PIDFILE', pidFile));
+  const alive = pid => {
+    try { process.kill(pid, 0); } catch { return false; }
+    try { return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8')); } catch { return true; } // a zombie is ended, only not yet collected
+  };
+  const { spawn } = await import('node:child_process');
+  const run = spawn(process.execPath, [runner, 'tests/kid.test.mjs'], { cwd: repo, env, stdio: 'ignore' });
+  const closed = new Promise(r => run.on('close', r));
+  try {
+    for (let i = 0; i < 200 && !existsSync(pidFile); i++) await new Promise(r => setTimeout(r, 50));
+    const kid = Number(readFileSync(pidFile, 'utf8'));
+    assert.ok(alive(kid));
+    run.kill('SIGTERM');
+    await closed;
+    for (let i = 0; i < 100 && alive(kid); i++) await new Promise(r => setTimeout(r, 50));
+    assert.equal(alive(kid), false);
+  } finally { run.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); }
+});
