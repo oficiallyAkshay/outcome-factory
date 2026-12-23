@@ -219,6 +219,8 @@ test('the card says what ends each kind of wait, read from its way out', () => {
   assert.equal(why('W-7', { failure: { error: FAULT }, holds: 2, until: { kind: 'time', at } }), `runs its step again at 18:40 UTC after a failure: ${FAULT}`);
   assert.equal(why('W-8', { until: { kind: 'time', at } }), 'waits until 18:40 UTC at step crash/push');
   assert.match(why('W-9', { kind: 'transient', error: 'socket hang up', until: { kind: 'time', at } }), /waits out a fault, then tries again: socket hang up/);
+  // A try the fault sends on at once (live, 2026-12-22: the other machine's job service was out) waits for nothing but a cell.
+  assert.equal(why('W-11', { kind: 'transient', error: 'the job service did not answer', until: { kind: 'time', at: db.now() } }), 'tries again when a cell is free: the job service did not answer');
   // A wait stored before `until` still names its step.
   db.upsertTicket({ id: 'W-10', source: 'test', title: 'W-10', job: 'crash', intent: 'open' });
   db.startRun({ id: 'W-10#1', ticket: 'W-10', job: 'crash' });

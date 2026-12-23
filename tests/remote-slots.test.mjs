@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { placeRun, cellView, longestAgentMs } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { remoteCall, remoteOf, remoteNote, homeNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, HERE, FAILS, FAILS_IN_ROW, STAYS } from '../adapters/agent/remote.mjs';
+import { remoteCall, remoteOf, remoteNote, homeNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, HERE, FAILS, FAILS_IN_ROW, STAYS, DOWN_WHY } from '../adapters/agent/remote.mjs';
 import { farFailed, OUT } from '../adapters/agent/cells.mjs';
 import { CELL, JOB } from '../src/burst.mjs';
 import { freeCell } from '../src/place.mjs';
@@ -54,7 +54,8 @@ const again = /ended done with no "commit" field/.test(prompt);
 if (again) log('again');
 if (e.FAKE_MODE === 'usage') { process.stderr.write('[runner] branch has not been pushed; push it first\\nusage: runner run\\n'); process.exit(2); }
 if (e.FAKE_MODE === 'busy') { process.stderr.write('[runner] lane=none reason=no account has room\\n'); process.exit(3); }
-if (e.FAKE_MODE === 'closed') { process.stderr.write('[runner] lane=none reason=credit: a judgment job without --text-only keeps its pool tools; pool: this machine sends pool jobs to the job service; remote service: unavailable (the job service is unreachable (ECONNREFUSED))\\n'); process.exit(3); }
+if (e.FAKE_MODE === 'no-service') { process.stderr.write('[runner] lane=none reason=credit: a judgment job without --text-only keeps its pool tools; pool: a --repo job runs only through the job service, which this machine does not reach\\n'); process.exit(3); }
+if (e.FAKE_MODE === 'closed') { process.stderr.write('(node:4242) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.\\n(Use \`node --trace-warnings ...\` to show where the warning was created)\\n[runner] lane=none reason=credit: a judgment job without --text-only keeps its pool tools; pool: this machine sends pool jobs to the job service; remote service: unavailable (the job service is unreachable (ECONNREFUSED))\\n'); process.exit(3); }
 if (e.FAKE_MODE === 'unreachable') { process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] settled: no answer from the job service after the request left (UND_ERR_CONNECT_TIMEOUT); the job may be running there. It may be billed; do not re-run\\n'); process.exit(5); }
 if (e.FAKE_MODE === 'laneOnly') { process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n'); process.exit(7); }
 if (e.FAKE_MODE === 'rejected') { process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: the job service rejected the job: repo must be one of alpha, beta, gamma\\n'); process.exit(1); }
@@ -232,6 +233,9 @@ test('the command gets the job without the job tag, the answer comes back, and e
   assert.deepEqual(JSON.parse(w.said()[0].slice(4)), { repo: 'r', branch: 'of/T-1', timeout: '10', mode: 'bypassPermissions', model: null, caller: 'of:T-1', cwd: realpathSync(w.repo), tag: null, told: true, steps: false });
   assert.deepEqual(notes, ['Queued on the other machine (job abc12345)', 'Running on the other machine (job abc12345)']);
   await assert.rejects(remoteCall({ ...base, env: w.env('busy') }), e => e.remoteDown === true && /no account has room/.test(e.message));
+  // A runner with no remote service part names the job service in its last lane: that lane's words come first on the card (a copy
+  // engine with the job runner pointed at a closed address, 2026-12-22: the card showed only the credit lane).
+  await assert.rejects(remoteCall({ ...base, env: w.env('no-service') }), e => e.remoteDown === true && /^the other machine took no job, so it runs here: pool: a --repo job runs only through the job service, which this machine does not reach; \[runner\] lane=none reason=credit/.test(e.message));
   await assert.rejects(remoteCall({ ...base, env: w.env('usage') }), e => e.remoteDown === true && /push it first \| usage: runner/.test(e.message), 'a call the command does not accept starts no job: the step may run here');
   await assert.rejects(remoteCall({ ...base, env: w.env('fail') }), e => !e.remoteDown && e.code === 1 && e.kind === 'transient' && /the model call failed/.test(e.message));
   await assert.rejects(remoteCall({ ...base, steps: true, env: w.env('fail') }), e => /the model call failed/.test(e.message) && !/Reading src\/app\.mjs/.test(e.message), 'a step line is no part of the reason');
@@ -612,6 +616,11 @@ test('holds for a short outage raise no alarm, however many: a hold once it has 
   const w = world(), rig = agentRig(w, 'closed');
   try {
     for (let i = 0; i < 5; i++) await holdThere(rig);
+    // The card's 120 characters say where the step goes and why: the job service part of the runner's line, never a Node warning
+    // before it (live, 2026-12-23).
+    const e = await holdThere(rig);
+    assert.match(String(e.message).slice(0, 120), /^the other machine took no job, so it runs here: the job service is unreachable \(ECONNREFUSED\); \[runner\] lane=none/);
+    assert.doesNotMatch(rig.db.kv(DOWN_WHY), /node:|Warning/);
     rig.wait(300_000);
     await holdThere(rig);
     assert.equal(downAlarms(rig.db).length, 0, 'out for exactly downSec: no alarm yet');
@@ -679,10 +688,11 @@ test('a job with no answer (exit 5): the next try asks for the old job, then goe
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the first no answer keeps the place: the step may go there again');
     assert.equal(rig.db.kv(`${HERE}T-1`), null, 'the ticket\'s later runs may go there again');
     // The card shows the first 120 characters (src/router.mjs waitWhy): they say what happened and where the step goes.
-    assert.match(e.message.slice(0, 120), /^the other machine gave no answer: the next try asks whether the job is still there/);
-    assert.match(e.message, /\(exit 5\): \[runner\] settled: no answer from the job service/, 'the job runner\'s lane line is left out');
+    // Live, 2026-12-22: the card held only the engine's own words, cut before the job runner's reason.
+    assert.match(e.message.slice(0, 120), /^the other machine gave no answer, so the next try asks if its job is still there: \[runner\] settled: no answer/);
+    assert.match(e.message, /still there: \[runner\] settled: no answer from the job service/, 'the job runner\'s lane line is left out');
     const e2 = await rig.go().catch(x => x);
-    assert.match(e2.message, /^the other machine gave no answer 2 times, so the next try runs here/);
+    assert.match(e2.message.slice(0, 120), /^the other machine gave no answer 2 times, so the next try runs here: \[runner\] settled: no answer/);
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'two tries with no answer: the next try runs on this machine');
     assert.equal((await rig.go()).result, 'ran here');
     assert.deepEqual(rig.here, ['claude']);
@@ -1064,7 +1074,7 @@ test('a job the command settled (exit 5, do not re-run): the same request is nev
     assert.equal(e.settled, true, e.message);
     assert.equal(e.kind, 'transient');
     assert.equal(e.remote, true, 'no outage of either machine');
-    assert.match(e.message, /^the other machine gave no answer: .*do not re-run/);
+    assert.match(e.message, /^the other machine gave no answer, so the next try asks if its job is still there: \[poolshark\] settled: an identical request settled.*do not re-run$/);
     assert.equal(e.retryAt, rig.now(), 'the next try waits for nothing');
     const e2 = await rig.go().catch(x => x);
     assert.match(e2.message, /^the other machine gave no answer 2 times, so the next try runs here: .*do not re-run/);
