@@ -22,7 +22,7 @@ import { PROOF_JOB } from './proof-read.mjs';
 import { keyless } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, MAC_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
 import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey, settledMergeKey } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
@@ -74,6 +74,11 @@ async function branchMoved(adapters, ticket, out, step) {
 export const kindOf = classify;
 
 export const backoff = (n, base = DEFAULT_POLICY.stepBackoff, max = DEFAULT_POLICY.stepBackoffMax) => capped(n, base, max);
+
+// The one send-back of a class other question with no choices (live, 2026-12-22: one reached the owner with its own answer as its suggestion).
+export const OTHER_BARE = 'Your question has class other and no choices, so the engine did not show it to the owner. Take your own suggestion if it is right: do the work, record the call and why in your result, and end done. '
+  + 'Else end blocked again with "choices", each {"label","description"} with "undoable": true when it can be undone and "needsOwner": true when it needs the owner. '
+  + 'If you ask again with no choices, mark the suggestion itself with "undoable" and "needsOwner": the engine takes it only when it is undoable and needs nothing from the owner; else the owner is asked.';
 
 // A saved output that lost its shape to the cap: a later step never reads it as whole.
 export const isCut = out => out?.truncated === true && typeof out.head === 'string';
@@ -557,23 +562,26 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A report that says its gate failed and gives no `findings` list goes back once for that list, open items only, before any
         // list in words is read: the first numbered list of such a report is often the work it finished (src/build-findings.mjs).
         if (step.kind === 'agent' && out?.status === 'done' && !found.length && !carry && gateFailed(out) && !Array.isArray(out.findings) && !declaresNoFindings(out) && refuse(`gate-fail:${at}`, GATE_BACK)) continue;
+        // A gate that failed with an empty findings list disagrees with itself: it goes back once for the field to fix.
+        if (step.kind === 'agent' && out?.status === 'done' && !found.length && !carry && gateFailed(out) && Array.isArray(out.findings) && !(out.leftOut?.length) && refuse(`gate-agree:${at}`, GATE_AGREE)) continue;
+        // A gate that failed with findings that do not say whose call each is goes back once for the `needsOwner` field on each.
+        const unsaid = step.kind === 'agent' && out?.status === 'done' && !before && gateFailed(out) ? found.filter(f => typeof f.needsOwner !== 'boolean') : [];
+        if (unsaid.length && refuse(`gate-owner:${at}`, NEEDS_BACK(unsaid.map(f => f.key)))) continue;
         // The last agent step of a job whose ticket must ask the owner never ends with nothing to ask (src/picks.mjs, pickRequired): a numbered
         // list in the result is read as the findings; a result with no readable findings and no plain "no findings" fails the step. It never goes to done.
         let required = false;
         if (step.kind === 'agent' && out?.status === 'done' && !found.length && !carry && !(runbook.steps ?? []).slice(runbook.steps.indexOf(step) + 1).some(x => x.kind === 'agent')) {
           required = await pickRequired(adapters, ticket, runbook);
-          if (required) found = findingsOf(out, { loose: true });
+          if (required && required !== 'should' && !Array.isArray(out.findings) && out.findings !== 0 && refuse(`findings-field:${at}`, FINDINGS_BACK)) continue;
           if (required === 'should' && !found.length) {
             db.addEntry({ ticket: ticket.id, kind: 'note', key: `no-question:${run}`, body: { text: `Ended with no question for the owner (its role is owner-review). ${String(out?.result ?? '').replace(/\s+/g, ' ').slice(0, 400)}`.trim() } });
             required = false;
           }
           if (required && !found.length && !declaresNoFindings(out))
-            return failStep(db, run, sid, Object.assign(new Error(`the audit ended with no question for the owner: its result holds no findings list the engine can read and does not say there are no findings. Start of the result: ${String(out?.result ?? '').slice(0, 300)}`), { kind: 'fatal' }), rules.classes);
+            return failStep(db, run, sid, Object.assign(new Error(`the audit ended with no question for the owner: its result has no "findings" field (a list, empty when nothing is found). Start of the result: ${String(out?.result ?? '').slice(0, 300)}`), { kind: 'fatal' }), rules.classes);
         }
-        // A report that says its gate failed never closes with its findings dropped: after the send-back above, a list the result
-        // still gives in words is read, and one with none fails the step (src/build-findings.mjs).
+        // A report whose "gate" field says fail never closes with its findings dropped: after the send-back above, one with no findings fails the step (src/build-findings.mjs).
         if (step.kind === 'agent' && out?.status === 'done' && !found.length && !carry && gateFailed(out) && !declaresNoFindings(out)) {
-          found = findingsOf(out, { loose: true });
           if (!found.length) return failStep(db, run, sid, Object.assign(new Error('the build says its gate failed and names no finding to ask or file'), { kind: 'fatal', shape: true }), rules.classes);
         }
         // A plain "no findings" is recorded, so the card shows why the audit ended with no question (never a silent done).
@@ -781,6 +789,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (refuse(`ask-lacks:${at}`, `Your question (${q.text.slice(0, 1500)}) left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked without ${lacks}: ${q.text.slice(0, 1500)}`), { kind: 'fatal', shape: true }), rules.classes);
           }
+          // A question outside his classes with no choices gives the engine nothing to take: it goes back once, to take its own
+          // suggestion or to give choices with each one marked. Asked so again, the suggestion is taken only when the run marked it
+          // undoable and needing nothing from him (src/questions.mjs settleChoice); else he is asked.
+          if (step.kind === 'agent' && classOf(q.class, rules.classes) === 'other' && !(q.choices ?? []).length && !(q.commands ?? []).length && !documentsOf({ attachments }).length
+            && refuse(`ask-other-bare:${at}`, `${OTHER_BARE} Your question was: ${q.text.slice(0, 1500)} Your suggestion was: ${String(q.suggestion).slice(0, 500)}`)) continue;
           // The owner is never asked what no answer can change, nor the same thing twice (src/choice-rules.mjs): the question is not
           // shown, and the agent gets it back with what he already said.
           const settled = step.kind === 'agent' ? settledFaults(q, answeredAsks(db, ticket.id)) : [];
