@@ -157,10 +157,10 @@ test('the rate guard refuses a call when the reset is far off', async () => {
 });
 
 test('the rate guard backs off after GitHub says the limit is hit', async () => {
-  const f = fake([plenty, ['pr view', new Error('gh exited 1: API rate limit exceeded')]]);
+  const f = fake([plenty, ['pr close', new Error('gh exited 1: API rate limit exceeded')]]);
   const g = github({ repo: 'o/r', run: f.run, guard: rateGuard({ now: () => 0 }) });
-  await assert.rejects(g.checks(1));
-  await assert.rejects(g.checks(1), e => e instanceof RateLimited);
+  await assert.rejects(g.closePr(1, 'x'));
+  await assert.rejects(g.closePr(1, 'x'), e => e instanceof RateLimited);
 });
 
 // The steps and wait checks that runbooks name.
