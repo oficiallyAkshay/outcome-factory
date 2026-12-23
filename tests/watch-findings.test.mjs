@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
-import { shapeFaults, recordFindings, askedFindings, setFinding, containsFix } from '../src/watch.mjs';
+import { shapeFaults, recordFindings, askedFindings, setFinding, containsFix, readFixes } from '../src/watch.mjs';
 
 const BODY = 'Goal\n\n## Done when\n- the page is fast';
 const seen = (measure, extra = {}) => ({ fingerprint: 'slow-page', measure, title: 'The page is slow', detail: 'p95 over 2 s', state: '1.4.0', ...extra });
@@ -120,4 +120,17 @@ test('a database written before the findings were kept takes their table when it
     assert.equal(db.ticket('G').title, 'Goal', 'its rows are kept');
     db.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a fix ticket that closes with no merged change hands its finding back to the watcher, never fixed with no fixedIn', async () => {
+  const db = open();
+  outcome(db);
+  look(db, [seen(3)]);
+  assert.throws(() => setFinding(db, 'G', 'slow-page', { state: 'fixed' }), /names where its fix is/);
+  setFinding(db, 'G', 'slow-page', { state: 'fixing', fix: 'N-9' });
+  db.upsertTicket({ id: 'N-9', source: 's', job: 'build', intent: 'closed', title: 'Fix' });
+  const again = await readFixes(db, 'G', {});
+  const [f] = db.findings('G');
+  assert.deepEqual([f.state, f.fix, f.fixedIn ?? null], ['new', null, null]);
+  assert.match(again.get('slow-page'), /closed with no merged change/);
 });

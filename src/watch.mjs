@@ -192,6 +192,7 @@ export function askedFindings(db, outcome, fingerprints) {
 export function setFinding(db, outcome, fingerprint, { state, fix = null, fixedIn = null, at = null }) {
   if (!FINDING_STATES.includes(state)) throw new Error(`a finding's state is one of ${FINDING_STATES.slice(0, -1).join(', ')} or dropped, not ${JSON.stringify(state)}`);
   if (state === 'fixing' && !fix) throw new Error('a finding at fixing names its fix ticket');
+  if (state === 'fixed' && !fixedIn) throw new Error('a finding at fixed names where its fix is (a version, a commit or a pull request)');
   db.tx(() => {
     const f = db.findings(outcome).find(x => x.fingerprint === fingerprint);
     if (!f) throw new Error(`${outcome} has no finding ${fingerprint}`);
@@ -360,8 +361,12 @@ export async function readFixes(db, watcher, adapters) {
       const n = pullOf(db, f.fix), hub = adapters.githubFor?.(t) ?? adapters.github;
       let m = null;
       try { m = n ? await hub?.mergedIn?.(n) : null; } catch { m = null; }
-      setFinding(db, watcher, f.fingerprint, { state: 'fixed', fixedIn: m?.version ?? m?.commit ?? (n ? `pull request ${n}` : null) });
-      mergedNow(db, watcher, f.fix);
+      const fixedIn = m?.version ?? m?.commit ?? (n ? `pull request ${n}` : null);
+      if (fixedIn) { setFinding(db, watcher, f.fingerprint, { state: 'fixed', fixedIn }); mergedNow(db, watcher, f.fix); continue; }
+      // Done with no merged change (it closed with no pull request and no release): the fault is not fixed. The finding goes back to the watcher, which asks the owner again.
+      const why = `The fix ticket ${f.fix} closed with no merged change, so nothing holds the fix.`;
+      db.tx(() => { db.putFinding(watcher, { ...f, state: 'new', fix: null }); db.addEntry({ ticket: watcher, kind: 'note', key: `fixstop:${watcher}:${f.fix}`, body: { text: `${why} ${f.fingerprint} can be asked again.` } }); });
+      again.set(f.fingerprint, why);
     } else if (t?.stage === 'stopped') {
       const why = `The fix ticket ${f.fix} stopped: ${stopReason(db, f.fix)}.`;
       db.tx(() => { db.putFinding(watcher, { ...f, state: 'new', fix: null }); db.addEntry({ ticket: watcher, kind: 'note', key: `fixstop:${watcher}:${f.fix}`, body: { text: `${why} ${f.fingerprint} can be asked again.` } }); });
@@ -449,7 +454,7 @@ export async function fixMerged(db, fix, hub, pr) {
   const open = fixedBy(db, fix).filter(([, f]) => f.state === 'fixing');
   if (!open.length) return 0;
   const m = (await hub?.mergedIn?.(pr)) ?? null;
-  const fixedIn = m?.version ?? m?.commit ?? null;
+  const fixedIn = m?.version ?? m?.commit ?? `pull request ${pr}`;
   db.tx(() => { for (const [w, f] of open) { setFinding(db, w, f.fingerprint, { state: 'fixed', fixedIn }); mergedNow(db, w, fix); } });
   return open.length;
 }
