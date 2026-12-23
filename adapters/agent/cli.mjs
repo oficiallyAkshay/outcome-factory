@@ -11,6 +11,7 @@ import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
 import { markHere } from './here.mjs';
+import { nonFastForward, pushCheckFaults, PUSHFAULTS } from './cells.mjs';
 import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
@@ -299,6 +300,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const told = (instructions.length ? `Instructions from a person on this ticket:\n${instructions.map(i => `- ${i}`).join('\n')}\n` : '') +
         (lessons.length ? `Lessons kept from earlier work (follow them):\n${lessons.map(l => `- ${l}`).join('\n')}\n` : '') +
         (merged ? `Pull requests merged in the last 14 days on the files this ticket names (do not undo their work):\n${merged}\n` : '') +
+        (db?.kv && ticket?.id && db.kv(`${PUSHFAULTS}${ticket.id}`) ? `The push check of the repository refused the last push of this ticket. Fix these faults first, so that the next push passes:\n${db.kv(`${PUSHFAULTS}${ticket.id}`)}\n` : '') +
         (here ? `The other machine could not run this ticket's step: ${here}. You run on the engine machine${/^its job there was stopped/.test(here) ? ': commit after each part of the work' : ', which has it'}.\n` : '');
       // The earlier step outputs are data the agent judges on (a review reads every child ticket of its outcome there): they go in
       // whole, outside the budget. Cut, a review judged on part of the list and could not know it.
@@ -386,7 +388,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             }
             // A job on a burst cell is open there until the call ends with the job over (./cells.mjs cellJob).
             if (away.host) cellJob(db, runId, true);
-            try { got = await call(`${sent}${pack?.text ?? ''}${cfg.factsText?.(step.facts, { db, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote() : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin))}${again ? commitNote(away.branch) : ''}`, opts); farWorked(db, runId); db.kvDelete(noAnswer); if (away.host) cellJob(db, runId, false); else farUp(db); }
+            try { got = await call(`${sent}${pack?.text ?? ''}${cfg.factsText?.(step.facts, { db, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote() : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin))}${again ? commitNote(away.branch) : ''}`, opts); farWorked(db, runId); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else farUp(db); }
             catch (e) {
               // Stopped here (a cancel, the step's limit): the job may still run on its cell, so the cell is not used again.
               const stopped = !!away.host && !!(e?.aborted || e?.timedOut);
@@ -408,7 +410,13 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               if (e?.pushRefused && !away.bare) {
                 const tip = String(await farGit(dir, 'ls-remote', remote ?? 'origin', `refs/heads/${away.branch}`).catch(() => '')).split(/\s/)[0] || 'unknown';
                 const told = `${e.out ?? ''}\n${e.err ?? ''}`, mine = /"commit"\s*:\s*"([0-9a-f]{7,64})"/i.exec(told)?.[1] ?? /\b[0-9a-f]{40}\b/.exec(told)?.[0] ?? null;
-                if (tip === before) {
+                if (!nonFastForward(told)) {
+                  // The repository's own push check refused the push: no rewrite. The ticket may run anywhere, and the next try's brief
+                  // holds the faults (the pushfaults line of the brief below).
+                  const faults = pushCheckFaults(told);
+                  if (ticket?.id && db?.kv) db.kv(`${PUSHFAULTS}${ticket.id}`, faults);
+                  e.message = `the push check of the repository refused the push of the other machine to the branch ${away.branch}: ${faults.slice(0, 600) || e.message}`;
+                } else if (tip === before) {
                   stayHere(db, runId);
                   e.retryAt = db.now();
                   e.message = `the push of the other machine to the branch ${away.branch} was refused: the job rewrote the branch. The branch still holds ${tip.slice(0, 12)}, the commit the job started from, and a rewritten branch needs a force push, which the other machine never makes. The next try runs on this machine. ${e.message}`;

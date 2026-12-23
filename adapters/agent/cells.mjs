@@ -25,6 +25,32 @@ export function stayHere(db, runId) {
   return true;
 }
 
+// Did git refuse the push as a non-fast-forward (a rewritten branch, or one that moved)? Only that refusal counts as a rewrite. A
+// push check (a hook: "prepush: N fault(s)") refuses a branch that did not move either, and that is no rewrite.
+export const nonFastForward = text => /non-fast-forward|fetch first|tip of your current branch is behind/i.test(String(text ?? ''));
+// The faults a push check gave in a refused push's text: its own lines from the first "prepush:" line (else from the first hook or
+// rejection line), without git's progress and hint lines, at most 1200 characters.
+export function pushCheckFaults(text) {
+  const lines = String(text ?? '').split('\n').map(l => l.replace(/^remote:\s?/, '').trimEnd()).filter(l => l.trim() && !/^(hint:|To |Everything up-to-date)/.test(l));
+  let from = lines.findIndex(l => /prepush:/i.test(l));
+  if (from < 0) from = lines.findIndex(l => /hook|rejected|refused|declined/i.test(l));
+  return lines.slice(Math.max(from, 0)).join('\n').slice(0, 1200);
+}
+export const PUSHFAULTS = 'pushfaults:'; // pushfaults:<ticket id> = the faults the push check gave; the next try's brief holds them
+
+// Once at the update: a run kept here because a push check's refusal was read as a rewritten branch goes back to its place rule.
+const WRONG_STAYS = 'fixed:pushcheck-stays';
+export function dropWrongStays(db) {
+  if (db.kv(WRONG_STAYS) !== null) return 0;
+  let n = 0;
+  for (const a of db.alarms()) {
+    if (!a.ticket || !/the job rewrote the branch/.test(a.text) || nonFastForward(a.text.split('The next try runs on this machine.')[1])) continue;
+    for (const r of db.runsOf(a.ticket)) if (db.kv(`${PLACE}${r.id}`) === STAYS) { db.kvDelete(`${PLACE}${r.id}`); n++; }
+  }
+  db.kv(WRONG_STAYS, String(db.now()));
+  return n;
+}
+
 // The cell limits the owner set in the app (PUT /api/cells/limits), else the settings: remoteSlots.slots and burst.cells. Read on
 // every placement, so a change applies with no restart; a lower limit starts nothing new and lets running work finish.
 export const limitOf = (db, kind, fallback) => { const v = db.kv(`${LIMIT}${kind}`); return v === null ? fallback : Number(v); };
