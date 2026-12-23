@@ -56,7 +56,10 @@ const shared = rateGuard();
 const WRITE_FLAGS = ['-X', '--method', '-f', '-F', '--field', '--raw-field', '--input'];
 export const lendable = a => (a[0] === 'api' && a[1] !== 'graphql' && a[1] !== 'rate_limit' && !a.some(x => WRITE_FLAGS.includes(x))) || (a[0] === 'run' && a[1] === 'view');
 // The answers that mean "not with this token": the lent token is spent, lacks the permission or does not see the repository.
-const NOT_THIS_TOKEN = /HTTP 40[134]|not accessible by integration|bad credentials/i;
+const NOT_THIS_TOKEN = /HTTP 40[134]|not accessible by integration|bad credentials|refusing to allow a github app|without `?workflows?`? permission/i;
+// A token is never part of an answer or an error: the lent one is cut out of whatever a call it went with says.
+const hide = (e, token) => { for (const k of ['message', 'out', 'err']) if (typeof e?.[k] === 'string' && e[k].includes(token)) e[k] = e[k].split(token).join('***'); return e; };
+const touchesWorkflows = files => (files ?? []).some(f => /^\.github\/workflows\//.test(String(f?.path ?? f)));
 
 // A read token lent by a pool (config adapters.github.readToken; Pool Shark's `lend` and `report` commands fit). GitHub gives each
 // GitHub App installation its own hourly budget, apart from the login's: the engine's REST reads spend that one, and the login's
@@ -161,9 +164,11 @@ const ALREADY_RUNNING = /already running|cannot be rerun[^\n]*\b(?:in progress|r
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
-export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, readToken } = {}) {
+export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, readToken, mergeToken } = {}) {
   // readToken: a lender (one for the process, src/engine.mjs) or the config's { lend, report }.
   const lend = typeof readToken === 'function' ? readToken : readToken ? lender({ ...readToken, run: runWith }) : null;
+  // mergeToken: the same, for the merge, the auto-merge and the branch update only (config adapters.github.mergeToken).
+  const lendMerge = typeof mergeToken === 'function' ? mergeToken : mergeToken ? lender({ ...mergeToken, run: runWith }) : null;
   const { callMs = 120_000, pushMs = 300_000, grace } = limits;
   // The base branch and remote (adapters.agent.base and remote) every push, diff and pull request here uses: the same
   // ones the run's worktree started from. Not set: the remote's default branch, origin.
@@ -199,6 +204,24 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     }
   };
   const gh = call(false), ghOwn = call(true);
+  // A merge, an armed or disarmed auto-merge and a branch update go with the merge token (the login opened the pull request and pushed
+  // the branch, so GitHub credits a squash to it). No token, a token refused for access, a spent one, or a pull request that
+  // changes a workflow file (the app may not) goes on with the login. A refusal of the merge itself is the answer: it is never tried again.
+  const ghMerge = async (args, { workflows = false } = {}) => {
+    const lent = lendMerge && !workflows ? await lendMerge().catch(() => null) : null;
+    if (lent) {
+      try {
+        await lent.guard.before(lent.run, budgetOf(args));
+        return await lent.run('gh', [...args, ...(repo ? ['--repo', repo] : [])], cwd ? { cwd } : undefined);
+      } catch (e) {
+        hide(e, lent.token);
+        if (e?.rateLimited) lent.low();
+        else if (isRateFault(e)) lent.spent();
+        else if (!NOT_THIS_TOKEN.test(String(e?.message ?? e))) throw withKind(e);
+      }
+    }
+    return gh(...args);
+  };
   const json = async (...a) => JSON.parse((await gh(...a)) || 'null');
   // A rerun the host refuses because the run is already running is a rerun that worked: the checks are running again.
   const rerunRun = async id => {
@@ -573,7 +596,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // branch tip, and GitHub itself refuses the merge if the head moves after this read (--match-head-commit).
     async merge(number, { auto = false, method } = {}) {
       method ??= (await allowed())[0];
-      const p = await json('pr', 'view', String(number), '--json', 'title,state,headRefName,headRefOid,baseRefName,isCrossRepository,changedFiles,statusCheckRollup');
+      const p = await json('pr', 'view', String(number), '--json', 'title,state,headRefName,headRefOid,baseRefName,isCrossRepository,changedFiles,files,statusCheckRollup');
       const refuse = (why, more = { kind: 'refused' }) => { throw Object.assign(new Error(`pull request ${number} not merged: ${why}`), more); };
       if (p?.state === 'MERGED') return 'merged';
       if (p?.state === 'CLOSED') refuse('it is closed');
@@ -602,7 +625,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       // A squash commit is the title and number only: GitHub's default message adds the pull request text and every
       // commit message, which can carry a tracker id into a public history.
       const msg = method === 'squash' ? ['--subject', p.title ? `${p.title} (#${number})` : `Pull request #${number}`, '--body', ''] : [];
-      try { await gh('pr', 'merge', String(number), ...(auto ? ['--auto'] : []), `--${method}`, '--match-head-commit', ours, ...msg); }
+      try { await ghMerge(['pr', 'merge', String(number), ...(auto ? ['--auto'] : []), `--${method}`, '--match-head-commit', ours, ...msg], { workflows: touchesWorkflows(p?.files) }); }
       catch (e) {
         // A refusal of this one merge holds this ticket only; a branch GitHub cannot rebase is marked for squashOrBack.
         if (isMergeRefusal(e) && !isServerFault(e) && !isRateFault(e) && !NOT_ALLOWED.test(String(e.message))) Object.assign(e, { kind: 'refused', ...(NO_REBASE_TEXT.test(String(e.message)) && { noRebase: true }) });
@@ -680,10 +703,13 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     },
     async disarmMerge(number) {
       try { const pr = await this.pr(number); if (pr?.state && pr.state !== 'open') return; } catch { /* read failed: try the disarm itself */ }
-      await gh('pr', 'merge', String(number), '--disable-auto');
+      await ghMerge(['pr', 'merge', String(number), '--disable-auto']);
     },
     // Where only rebase merges are allowed, a merge commit would make the branch one GitHub cannot merge: the update rebases.
-    async updateBranch(number) { await gh('pr', 'update-branch', String(number), ...(await this.rebaseOnly() ? ['--rebase'] : [])); },
+    async updateBranch(number) {
+      const workflows = lendMerge ? touchesWorkflows(await this.files(number).catch(() => [])) : false;
+      await ghMerge(['pr', 'update-branch', String(number), ...(await this.rebaseOnly() ? ['--rebase'] : [])], { workflows });
+    },
     // True when the repository allows rebase merges and no other method: a branch brought up to date then never holds a merge commit.
     // A read that fails is no answer: false, so the branch is merged as before.
     async rebaseOnly() {
