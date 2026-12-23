@@ -39,6 +39,10 @@ A run can be stopped at any moment (a hot Mac, an update) and started again in t
 - A check with many parts (pages, states, sizes) lists them there, each marked done with its result or picture file, or open. Mark each when it is done.
 - Commit your work after each step and after every few checks. Keep the check harness in `.proof/` of the worktree, never in a temporary folder: git ignores that folder, so the harness stays out of every commit.
 
+## Outage trials run on a copy (owner, 2026-12-22)
+
+- A trial of an outage runs on a copy, never on the live engine: a second engine with its own database, port and settings; the live engine refuses a build session's change of the cell limits, the lane slots, the machine total or the job runner setting.
+
 ## Made-up names, and no proof in commits (owner, 2026-12-21)
 
 - Use made-up names in code, tests, commit messages and notes: never a real person's name, email, path or machine.
