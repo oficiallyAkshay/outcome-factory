@@ -9,6 +9,7 @@ import { refuseCut } from './runner.mjs';
 import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
+import { mergeTurn, releaseTurn, TURN_LOOK_MS } from './merge-turn.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mjs';
@@ -269,6 +270,7 @@ export function builtins(adapters, rules = {}) {
       const n = pullOf(db, run);
       const { state, conflicting, behind, checks, branch, head } = await hub(ticket).pr(n);
       ctx.said = { pr: n, on: checks.pending.length ? 'checks' : 'merge' };
+      if (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length)) releaseTurn(db, run, ticket);
       if (state === 'merged') {
         db.clearAlarm(`merge-stuck:${ticket.id}`);
         // The merge as an event on the ticket: it wakes the merge waits of the other tickets of its repository (src/controller.mjs).
@@ -309,6 +311,9 @@ export function builtins(adapters, rules = {}) {
       // no rebuild cures it, so it never fails the step. Past limits.transientTries updates in a run it is said as an alarm
       // on the ticket, since each update gives the pull request a new head and the held alarm below never comes due.
       if (behind) {
+        // One pull request of the repository has the turn to be brought up to date: the others wait for it (src/merge-turn.mjs).
+        const turn = mergeTurn(db, run, ticket);
+        if (!turn.mine) { ctx.said = { pr: n, on: 'turn', ahead: turn.ahead }; ctx.soon = TURN_LOOK_MS; return false; }
         const done = db.alarm({ key: `behind:${run}` });
         if (done > (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} fell behind its base ${done} times: other merges keep moving it, and it is brought up to date each time` });
         await hub(ticket).updateBranch?.(n);
