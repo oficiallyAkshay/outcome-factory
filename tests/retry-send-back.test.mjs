@@ -67,7 +67,7 @@ test('a Try again that sends the work back to an earlier agent step gives that s
   const asked = await askFailure(db, { ticket: 'ABC-2', run, sid: 'build/check', error: 'the check broke', kind: 'fatal' });
   assert.ok(answer(db, 'ABC-2', { round: asked.asked, choice: 'Try again' }));
   let calls = 0;
-  const adapters = { tracker: local({ db }), agent: { run: async () => { calls++; return { status: 'done', result: 'The gate: fail.' }; } } };
+  const adapters = { tracker: local({ db }), agent: { run: async () => { calls++; return { status: 'done', result: 'The gate failed.', gate: 'fail' }; } } };
   const go = () => runJob(db, { run, runbook: book, ticket: db.ticket('ABC-2'), adapters, waits: { ok: async () => true } });
   assert.equal((await go()).redo, 'make');
   await go();

@@ -12,6 +12,9 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const MAX_PROCESSES = 4;
+// The longest one test may run, in milliseconds; a test that passes it fails, so a hung test never holds a run. OF_TEST_TIMEOUT sets another.
+export const TEST_TIMEOUT_MS = 120_000;
+export const timeoutMs = (env = process.env) => (Number(env.OF_TEST_TIMEOUT) > 0 ? Number(env.OF_TEST_TIMEOUT) : TEST_TIMEOUT_MS);
 
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 
@@ -63,22 +66,27 @@ export async function runTests(files) {
   const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp, NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE || join(cache, 'compiled') };
   delete env.NODE_TEST_CONTEXT; // the run reports to itself, also when a test starts it
   let child;
+  // The node process leads its own process group, so one signal also ends every process a test left running (a fixture, a browser).
+  const end = signal => {
+    if (!child?.pid) return;
+    try { process.kill(process.platform === 'win32' ? child.pid : -child.pid, signal); } catch { /* already gone */ }
+  };
   const stop = signal => {
-    child?.kill(signal);
+    end(signal);
     rmSync(temp, { recursive: true, force: true });
     process.exit(1);
   };
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, stop);
   const node = args => new Promise(done => {
-    child = spawn(process.execPath, ['--no-warnings', ...args], { stdio: 'inherit', env });
-    child.on('close', code => done(code ?? 1));
+    child = spawn(process.execPath, ['--no-warnings', `--test-timeout=${timeoutMs()}`, '--test-force-exit', ...args], { stdio: 'inherit', env, detached: process.platform !== 'win32' });
+    child.on('close', code => { end('SIGKILL'); done(code ?? 1); });
   });
   try {
     const slots = Math.max(1, Math.min(MAX_PROCESSES, availableParallelism() - 1));
     const timedSet = readList(TIMED), timed = files.filter(f => timedSet.has(f));
     const { shared, alone } = splitTests(files.filter(f => !timedSet.has(f)), readList(ISOLATED));
     // A file that leaves a timer or a socket open would keep the shared process alive after its tests end.
-    let code = shared.length ? await node(['--test', '--experimental-test-isolation=none', '--test-force-exit', ...shared]) : 0;
+    let code = shared.length ? await node(['--test', '--experimental-test-isolation=none', ...shared]) : 0;
     if (alone.length) code = (await node(['--test', `--test-concurrency=${slots}`, ...alone])) || code;
     if (timed.length) code = (await node(['--test', '--test-concurrency=1', ...timed])) || code;
     if (!code && passed) { mkdirSync(join(cache, 'passed'), { recursive: true }); writeFileSync(passed, ''); }
