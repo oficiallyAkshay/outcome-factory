@@ -2,7 +2,7 @@
    Sources:
    - Linear: measured on linear.app (public CSS custom properties and computed styles, 2026-12-09). Numbers are quoted per block as "LIN".
    - Taste rules: ids (LS landing, HI hierarchy, LY layout, DN density, CT colour/type, DP depth, MO motion, IX interaction, BR brand).
-   Fixed meanings kept: surfaces black #050505 family, text #f2efe9 family, GREEN #8fd08e = done only, AMBER #E0A458 = needs the person only.
+   Fixed meanings kept: surfaces black #0d0c0a family, text #f2efe9 family, GREEN #8fd08e = done only, AMBER #E0A458 = needs the person only.
    Selectors start with :root so they beat the scene files (and #id selectors) without !important. */
 
 /* ==========================================================================
@@ -10,7 +10,7 @@
    ========================================================================== */
 :root {
   /* Surfaces. LIN bg-level 0..3 = #08090a #0f1011 #141516 #191a1b; same 4 steps on the page's warm-black family (taste rule CT20: depth = surface steps + 1px lines). */
-  --bg-0: #050505;            /* page */
+  --bg-0: #0d0c0a;            /* page */
   --bg-1: #0b0b0b;            /* card / frame */
   --bg-2: #101011;            /* tile, panel */
   --bg-3: #161617;            /* raised control */

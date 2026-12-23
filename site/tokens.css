@@ -1,0 +1,9 @@
+/* Outcome Factory brand tokens: the opening. */
+:root {
+  --of-ground: #0d0c0a;      /* softer dark ground */
+  --of-paper: #f2efe9;       /* warm white: the block and the text */
+  --of-stone: #8a867d;       /* stone grey: secondary text, rules */
+  --of-amber: #e0a458;       /* the key: the one accent */
+  --of-font-display: 'Instrument Serif', Georgia, 'Times New Roman', serif;
+  --of-font-text: 'Inter', system-ui, sans-serif;
+}
