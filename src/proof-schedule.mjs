@@ -183,6 +183,16 @@ const firstDue = (t, unlock, last, now) => !!t.event && t.event !== 'proof-met' 
 // `db` is the store or listReads' reader, so a whole list reads the store a fixed number of times.
 // What holds a due check the engine could not start (src/controller.mjs startProofChecks), kept per outcome.
 export const HELD_ON = 'proofsched:heldon:', HELD_AFTER = 15 * 60_000;
+// The wait of each proof check run: from the time its check was taken (the pending record's `at`) to the time its run started, with
+// what held it. One record for each run, `proofwait:<run>`; the newest are read by the stats and `outcome-factory proof waits`.
+const WAIT = 'proofwait:', WAIT_KEEP = 200;
+export function proofWaited(db, d, run, heldOn = null) {
+  const started = db.now();
+  db.kv(WAIT + run, JSON.stringify({ run, outcome: d.outcome, at: d.at, started, waited_ms: Math.max(0, started - d.at), ...(heldOn ? { held: heldOn } : {}), ...(d.manual ? { manual: true } : {}) }));
+  for (const k of db.kvKeys(WAIT).map(k => [k, JSON.parse(db.kv(k)).started]).sort((a, b) => b[1] - a[1]).slice(WAIT_KEEP).map(x => x[0])) db.kvDelete(k);
+}
+// The newest `n` waits, newest first: [{ run, outcome, at, started, waited_ms, held?, manual? }].
+export const proofWaits = (db, n = 10) => db.kvKeys(WAIT).map(k => JSON.parse(db.kv(k))).sort((a, b) => b.started - a.started).slice(0, n);
 export function nextCheckOf(db, outcome, l, { locked = lockOn(db, outcome, l).locked, now = db.now() } = {}) {
   const t = triggerOf(l);
   if (!t || met(l) || (locked && !readsLocked(l.proof)) || !open(db, outcome)) return null;
