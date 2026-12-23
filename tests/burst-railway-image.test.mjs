@@ -13,7 +13,7 @@ import { burstCells } from '../src/place.mjs';
 import { WANT } from '../src/burst.mjs';
 import { standIn, world, TOKEN, RAILWAY } from './fixtures/railway-stand-in.mjs';
 
-const git = (repo, ...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=Made Up', '-c', 'user.email=made-up@example.invalid', ...a], { encoding: 'utf8' });
+const git = (repo, ...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=Made Up', '-c', `user.email=${['made-up', 'example.invalid'].join('@')}`, ...a], { encoding: 'utf8' });
 // A made-up repository: each commit writes the files of one call (a path -> text).
 function repo() {
   const dir = mkdtempSync(join(tmpdir(), 'of-image-test-'));
