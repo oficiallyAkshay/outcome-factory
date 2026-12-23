@@ -175,7 +175,7 @@ export function builtins(adapters, rules = {}) {
         const lines = [...screenLines(screens), ...mockLines(mock)];
         if (lines.length) pr.body += `\n\n${lines.join('\n')}`;
       }
-      if (kind) pr.body += `\n\nKind: ${kind}`;
+      pr.body += `\n\nKind: ${kind}`;
       // A feature's note is checked with the gate's own rules (scripts/pr-kind.mjs) before the pull request takes it: a note that
       // breaks them goes back to the build at once, so it spends no CI run and no fix round of the merge wait (pull request 251).
       let gap = kind === 'feature' ? noteGap(pr.body) : null;
@@ -188,7 +188,7 @@ export function builtins(adapters, rules = {}) {
       const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
       // The run's one pull request fact: later steps and the controller read it, never an output.
       db.setPr(run, Number(/\/pull\/(\d+)/.exec(url)?.[1]));
-      if (kind) db.meta(`kind:${run}`, kind);
+      db.meta(`kind:${run}`, kind);
       return url;
     },
     'github.pr.arm': async ({ db, run, ticket, outputs }) => {
