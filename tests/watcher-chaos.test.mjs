@@ -180,7 +180,10 @@ test('the watcher holds under 50 MB with eight jobs listed', async t => {
   await register(dir, fleet);
   await sleep(2500);
   const pid = running(dir).pid;
-  const kb = Number(execFileSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' }).trim());
+  // What the watcher holds is its own memory. On Linux the resident size also counts about 41 MB of the node program file, shared
+  // with every node process, so the count there is its anonymous memory; elsewhere the whole resident size, a higher bound.
+  const anon = process.platform === 'linux' && /^RssAnon:\s+(\d+) kB/m.exec(readFileSync(`/proc/${pid}/status`, 'utf8'));
+  const kb = anon ? Number(anon[1]) : Number(execFileSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' }).trim());
   assert.ok(kb > 0 && kb < 50 * 1024, `the watcher holds ${(kb / 1024).toFixed(1)} MB`);
   const own = readdirSync(dir).filter(f => f.startsWith('watcher'));
   assert.ok(own.includes('watcher.json'));
