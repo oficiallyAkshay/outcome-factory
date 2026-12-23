@@ -163,6 +163,14 @@ export function roomHere(db, run, { remote, total, localCap = Infinity, reserved
   return cells(db).local.length + reserved < Math.min(Math.max(0, total - remote.slots), localCap);
 }
 
+// May a run placed on the other machine go on there now? The check a new pick has (seats): a remote cell is free (the slots, less
+// the cut of heat: remoteCap) and the other machine is under its guard (held). A run that has no place there is not asked. Live,
+// 2026-12-23: waiting and interrupted runs went back to the other machine without it, '4 of 2 remote'.
+export function roomFar(db, run, { remote, remoteCap = Infinity, held = null }) {
+  if (!remote || SIDE_JOBS.has(run.job) || placeOf(db, run.id) !== 'remote') return true;
+  return !held && cells(db).remote.length < Math.min(limitOf(db, 'remote', remote.slots), remoteCap);
+}
+
 // The one way a run gets to work on a cell: a new pick placed here, a waiting run's resume, an interrupted run's restart, a run whose
 // job the other machine did not take. In one transaction it asks for a local cell when the run needs one (roomHere), makes the
 // move `go` (false: the move was lost) and counts the run on its cell from then on (cells). Each run asked the count by itself
@@ -171,7 +179,7 @@ export function roomHere(db, run, { remote, total, localCap = Infinity, reserved
 // in this pass, so it asks for none here. False: no local cell is free, or the move was lost; nothing is changed.
 export function goOn(db, run, at, go, away = false) {
   return db.tx(() => {
-    if ((!away && !roomHere(db, run, at)) || !go()) return false;
+    if ((!away && !roomHere(db, run, at)) || !roomFar(db, run, at) || !go()) return false;
     if (at.remote) db.kv(`${GOES}${run.id}`, db.now());
     return true;
   });
