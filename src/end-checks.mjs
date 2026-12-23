@@ -19,7 +19,7 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
 import { stillRuns, LOOK_BACK } from './look-again.mjs';
 
 export const GO = Object.freeze({ go: true });
@@ -324,6 +324,16 @@ function pickedOnce(c) {
   return GO;
 }
 
+// A finding the owner is asked about has the four parts of a question (src/build-findings.mjs, questionFaults). One that lacks a part,
+// or holds a path or code in its title or problem, goes back once and is not shown to him; a second list with the fault fails.
+function questionShape(c) {
+  if (!doneAgent(c) || c.before || c.had || !c.found.length) return GO;
+  const audit = c.runbook.id === 'audit';
+  const bad = c.found.filter(f => needsOwner(f) || audit).map(f => [f, needsOwner(f) ? questionFaults(f) : questionFaults({ ...f, ...(f.question ? {} : { question: '?' }) }).filter(x => /hold a file path/.test(x))]).filter(([, x]) => x.length);
+  if (!bad.length) return GO;
+  return back(`question-shape:${c.at}`, QUESTION_BACK(bad), { otherwise: fatal(`a question for the owner lacks a part: ${bad.map(([f]) => f.key).join(', ')}`, { shape: true }) });
+}
+
 // Findings the owner picks from: no picture of code reaches him (src/pictures.mjs, dropCode), and one in doubt, a thing with no
 // picture or a change with no before and after goes back with the pictures asked for.
 async function pickPictures(c) {
@@ -368,7 +378,7 @@ async function buildFindings(c) {
 
 export const END_CHECKS = [news, proof, notMerged, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneFile,
-  capOut, pickedOnce, pickPictures, askPick, buildFindings];
+  capOut, pickedOnce, questionShape, pickPictures, askPick, buildFindings];
 
 // Walk the list in order. The answer: { again } (a send-back was made: the agent runs again), { fail: error }, { end: result },
 // or { done } with the step's output in c.out.

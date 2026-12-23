@@ -33,6 +33,10 @@ const shotsOf = f => (Array.isArray(f?.images) ? f.images : []).filter(s => type
   .map(s => ({ label: String(s.label ?? '').trim().slice(0, 80), image: s.image.trim(), ...(typeof s.shows === 'string' && s.shows.trim() ? { shows: s.shows.trim() } : {}) }));
 const doneOf = d => (Array.isArray(d) ? d : typeof d === 'string' ? [d] : []).map(x => String(x ?? '').trim()).filter(Boolean);
 
+// The parts of an owner's question a finding gives (src/build-findings.mjs, questionFaults): its question, what he decides, and what
+// each choice changes for him. A part left out stays out.
+const askFieldsOf = f => Object.fromEntries(['question', 'decides', 'ifFix', 'ifKeep', 'suggestion'].filter(k => typeof f[k] === 'string' && f[k].trim()).map(k => [k, f[k].trim()]));
+
 // The findings of a result: its `findings` list, and nothing in its prose.
 export function findingsOf(out) {
   if (Array.isArray(out?.findings)) {
@@ -40,6 +44,7 @@ export function findingsOf(out) {
       key: slug(f.key ?? f.title) || `finding-${i + 1}`, title: String(f.title ?? f.key ?? '').trim(), ...(typeof f.repo === 'string' && f.repo.trim() ? { repo: f.repo.trim() } : {}),
       ...(doneOf(f.done).length ? { done: doneOf(f.done) } : {}), ...(Number.isInteger(f.line) && f.line >= 1 ? { line: f.line } : {}),
       ...(typeof f.image === 'string' && f.image.trim() ? { image: f.image.trim() } : {}), ...(shotsOf(f).length ? { images: shotsOf(f) } : {}), ...(typeof f.visible === 'boolean' ? { visible: f.visible } : {}), ...(typeof f.needsOwner === 'boolean' ? { needsOwner: f.needsOwner } : {}), ...(typeof f.shows === 'string' && f.shows.trim() ? { shows: f.shows.trim() } : {}),
+      ...askFieldsOf(f),
       ...(f.problem ? { plain: String(f.problem).trim() } : {}), ...((f.detail ?? f.evidence) ? { detail: String(f.detail ?? f.evidence).trim() } : {}),
       text: [f.problem, (f.detail ?? f.evidence) && `Evidence: ${f.detail ?? f.evidence}`].filter(Boolean).join(' ').trim() || String(f.title ?? '').trim() })).filter(f => f.key);
   }
@@ -128,7 +133,7 @@ function labelled(list) {
 // What the owner reads under a choice (owner, 2026-12-09: "human unreadable"): at most three short sentences of the finding's plain
 // problem. A sentence that holds a path, a line number, a run id, a commit or code stays out (it is evidence, kept whole in the
 // question's evidence and in the filed ticket), and so does a sentence that only repeats the label.
-const TECH = /`|\b[\w.-]+(?:\/[\w.-]+){2,}|\b[\w-]+\/[\w-]+\.\w+|\b[\w-]+\.(?:m?js|cjs|json|ya?ml|md|ts|tsx|swift|py|sh|toml|html|css|plist)\b|\b[\w.-]+:\d+(?:-\d+)?\b|\brun \d{6,}|\b[0-9a-f]{9,40}\b/i;
+export const TECH = /`|\b[\w.-]+(?:\/[\w.-]+){2,}|\b[\w-]+\/[\w-]+\.\w+|\b[\w-]+\.(?:m?js|cjs|json|ya?ml|md|ts|tsx|swift|py|sh|toml|html|css|plist)\b|\b[\w.-]+:\d+(?:-\d+)?\b|\brun \d{6,}|\b[0-9a-f]{9,40}\b/i;
 const sentences = t => String(t ?? '').split(/(?<=[.!?])\s+(?=[A-Z0-9"'(])/).map(x => x.trim()).filter(Boolean);
 const same = (a, b) => String(a).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() === String(b).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 export function plainOf(f, label = '') {

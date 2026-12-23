@@ -33,8 +33,8 @@ function world(make) {
 
 // Replay 1: a design review. Two findings for the owner, one build finding, a list of what the run finished.
 const FINDINGS = [
-  { key: 'sample-draft', title: 'Remove the sample draft', problem: 'Current: Drafts shows a sample first. Result: the count is one too high. Expected: only real posts.', needsOwner: true },
-  { key: 'posted-count', title: 'Count a post once one platform has it', problem: 'Current: Posted shows 0. Result: a live post is hidden. Expected: Posted shows it.', needsOwner: true },
+  { key: 'sample-draft', title: 'Remove the sample draft', problem: 'Current: Drafts shows a sample first. Result: the count is one too high. Expected: only real posts.', needsOwner: true, question: 'Should the desk fix this now?', decides: 'You decide, because it changes what your users see.', ifFix: 'One build ticket is filed and you see it fixed.', ifKeep: 'Nothing changes for you.', suggestion: 'Fix it' },
+  { key: 'posted-count', title: 'Count a post once one platform has it', problem: 'Current: Posted shows 0. Result: a live post is hidden. Expected: Posted shows it.', needsOwner: true, question: 'Should the desk fix this now?', decides: 'You decide, because it changes what your users see.', ifFix: 'One build ticket is filed and you see it fixed.', ifKeep: 'Nothing changes for you.', suggestion: 'Fix it' },
   { key: 'slow-list', title: 'Load the list in pages', problem: 'Current: 2,000 rows load at once. Result: 4 s. Expected: 50 at a time.', needsOwner: false },
 ];
 test('a design review with a failed gate asks the owner findings and files the others, whatever its words say', async () => {
