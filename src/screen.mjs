@@ -53,7 +53,8 @@ const glob = g => new RegExp(`^${g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(
 // new path (a rename, a mode change, a binary and a symlink show no + or - line, so the lines alone never see them).
 const unquote = p => (p.startsWith('"') ? p.replace(/^"|"$/g, '').replace(/\\(["\\])/g, '$1') : p);
 function changes(diff) {
-  const lines = [], paths = new Set();
+  const lines = [], paths = new Set(), added = new Set(); // added: the paths a diff creates (a new file, a copy or a rename's new path)
+  let now = null; // the path the current diff header names
   let from = null, path = null, msg = 0, hunk = false; // hunk: inside a patch's lines, where "+++ " is an added line, not a file header
   let commit = null; // the commit a line belongs to (logArgs puts its id first)
   const push = l => lines.push(commit ? { ...l, commit } : l);
@@ -73,26 +74,35 @@ function changes(diff) {
     if (cc) { path = null; paths.add(unquote(cc[1])); continue; }
     const head = /^diff --git (.+)$/.exec(line);
     if (head) {
-      path = null;
+      path = null; now = /^"?a\/.*? "?b\/(.*?)"?$/.exec(head[1])?.[1] ?? null;
+      const w = head[1], k = (w.length - 5) / 2;
+      if (w.startsWith('a/') && Number.isInteger(k) && w.slice(2, 2 + k) === w.slice(w.length - k)) now = w.slice(2, 2 + k);
       // "a/P b/P": the two halves are the same path; a renamed file also has its rename lines.
       const h = head[1], n = (h.length - 5) / 2;
       if (h.startsWith('a/') && Number.isInteger(n) && h.slice(2, 2 + n) === h.slice(h.length - n)) paths.add(unquote(h.slice(2, 2 + n)));
       else for (const m of /^"?a\/(.*?)"? "?b\/(.*?)"?$/.exec(h)?.slice(1) ?? [h]) paths.add(m);
       continue;
     }
-    const move = /^(?:rename|copy) (?:from|to) (.+)$/.exec(line);
-    if (move) { paths.add(unquote(move[1])); continue; }
+    const move = /^(rename|copy) (from|to) (.+)$/.exec(line);
+    if (move) { paths.add(unquote(move[3])); if (move[2] === 'to') added.add(unquote(move[3])); continue; }
+    if (!hunk && line.startsWith('new file mode') && now) { added.add(unquote(now)); continue; }
     if (!hunk && line.startsWith('--- ')) { from = unquote(line.slice(4)).replace(/^a\//, ''); continue; }
     if (!hunk && line.startsWith('+++ ')) { const to = unquote(line.slice(4)).replace(/^b\//, ''); path = to === '/dev/null' ? from : to; if (path) paths.add(path); continue; }
     if (path && /^[+-]/.test(line)) push({ path, sign: line[0], text: line.slice(1) });
   }
-  return { lines, paths: [...paths] };
+  return { lines, paths: [...paths], added: [...added] };
 }
+
+// A new picture or video is refused by folder, never read (a picture can hold what no word list sees). pictureFolders is a setting of the
+// repository: screen.pictureFolders is a list of folders, or an object of such lists by repository (owner/name), with * for the rest.
+// Not set: no folder rule. An empty list: no folder is allowed.
+export const MEDIA = /\.(png|jpe?g|gif|webp|bmp|tiff?|ico|heic|heif|avif|svg|mp4|m4v|mov|webm|mkv|avi|mpe?g|wmv|flv)$/i;
+export const pictureFolders = (screen = {}, slug) => { const f = screen.pictureFolders; return Array.isArray(f) ? f : f && typeof f === 'object' ? f[slug] ?? f['*'] : undefined; };
 
 // Returns [{ rule, lines }].
 // held: a test for a value the engine read as a secret (src/secrets.mjs); an added line or a commit message that holds one stops (secret-value).
-export async function screenDiff(diff, { protected: protect = [], words = [], held = () => false } = {}) {
-  const { lines, paths } = changes(diff), stops = [];
+export async function screenDiff(diff, { protected: protect = [], words = [], held = () => false, pictures } = {}) {
+  const { lines, paths, added } = changes(diff), stops = [];
   const add = (rule, hit) => hit.length && stops.push({ rule, lines: hit });
   const globs = protect.map(glob), guarded = p => globs.some(g => g.test(p));
   // A protected path stops whatever changed in it; a file with no changed line (a rename, a mode change, a binary) is named by its path.
@@ -101,6 +111,10 @@ export async function screenDiff(diff, { protected: protect = [], words = [], he
   add('secret-value', lines.filter(l => l.sign !== '-' && held(l.text)));
   const hit = s => words.some(w => w.test(s));
   add('private-words', [...lines.filter(l => l.sign !== '-' && hit(l.text)).map(l => ({ ...l, found: found(words, l.text) })), ...paths.filter(hit).map(p => ({ path: p, sign: 'path', text: p, found: found(words, p) }))]);
+  if (Array.isArray(pictures)) {
+    const ok = pictures.map(f => glob(`${String(f).replace(/^\.?\/+|\/+$/g, '')}/**`));
+    add('pictures', added.filter(p => MEDIA.test(p) && !ok.some(g => g.test(p))).map(p => ({ path: p, sign: 'picture', text: p })));
+  }
   // whole: the stopped lines are every changed line and path of the diff (commit messages aside), so taking them out leaves no change.
   const id = l => `${l.path}\0${l.sign}\0${l.text}`, stopped = new Set(stops.flatMap(s => s.lines.map(id))), named = new Set(stops.flatMap(s => s.lines.map(l => l.path)));
   if (stops.length && lines.every(l => l.sign === 'm' || stopped.has(id(l))) && paths.every(p => named.has(p))) for (const s of stops) s.whole = true;
@@ -122,8 +136,8 @@ export function refusalLines(stops = [], { tip, upstream } = {}) {
   const short = c => c.slice(0, 7), out = [], seen = new Set(), earlier = new Set();
   let newest = false, unknown = false; // unknown: no tip given, so which commit is the newest is not known
   for (const s of stops) for (const l of s.lines.slice(0, 20)) {
-    const field = FIELD[l.path] ?? (l.sign === 'path' ? `file name ${l.path}` : `file ${l.path}${l.sign === '-' ? ' (removed line)' : l.sign === '+' ? ' (added line)' : ''}`);
-    const what = l.found?.length ? l.found.map(w => `"${w}"`).join(', ')
+    const field = FIELD[l.path] ?? (l.sign === 'path' ? `file name ${l.path}` : l.sign === 'picture' ? `file ${l.path}` : `file ${l.path}${l.sign === '-' ? ' (removed line)' : l.sign === '+' ? ' (added line)' : ''}`);
+    const what = l.sign === 'picture' ? 'a new picture or video outside the folders this repository allows (screen.pictureFolders)' : l.found?.length ? l.found.map(w => `"${w}"`).join(', ')
       : KEY_SHAPES.some(p => p.test(l.text)) ? 'a line that looks like a credential' : `${l.sign === 'm' ? '' : l.sign}${String(l.text).slice(0, 120)}`;
     const line = `  ${s.rule}: ${l.commit ? `commit ${short(l.commit)} ` : ''}${field}: ${what}`;
     if (seen.has(line)) continue;
