@@ -3,21 +3,56 @@
 // machine and never on Railway: for each repository of adapters.repos it reads the queued runs, and for a job that carries the label
 // and has waited more than WAIT_MS it removes the repository's `CI_RUNNER` variable (the workflows fall back to GitHub's own
 // runners without it), cancels the waiting run, starts it again and raises one alarm that names the repository and the reason.
-// A repository with no waiting job costs one list read (a 304 answers while it is unchanged, with the poll's ETag).
-export const LABEL = 'railway-ci', VARIABLE = 'CI_RUNNER', WAIT_MS = 3 * 60_000;
+// The reads (queued runs, their jobs, the eligibility) go with the pool's lent token while it lends one, and with the login's otherwise;
+// the writes stay with the login. Each list read sends the ETag of its last answer: a 304 does not count against the hourly allowance,
+// and the last body is judged again by its age, so the limit still works while the list is unchanged. Only a repository that can use a
+// Railway runner (the variable, or a workflow with the label) is read at each pass; that set is read again once an hour. The pass stops
+// while the token in hand has fewer than STOP_BELOW calls left, as the GitHub poll does.
+export const LABEL = 'railway-ci', VARIABLE = 'CI_RUNNER', WAIT_MS = 3 * 60_000, STOP_BELOW = 500, ELIGIBLE_MS = 60 * 60_000;
 
 export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetch, token = async () => '', api = 'https://api.github.com',
-  now = () => Date.now(), log = () => {}, waitMs = WAIT_MS } = {}) {
-  let auth = null;
-  async function call(method, path, { quiet = false } = {}) {
-    auth ??= await token();
+  now = () => Date.now(), log = () => {}, waitMs = WAIT_MS, lend } = {}) {
+  let auth = null, until = 0;
+  const seen = new Map(), eligible = new Map(); // path -> { etag, body }; repo -> { at, yes }
+  async function call(method, path, { quiet = false, read = false, etag } = {}) {
+    const lent = read && lend ? (await lend().catch(() => null))?.token : null;
+    if (!lent) auth ??= await token();
     const res = await fetch(`${api}/${path}`, { method, signal: AbortSignal.timeout(20_000),
-      headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${auth}`, 'user-agent': 'outcome-factory' } });
-    if (res.status === 401) auth = null;
-    if (!res.ok && !(quiet && res.status === 404)) throw new Error(`GitHub answered ${res.status} for ${method} ${path}`);
+      headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory', ...(etag && { 'if-none-match': etag }) } });
+    if (read) {
+      const left = Number(res.headers.get('x-ratelimit-remaining') ?? Infinity), reset = Number(res.headers.get('x-ratelimit-reset') ?? 0) * 1000;
+      if (left < STOP_BELOW) until = Math.max(reset, now() + 60_000);
+    }
+    if (res.status === 401 && !lent) auth = null;
+    if (!res.ok && res.status !== 304 && !(quiet && res.status === 404)) throw new Error(`GitHub answered ${res.status} for ${method} ${path}`);
     return res;
   }
-  const json = async path => (await call('GET', path)).json();
+  // A list read: the last answer's ETag goes with it, and a 304 gives that answer again.
+  async function json(path) {
+    const kept = seen.get(path), res = await call('GET', path, { read: true, etag: kept?.etag });
+    if (res.status === 304 && kept) return kept.body;
+    const body = await res.json(), etag = res.headers.get('etag');
+    if (seen.size > 2000) seen.clear();
+    if (etag) seen.set(path, { etag, body }); else seen.delete(path);
+    return body;
+  }
+  // Whether a repository can use a Railway runner: its variable is set, or a workflow names the label. Read once an hour.
+  async function usesRunner(repo) {
+    const kept = eligible.get(repo);
+    if (kept && now() - kept.at < ELIGIBLE_MS) return kept.yes;
+    let yes = (await call('GET', `repos/${repo}/actions/variables/${VARIABLE}`, { quiet: true, read: true })).ok;
+    if (!yes) {
+      const dir = await call('GET', `repos/${repo}/contents/.github/workflows`, { quiet: true, read: true });
+      const files = dir.ok ? (await dir.json()).filter(f => /\.ya?ml$/.test(f.name)) : [];
+      for (const f of files) {
+        if (yes) break;
+        const { content = '' } = await (await call('GET', `repos/${repo}/contents/${f.path}`, { read: true })).json();
+        yes = Buffer.from(content, 'base64').toString().includes(LABEL);
+      }
+    }
+    eligible.set(repo, { at: now(), yes: !!yes });
+    return !!yes;
+  }
 
   // The jobs of one queued run that wait on the label past the limit.
   async function waiting(repo, run) {
@@ -54,7 +89,8 @@ export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetc
     async pass() {
       let moved = 0, failed = null;
       for (const slug of new Set(Object.values(repos() ?? {}).filter(r => r?.github).map(r => r.github))) {
-        try { moved += await repoPass(slug); } catch (e) { failed ??= e; }
+        if (now() < until) break;
+        try { if (await usesRunner(slug)) moved += await repoPass(slug); } catch (e) { failed ??= e; }
       }
       if (failed) throw failed;
       return moved;
