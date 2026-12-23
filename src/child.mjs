@@ -20,6 +20,18 @@ export function repoFrom(t, parent, beside, repos = null) {
   return known(said) ?? known(parent?.repo) ?? (t.line != null ? one(work.filter(k => k.line === t.line)) : null) ?? one(work);
 }
 
+// The key a repository name stands for: a key of the config, else the one key whose GitHub name is the name (owner/name, or the name
+// alone: `outcome-factory` is the key `outcome-factory-engine` for owner/outcome-factory). info: the config's adapters.repos
+// ({ key: { github } }). None, or several keys with that GitHub name: null (a name that matches two is never guessed).
+export function repoKeyOf(name, info) {
+  const want = String(name ?? '').trim().toLowerCase();
+  if (!want || !info) return null;
+  const keys = Object.keys(info);
+  if (keys.includes(name)) return name;
+  const hit = keys.filter(k => { const g = String(info[k]?.github ?? '').toLowerCase(); return g && (g === want || g.split('/').pop() === want); });
+  return hit.length === 1 ? hit[0] : null;
+}
+
 // The stream:<id> label of a ticket or the nearest ticket above it that has one, or null.
 export function streamAbove(db, id) {
   const seen = new Set();
@@ -49,9 +61,12 @@ export async function fileChild(db, adapters, parent, spec) {
   // A ticket filed under an outcome carries its repository: its own, else one taken as repoFrom says (a filed ticket with no repo label
   // gets no job and never runs). A gate, and a head over several repositories (noRepo), have none. A ticket meant for the owner's look
   // (its text asks him, src/roles.mjs asksOwner, or a parent for his look) carries the owner-review role.
-  const repo = t.kind === 'gate' || t.noRepo ? null
+  const named = t.kind === 'gate' || t.noRepo ? null
     : t.job === (adapters.tracker?.parentJob ?? 'review') ? t.repo ?? null // an outcome: its own repository only, never a guess
     : t.repo ?? repoFrom(t, db.ticket(place) ?? db.ticket(parent), place ? db.children(place) : []) ?? db.ticket(parent)?.repo ?? null;
+  // A name that is no key but is the GitHub name of one repository takes that key, so the repo: label names a repository the engine
+  // runs; any other name is refused below, with the known keys.
+  const repo = named && Array.isArray(adapters.repos) && !adapters.repos.includes(named) ? repoKeyOf(named, adapters.repoInfo) ?? named : named;
   // Its work stream: the stream:<id> label of the source outcome, or of the nearest outcome above it, as the repository is carried
   // (src/router.mjs places an outcome by it). A gate has none.
   const stream = t.kind === 'gate' ? null : t.stream ?? streamAbove(db, parent);
