@@ -261,7 +261,7 @@ test('GET /api/lanes gives the key, each lane and pool, its slots and how many r
   db.startRun({ id: 'r1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setIntent('ABC-2', 'open');
   const { srv, base } = await serve(db, LANES);
   try {
-    assert.deepEqual(await (await fetch(`${base}/api/lanes`)).json(), { key: 'repo', total: 4, cap: 4,
+    assert.deepEqual(await (await fetch(`${base}/api/lanes`)).json(), { key: 'repo', total: 4, cap: 4, heat: { machines: [], slots: { local: { settings: 4, total: 4 } } },
       lanes: [{ id: 'web', values: ['web-app'], slots: 2, used: 1, mode: 'live' }, { id: 'rest', values: [], slots: 1, used: 0, mode: 'live', catchAll: true }],
       pools: [{ id: 'checks', jobs: ['review'], slots: 1, used: 0, mode: 'live' }] });
   } finally { srv.close(); }

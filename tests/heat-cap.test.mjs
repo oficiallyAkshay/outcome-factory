@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { createController, readVerdict, verdictFiles } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
+// The total and the reason of the heat cap; db.heat() also names the hot machines and the slots of each (src/controller.mjs checkHeat).
+const capOf = db => db.heat() && { total: db.heat().total, reason: db.heat().reason };
 
 const lanes = [{ id: 'main', catchAll: true, slots: 3 }]; // Settings total 3
 const runbooks = { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'hold' }] } };
@@ -30,13 +32,13 @@ test('a hot verdict cuts the total by one per new verdict, down to 1, and the ru
   const { db, ctl, say, free } = factory();
   say('hot');
   assert.equal(await ctl.tick(), 2, 'the first hot verdict cuts 3 to 2');
-  assert.deepEqual(db.heat(), { total: 2, reason: 'hot' });
+  assert.deepEqual(capOf(db), { total: 2, reason: 'hot' });
   assert.equal(await ctl.tick(), 0, 'the same verdict read again takes no second step');
-  assert.deepEqual(db.heat(), { total: 2, reason: 'hot' });
+  assert.deepEqual(capOf(db), { total: 2, reason: 'hot' });
   say('hot'); await ctl.tick();
-  assert.deepEqual(db.heat(), { total: 1, reason: 'hot' });
+  assert.deepEqual(capOf(db), { total: 1, reason: 'hot' });
   say('hot'); await ctl.tick();
-  assert.deepEqual(db.heat(), { total: 1, reason: 'hot' }, 'the floor is 1');
+  assert.deepEqual(capOf(db), { total: 1, reason: 'hot' }, 'the floor is 1');
   assert.equal(running(db), 1, 'the run over the cap is stopped');
   free(); await ctl.settle();
 });
@@ -44,10 +46,10 @@ test('a hot verdict cuts the total by one per new verdict, down to 1, and the ru
 test('a cool verdict raises the total by one per new verdict, back to the Settings total', async () => {
   const { db, ctl, say, free } = factory();
   say('hot'); await ctl.tick(); say('hot'); await ctl.tick();
-  assert.deepEqual(db.heat(), { total: 1, reason: 'hot' });
+  assert.deepEqual(capOf(db), { total: 1, reason: 'hot' });
   say('cool'); await ctl.tick();
   assert.ok(running(db) <= 2, 'the cap is 2');
-  assert.deepEqual(db.heat(), { total: 2, reason: 'hot' });
+  assert.deepEqual(capOf(db), { total: 2, reason: 'hot' });
   say('cool'); assert.equal(await ctl.tick(), 1, 'back at 3: one more starts');
   assert.equal(db.heat(), null, 'at the Settings total the cap is gone');
   say('cool'); await ctl.tick();
@@ -62,10 +64,10 @@ test('after a hot cut, cool verdicts raise the total only once cool has held hea
   const base = Math.floor(Date.now() / 1000) - 20;
   writeFileSync(file, 'hot\n'); at(base); await ctl.tick();
   writeFileSync(file, 'hot\n'); at(base + 1); await ctl.tick();
-  assert.deepEqual(db.heat(), { total: 2, reason: 'hot' });
+  assert.deepEqual(capOf(db), { total: 2, reason: 'hot' });
   writeFileSync(file, 'cool\n'); at(base + 2); await ctl.tick();
   writeFileSync(file, 'cool\n'); at(base + 3); await ctl.tick();
-  assert.deepEqual(db.heat(), { total: 2, reason: 'hot' }, 'cool for 2 seconds raises nothing');
+  assert.deepEqual(capOf(db), { total: 2, reason: 'hot' }, 'cool for 2 seconds raises nothing');
   assert.equal(running(db), 2, 'no run starts into a slot the next cut would take back');
   free(); await ctl.settle();
 });
@@ -122,13 +124,13 @@ test('a hot verdict cuts again only heatRiseMs after the last cut, so one short 
   await ctl.tick();
   assert.equal(running(db), 3);
   hot(base); await ctl.tick();
-  assert.deepEqual(db.heat(), { total: 2, reason: 'hot' });
+  assert.deepEqual(capOf(db), { total: 2, reason: 'hot' });
   hot(base + 10); await ctl.tick();
   hot(base + 20); await ctl.tick();
-  assert.deepEqual(db.heat(), { total: 2, reason: 'hot' }, 'the writes inside the settle time cut nothing more');
+  assert.deepEqual(capOf(db), { total: 2, reason: 'hot' }, 'the writes inside the settle time cut nothing more');
   assert.equal(db.runs().filter(r => r.end_reason === 'withdrawn').length, 1, 'one run withdrawn, not three');
   hot(base + 30); await ctl.tick();
-  assert.deepEqual(db.heat(), { total: 1, reason: 'hot' }, 'hot past the settle time cuts again');
+  assert.deepEqual(capOf(db), { total: 1, reason: 'hot' }, 'hot past the settle time cuts again');
   free(); await ctl.settle();
 });
 
