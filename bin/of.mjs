@@ -36,7 +36,7 @@ import { reportsMissing } from '../src/report.mjs';
 import { syncInstructions, flagText } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec, runTree } from '../adapters/exec.mjs';
-import { checkBrowser } from '../src/signed-in-browser.mjs';
+import { checkBrowser, reapBrowser } from '../src/signed-in-browser.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { fileOffTracker } from '../src/off-tracker.mjs';
 import { checkReleases, RELEASE_READ_MINUTES } from '../src/release-wait.mjs';
@@ -347,7 +347,7 @@ const commands = {
     const beat = () => sched.timeout(async () => { try { await loop(); } finally { beat(); } }, pullSeconds(o.every, b.cfg, b.adapters?.tracker) * 1000);
     beat();
     let restarting = false; // a stop sets it too: an update that ends while the engine stops never starts a new engine
-    const stop = () => (restarting = true, markStopping(), stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) }));
+    const stop = () => (restarting = true, markStopping(), stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), endBrowser: () => reapBrowser(b.cfg.adapters?.agent?.browser, { force: true }), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) }));
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
@@ -427,6 +427,7 @@ const commands = {
     // The memory of each part with the number of running jobs, every 5 minutes (src/memory-log.mjs).
     const memoryLog = () => { try { logMemory(logFile(b.cfg.db), reading(readMemory({ serve: process.pid }))); } catch (e) { console.error(`memory log: ${e.message}`); } };
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
+    sched.interval(() => { try { reapBrowser(b.cfg.adapters?.agent?.browser); } catch (e) { console.error(`browser: ${e.message}`); } }, 60_000).unref(); // the browser the engine started, once no run has used it for a while
     sched.interval(() => watchTick(b.db, b.cfg.policy.recheck), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
     sched.interval(() => { try { faults.watch(b.db, b.cfg).catch(() => {}); } catch (e) { console.error(`fault watch: ${e.message}`); } }, 60_000).unref(); // loop, stuck run, idle engine
     sched.own(watchConfig(o.config, next => { // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
