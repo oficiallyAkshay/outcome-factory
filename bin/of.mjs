@@ -467,7 +467,8 @@ const commands = {
     const memoryLog = () => { try { logMemory(logFile(b.cfg.db), reading(readMemory({ serve: process.pid }))); } catch (e) { console.error(`memory log: ${e.message}`); } };
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
     sched.interval(() => { try { reapBrowser(b.cfg.adapters?.agent?.browser); } catch (e) { console.error(`browser: ${e.message}`); } }, 60_000).unref(); // the browser the engine started, once no run has used it for a while
-    sched.interval(() => watchTick(b.db, b.cfg.policy.recheck), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
+    const watch = {};
+    sched.interval(() => watchTick(b.db, b.cfg.policy.recheck, watch), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
     sched.interval(() => { try { faults.watch(b.db, b.cfg).catch(() => {}); } catch (e) { console.error(`fault watch: ${e.message}`); } }, 60_000).unref(); // loop, stuck run, idle engine
     sched.own(watchConfig(o.config, next => { // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
       const follow = !restartKeys(b.pinned, next, ['boot']).length;
