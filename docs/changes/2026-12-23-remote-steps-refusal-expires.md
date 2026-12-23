@@ -1,0 +1,1 @@
+A remote step's live steps and final step line reach the card again: one refusal of the steps flag by the job runner now holds for 10 minutes instead of until the engine restarts, and a last step line with no newline at the end of a short job is read.
