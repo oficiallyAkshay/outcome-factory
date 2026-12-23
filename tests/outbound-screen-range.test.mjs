@@ -10,7 +10,7 @@ import { github } from '../adapters/github.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { screened } from '../src/engine.mjs';
 import { open } from '../src/db.mjs';
-import { screenHistory } from '../src/screen.mjs';
+import { screenHistory, screenDiff } from '../src/screen.mjs';
 
 const guard = { before: async () => {}, exhausted() {} };
 function repoWith(branch = 'of/T-1') {
@@ -30,11 +30,33 @@ test('a command whose output passes the keep limit rejects when asked for the wh
   await assert.rejects(exec('node', big, { whole: true }), /printed more than/);
 });
 
-test('a diff too long to read whole is refused, never screened in part', async () => {
+test('a diff too long to read whole is read in pieces, and a private word deep in it still stops the push', async () => {
   const { root, commit, hub } = repoWith();
   commit('.github/ci.yml', 'on: push\n');
-  commit('big.txt', 'line of text\n'.repeat(1_400_000));
+  commit('big.txt', `${'line of text\n'.repeat(700_000)}a hidden-word here\n${'line of text\n'.repeat(700_000)}`);
+  commit('c.js', 'z\n');
   await assert.rejects(hub.diff({ branch: 'of/T-1' }), /printed more than/);
+  const pieces = await hub.diffChunks({ branch: 'of/T-1' });
+  assert.ok(pieces.length > 2 && pieces.every(p => p.length < 6 * 2 ** 20));
+  const wordsFile = join(root, 'words.txt');
+  writeFileSync(wordsFile, 'hidden-word\n');
+  let pushed = false;
+  const out = screened({ github: { ...hub, push: async () => { pushed = true; } } }, { screen: { wordsFile }, db: null });
+  await assert.rejects(out.github.push({ branch: 'of/T-1', ticket: 'T-1' }), e => /private-words/.test(e.message) && !/cannot be read/.test(e.message));
+  assert.equal(pushed, false);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('the pieces of a diff keep each line with its commit and path, and a clean oversized diff is not refused for its size', async () => {
+  const { root, commit, hub } = repoWith();
+  commit('big.txt', 'line of text\n'.repeat(1_400_000));
+  const out = screened({ github: { ...hub, push: async () => 'sent' } }, { screen: {}, db: open(':memory:') });
+  assert.equal(await out.github.push({ branch: 'of/T-1', ticket: 'T-1' }), 'sent');
+  const stops = await screenDiff((await hub.diffChunks({ branch: 'of/T-1', limit: 1 << 20 })).join(''), { words: [] });
+  assert.deepEqual(stops, []);
+  const found = [];
+  for (const p of await hub.diffChunks({ branch: 'of/T-1', limit: 1 << 20 })) found.push(...(await screenDiff(p, { words: [/line of text/] })).flatMap(s => s.lines.map(l => `${l.path}`)));
+  assert.ok(found.length > 1 && found.every(f => f === 'big.txt'), 'every piece names its file');
   rmSync(root, { recursive: true, force: true });
 });
 

@@ -207,9 +207,18 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
     const words = await closed(g) ? [] : await listed(), stops = screenText({ branch: a.branch }, words);
     if (g.diff) {
       let diff;
+      const opts = { ...screen, words, held: t => mask(t) !== t, pictures: pictureFolders(screen, g.slug) };
       try { a = { ...a, commit: await commit() }; diff = await g.diff(a); }
-      catch (e) { throw refusal(`the diff cannot be read: ${e.message}`); }
-      stops.push(...await screenDiff(diff, { ...screen, words, held: t => mask(t) !== t, pictures: pictureFolders(screen, g.slug) }));
+      catch (e) {
+        // A diff past the read limit is read in pieces (each its own diff), never refused for its size and never read in part.
+        if (!g.diffChunks || !/printed more than/.test(e.message)) throw refusal(`the diff cannot be read: ${e.message}`);
+        try { diff = await g.diffChunks(a); }
+        catch (e2) { throw refusal(`the diff cannot be read: ${e2.message}`); }
+      }
+      if (Array.isArray(diff)) {
+        // "whole" (every changed line stopped) is true only of the whole diff, which no piece shows: it is dropped.
+        for (const piece of diff) stops.push(...(await screenDiff(piece, opts)).map(({ whole, ...s }) => s));
+      } else stops.push(...await screenDiff(diff, opts));
     }
     return { a, stops };
   };
