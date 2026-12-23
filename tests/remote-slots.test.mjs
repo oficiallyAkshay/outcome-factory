@@ -12,7 +12,7 @@ import { placeRun, cellView, longestAgentMs, seats, burstOk } from '../src/place
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { repoMarkOf, releaseRepoMarks, jobRepos } from '../adapters/agent/remote.mjs';
 import { remoteCall, remoteOf, remoteNote, homeNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, HERE, FAILS, FAILS_IN_ROW, STAYS, DOWN_WHY } from '../adapters/agent/remote.mjs';
-import { farFailed, OUT } from '../adapters/agent/cells.mjs';
+import { farFailed, OUT, dropWrongStays } from '../adapters/agent/cells.mjs';
 import { CELL, JOB } from '../src/burst.mjs';
 import { freeCell } from '../src/place.mjs';
 import { seenFaults, signedInSeen, macSeen, engineSeen } from '../src/seen-build.mjs';
@@ -135,6 +135,11 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
       process.exit(0);
     }
     process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
+  } else if (e.FAKE_MODE === 'prepush' || e.FAKE_MODE === 'prepush13') {
+    // The repository's push check refuses the push (the branch did not move). The next try, told the faults, pushes.
+    if (prompt.includes('Fix these faults first')) { writeFileSync(join(work, 'c', 'fixed.txt'), prompt); g(join(work, 'c'), 'add', '.'); g(join(work, 'c'), 'commit', '-q', '-m', 'fix the faults'); g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch')); process.stdout.write('RESULT: {"status":"done","result":"fixed","commit":"' + g(join(work, 'c'), 'rev-parse', 'HEAD').trim() + '"}\\n'); process.exit(0); }
+    const n = e.FAKE_MODE === 'prepush' ? 3 : 13;
+    process.stderr.write('prepush: ' + n + ' fault(s)\\n  - tests/a.test.mjs: no test reaches src/a.mjs\\nerror: failed to push some refs to \\'origin\\'\\n'); process.exit(1);
   } else if (e.FAKE_MODE === 'rewrote') {
     // The job rewrites the branch (as a rebase on main does) while nobody else pushes: its plain push is no fast-forward, so the
     // remote refuses it, and the job ends with exit 1.
@@ -1167,6 +1172,39 @@ test('a refused push to a branch that did not move says the job rewrote the bran
     assert.deepEqual(rig.here, ['claude'], 'the next try ran on this machine');
     assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the same job did not run there again');
   } finally { rig.done(); }
+});
+
+for (const [mode, n] of [['prepush', 3], ['prepush13', 13]]) test(`a push the repository's push check refused (${n} faults) keeps no ticket on this machine, names the push check and tells the next try the faults`, async () => {
+  const w = world(), rig = agentRig(w, mode);
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.pushRefused, true);
+    assert.match(e.message, /the push check of the repository refused the push/);
+    assert.match(e.message, new RegExp(`prepush: ${n} fault\\(s\\)`));
+    assert.doesNotMatch(e.message, /rewrote/);
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the run keeps its place: it may run on any machine');
+    assert.equal(rig.db.kv(`${HERE}T-1`), null, 'the ticket is not kept on the engine machine');
+    assert.match(rig.db.kv('pushfaults:T-1'), new RegExp(`^prepush: ${n} fault\\(s\\)`));
+    const out = await rig.go();
+    assert.equal(out.result, 'fixed', 'the next try, sent there again, was told the faults');
+    assert.equal(rig.db.kv('pushfaults:T-1'), null, 'the faults are dropped once a push passed');
+    assert.deepEqual(rig.here, []);
+  } finally { rig.done(); }
+});
+
+test('the update drops once the stay-here mark a push check refusal got, and keeps the one a non-fast-forward refusal got', () => {
+  const db = open(':memory:');
+  const w = (ticket, text) => db.alarm({ key: `a:${ticket}`, ticket, text });
+  w('T-8', 'the push of the other machine to the branch of/T-8 was refused: the job rewrote the branch. The next try runs on this machine. prepush: 3 fault(s)');
+  w('T-7', 'the push of the other machine to the branch of/T-7 was refused: the job rewrote the branch. The next try runs on this machine. ! [rejected] HEAD -> of/T-7 (non-fast-forward)');
+  db.runsOf = t => [{ id: `${t}#1` }];
+  db.kv(`${PLACE}T-8#1`, STAYS); db.kv(`${PLACE}T-7#1`, STAYS);
+  assert.equal(dropWrongStays(db), 1);
+  assert.equal(db.kv(`${PLACE}T-8#1`), null);
+  assert.equal(db.kv(`${PLACE}T-7#1`), STAYS);
+  db.kv(`${PLACE}T-8#1`, STAYS);
+  assert.equal(dropWrongStays(db), 0, 'once');
+  assert.equal(db.kv(`${PLACE}T-8#1`), STAYS);
 });
 
 test('a job the command settled (exit 5, do not re-run): the same request is never sent again, and after two tries with no answer the step runs here', async () => {
