@@ -87,7 +87,7 @@ test('the pull request of the released commit never counts again, though GitHub 
 
 test('the release workflow cuts a release on every engine merge and carries the Mac app from its own release', () => {
   const wf = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
-  for (const p of ['src/**', 'bin/**', 'adapters/**', 'template/**', 'schemas/**', 'package.json']) assert.ok(wf.includes(`'${p}'`), `release.yml does not watch ${p}`);
+  for (const p of ['src/**', 'bin/**', 'adapters/**', 'template/**', 'schemas/**', 'package.json']) assert.ok(wf.includes(p), `release.yml does not watch ${p}`);
   assert.match(wf, /scripts\/next-version\.mjs/);
   assert.doesNotMatch(wf, /ALSO_TOKEN|APP_READ_TOKEN|--also/, 'the release reads the app kinds from refs here, with no app token');
   assert.match(wf, /gh release download app /);
@@ -111,7 +111,7 @@ function notesInputs(read = f => readFileSync(join(root, f), 'utf8')) {
   const rewrites = JSON.parse(read('scripts/note-rewrites.json')).rewrites;
   return [...seen, 'schemas/notes.json', ...rewrites.map(r => r.picture).filter(Boolean)];
 }
-const pushPaths = wf => JSON.parse(/^\s+paths:\s*(\[.*\])\s*$/m.exec(wf)[1].replace(/'/g, '"'));
+const pushPaths = wf => /^\s+RELEASE_PATHS: '([^']*)'/m.exec(wf)[1].split(' ');
 const glob = g => new RegExp(`^${g.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\0').replace(/\*/g, '[^/]*').replace(/\0/g, '.*')}$`);
 
 test('a change to any file the notes build reads starts a release', () => {
@@ -123,15 +123,12 @@ test('a change to any file the notes build reads starts a release', () => {
   assert.deepEqual(unwatched, [], `release.yml push paths miss files the notes build reads: ${unwatched.join(', ')}`);
 });
 
-test('a release waits for the whole suite on macOS: every shard, and no condition that skips the wait', () => {
+test('a release waits for the gate on the same commit and runs no test suite itself', () => {
   const wf = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
-  const mac = wf.slice(wf.indexOf('\n  mac:'), wf.indexOf('\n  release:')), release = wf.slice(wf.indexOf('\n  release:'));
-  assert.match(mac, /runs-on: macos-latest/);
-  const shards = [...mac.matchAll(/'(\d+)\/(\d+)'/g)].map(m => [Number(m[1]), Number(m[2])]);
-  assert.ok(shards.length > 0);
-  assert.deepEqual(shards, shards.map((_, i) => [i + 1, shards.length]), 'the shards cover the suite once');
-  assert.match(mac, /run: node scripts\/test\.mjs --shard=\$\{\{ matrix\.shard \}\}/);
-  assert.doesNotMatch(mac, /continue-on-error/);
-  assert.match(release, /^\s+needs: mac\b/m);
-  assert.doesNotMatch(release.slice(0, release.indexOf('steps:')), /^\s+if:/m, 'an if on the job would run it after a failed leg');
+  assert.match(wf, /workflow_run: \{ workflows: \[gate\], types: \[completed\], branches: \[main\] \}/);
+  assert.match(wf, /RELEASE_SHA: \$\{\{ github\.event\.workflow_run\.head_sha/, 'the release is built from the commit the gate ran on');
+  assert.match(wf, /ref: '\$\{\{ env\.RELEASE_SHA \}\}'/);
+  assert.match(wf, /^\s+if: .*workflow_run\.conclusion == 'success'/m, 'a red or cancelled gate skips the release');
+  assert.doesNotMatch(wf, /macos|npm test|scripts\/test\.mjs|\bmac:/, 'the suite runs in the gate only');
+  assert.doesNotMatch(wf, /GITHUB_SHA/, 'no step uses the latest main commit in place of the gated one');
 });
