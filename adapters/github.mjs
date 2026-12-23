@@ -842,7 +842,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
         }
       } catch (e) {
         // A refusal of this one merge holds this ticket only; a branch GitHub cannot rebase is marked for squashOrBack.
-        if (isMergeRefusal(e) && !isServerFault(e) && !isRateFault(e) && !NOT_ALLOWED.test(String(e.message))) Object.assign(e, { kind: 'refused', ...(NO_REBASE_TEXT.test(String(e.message)) && { noRebase: true }) });
+        if (isMergeRefusal(e) && !isServerFault(e) && !isRateFault(e) && !NOT_ALLOWED.test(String(e.message))) Object.assign(e, { kind: 'refused', ...(NO_REBASE_TEXT.test(String(e.message)) && { noRebase: true, pr: number, head: ours, title: p.title }) });
         throw e;
       }
       return auto ? 'armed' : 'merged';

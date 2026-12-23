@@ -10,7 +10,7 @@ import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, 
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct } from './choice-rules.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
-import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
+import { settleGenerated, commitOnMain, branchFor } from '../adapters/agent/worktree.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
 import { stayHere, isAway, placeOf } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE } from '../adapters/agent/remote.mjs';
@@ -508,6 +508,19 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
       rebase: !!(await Promise.resolve(hub()?.rebaseOnly?.()).catch(() => false)),
       merged: commit => { const k = settledMergeKey(run); db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, commit } }); },
       push: ({ lease } = {}) => hub().push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id, ...(lease !== undefined && { lease }) }) }).catch(err => { const k = `settle-failed:${run}:${sid}:`; db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, error: String(err?.message ?? err) } }); return false; }))) return holdTransient(db, { run, sid, prior, e, policy });
+    // A branch GitHub cannot rebase, in a repository that takes only rebase merges: the engine makes its one commit on main itself,
+    // with no agent step and no slot. Once for each head; what it cannot do (a conflict, a branch that moved) goes to the build.
+    if (e?.noRebase && e.head && !db.entrySeq(`own-commit:${run}:${e.head}`)) {
+      const dir = await Promise.resolve(adapters.agent?.dir?.({ run, ticket })).catch(() => null), branch = branchFor(ticket.id, adapters.agent?.branchPrefix);
+      const note = body => db.addEntry({ ticket: ticket.id, kind: 'finding', key: `own-commit:${run}:${e.head}`, body: { run, step: sid, ...body } });
+      if (dir && await Promise.resolve(hub()?.rebaseOnly?.()).catch(() => false)) {
+        const made = await commitOnMain({ cwd: dir, timeout: policy.pushTimeout, branch, head: e.head, title: e.title, base: rules.agentBase, remote: rules.agentRemote,
+          push: ({ lease } = {}) => hub().push({ branch, cwd: dir, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id, ...(lease !== undefined && { lease }) }) })
+          .catch(err => { note({ error: String(err?.message ?? err) }); return null; });
+        if (made) { note({ same: made.same }); return holdTransient(db, { run, sid, prior, e: Object.assign(new Error(`the engine made one commit of the branch on the newest main${made.same ? '' : ' (main was merged in first)'}`), { retryAt: db.now() + 30_000 }), policy }); }
+        if (made === false) note({ error: 'not made: the branch moved since the check, or main conflicts' });
+      } else note({ error: 'no checkout, or not a rebase-only repository' });
+    }
     // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
     // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
     if (e?.checksFailed && e.head) {
