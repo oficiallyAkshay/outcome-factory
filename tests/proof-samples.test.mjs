@@ -10,7 +10,7 @@ import { open } from '../src/db.mjs';
 import { SCHEMAS } from '../src/schema.mjs';
 
 const DAY = 86_400_000, T0 = Date.UTC(2026, 11, 1, 9);
-const REPORT = { type: 'web-page', url: 'https://sambandh.example/report', read: 'the daily report' }, SOURCE = 'web-page https://sambandh.example/report the daily report';
+const REPORT = { type: 'web-page', url: 'https://shop.example/report', read: 'the daily report' }, SOURCE = 'web-page https://shop.example/report the daily report';
 const PROOF = { target: { comparison: '=', number: 0, unit: 'count' }, window: { count: 3, unit: 'days', reason: 'three daily reports in a row' }, trigger: { type: 'clock', at: '09:00' }, source: REPORT, readOn: 'anywhere' };
 const body = (more = '') => `## Done when\n- Card cache matches Google [cache-matches]\n  Three daily reports in a row.\n  After: proof-is-written${more}\n- Ship the parser`;
 
@@ -106,7 +106,7 @@ test('a changed source restarts the count and keeps the check-ins; a new window 
   db.setTypedProof('G', 1, { ...PROOF, window: { ...PROOF.window, count: 4 } });
   assert.equal(db.checkIns('G', 1).length, 2, 'a new window keeps the check-ins: they count against the same measure');
   assert.equal(db.lines('G')[0].mark?.from, undefined);
-  db.setTypedProof('G', 1, { ...PROOF, window: { ...PROOF.window, count: 4 }, source: { ...REPORT, url: 'https://sambandh.example/hourly' } });
+  db.setTypedProof('G', 1, { ...PROOF, window: { ...PROOF.window, count: 4 }, source: { ...REPORT, url: 'https://shop.example/hourly' } });
   assert.equal(db.checkIns('G', 1).length, 2, 'a new source deletes no check-in');
   assert.equal(db.lines('G')[0].mark.from, db.now(), 'it restarts the count: the earlier check-ins are history');
 });
