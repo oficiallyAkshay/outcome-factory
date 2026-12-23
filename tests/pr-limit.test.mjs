@@ -5,7 +5,10 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { classify, isGithubLimit, isPrPace } from '../src/error-kind.mjs';
-import { prLimitHold, prLimitSettle, PR_LIMIT_FIRST, PR_LIMIT_MAX, PR_PACE, PR_PACE_MAX } from '../src/pr-limit.mjs';
+import { prLimitHold, prLimitSettle } from '../src/pr-limit.mjs';
+import { SERVICES } from '../src/limiter.mjs';
+
+const { first: PR_LIMIT_FIRST, max: PR_LIMIT_MAX } = SERVICES.github.wait, { gap: PR_PACE, max: PR_PACE_MAX } = SERVICES.github.slow['pr.new'];
 
 const WORDS = 'GraphQL: was submitted too quickly (createPullRequest)';
 const MIN = 60_000;
