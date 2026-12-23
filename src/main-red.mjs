@@ -5,6 +5,9 @@
 //  - One open repair ticket (Urgent, the role main-repair) for a repository at a time: a new failure is added to it. It holds the failed
 //    tests, the last lines of the log, the last commit that passed and each merge since, with its ticket. When main passes before its
 //    build starts, the ticket closes itself.
+//  - The required checks are the repository's `requiredCheck` setting, else the ones GitHub names for the base branch (a day's answer, the
+//    hub's requiredChecks). Main is red when any failed and passes when all passed. A repository with none is named once in the status
+//    (offRepos): the hold and the repair are off for it.
 //  - While main is red the engine takes the automatic merge off its own open pull requests, except the repair's (the hold on a new
 //    merge is adapters/github.mjs merge, which lets the repair through); the merge waits arm them again once main passes.
 import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
@@ -16,6 +19,23 @@ export const FLAKY = Object.freeze({ count: 3, days: 7 });
 export const isRepair = t => (t?.roles ?? []).includes(REPAIR_ROLE);
 const PASSED = new Set(['success', 'neutral', 'skipped']);
 const LOG_CHARS = 3000;
+
+// The required checks of a hub: what it reads from GitHub or the setting, as a list (a hub with no such read has only the setting).
+export const checksOf = async hub => (hub?.requiredChecks ? await hub.requiredChecks() : hub?.requiredCheck ? [hub.requiredCheck] : []);
+
+const OFF = 'mainred:off';
+// Reads each hub's required checks and keeps the repositories with none, for the status. A repository whose read failed is left out.
+export async function watchRequired(db, hubs) {
+  const off = [];
+  for (const hub of hubs ?? []) {
+    if (!hub?.slug) continue;
+    try { if (!(hub.requiredRead ? await hub.requiredRead() : await checksOf(hub)).length) off.push(String(hub.slug)); } catch { /* unread: not named */ }
+  }
+  db.kv(OFF, JSON.stringify(off.sort()));
+  return off;
+}
+export const offRepos = db => { try { return JSON.parse(db.kv(OFF) ?? '[]'); } catch { return []; } };
+export const offLine = off => (off.length ? `merge hold and repair off (no required check on GitHub and no requiredCheck setting): ${off.join(', ')}` : null);
 
 const keyOf = slug => `mainred:${String(slug).toLowerCase()}`;
 const load = (db, slug) => {
@@ -29,7 +49,7 @@ const save = (db, slug, s) => db.kv(keyOf(slug), JSON.stringify(s));
 export async function readMain(ctx, ev) {
   const { db, hub } = ctx, p = ev?.payload ?? {};
   // A run of a pull request, or of a repository with no required check, is not a read of main.
-  if (ev?.type !== 'check.finished' || !hub?.requiredCheck || p.prs?.length || String(p.repo).toLowerCase() !== String(hub.slug).toLowerCase()) return;
+  if (ev?.type !== 'check.finished' || p.prs?.length || String(p.repo).toLowerCase() !== String(hub.slug).toLowerCase() || !(await checksOf(hub)).length) return;
   const res = await hub.mainRun(p.sha);
   if (!res) return;
   const s = load(db, hub.slug), now = (ctx.now ?? Date.now)();
