@@ -129,6 +129,8 @@ export async function visibilities(slugs, { run = exec, guard = shared, timeout 
 }
 
 const BILLING = /account payments have failed|spending limit/i;
+const TIME_LIMIT = /exceeded the maximum execution time/i;
+const HANG_HINT = 'The job was stopped at its time limit, so it has no log: a test or command in it never ends (an open timer, handle or child process, or a wait on a state that never comes). Find what your change added that can hang, make it end, and run each test file by path.';
 // The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).
 const checkRunId = url => /\/(?:job|runs)\/(\d+)\/?$/.exec(url ?? '')?.[1];
 const runIdOf = url => /\/actions\/runs\/(\d+)/.exec(url ?? '')?.[1];
@@ -730,7 +732,22 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       const ids = [...new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean))].slice(0, 3);
       const logs = [];
       for (const id of ids) { try { logs.push(await gh('run', 'view', id, '--log-failed')); } catch { /* the log is not there: the round goes without it */ } }
-      return failedLogTail(logs.join('\n'));
+      let text = failedLogTail(logs.join('\n'));
+      // A job the host stopped at its time limit leaves no failed-step log: its annotation is then the only cause, and the round
+      // is told that a command hangs, so it hunts the hang and never sends the same branch again.
+      if (!logs.some(l => String(l ?? '').trim())) {
+        const cut = [];
+        for (const c of rollup ?? []) {
+          const id = failing.includes(c.name ?? c.context) && checkRunId(c.detailsUrl);
+          if (!id) continue;
+          try {
+            const notes = ((await json('api', `${api}/check-runs/${id}/annotations`)) ?? []).map(a => String(a?.message ?? '')).filter(m => TIME_LIMIT.test(m));
+            if (notes.length) cut.push(`== ${c.name ?? c.context}\n${[...new Set(notes)].join('\n').slice(0, 300)}\n${HANG_HINT}`);
+          } catch { /* no annotations: the round goes without them */ }
+        }
+        text = cut.join('\n');
+      }
+      return text;
     },
     async rerunFailed(number) {
       const rollup = await rollupOf(number);
