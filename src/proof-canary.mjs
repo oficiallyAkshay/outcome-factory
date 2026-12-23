@@ -68,9 +68,9 @@ export async function runCanary(repo, { github = canaryRepo(repo), poll = github
   const clock = { get now() { return Date.now(); } };
   const reads = new Map(WAKES.map(([k]) => [k, []]));
   const lines = WAKES.map(([k]) => `The ${k} canary is read [${k}]`);
-  const source = { type: 'web-page', url: `https://github.com/${repo}`, read: 'the canary' };
+  const source = { type: 'web-page', url: `https://github.com/${repo}`, read: 'the canary', select: 'field:count' };
   const proofs = Object.fromEntries(WAKES.map(([, trigger], i) => [i + 1, { target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger,
-    source: trigger.event === 'ci-finished' ? { type: 'ci-check', repo, workflow: 'canary', branch: base } : source, readOn: 'anywhere' }]));
+    source: trigger.event === 'ci-finished' ? { type: 'ci-check', repo, workflow: 'canary', branch: base, select: 'field:workflow_runs.0.conclusion=success' } : source, readOn: 'anywhere' }]));
   // The stub agent reads a value that never meets the target, except the ticket line's, which the chained line waits on.
   const read = (a, n, line) => { const key = WAKES[line - 1][0]; reads.get(key).push(Date.now()); return { value: key === 'ticket' ? 1 : 0 }; };
   let w = null, p = null;
@@ -147,9 +147,9 @@ export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System',
   const lane = (await api('GET', '/api/lanes')).lanes?.find(l => l.id === stream);
   if (lane?.mode !== 'live') throw new Error(`work stream ${stream} is ${lane ? 'off' : 'not there'}: turn it on, or name another with --stream`);
   const names = [...WAKES.map(([k]) => k), 'off'];
-  const source = { type: 'github-query', repo, query: 'count of published releases' };
+  const source = { type: 'github-query', repo, query: 'releases', select: 'count:' };
   const proofOf = trigger => ({ target: { comparison: '>=', number: 0, unit: 'count' }, window: null, trigger,
-    source: trigger.event === 'ci-finished' ? { type: 'ci-check', repo, workflow: 'canary', branch: base } : source, readOn: 'anywhere' });
+    source: trigger.event === 'ci-finished' ? { type: 'ci-check', repo, workflow: 'canary', branch: base, select: 'field:workflow_runs.0.conclusion=success' } : source, readOn: 'anywhere' });
   const lineOf = k => names.indexOf(k) + 1;
   const stamp = now();
   const made = await api('POST', '/api/goals', { key: `canary:${stamp}`, repo: repoName, stream,

@@ -5,7 +5,7 @@
 //   target:   'yes', or { comparison, number, unit }                    (UNITS)
 //   window:   null (one check-in meets it), or { count, unit, reason } (minutes, hours or days)
 //   trigger:  { type: 'clock', every, unit } | { type: 'clock', at: 'HH:MM', day? } | { type: 'event', event, line? }   (EVENTS)
-//   source:   { type, ...its fields }                                  (SOURCES)
+//   source:   { type, ...its fields, select }                          (SOURCES; select: the selector code reads it by, src/proof-select.mjs)
 //   measure:  optional plain words for what the target counts or what is true: a reader sees "Goal: 3 <measure>"
 //   watchOnly: optional true: no work of ours can make the line true (another person's merge, a round that keeps it true), so the
 //             line is watched and needs no session ticket (src/filing-check.mjs watchedLine)
@@ -13,6 +13,8 @@
 //   check-in: { value: true | false | <number>, made } | { skipped: <reason>, made } | { unread: <reason>, made }
 //   state:    locked, waiting, met or not met                          (STATES)
 //   lock:     { locked, waitsFor }: locked while any build ticket under the proof's line is open (lockOf); a proof holds no tickets
+import { selectFault } from './proof-select.mjs';
+
 export const COMPARISONS = ['=', '!=', '<', '<=', '>', '>='];
 export const UNITS = ['count', 'percent', 'seconds', 'minutes', 'hours', 'days', 'bytes', 'dollars'];
 export const SPANS = ['minutes', 'hours', 'days'];
@@ -22,14 +24,14 @@ export const EVENTS = ['ticket-done', 'pr-merged', 'ci-finished', 'release-publi
 // Each source type with its own fields, all required text. `local` sources are read on a named machine. A github-query is scoped by
 // one of `scope`: a repository (repo) or, for a user or organisation search, an owner with no repository (owner).
 export const SOURCES = {
-  'pull-request': { fields: ['repo', 'number'] },
-  'ci-check': { fields: ['repo', 'workflow', 'branch'] },
-  'github-query': { fields: ['query'], scope: ['repo', 'owner'] },
-  'web-page': { fields: ['url', 'read'] },
-  file: { fields: ['path', 'read'], local: true },
-  command: { fields: ['command', 'read'], local: true },
-  'board-query': { fields: ['query'] },
-  metric: { fields: ['provider', 'name'] },
+  'pull-request': { fields: ['repo', 'number'] , select: true },
+  'ci-check': { fields: ['repo', 'workflow', 'branch'] , select: true },
+  'github-query': { fields: ['query'], scope: ['repo', 'owner'] , select: true },
+  'web-page': { fields: ['url', 'read'] , select: true },
+  file: { fields: ['path', 'read'], local: true , select: true },
+  command: { fields: ['command', 'read'], local: true , select: true },
+  'board-query': { fields: ['query'] , select: true },
+  metric: { fields: ['provider', 'name'] , select: true },
   'judged-text': { fields: ['text', 'question'] },
 };
 export const STATES = ['locked', 'waiting', 'met', 'not met'];
@@ -52,7 +54,7 @@ export const withEngine = machines => [ENGINE_MACHINE, ...new Set((machines ?? [
 // Each missing or wrong field of a proof, by name: [{ field, reason }], empty when it is valid. machines (the engine's settings):
 // the machines a proof may be read on; with none given, any named machine is taken. repos (the keys of adapters.repos): with a list
 // given, a GitHub source's bare repository name must be one of them (owner/name is always taken); with none, any name is taken.
-export function proofFaults(proof, { machines, repos } = {}) {
+export function proofFaults(proof, { machines, repos, select = false } = {}) {
   const out = [], bad = (field, reason) => out.push({ field, reason });
   if (!isObj(proof)) return [{ field: 'proof', reason: 'a proof is an object with target, window, trigger, source and readOn' }];
   for (const k of Object.keys(proof)) if (!FIELDS.includes(k) && !['measure', 'watchOnly'].includes(k)) bad(k, `not a proof field: the fields are ${list(FIELDS)}, and an optional measure and watchOnly`);
@@ -62,7 +64,7 @@ export function proofFaults(proof, { machines, repos } = {}) {
   if ('target' in proof) target(proof.target, bad);
   if ('window' in proof) span(proof.window, bad);
   if ('trigger' in proof) trigger(proof.trigger, bad);
-  const type = 'source' in proof ? source(proof.source, repos, bad) : null;
+  const type = 'source' in proof ? source(proof.source, repos, bad, select) : null;
   if ('readOn' in proof) readOn(proof.readOn, type, machines, bad);
   return out;
 }
@@ -120,18 +122,19 @@ function trigger(t, bad) {
 }
 
 const REPO = /^[\w.-]+(\/[\w.-]+)?$/, OWNER = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
-function source(s, repos, bad) {
+function source(s, repos, bad, needSelect) {
   if (!isObj(s)) { bad('source', `not { type, ... } with type one of ${list(Object.keys(SOURCES))}`); return null; }
   const spec = SOURCES[s.type];
   if (!spec) { bad('source.type', 'type' in s ? `"${s.type}" is not one of ${list(Object.keys(SOURCES))}` : 'missing'); return null; }
-  const all = [...(spec.scope ?? []), ...spec.fields];
+  const all = [...(spec.scope ?? []), ...spec.fields, ...(spec.select ? ['select'] : [])];
   for (const k of Object.keys(s)) if (k !== 'type' && !all.includes(k)) bad(`source.${k}`, `not a field of a ${s.type} source: its fields are ${list(spec.scope ? [spec.scope.join(' or '), ...spec.fields] : spec.fields)}`);
   if (spec.scope) {
     const given = spec.scope.filter(k => k in s);
     if (!given.length) bad(`source.${spec.scope[0]}`, 'missing: give repo (a repository, owner/name) or owner (a user or organisation, for a search with no repository)');
     if (given.length > 1) bad(`source.${spec.scope[1]}`, 'give repo or owner, not both');
   }
-  for (const k of all) {
+  if (spec.select && (needSelect || 'select' in s)) { const why = selectFault(s.type, s.select); if (why) bad('source.select', why); }
+  for (const k of all.filter(k => k !== 'select')) {
     const v = s[k];
     if (!(k in s)) { if (!spec.scope?.includes(k)) bad(`source.${k}`, 'missing'); }
     else if (k === 'number' ? !posInt(v) : !text(v)) bad(`source.${k}`, k === 'number' ? 'not a whole number above 0' : 'empty');
@@ -261,7 +264,7 @@ export const PROOF_ASK = 'Every line has a proof or a reason. A line needs a pro
 export const faultText = faults => faults.map(f => `${f.field}: ${f.reason}`).join('; ');
 
 // A proof's source as one line of text, kept on each check-in: its type, its fields and, for a local source, the machine it is read on.
-export const sourceText = p => `${p.source.type} ${[...(SOURCES[p.source.type]?.scope ?? []), ...(SOURCES[p.source.type]?.fields ?? [])].filter(k => k in p.source).map(k => p.source[k]).join(' ')}${p.readOn === 'anywhere' ? '' : ` on ${p.readOn}`}`;
+export const sourceText = p => `${p.source.type} ${[...(SOURCES[p.source.type]?.scope ?? []), ...(SOURCES[p.source.type]?.fields ?? []), ...(SOURCES[p.source.type]?.select ? ['select'] : [])].filter(k => k in p.source).map(k => p.source[k]).join(' ')}${p.readOn === 'anywhere' ? '' : ` on ${p.readOn}`}`;
 
 // What an edit of a typed proof changed: [{ field, from, to }] for each top field whose value differs (from: null for a new proof).
 export function proofChanges(was, now) {
@@ -283,6 +286,7 @@ export function loosenings(was, now) {
       if (easier !== undefined) out.push(`the target ${b.comparison} ${b.number} is met by ${easier}, which ${a.comparison} ${a.number} is not`);
     }
   }
+  if (was.source?.type && was.source.type !== 'judged-text' && now.source?.type === 'judged-text') out.push('the source moves from a typed source to judged-text, which counts as an agent read of a line code can read');
   if (was.window && !now.window) out.push('the window is taken off');
   else if (was.window && windowMs(now.window) < windowMs(was.window)) out.push(`the window is shorter: ${now.window.count} ${now.window.unit}, was ${was.window.count} ${was.window.unit}`);
   return out;

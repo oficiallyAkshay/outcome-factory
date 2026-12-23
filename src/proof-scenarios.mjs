@@ -15,7 +15,7 @@ import { parseResult } from '../adapters/agent/result.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 20, 15);
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] }; // the outcome's own review waits beside the check
-const SRC = { type: 'metric', provider: 'scratch', name: 'reads' };
+const SRC = { type: 'metric', provider: 'scratch', name: 'reads', select: 'field:count' };
 const HOURLY = { type: 'clock', every: 1, unit: 'hours' };
 const typed = ({ number = 3, trigger = HOURLY, source = SRC, window = null } = {}) => ({ target: { comparison: '>=', number, unit: 'count' }, window, trigger, source, readOn: 'anywhere' });
 
