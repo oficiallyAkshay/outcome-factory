@@ -16,7 +16,7 @@
 //    blocker, or keep waiting. A cancelled blocker never asks: it holds nothing (src/router.mjs holdReason).
 // 5. Once, the open outcomes that have a Done-when line with no session ticket are named in one question (unfiledPass): the engine
 //    no longer writes an outcome's first tickets, so each waits as "Not fully filed" until a session files them.
-import { board, holdReason, mayMove, isGate, settled, cancelled, repoLabels, NO_REPO, NO_REPO_TEXT, NOT_FILED } from './router.mjs';
+import { board, holdReason, mayMove, isGate, settled, cancelled, repoLabels, NO_REPO, NO_REPO_TEXT, NOT_FILED, UNKNOWN_REPO } from './router.mjs';
 import { unservedLines } from './filing-check.mjs';
 import { modeOf, streamOf, withStream } from './lanes.mjs';
 import { raise, titleBody } from './questions.mjs';
@@ -37,7 +37,7 @@ export function unstick(db, L, adapters = {}, rules = {}) {
   const all = db.tickets(), { byId, kids } = db.board(); // the board view of this ticket list: shared, read only
   const B = board(db, L, all);
   settleRepoAsks(db, byId, kids);
-  if (rules.repos?.length) repoRule(db, L, B, { byId, kids, all, moving }, adapters, rules, todo);
+  if (rules.repos?.length) { repoRule(db, L, B, { byId, kids, all, moving }, adapters, rules, todo); unknownRepoRule(db, all, rules.repos); }
   streamRule(db, L, B, { byId, kids }, adapters, rules, todo);
   parkedRule(db, L, B, { byId, kids, all }, adapters, rules, todo);
   blockerRule(db, { byId, all }, adapters, rules, todo);
@@ -193,6 +193,22 @@ function repoRule(db, L, B, idx, adapters, rules, todo) {
       evidence: [named.length ? `Its text names ${named.join(', ')}.` : '', near.size ? `Other tickets of ${top.id} use ${[...near].sort().join(', ')}.` : `No ticket of ${top.id} names a repository.`].filter(Boolean).join(' '),
     }, adapters, rules));
   }
+}
+
+// An open work ticket whose one repo: label names no repository of the engine has no job and would wait with "no job is set". It says
+// so on its card with the known names (a flag the router reads), and raises one alarm (the same key, so a repeat pass adds none).
+// The label made known, or changed to a known name, or the ticket closed, clears both.
+function unknownRepoRule(db, all, repos) {
+  const bad = new Set();
+  for (const t of all) {
+    if (t.job || !t.repo || repos.includes(t.repo) || isGate(t) || !open(t) || repoLabels(t).length !== 1) continue;
+    bad.add(`unknownrepo:${t.id}`);
+    const text = `held: repo:${t.repo} is no repository of the engine. Known: ${repos.join(', ')}. Change the label to one of them`;
+    const key = UNKNOWN_REPO(t.id, t.repo);
+    if (!db.keyed(key).some(e => e.key === key)) db.addEntry({ ticket: t.id, kind: 'note', key, body: { text } });
+    if (!db.alarmed(`unknownrepo:${t.id}`).count) db.alarm({ key: `unknownrepo:${t.id}`, ticket: t.id, text: `${t.id}: ${text}` });
+  }
+  for (const a of db.alarms()) if (a.key.startsWith('unknownrepo:') && !bad.has(a.key)) db.clearAlarm(a.key);
 }
 
 // What a ticket waits for, followed down to the tickets that wait for nothing: its blockers, its outcomes' blockers, its open children.
