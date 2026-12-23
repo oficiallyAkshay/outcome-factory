@@ -541,7 +541,7 @@ export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new 
       const state = states.get(l.line)?.state === 'met' ? 'met' : stored.due == null ? (stored.state === 'open' ? 'wait' : stored.state) : 'wait';
       // Its look clock (lookClock): the review's own next look, kept beside the proof check and never in place of it.
       const minutes = state === 'wait' && stored.due != null ? lookClock(l.look, stored.next, policy) : null;
-      return { line: l.line, state, value: stored.value ?? null, evidence: stored.evidence ?? null, method: stored.method ?? null, waits: stored.waits ?? null, next: minutes == null ? null : Math.min(from + minutes, stored.due), wake: null };
+      return { line: l.line, state, value: stored.value ?? null, evidence: stored.evidence ?? null, method: stored.method ?? null, waits: stored.waits ?? null, at: stored.at ?? null, next: minutes == null ? null : Math.min(from + minutes, stored.due), wake: null };
     }
     if (SETTLED.includes(l.result)) {
       const { ticket, round } = l.answer;
