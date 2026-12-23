@@ -6,8 +6,9 @@ import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, 
 
 export class RateLimited extends Error {
   constructor(retryAt) {
-    super(`GitHub rate limit low; retry after ${new Date(retryAt).toISOString()}`);
+    super(`GitHub API rate limit low; retry after ${new Date(retryAt).toISOString()}`);
     this.rateLimited = true;
+    this.github = true; // the host's limit: it holds the steps that need the host, never a new run (src/controller.mjs)
     this.retryAt = retryAt;
   }
 }
@@ -23,7 +24,9 @@ export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, now = 
   async function read(run) {
     let r;
     try { r = JSON.parse(await run('gh', ['api', 'rate_limit'])).resources; } catch {}
-    for (const k of BUDGETS) left[k] = r?.[k] ? { remaining: r[k].remaining, reset: r[k].reset * 1000, calls: 0 } : { remaining: Infinity, reset: 0, calls: 0 };
+    // A budget GitHub refused a call for stays spent until its reset time, whatever `rate_limit` says (live, 2026-12-23: it still showed
+    // 3,387 of 5,000 GraphQL calls while GitHub refused them).
+    for (const k of BUDGETS) if (left[k]?.spent && now() < left[k].reset) continue; else left[k] = r?.[k] ? { remaining: r[k].remaining, reset: r[k].reset * 1000, calls: 0 } : { remaining: Infinity, reset: 0, calls: 0 };
     // A budget GitHub did not name is as the one it did: the lower of the two holds a call, as before.
     if (r?.core && !r.graphql) left.graphql = { ...left.core }; else if (r?.graphql && !r.core) left.core = { ...left.graphql };
     readAt = now(); calls = 0;
@@ -39,10 +42,14 @@ export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, now = 
       calls++;
       for (const k of kinds) left[k].calls++;
     },
+    // A call GitHub refused for a spent limit: the budget counts as spent until the reset time GitHub gave on the last reading
+    // (a minute from now when it gave none or it has passed). Returns that time: the step waits until then, with no try between.
     exhausted(kind) {
-      for (const k of BUDGETS.includes(kind) ? [kind] : BUDGETS) left[k] = { remaining: 0, calls: 0, reset: Math.max(left[k]?.reset ?? 0, now() + 60_000) };
+      let at = 0;
+      for (const k of BUDGETS.includes(kind) ? [kind] : BUDGETS) { left[k] = { remaining: 0, calls: 0, spent: true, reset: Math.max(left[k]?.reset ?? 0, now() + 60_000) }; at = Math.max(at, left[k].reset); }
       for (const k of BUDGETS) left[k] ??= { remaining: Infinity, reset: 0, calls: 0 };
       calls = 0; readAt = now();
+      return at;
     },
   };
 }
@@ -199,7 +206,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     await guard.before(run, budget);
     try { return await run('gh', args, cwd ? { cwd } : undefined); }
     catch (e) {
-      if (isRateFault(e)) guard.exhausted(budget);
+      if (isRateFault(e) && e && typeof e === 'object') Object.assign(e, { github: true, retryAt: e.retryAt ?? guard.exhausted(budget) });
       throw withKind(e);
     }
   };
@@ -212,7 +219,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     if (lent) {
       try {
         await lent.guard.before(lent.run, budgetOf(args));
-        return await lent.run('gh', [...args, ...(repo ? ['--repo', repo] : [])], cwd ? { cwd } : undefined);
+        return await lent.run('gh', [...args, ...(repo && args[0] !== 'api' ? ['--repo', repo] : [])], cwd ? { cwd } : undefined);
       } catch (e) {
         hide(e, lent.token);
         if (e?.rateLimited) lent.low();
@@ -223,6 +230,36 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     return gh(...args);
   };
   const json = async (...a) => JSON.parse((await gh(...a)) || 'null');
+  // A pull request as `gh pr view --json` shows it, read over REST: the lent token reads it, and the login's GraphQL budget is
+  // left alone. Only the fields asked for are returned. The merge commit is the pull request's own once it is merged.
+  const restPr = async (number, fields = '') => {
+    const p = await json('api', `${api}/pulls/${number}`);
+    if (!p) return p;
+    const files = fields.split(',').includes('files') ? ((await json('api', `${api}/pulls/${number}/files?per_page=100`)) ?? []).map(f => ({ path: f.filename })) : undefined;
+    const sha = p.head?.sha;
+    const runs = sha ? (await json('api', `${api}/commits/${sha}/check-runs?per_page=100`))?.check_runs ?? [] : [];
+    const statuses = sha ? (await json('api', `${api}/commits/${sha}/status`))?.statuses ?? [] : [];
+    const up = x => (x == null ? x : String(x).toUpperCase());
+    return {
+      url: p.html_url, title: p.title, state: p.merged ? 'MERGED' : p.state === 'closed' ? 'CLOSED' : 'OPEN',
+      mergeable: p.mergeable === true ? 'MERGEABLE' : p.mergeable === false ? 'CONFLICTING' : 'UNKNOWN', mergeStateStatus: up(p.mergeable_state) ?? 'UNKNOWN',
+      files, headRefName: p.head?.ref, headRefOid: sha, baseRefName: p.base?.ref, changedFiles: p.changed_files,
+      isCrossRepository: !p.head?.repo || p.head.repo.full_name !== p.base?.repo?.full_name,
+      mergeCommit: p.merged && p.merge_commit_sha ? { oid: p.merge_commit_sha } : null,
+      statusCheckRollup: [
+        ...runs.map(r => ({ __typename: 'CheckRun', name: r.name, status: up(r.status), conclusion: up(r.conclusion), detailsUrl: r.details_url })),
+        ...statuses.map(x => ({ __typename: 'StatusContext', context: x.context, state: up(x.state) })),
+      ],
+    };
+  };
+  // A pull request read (state, head, checks, merge commit): over REST where a token is lent, else by `gh pr view`; a spent GraphQL
+  // budget gives the read to REST, so a spent budget for writes never holds a read.
+  const prView = async (number, fields) => {
+    const rest = async () => { const p = await restPr(number, fields); return p && Object.fromEntries(fields.split(',').map(f => [f, p[f]])); };
+    if (lend) return rest();
+    try { return await json('pr', 'view', String(number), '--json', fields); }
+    catch (e) { if (e?.rateLimited || isRateFault(e)) return rest(); throw e; }
+  };
   // A rerun the host refuses because the run is already running is a rerun that worked: the checks are running again.
   const rerunRun = async id => {
     try { await gh('run', 'rerun', id, '--failed'); }
@@ -241,7 +278,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     const red = new Set(failing.filter(n => { const r = last.get(n); return r && String(r.status).toLowerCase() === 'completed' && !['success', 'neutral', 'skipped'].includes(String(r.conclusion).toLowerCase()); }));
     return red.size ? checks.filter(c => !red.has(c.name ?? c.context)) : checks;
   };
-  const rollupOf = async number => { const p = await json('pr', 'view', String(number), '--json', 'statusCheckRollup,baseRefName'); return gated(p?.statusCheckRollup, p?.baseRefName); };
+  const rollupOf = async number => { const p = await prView(number, 'statusCheckRollup,baseRefName'); return gated(p?.statusCheckRollup, p?.baseRefName); };
   // Whether the commit holds a workflow that runs on a pull request: its checks are still to come while none has reported.
   const prWorkflows = async sha => {
     const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
@@ -287,7 +324,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
   // The oldest version tag (v1.2.3) whose commit holds `sha`, without its v; null when none does. The newest 50 tags are read,
   // newest first, until one does not hold it. A repository released by a workflow reads its runs instead.
   // The merge commit of a merged pull request, else null.
-  const mergeCommit = async number => (await json('pr', 'view', String(number), '--json', 'mergeCommit'))?.mergeCommit?.oid ?? null;
+  const mergeCommit = async number => (await prView(number, 'mergeCommit'))?.mergeCommit?.oid ?? null;
   const releaseOf = async sha => {
     if (releaseWorkflow) return workflowRelease(sha);
     const tags = ((await json('api', `${api}/tags?per_page=50`)) ?? []).map(t => t.name).filter(n => /^v?\d+(\.\d+)+$/.test(n)).sort(newer);
@@ -501,7 +538,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     },
     // The pull request in no host's words, so another host could fit; state is 'open', 'merged' or 'closed'.
     async pr(number) {
-      const p = await json('pr', 'view', String(number), '--json', 'state,mergeable,mergeStateStatus,statusCheckRollup,headRefName,headRefOid,baseRefName');
+      const p = await prView(number, 'state,mergeable,mergeStateStatus,statusCheckRollup,headRefName,headRefOid,baseRefName');
       if (!p) return p;
       const rollup = await gated(p.statusCheckRollup, p.baseRefName);
       const { failing, pending } = summarizeChecks(rollup);
@@ -509,7 +546,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
         checks: { failing, pending, cancelled: [...new Set((rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => runUrlOf(c.detailsUrl)))] }, branch: p.headRefName, head: p.headRefOid };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
-    async view(number) { return json('pr', 'view', String(number), '--json', 'url,state,mergeStateStatus,statusCheckRollup'); },
+    async view(number) { return prView(number, 'url,state,mergeStateStatus,statusCheckRollup'); },
     // The state that holds a merged pull request: its merge commit, and the oldest released version that holds it (null when no
     // release holds it yet, or the release read fails). Null when the pull request has no merge commit.
     async mergedIn(number) {
@@ -526,7 +563,11 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     holds,
     async commitTime(sha) { return (await json('api', `${api}/commits/${sha}`))?.commit?.committer?.date ?? null; },
     // The paths a pull request changes: a watch's fix that changes a screen waits for the owner's look (src/steps.mjs).
-    async files(number) { return ((await json('pr', 'view', String(number), '--json', 'files'))?.files ?? []).map(f => f.path); },
+    async files(number) {
+      if (lend) return ((await json('api', `${api}/pulls/${number}/files?per_page=100`)) ?? []).map(f => f.filename);
+      try { return ((await json('pr', 'view', String(number), '--json', 'files'))?.files ?? []).map(f => f.path); }
+      catch (e) { if (!(e?.rateLimited || isRateFault(e))) throw e; return ((await json('api', `${api}/pulls/${number}/files?per_page=100`)) ?? []).map(f => f.filename); }
+    },
     // Start the release workflow on the base branch now (releaseWorkflow, else release.yml): a watch's merged fix that no release
     // holds yet (src/watch.mjs).
     async startRelease({ workflow = releaseWorkflow ?? 'release.yml' } = {}) { await gh('workflow', 'run', workflow, ...(baseName ? ['--ref', baseName] : [])); },
@@ -572,7 +613,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       for (const id of runs) await rerunRun(id);
     },
     async ciUsage(number) {
-      const head = (await json('pr', 'view', String(number), '--json', 'headRefOid'))?.headRefOid;
+      const head = (await prView(number, 'headRefOid'))?.headRefOid;
       const at = `repos/${repo ?? '{owner}/{repo}'}/actions/runs`;
       const runs = (await json('api', `${at}?head_sha=${head}&per_page=100`))?.workflow_runs ?? [];
       let ms = 0, cost = 0;
@@ -585,7 +626,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     },
     async deploy(number) {
       if (!deploy) return null;
-      const sha = (await json('pr', 'view', String(number), '--json', 'mergeCommit'))?.mergeCommit?.oid;
+      const sha = (await prView(number, 'mergeCommit'))?.mergeCommit?.oid;
       const list = sha ? (await json('api', `${api}/deployments?sha=${sha}&environment=${deploy}`)) ?? [] : [];
       const states = [];
       for (const d of list) states.push((await json('api', `${api}/deployments/${d.id}/statuses?per_page=1`))?.[0]?.state);
@@ -596,7 +637,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // branch tip, and GitHub itself refuses the merge if the head moves after this read (--match-head-commit).
     async merge(number, { auto = false, method } = {}) {
       method ??= (await allowed())[0];
-      const p = await json('pr', 'view', String(number), '--json', 'title,state,headRefName,headRefOid,baseRefName,isCrossRepository,changedFiles,files,statusCheckRollup');
+      const p = await prView(number, 'title,state,headRefName,headRefOid,baseRefName,isCrossRepository,changedFiles,files,statusCheckRollup');
       const refuse = (why, more = { kind: 'refused' }) => { throw Object.assign(new Error(`pull request ${number} not merged: ${why}`), more); };
       if (p?.state === 'MERGED') return 'merged';
       if (p?.state === 'CLOSED') refuse('it is closed');
@@ -625,8 +666,17 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       // A squash commit is the title and number only: GitHub's default message adds the pull request text and every
       // commit message, which can carry a tracker id into a public history.
       const msg = method === 'squash' ? ['--subject', p.title ? `${p.title} (#${number})` : `Pull request #${number}`, '--body', ''] : [];
-      try { await ghMerge(['pr', 'merge', String(number), ...(auto ? ['--auto'] : []), `--${method}`, '--match-head-commit', ours, ...msg], { workflows: touchesWorkflows(p?.files) }); }
-      catch (e) {
+      try {
+        try { await ghMerge(['pr', 'merge', String(number), ...(auto ? ['--auto'] : []), `--${method}`, '--match-head-commit', ours, ...msg], { workflows: touchesWorkflows(p?.files) }); }
+        catch (e) {
+          // The login's GraphQL budget is spent: the checks above were read and are green, so the merge is made over REST, with the
+          // same method, head and squash message. GitHub refuses it when the head moved (sha) just as it does with --match-head-commit.
+          if (auto || !(e?.rateLimited || isRateFault(e))) throw e;
+          await gh('api', '-X', 'PUT', `${api}/pulls/${number}/merge`, '-f', `merge_method=${method}`, '-f', `sha=${ours}`,
+            ...(method === 'squash' ? ['-f', `commit_title=${p.title ? `${p.title} (#${number})` : `Pull request #${number}`}`, '-f', 'commit_message='] : []));
+          return 'merged';
+        }
+      } catch (e) {
         // A refusal of this one merge holds this ticket only; a branch GitHub cannot rebase is marked for squashOrBack.
         if (isMergeRefusal(e) && !isServerFault(e) && !isRateFault(e) && !NOT_ALLOWED.test(String(e.message))) Object.assign(e, { kind: 'refused', ...(NO_REBASE_TEXT.test(String(e.message)) && { noRebase: true }) });
         throw e;
@@ -680,7 +730,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // Merges now a pull request the host calls ready, with the same checks as merge(): each method the repository allows
     // in turn. Answers 'merged', or in words why it is not ready.
     async mergeIfReady(number) {
-      const p = await json('pr', 'view', String(number), '--json', 'mergeStateStatus');
+      const p = await prView(number, 'mergeStateStatus');
       // UNSTABLE: a check the host does not require failed; merge() reads whether it counts (red on main too, or not).
       if (!['CLEAN', 'UNSTABLE'].includes(p?.mergeStateStatus)) return `the host says ${String(p?.mergeStateStatus ?? 'nothing').toLowerCase()}`;
       let last;
@@ -706,9 +756,10 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       await ghMerge(['pr', 'merge', String(number), '--disable-auto']);
     },
     // Where only rebase merges are allowed, a merge commit would make the branch one GitHub cannot merge: the update rebases.
+    // Over REST: `gh pr update-branch` is a GraphQL write, and fails when only that budget is spent. The merge token goes first.
     async updateBranch(number) {
       const workflows = lendMerge ? touchesWorkflows(await this.files(number).catch(() => [])) : false;
-      await ghMerge(['pr', 'update-branch', String(number), ...(await this.rebaseOnly() ? ['--rebase'] : [])], { workflows });
+      await ghMerge(['api', '-X', 'PUT', `${api}/pulls/${number}/update-branch`, ...(await this.rebaseOnly() ? ['-f', 'update_method=rebase'] : [])], { workflows });
     },
     // True when the repository allows rebase merges and no other method: a branch brought up to date then never holds a merge commit.
     // A read that fails is no answer: false, so the branch is merged as before.
