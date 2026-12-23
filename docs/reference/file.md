@@ -52,6 +52,8 @@ done  fate OF-12 keep
 first ticket OF-41 waits on nothing
 ```
 
+A build on a cell with no command gives the same plan in its RESULT line as `"filing"` and the engine files it ([filing](../filing.md)).
+
 Needs a serving engine (`outcome-factory serve`). See [filing](../filing.md) for how to write the outcome and its tickets.
 
 Back to the [README](../../README.md) · [all commands](./)

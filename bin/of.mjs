@@ -320,6 +320,7 @@ const commands = {
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...b.hooks }, limits: b.cfg.apiLimits,
       updates: { status: () => updateStatus(), run: () => updateNow(), setAuto: on => (autoSwitch = on), notes: () => notesNow(), picture: (tag, name) => notePicture(tag, name), restart: () => restartOnce(VERSION) } });
     b.gate = () => api.changed();
+    b.adapters.door = api.door;
     api.once('error', fatal); // a failed bind (EADDRINUSE) must not leave a headless engine ticking
     api.listen(port, '127.0.0.1', () => {
       try {
