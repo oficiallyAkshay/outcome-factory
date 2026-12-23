@@ -161,14 +161,14 @@ export function linear({
       for (const key of teams)
         await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId: await teamIdOf(key), resourceTypes: ['Issue'] } });
     },
-    async create({ title, body, parent, teamFrom = null, blockers = [], job = null, kind = 'work', key, repo = null, stream = null, roles = [] }) {
+    async create({ title, body, parent, teamFrom = null, blockers = [], job = null, kind = 'work', key, repo = null, stream = null, roles = [], priority = 0 }) {
       const team = teamOfId(parent ?? teamFrom), teamId = await teamIdOf(team);
       // repo: the repository the ticket belongs to, as the `repo:` label toTicket reads back (a gate has none); stream: its work stream.
       const labelIds = []; for (const name of fileLabels({ kind, job, repo, stream, defaultJob, gateLabels })) labelIds.push(await labelId(teamId, name));
       // Only the owner parks (2026-12-13): every ticket is filed in To Do, so it starts; a team with no such state refuses.
       const startId = (await stateFor(map.out.ready ?? 'Todo', team))?.id;
       if (!startId) throw Object.assign(new Error(`linear: team ${team} has no To Do state to file ${title} in`), { kind: 'fatal' });
-      const input = { teamId, title, stateId: startId, ...(labelIds.length ? { labelIds } : {}), ...(body ? { description: body } : {}),
+      const input = { teamId, title, stateId: startId, ...(priority ? { priority } : {}), ...(labelIds.length ? { labelIds } : {}), ...(body ? { description: body } : {}),
         ...(parent ? { parentId: await uuid(parent) } : {}) }, id = idOf(key);
       const made = await once(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input: { ...input, id } }, 'issue', id);
       const issueId = made?.issueCreate.issue.id ?? id;
