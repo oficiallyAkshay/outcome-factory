@@ -41,7 +41,7 @@ import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isRepoFault, isTrackerLimit } from './error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isPrPace, isRepoFault, isTrackerLimit } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits } from './until.mjs';
 import { VERSION } from './update.mjs';
@@ -885,7 +885,7 @@ export function createController(db, cfg) {
       // no lock in this machine's clone and no outage here.
       if (held?.output?.kind === 'transient' && !held.output.remote) {
         if (!held.output.auth && !held.output.credit && isRepoFault(held.output.error)) heldRepos.add(db.ticket(r.ticket)?.repo ?? '');
-        else if (!onTracker(held.output) && !onGithub(held.output)) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
+        else if (!onTracker(held.output) && !onGithub(held.output) && !isPrPace({ message: held.output.error })) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
       }
       overRuns.delete(r.id);
       if (!ended(r, held)) continue;

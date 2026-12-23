@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
+import { PR_PACE_WORDS } from '../src/error-kind.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { limitedClient } from '../adapters/tracker/core.mjs';
 
@@ -74,6 +75,14 @@ test('GitHub\'s limit on new pull requests (its own words) holds only that step:
   assert.ok(h.seen.includes('B-1') && h.seen.includes('A-2'), 'other builds start');
   assert.equal(h.db.guardReason(), null, 'no machine-wide pause is named');
   assert.equal(h.db.runsIn('waiting').length, 1, 'the limited step still waits');
+});
+
+test('a new pull request that waits for its turn holds only its own step, and no limit is named', async () => {
+  const h = await held({ message: `${PR_PACE_WORDS}: the next try is at 11:16 UTC.`, retryAt: t => t + 5 * 60_000 });
+  h.file(); await h.settle();
+  assert.ok(h.seen.includes('B-1') && h.seen.includes('A-2'), 'other builds start');
+  assert.equal(h.db.guardReason(), null, 'no machine-wide pause is named');
+  assert.ok(!h.db.alarms().some(x => x.key === 'engine:github-limit'), 'no alarm says GitHub limits us');
 });
 
 test('a Claude plan limit still holds every new run', async () => {
