@@ -15,7 +15,22 @@ permissions:
   contents: write
   pull-requests: read # the kind of each merged pull request
 jobs:
+  # The engine runs on Macs, and a test can fail only there: no version goes out before the whole suite passed on macOS
+  # at this commit. The release job below runs it on Linux.
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: { shard: ['1/3', '2/3', '3/3'] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: node scripts/test.mjs --shard=${{ matrix.shard }}
+        env: { OF_TEST_AGAIN: 1 }
   release:
+    needs: mac # a failed or cancelled leg skips the release
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
