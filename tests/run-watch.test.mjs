@@ -98,7 +98,7 @@ test('pause-disarms-a-pull-request-whose-arm-step-holds-no-armed-record', async 
   assert.deepEqual(disarmed.sort(), [10, 20], 'a second paused tick disarms nothing twice');
 });
 
-test('a-cancelled-required-check-runs-again-once', async () => {
+test('a-cancelled-required-check-runs-again-up-to-three-times', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
   const url = 'https://example.invalid/o/r/actions/runs/42/job/9';
@@ -107,11 +107,13 @@ test('a-cancelled-required-check-runs-again-once', async () => {
   const { waits } = builtins({ github: hub });
   db.setPr('T-1#1', 7);
   const ctx = { db, run: 'T-1#1', ticket: db.ticket('T-1'), outputs: { open: 'https://example.invalid/o/r/pull/7' }, step: {} };
-  // The first cancel runs the check again and the wait goes on; a second cancel fails as checks failed.
-  assert.equal(await waits['github.pr.merged'](ctx), false);
-  assert.deepEqual(reruns, [url]);
+  // Each of the first three cancels runs the check again and the wait goes on; a fourth fails as checks failed.
+  for (let i = 1; i <= 3; i++) {
+    assert.equal(await waits['github.pr.merged'](ctx), false);
+    assert.deepEqual(reruns, Array(i).fill(url));
+  }
   await assert.rejects(waits['github.pr.merged'](ctx), e => kindOf(e) === 'checks-failed');
-  assert.deepEqual(reruns, [url]);
+  assert.equal(reruns.length, 3);
 });
 
 test('a-failed-rerun-call-does-not-spend-the-rerun', async () => {
