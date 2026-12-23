@@ -85,6 +85,12 @@ export function linear({
       }
       return { team: key, labels: names };
     },
+    // The labels a team lacks, made now (a workspace label of the name counts as there). { team, made, had }: opening a work stream.
+    async ensureLabels(names, key = teams[0]) {
+      const have = new Set((await api.labels(key)).labels.map(l => l.toLowerCase())), made = [];
+      for (const n of names.filter(n => !have.has(n.toLowerCase()))) { await labelId(await teamIdOf(key), n); made.push(n); }
+      return { team: key, made, had: names.filter(n => !made.includes(n)) };
+    },
     limit: () => call.state(), probe: () => call.probe(), setStates: s => map.set(s), name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
     repoFallback: id => teamRepos[teamOfId(id)] ?? null,
     toTicket(i) {
