@@ -225,3 +225,32 @@ test('the fix outcome itself never waits on another outcome, and no outcome wait
   }
   assert.equal(planWait(db, db.tickets(), 'NITS', 'NITS', 'T-1').problem, null, 'its own ticket is its own work');
 });
+
+// A done ticket holds nothing: a wait on it put the ticket back in line at once, again and again (live, 2026-12-23).
+test('a wait on a done ticket goes back once with its state and merged pull request, links nothing and starts no new run', async () => {
+  const { db, go, told } = world(n => (n === 1 ? waits(['T-2']) : { status: 'done', result: 'went on' }));
+  db.upsertTicket({ id: 'T-2', source: 'local', intent: 'closed' });
+  db.addEvent({ key: 'e:1', source: 'github', type: 'pr.merged', ticket: 'T-2', payload: { number: 77 } }, { handled: true });
+  const res = await go();
+  assert.notEqual(res.state, 'withdrawn');
+  assert.match(told[1], /T-2 is already done or cancelled, its result is in merged pull request 77/);
+  assert.deepEqual(db.ticket('T-1').blockers ?? [], []);
+  assert.equal(told.length, 2, 'one answer back to the agent');
+});
+
+test('the same wait on a done ticket again fails the step instead of starting again', async () => {
+  const { db, go } = world(() => waits(['T-2']));
+  db.upsertTicket({ id: 'T-2', source: 'local', intent: 'closed' });
+  const res = await go();
+  assert.equal(res.state, 'failed');
+  assert.deepEqual(db.ticket('T-1').blockers ?? [], []);
+});
+
+test('a wait on one open and one done ticket keeps the open one only', async () => {
+  const { db, go } = world(() => waits(['T-2', 'T-3']));
+  db.upsertTicket({ id: 'T-2', source: 'local', intent: 'closed' });
+  const res = await go();
+  assert.equal(res.state, 'withdrawn');
+  assert.deepEqual(res.on, ['T-3']);
+  assert.deepEqual(db.ticket('T-1').blockers, ['T-3']);
+});
