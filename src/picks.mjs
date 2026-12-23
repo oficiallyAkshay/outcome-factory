@@ -220,20 +220,21 @@ export function backfillBodies(db) {
 }
 
 // Is this step's result put to the owner as a pick? The ticket's role record says so: audit-pick or owner-review (the tracker reads it
-// from the role links), and the audit runbook always does. A role read that fails counts as gated: findings are never filed or dropped
-// unasked, and the owner can answer "None of these".
+// from the role links), and a runbook that says `asks: true` always does. The audit runbook files its own fixes and asks only about a
+// finding with `needsOwner` (src/build-findings.mjs): it is a pick only on a ticket with a pick role. A role read that fails counts as
+// gated, except for the audit runbook, whose ordinary findings are never a question.
 export async function pickGated(adapters, ticket, runbook, out = null) {
-  if (runbook?.id === 'audit' || runbook?.asks === true) return true;
-  try { return isPickGated(await adapters?.tracker?.roles?.(ticket.id)); } catch { return true; }
+  if (runbook?.asks === true) return true;
+  try { return isPickGated(await adapters?.tracker?.roles?.(ticket.id)); } catch { return runbook?.id !== 'audit'; }
 }
 
 // A step whose ticket must put its result to the owner as a pick (the ticket's role record says audit-pick or owner-review, or the
 // runbook is the audit) may not end with nothing to ask. This is the check of that rule: true when the role record says so. A role
 // read that fails is not a pick need (the ticket may be any build); a result that carries findings is still asked (pickGated).
-// 'must': the runbook is the audit or says `asks: true`, or the ticket has the role audit-pick: no question and no plain "no findings" fails the step.
+// 'must': the runbook says `asks: true`, or the ticket has the role audit-pick: no question and no plain "no findings" fails the step.
 // 'should': the ticket has the role owner-review (a build for his look may end with nothing to ask): the run goes on, and the ticket says why it asked nothing.
 export async function pickRequired(adapters, ticket, runbook) {
-  if (runbook?.id === 'audit' || runbook?.asks === true) return 'must';
+  if (runbook?.asks === true) return 'must';
   // The role is about the ticket's own work. A side job on the ticket (its done report, the filing of its picks, a proof check)
   // writes about that work and has nothing to pick: the done report of an audit ticket failed 4 times with "no question for the owner".
   if (SIDE_JOBS.has(runbook?.id)) return false;

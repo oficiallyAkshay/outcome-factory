@@ -1,13 +1,13 @@
-// A replay of the live board with one job running: the engine is idle at least 90 percent of 10 seconds. The board, the engine and
+// A replay of the live board with one job running: the engine's CPU in 10 seconds stays under a bar set in calibration loops. The board, the engine and
 // the measured window are tests/fixtures/serve-idle.mjs; the live client load and the live board are in the two files beside this one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { runbooks, waits } from './fixtures/replay-engine.mjs';
-import { IDLE_MIN, WINDOW_MS, DAY, headers, replay, report } from './fixtures/serve-idle.mjs';
+import { BUSY_MAX, TICKS_MAX, WINDOW_MS, DAY, headers, replay, report } from './fixtures/serve-idle.mjs';
 
-test(`a replay of the live board with one job running leaves the engine idle at least ${IDLE_MIN * 100} percent of ${WINDOW_MS / 1000} s`, { timeout: 60_000 }, async () => {
+test(`a replay of the live board with one job running keeps the engine under ${BUSY_MAX} calibration loops of CPU in ${WINDOW_MS / 1000} s`, { timeout: 60_000 }, async () => {
   const r = await replay(base => {
     const stream = new AbortController();
     fetch(`${base}/api/stream`, { headers, signal: stream.signal }).then(r => r.body.pipeTo(new WritableStream())).catch(() => {});
@@ -17,7 +17,8 @@ test(`a replay of the live board with one job running leaves the engine idle at 
   });
   report(r, 'one app polling each second');
   assert.equal(r.waiting, 22, 'the 22 runs still wait');
-  assert.ok(r.idle >= IDLE_MIN, `the engine was busy ${(r.busy * 100).toFixed(1)} percent of the window (${r.ticks} ticks): idle under ${IDLE_MIN * 100} percent`);
+  assert.ok(r.ticks <= TICKS_MAX, `the engine ticked ${r.ticks} times in the window, over ${TICKS_MAX}`);
+  assert.ok(r.units <= BUSY_MAX, `the engine used ${r.units.toFixed(1)} calibration loops of CPU (${(r.cpuMs / 1000).toFixed(2)} CPU s, loop ${r.calibMs.toFixed(1)} ms, ${r.ticks} ticks), over ${BUSY_MAX}`);
 });
 
 // The same hold, in one process: a run whose failure question closed with no answer arms no timer and starts no job; one whose

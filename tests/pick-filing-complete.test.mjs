@@ -22,7 +22,7 @@ const FINDINGS = [
 function setup({ findings = FINDINGS, headBody = HEAD_BODY, rules = {}, repo = 'ensemble' } = {}) {
   const db = open(':memory:');
   db.upsertTicket({ id: 'OF-1', source: 'test', title: 'Outcome head', body: headBody, job: 'review', intent: 'open', repo });
-  db.upsertTicket({ id: 'OF-2', source: 'test', title: 'Full audit', parent: 'OF-1', job: 'build', intent: 'open', repo, line: 1 });
+  db.upsertTicket({ id: 'OF-2', source: 'test', title: 'Full audit', labels: ['role:audit-pick'], parent: 'OF-1', job: 'build', intent: 'open', repo, line: 1 });
   db.startRun({ id: 'OF-2#1', ticket: 'OF-2', job: 'build' });
   const adapters = { agent: { run: async () => ({ status: 'done', result: 'x', findings }) }, tracker: local({ db }) };
   const code = { report: () => 'ok' };

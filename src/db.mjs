@@ -491,12 +491,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (!e || e.sig !== sigOf(deps)) view.memo.set(name, e = { deps, sig: sigOf(deps), value: build() });
     return e.value;
   };
-  // The events a proof can wait for (src/proof-schedule.mjs typedEvent), without the ticket copies most events carry. Events are append
+  // The events a proof can wait for (src/proof-schedule.mjs typedEvent), without the ticket copies most events carry and without the
+  // engine's own copy of a merge (the merge wait stores it beside GitHub's, so one merge would wake a proof twice). Events are append
   // only, so each read adds the new rows to the list: a read of all of them parsed 147 MB on a live board and emptied the view of
   // every other read (2026-12-22), which held up every other answer of the engine.
   const newestEvent = db.prepare('SELECT MAX(rowid) AS id FROM events');
   const eventsPast = db.prepare(`SELECT type, ticket, at, CASE type WHEN 'ticket.upsert' THEN '{"intent":"closed"}' ELSE payload END AS payload FROM events
-    WHERE rowid > ? AND rowid <= ? AND (type IN ('pr.merged','check.finished','release.published','proof.met','report.landed','note')
+    WHERE rowid > ? AND rowid <= ? AND NOT (type='pr.merged' AND source='engine') AND (type IN ('pr.merged','check.finished','release.published','proof.met','report.landed','note')
       OR (type='ticket.upsert' AND json_extract(payload,'$.intent')='closed')) ORDER BY rowid`);
   const proofEventList = () => {
     const to = newestEvent.get().id ?? 0;
@@ -935,14 +936,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     // verdicts: { line, state (met, wait or not met), value, evidence, method, settled (a met line the owner's answer waived or dropped), for a wait
     // its next look and wake events, and for a line not met its wait reason (the line numbers it waits on, or "owner") }.
-    // A method left out keeps the line's last one, so the next look counts the same way.
+    // A method left out keeps the line's last one, so the next look counts the same way. A verdict's `at` keeps the line's time (a proofed line's row).
     judgeLines(outcome, run, verdicts) {
       api.tx(() => {
         for (const v of verdicts) {
           const state = v.state, text = x => (x == null ? null : String(x));
           const r = st('UPDATE lines SET state=?, value=?, evidence=?, method=coalesce(?, method), next=?, wake=?, waits=?, settled=?, run=?, at=? WHERE outcome=? AND line=?')
             .run(state, text(v.value), text(v.evidence), text(v.method), state === 'wait' ? v.next : null, state === 'wait' ? v.wake ?? null : null,
-              state === 'not met' ? waitsText(v.waits) : null, state === 'met' ? waitsText(v.settled) : null, run, now(), outcome, v.line);
+              state === 'not met' ? waitsText(v.waits) : null, state === 'met' ? waitsText(v.settled) : null, run, 'at' in v ? v.at : now(), outcome, v.line);
           if (r.changes !== 1) throw new Error(`${outcome} has no Done-when line ${v.line}`);
         }
         changed('line');
@@ -961,6 +962,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const { mark, edits } = recount(l, proof, proofChanges(l.proof, proof), by, now());
         // A line its proof met, whose source or machine is now another, was met by a reading that no longer counts: it opens again.
         if (l.proof && l.state === 'met' && l.evidence?.startsWith('its proof met') && proofChanges(l.proof, proof).some(c => c.field === 'source' || c.field === 'readOn')) api.reopenLines(outcome, [line]);
+        // A first proof clears what was written before it existed: that value and evidence are no reading of the proof.
+        if (!l.proof) st('UPDATE lines SET value=NULL, evidence=NULL WHERE outcome=? AND line=?').run(outcome, line);
         st('UPDATE lines SET proof=?, mark=?, edits=?, next=NULL WHERE outcome=? AND line=?').run(JSON.stringify(same ? { ...proof, measure: l.proof.measure } : proof), waitsText(mark), waitsText(edits), outcome, line);
         changed('line');
       });
