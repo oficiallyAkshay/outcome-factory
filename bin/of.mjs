@@ -22,7 +22,7 @@ import { railwayCells } from '../adapters/agent/railway.mjs';
 import { opReader } from '../src/secrets.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
-import { runCanary, runLiveCanary, canaryAfterUpdate, canaryLines, lastCanary } from '../src/proof-canary.mjs';
+import { runCanary, runLiveCanary, canaryWatch, canaryLines, lastCanary } from '../src/proof-canary.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
 import { runnerFallback } from '../src/runner-fallback.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
@@ -422,13 +422,11 @@ const commands = {
     if (pollEvery > 0) sched.interval(pollOne, pollEvery * 1000).unref();
     // The live proof canary runs once after each update, a minute after start: "proofCanary" names its repository, or a repository
     // of adapters.repos is marked "canary": true. With neither, the start log says it is off.
-    const target = canaryTarget(b.cfg);
-    if (!target) console.log(new Date().toISOString(), 'proof canary: off (no repository in adapters.repos is marked "canary": true, and the config has no proofCanary)');
-    else if (!target.name) console.error(`proof canary: ${target.canary.repo} is not in adapters.repos`);
-    else {
-      console.log(new Date().toISOString(), `proof canary: scheduled for ${target.canary.repo} a minute after start`);
-      setTimeout(() => canaryAfterUpdate(b.db, target.canary, VERSION, { api: servingApi, repoName: target.name, log: m => console.log(new Date().toISOString(), m) }).catch(e => console.error(`proof canary: ${e.message}`)), Number(process.env.OF_CANARY_DELAY_MS) || 60_000).unref();
-    }
+    const target = canaryTarget(b.cfg), stamp = m => console.log(new Date().toISOString(), m);
+    if (!target) stamp('proof canary: off (no repository in adapters.repos is marked "canary": true, and the config has no proofCanary); recorded as a skip');
+    else if (!target.name) console.error(`proof canary: ${target.canary.repo} is not in adapters.repos; recorded as a skip`);
+    else stamp(`proof canary: scheduled for ${target.canary.repo} a minute after start, and tried again every 5 minutes until it has run`);
+    canaryWatch(b.db, target, VERSION, { api: servingApi, log: stamp, delay: Number(process.env.OF_CANARY_DELAY_MS) || 60_000 });
     // Tailscale Funnel on the engine's port makes the phone address public: an alarm that names it, every 5 minutes (src/phone.mjs).
     const phoneOne = serial(e => console.error(`phone: ${e.message}`))(() => phone.watch(b.db, { run: phone.tailscale(), enginePort: b.cfg.port }));
     const due = periodic({

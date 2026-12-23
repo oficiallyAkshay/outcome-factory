@@ -222,12 +222,17 @@ export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System',
 const eventTime = (record, field, now) => Date.parse(record?.[field] ?? '') || now();
 
 // The canary once after each engine update ("proofCanary" in the config): no restart, its outcome parked, an alarm names what
-// failed. A stream that is off is left alone and tried again at the next start.
+// failed. A stream that is off is recorded as a skip and tried again (see canaryWatch), because the version stays unset.
+export const VERSION_KEY = 'proofcanary:version', OVERDUE_MS = 60 * 60_000;
+const record = (db, now, version, ok, error, results = []) => db.kv(LAST, JSON.stringify({ version, at: new Date(now()).toISOString(), ok, error, results }));
+// A skip: the last record names the version and the reason, never a pass.
+export const canarySkip = (db, version, reason, now = () => Date.now()) => record(db, now, version, false, `The proof canary was skipped on ${version}: ${reason}.`, [{ name: 'canary', result: 'skip', readings: 0, seconds: null }]);
+
 export async function canaryAfterUpdate(db, { repo, stream = 'OF-System' }, version, { api, repoName, run = runLiveCanary, log = () => {}, now = () => Date.now() }) {
-  const KEY = 'proofcanary:version';
-  if (db.kv(KEY) === version) return null;
-  if ((await api('GET', '/api/lanes')).lanes?.find(l => l.id === stream)?.mode !== 'live') return null;
-  db.kv(KEY, version); // once for each version, also when it fails
+  if (db.kv(VERSION_KEY) === version) return null;
+  const lane = (await api('GET', '/api/lanes')).lanes?.find(l => l.id === stream);
+  if (lane?.mode !== 'live') { canarySkip(db, version, `work stream ${stream} is ${lane ? 'off' : 'not there'}; it is tried again when the stream is live`, now); return 'skipped'; }
+  db.kv(VERSION_KEY, version); // once for each version, also when it fails
   let text = null, results = [];
   try {
     results = await run(repo, { api, repoName, stream, log, restart: false });
@@ -235,11 +240,41 @@ export async function canaryAfterUpdate(db, { repo, stream = 'OF-System' }, vers
     if (bad.length) text = `The proof canary failed after the update to ${version}: ${bad.map(r => r.name).join(', ')}.`;
   } catch (e) { text = `The proof canary did not run after the update to ${version}: ${String(e.message ?? e).slice(0, 200)}`; }
   // The last run, a pass too: silence is then a canary that never ran.
-  db.kv(LAST, JSON.stringify({ version, at: new Date(now()).toISOString(), ok: !text, error: text,
-    results: results.map(r => ({ name: r.name, result: r.skipped ? 'skip' : r.ok ? 'pass' : 'fail', readings: r.readings ?? 0, seconds: r.seconds ?? null })) }));
+  record(db, now, version, !text, text, results.map(r => ({ name: r.name, result: r.skipped ? 'skip' : r.ok ? 'pass' : 'fail', readings: r.readings ?? 0, seconds: r.seconds ?? null })));
   db.clearAlarm('proof-canary');
   if (text) db.alarm({ key: 'proof-canary', text });
   return text;
+}
+
+// An hour after start with no pass recorded for the running version: the proof-canary alarm, once (a failure already raised it).
+export function canaryOverdue(db, version, startedAt, now = () => Date.now()) {
+  if (now() - startedAt < OVERDUE_MS) return false;
+  const last = lastCanary(db);
+  if (last?.version === version && last.ok) return false;
+  if (db.alarmed('proof-canary').count > 0) return true;
+  db.alarm({ key: 'proof-canary', text: `The proof canary has not passed on ${version} an hour after start${last?.version === version ? `: ${last.error ?? 'the last run failed'}` : ' (no run on this version)'}` });
+  return true;
+}
+
+// The serving engine's watch: the first try a minute after start, then every `every` ms until the canary has run on this version,
+// and the overdue check each time. `target` null, or a repository missing from adapters.repos, is recorded as a skip at once.
+export function canaryWatch(db, target, version, { api, log = () => {}, delay = 60_000, every = 5 * 60_000, now = () => Date.now(), run, timers = { setTimeout, clearTimeout } } = {}) {
+  const startedAt = now();
+  let busy = false, timer = null, stopped = false, skipped = false;
+  const reason = !target ? 'no repository in adapters.repos is marked "canary": true, and the config has no proofCanary' : !target.name ? `${target.canary.repo} is not in adapters.repos` : null;
+  const tick = async () => {
+    if (stopped || busy) return;
+    busy = true;
+    try {
+      if (reason) { if (!skipped) canarySkip(db, version, reason, now); skipped = true; }
+      else await canaryAfterUpdate(db, target.canary, version, { api, repoName: target.name, log, now, ...(run && { run }) });
+    } catch (e) { log(`proof canary: ${e.message}`); }
+    busy = false;
+    try { canaryOverdue(db, version, startedAt, now); } catch (e) { log(`proof canary: ${e.message}`); }
+    if (!stopped) { timer = timers.setTimeout(tick, every); timer?.unref?.(); } // the overdue check keeps running after the canary has
+  };
+  timer = timers.setTimeout(tick, delay); timer?.unref?.();
+  return { stop: () => { stopped = true; timers.clearTimeout(timer); }, tick };
 }
 
 export const LAST = 'proofcanary:last';

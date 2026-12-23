@@ -152,7 +152,8 @@ test('the canary runs once for each engine version, parks its outcome and alarms
   let mode = 'off';
   const go = version => canaryAfterUpdate(w.db, { repo: 'o/t' }, version, { api: async () => ({ lanes: [{ id: 'OF-System', mode }] }), repoName: 't',
     run: async (repo, o) => { ran.push([version, o.restart]); return [{ name: 'release published', ok: false }]; } });
-  assert.equal(await go('1'), null, 'a stream that is off is tried again later');
+  assert.equal(await go('1'), 'skipped', 'a stream that is off is recorded as a skip');
+  assert.equal(w.db.kv('proofcanary:version'), null, 'and tried again later');
   mode = 'live';
   assert.match(await go('1'), /release published/);
   assert.equal(await go('1'), null);
