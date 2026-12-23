@@ -498,6 +498,27 @@ export function createController(db, cfg) {
     log(`${r.id} has no local cell: its work is on its branch and it goes ${where}`);
     return where;
   }
+  // A run placed on the other machine that goes back into work and finds no free slot there (mayGo: 'far') is placed again by the rule
+  // a new pick has (placeRun): a free local cell, then a Railway cell. What the other machine pushed comes in first (adapters/agent/cli.mjs
+  // handBack); work only there (a commit or an edit not pushed) keeps the run in its place, and the board says why. null: it stays.
+  async function placedBack(r) {
+    const far = adapters.agent?.remoteSlots ?? null, at = cellsOf();
+    if (!far || !adapters.agent?.handBack || db.kv(`${PLACE}${r.id}`) !== 'remote') return null;
+    const t = db.ticket(r.ticket) ?? { id: r.ticket };
+    const where = placeRun(db, t, { remote: far, total: at.total, longestMs: longestOf(r), held: farWas, caps: caps() });
+    if (where !== 'local' && where !== 'burst') return null;
+    const key = `handback:${r.id}`;
+    try { await adapters.agent.handBack({ db, run: r.id, ticket: t }); }
+    catch (e) {
+      const text = `${r.ticket} waits for a free slot on the other machine: its work is only there (${String(e?.message ?? e).slice(0, 200)}), so it cannot go on ${where === 'local' ? 'here' : 'on Railway'} yet.`;
+      if (db.alarms().find(a => a.key === key)?.text !== text) { db.alarm({ key, ticket: r.ticket, text }); log(`${r.id} stays on the other machine: ${text}`); }
+      return null;
+    }
+    if (db.alarms().some(a => a.key === key)) db.clearAlarm(key);
+    leaveFar(db, r.id);
+    log(`${r.id} finds no free slot on the other machine: its work is on its branch and it goes ${where}`);
+    return where;
+  }
   function saidResume(r, from) {
     const at = cellsOf();
     if (!at.remote) return;
@@ -868,11 +889,13 @@ export function createController(db, cfg) {
       // to wait, so a slot that frees up after this walk goes to it, not to a new build (live, 2026-12-23, OSS-4412). Any other no is not.
       if (may === 'cell') { const w = db.ticket(r.ticket) ?? { id: r.ticket }; lack(r, w, longestOf(r)); continue; }
       if (!may) continue;
+      const back = may === 'far' ? await placedBack(r) : null;
+      if (may === 'far' && !back) continue; // it keeps its place on the other machine and waits there
       const full = overRuns.has(r.id);
       // A run whose job the other machine did not take has no place (adapters/agent/cli.mjs): it is placed again, there or in a
       // free local cell, and waits while neither has room.
       const who = db.ticket(r.ticket) ?? { id: r.ticket };
-      let again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld, caps: caps(), full }) : placedAgain(r, held, full);
+      let again = back ?? (held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld, caps: caps(), full }) : placedAgain(r, held, full));
       // Over the total, a run on no cell of its own asks for a Railway cell only; one placed on the other machine already counts in the total.
       if (full && again === 'kept' && db.kv(`${PLACE}${r.id}`) === null) again = placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld, caps: caps(), full });
       if (again === 'kept' && !full) again = await placedAway(r, held);
@@ -1116,7 +1139,7 @@ export function createController(db, cfg) {
     return B ? Math.max(0, Math.min(B.maxCells, limitOf(db, 'burst', B.cells)) - cells(db).burst.length) : null;
   }
   const saidLeft = (id, state, text) => { if (leftSaid.get(id) !== state) { leftSaid.set(id, state); log(text); } };
-  // true: it may go on. 'cell': it keeps its place here and has no free local cell (the caller keeps it in `lacking`). false: any other reason.
+  // true: it may go on. 'far': it holds a place on the other machine with no free slot there (the caller places it again, placedBack). 'cell': it keeps its place here and has no free local cell (the caller keeps it in `lacking`). false: any other reason.
   function mayGo(r, held, dead) {
     if (r.job === FILING_JOB || r.job === REPORT_JOB || r.job === PROOF_JOB || !resumesIntoWork(db, r, held)) return true;
     const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
@@ -1134,7 +1157,8 @@ export function createController(db, cfg) {
       // The machine total is full: a run that may take a Railway cell goes on through the cells the start pass may still take (extra),
       // and only onto one of them (overRuns): it never takes a slot over the total here or on the other machine.
       const extra = burstExtra(), t = db.ticket(r.ticket);
-      if (!(extra > 0) || !burstOk(db, t ?? { id: r.ticket }, adapters.agent?.remoteSlots, longestOf(r)) || !fits(db, { ...L, seat: seatNow(), extra }, r.ticket, { alone })) return holds.get(r.ticket) === 'local' ? 'cell' : false;
+      if (!(extra > 0) || !burstOk(db, t ?? { id: r.ticket }, adapters.agent?.remoteSlots, longestOf(r)) || !fits(db, { ...L, seat: seatNow(), extra }, r.ticket, { alone })) return holds.get(r.ticket) === 'local' ? 'cell' : holds.get(r.ticket) === 'remote' ? 'far' : false;
+      if (holds.get(r.ticket) === 'remote') return 'far'; // a run placed on the other machine takes a Railway cell only by leaving it (placedBack)
       overRuns.add(r.id);
       return true;
     }
