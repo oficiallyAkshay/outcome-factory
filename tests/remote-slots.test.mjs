@@ -68,6 +68,7 @@ if (e.FAKE_MODE === 'laneOnly') { process.stderr.write('[runner] lane=remote acc
 if (e.FAKE_MODE === 'rejected') { process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: the job service rejected the job: repo must be one of alpha, beta, gamma\\n'); process.exit(1); }
 process.stderr.write('[runner] job abc12345 is queued on the job service\\n[runner] job abc12345 is running on the job service\\n');
 if (rest.includes('--steps')) process.stderr.write('[runner] step Reading src/app.mjs\\n[runner] step ' + (e.FAKE_STEP_TEXT ?? 'Running the tests') + '\\n');
+if (e.FAKE_NO_NEWLINE) process.stderr.write('[runner] step Last words');
 if (e.FAKE_MODE === 'fail') { process.stderr.write('the model call failed\\n'); process.exit(1); }
 if (e.FAKE_MODE === 'hang') setInterval(() => {}, 1000);
 else if (e.FAKE_MODE === 'browser') process.stdout.write('RESULT: {"status":"blocked","result":"The app opens a Google sign-in page. Can you sign the browser in?","class":"accounts","suggestion":"Sign in once","evidence":"The page showed a sign-in page and neither OF_BROWSER_CDP nor OF_BROWSER_ERROR is set"}\\n');
@@ -298,6 +299,27 @@ test('a runner that refuses --steps as an unknown argument gets the same job wit
   await remoteCall(call);
   assert.equal(w.said().length, 3, 'the next job goes without --steps at once');
   assert.equal(JSON.parse(w.said()[2].slice(4)).steps, false);
+});
+
+test('a refusal of --steps lasts ten minutes: the next job after that asks for the live steps again', async () => {
+  const w = world();
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+  const t0 = Date.now() + 86_400_000, notes = [];
+  const call = { cmd: [...w.cmd, 'expiry'], cwd: w.repo, repo: 'r', branch: 'of/T-1', prompt: 'p', timeoutMs: 600_000, steps: true, onNote: n => notes.push(n) };
+  await remoteCall({ ...call, now: () => t0, env: { ...w.env('ok'), FAKE_UNKNOWN: '--steps' } });
+  await remoteCall({ ...call, now: () => t0 + 60_000, env: w.env('ok') });
+  assert.equal(JSON.parse(w.said().filter(l => l.startsWith('run ')).at(-1).slice(4)).steps, false, 'still dropped a minute later');
+  await remoteCall({ ...call, now: () => t0 + 11 * 60_000, env: w.env('ok') });
+  assert.equal(JSON.parse(w.said().filter(l => l.startsWith('run ')).at(-1).slice(4)).steps, true, 'asked again after ten minutes');
+  assert.ok(notes.includes('Running the tests'), 'its step lines reach the card');
+});
+
+test('a last step line with no newline, written as the job ends, still reaches the card', async () => {
+  const w = world();
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+  const notes = [];
+  await remoteCall({ cmd: [...w.cmd, 'nonl'], cwd: w.repo, repo: 'r', branch: 'of/T-1', prompt: 'p', timeoutMs: 600_000, steps: true, env: { ...w.env('ok'), FAKE_NO_NEWLINE: '1' }, onNote: n => notes.push(n) });
+  assert.equal(notes.at(-1), 'Last words');
 });
 
 test('a runner that refuses --caller gets the job without it; any other unknown argument is still a refusal', async () => {

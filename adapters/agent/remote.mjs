@@ -228,12 +228,12 @@ setInterval(() => {
 // A flag the engine adds by itself (OPTIONAL) that the command refuses as an unknown argument (exit 2) is no fault: the same job
 // goes again at once without it, and that command gets the flag no more until the engine starts again.
 export function remoteCall(o) {
-  const key = o.cmd.join('\0'), drop = DROPPED.get(key) ?? new Set();
+  const key = o.cmd.join('\0'), at = (o.now ?? Date.now)(), drop = new Set([...(DROPPED.get(key) ?? [])].filter(([, t]) => at - t < DROP_MS).map(([f]) => f));
   const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }) };
   return callOnce(call).catch(e => {
     const flag = e.refused ? optionalFlagIn(e.reason) : null;
     if (!flag || !call[OPTIONAL.get(flag)]) throw e;
-    DROPPED.set(key, new Set([...drop, flag]));
+    DROPPED.set(key, new Map([...drop].map(f => [f, DROPPED.get(key).get(f)]).concat([[flag, at]])));
     return remoteCall(o);
   });
 }
@@ -283,7 +283,10 @@ export function releaseRepoMarks(db, repos) {
   return freed;
 }
 const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller']]); // flag: the call's field that adds it
-const DROPPED = new Map(); // the command line: the OPTIONAL flags it refused
+// The command line: the OPTIONAL flags it refused, each with the time it did. A refusal lasts DROP_MS, then the flag is tried again:
+// one refusal (a job service being deployed with an older version) never keeps the live steps off every later job for good.
+const DROPPED = new Map();
+const DROP_MS = 10 * 60_000;
 const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\w-]*)/i;
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
@@ -326,9 +329,7 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
     timer = setTimeout(() => stop(Object.assign(new Error(`${cmd[0]} gave no answer ${Math.round((minutes * 60_000 + grace) / 60_000)} minutes after the step began`), { timedOut: true, kind: 'transient', remote: true })), Math.min(minutes * 60_000 + grace, 2 ** 31 - 1));
     child.stdout.on('data', d => { out += d; if (out.length > 2 * KEEP) out = out.slice(-KEEP); });
     let line = '';
-    child.stderr.on('data', d => {
-      err = (err + d).slice(-8000);
-      const lines = (line + d).split('\n'); line = lines.pop();
+    const read = lines => {
       for (const l of lines) {
         const m = JOB_LINE.exec(l);
         if (m && m[1] !== id) { id = m[1]; try { writeFileSync(idFile, id); } catch {} }
@@ -337,8 +338,15 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
         const s = steps && !m ? STEP_LINE.exec(l.trim()) : null;
         if (s) { try { onNote?.(mask(s[1])); } catch {} }
       }
+    };
+    child.stderr.on('data', d => {
+      err = (err + d).slice(-8000);
+      const lines = (line + d).split('\n'); line = lines.pop();
+      read(lines);
     });
     child.on('close', code => {
+      // The last line the command wrote has no newline when the job ends at once: it is a line too.
+      if (line) { const l = line; line = ''; read([l]); }
       // The reason is the command's first line (a call it does not accept) or its last (no room): both are kept.
       const lines = err.trim().split('\n').map(l => l.trim()).filter(l => l && !NODE_WARNING.test(l) && !JOB_LINE.test(l) && !(steps && STEP_LINE.test(l))).map(serviceFirst);
       const told = lines.some(l => !LANE_LINE.test(l)) ? lines.filter(l => !LANE_LINE.test(l)) : lines;
