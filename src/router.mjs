@@ -12,6 +12,7 @@ import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
 import { HERE, NOCELL, PLACE, STAYS } from '../adapters/agent/remote.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
+import { cells } from './place.mjs';
 import { isAway } from '../adapters/agent/cells.mjs';
 
 export { signOf };
@@ -406,6 +407,13 @@ export function schedule(db, L, { paused = false, busy = false, held } = {}) {
 // Only a change of order or slots withdraws a build: a waiting run holds no slot here (it goes on only into a free slot: fits), a
 // filing or report run is an outcome's side work that holds no planned slot, and an outcome's review that is not running waits for
 // a free slot. Each of these used to withdraw running builds when it woke, resumed or became ready (live, 2026-12-12).
+// The local slots a free local slot goes to first: the picks of the start plan that are urgent and run only here. A run that goes on
+// and is not urgent leaves them to these tickets; at equal priority the run that goes on keeps its turn. Returns { urgent, count }.
+export function hereFirst(db, L, { held } = {}) {
+  const { picks, urgent } = planState(db, inMode(L, 'live'), { held });
+  return { urgent, count: L.seat ? picks.filter(p => !p.over && urgent.has(p.ticket.id) && L.seat.only(p.ticket)).length : 0 };
+}
+
 export function ideal(db, L) {
   return planState(db, L, { fresh: true }).picks;
 }
@@ -477,13 +485,14 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   const lend = (t, r) => { for (const b of t.blockers ?? []) { const bt = ctx.byId.get(b); if (bt && !settled(bt) && !(lent.get(b) >= r)) { lent.set(b, r); lend(bt, r); } } };
   for (const t of all) if (!settled(t) && B.route(t)) lend(t, rank[B.route(t)]);
   const rankOf = t => Math.max(rank[B.route(t)], lent.get(t.id) ?? -Infinity);
-  const ready = all.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || turn(a, b));
+  const seat = L.seat;
+  const ready = all.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || (seat ? seat.only(b) - seat.only(a) : 0) || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   const off = L.off ?? new Set();
   let room = shared ? L.total - Object.values(off.size ? usage(db, L, B, running.filter(r => !off.has(r.ticket))) : used).reduce((n, x) => n + x, 0) : Infinity;
   let extra = shared ? L.extra ?? 0 : 0;
-  const picks = [], taken = new Set(), passed = new Map(), seat = L.seat;
+  const picks = [], taken = new Set(), passed = new Map();
   // An Urgent ticket takes a free slot of its lane in the first pass, before any lane's minimum.
   for (const below of [(at, t) => used[at] < (urgent.has(t.id) ? cap[at] : Math.min(min[at], cap[at])), at => used[at] < cap[at]]) for (const t of ready) {
     const at = B.route(t);
@@ -494,7 +503,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     picks.push({ ticket: t, lane: at, ...(over && { over }) }); used[at]++; taken.add(t.id);
     if (over) extra--; else if (!away && where !== 'burst') room--; // a burst cell is on Railway: it takes no slot of the total
   }
-  return { picks, ready, B, cap, passed };
+  return { picks, ready, B, cap, passed, urgent };
 }
 
 const nth = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
@@ -621,7 +630,7 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}${note}`;
     // A ticket kept for this machine (it may not go to the other one) while this machine has no slot: say that, not a place in line.
     const sp = seat?.();
-    if (sp && !sp.far(t) && sp.localSlots <= 0) return `waits: it may run only on this machine, and this machine has no slot${noCell(t)}${note}`;
+    if (sp && !sp.far(t) && sp.localSlots <= 0) { const own = cells(db).local.map(x => x.id); return `waits: it may run only on this machine, and this machine has no slot${own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : ''}${noCell(t)}${note}`; }
     // Passed over for a place (planState, L.seat): its turn came and no cell of a kind it may take was free.
     if (st.passed.has(t.id)) return `${st.passed.get(t.id) ? 'waits for a free slot on this machine or the other one' : 'waits for a free local slot: it cannot go to the other machine now'}${noCell(t)}${note}`;
     // Each ready ticket's place in its lane's line, counted once for every ticket this explainer explains.
