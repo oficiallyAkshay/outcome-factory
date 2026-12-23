@@ -11,6 +11,8 @@ import { createApi } from '../src/api.mjs';
 import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { explainer } from '../src/router.mjs';
+import { layoutOf } from '../src/lanes.mjs';
 
 // Settings total 5: two remote slots for the listed repository `far`, three local ones.
 const remote = remoteOf({ cmd: ['runner'], slots: 2, repos: ['far'] }), total = 5;
@@ -102,4 +104,15 @@ test('GET /api/lanes and GET /api/cells name the machine that is hot and give th
     db.setHeat({ total: 4, reason: 'hot', machines: ['box-2'], slots: { local: { settings: 3, total: 3 }, remote: { settings: 2, total: 1 } } });
     for (const path of ['/api/lanes', '/api/cells']) assert.deepEqual(await get(path), { machines: ['box-2'], slots: { local: { settings: 3, total: 3 }, remote: { settings: 2, total: 1 } } }, path);
   } finally { srv.close(); }
+});
+
+test('a card that waits in line names the machine that is hot', () => {
+  const db = open(':memory:');
+  for (const id of ['A', 'B', 'C']) db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', blockers: [] });
+  const L = layoutOf([{ id: 'main', catchAll: true, slots: 3 }], 3, []);
+  db.setHeat({ total: 1, reason: 'hot', machines: ['box-2'], slots: { local: { settings: 2, total: 2 }, remote: { settings: 1, total: 0 } } });
+  const why = explainer(db, L);
+  assert.match(why(db.ticket('C')), / while box-2 is hot$/);
+  db.setHeat({ total: 1, reason: 'hot', machines: ['this machine', 'box-2'], slots: { local: { settings: 2, total: 1 }, remote: { settings: 1, total: 0 } } });
+  assert.match(explainer(db, L)(db.ticket('C')), / while this machine and box-2 are hot$/);
 });

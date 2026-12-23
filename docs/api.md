@@ -339,15 +339,15 @@ with, or null.
 A run carries `epoch`, which a takeover (a claim, or a move to running from another state) adds one to; a job renews its claim only at the epoch
 it started under, so a job that lost its run stops. A run that ends carries `end_reason`: `keep_open` (a review that wrote more work or asked, so
 its outcome stays open) or `withdrawn` (the run was taken back for other work), or null. A withdrawn run carries `withdrawn_by`, the rule
-that took it back: `heat` (the heat cap), `order` (work placed higher, or fewer slots), `pause`, `sign`, `blocker`, `outcome`, `waits` (its
+that took it back: `heat` (the heat cap of the machine it ran on), `order` (work placed higher, or fewer slots), `pause`, `sign`, `blocker`, `outcome`, `waits` (its
 agent waits on other tickets), `moved` (to another repository), `fix` (an engine fix it waits on), `parked`, `settled` (an old question
 closed), or the code of another hold; null on any other run and on a withdrawal from before the field. A step is written only while its run is open, and a done
 step is final (a trigger refuses any other write).
 
-When the engine takes a run back because the ticket now has an open blocker, the outcome above it is blocked, a stop sign holds it, or the
+When the engine takes a run back because the ticket now has an open blocker, the outcome above it is blocked, a stop sign holds it, its machine is hot, or the
 engine is paused, it writes a `stopped` entry on the ticket: `{ run, reason, on, outcome? }` with the time in `at`. `reason` is `blocker`
 (`on` lists the open blockers), `outcome` (`outcome` names the blocked outcome above it, `on` its blockers), `sign` (`on` holds the signed
-outcome's id) or `pause` (`on` is empty). Every ticket carries the latest one as `stopped` (`{ run, reason, on, outcome?, at }`) until its next
+outcome's id), `pause` (`on` is empty) or `heat` (`on` names the machine that is hot). Every ticket carries the latest one as `stopped` (`{ run, reason, on, outcome?, at }`) until its next
 run starts, else null, so the board shows it as stopped, not failed. A stop is no failure: the ticket is ready again, and nothing counts a
 retry or a failure. A run taken back only because other work ranks ahead, or that the tracker stopped, writes none.
 
@@ -681,6 +681,13 @@ the machine total (`cap`, the most one lane can use). `POST /api/lanes/:id` with
 writes the lane's config key; the scheduler and the `slots` of `/api/stats` use it on the next tick, with no restart. Slots of
 the live lanes that add up to more than `cap` are not refused: higher-ranked work goes first. A lane with `0` slots starts
 nothing until it has a slot again.
+
+`GET /api/lanes` and `GET /api/cells` also give `heat`: `machines`, the machines that are hot now (`this machine`, or the other
+machine by the `name` its meter gives, else `the other machine`), and `slots`, `{ local, remote? }`, each `{ settings, total }`: the
+Settings slots of that machine and the slots it may fill now. A machine's hot or cool reading limits only its own slots: the
+engine machine's verdict file cuts the local slots, and the other machine's meter (its `thermal`) cuts the remote slots, beside
+its load guard; with no reading of it only the load guard applies. Each cut is 1 at a time, down to 1, and each rise 1 after a
+cool spell. A Railway cell has no heat rule. `heat.total` of `GET /api/stats` is the Settings total less what heat cut from each machine.
 
 `GET /api/cells` gives the cells that runs take as two lists, `local` and `remote`. A cell is `null` when it is free; else it
 holds its `run`, `ticket`, `title`, `repo`, `lane` and the `step` that runs now. Without remote slots (`adapters.agent.remoteSlots`)
