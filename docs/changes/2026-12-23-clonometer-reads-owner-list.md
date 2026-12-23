@@ -1,0 +1,1 @@
+The Clonometer check now reads the owner's list of public repositories from GitHub each hour, so a public repository the engine does not list is checked too, and an alarm clears when its repository goes private or is archived. A list that fails leaves the alarms as they were.
