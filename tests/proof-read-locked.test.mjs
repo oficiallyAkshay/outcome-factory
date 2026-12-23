@@ -173,8 +173,9 @@ test('a yes about an old fact never counts past a newer no', async () => {
 });
 
 test('a yes about an old fact does not count for a proof with a window, for another source, or from a run that began before the unlock', async () => {
-  const windowed = await unlocked({ ...DISK, window: { length: 1, unit: 'days', reason: 'one busy day' } });
+  const windowed = await unlocked({ ...DISK, window: { count: 1, unit: 'days', reason: 'one busy day' } });
   assert.deepEqual((await fact(windowed.db, 80)).met, []);
+  assert.ok(windowed.db.checkIns('G', 1).every(x => !(x.made > line1(windowed.db).mark.from)), 'none counts');
   const other = await unlocked();
   other.db.addCheckIns('G', 1, [{ value: 80, made: OLD, source: 'another source' }]);
   await proveLines(other.db, 'G');
@@ -235,4 +236,24 @@ test('a check that ended with no count is due again at once, a bounded number of
   scheduleProofs(db);
   checkFailed(db, dueProofs(db)[0]);
   assert.equal(scheduleProofs(db).length, 1, 'tried again after a count');
+});
+
+test('a miss a windowed proof read is never replaced by a later reading of the same moment', () => {
+  const { db, clock } = world({ ...DISK, window: { count: 1, unit: 'days', reason: 'one busy day' } });
+  db.addCheckIns('G', 1, [{ value: 12, made: T0 }]);
+  clock.now += MIN;
+  db.addCheckIns('G', 1, [{ value: 80, made: T0 }]);
+  assert.deepEqual(db.checkIns('G', 1).map(x => [x.value, x.got]), [[12, T0 + MIN]]);
+});
+
+test('a met line opened again does not close on the next tick from its old readings', async () => {
+  const { db, clock, adapters } = world();
+  await proveLines(db, 'G');
+  await fact(db, 80, clock.now);
+  assert.equal(line1(db).state, 'met');
+  clock.now += MIN;
+  db.reopenLines('G', [1]);
+  for (let i = 0; i < 3; i++) { clock.now += MIN; await proofLooks(db, adapters); }
+  assert.equal(line1(db).state, 'open');
+  assert.deepEqual((await fact(db, 80, T0)).met, [1], 'a fresh reading closes it');
 });

@@ -208,7 +208,7 @@ export function readsLocked(proof) {
 export function countedOf(l, checkIns) {
   const from = l.mark?.from ?? null, since = l.mark?.lock ? null : l.mark?.since ?? null;
   if (from == null) return checkIns;
-  const isNow = !windowMs(l.proof.window) && since != null, source = isNow ? sourceText(l.proof) : null;
+  const isNow = !l.proof.window && since != null, source = isNow ? sourceText(l.proof) : null;
   const read = isNow ? checkIns.filter(x => !x.manual && x.source === source && checkInOf(x)?.kind === 'value') : [];
   const hit = x => meets(l.proof.target, valueOf(l.proof.target, x.value)), misses = read.filter(x => !hit(x));
   const fresh = new Set(read.filter(x => hit(x) && (x.began ?? x.got) > since && !misses.some(m => m.made >= x.made || m.got >= x.got)));

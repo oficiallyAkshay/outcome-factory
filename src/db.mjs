@@ -241,15 +241,16 @@ function afterOf(text, rows) {
 // A line's check-ins are entries on its outcome, of kind sample (the stored name, kept so older rows still read), keyed by the line (its key, else its number) and the time the proof was made.
 const sampleLine = l => l.key ?? `#${l.line}`;
 const samplePrefix = (outcome, l) => `sample:${outcome}:${sampleLine(l)}:`;
-// Sample entries as check-ins, oldest proof first, each once with `got`: the last time a look returned it, and what that look said.
-// Manual ones only with `manual`.
-function gatherCheckIns(entries, manual = false) {
+// Sample entries as check-ins, oldest proof first, each once with `got`: the last time a look returned it, and what that look said. A
+// proof with a window (`first`) keeps what the first look said: a miss inside its window is never read away. Manual ones only with `manual`.
+function gatherCheckIns(entries, manual = false, first = false) {
   const by = new Map();
   for (const e of entries) {
     if (e.body?.manual && !manual) continue;
     const k = e.key.split('@')[0], was = by.get(k);
     if (was && typeof e.body?.skipped === 'string') continue;
-    if (!was || e.at >= was.got) by.set(k, { ...e.body, got: e.at });
+    if (!was || (!first && e.at >= was.got)) by.set(k, { ...e.body, got: e.at });
+    else was.got = Math.max(was.got, e.at);
   }
   return [...by.values()].sort((a, b) => a.made - b.made);
 }
@@ -993,7 +994,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // owner asked for: src/proof-read.mjs checkNow) is shown only, never counted, so only a reader that shows asks for it (manual: true).
     checkIns(outcome, line, { manual = false } = {}) {
       const l = api.lines(outcome).find(x => x.line === line);
-      return l ? gatherCheckIns(api.keyed(samplePrefix(outcome, l)), manual) : [];
+      return l ? gatherCheckIns(api.keyed(samplePrefix(outcome, l)), manual, !!l.proof?.window) : [];
     },
     // The check-ins of every line in one read, as `(outcome, line record) => checkIns` with checkIns' shape: a whole ticket list's
     // one read of them, never one for each line.
@@ -1003,7 +1004,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const k = e.key.split('@')[0], prefix = k.slice(0, k.lastIndexOf(':') + 1);
         (by.get(prefix) ?? by.set(prefix, []).get(prefix)).push(e);
       }
-      return (outcome, l, { manual = false } = {}) => gatherCheckIns(by.get(samplePrefix(outcome, l)) ?? [], manual);
+      return (outcome, l, { manual = false } = {}) => gatherCheckIns(by.get(samplePrefix(outcome, l)) ?? [], manual, !!l.proof?.window);
     },
     addEntry(e) {
       assertValid('entry', e);
