@@ -97,7 +97,10 @@ export function containsFix(state, fixedIn) {
 // A look may give each finding its root problem (`group`, a short key, with its likely `cause`); one question and one fix cover a group.
 // Each fixed one seen on a state that holds its fix is pushed to `reverts` ({ fingerprint, fix, fixedIn, state }): its fix did not
 // work. A fix that covers several findings is not reverted for one of them: that finding goes back to new with no group, to be grouped again.
-export function recordFindings(db, outcome, seen, { contains = containsFix, reverts = [] } = {}) {
+// A finding with no cause place (no file and function) of an engine or Mac app fault kind: such a kind comes from more than one cause, so
+// a fix aimed at another cause says nothing about this one, and the fix is never reverted for it.
+const unplaced = (f, was) => /^(engine|app)_fault:[a-z_]+$/.test(String(f.fingerprint)) && !textOf(f.cause) && !textOf(was?.cause);
+export function recordFindings(db, outcome, seen, { contains = containsFix, reverts = [], stillSeen = [] } = {}) {
   return db.tx(() => {
     const rows = db.findings(outcome), old = new Map(rows.map(f => [f.fingerprint, f])), due = [];
     const shared = fix => rows.filter(x => x.fix === fix).length > 1;
@@ -106,9 +109,11 @@ export function recordFindings(db, outcome, seen, { contains = containsFix, reve
       // A look may judge itself whether its state holds the fix (`holdsFix`, from the fix's commit it was given); else the states compare.
       const holds = was?.state === 'fixed' && (typeof f.holdsFix === 'boolean' ? f.holdsFix : contains(f.state, was.fixedIn));
       const regroup = holds && !!was.fix && shared(was.fix);
-      if (holds && was.fix && !regroup) reverts.push({ fingerprint: f.fingerprint, fix: was.fix, fixedIn: was.fixedIn, state: f.state ?? null });
+      const noPlace = holds && !!was.fix && !regroup && unplaced(f, was);
+      if (noPlace) stillSeen.push({ fingerprint: f.fingerprint, fix: was.fix, fixedIn: was.fixedIn, state: f.state ?? null });
+      if (holds && was.fix && !regroup && !noPlace) reverts.push({ fingerprint: f.fingerprint, fix: was.fix, fixedIn: was.fixedIn, state: f.state ?? null });
       if (regroup) db.addEntry({ ticket: outcome, kind: 'note', key: `regroup:${outcome}:${f.fingerprint}:${was.fix}`, body: { text: `${f.fingerprint} still shows on ${f.state ?? 'a state'} that holds the fix ${was.fix}, which covers several findings: the fix stays, and ${f.fingerprint} is grouped again.` } });
-      const impact = impactOf(f.impact), back = was && holds;
+      const impact = impactOf(f.impact), back = was && holds && !noPlace;
       const state = !was || back ? 'new' : was.state;
       const kept = back || !was ? {} : { skipMeasure: was.skipMeasure, skipImpact: was.skipImpact, fix: was.fix, fixedIn: was.fixedIn };
       const grp = regroup ? null : textOf(f.group) ?? was?.grp ?? null, cause = regroup ? null : textOf(f.cause) ?? was?.cause ?? null;
@@ -415,6 +420,22 @@ export async function revertFixes(db, watcher, reverts, adapters) {
     const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], key: `revert:${fix}`, closed: 'a revert undoes the fix where the fix sits, also once its holder closed', line: t.line ?? null, ...(t.repo ? { repo: t.repo } : {}) });
     db.addEntry({ ticket: watcher, kind: 'note', key: `reverted:${fix}`, body: { text: `${fp} is seen on a state that holds the fix ${fix}: ${id} reverts pull request ${n}, and ${fp} is asked again.` } });
     made.push({ fingerprint: fp, fix, id, state });
+  }
+  return made;
+}
+
+// A fixed finding with no cause place that a look still sees: the fix is not reverted. One note says the fault is still seen, and one ticket
+// under the fix's outcome asks for the cause place, so the next report names it. Returns { fingerprint, fix, id } for each.
+export async function reportStillSeen(db, watcher, items, adapters) {
+  const made = [];
+  for (const { fingerprint: fp, fix, state } of items) {
+    const t = db.ticket(fix);
+    if (!t?.parent) continue;
+    const body = [`The watch of ${watcher} still sees ${fp}${state ? ` on ${state}` : ''} after the fix ${fix}. The report names no code place, and this kind of fault can come from more than one cause, so the fix is not reverted.`,
+      'Find which cause this report comes from, and make the next report name its code place. Change nothing else.', `Finding: ${fp}`].join('\n');
+    const id = await fileChild(db, adapters, t.parent, { title: `Name the cause still seen after: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', key: `still-seen:${fix}:${fp}`, closed: 'a cause that is named ends the watch of this finding', line: t.line ?? null, ...(t.repo ? { repo: t.repo } : {}) });
+    db.addEntry({ ticket: watcher, kind: 'note', key: `still-seen:${fix}:${fp}`, body: { text: `${fp} is still seen on a state that holds the fix ${fix}. It names no cause place and its kind has more than one cause, so the fix stays and ${id} asks for the cause.` } });
+    made.push({ fingerprint: fp, fix, id });
   }
   return made;
 }

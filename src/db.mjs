@@ -117,6 +117,9 @@ function addExtras(db) {
   // When the ticket was made (ms): the tracker's own creation time when it gives one, else when the board first stored it. A ticket
   // stored before the column takes the time of its first event. A later sync never moves it (`updated` and `seen` do move).
   if (!has('tickets', 'created')) db.exec('ALTER TABLE tickets ADD COLUMN created INTEGER; UPDATE tickets SET created=(SELECT min(at) FROM events WHERE events.ticket=tickets.id)');
+  // Starts of a step with no progress between them, and why it was last started (startedStep): what a loop report reads.
+  if (!has('steps', 'fresh')) db.exec('ALTER TABLE steps ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0');
+  if (!has('steps', 'why')) db.exec('ALTER TABLE steps ADD COLUMN why TEXT');
   if (!has('runs', 'act')) db.exec('ALTER TABLE runs ADD COLUMN act TEXT');
   if (!has('runs', 'act_at')) db.exec('ALTER TABLE runs ADD COLUMN act_at INTEGER');
   // Which rule withdrew the run (moveRun's `by`): heat, order, pause, sign, blocker, outcome, waits, moved, fix, parked, settled or
@@ -227,6 +230,8 @@ export const MIGRATIONS = [
   lineKeys,
   typedOnly,
 ];
+/** Why a step was started again: the fixed list a loop report names. */
+export const START_WHY = ['first', 'restart', 'resume', 'answer', 'send-back', 'retry', 'redo'];
 const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits, proof, after, mark, edits, settled';
 const JSON_COLS = ['waits', 'proof', 'after', 'mark', 'edits', 'settled'];
 // A line row as readers see it: its wait reason, proof and After keys parsed. Stored as JSON text, so a row read back compares and writes as stored.
@@ -1285,6 +1290,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         output=excluded.output, at=excluded.at`).run(run, id, state, state === 'running' ? 1 : 0, output === undefined ? null : JSON.stringify(output), now(), epoch ?? null);
       if (!r.changes) throw Object.assign(new Error(`run ${run} was taken over: step ${id} not written`), { kind: 'fatal', lost: true });
       changed('step');
+    },
+    // The reason of a start just written by setStep(.., 'running'): only an agent started anew (a send-back, a retry, a redo) counts toward
+    // a loop; a start after an engine restart or a resume is no new start, and a first start or an answer is progress and clears the count.
+    startedStep(run, id, why) {
+      if (START_WHY.includes(why)) st(`UPDATE steps SET why=?, fresh=CASE WHEN ? IN ('first','answer') THEN 0 WHEN ? IN ('send-back','retry','redo') THEN fresh+1 ELSE fresh END WHERE run=? AND id=? AND state='running'`).run(why, why, why, run, id);
     },
     // The one rule for a lesson text, kept in the kernel for every writer. privateWords is a list (strings are whole words, regexes as
     // given) or a function read at each check; lessonId(text) is the one definition of "same lesson".
