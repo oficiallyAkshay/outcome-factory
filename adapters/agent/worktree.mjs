@@ -162,6 +162,36 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
   };
 }
 
+// A branch that holds a merge commit in a repository that takes only rebase merges, made one commit on the newest main by the engine
+// itself: the tree of `head` (the head the pull request's checks read), the newest main as its only parent, `title` as its message and
+// the author of `head`. Pushed with `head` as the lease, so a branch that moved since the check is never overwritten (the push is
+// refused). When main moved again, it is merged in first; a conflict there is the build's, and the branch is left as it was (false).
+// Returns { same }: whether the new commit has the tree of `head`, or false when the engine cannot do it.
+export async function commitOnMain({ cwd, branch, head, title, remote = 'origin', base, run = exec, push, timeout = DEFAULT_POLICY.pushTimeout }) {
+  const git = (...a) => run('git', a, { cwd, timeout });
+  const out = async (...a) => String(await git(...a)).trim();
+  const sure = p => p.then(() => true, () => false);
+  if (!head || await out('rev-parse', '--abbrev-ref', 'HEAD') !== branch || await out('rev-parse', 'HEAD') !== head) return false;
+  base = String(base ?? await git('symbolic-ref', '--short', `refs/remotes/${remote}/HEAD`).then(s => String(s).trim(), () => 'main')).replace(/^refs\/heads\//, '').replace(new RegExp(`^${remote}/`), '');
+  await git('fetch', '--quiet', remote, base);
+  const main = `refs/remotes/${remote}/${base}`;
+  if (await out('status', '--porcelain')) return false;
+  // The remote branch must still be the head that was checked.
+  const there = (await out('ls-remote', remote, `refs/heads/${branch}`)).split(/\s+/)[0];
+  if (there !== head) return false;
+  if (!(await sure(git('merge-base', '--is-ancestor', main, head)))) {
+    if (!(await sure(git('merge', '--no-edit', main)))) { await sure(git('merge', '--abort')); return false; }
+  }
+  const tree = await out('rev-parse', 'HEAD^{tree}'), same = tree === await out('rev-parse', `${head}^{tree}`);
+  const who = (await out('log', '-1', '--format=%an%n%ae', head)).split('\n');
+  const subject = String(title ?? '').trim() || await out('log', '-1', '--format=%s', head);
+  const made = await out('-c', `user.name=${who[0]}`, '-c', `user.email=${who[1]}`, 'commit-tree', tree, '-p', main, '-m', subject);
+  await git('reset', '--hard', '--quiet', made);
+  try { await (push ? push({ lease: head }) : git('push', `--force-with-lease=refs/heads/${branch}:${head}`, remote, `HEAD:refs/heads/${branch}`)); }
+  catch (e) { await sure(git('reset', '--hard', '--quiet', head)); throw e; } // the branch stays as it was checked
+  return { same };
+}
+
 // Generated files whose conflicts settle without a session: a lock file takes main's version and is regenerated
 // (run), a changelog keeps both sides' lines (union). Config: adapters.github.generated.
 const GENERATED = [
