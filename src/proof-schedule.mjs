@@ -181,11 +181,16 @@ const firstDue = (t, unlock, last, now) => !!t.event && t.event !== 'proof-met' 
 //   - daily: an event that cannot come again; `at` is a day after the last check.
 //   - event: `at` is null; `event` is the event it waits for and `line` the line a proof-met event names.
 // `db` is the store or listReads' reader, so a whole list reads the store a fixed number of times.
+// What holds a due check the engine could not start (src/controller.mjs startProofChecks), kept per outcome.
+export const HELD_ON = 'proofsched:heldon:', HELD_AFTER = 15 * 60_000;
 export function nextCheckOf(db, outcome, l, { locked = lockOn(db, outcome, l).locked, now = db.now() } = {}) {
   const t = triggerOf(l);
   if (!t || met(l) || (locked && !readsLocked(l.proof)) || !open(db, outcome)) return null;
   const pending = db.kv(PENDING + outcome), p = pending && JSON.parse(pending);
-  if (p?.lines?.includes(l.line)) return { kind: 'running', at: p.at, ...(p.manual ? { manual: true } : {}) };
+  if (p?.lines?.includes(l.line)) {
+    const holds = !p.run && now - p.at > HELD_AFTER ? db.kv(HELD_ON + outcome) : null;
+    return { kind: 'running', at: p.at, ...(p.manual ? { manual: true } : {}), ...(holds ? { holds: `waits: ${holds}` } : {}) };
+  }
   if (askedLines(db, outcome).includes(l.line)) return { kind: 'running', at: now, manual: true };
   const unlock = num(db.kv(UNLOCK + lid(outcome, l))) ?? now, last = num(db.kv(LAST + lid(outcome, l)));
   const ev = t.event ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : {};
@@ -322,7 +327,7 @@ export function dueProofs(db) {
 }
 
 // The check of an outcome ended: its proofs may fall due again.
-export const checkEnded = (db, outcome) => db.kvDelete(PENDING + outcome);
+export const checkEnded = (db, outcome) => { db.kvDelete(PENDING + outcome); db.kvDelete(HELD_ON + outcome); };
 
 // The check of an outcome ended with no count: nothing was read, so its proofs are due again at once, RETRIES times in a row.
 export const RETRIES = 2;
