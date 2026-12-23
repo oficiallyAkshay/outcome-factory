@@ -27,6 +27,8 @@ import { NO_REBASE_TEXT, ARCHIVED_TEXT } from './error-kind.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
 
 // A branch the host cannot bring up to date, or a pull request that still conflicts after its resolve rounds (src/runner.mjs CONFLICT_ROUNDS).
+// A push the adapter refused because the branch was cut from other history than the remote's default branch (adapters/github.mjs push).
+const NOT_ON_MAIN = /^push of \S+ refused: it does not build on \S+/;
 const UPDATE_CONFLICT = /cannot update (?:the )?(?:pr|pull request) branch due to conflicts|^merge conflict on pull request \d+/i;
 const SENT_BACK = /^([a-z][\w-]*):(.+)$/;
 // The key of the one send-back a run gets for a branch GitHub cannot rebase, whichever merge step (arm or wait) met the refusal.
@@ -107,6 +109,7 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
       ? { where: 'rebase', kind: 'no-rebase', owner: `${noRebaseKey(run)}:engine:${ours.key.slice(settledMergeKey(run).length)}`, cause: `${refused}. The merge commit ${String(ours.body?.commit ?? '').slice(0, 12)} is the engine's own: it merged main into the branch after the build's send-back` }
       : { where: 'owner', kind: 'no-rebase', cause: `${refused}. The build was sent back once to make the branch one commit on top of main, and GitHub still refuses the merge.` };
   }
+  if (NOT_ON_MAIN.test(text)) return { where: 'rebase', kind: 'not-on-main', cause: `The branch does not build on the newest main, so nothing was pushed: ${text.slice(0, 300)}` };
   if (UPDATE_CONFLICT.test(text)) return { where: 'rebase', kind: 'update-conflict', cause: `The pull request branch cannot be brought up to date with main because it conflicts: ${text.slice(0, 300)}` };
   return null;
 }
