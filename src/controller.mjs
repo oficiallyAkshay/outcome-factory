@@ -182,7 +182,7 @@ export function createController(db, cfg) {
       if (stays && db.children(p.id).some(c => c.kind !== 'gate' && c.job === parentJob)) return mendHung(db, adapters.tracker, p.id, parentJob).then(() => null);
     }
     if (ev.type === 'cancel') { try { cancelRun(db, p.run); } catch (e) { if (!e.apiError) throw e; } }
-    if (ev.type === 'report') { const r = wantReport(db, ev.ticket); if (r.error) throw new Error(r.error); }
+    if (ev.type === 'report') { const r = wantReport(db, ev.ticket, { preview: p?.preview === true }); if (r.error) throw new Error(r.error); }
     if (ev.type === 'restart') db.reopen(ev.ticket, adapters.tracker?.name); // a tracker ticket's reopen is a status the push writes
     if (ev.type === 'answer' && answer(db, ev.ticket, p)) mapAnswered(ev.ticket, p.round);
     else if (ev.type === 'answer') db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: [p.choice, p.text].filter(Boolean).join(': '), read: null }, key: `n:${ev.ticket}:${ev.key}` });

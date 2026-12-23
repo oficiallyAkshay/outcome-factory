@@ -67,7 +67,7 @@ const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 // The one start guard for a controller (serve and tick): a probe of the claim, then the O_EXCL lock, which also catches an engine that is
@@ -329,7 +329,7 @@ const commands = {
     if (managed) { const why = linkCommand(managed); if (why) { console.log(new Date().toISOString(), `command: ${why}`); fault(b.db, 'command', why); } else healed(b.db, 'command'); }
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
-    const api = createApi(b.db, { token, meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
+    const api = createApi(b.db, { token, meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, reportCommands: b.cfg.adapters.reportCommands, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...b.hooks }, limits: b.cfg.apiLimits,
@@ -622,13 +622,13 @@ const commands = {
   async report([id]) {
     if (!id) return console.log('usage: report <id> | report missing|backfill [--since YYYY-MM-DD] [--team T,...] [--json]');
     if (id === 'missing' || id === 'backfill') return reportBackfill(id === 'backfill');
-    try { if (await toEngine(`/api/tickets/${encodeURIComponent(id)}/report`)) return console.log(`the report of ${id} is queued`); } catch (e) { console.error(e.message); process.exit(1); }
+    try { if (await toEngine(`/api/tickets/${encodeURIComponent(id)}/report${o.preview ? '?preview=1' : ''}`)) return console.log(`the ${o.preview ? 'preview of the report' : 'report'} of ${id} is queued`); } catch (e) { console.error(e.message); process.exit(1); }
     const db = open(loadConfig(o.config).db);
     try {
       const t = db.ticket(id);
       if (!t) { console.error(`no ticket ${id}`); process.exit(1); }
-      if (!['done', 'stopped'].includes(t.stage)) { console.error(`${id} is ${t.stage}: only a closed outcome gets a report`); process.exit(1); }
-      db.addEvent({ key: `report:${id}:${db.now()}`, source: 'cli', type: 'report', ticket: id });
+      if (!o.preview && !['done', 'stopped'].includes(t.stage)) { console.error(`${id} is ${t.stage}: only a closed outcome gets a report (--preview makes a preview of an open one)`); process.exit(1); }
+      db.addEvent({ key: `report:${id}:${db.now()}`, source: 'cli', type: 'report', ticket: id, ...(o.preview && { payload: { preview: true } }) });
     } finally { db.close(); }
     console.log(`the report of ${id} is queued`);
   },

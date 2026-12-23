@@ -16,6 +16,10 @@ The earlier step output `data` holds the outcome's board data:
 
 Check what you write. Read each pull request you list (`gh pr view <number> -R <owner>/<repo> --json title,mergedAt,url`). A child marked done is not proof alone. Never invent a number.
 
+## Preview of an open outcome
+
+When `kind` is `full` and `stage` is not done or stopped, the outcome is still open and you write a preview: a full report as it stands now, with the lines as they are (`open` or `not met` where they are). Write it the same way. The engine keeps it apart, never as the saved report, and nothing closes.
+
 ## Full report (kind full)
 
 - `achieved`: what is true now that was not true before, in one or two plain sentences.
@@ -30,6 +34,9 @@ Check what you write. Read each pull request you list (`gh pr view <number> -R <
   | `github` | `owner/name` | `stars`, `forks`, `releases`, `mergedPullRequests` | the merge days for `mergedPullRequests` |
   | `runlog` | a ticket id (its runs and the runs of every ticket under it), or `*` | `runs`, `done`, `failed`, `minutes` | when the runs started |
   | `engine` | a ticket id | `children`, `done`, `stopped`, `open` (its child tickets by stage) | not allowed |
+  | `command` | the name of a report command the owner set on the engine Mac | the label of one number the command prints (any label; there is no fixed list) | the window for the value; `beforeFrom` and `beforeTo` the earlier window for `before` |
+
+  A `command` measure shows two numbers side by side: its `value` for `from`..`to` and its `before` for `beforeFrom`..`beforeTo`. Give each a `value` you read now (and a `before` when you give a before window). Run the command yourself only when the outcome names it. The engine runs it again each time the report opens, with `--since <day>` and `--until <day>`, and reads the line `Label: number` for the label. A command that fails or prints no such number leaves its measure out of the open report.
 
   One example of each:
 
@@ -37,6 +44,7 @@ Check what you write. Read each pull request you list (`gh pr view <number> -R <
   - `{"label":"Pull requests merged","value":24,"unit":"pull requests","source":{"kind":"github","ref":"owner/repo","metric":"mergedPullRequests","from":"2026-12-07T00:00:00Z","to":"2026-12-11T00:00:00Z"}}`
   - `{"label":"Runs that finished","value":31,"unit":"runs","source":{"kind":"runlog","ref":"OSS-1","metric":"done"}}`
   - `{"label":"Child tickets done","value":15,"unit":"tickets","source":{"kind":"engine","ref":"OSS-1","metric":"done"}}`
+  - `{"label":"Space freed","value":12.5,"before":2,"unit":"GB","source":{"kind":"command","ref":"tool","metric":"Space freed","from":"2026-12-23T00:00:00Z","to":"2026-12-30T00:00:00Z","beforeFrom":"2026-12-16T00:00:00Z","beforeTo":"2026-12-23T00:00:00Z"}}`
 
   A list of pull request numbers, a SQL query or free text is not a metric. Read each value now, from its source, and set `read` to the time you read it. A measure you cannot read now is left out; when you can read none, use the engine's child tickets done (`engine`, metric `done`).
 

@@ -380,7 +380,9 @@ default, `done`, `stopped` or `open`: its child tickets by stage, counted from t
 and metrics the report shape allows: a report with any other is refused when it is saved. Each measure carries `read`,
 the time its value was read, and `stale`. A source that fails or gives no answer in 15 seconds keeps the saved value and
 its saved `read`, with `stale: true` and the `error`; the other measures still load.
+A `command` measure (ref the name of an entry of the config's `adapters.reportCommands`; metric the label of a number the command prints; `from`, `to`, and `beforeFrom`, `beforeTo` for the earlier window) is read the same way and also carries `before`, the number for the earlier window. One whose command is not listed, fails or prints no such number is left out of the answer, not marked stale.
 Nothing read is saved: no cache outlives the request. No report: `404`.
+`GET /api/reports/:outcome?preview=1` reads the preview of an outcome that is still open instead (`404` before one is made). `POST /api/tickets/:id/report?preview=1` asks for it (`202`), for an open outcome only; without `preview`, an open outcome still answers `409`. A preview is never saved as the report and closes nothing.
 Its `work` holds six counts, read from the board on every call and when the report is saved: `ticketsDone` (child
 tickets done), `filed` (child tickets an engine run filed while the outcome ran: a later review round, a watch or a chat
 ask, not the plan's, nor those of the first review round that filed when the outcome had no plan), `fixes` (the items of the report's `fixes` list), `reviews` (the outcome's review runs), `cancelled` (child

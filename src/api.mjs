@@ -33,7 +33,7 @@ import { isDocument, DOCUMENT_TYPE, withReplaced } from './documents.mjs';
 import { MODEL_MS } from './policy.mjs';
 import { createMeters } from './meters.mjs';
 import { readImpact, liveReaders } from './impact.mjs';
-import { boardFacts, markPrivate } from './report.mjs';
+import { boardFacts, markPrivate, PREVIEW } from './report.mjs';
 import { chat } from './chat.mjs';
 import { lineRow } from './db.mjs';
 import { lineTree } from './after.mjs';
@@ -208,7 +208,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   const tracker = trackerOpt ?? hookOpts?.tracker ?? null; // the tracker that owns the tickets: it writes the blocks the graph asks for
   const hooks = createHooks(db, hookOpts); // they carry their own signature, not the token
   push.keys(db); // the push keys are made here at first start, so no GET route ever writes
@@ -510,12 +510,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     } },
     // An outcome's done report, its repositories marked private or not from GitHub (an hour's cache), its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache),
     // and its Work counts and building time read from the board, so a report saved before them shows them too.
-    { method: 'GET', path: '/api/reports/:outcome', handler: async ({ params, res }) => {
-      const r = db.report(params.outcome);
-      if (!r) throw httpError(404, 'no report');
+    // With ?preview=1 it is the preview of an outcome still open (POST /api/tickets/:id/report?preview=1), read the same way and never saved as the report.
+    { method: 'GET', path: '/api/reports/:outcome', handler: async ({ params, url, res }) => {
+      const kept = url.searchParams.get('preview') ? db.kv(`${PREVIEW}${params.outcome}`) : null;
+      const r = url.searchParams.get('preview') ? (kept ? JSON.parse(kept) : null) : db.report(params.outcome);
+      if (!r) throw httpError(404, url.searchParams.get('preview') ? 'no preview' : 'no report');
       const t = db.ticket(params.outcome);
       if (r.repos) r.repos = await markPrivate(r.repos, { repos, githubFor, seen: visibilities });
-      json(res, 200, await readImpact(t ? { ...r, ...boardFacts(db, t, r) } : r, { readers: impactReaders ?? liveReaders({ db }) }));
+      json(res, 200, await readImpact(t ? { ...r, ...boardFacts(db, t, r) } : r, { readers: impactReaders ?? liveReaders({ db, commands: reportCommands }) }));
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
@@ -606,9 +608,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       json(res, 200, placed([t])[0]);
     } },
     // Write the done report of a closed outcome again (src/report.mjs); the backfill uses it. An open outcome has none yet: 409.
-    { method: 'POST', path: '/api/tickets/:id/report', handler: ({ params, res }) => {
+    // With ?preview=1 an open outcome gets a preview of its report instead (GET /api/reports/:outcome?preview=1): no close, nothing saved as final.
+    { method: 'POST', path: '/api/tickets/:id/report', handler: ({ params, url, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
+      if (url.searchParams.get('preview') && !['done', 'stopped'].includes(t.stage)) {
+        db.addEvent({ key: `report:${t.id}:${db.now()}`, source: 'ui', type: 'report', ticket: t.id, payload: { preview: true } });
+        return json(res, 202, { ok: true, ticket: t.id, preview: true });
+      }
       if (!['done', 'stopped'].includes(t.stage)) throw httpError(409, `the ticket is ${t.stage}: only a closed outcome gets a report`);
       db.addEvent({ key: `report:${t.id}:${db.now()}`, source: 'ui', type: 'report', ticket: t.id });
       json(res, 202, { ok: true, ticket: t.id });
