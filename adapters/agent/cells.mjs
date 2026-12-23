@@ -56,6 +56,20 @@ export function cellStopped(db, runId, why) {
 // Is the cell's job still open with no running run to wait for it? Then the cell is busy for good.
 export const jobLeft = (db, id, holder) => { const r = db.kv(`${JOB}${id}`); return r !== null && r !== holder; };
 
+// Has the run's burst cell gone from under it? A run that waits keeps its place `burst:<cell>`, but holds no cell meanwhile: the
+// cell can stop while idle or be taken by another run (src/place.mjs takeCell). True when the cell is no longer up with an address,
+// another run holds it (its record, an open job of another run, or another running run placed there), else false. A run on no
+// burst cell is never gone.
+export function cellGone(db, runId) {
+  const id = cellAt(db, runId);
+  if (id === null) return false;
+  const c = burstCells(db).find(x => x.id === id);
+  if (!c || c.state !== 'up' || !c.url) return true;
+  if (c.run) return c.run !== runId;
+  if (jobLeft(db, id, runId)) return true;
+  return db.kvKeys(PLACE).some(k => k !== `${PLACE}${runId}` && db.kv(k) === `burst:${id}` && db.run(k.slice(PLACE.length))?.state === 'running');
+}
+
 // A step on the other machine or a burst cell that must go back to the queue, or null when the fault `e` is the step's own: the job
 // was not taken (remoteDown), or its burst cell went down while it held the run (LOST, adapters/agent/railway.mjs). The run loses its
 // place and is placed again on the next tick (src/controller.mjs). The production host takes no new run for `downSec`; a burst cell
