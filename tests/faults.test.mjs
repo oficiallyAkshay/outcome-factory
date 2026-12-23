@@ -57,8 +57,8 @@ test('each kind fires at its threshold, not below, and its event passes the allo
 
   // A loop and a stuck run: one step started the limit's number of times, and a running run with no change for the limit.
   const stale = t - THRESHOLDS.stuck.minutes * 60_000 - 1;
-  const busy = { runsIn: () => [{ id: 'r1', state: 'running', started: stale }], runSteps: () => [{ id: 'build', attempts: THRESHOLDS.loop.repeats, at: stale }] };
-  const fresh = { runsIn: () => [{ id: 'r1', state: 'running', started: t }], runSteps: () => [{ id: 'build', attempts: THRESHOLDS.loop.repeats - 1, at: t }] };
+  const busy = { runsIn: () => [{ id: 'r1', state: 'running', started: stale }], runSteps: () => [{ id: 'build', state: 'running', fresh: THRESHOLDS.loop.repeats, attempts: 1, at: stale }] };
+  const fresh = { runsIn: () => [{ id: 'r1', state: 'running', started: t }], runSteps: () => [{ id: 'build', state: 'running', fresh: THRESHOLDS.loop.repeats - 1, attempts: 1, at: t }] };
   const db = open(':memory:', { now: () => t });
   await faults.watch(Object.assign(Object.create(db), fresh), { lanes: LANES, slots: 0, paused: true });
   assert.equal(events().length, 3, 'a fresh run under the loop limit, paused: no loop, no stuck, no idle');
@@ -177,7 +177,7 @@ test('a stuck report names the kind of step that was running, a job step by its 
 test('a step that started the limit many times and is done is no loop: the run moved on', async () => {
   const t = 1_800_000_000_000;
   const { faults, events } = launch({ now: () => t });
-  const steps = state => [{ id: 'build', state, attempts: THRESHOLDS.loop.repeats, at: t }];
+  const steps = state => [{ id: 'build', state, fresh: THRESHOLDS.loop.repeats, attempts: THRESHOLDS.loop.repeats, at: t }];
   const db = open(':memory:', { now: () => t });
   const view = state => Object.assign(Object.create(db), { runsIn: () => [{ id: 'r1', state: 'running', started: t }], runSteps: () => steps(state) });
   await faults.watch(view('done'), { lanes: LANES, slots: 0, paused: true });

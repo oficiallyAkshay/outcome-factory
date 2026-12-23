@@ -37,7 +37,7 @@ import { readAfterRow } from './after.mjs';
 import { meets, valueOf, checkInOf, withEngine } from './proof-typed.mjs';
 import { writeProofs } from './proof-write.mjs';
 import { asksOwner, noPick } from './roles.mjs';
-import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, reportStillSeen, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -514,7 +514,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (onPick.size && r.lines) r = { ...r, lines: r.lines.map(l => (onPick.has(l?.line) && l.waits === undefined ? { ...l, waits: 'owner' } : l)) };
   if (!only) {
     let due = [];
-    const reverts = [];
+    const reverts = [], stillSeen = [];
     // The finding questions open from before the watch grouped by root problem close once, and their findings are grouped again.
     if (Array.isArray(r.seen)) regroupOnce(db, ticket.id, adapters.tracker?.name);
     // A grouping look's groups (the PostHog watcher's group step), put on the findings they name once this look's are kept.
@@ -538,7 +538,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
         if (withAfter) db.rebody(ticket.id, withAfter);
       }
       if (r.fixOutcome) nameFixOutcome(db, ticket.id, r.fixOutcome.trim());
-      if (Array.isArray(r.seen) && r.seen.length) due = recordFindings(db, ticket.id, r.seen, { reverts });
+      if (Array.isArray(r.seen) && r.seen.length) due = recordFindings(db, ticket.id, r.seen, { reverts, stillSeen });
       if (groups.length) putGroups(db, ticket.id, groups);
       if (part) judged = judged.filter(l => part.has(l.line));
       const open = judged.filter(l => l.state !== 'met' && l.state !== 'wait').map(l => l.line);
@@ -550,6 +550,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // Each finding due a question is asked on its own question ticket under the fix outcome (src/watch.mjs), never on this outcome.
     // A fix after which the finding still shows is reverted, and the finding is asked again; a stopped fix's finding is asked again.
     for (const v of await revertFixes(db, ticket.id, reverts, adapters)) why.set(v.fingerprint, `The fix ${v.fix} did not hold: ${v.id} reverts it, with no merge question.${v.state ? ` It still shows on ${v.state}, a version that holds the fix.` : ''}`);
+    await reportStillSeen(db, ticket.id, stillSeen, adapters);
     await askFindings(db, ticket.id, [...due, ...why.keys()], adapters, rules, why);
     // Each proof line's mark, from its check-ins and its lock (src/proof-watch.mjs).
     await proveLines(db, ticket.id);
