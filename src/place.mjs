@@ -5,7 +5,7 @@
 // (the machine total less the remote slots). With remote slots off every run is local and nothing here limits it.
 import { workingRuns, cancelled } from './router.mjs';
 import { PLACE, DOWN, DOWN_WHY, HERE, NOCELL, STAYS, optionalFlagIn } from '../adapters/agent/remote.mjs';
-import { burstCells, limitOf, placeOf, isAway, farLost, jobLeft } from '../adapters/agent/cells.mjs';
+import { burstCells, limitOf, placeOf, isAway, farLost, jobLeft, PUSHFAULTS } from '../adapters/agent/cells.mjs';
 import { openBurst, railwayHeld, SIDE_JOBS, CELL, SLOT } from './burst.mjs';
 import { macSeen, engineBound } from './seen-build.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
@@ -28,6 +28,10 @@ function dropMarks(db) {
   for (const key of db.kvKeys(HEREMETA)) if (db.kv(`${HERE}${key.slice(HEREMETA.length)}`) === null) db.kvDelete(key);
   for (const key of db.kvKeys(HERETRY)) {
     const t = db.ticket(key.slice(HERETRY.length));
+    if (!t || t.stage === 'done' || cancelled(t)) db.kvDelete(key);
+  }
+  for (const key of db.kvKeys(PUSHFAULTS)) {
+    const t = db.ticket(key.slice(PUSHFAULTS.length));
     if (!t || t.stage === 'done' || cancelled(t)) db.kvDelete(key);
   }
   for (const key of db.kvKeys(NOCELL)) {

@@ -24,6 +24,7 @@ import { cleared, settleMergeAsks, settleRepicks, settleClosedAsks, settleScreen
 import { backfillPickLabels, mendCutPicks, reaskForPairs, backfillBodies } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
+import { dropWrongStays } from '../adapters/agent/cells.mjs';
 import { remoteOf } from '../adapters/agent/remote.mjs';
 import { burstOf } from './burst.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
@@ -34,6 +35,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const co = cfg.companions ?? {};
   // Every lesson writer is held to the screen's word list, read at each check.
   db?.setLessonRules?.({ privateWords: () => privateWords(cfg.screen) });
+  if (db?.raw) dropWrongStays(db); // once: a run kept here for a push check's refusal, read as a rewritten branch, goes back to its place rule
   if (db?.raw) backfillPickLabels(db);
   if (db?.raw) mendCutPicks(db); // an open pick question's cut findings take their full text from the run's report
   if (db?.raw) settleMergeAsks(db); // a merge question his earlier pick already answered closes, and its run goes on
