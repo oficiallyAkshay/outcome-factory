@@ -23,8 +23,12 @@ A cell is a copy of one Railway service, the cell service (`burst.railway.servic
 | --- | --- |
 | `project`, `environment`, `service` | The Railway ids of the project, its environment and the cell service. |
 | `token` | Where the Railway token is: `{ vault, item, field }`. The vault must be in `adapters.agent.secretVaults`. |
-| `upload` | The cell's code: `{ repo, paths, ref, cli }`. The engine takes `paths` of the git repository `repo` at `ref` (default `origin/main`) and runs `railway up` (`cli`, default `railway`) into the copy. |
+| `upload` | The cell's code: `{ repo, paths, ref, dockerfile, cli }`. The engine takes the Dockerfile (`dockerfile`, default `Dockerfile`), every path its `COPY` and `ADD` lines name, and `paths` of the git repository `repo` at `ref` (default `origin/main`), and runs `railway up` (`cli`, default `railway`) into the copy. `paths` is for extra files: a new `COPY` line needs no change of it. |
 | `upMinutes` | A cell not up in this time stops (default 10). |
+
+Before it makes a copy, the engine checks that each of those paths is at the ref. A path that is not there fails the start, and the reason names it.
+
+When the image build of a new ref fails (the cell ends FAILED, or a path is missing), new cells use the last ref whose cell came up, until the ref moves on. The reason of a cell that did not start holds the last error line of its image build, not only `FAILED`. The third failed start in a row raises one alarm with that reason, and the next starts wait 1, 2, 4 ... minutes, at most 15. The alarm clears when a cell is up.
 
 A copy that gets no address or no code is removed. The engine never deletes the cell service itself: a cell record that names it is dropped on the next tick, and no run takes it.
 

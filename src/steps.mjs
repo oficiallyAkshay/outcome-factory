@@ -18,7 +18,7 @@ import { coveredBy, linkLine } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { kindOf, noteGap, noteOf, OUTCOME } from '../scripts/pr-kind.mjs';
-import { mendNote } from '../scripts/plain-note.mjs';
+import { mendNote, mendTitle } from '../scripts/plain-note.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf, rootOf } from './filing.mjs';
@@ -99,6 +99,7 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
 
 const REPORT_ROOM = 30_000; // characters of the children's reports a review reads, in all
 const MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60, MERGE_SOON_MS = 60_000;
+const CANCEL_RERUNS = 3; // reruns of one cancelled run before its cancelled checks count as failed
 
 export function builtins(adapters, rules = {}) {
   const hub = ticket => adapters.githubFor?.(ticket) ?? adapters.github;
@@ -182,9 +183,12 @@ export function builtins(adapters, rules = {}) {
       let gap = kind === 'feature' ? noteGap(pr.body) : null;
       // Once those send-backs are spent, a note of several sentences is cut to its first one that passes, so the run goes on.
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${key.slice(run.length + 1)}:`)).length;
-      const was = gap && sent >= (step.maxRedo ?? 2) ? noteOf(pr.body).note : null, mended = was && mendNote(was);
-      const fixed = mended && pr.body.replace(`Note: ${was}`, `Note: ${mended}`);
-      if (fixed && !noteGap(fixed)) { pr.body = fixed; gap = null; }
+      const spent = gap && sent >= (step.maxRedo ?? 2), held0 = spent ? noteOf(pr.body) : {};
+      const was = spent ? held0.note : null, mended = was && mendNote(was), shorter = spent && held0.title && mendTitle(held0.title);
+      let fixed = pr.body;
+      if (mended) fixed = fixed.replace(`Note: ${was}`, `Note: ${mended}`);
+      if (shorter) fixed = fixed.replace(`Title: ${held0.title}`, `Title: ${shorter}`);
+      if (fixed !== pr.body && !noteGap(fixed)) { pr.body = fixed; gap = null; }
       if (gap) throw Object.assign(new Error(gap), { sendBack: `The pull request was not opened or updated: the gate check would refuse its release note. ${gap} Give a note that passes in your result, with the same "prKind", "title", "note", "picture" and "steps" fields, and end again.` });
       const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
       // The run's one pull request fact: later steps and the controller read it, never an output.
@@ -285,14 +289,15 @@ export function builtins(adapters, rules = {}) {
       if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
       if (conflicting) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
-      // A cancelled check (a lost runner, a newer push) runs again once per run before it counts as failed.
-      // The rerun is recorded after the call succeeds, so a failed call leaves the one rerun unspent.
+      // A cancelled check (a lost runner, a newer push) runs again up to CANCEL_RERUNS times per run before it counts as failed:
+      // a cancel again after the first rerun is no fault of the branch, and the fix rounds cannot cure it (OSS-4325).
+      // Each rerun is recorded after the call succeeds, so a failed call leaves it unspent.
       let again = false;
       for (const url of checks.cancelled) {
-        const key = `rerun:${run}:${url}`;
-        if (db.entrySeq(key)) continue;
+        const base = `rerun:${run}:${url}`, spent = [base, ...Array.from({ length: CANCEL_RERUNS - 1 }, (_, i) => `${base}:${i + 2}`)].filter(k => db.entrySeq(k)).length;
+        if (spent >= CANCEL_RERUNS) continue;
         await hub(ticket).rerun(url);
-        db.addEntry({ ticket: ticket.id, kind: 'finding', body: { rerun: url }, key });
+        db.addEntry({ ticket: ticket.id, kind: 'finding', body: { rerun: url }, key: spent ? `${base}:${spent + 1}` : base });
         again = true;
       }
       if (again) { ctx.said.on = 'checks'; return false; }

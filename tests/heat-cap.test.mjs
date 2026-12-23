@@ -14,7 +14,7 @@ const capOf = db => db.heat() && { total: db.heat().total, reason: db.heat().rea
 const lanes = [{ id: 'main', catchAll: true, slots: 3 }]; // Settings total 3
 const runbooks = { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'hold' }] } };
 
-function factory({ heatRiseMs = 0 } = {}) {
+function factory({ heatRiseMs = 0, heatStopMs = 0 } = {}) {
   const file = join(mkdtempSync(join(tmpdir(), 'heat-')), 'verdict');
   let write = 0;
   // Each say is a new Virama write: a fresh mtime that moves on each call.
@@ -23,7 +23,7 @@ function factory({ heatRiseMs = 0 } = {}) {
   const db = open(':memory:', { now: () => ++clock });
   for (let i = 1; i <= 6; i++) db.upsertTicket({ id: `T-${i}`, source: 'test', job: 'build', intent: 'open' });
   let free; const gate = new Promise(r => { free = r; });
-  const ctl = createController(db, { lanes, slots: 3, runbooks, code: { hold: async () => { await gate; return { ok: true }; } }, minFreeGb: 0, disk: () => 1e12, heatFile: () => file, heatRiseMs });
+  const ctl = createController(db, { lanes, slots: 3, runbooks, code: { hold: async () => { await gate; return { ok: true }; } }, minFreeGb: 0, disk: () => 1e12, heatFile: () => file, heatRiseMs, heatStopMs });
   return { db, ctl, say, file, free };
 }
 const running = db => db.runsIn('running').length;

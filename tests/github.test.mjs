@@ -751,6 +751,18 @@ test('archived reads whether GitHub keeps the repository read only', async () =>
   assert.equal(await github({ run: fake([]).run, guard: rateGuard() }).archived(), false, 'no repository: nothing to hold');
 });
 
+test('a check cancelled again after its rerun is run again, up to three times, before it counts as failed (replay of a run that ended in a checks-failed fault)', async () => {
+  // Live shape (a pull request's rollup, 2026-12-23): the test jobs and the gate of one run, cancelled together twice with no newer run.
+  const url = 'https://github.com/o/r/actions/runs/5/job/95';
+  const reruns = [], c = ctx();
+  const hub = fakeHub({ rerun: async u => reruns.push(u), pr: async () => view({ head: 'h', checks: { failing: ['test (ubuntu-latest, 22, 1/3)', 'gate'], pending: [], cancelled: [url] } }) });
+  const wait = () => builtins({ github: hub }).waits['github.pr.merged'](c);
+  for (let i = 0; i < 3; i++) assert.equal(await wait(), false, `look ${i + 1} reruns the cancelled run`);
+  assert.equal(reruns.length, 3);
+  await assert.rejects(wait(), e => e.checksFailed, 'a run cancelled past its reruns is a failed check');
+  assert.equal(reruns.length, 3);
+});
+
 test('the GitHub adapter reads a branch\'s tip and every pull request that had it as head', async () => {
   const { g } = gh([['git/ref/heads/of/T-1', { object: { sha: 'a1' } }], ['pr list --head of/T-1 --state all', [{ number: 1, state: 'MERGED', headRefOid: 'a1' }]]]);
   assert.deepEqual(await g.branchFacts('of/T-1'), { tip: 'a1', prs: [{ number: 1, state: 'MERGED', head: 'a1' }] });
