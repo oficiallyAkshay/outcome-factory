@@ -598,12 +598,15 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const r = reopenForPicks(db, params.id, { result: b.result ?? null, findings: b.findings ?? null, tracker: tracker?.name });
       json(res, r.added ? 201 : 200, r);
     } },
-    { method: 'POST', path: '/api/tickets/:id/restart', handler: ({ params, res }) => {
+    // A done ticket goes back to work only with a note that says what is missing (the note is the first thing the new run reads).
+    { method: 'POST', path: '/api/tickets/:id/restart', handler: async ({ params, req, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
       if (!['ready', 'running', 'waiting'].includes(t.stage)) {
-        if (t.stage !== 'stopped') throw httpError(409, 'the ticket is not stopped');
-        db.addEvent({ key: `restart:${t.id}:${db.now()}`, source: 'ui', type: 'restart', ticket: t.id });
+        const b = t.stage === 'done' ? await body(req) : {}, note = typeof b.note === 'string' ? b.note.trim() : '';
+        if (t.stage === 'done' && !note) throw httpError(409, 'a done ticket goes back to work with a note that says what is missing');
+        if (t.stage !== 'stopped' && t.stage !== 'done') throw httpError(409, 'the ticket is not stopped');
+        db.addEvent({ key: `restart:${t.id}:${db.now()}`, source: 'ui', type: 'restart', ticket: t.id, ...(note ? { payload: { note: note.slice(0, 4000) } } : {}) });
       }
       json(res, 200, placed([t])[0]);
     } },

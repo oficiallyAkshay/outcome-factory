@@ -19,7 +19,7 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, needsOwner, undoneParts, notDoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
 import { stillRuns, LOOK_BACK } from './look-again.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 
@@ -316,7 +316,10 @@ async function undoneBack(c) {
   const all = c.step.kind === 'agent' && !c.required && !reviews ? undoneParts(c.out) : [];
   const self = nowTicket(c), runs = all.filter(stillRuns), own = all.filter(p => !stillRuns(p) && ownPart(self, p));
   c.undone = { self, runs, own, parts: all.filter(p => !runs.includes(p) && !own.includes(p)) };
-  if (!all.length) return GO;
+  // A sentence of the result that says a part of the ticket's own Done when is not done waits for the merge and then carries on.
+  const said = c.step.kind === 'agent' && !c.required && !reviews ? notDoneParts(c.out).filter(p => !all.includes(p) && ownPart(self, p)) : [];
+  c.undone.own.push(...said);
+  if (!all.length && !said.length) return GO;
   const held = await hold(c);
   const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts), (runs.length || own.length) && LOOK_BACK(runs, own)].filter(Boolean).join(' ');
   return back(`undone:${c.at}`, `${text}${held?.word ?? ''}`, { extra: held?.extra });
