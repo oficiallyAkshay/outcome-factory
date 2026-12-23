@@ -286,7 +286,7 @@ export function builtins(adapters, rules = {}) {
     'posthog.look': ({ db, ticket, step }) => posthogLook({ db, ticket, step, adapters, fetchFn: adapters.fetch }),
     // A grouping look starts its agent only when the look found new reports (src/watch.mjs groupContext).
     'watch.fresh': data(({ outputs }) => Object.values(outputs).some(v => Array.isArray(v?.fresh) && v.fresh.length > 0)),
-    'github.release': async ({ ticket, step }) => hub(ticket, run).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
+    'github.release': async ({ run, ticket, step }) => hub(ticket, run).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
   const waits = {
     // While it waits, ctx.said names the pull request and what it waits for (checks that run, or the merge): the runner keeps it
