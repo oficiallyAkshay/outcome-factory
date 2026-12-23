@@ -233,6 +233,9 @@ const droppedBlockers = (db, t) => (t.blockers ?? []).filter(b => cancelled(db.t
 export { isGate }; // the one test of a gate (src/board-facts.mjs)
 // Urgent: the tracker's priority 1. It goes before every other ready ticket, whatever its lane, outcome or rank.
 const isUrgent = t => t.priority === 1;
+// The one rule for when the mark counts (the start plan and the throughput forecast read it): the ticket is not held (Backlog and
+// the like) and its work stream is on. A run that already goes on (`goes`) keeps its rank until it ends.
+export const urgentCounts = (B, L, t, goes = false) => isUrgent(t) && (goes || ((t.intent ?? 'open') === 'open' && L.lanes.find(l => l.id === B.place.get(outcomeKey(t))?.lane)?.mode !== 'off'));
 
 // Returns { place: Map(key -> { id, lane, order, home, done, tickets }), route(t) }; all: every ticket. Built from the tickets and
 // outcomes tables alone, so for the board's own list it is kept in the read view until one of them changes: a tick asks for it five
@@ -467,6 +470,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // An outcome that is Urgent because a person marked it, or because it holds back an Urgent ticket (`source`), also lifts its open
   // work children and their blockers. One that is Urgent only because a child is Urgent does not lift its other children.
   const urgent = new Set(), source = new Set();
+  const B = board(db, L, all);
   const lift = (t, src = false) => {
     if (!t || settled(t)) return;
     urgent.add(t.id);
@@ -477,10 +481,9 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   };
   const up = t => { if (!t || settled(t) || up.seen.has(t.id)) return; up.seen.add(t.id); urgent.add(t.id); for (const b of t.blockers ?? []) lift(ctx.byId.get(b), true); up(ctx.byId.get(t.parent)); };
   up.seen = new Set();
-  for (const t of all) if (isUrgent(t)) lift(t, true);
+  for (const t of all) if (urgentCounts(B, L, t, busy.has(t.id) || inc.has(t.id))) lift(t, true);
   for (const id of [...urgent]) up(ctx.byId.get(ctx.byId.get(id)?.parent));
   for (const id of [...urgent]) up(ctx.byId.get(ctx.byId.get(id)?.parent)); // parents of tickets the first pass lifted
-  const B = board(db, L, all);
   const cap = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.slots]));
   const used = usage(db, L, B, running);
   const can = t => (inc.has(t.id) ? holdReason(db, { ...t, stage: 'ready' }, ctx) === null : !busy.has(t.id) && holdReason(db, t, ctx) === null);
