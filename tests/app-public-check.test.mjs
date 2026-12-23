@@ -147,3 +147,35 @@ test('scan finds nothing in a clean copy', () => {
   const s = setup([]);
   try { assert.deepEqual(scan(s.copy, { words: WORDS }), []); } finally { rmSync(s.root, { recursive: true, force: true }); }
 });
+
+// The part gets-in: the real outbound screen in front of a scratch hub, a planted word, key and picture in each published place.
+import { getsIn, getsInTry, tryPlants, MACHINES, PLANT_COUNT } from '../scripts/app-public/check.mjs';
+
+test('gets-in: every plant is refused by the screen, in every place', async () => {
+  const r = await tryPlants();
+  assert.equal(r.tried, PLANT_COUNT);
+  assert.deepEqual(r.got, []);
+});
+
+test('gets-in: with the screen turned off every plant gets in, so the count is above 0', async () => {
+  const r = await tryPlants({ screenOff: true });
+  assert.equal(r.got.length, PLANT_COUNT);
+});
+
+test('gets-in prints 0 for three fresh clean results, and 999 when one is missing, old or partial', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'apg-'));
+  try {
+    assert.equal(await getsIn(dir), 999);
+    for (const m of MACHINES) await getsInTry(dir, m);
+    assert.equal(await getsIn(dir), 0);
+    assert.equal(await getsIn(dir, { now: Date.now() + 61 * 60 * 1000 }), 999);
+    writeFileSync(join(dir, 'gets-in-railway.json'), JSON.stringify({ at: Date.now(), machine: 'railway', tried: 3, got: [] }));
+    assert.equal(await getsIn(dir), 999);
+    writeFileSync(join(dir, 'gets-in-railway.json'), JSON.stringify({ at: Date.now(), machine: 'railway', tried: PLANT_COUNT, got: ['word@file', 'key@comment'] }));
+    assert.equal(await getsIn(dir), 2);
+    const r = spawnSync(process.execPath, ['scripts/app-public/check.mjs', 'gets-in', dir], { encoding: 'utf8' });
+    assert.equal(r.stdout, '2\n');
+    assert.equal(r.stderr, '');
+    await assert.rejects(getsInTry(dir, 'laptop'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
