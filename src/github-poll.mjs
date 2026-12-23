@@ -10,9 +10,9 @@ import { triggerOf, proofRepos, SKEW, countingFrom, repoNames, keepRepoNames, GI
 export const SLOW_BELOW = 1500, STOP_BELOW = 500, SLOW_EVERY = 4, MAX_PAGES = 5;
 
 const PATHS = {
-  'pr-merged': 'pulls?state=closed&sort=updated&direction=desc&per_page=30',
-  'ci-finished': 'actions/runs?status=completed&per_page=50',
-  'release-published': 'releases?per_page=10',
+  'pr-merged': 'pulls?state=closed&sort=updated&direction=desc&per_page=100',
+  'ci-finished': 'actions/runs?status=completed&per_page=100',
+  'release-published': 'releases?per_page=100',
   // The runs a merge started, on any branch: main-red.mjs keeps those at the tip of main. One page: only the newest result counts.
   'main-checked': 'actions/runs?event=push&status=completed&per_page=50',
 };
@@ -68,7 +68,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
     let kept = JSON.parse(db.kv(key) ?? 'null');
     // A proof that began counting earlier than the list was read from reads it again whole.
     if (!kept || since < kept.since) kept = { since, etag: null };
-    else if (SEEN[event] && !kept.seen) kept.etag = null; // read whole once, to learn what can emit
+    else if ((SEEN[event] && !kept.seen) || kept.resume) kept.etag = null; // read whole once, to learn what can emit; a read still catching up goes on at every cycle
     // A pool's lent token (adapters/github.mjs lender) serves the read while there is one; the login's token otherwise.
     const lent = lend ? (await lend().catch(() => null))?.token : null;
     if (!lent) auth ??= await token();
@@ -86,30 +86,55 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
     if (!res.ok) throw new Error(`GitHub answered ${res.status} for ${repo} (${event})`);
     const body = await res.json();
     let found = READ[event](body, repo, ticket);
-    // Follow the next page while the oldest item read is still newer than the last full read's newest item (never before `since`),
+    // Follow the next page while the oldest item read is still newer than the last read's newest item (never before `since`),
     // so an outage longer than one page covers loses nothing, and a busy list is not paged back to `since` at every change.
-    const floor = Math.max(kept.since, (kept.newest ?? -Infinity) - SKEW), alarm = `ghpoll:short:${id}`;
+    // A read that stops at the page cap saves where it stopped (`resume`, the next page's address, and `head`, the newest item read):
+    // the next cycles read only the new head, then go on from `resume` toward `since`, until one read has covered it all.
+    const get = u => fetch(u, { signal: AbortSignal.timeout(20_000), headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory' } });
+    const stamps = items => items.map(STAMP[event]).filter(Number.isFinite);
+    const top = items => Math.max(...stamps(items), -Infinity), low1 = items => Math.min(...stamps(items), Infinity);
+    const head = Math.max(kept.newest ?? -Infinity, kept.head ?? -Infinity);
+    const floor = Math.max(kept.since, head - SKEW), alarm = `ghpoll:short:${id}`;
     let page = body, pages = 1, more = event === 'main-checked' ? null : nextOf(res), short = null;
-    while (more && ITEMS(event, page).length && Math.min(...ITEMS(event, page).map(STAMP[event])) >= floor) {
+    while (more && ITEMS(event, page).length && low1(ITEMS(event, page)) >= floor) {
       if (pages >= MAX_PAGES) {
-        short = Math.min(...ITEMS(event, page).map(STAMP[event])) - floor;
+        short = low1(ITEMS(event, page)) - floor;
         log(`github poll stopped at ${MAX_PAGES} pages for ${repo} (${event}): older events may be missing`);
         break;
       }
-      const more1 = await fetch(more, { signal: AbortSignal.timeout(20_000), headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory' } });
+      const more1 = await get(more);
       if (!more1.ok) throw new Error(`GitHub answered ${more1.status} for ${repo} (${event}) page ${pages + 1}`);
       page = await more1.json(); pages++; more = nextOf(more1);
       found = found.concat(READ[event](page, repo, ticket));
     }
+    // The head is whole (it reached the last read) or it stopped short. Then the older part goes on from `resume`, or starts at the head's end.
+    let resume = kept.resume ?? null, reached = kept.reached ?? null;
+    if (short != null) {
+      if (!resume) { resume = more; reached = low1(ITEMS(event, page)); }
+    } else if (resume) {
+      resume = null; // the head is whole: read the older part from where the last cycle stopped
+      let url = kept.resume, n = 0;
+      while (url && n < MAX_PAGES) {
+        const older = await get(url);
+        if (!older.ok) throw new Error(`GitHub answered ${older.status} for ${repo} (${event}) catch-up page`);
+        const part = await older.json(); n++; url = nextOf(older);
+        found = found.concat(READ[event](part, repo, ticket));
+        reached = Math.min(reached ?? Infinity, low1(ITEMS(event, part)));
+        if (!ITEMS(event, part).length || low1(ITEMS(event, part)) < kept.since) url = null;
+      }
+      if (url) { resume = url; short = reached - kept.since; log(`github poll still catching up for ${repo} (${event}): older events not yet reached`); }
+    }
     found = found.filter(e => e.payload.at >= kept.since).sort((a, b) => a.payload.at - b.payload.at);
-    // A read that stopped short keeps the old newest time, so the next change reads back to the same point again.
-    const newest = STAMP[event] ? (short == null ? Math.max(...ITEMS(event, body).map(STAMP[event]).filter(Number.isFinite), kept.newest ?? -Infinity) : kept.newest) : undefined;
+    // A read that has not covered back to `since` keeps no `newest`: only one whole read sets it.
+    const newest = STAMP[event] && resume == null ? Math.max(top(ITEMS(event, body)), head) : undefined;
+    const newHead = short != null || resume ? Math.max(top(ITEMS(event, body)), head) : undefined;
     let added = 0;
     db.tx(() => {
-      if (short != null && !db.alarmed(alarm).count) db.alarm({ key: alarm, text: `github poll for ${repo} (${event}) stopped at ${MAX_PAGES} pages, ${Math.ceil(short / 60_000)} minutes of events not reached` });
+      if (resume != null && short == null) short = (reached ?? kept.since) - kept.since;
+      if (short != null) { if (!db.alarmed(alarm).count) db.alarm({ key: alarm, text: `github poll for ${repo} (${event}) stopped at ${MAX_PAGES} pages, ${Math.ceil(short / 60_000)} minutes of events not reached` }); }
       else db.clearAlarm(alarm);
       for (const e of found) if (db.addEvent(e)) { added++; log(`${e.type} ${repo}${e.ticket ? ` ${e.ticket}` : ''}`); }
-      db.kv(key, JSON.stringify({ since: kept.since, ...(Number.isFinite(newest) && { newest }), etag: res.headers.get('etag'), ...(SEEN[event] && { seen: SEEN[event](body) }) }));
+      db.kv(key, JSON.stringify({ since: kept.since, ...(Number.isFinite(newest) && { newest }), ...(resume && { resume, reached, head: newHead }), etag: res.headers.get('etag'), ...(SEEN[event] && { seen: SEEN[event](body) }) }));
     });
     return added;
   }
