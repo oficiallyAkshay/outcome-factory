@@ -1063,6 +1063,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         const { kind = null, class: cls = null, error = null } = db.entries(id, 'finding').at(-1)?.body ?? {};
         return { id, kind, class: cls, error };
       }),
+      ...(db.kv('proofcanary:last') && { proof_canary: JSON.parse(db.kv('proofcanary:last')) }),
       ...(trackerHealth(db) && { tracker: trackerHealth(db) }),
       // The tracker's rate limit (its end, or null) and its calls of the last hour by kind, most first (adapters/tracker/core.mjs).
       ...(tracker?.limit && { tracker_limit: (({ until = null, remaining = null, calls = [] } = {}) => ({ until, remaining, calls }))(tracker.limit()) }),

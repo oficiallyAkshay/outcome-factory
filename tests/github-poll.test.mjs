@@ -94,7 +94,19 @@ test('the canary runs once for each engine version, parks its outcome and alarms
   assert.match(await go('1'), /release published/);
   assert.equal(await go('1'), null);
   assert.deepEqual(ran, [['1', false]]);
+  assert.equal(JSON.parse(w.db.kv('proofcanary:last')).ok, false);
   assert.ok(w.db.alarms().some(a => a.key === 'proof-canary'));
+  w.db.close();
+});
+
+test('a passing canary run writes proofcanary:last with the version, the time and each wake type\'s result', async () => {
+  const w = scratch({ lines: ['A releases [a]'], proofs: {}, read: () => ({ value: 1 }) });
+  const res = await canaryAfterUpdate(w.db, { repo: 'o/t' }, '2', { api: async () => ({ lanes: [{ id: 'OF-System', mode: 'live' }] }), repoName: 't', now: () => Date.parse('2026-12-23T10:00:00Z'),
+    run: async () => [{ name: 'ticket done', ok: true, readings: 1, seconds: 4 }, { name: 'release published', ok: true, readings: 1, seconds: 9 }, { name: 'stream off', ok: false, skipped: true, readings: 0, seconds: null }] });
+  assert.equal(res, null);
+  assert.deepEqual(JSON.parse(w.db.kv('proofcanary:last')), { version: '2', at: '2026-12-23T10:00:00.000Z', ok: true, error: null,
+    results: [{ name: 'ticket done', result: 'pass', readings: 1, seconds: 4 }, { name: 'release published', result: 'pass', readings: 1, seconds: 9 }, { name: 'stream off', result: 'skip', readings: 0, seconds: null }] });
+  assert.ok(!w.db.alarms().some(a => a.key === 'proof-canary'));
   w.db.close();
 });
 
