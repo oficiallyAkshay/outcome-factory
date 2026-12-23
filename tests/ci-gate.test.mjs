@@ -84,3 +84,13 @@ test('ci-gate: the gate has no browser lane; the browser scene tests were remove
   assert.doesNotMatch(gate, /playwright|PLAYWRIGHT_MODULE/i);
   assert.equal(existsSync(new URL('./site-scenes-browser.test.mjs', import.meta.url)), false);
 });
+
+test('ci-gate: Spillproof runs as one step of the pack job, pinned to a full commit id, with no input and no job of its own', () => {
+  const step = block(gate, 'pack').match(/uses: oficiallyAkshay\/spillproof@([0-9a-f]{40})\b.*\n(\s+with:.*)?/);
+  assert.ok(step, 'the pack job has no pinned Spillproof step');
+  assert.equal(step[2], undefined, 'the action takes no private list, hash or settings file');
+  assert.equal(gate.match(/spillproof@/g).length, 1);
+  assert.match(block(gate, 'pack'), /actions\/checkout@v4\s*\n\s+with: \{ fetch-depth: 0 \}/, 'a shallow checkout makes Spillproof screen the whole tree');
+  assert.ok(!jobsOf(gate).some((j) => /spill/i.test(j)), 'no job of its own');
+  assert.doesNotMatch(gate, /secrets\.(?!OF_LEAK_WORDS)/);
+});
