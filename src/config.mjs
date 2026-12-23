@@ -370,10 +370,10 @@ function signature(path) {
   return parts.join('|');
 }
 
-export function watchConfig(file, onChange, log = () => {}, { interval = 1000, debounce = 200, validate, settled = () => {} } = {}) {
+export function watchConfig(file, onChange, log = () => {}, { interval = 1000, debounce = 200, grace = 30_000, validate, settled = () => {} } = {}) {
   const path = resolve(file);
-  let timer = null;
-  let last = null;
+  let timer = null, graceTimer = null; // a refusal is a fault only once it has lasted the grace: a writer's half-finished file mends itself inside it
+  let last = null, failure = null;
   try { last = loadConfig(path); } catch {}
   let seen = signature(path);
   const reload = async () => {
@@ -385,10 +385,15 @@ export function watchConfig(file, onChange, log = () => {}, { interval = 1000, d
       const keys = last ? restartKeys(last, next) : [];
       last = next;
       onChange(next);
+      clearTimeout(graceTimer); graceTimer = null;
       settled(null);
       log(`config reloaded from ${path}${keys.map(k => `; restart needed: ${k}`).join('')}`); // one line a reload, kept or refused
     }
-    catch (e) { log(`config not reloaded, old config kept: ${String(e.message).replace(/\s*\n\s*/g, ' ')}`); settled(e); }
+    catch (e) { log(`config not reloaded, old config kept: ${String(e.message).replace(/\s*\n\s*/g, ' ')}`);
+      if (grace <= 0) settled(e);
+      else if (!graceTimer) { graceTimer = setTimeout(() => { graceTimer = null; settled(failure); }, grace); graceTimer.unref?.(); }
+      failure = e;
+    }
   };
   const poll = setInterval(() => {
     const cur = signature(path);
@@ -397,7 +402,7 @@ export function watchConfig(file, onChange, log = () => {}, { interval = 1000, d
     clearTimeout(timer);
     timer = setTimeout(reload, debounce);
   }, interval);
-  return { close() { clearTimeout(timer); clearInterval(poll); } };
+  return { close() { clearTimeout(timer); clearTimeout(graceTimer); clearInterval(poll); } };
 }
 
 // `proof canary --use <repository>`: marks one adapters.repos entry (by its name or its github owner/name) as the canary and clears the mark
