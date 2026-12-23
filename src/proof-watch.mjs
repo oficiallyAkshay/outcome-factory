@@ -2,19 +2,20 @@
 // that misses after the target held, or one that could not be read) is explained by the why step of its proof check
 // (src/proof-why.mjs), which alone files for it: nothing here files a ticket or asks the owner.
 // The mark is stored on the line (db.markLine): { state (src/proof-typed.mjs STATES), reason, since (when counting began), from (the
-// check-in the count restarted after), lock (the count of open build tickets under the line, while its proof is locked:
+// check-in the count restarted after: src/proof-typed.mjs countedOf), lock (the count of open build tickets under the line, while its proof is locked:
 // src/proof-look.mjs lockOn) }. A locked line is never due; once unlocked, its count starts from that moment, and check-ins made
 // before it never count. A line with a proof waits for another line's proof by its proof-met trigger, never by an After row.
-import { proofState } from './proof-typed.mjs';
+import { proofState, countedOf, sourceText } from './proof-typed.mjs';
 import { lockOn } from './proof-look.mjs';
+import { PROOF_MET } from './proof-schedule.mjs';
+import { tickMet } from './outcomes.mjs';
 export { lockOn };
 
 // The state of line l's proof now, from its counted check-ins (those after the one its count restarted after) and its lock.
 export function stateOf(db, outcome, l, lock, now) {
   if (lock.locked) return { state: 'locked', reason: `waits for ${lock.waitsFor} build ticket${lock.waitsFor > 1 ? 's' : ''} under it to be done` };
   if (l.state === 'met') return { state: 'met', reason: l.mark?.state === 'met' ? l.mark.reason : 'a review met the line' };
-  const from = l.mark?.from ?? null;
-  return proofState(l.proof, db.checkIns(outcome, l.line).filter(x => from == null || x.made > from), now, { due: l.due });
+  return proofState(l.proof, countedOf(l, db.checkIns(outcome, l.line)), now, { due: l.due });
 }
 
 // The state of each proof line of an outcome, by line number: the engine's decision a review's line result never moves.
@@ -42,11 +43,31 @@ export async function proveLines(db, outcome) {
   }
 }
 
-// On each tick: the proof lines of every watched outcome, so a lock that opened or a due date that passed shows with no check.
-export async function proofLooks(db) {
+// Closes each line of an outcome whose proof is met: the line's state (db.judgeLines), and the "proof met" event. `lines` limits it to
+// those line numbers, `saw` gives what the reader of a line saw. Returns the closed line numbers.
+export function closeMet(db, id, run, { lines = null, saw = () => null } = {}) {
+  const closing = db.lines(id).filter(l => l.proof && l.mark?.state === 'met' && l.state !== 'met' && (!lines || lines.includes(l.line)));
+  if (!closing.length) return [];
+  db.tx(() => {
+    db.judgeLines(id, run, closing.map(l => {
+      const last = countedOf(l, db.checkIns(id, l.line)).filter(x => x.value != null).at(-1), words = saw(l.line) ?? last?.saw;
+      return { line: l.line, state: 'met', value: last ? String(last.value) : null, evidence: `its proof met its target (${sourceText(l.proof)})${words ? `: ${words}` : ''}`, method: l.method ?? null };
+    }));
+    for (const l of closing) db.addEvent({ key: `engine:${PROOF_MET}:${id}:${l.key ?? `#${l.line}`}`, source: 'engine', type: PROOF_MET, ticket: id, payload: { line: l.line, ...(l.key ? { key: l.key } : {}) } }, { handled: true });
+  });
+  return closing.map(l => l.line);
+}
+
+// On each tick: the proof lines of every watched outcome, so a lock that opened or a due date that passed shows with no check. A line
+// whose stored check-ins already meet its proof closes here too: a met proof is never due, so no check would ever close it.
+export async function proofLooks(db, adapters = {}) {
   const ids = new Set();
   for (const [id, lines] of db.watched()) if (lines.some(l => l.proof)) ids.add(id);
   // A line opened again whose mark still says met reads as met, so nothing would check it: its mark is read again too.
   for (const [id, lines] of db.proofLines()) if (lines.some(l => l.state === 'open' && l.mark?.state === 'met')) ids.add(id);
-  for (const id of ids) if (db.ticket(id)?.intent === 'open') await proveLines(db, id);
+  for (const id of ids) {
+    if (db.ticket(id)?.intent !== 'open') continue;
+    await proveLines(db, id);
+    if (closeMet(db, id, `${id}#met-${db.now()}`).length) await tickMet(db, db.ticket(id), adapters);
+  }
 }

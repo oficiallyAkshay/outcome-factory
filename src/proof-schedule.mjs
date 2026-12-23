@@ -19,6 +19,9 @@
 //     after its last check, until it is met. One never checked waits for its event as any other.
 //   - An unmet proof whose stored method named a versioned engine folder (src/proof-look.mjs staleMethod) is due once when that
 //     method is dropped: on the first tick of an engine that drops it, so it is read again with its own command.
+//   - A proof read while its line was locked is due once at the unlock: no reading from before it counts, and its own clock may be hours away.
+//   - A check whose run ended with no count (it crashed or was stopped) read nothing: its proofs are due again at once, RETRIES times
+//     in a row, then at their own trigger (checkFailed).
 //   - One pending check for each outcome: a proof that falls due while its outcome's check is pending adds nothing.
 import { EVENTS, DAYS } from './proof-typed.mjs';
 import { lockOn, recheckDue, rechecked, recheckOn, dropStaleMethod, readsLocked } from './proof-look.mjs';
@@ -27,7 +30,7 @@ export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
 const DAY = 86_400_000, PENDING = 'proofsched:pending:', UNLOCK = 'proofsched:unlock:', LAST = 'proofsched:last:';
 // The last check at the proof's own clock time: the extra readings between (MAX_GAP) never move that clock.
 const FULL = 'proofsched:full:';
-const BORN = 'proofsched:born:', HELD = 'proofsched:held:', REPOS = 'ghpoll:repos';
+const BORN = 'proofsched:born:', HELD = 'proofsched:held:', SHUT = 'proofsched:shut:', TRIES = 'proofsched:tries:', REPOS = 'ghpoll:repos';
 export const SKEW = 60_000; // GitHub gives whole seconds, by its own clock
 // An event proof never checked is read once this long after it unlocked: its event may have happened before anyone listened.
 export const FIRST_AFTER = 30 * 60_000;
@@ -238,6 +241,8 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
       if (t.event && db.kv(BORN + lid(outcome, l)) === null) db.kv(BORN + lid(outcome, l), String(l.mark?.since ?? now));
       const locked = lockOn(db, outcome, l).locked, unlock = unlockOf(db, outcome, l, now, locked);
       if (unlock == null) continue;
+      if (locked) { if (db.kv(SHUT + lid(outcome, l)) === null) db.kv(SHUT + lid(outcome, l), '1'); }
+      else if (db.kv(SHUT + lid(outcome, l)) !== null) { db.kvDelete(SHUT + lid(outcome, l)); recheckOn(db, outcome, l); }
       const last = num(db.kv(LAST + lid(outcome, l)));
       // An event proof skipped because its stream was off keeps its wake until the stream is live (holdEvent).
       if (db.kv(HELD + lid(outcome, l)) !== null) { if (!paused(db.ticket(outcome))) due.push(l); continue; }
@@ -315,6 +320,21 @@ export function dueProofs(db) {
 
 // The check of an outcome ended: its proofs may fall due again.
 export const checkEnded = (db, outcome) => db.kvDelete(PENDING + outcome);
+
+// The check of an outcome ended with no count: nothing was read, so its proofs are due again at once, RETRIES times in a row.
+export const RETRIES = 2;
+export function checkFailed(db, d) {
+  const tries = num(db.kv(TRIES + d.outcome)) ?? 0;
+  db.tx(() => {
+    if (tries < RETRIES) {
+      db.kv(TRIES + d.outcome, String(tries + 1));
+      for (const l of db.lines(d.outcome)) if (d.lines.includes(l.line) && l.proof && !met(l)) recheckOn(db, d.outcome, l);
+    }
+    checkEnded(db, d.outcome);
+  });
+}
+// A check that counted clears the tries.
+export const checkCounted = (db, outcome) => db.kvDelete(TRIES + outcome);
 
 // The earliest clock time after now of an unlocked, unmet Clock proof of an open outcome with no pending check, or the daily check
 // of one whose event cannot come again, for the engine's timer; null when none.
