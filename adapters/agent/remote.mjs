@@ -70,7 +70,7 @@ const finite = v => typeof v === 'number' && Number.isFinite(v);
 // The settings as the engine uses them, or null when remote slots are off (none, or 0 slots).
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots > 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard) };
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), ...(r.has && typeof r.has === 'object' && { has: Object.fromEntries(['tools', 'skills', 'signins'].map(k => [k, Array.isArray(r.has[k]) ? r.has[k].map(String) : []])) }) };
 }
 
 // The live step lines (--steps): on by default, as the load guard is, for every job runner but poolshark, which does not take the

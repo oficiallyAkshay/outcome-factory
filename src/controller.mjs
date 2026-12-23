@@ -11,17 +11,18 @@ import { statfsSync, existsSync, statSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
+import { schedule, workingRuns, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
 import { PLACE, HERE, repoMarkOf, releaseRepoMarks } from '../adapters/agent/remote.mjs';
+import { noteVersions, runnerVersion } from '../adapters/agent/here.mjs';
 import { macSeen, engineBound } from './seen-build.mjs';
 import { cellGone, leaveFar, isAway } from '../adapters/agent/cells.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proveLines } from './proof-watch.mjs';
-import { scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, triggerOf } from './proof-schedule.mjs';
+import { HELD_ON, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, triggerOf } from './proof-schedule.mjs';
 import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
@@ -58,6 +59,7 @@ const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and pr
 
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 import { ensureWatcher } from './job-watcher.mjs';
+import { readMain, isRepair } from './main-red.mjs';
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 // Virama writes its verdict about every 10 s; one older than three writes means Virama is down, and counts as no verdict.
 const VERDICT_FRESH = 30_000;
@@ -117,6 +119,7 @@ export function createController(db, cfg) {
   const live = new Map(); // run id -> { done: Promise, child? }
   let repoRead = 0; // when the job service's repository list was last read for a kept mark
   let farWas = null; // the other machine's last hold, logged when it changes
+  let runnerAt = 0; // when the job runner's version was last read: every 10 minutes (adapters/agent/here.mjs)
   let trackerUp = 0; // when the tracker last answered with no limit in force (trackerTick)
   const chores = new Map(); // event key -> the note being read
   const owner = cfg.owner ?? `controller:${process.pid}:${randomUUID().slice(0, 8)}`;
@@ -176,6 +179,11 @@ export function createController(db, cfg) {
     if (ev.type === 'answer' && answer(db, ev.ticket, p)) mapAnswered(ev.ticket, p.round);
     else if (ev.type === 'answer') db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: [p.choice, p.text].filter(Boolean).join(': '), read: null }, key: `n:${ev.ticket}:${ev.key}` });
     if (ev.type === 'goal') addGoal(db, p, { id: ev.ticket, job: adapters.tracker?.parentJob, machines: withEngine(rules.filing?.machines) });
+    // A finished run of a repository's required check on its base branch: a red main is rerun, then repaired (src/main-red.mjs).
+    if (ev.type === 'check.finished') {
+      const hub = adapters.githubs?.find(h => h.requiredCheck && String(h.slug).toLowerCase() === String(p.repo).toLowerCase());
+      if (hub && !p.prs?.length) return readMain({ db, hub, tracker: adapters.tracker, repoKey: Object.keys(rules.repoInfo ?? {}).find(k => String(rules.repoInfo[k].github).toLowerCase() === String(p.repo).toLowerCase()), into: rules.filing?.alarms, prefix: adapters.agent?.branchPrefix, disarm: slug => disarmArmed(OPEN_RUN, 'main is red', (r, t) => !isRepair(t) && (adapters.githubFor?.(t)?.slug ?? '').toLowerCase() === String(slug).toLowerCase()) }, ev);
+    }
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own), and never when the
     // tracker sent it: a tracker comment answers and instructs nothing (owner, 2026-12-10), so one stored before is kept as it is. A read costs an agent call.
     const worked = t => db.openQuestion(t) || db.runsOf(t).length > 0;
@@ -577,13 +585,16 @@ export function createController(db, cfg) {
   // output is not: a redo erases it, a killed arm step stores nothing); disarmMerge is safe on one that is not armed. A run of an ended
   // state is disarmed once (recorded in meta, as its steps cannot be written); a live run once per pause.
   const disarmedHold = new Set();
-  async function disarmArmed(states, why) {
+  async function disarmArmed(states, why, only = null) {
     for (const { id: run, state } of db.armedRuns(...states)) {
       const live = OPEN_RUN.includes(state);
       const holdKey = `${run}:${state}`;
       if (disarmedHold.has(holdKey)) continue;
       if (db.alarmed(`disarmwait:${run}`).until > db.now()) continue;
       const ticket = db.ticket(db.run(run).ticket);
+      let mine = true;
+      try { mine = !only || only(run, ticket); } catch { mine = false; }
+      if (!mine) continue;
       const steps = db.runSteps(run);
       const n = db.pr(run);
       if (n === null) continue;
@@ -782,6 +793,10 @@ export function createController(db, cfg) {
     // The other machine over its guard (remoteSlots.guard) takes no new run this tick; its running runs go on (src/place.mjs). A meter
     // that hangs or fails holds nothing.
     const far = adapters.agent?.remoteSlots ?? null;
+    if (far) { // a ticket kept on this machine for the runner or the engine's data is tried once more after a new version of that part
+      if (db.now() - runnerAt > 600_000) { runnerAt = db.now(); noteVersions(db, { runner: await runnerVersion(far.cmd) }); }
+      noteVersions(db, { engine: VERSION, repos: far.repos ?? [], has: [...(far.has?.tools ?? []).map(x => `tool:${x}`), ...(far.has?.skills ?? []).map(x => `skill:${x}`), ...(far.has?.signins ?? []).map(x => `signin:${x}`)] });
+    }
     const farHeld = far?.guard && farMeter ? remoteHold(farMeter, far.guard, db.now()) : null; // read at the start of the tick (readFar)
     if (farHeld !== farWas) log(farHeld ? 'the other machine is over its guard: no new run goes there' : 'the other machine is under its guard again');
     farWas = farHeld;
@@ -949,11 +964,12 @@ export function createController(db, cfg) {
   // was cancelled) ends, and its proofs are due again at once, twice in a row at most (src/proof-schedule.mjs checkFailed). A check of a Clock proof is a short run due at its clock time: the heat
   // cap does not hold it back (only the Settings total does), and the withdraw plan keeps it. Live, 2026-12-20: an every-6-hours
   // Clock look waited hours while the cap held the factory at 1 and a build held that slot.
+  const PROOF_BESIDE = 2;
   function startProofChecks(busy) {
     if (!runbooks[PROOF_JOB]) return 0;
     const set = inMode('live'), L = heated(set);
     const clocked = d => db.lines(d.outcome).some(l => d.lines.includes(l.line) && triggerOf(l)?.clock);
-    let n = 0, paused, B, used, room;
+    let n = 0, paused, B, used, room, beside, builds;
     for (const d of dueProofs(db)) {
       const t = db.ticket(d.outcome);
       if (d.run) { if (!OPEN_RUN.includes(db.run(d.run)?.state)) (d.manual ? manualEnded : checkFailed)(db, d); continue; }
@@ -962,13 +978,21 @@ export function createController(db, cfg) {
       // Only a stream with no slot at all reads nothing.
       const quiet = (paused ??= pausedLanes())(t);
       if (busy) continue;
-      B ??= board(db, L); used ??= usage(db, L, B); room ??= L.total - Object.values(used).reduce((a, x) => a + x, 0);
+      // A run on a Railway cell holds a slot of no machine and of no stream cap for a check (L.off); at most PROOF_BESIDE checks run
+      // beside builds that hold every slot, when no heat cut holds the machine (live, 2026-12-23: 5 runs on cells stopped every check).
+      B ??= board(db, L);
+      if (!used) { const here = workingRuns(db).filter(r => !L.off?.has(r.ticket)); used = usage(db, L, B, here); room = L.total - Object.values(used).reduce((a, x) => a + x, 0); beside = here.filter(r => r.job === PROOF_JOB).length; builds = here.length - beside; }
       // A paused stream is not among the live ones: its own slots and the whole total bound its quiet reads.
       const full = quiet ? layoutOf(lanes, slots, pools) : null, of = full ?? L;
       const lane = B.route(t) ?? (full ? board(db, full).route(t) : null) ?? t.lane ?? null, cap = [...of.lanes, ...of.pools].find(x => x.id === lane)?.slots;
       // A check the owner asked for (d.manual: src/proof-read.mjs checkNow) starts in a paused or full stream too.
       if (lane != null && cap === 0 && !d.manual) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
-      if (lane != null && !d.manual && (room + (quiet ? full.total - L.total : clocked(d) ? set.total - L.total : 0) <= 0 || (used[lane] ?? 0) >= (cap ?? 0))) continue;
+      const free = room + (quiet ? full.total - L.total : clocked(d) ? set.total - L.total : 0) > 0 && (used[lane] ?? 0) < (cap ?? 0), cool = set.total === L.total, room2 = cool && builds > 0 && beside < PROOF_BESIDE;
+      if (lane != null && !d.manual && !free && !room2) {
+        db.kv(`${HELD_ON}${d.outcome}`, !cool ? 'the machine is hot' : beside >= PROOF_BESIDE ? `every slot is held by builds, and ${PROOF_BESIDE} proof checks already run` : 'its work stream has no free slot');
+        continue;
+      }
+      db.kvDelete(`${HELD_ON}${d.outcome}`);
       const runId = `${d.outcome}#proof-${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: d.outcome, job: PROOF_JOB, lane, ttl, owner, runbook: runbookOf(PROOF_JOB) })) return false;
@@ -977,7 +1001,7 @@ export function createController(db, cfg) {
       });
       if (!began) continue;
       if (lane != null) used[lane] = (used[lane] ?? 0) + 1;
-      room--;
+      room--; beside++;
       log(`${d.outcome} ${d.manual ? 'manual ' : ''}proof check ${runId}: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`);
       launch(runId); n++;
     }

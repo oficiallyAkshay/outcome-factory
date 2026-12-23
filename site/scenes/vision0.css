@@ -1,7 +1,7 @@
 /* Vision 0: the Someday list becomes a work graph. Prefix v0. */
 .vh { font-size: clamp(40px, 6.4vw, 96px); font-weight: 600; letter-spacing: -.045em; text-align: center; color: #f2efe9; line-height: .98; }
 .vision0 { width: 100%; max-width: 1280px; margin: 28px auto 0; }
-.v0-stage { position: relative; height: 560px; background: #050505; border: 1px solid #26241f; border-radius: 14px; overflow: hidden; transition: opacity .8s; }
+.v0-stage { position: relative; height: 560px; background: #0d0c0a; border: 1px solid #26241f; border-radius: 14px; overflow: hidden; transition: opacity .8s; }
 .v0-cap { margin-top: 20px; min-height: 28px; text-align: center; font-size: clamp(16px, 1.6vw, 21px); color: #cfcac1; letter-spacing: -.01em; transition: opacity .3s; }
 .v0-world { position: absolute; left: 0; top: 0; width: 1240px; height: 520px; transform-origin: 0 0; font-family: "Inter Var", -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
 .v0-world > * { position: absolute; }

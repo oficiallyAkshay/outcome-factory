@@ -79,7 +79,7 @@ jobs:
           mkdir _site
           cd site
           cp --parents \
-            index.html whats-new.html whats-new.css whats-new.js style.css app3.css appui.css appui.js scenes.js story3.js \
+            index.html favicon.svg tokens.css whats-new.html whats-new.css whats-new.js style.css app3.css appui.css appui.js scenes.js story3.js \
             scenes/asking.css scenes/closer.css scenes/feat.css scenes/foot3.css scenes/kinds3.css scenes/nochat.css \
             scenes/polish3.css scenes/story3.css scenes/streams.css scenes/tools3.css scenes/v3.css scenes/verdict.css \
             scenes/workgraph.css \
