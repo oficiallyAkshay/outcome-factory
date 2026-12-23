@@ -252,6 +252,35 @@ export function jobThere({ cmd, id, cwd, env = process.env, spawner = spawn, wai
     } catch { end(false); }
   });
 }
+// A mark kept because the job service did not know the repository ("repo must be one of ...", adapters/agent/cells.mjs farLost): the
+// repository it names, or null for any other mark. The service may learn the repository later, so such a mark is not for good.
+export const repoMarkOf = text => /^its job runner refused the step \((\S+?): .*repo must be one of/i.exec(String(text ?? ''))?.[1] ?? null;
+// The repositories the job service knows now: asks the command (`repos`, one name a line or separated by commas) and gives null for
+// no answer, a failure, an empty list or no answer in time, so the marks stay.
+export function jobRepos({ cmd, cwd, env = process.env, spawner = spawn, waitMs = 30_000 }) {
+  return new Promise(resolve => {
+    let out = '', timer;
+    const end = v => { clearTimeout(timer); resolve(v); };
+    try {
+      const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
+      const c = spawner(cmd[0], [...cmd.slice(1), 'repos'], { ...(cwd && { cwd }), env: clean, stdio: ['ignore', 'pipe', 'ignore'] });
+      timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(null); }, waitMs);
+      c.stdout.on('data', d => { out += d; });
+      c.on('error', () => end(null));
+      c.on('close', code => { const names = out.split(/[\s,]+/).filter(Boolean); end(code === 0 && names.length ? names : null); });
+    } catch { end(null); }
+  });
+}
+// Drops each such mark whose repository is on the service's list now, so the ticket's next run may go out. Returns the tickets freed.
+export function releaseRepoMarks(db, repos) {
+  if (!Array.isArray(repos)) return [];
+  const freed = [];
+  for (const k of db.kvKeys(HERE)) {
+    const repo = repoMarkOf(db.kv(k));
+    if (repo && repos.includes(repo)) { db.kvDelete(k); freed.push(k.slice(HERE.length)); }
+  }
+  return freed;
+}
 const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller']]); // flag: the call's field that adds it
 const DROPPED = new Map(); // the command line: the OPTIONAL flags it refused
 const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\w-]*)/i;
