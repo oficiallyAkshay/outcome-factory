@@ -1,0 +1,1 @@
+A test now replays a build whose result names no kind and shows its pull request opens as a fix, so the kind check passes with no fix round and no question to the owner. A pull request already open with no kind line takes the line when its ticket runs again.
