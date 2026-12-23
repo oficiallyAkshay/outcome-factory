@@ -140,7 +140,9 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
   else if (e.FAKE_MODE === 'none') process.stdout.write('Main already holds it.\\nRESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
   else if (e.FAKE_MODE !== 'shots') {
     g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
-    process.stdout.write('I added the file.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n');
+    // mistyped: the push worked, and the commit named has the right start and a made-up rest.
+    const typed = e.FAKE_MODE === 'mistyped' ? made.slice(0, 7) + (made[7] === 'a' ? 'b' : 'a').repeat(33) : made;
+    process.stdout.write('I added the file.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + typed + '"}\\n');
   } else {
     g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
     // A build of a screen: two pictures in the checkout, not committed with the work, pushed with the command the note gives.
@@ -496,6 +498,15 @@ test('a commit the other machine could not push: the step fails with the reason,
       assert.equal(JSON.parse(w.said()[0].slice(4)).told, true, 'the agent there was told to push and name its commit');
     } finally { rig.done(); }
   }
+});
+
+test('a build whose branch moved and whose typed commit id has a right start and a wrong rest passes, with the branch head as its commit', async () => {
+  const w = world(), rig = agentRig(w, 'mistyped');
+  try {
+    const out = await rig.agent.run({ db: rig.db, run: 'T-1#1', runbook: BUILD, step: BUILD.steps[0], ticket: rig.db.ticket('T-1'), outputs: {} });
+    assert.equal(out.status, 'done');
+    assert.equal(out.commit, sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim(), 'the head of the fetched branch is the commit');
+  } finally { rig.done(); }
 });
 
 test('a job there that made no commit and says so ends done: the branch did not move and nothing was left there', async () => {

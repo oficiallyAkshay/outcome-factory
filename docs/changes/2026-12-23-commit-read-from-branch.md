@@ -1,0 +1,1 @@
+A build on the other machine whose branch moved takes the head of that branch as its commit, so a commit id the agent mistyped no longer fails a step that pushed. When the branch did not move and the agent names a commit the branch does not hold, the step still fails.

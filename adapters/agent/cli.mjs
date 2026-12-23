@@ -180,11 +180,18 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // name: an unmoved branch is its whole result (live, 2026-12-22: a finished review was thrown away for it, and the owner was asked).
   // `now`: the commit that stands for one the engine wrote again when it took a saver's commit out (./remote.mjs dropUnfinished).
   const commitOf = r => typeof r.commit === 'string' && /^[0-9a-f]{7,64}$/i.test(r.commit.trim()) ? r.commit.trim() : r.commit === null ? null : undefined;
-  async function farHeld(dir, r, moved, branch, now = null, builds = true) {
+  // The branch moved in this step: the head of the fetched branch is the step's commit, whatever id the agent typed (live,
+  // 2026-12-23: an id with a right start and a made-up rest failed a merged build). A typed id that names no commit is only logged.
+  async function farHeld(dir, r, moved, branch, now = null, builds = true, note = () => {}) {
     let named = commitOf(r);
     // An agent that names its pictures commit, which the engine took off the branch: its work is the commit before it.
     if (named) named = (await picturesCommit(farRun, dir, named).catch(() => null))?.parent ?? named;
     if (named && now) named = now(await farGit(dir, 'rev-parse', '--verify', '-q', `${named}^{commit}`).then(o => String(o).trim(), () => named));
+    if (named && moved && !(await farGit(dir, 'merge-base', '--is-ancestor', named, 'HEAD').then(() => true, () => false))) {
+      r.commit = String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
+      note(`The commit the agent named (${named.slice(0, 12)}) is no commit of the branch ${branch}: the head of the branch, ${r.commit.slice(0, 12)}, is the step's commit.`);
+      return null;
+    }
     if (named === undefined ? moved || !builds : named === null || await farGit(dir, 'merge-base', '--is-ancestor', named, 'HEAD').then(() => true, () => false)) return null;
     return named ? `the other machine made commit ${named.slice(0, 12)}, and it did not reach the branch ${branch} on ${remote ?? 'origin'}: its push was refused or never made, so the work stays on that machine`
       : `the branch ${branch} came back from the other machine with no new commit, and the agent there named no commit: its work, if any, did not reach ${remote ?? 'origin'}`;
@@ -489,7 +496,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             sendBack: `Your step ran on another machine, and the branch ${away.branch} moved while it ran. Its commits conflict with the branch, so they were not pushed. The conflict: ${what}. This worktree holds the branch as it is now: build the change on top of it, keep the intent of the commits the branch already holds, never drop one, and commit.` });
         }
         if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'waiting' ? { waiting: { on: [r.waitsOn ?? []].flat(), reason: r.result ?? '', ...(r.waitsFor != null && { condition: r.waitsFor }), ...(r.lookIn != null && { lookIn: r.lookIn }) } } : {}), ...(r.status === 'moved' ? { moved: { repo: typeof r.repo === 'string' ? r.repo.trim() : '', reason: r.result ?? '' } } : {}), ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, ...(typeof r.body === 'string' && r.body.trim() ? { body: r.body } : {}), choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.undoable === true ? { undoable: true } : {}), ...(r.needsOwner === true ? { needsOwner: true } : {}), ...(r.multi ? { multi: true } : {}), ...(Array.isArray(r.withdrawn) && r.withdrawn.length ? { withdrawn: r.withdrawn } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
-        const left = moved !== null && !r.noChange ? await farHeld(dir, r, moved, away.branch, took?.now, builds(r)) : null;
+        const left = moved !== null && !r.noChange ? await farHeld(dir, r, moved, away.branch, took?.now, builds(r), t => { try { db?.noteAct(runId, t); } catch {} }) : null;
         if (left) throw Object.assign(new Error(`agent done, but ${left}`), { kind: 'fatal', final: true, proof, failed: { reason: left, tried: 'the step ran on the other machine, and the engine fetched the branch back after it', suggestion: 'Make the push from the other machine possible for this repository (its push rules), or run the ticket on this machine, then try again.' } });
         // The run's worktree branch holds the commits, whatever branch the agent names. One the agent moved to another branch stops the run:
         // the engine pushes only the branch it made. With no worktree only the engine's own branch name stands.
