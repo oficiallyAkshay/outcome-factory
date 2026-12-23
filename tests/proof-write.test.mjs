@@ -146,3 +146,11 @@ test('a save with no measure keeps the line\'s words while the target and source
   writeProofs(db, 'O', [{ line: 1, proof: { ...MERGED, source: { ...MERGED.source, number: 13 } } }]);
   assert.equal(db.lines('O')[0].proof.measure, undefined);
 });
+
+test('a judged question that only repeats the line title is refused, one that asks more is taken', () => {
+  const judged = question => ({ ...MERGED, source: { type: 'judged-text', text: 'the count page', question } });
+  const lines = [{ line: 1, text: 'Three lines are met from the count endpoint' }];
+  for (const q of ['Is this line true now: Three lines are met from the count endpoint?', 'Three lines are met from the count endpoint'])
+    assert.match(proofsFaults([{ line: 1, proof: judged(q) }], lines)[0], /only repeats the line title/);
+  assert.deepEqual(proofsFaults([{ line: 1, proof: judged('Does each met line cite its own count, not the shared endpoint total?') }], lines), []);
+});
