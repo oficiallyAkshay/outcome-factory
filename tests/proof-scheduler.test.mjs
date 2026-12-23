@@ -227,3 +227,17 @@ test('a release or CI proof that nothing can emit is read once a day', () => {
     assert.deepEqual(pass(), kept.length ? [] : [[1]], kept.length ? 'a repository that releases is waited for' : 'no release at all: read daily');
   }
 });
+
+test('one merge wakes a proof once: the engine copy stored after the proof check does not wake it again', () => {
+  const { db, clock, pass } = install(['Event pr-merged']);
+  clock.now += MIN;
+  db.addEvent({ key: 'gh:merged', source: 'github', type: 'pr.merged', ticket: 'G-1', payload: { number: 5 } });
+  assert.deepEqual(pass(), [[1]], 'the github copy wakes it');
+  checkEnded(db, 'G');
+  db.markLine('G', 1, { state: 'unmet', count: 0, needed: 1, reason: 'checked', since: T0 });
+  clock.now += MIN;
+  db.addEvent({ key: 'engine:merged:r:1', source: 'engine', type: 'pr.merged', ticket: 'G-1', payload: { number: 5 } });
+  clock.now += MIN;
+  assert.deepEqual(pass(), [], 'the engine copy of the same merge is not due again');
+  assert.ok(db.event('engine:merged:r:1'), 'the engine copy is still stored for the merge waits');
+});
