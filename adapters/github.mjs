@@ -259,7 +259,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     return {
       url: p.html_url, title: p.title, state: p.merged ? 'MERGED' : p.state === 'closed' ? 'CLOSED' : 'OPEN',
       mergeable: p.mergeable === true ? 'MERGEABLE' : p.mergeable === false ? 'CONFLICTING' : 'UNKNOWN', mergeStateStatus: up(p.mergeable_state) ?? 'UNKNOWN',
-      files, headRefName: p.head?.ref, headRefOid: sha, baseRefName: p.base?.ref, changedFiles: p.changed_files,
+      files, headRefName: p.head?.ref, headRefOid: sha, baseRefName: p.base?.ref, changedFiles: p.changed_files, autoMergeRequest: p.auto_merge ?? null,
       isCrossRepository: !p.head?.repo || p.head.repo.full_name !== p.base?.repo?.full_name,
       mergeCommit: p.merged && p.merge_commit_sha ? { oid: p.merge_commit_sha } : null,
       statusCheckRollup: [
@@ -601,12 +601,14 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     },
     // The pull request in no host's words, so another host could fit; state is 'open', 'merged' or 'closed'.
     async pr(number) {
-      const p = await prView(number, 'state,mergeable,mergeStateStatus,statusCheckRollup,headRefName,headRefOid,baseRefName');
+      const p = await prView(number, 'state,mergeable,mergeStateStatus,statusCheckRollup,headRefName,headRefOid,baseRefName,autoMergeRequest,changedFiles');
       if (!p) return p;
       const rollup = await gated(p.statusCheckRollup, p.baseRefName);
       const { failing, pending } = summarizeChecks(rollup);
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND',
-        checks: { failing, pending, cancelled: [...new Set((rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => runUrlOf(c.detailsUrl)))] }, branch: p.headRefName, head: p.headRefOid };
+        checks: { failing, pending, cancelled: [...new Set((rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => runUrlOf(c.detailsUrl)))] }, branch: p.headRefName, head: p.headRefOid,
+        // Whether the host still holds an armed merge, and how many files differ from the base: undefined when the host did not say.
+        ...('autoMergeRequest' in p && { armed: !!p.autoMergeRequest }), ...(Number.isInteger(p.changedFiles) && { changed: p.changedFiles }) };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
     async view(number) { return prView(number, 'url,state,mergeStateStatus,statusCheckRollup'); },

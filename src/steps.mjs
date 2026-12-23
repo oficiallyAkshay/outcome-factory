@@ -99,7 +99,7 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
 }
 
 const REPORT_ROOM = 30_000; // characters of the children's reports a review reads, in all
-const MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60, MERGE_SOON_MS = 60_000;
+const REARM_TRIES = 3, MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60, MERGE_SOON_MS = 60_000;
 const CANCEL_RERUNS = 3; // reruns of one cancelled run before its cancelled checks count as failed
 
 export function builtins(adapters, rules = {}) {
@@ -275,7 +275,7 @@ export function builtins(adapters, rules = {}) {
       const { db, run, ticket, outputs } = ctx;
       if (noPr(outputs)) return true;
       const n = pullOf(db, run);
-      const { state, conflicting, behind, checks, branch, head } = await hub(ticket).pr(n);
+      const { state, conflicting, behind, checks, branch, head, armed: armedOn, changed } = await hub(ticket).pr(n);
       ctx.said = { pr: n, on: checks.pending.length ? 'checks' : 'merge' };
       if (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length)) releaseTurn(db, run, ticket);
       if (state === 'merged') {
@@ -314,6 +314,36 @@ export function builtins(adapters, rules = {}) {
         try { failedLog = String((await hub(ticket).failedLog?.(n)) ?? ''); } catch { failedLog = ''; }
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failedTests, failedLog });
       }
+      // The run's own record says the merge is armed; GitHub's answer decides (OSS-4417: GitHub turned an armed merge off on a branch it
+      // could not rebase, and the run waited 7 hours on its record). A merge held on purpose (a pause, a main that is red) reads
+      // MERGE_LATER in the record, so it is never armed here: the arm above handles it. Done checks only; a run that still waits on them looks again.
+      let offWhy = null;
+      const claimed = Object.values(outputs).includes('armed') && !Object.values(outputs).includes(MERGE_LATER);
+      if (claimed && armedOn === false && !checks.pending.length && !checks.failing.length) {
+        if (changed === 0) {
+          // No file differs from main: the work is there already, so the pull request is closed and the run goes on as merged.
+          await hub(ticket).closePr?.(n, 'Closed by the engine: this pull request changes no file against main, so its work is already on main.');
+          db.clearAlarm(`merge-stuck:${ticket.id}`);
+          if (branch) await hub(ticket).deleteBranch?.(branch);
+          return true;
+        }
+        const key = `rearm:${run}`, spent = db.alarmed(key).count;
+        if (spent >= REARM_TRIES) offWhy = `GitHub turned the automatic merge of pull request ${n} off, and it was armed again ${REARM_TRIES} times`;
+        else {
+          offWhy = `GitHub turned the automatic merge of pull request ${n} off`;
+          try {
+            const said = await hub(ticket).armMerge(n, undefined, { repair: isRepair(ticket) });
+            if (said === MERGE_LATER) offWhy += ' and it cannot be armed yet: a check runs, main is red or the branch conflicts';
+            else { db.alarm({ key }); offWhy += `, so it was armed again (${spent + 1} of ${REARM_TRIES})`; }
+          } catch (e) {
+            if (e.kind === 'transient' || e.noRebase) throw e; // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
+            db.alarm({ key }); offWhy += `, and arming it again failed: ${e.message}`;
+          }
+        }
+        ctx.said = { ...ctx.said, why: offWhy };
+        if (spent < REARM_TRIES) ctx.soon = MERGE_SOON_MS;
+        else db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged: ${offWhy.slice(0, 300)}` });
+      }
       // A repository that wants branches up to date never merges one that is behind main: bring it up to date, every time.
       // Falling behind is no fault of the run (other pull requests merged first, and each update starts the checks again):
       // no rebuild cures it, so it never fails the step. Past limits.transientTries updates in a run it is said as an alarm
@@ -336,7 +366,7 @@ export function builtins(adapters, rules = {}) {
         if (!a.count) db.alarm({ key, until: db.now() + minutes * 60000 });
         return !!a.count && db.now() >= a.until;
       };
-      let why = checks.pending.length ? `checks still pending: ${checks.pending.join(', ')}` : 'the host does not merge it';
+      let why = offWhy ?? (checks.pending.length ? `checks still pending: ${checks.pending.join(', ')}` : 'the host does not merge it');
       const armed = Object.values(outputs).some(o => o === 'armed' || o === MERGE_LATER);
       // Armed and green, the host merges in seconds, and no event names the ticket after a merge: read it again in a minute.
       if (armed && !checks.pending.length && !checks.failing.length) ctx.soon = MERGE_SOON_MS;
