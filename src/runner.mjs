@@ -27,6 +27,7 @@ import { keyless } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, MAC_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
+import { ownerClass, OWNER_STOP, handledSince, recordFail, recordHandled, retryText } from './step-fails.mjs';
 import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey, settledMergeKey } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
@@ -859,7 +860,7 @@ const ONE_COMMIT = 'Make this branch one commit on top of the newest main with t
 // The engine acts on a diagnosed cause: a known fix (a conflicting branch is rebased by the build, once a run) sends the run back to
 // its build with the cause named; an engine cause, and a known fix that did not hold, files a fix ticket that the ticket waits on.
 // Null when it cannot act (an owner's cause, no tracker or no outcome to file in): the caller asks him.
-async function actOn(db, { ticket, run, sid, error, runbook, found }, adapters, rules) {
+async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, adapters, rules) {
   if (found.where === 'owner') return null;
   if (found.where === 'archived') return holdArchived(db, { ticket, run, sid, error });
   if (found.where === 'rebase') {
@@ -875,23 +876,30 @@ async function actOn(db, { ticket, run, sid, error, runbook, found }, adapters, 
     if (found.kind === 'no-rebase') return null; // no build to send it to: the owner is asked, with the cause
     found = { ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };
   }
-  const fix = await fileFix(db, { ticket, run, sid, error, found }, adapters, rules);
+  const fix = await fileFix(db, { ticket, run, sid, error, found, failed }, adapters, rules);
   return fix ? { state: 'withdrawn', step: sid, on: [fix], by: 'fix' } : null;
 }
 
-// A break with no cause found (diagnose gives null) runs its step again unknownTries times (limits.unknownTries, 0 asks at once), each after a longer wait, with no question
-// (owner, 2026-12-21: 64 such questions in 14 days, never one Drop it). The count is kept for the run and the step. After the last, it
-// is an engine cause: { found } goes to actOn, which files one fix (fileFix) or, with no place to file, asks. Still asked at once: the
-// agent's own "could not finish" (failed), the agent's answer of the wrong shape after its send-back (shape), and an outbound screen
-// stop the owner answered Stop. Returns { res } for a retry.
-const OWNER_STOP = /^outbound screen refused: [\s\S]*the owner refused/;
-function unknownFault(db, { ticket, run, sid, error, failed, shape }, policy) {
-  if (failed || shape || OWNER_STOP.test(String(error ?? ''))) return null;
-  const prefix = `unknown:${run}:${sid}:`, n = db.keyed(prefix).length;
-  if (n >= (policy.unknownTries ?? DEFAULT_POLICY.unknownTries)) return { found: { where: 'engine', kind: 'unknown', cause: `The step broke ${n + 1} times and its run record shows no cause. It ran again ${n} times, each after a longer wait, and broke the same way` } };
+// A failure of no owner class and no cause found (diagnose gives null) runs its step again unknownTries times (limits.unknownTries; 0 is no
+// retry), each after a longer wait, with no question (owner, 2026-12-21: 64 such questions in 14 days, never one Drop it). The agent's own
+// "failed" counts the same way. The tries are counted for the ticket and the step since the step last passed (src/step-fails.mjs), so a
+// new run does not count them again. Before each retry the step gets one instruction: the try, the last reason, what was tried, what the
+// agent suggested. After the last, it is an engine cause: { found } goes to actOn, which files one fix (fileFix) or, with nowhere to file or
+// a fix already filed for this step, holds the step and asks nothing. Still asked at once: a failure in an owner class and an outbound
+// screen stop the owner answered Stop (those are not retried). Returns { res } for a retry.
+function unknownFault(db, { ticket, run, sid, error, failed, shape, class: cls }, policy) {
+  if (shape || ownerClass(cls) || OWNER_STOP.test(String(error ?? ''))) return null;
+  const n = handledSince(db, ticket, sid, 'retry').length, max = policy.unknownTries ?? DEFAULT_POLICY.unknownTries;
+  if (n >= max) {
+    return failed
+      ? { found: { where: 'engine', kind: 'unfinished', cause: `The agent ended the step as failed ${n + 1} times. It ran again ${n} times with what it tried, and could not finish. Reason: ${String(failed.reason ?? error ?? '').slice(0, 300)}` } }
+      : { found: { where: 'engine', kind: 'unknown', cause: `The step broke ${n + 1} times and its run record shows no cause. It ran again ${n} times, each after a longer wait, and broke the same way` } };
+  }
   const retryAt = db.now() + backoff(n + 1, policy.stepBackoff, policy.stepBackoffMax);
   db.tx(() => {
-    db.addEntry({ ticket, kind: 'finding', key: `${prefix}${n + 1}`, body: { run, step: sid, error: String(error ?? '').slice(0, 2000), retryAt } });
+    recordHandled(db, { ticket, sid }, 'retry', { run, n: n + 1, retryAt });
+    db.addEntry({ ticket, kind: 'finding', key: `unknown:${run}:${sid}:${n + 1}`, body: { run, step: sid, error: String(error ?? '').slice(0, 2000), retryAt } });
+    db.addEntry({ ticket, kind: 'instruction', key: `retry:${run}:${sid}:auto${n + 1}`, body: { text: retryText({ n: n + 1, max, error, failed }) } });
     db.setStep(run, sid, 'waiting', { retryAt, kind: 'retry', retry: n + 1, error: String(error ?? ''), until: time(retryAt) });
   });
   return { res: { state: 'waiting', step: sid, retryAt, kind: 'retry' } };
@@ -916,6 +924,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
     // No runbook asks the owner like a failed step (src/failure.mjs): only his "Drop it" ends the run as failed.
     const error = `no runbook ${run.job}`, at = { ticket: ticket.id, run: runId, sid: `${run.job}/runbook`, error };
     log(error);
+    recordFail(db, at);
     const word = heldFailure(db, at);
     if (word === 'drop') { finishRun(db, runId, 'failed'); return { state: 'failed', step: at.sid, error, dropped: true }; }
     let res = { state: 'waiting', step: at.sid };
@@ -966,11 +975,13 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
       // fix runs, and only a cause in his classes, or none found, asks him; his question names the cause, and a fault sent back once by name.
       const at = { ticket: ticket.id, run: runId, sid, error: res.error, kind: res.kind, class: res.class, failed: res.failed, shape: res.shape };
       // No cause found: the step runs again after a growing wait, and after unknownTries the fault files a fix like an engine cause.
+      recordFail(db, at); // stored before anything handles it
       let found = diagnose(db, at);
       const again = found ? null : unknownFault(db, at, engine.policy ?? DEFAULT_POLICY);
       found ??= again?.found ?? null;
-      res = again?.res ?? (found && await actOn(db, { ...at, runbook, found }, adapters, engine.rules))
-        ?? await askFailure(db, { ...at, cause: found?.cause ?? shapeCause(db, at) }, adapters, engine.rules);
+      const handled = again?.res ?? (found && await actOn(db, { ...at, runbook, found }, adapters, engine.rules));
+      if (handled) res = handled;
+      else { if (ownerClass(at.class) || OWNER_STOP.test(String(at.error ?? ''))) recordHandled(db, at, 'ask'); res = await askFailure(db, { ...at, cause: found?.cause ?? shapeCause(db, at) }, adapters, engine.rules); }
     }
   } catch (e) {
     if (isLocalFault(e)) { try { raw.interruptSteps(runId); } catch {} throw e; }
