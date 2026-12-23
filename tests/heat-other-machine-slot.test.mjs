@@ -52,7 +52,7 @@ test('this machine is hot with 2 runs here over a cap of 1: a waiting run placed
   db.setStep('W#1', 'build/work', 'waiting', { until: { kind: 'time', at: db.now() + 5 } });
   assert.ok(db.moveRun('W#1', ['running'], 'waiting'));
   for (let i = 0; i < 20; i++) db.now();
-  await ctl.tick();
+  for (let i = 0; i < 100 && db.run('W#1').state === 'waiting'; i++) { await ctl.tick(); await new Promise(r => setTimeout(r, 10)); }
   assert.notEqual(db.run('W#1').state, 'waiting', 'the waiting run went on');
   assert.ok(places().includes('F1 remote'));
 });

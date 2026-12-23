@@ -1080,6 +1080,7 @@ export function createController(db, cfg) {
       const holds = new Map([[r.ticket, place === 'remote' ? 'remote' : place === STAYS && db.kv(`${HERE}${r.ticket}`) === null ? 'local' : undefined]]);
       const alone = held?.output?.kind === 'transient', L = { ...heated(inMode('live')), holds };
       if (fits(db, { ...L, seat: seatNow() }, r.ticket, { alone })) return true;
+      if (holds.get(r.ticket) === 'local') localCell(r, held); // it waits for a local cell: the board says why
       // The machine total is full: a run that may take a Railway cell goes on through the cells the start pass may still take (extra),
       // and only onto one of them (overRuns): it never takes a slot over the total here or on the other machine.
       const extra = burstExtra(), t = db.ticket(r.ticket);
