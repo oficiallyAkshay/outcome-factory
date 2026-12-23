@@ -1,0 +1,1 @@
+A run that goes back into work with no free local slot now moves to another machine, as a new pick does, instead of waiting for ever. The engine saves its work on its branch first. If the save fails, the run stays and the board says why. A ticket that must run on this Mac stays, and the board says it waits for a local slot and that none is set.
