@@ -58,6 +58,7 @@ const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and pr
 
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 import { ensureWatcher } from './job-watcher.mjs';
+import { readMain, isRepair } from './main-red.mjs';
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 // Virama writes its verdict about every 10 s; one older than three writes means Virama is down, and counts as no verdict.
 const VERDICT_FRESH = 30_000;
@@ -175,6 +176,11 @@ export function createController(db, cfg) {
     if (ev.type === 'answer' && answer(db, ev.ticket, p)) mapAnswered(ev.ticket, p.round);
     else if (ev.type === 'answer') db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: [p.choice, p.text].filter(Boolean).join(': '), read: null }, key: `n:${ev.ticket}:${ev.key}` });
     if (ev.type === 'goal') addGoal(db, p, { id: ev.ticket, job: adapters.tracker?.parentJob, machines: withEngine(rules.filing?.machines) });
+    // A finished run of a repository's required check on its base branch: a red main is rerun, then repaired (src/main-red.mjs).
+    if (ev.type === 'check.finished') {
+      const hub = adapters.githubs?.find(h => h.requiredCheck && String(h.slug).toLowerCase() === String(p.repo).toLowerCase());
+      if (hub && !p.prs?.length) return readMain({ db, hub, tracker: adapters.tracker, repoKey: Object.keys(rules.repoInfo ?? {}).find(k => String(rules.repoInfo[k].github).toLowerCase() === String(p.repo).toLowerCase()), into: rules.filing?.alarms, prefix: adapters.agent?.branchPrefix, disarm: slug => disarmArmed(OPEN_RUN, 'main is red', (r, t) => !isRepair(t) && (adapters.githubFor?.(t)?.slug ?? '').toLowerCase() === String(slug).toLowerCase()) }, ev);
+    }
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own), and never when the
     // tracker sent it: a tracker comment answers and instructs nothing (owner, 2026-12-10), so one stored before is kept as it is. A read costs an agent call.
     const worked = t => db.openQuestion(t) || db.runsOf(t).length > 0;
@@ -579,13 +585,16 @@ export function createController(db, cfg) {
   // output is not: a redo erases it, a killed arm step stores nothing); disarmMerge is safe on one that is not armed. A run of an ended
   // state is disarmed once (recorded in meta, as its steps cannot be written); a live run once per pause.
   const disarmedHold = new Set();
-  async function disarmArmed(states, why) {
+  async function disarmArmed(states, why, only = null) {
     for (const { id: run, state } of db.armedRuns(...states)) {
       const live = OPEN_RUN.includes(state);
       const holdKey = `${run}:${state}`;
       if (disarmedHold.has(holdKey)) continue;
       if (db.alarmed(`disarmwait:${run}`).until > db.now()) continue;
       const ticket = db.ticket(db.run(run).ticket);
+      let mine = true;
+      try { mine = !only || only(run, ticket); } catch { mine = false; }
+      if (!mine) continue;
       const steps = db.runSteps(run);
       const n = db.pr(run);
       if (n === null) continue;
