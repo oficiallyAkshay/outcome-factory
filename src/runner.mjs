@@ -11,6 +11,7 @@ import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct } from './choice-rules.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
+import { deleteLeftovers } from './leftover-branches.mjs';
 import { stayHere, isAway, placeOf } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE } from '../adapters/agent/remote.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
@@ -322,6 +323,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           for (const text of Array.isArray(out?.lessons) ? out.lessons : []) if (typeof text === 'string' && text.trim())
             db.keepLesson({ text: text.slice(0, 300), scope: ticket.repo ? `repo:${ticket.repo}` : 'all', source: run });
           giveInstructions(db, ticket.id, run, sid, taken);
+          // A step on another machine pushes only its own branch: leftover branches it names are deleted here, by the rules of src/leftover-branches.mjs.
+          if (Array.isArray(out?.deleteBranches) && out.deleteBranches.length && hub?.branchFacts) out = { ...out, branchesKept: await deleteLeftovers(db, hub, out.deleteBranches, { prefix: adapters.agent?.branchPrefix ?? 'of/' }) };
         } else if (step.kind === 'workflow') {
           const child = runbooks[step.workflow];
           if (!child) throw new Error(`no runbook: ${step.workflow}`);

@@ -714,3 +714,8 @@ test('archived reads whether GitHub keeps the repository read only', async () =>
   assert.equal(await gh([['api repos/o/r', { archived: false }]]).g.archived(), false);
   assert.equal(await github({ run: fake([]).run, guard: rateGuard() }).archived(), false, 'no repository: nothing to hold');
 });
+
+test('the GitHub adapter reads a branch\'s tip and every pull request that had it as head', async () => {
+  const { g } = gh([['git/ref/heads/of/T-1', { object: { sha: 'a1' } }], ['pr list --head of/T-1 --state all', [{ number: 1, state: 'MERGED', headRefOid: 'a1' }]]]);
+  assert.deepEqual(await g.branchFacts('of/T-1'), { tip: 'a1', prs: [{ number: 1, state: 'MERGED', head: 'a1' }] });
+});
