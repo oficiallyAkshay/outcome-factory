@@ -1,0 +1,1 @@
+A finished change that waits for a slot on this machine is never passed over by a new build: a ready run that finds no free local cell now stands in the line of waiting runs, so a slot that frees up after the walk goes to it, and it ranks with the tickets that run only here, so a new build of that kind never takes the slot first.
