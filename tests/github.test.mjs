@@ -34,7 +34,20 @@ test('the GitHub adapter pushes a branch with git', async () => {
   const { g, calls } = gh([['rev-parse --verify refs/heads/of/T-1', 'abc\n']]);
   await g.push({ branch: 'of/T-1' });
   // No remote branch yet: the lease says it must still not exist.
-  assert.deepEqual(calls, ['git rev-parse --verify refs/heads/of/T-1', 'git ls-remote origin refs/heads/of/T-1', 'git push --force-with-lease=refs/heads/of/T-1: origin abc:refs/heads/of/T-1']);
+  assert.deepEqual(calls, ['git rev-parse --verify refs/heads/of/T-1', 'git ls-remote origin refs/heads/of/T-1', 'git fetch --quiet origin +HEAD:refs/remotes/origin/HEAD', 'git merge-base --is-ancestor refs/remotes/origin/HEAD abc', 'git push --force-with-lease=refs/heads/of/T-1: origin abc:refs/heads/of/T-1']);
+});
+
+test('a branch that does not build on the remote default branch is refused and nothing is pushed', async () => {
+  const { g, calls } = gh([['rev-parse --verify refs/heads/of/T-1', 'abc\n'], ['merge-base --is-ancestor', Object.assign(new Error('git exited 1: '), { code: 1 })]], { base: 'main' });
+  await assert.rejects(g.push({ branch: 'of/T-1' }), e => e.kind === 'refused' && /does not build on origin\/main/.test(e.message));
+  assert.ok(calls.some(c => c.startsWith('git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main')));
+  assert.ok(!calls.some(c => c.startsWith('git push')));
+});
+
+test('a failed ancestor check other than "not an ancestor" is a failure, not a refusal of the history, and pushes nothing', async () => {
+  const { g, calls } = gh([['rev-parse --verify refs/heads/of/T-1', 'abc\n'], ['merge-base --is-ancestor', Object.assign(new Error('git exited 128: bad object'), { code: 128 })]], { base: 'main' });
+  await assert.rejects(g.push({ branch: 'of/T-1' }), e => !/does not build on/.test(e.message));
+  assert.ok(!calls.some(c => c.startsWith('git push')));
 });
 
 test('the GitHub adapter reuses an open pull request for the branch', async () => {

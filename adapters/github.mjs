@@ -340,6 +340,14 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
         catch (e) { throw pushError(e, branch); }
       }
       if (theirs === ours) return branch;
+      // A branch that does not build on the remote's default branch (cut from a clone with other history) is never pushed.
+      const b = bare(baseName ?? 'HEAD', remote);
+      try { await fetchBase(b, dir, remote); } catch (e) { throw pushError(e, branch); }
+      try { await git('merge-base', '--is-ancestor', `refs/remotes/${remote}/${b}`, ours); }
+      catch (e) {
+        if (e?.code !== 1) throw pushError(e, branch);
+        throw Object.assign(new Error(`push of ${branch} refused: it does not build on ${remote}/${b}, so nothing was pushed; make the branch again from the current ${remote}/${b}`), { kind: 'refused' });
+      }
       try { await git('push', `--force-with-lease=${ref}:${theirs ?? ''}`, remote, `${ours}:${ref}`); }
       catch (e) { throw pushError(e, branch); }
       return branch;
