@@ -10,7 +10,9 @@ import { isGate } from './board-facts.mjs';
 import { isRepoFault } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
-import { HERE, NOCELL } from '../adapters/agent/remote.mjs';
+import { HERE, NOCELL, PLACE, STAYS } from '../adapters/agent/remote.mjs';
+import { rewriteDue } from './rewrite-due.mjs';
+import { isAway } from '../adapters/agent/cells.mjs';
 
 export { signOf };
 
@@ -503,10 +505,23 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // request and whether checks still run; a run that joined another ticket's question names that ticket; a fault names its words; a release
 // wait names the tool and version.
 const clockOf = ms => new Date(ms).toISOString().slice(11, 16) + ' UTC';
+// What a run that goes back into work waits for: a free slot. One that must run on this machine (a step that rewrites its branch,
+// a step the other machine could not run) says so, why, and which tickets hold the local slots now.
+function slotWhy(db, r, t) {
+  const rewrite = db.kv(`${PLACE}${r.id}`) === STAYS || rewriteDue(db, t.id);
+  const here = db.kv(`${HERE}${t.id}`);
+  const why = rewrite ? 'its branch is rewritten, and the other machine cannot push that' : here ? `the other machine could not run its step: ${here}` : null;
+  if (!why || isAway(db, r.id)) return 'waits for a free slot to go on';
+  const held = [...new Set(workingRuns(db).filter(x => !SIDE_JOBS.has(x.job) && !isAway(db, x.id)).map(x => x.ticket).filter(x => x !== t.id))];
+  return `waits for a free slot on this machine: ${why}${held.length ? `. Its slots are held by ${held.join(', ')}` : ''}`;
+}
+
 function waitWhy(db, t) {
   for (const r of db.runsOf(t.id).filter(x => x.state === 'waiting')) {
     const step = db.waitingStep(r.id), o = step?.output ?? {}, u = o.until;
-    if (!step) continue;
+    if (!step) return slotWhy(db, r, t); // sent back to a step: no step to wait on, a slot to take
+    // A time that has come: the wait is over and the run needs a slot to go on, so the card names that, not the old time.
+    if (u?.kind === 'time' && u.at <= db.now() && o.kind !== 'transient' && resumesIntoWork(db, r, step)) return slotWhy(db, r, t);
     const words = String(o.failure?.error ?? o.error ?? 'no words').slice(0, 120);
     if (u?.kind === 'question') return u.ticket !== t.id ? `waits on question ${u.round} of ${u.ticket}: the same ${o.browser ? 'missing browser' : 'fault'} stopped both` : 'Waits for your answer';
     if (u?.kind === 'ticket') return `waits for ${u.ticket} to finish`;
@@ -573,10 +588,12 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
   // The start plan it explains by: what schedule() picks when starts are not paused.
   return Object.assign(t => {
     if (t.stage === 'done') return 'done';
-    // A run sent back to an earlier step reads as running and holds no slot until it is picked again: say what it waits for.
+    // A run sent back to an earlier step holds no slot until it is picked again: its ticket waits, and the card says what for.
+    if (t.stage === 'waiting' && db.runsOf(t.id).some(r => r.state === 'waiting' && !db.waitingStep(r.id)) && !db.runsOf(t.id).some(r => r.state === 'running') && !holdsWork(db, t.id)) {
+      const hold = holdReason(db, { ...t, stage: 'ready' }, holds());
+      if (hold) return hold.text;
+    }
     if (t.stage === 'running') {
-      const back = db.runsOf(t.id).some(r => r.state === 'waiting' && !db.waitingStep(r.id)) && !db.runsOf(t.id).some(r => r.state === 'running');
-      if (back) return `not running: ${holdReason(db, { ...t, stage: 'ready' }, holds())?.text ?? 'waits for a free slot to go on'}`;
       // A ticket the other machine could not run (a repository its job service does not hold, a step past its limit) runs here: the
       // card says why, not only that it runs (adapters/agent/remote.mjs HERE).
       const here = db.kv(`${HERE}${t.id}`);

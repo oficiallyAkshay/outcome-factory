@@ -82,3 +82,8 @@ export function classify(e) {
   if (e?.checksFailed) return 'checks-failed';
   return isShortFault(e) ? 'transient' : 'fatal';
 }
+
+// A conflict instruction from before the merge change (a rewrites mark and no rebase mark) is read the new way: a merge of main, on any machine.
+export const REBASE_TEXT = 'Fetch origin, rebase this branch on origin/main';
+export const MERGE_TEXT = 'Fetch origin, merge origin/main into this branch (git merge origin/main, never a rebase and never a force push)';
+export const oldConflict = b => !!b?.conflict && !!b.rewrites && !b.rebase;
