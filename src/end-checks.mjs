@@ -21,6 +21,7 @@ import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
 import { stillRuns, LOOK_BACK } from './look-again.mjs';
+import { planKey, roundOf, receiptText } from './filing-door.mjs';
 
 export const GO = Object.freeze({ go: true });
 export const back = (key, text, more = {}) => ({ back: { key, text, ...more } });
@@ -313,6 +314,33 @@ async function undoneFile(c) {
   return end(c.lookLater(null, why));
 }
 
+// A build on a cell has no `outcome-factory` command: it gives its filing plan in the result (`filing`, the shape of the file the command
+// reads) and the engine files it here, through the same door and the same check, before the build ends as done. The key holds the run,
+// so the same run giving its plan twice files once and gets the same receipt. A plan with a fault files nothing and goes back to the
+// agent with the reason, once for each reason.
+const FILING_FAULT = text => `The engine refused your filing plan and filed nothing: ${text}. Send the whole RESULT line again with the plan corrected (docs/filing.md).`;
+async function filePlan(c) {
+  if (!doneAgent(c) || c.out.filing === undefined) return GO;
+  const { filing: plan, ...rest } = c.out, self = nowTicket(c);
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return back(`filing-shape:${c.at}`, FILING_FAULT('"filing" is not a plan object'), { otherwise: fatal('the filing plan is not an object', { shape: true }) });
+  if (typeof c.adapters.door !== 'function') return fail(fatal('the build gave a filing plan, and this engine has no ticket door to file it'));
+  const own = { ...plan, key: `${self.id}:${c.run}:${planKey(plan)}` };
+  if (!plan.into && plan.outcome && typeof plan.outcome === 'object' && !plan.outcome.parent && roundOf(c.db, self.id)) own.outcome = { ...plan.outcome, parent: self.id };
+  const kept = `build-filing:${own.key}`, before = c.db.kv(kept);
+  let got = before ? JSON.parse(before) : null;
+  if (!got) {
+    const r = await c.adapters.door(own);
+    got = { status: r.status, text: receiptText(r), ids: r.receipt.rows.filter(x => x.done && x.id).map(x => x.id) };
+    if (r.status === 'filed') c.db.kv(kept, JSON.stringify(got));
+  }
+  if (got.status !== 'filed') {
+    const why = got.text.replace(/\n/g, '; ').slice(0, 2500);
+    return back(`filing:${c.at}:${createHash('sha256').update(why).digest('hex').slice(0, 12)}`, FILING_FAULT(why), { otherwise: fatal(`the filing plan was refused: ${why.slice(0, 300)}`, { shape: true }) });
+  }
+  c.out = { ...rest, result: `${rest.result ?? ''} Filed the plan:\n${got.text}`.trim(), filingReceipt: got.ids };
+  return GO;
+}
+
 // The output is cut to its cap here. A build that returns a findings list and changed nothing is a read-only piece of work: its
 // findings are the owner's to pick, and with an empty list it ends. Neither has anything to push.
 async function capOut(c) {
@@ -388,7 +416,7 @@ async function buildFindings(c) {
 
 export const END_CHECKS = [news, proof, notMerged, noChangeCommits, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneFile,
-  capOut, pickedOnce, questionShape, pickPictures, askPick, buildFindings];
+  filePlan, capOut, pickedOnce, questionShape, pickPictures, askPick, buildFindings];
 
 // Walk the list in order. The answer: { again } (a send-back was made: the agent runs again), { fail: error }, { end: result },
 // or { done } with the step's output in c.out.

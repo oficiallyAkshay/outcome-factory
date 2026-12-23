@@ -112,6 +112,16 @@ first ticket OSS-41 waits on nothing
 
 Say the work is filed only from a receipt with every row `done`. A row `not done` is not filed: run the same plan again.
 
+## A build on a cell with no command
+
+A build that runs on a remote or Railway cell has no `outcome-factory` command. When its ticket asks for filing, the build gives
+the plan in its RESULT line as `"filing"`, in the same shape as the plan file above, and ends done. Before the build ends, the
+engine checks the plan with the same rules and files it on the engine machine, then puts the receipt (each ticket, its line, what
+was refused and why) in the build's result. A plan with a fault files nothing and goes back to the same build with the reason,
+once for each reason, as a review's plan does. A plan with no `outcome.parent` and no `into`, from a build that sits under an
+outcome, is filed under that outcome. The plan is filed once for each run: the same run giving its plan twice files nothing
+twice and gets the same receipt. A build that has the command runs it, as above.
+
 ## Opening a work stream
 
 A work stream for a new repository opens with one command, and nothing is copied by hand:
