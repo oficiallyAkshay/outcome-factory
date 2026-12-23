@@ -11,7 +11,8 @@ import { join, delimiter } from 'node:path';
 import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { proofFaults, withEngine } from './proof-typed.mjs';
-import { lockOn } from './proof-look.mjs';
+import { lockOn, lookMethod } from './proof-look.mjs';
+import { byCode } from './proof-read.mjs';
 import { settled, isGate } from './router.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
 
@@ -71,6 +72,40 @@ export function bareLines(db, { parentJob = 'review' } = {}) {
     const why = reasonsOf(db, o.id);
     return db.lines(o.id).filter(l => l.state !== 'met' && !l.proof && !why.has(reasonKey(l.text))).map(l => ({ outcome: o.id, line: l.line, text: String(l.text ?? '').split('\n')[0] }));
   });
+}
+
+// The old proofs that still need an agent (`proof audit --judged-numbers`): one number, read only, over the open outcomes' lines that are
+// open, waiting or met and have a proof. The rules read the proof's shape, never the words of a line. A line counts once, in the first part it fits.
+//   still:     an agent still reads it (code does not: byCode) and it is judged-text with a number target, or a typed source with no
+//              selector (`read` of a web page, file or command; `query` of a GitHub or board query), and the outcome lists no exception for it.
+//              An exception is the line's reason (the outcome's reasons) when it names the proof's source type or its selector field.
+//   converted: code reads it (byCode), but no check-in its command made (read with no `saw`, while the line's method is the command)
+//              equals the last check-in the agent made (read with a `saw`).
+//   judged:    a judged-text proof that stays (not counted above) with no `measure`, the plain words that name its evidence.
+const SELECTOR = { 'web-page': 'read', file: 'read', command: 'read', 'github-query': 'query', 'board-query': 'query' };
+const names = (reason, p) => [p.source.type, SELECTOR[p.source.type]].filter(Boolean).some(w => new RegExp(`(?<![\\w-])${w}(?![\\w-])`, 'i').test(reason));
+const blank = v => typeof v !== 'string' || !v.trim();
+export function judgedNumbers(db, { parentJob = 'review' } = {}) {
+  const n = { still: 0, converted: 0, judged: 0 };
+  for (const o of openOutcomes(db, { parentJob })) {
+    const why = reasonsOf(db, o.id);
+    for (const l of db.lines(o.id)) {
+      const p = l.proof;
+      if (!p || !['open', 'wait', 'met'].includes(l.state) || !p.source) continue;
+      const type = p.source.type, numeric = p.target !== null && typeof p.target === 'object';
+      if (byCode(p)) {
+        const reads = db.checkIns(o.id, l.line).filter(c => c.unread !== true && typeof c.skipped !== 'string' && c.value != null);
+        const agent = reads.filter(c => c.saw).at(-1), code = lookMethod(db, o.id, l) === p.source.command ? reads.filter(c => !c.saw).at(-1) : null;
+        if (!code || (agent && String(agent.value) !== String(code.value))) n.converted++;
+        continue;
+      }
+      const reason = why.get(reasonKey(l.text)) ?? '';
+      const excepted = reason && names(reason, p);
+      if (!excepted && ((type === 'judged-text' && numeric) || (type in SELECTOR && blank(p.source[SELECTOR[type]])))) n.still++;
+      else if (type === 'judged-text' && blank(p.measure)) n.judged++;
+    }
+  }
+  return { ...n, total: n.still + n.converted + n.judged };
 }
 
 // One line for each fault (outcome, line, fault, fix), then one line for each bare line (`open`, outcome, line, title, fix), then the
