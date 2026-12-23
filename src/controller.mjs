@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { schedule, hereFirst, workingRuns, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
-import { PLACE, HERE } from '../adapters/agent/remote.mjs';
+import { PLACE, HERE, STAYS } from '../adapters/agent/remote.mjs';
 import { noteVersions, runnerVersion } from '../adapters/agent/here.mjs';
 import { macSeen, signedInSeen } from './seen-build.mjs';
 import { cellGone, leaveFar, isAway } from '../adapters/agent/cells.mjs';
@@ -1046,7 +1046,16 @@ export function createController(db, cfg) {
   function mayGo(r, held, dead) {
     if (r.job === FILING_JOB || r.job === REPORT_JOB || r.job === PROOF_JOB || !resumesIntoWork(db, r, held)) return true;
     const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
-    if (!why) return fits(db, heated(inMode('live')), r.ticket, { alone: held?.output?.kind === 'transient' });
+    if (!why) {
+      // The same free places as the start pass, made fresh for this ask: a ready ticket with no place uses no slot here either, and this
+      // run is asked for the place it holds (the other machine, or here).
+      const far = adapters.agent?.remoteSlots ?? null, place = db.kv(`${PLACE}${r.id}`);
+      const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farWas, caps: caps(), longestOf: t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs) });
+      // Only a run with a place it keeps is asked for it: one placed on the other machine, one that stays here. Any other run is asked by
+      // localCell, which says on the board why it waits for a local cell.
+      const holds = new Map([[r.ticket, place === 'remote' ? 'remote' : place === STAYS && db.kv(`${HERE}${r.ticket}`) === null ? 'local' : undefined]]);
+      return fits(db, { ...heated(inMode('live')), seat, holds }, r.ticket, { alone: held?.output?.kind === 'transient' });
+    }
     if (held || db.children(r.ticket).length > 0) return true;
     if (why.code === 'nojob' || why.code === 'tworepos' || why.code === 'gate') dead?.set(r.id, [r.ticket, why.text]);
     return false;
