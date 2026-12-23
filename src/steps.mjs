@@ -680,12 +680,17 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
         choices: [{ label: 'Review again', description: 'One more review run. No ticket is filed until it names one.' }], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);
       return { verdict: 'ask', keepOpen: true };
     }
+    // A review that says more with no ticket is asked once for them before the engine files a bare one (OSS-4227 was filed empty
+    // after a review's tickets were lost, 2026-12-23).
+    if (redo && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
+      throw reask('the review said more with no ticket', `Your verdict is "more" but you named no ticket. Send the whole RESULT line again with every ticket of your plan in "tickets": each one with a title and a body that names the work.`);
     // A line an open child already serves gets no second ticket: its work is on the way. With every unmet line served, the review
     // waits for that work (OSS-2399 filed a fresh ticket for lines whose tickets were still running, 2026-12-12).
     const busy = new Set(db.children(ticket.id).filter(k => k.kind !== 'gate' && !['done', 'stopped'].includes(k.stage)).flatMap(k => [k.line].flat()));
     const todo = untried(db, ticket.id, run, unmet.filter(l => !busy.has(l.line)));
     if (!todo.length) return { verdict: 'more', made: [], keepOpen: true };
-    r = { ...r, tickets: todo.map(l => lineTicket(l, lastRepoOf(db, ticket.id, l.line, rules.repos))) };
+    r = { ...r, tickets: todo.map(l => lineTicket(l, lastRepoOf(db, ticket.id, l.line, rules.repos), String(r.result ?? '').slice(0, 600),
+      db.children(ticket.id).filter(k => k.stage === 'done' && k.kind !== 'gate' && [k.line].flat().includes(l.line)).map(k => k.id))) };
   }
   const made = db.entries(ticket.id, 'made').some(e => e.key.startsWith(`made:${run}:`));
   // The owner refused more rounds: write no ticket, and end the run done so the outcome does not start the review again.
@@ -887,8 +892,9 @@ function untried(db, outcome, run, lines) {
 }
 
 // The ticket the engine files for a Done-when line the review found not met, from the review's own value and evidence for it.
-const lineTicket = (l, repo = null) => ({ title: `Make this true: ${l.text}`.slice(0, 200), line: l.line, auto: true, ...(repo ? { repo } : {}),
-  body: [`The outcome review found this Done-when line not met.`, l.value != null ? `Measured: ${l.value}` : null, l.evidence ? `Evidence: ${l.evidence}` : null, '', 'Done when', `- ${l.text}`].filter(x => x !== null).join('\n') });
+const lineTicket = (l, repo = null, said = '', done = []) => ({ title: `Make this true: ${l.text}`.slice(0, 200), line: l.line, auto: true, ...(repo ? { repo } : {}),
+  body: [`The outcome review found this Done-when line not met.`, l.value != null ? `Measured: ${l.value}` : null, l.evidence ? `Evidence: ${l.evidence}` : null,
+    said ? `The review said: ${said}` : null, done.length ? `Done tickets under this line: ${done.join(', ')}` : null, '', 'Done when', `- ${l.text}`].filter(x => x !== null).join('\n') });
 
 // A wait files no work and ends the run; the router holds the outcome until its next look (src/watch.mjs). A wait round writes no
 // `made` entry, so it never counts toward the review-round cap. Lines still at wait at their date ask the owner, once for the outcome.
