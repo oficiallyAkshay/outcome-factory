@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { commitOnMain } from '../adapters/agent/worktree.mjs';
 
-const ID = ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Ada', '-c', 'user.email=ada@example.invalid'];
+const ID = ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Ada', '-c', 'user.email=noreply@ada.invalid'];
 const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? [...ID, ...args] : args, { ...o, encoding: 'utf8' });
 
 // A remote with main; a branch of/T-1 that holds one commit and a merge of main, pushed (the branch GitHub cannot rebase).
@@ -39,7 +39,7 @@ test('a branch with a merge commit becomes one commit on the newest main with th
   assert.equal(git(work, 'rev-list', '--count', 'origin/main..HEAD'), '1');
   assert.equal(git(work, 'rev-parse', 'HEAD~1'), git(work, 'rev-parse', 'origin/main'));
   assert.equal(git(work, 'rev-parse', 'HEAD^{tree}'), git(work, 'rev-parse', `${head}^{tree}`));
-  assert.equal(git(work, 'log', '-1', '--format=%s|%an|%ae'), 'Add the thing|Ada|ada@example.invalid');
+  assert.equal(git(work, 'log', '-1', '--format=%s|%an|%ae'), 'Add the thing|Ada|noreply@ada.invalid');
   git(work, 'fetch', '-q', 'origin');
   assert.equal(git(work, 'rev-parse', 'origin/of/T-1'), git(work, 'rev-parse', 'HEAD'));
 });
