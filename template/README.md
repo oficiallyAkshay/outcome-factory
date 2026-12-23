@@ -160,6 +160,7 @@ says `kind: "gate"`.
 | `agent.cmd` | Any other agent CLI: the command to run. A custom `cmd` also needs `agent.args` and `agent.output`; without them it keeps the preset's arguments. |
 | `agent.args` | The arguments of `agent.cmd`. The prompt goes in on standard input. |
 | `agent.output` | What the CLI prints: `text`, or `stream-json` (the claude-code stream). |
+| `agent.denyServers` | A list of tool server names the agent jobs do not start. Only those names are left out; every other server still starts. |
 | `agent.branchPrefix` | The prefix of each ticket's branch. Default `of/`: ticket `ABC-12` builds on `of/ABC-12`. |
 | `agent.base` | The branch each run starts from, fetched fresh. Default: the remote's default branch. `HEAD` keeps the local checkout. |
 | `agent.remote` | The remote to fetch from. Default `origin`. |
@@ -195,6 +196,7 @@ says `kind: "gate"`.
 | `onConflict` | For `wait`: the id of an earlier `agent` step to send back to when the pull request conflicts or its checks fail. |
 | `maxRedo` | How many times `onFail` or `onConflict` may send the run back for failed checks or a refused push (0 to 10). Past it, the run fails. A conflict with main has 3 resolve rounds of its own, apart from this count; past them the build goes back once more to rebase, and then an engine fix ticket is filed. Without `onFail` or `onConflict`, a refused push or a conflict ends the run as failed. |
 | `model`, `maxTurns`, `permissionMode` | For `agent`: override the config's value for this step. |
+| `denyServers` | For `agent`: a list of tool server names this step does not start. Overrides `agent.denyServers`. |
 | `silent` | For `agent`: seconds without output before the step fails. |
 | `promptBudget` | For `agent`: the most characters of input to send; the largest inputs are cut first. The earlier step outputs are not counted and are never cut. |
 | `session` | For `agent`: the id of an earlier agent step of the run. This step goes on in that step's session, with its context. |

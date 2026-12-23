@@ -195,12 +195,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     return true;
   }
 
-  function argv({ maxTurns, permissionMode, model, resume }) {
+  function argv({ maxTurns, permissionMode, model, resume, denyServers }) {
     const a = [...spec.args];
     if (resume && spec.resume) a.push(spec.resume, String(resume));
     if (model && spec.model) a.push(spec.model, String(model));
     if (maxTurns && spec.maxTurns) a.push(spec.maxTurns, String(maxTurns));
     if (permissionMode && spec.permissionMode) a.push(spec.permissionMode, permissionMode);
+    // Tool servers to leave out, by name. Denied by name only (never the strict mode, which drops every other server and login connector).
+    const names = (Array.isArray(denyServers) ? denyServers : []).filter(n => typeof n === 'string' && n.trim());
+    if (names.length && spec.settings) a.push(spec.settings, JSON.stringify({ deniedMcpServers: names.map(serverName => ({ serverName })) }));
     return a;
   }
 
@@ -215,7 +218,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const text = await remoteCall({ cmd: far.cmd, cwd: away.cwd ?? dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: far.steps, signal, onNote: onAct });
       return { text, raw: text };
     }
-    const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model, resume });
+    const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model, resume, denyServers: set('denyServers') });
     let raw;
     // Claude exits 1 on a stopped run (max turns, for one) and says why in its result line on stdout, not stderr.
     // An account may run the CLI through its own launcher (cswap run <n> --), which starts `claude` itself.
