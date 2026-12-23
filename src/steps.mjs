@@ -99,6 +99,7 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
 
 const REPORT_ROOM = 30_000; // characters of the children's reports a review reads, in all
 const MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60, MERGE_SOON_MS = 60_000;
+const CANCEL_RERUNS = 3; // reruns of one cancelled run before its cancelled checks count as failed
 
 export function builtins(adapters, rules = {}) {
   const hub = ticket => adapters.githubFor?.(ticket) ?? adapters.github;
@@ -226,6 +227,8 @@ export function builtins(adapters, rules = {}) {
       const judge = finishedLines(db, ticket);
       // The merged fixes of this watch's findings: a look says for each one it sees again whether its state holds the fix (holdsFix).
       const fixes = db.findings(ticket.id).filter(f => f.state === 'fixed' && f.fixedIn).map(f => ({ fingerprint: f.fingerprint, ticket: f.fix, fixedIn: f.fixedIn }));
+      // A fixed finding with no `fixedIn` has no fix that anything holds: the proof counts it as a problem, never as fixed.
+      const unfixed = db.findings(ticket.id).filter(f => f.state === 'fixed' && !f.fixedIn).map(f => ({ fingerprint: f.fingerprint, ticket: f.fix ?? null }));
       // A child whose report says Gate FAIL with findings nobody asked: the apply step asks or files them (src/build-findings.mjs).
       const unaskedOf = t => { const f = t.kind === 'gate' ? [] : unaskedFindings(db, t.id); return f.length ? { unasked: f.map(x => x.title || x.key) } : {}; };
       // A child's last pull request and the kind it was marked with, so the review can check the kind against the change.
@@ -236,7 +239,7 @@ export function builtins(adapters, rules = {}) {
       // `created` is when the child was made (the stored creation time, never a later sync): a rule that counts days from a ticket reads it.
       return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, created: iso(t.created), line: t.line ?? null, ...(t.tie ? { tie: t.tie } : {}), blockers: t.blockers, ...pulled(t), ...reported(t), ...unaskedOf(t) })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : []),
-        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(judge.length ? { judge } : {}), ...(fixes.length ? { fixes } : {}), ...(answers.length ? { answers } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
+        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(judge.length ? { judge } : {}), ...(fixes.length ? { fixes } : {}), ...(unfixed.length ? { problems: unfixed.map(u => `${u.fingerprint} is fixed with no fixedIn${u.ticket ? ` (fix ${u.ticket})` : ''}: no merged change holds it`) } : {}), ...(answers.length ? { answers } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
     }),
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
     // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
@@ -283,14 +286,15 @@ export function builtins(adapters, rules = {}) {
       if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
       if (conflicting) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
-      // A cancelled check (a lost runner, a newer push) runs again once per run before it counts as failed.
-      // The rerun is recorded after the call succeeds, so a failed call leaves the one rerun unspent.
+      // A cancelled check (a lost runner, a newer push) runs again up to CANCEL_RERUNS times per run before it counts as failed:
+      // a cancel again after the first rerun is no fault of the branch, and the fix rounds cannot cure it (OSS-4325).
+      // Each rerun is recorded after the call succeeds, so a failed call leaves it unspent.
       let again = false;
       for (const url of checks.cancelled) {
-        const key = `rerun:${run}:${url}`;
-        if (db.entrySeq(key)) continue;
+        const base = `rerun:${run}:${url}`, spent = [base, ...Array.from({ length: CANCEL_RERUNS - 1 }, (_, i) => `${base}:${i + 2}`)].filter(k => db.entrySeq(k)).length;
+        if (spent >= CANCEL_RERUNS) continue;
         await hub(ticket).rerun(url);
-        db.addEntry({ ticket: ticket.id, kind: 'finding', body: { rerun: url }, key });
+        db.addEntry({ ticket: ticket.id, kind: 'finding', body: { rerun: url }, key: spent ? `${base}:${spent + 1}` : base });
         again = true;
       }
       if (again) { ctx.said.on = 'checks'; return false; }

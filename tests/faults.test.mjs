@@ -186,6 +186,13 @@ test('a step that started the limit many times and is done is no loop: the run m
   assert.deepEqual(events().map(e => e.properties.kind), ['loop'], 'the same count on an open step is a loop');
 });
 
+test('a tracker rate-limit wait is no connect fault, however many calls in a row it holds', () => {
+  const { faults, events } = launch({ now: () => 10 ** 9 });
+  const e = Object.assign(ours('adapters/tracker/core.mjs', 133, 'limited'), { retryAt: 10 ** 9 + 60_000, tracker: 'linear', message: 'linear: rate limit, retry at 2026-12-22T00:00:00.000Z' });
+  assert.equal(faults.connect('linear', 99, e), null);
+  assert.equal(events().length, 0);
+});
+
 test('an uncaught report names the class and the Node code of the error from fixed lists, never its message', async () => {
   const { faults, events } = launch();
   const e = Object.assign(ours('src/api.mjs', 135, 'send'), { name: 'Error', code: 'ERR_STREAM_WRITE_AFTER_END' });

@@ -117,7 +117,7 @@ test('base-guard: a pull request behind main is brought up to date, then merged 
   const gate = { pending: { __typename: 'CheckRun', name: 'gate', status: 'IN_PROGRESS' }, green: { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' } };
   const { g, calls } = adapter(engine, line => {
     const head = tip('refs/heads/of/T-1');
-    if (line.includes('pr update-branch')) { // what GitHub does: merge the base into the head branch
+    if (line.includes('/update-branch')) { // what GitHub does: merge the base into the head branch
       git(host, 'fetch', '-q', 'origin');
       git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
       git(host, 'merge', '-q', '--no-edit', 'origin/main');
@@ -167,7 +167,7 @@ for (const times of [2, 3]) test(`base-guard: a pull request that fell behind ma
   const green = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' };
   const { g, calls } = adapter(engine, line => {
     const head = tip('refs/heads/of/T-1');
-    if (line.includes('pr update-branch')) {
+    if (line.includes('/update-branch')) {
       git(host, 'fetch', '-q', 'origin');
       git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
       git(host, 'merge', '-q', '--no-edit', 'origin/main');
@@ -193,7 +193,7 @@ for (const times of [2, 3]) test(`base-guard: a pull request that fell behind ma
   const head = tip('refs/heads/of/T-1');
   assert.equal(git(engine, 'rev-parse', 'refs/heads/of/T-1').trim(), pushed, 'the engine still holds its own push');
   assert.equal(git(host, 'rev-list', '--merges', '--count', `${pushed}..${head}`).trim(), String(times), 'that many merges of main sit on the push');
-  assert.equal(calls.filter(c => c.includes('pr update-branch')).length, times);
+  assert.equal(calls.filter(c => c.includes('/update-branch')).length, times);
   assert.equal(await wait(ctx), false, 'green: merged now, the next look sees it');
   const merge = calls.find(c => c.includes('pr merge'));
   assert.ok(merge?.includes(`--match-head-commit ${head}`), merge);
@@ -287,8 +287,8 @@ test('base-guard: where only rebase merges are allowed, a pull request behind ma
   const green = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' };
   const { g, calls } = adapter(engine, line => {
     const head = tip('refs/heads/of/T-1');
-    if (line.includes('pr update-branch')) {
-      if (!line.includes('--rebase')) throw new Error('a merge update: GitHub could not rebase-merge this branch');
+    if (line.includes('/update-branch')) {
+      if (!line.includes('update_method=rebase')) throw new Error('a merge update: GitHub could not rebase-merge this branch');
       git(host, 'fetch', '-q', 'origin');
       git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
       git(host, 'rebase', '-q', 'origin/main');

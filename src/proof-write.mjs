@@ -6,6 +6,17 @@ import { proofFaults, faultText, loosenings } from './proof-typed.mjs';
 // Each fault of proofs ([{ line, proof }], line the 1-based number or the key of a line), one sentence each: a line that is not one of
 // `lines` ([{ line, key }], or a count), a line given twice, and each fault proofFaults names. machines: the engine's settings
 // (filing.machines), the machines a proof may be read on. repos: the keys of adapters.repos, the bare repository names a GitHub source may name.
+// A judged question that only repeats the line's title (with or without a wrapper such as "Is this line true now: <title>?") proves
+// little: a yes restates the title. It must ask for something the title does not say, built from the line's detail.
+const WRAP = new Set(['is', 'this', 'line', 'true', 'now', 'it', 'that', 'the', 'a', 'still', 'does', 'hold', 'currently', 'are', 'was', 'done', 'met', 'yes', 'or', 'no']);
+const words = s => String(s ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+export function titleOnlyQuestion(question, title) {
+  const t = words(title).join(' '), q = words(question);
+  if (!t || !q.length) return false;
+  const rest = ` ${q.join(' ')} `.replace(` ${t} `, ' ').trim().split(' ').filter(w => w && !WRAP.has(w));
+  return ` ${q.join(' ')} `.includes(` ${t} `) && rest.length === 0;
+}
+
 export function proofsFaults(proofs, lines, { machines, repos } = {}) {
   const have = typeof lines === 'number' ? Array.from({ length: lines }, (_, i) => ({ line: i + 1 })) : lines ?? [];
   if (proofs === undefined) return [];
@@ -18,6 +29,7 @@ export function proofsFaults(proofs, lines, { machines, repos } = {}) {
     seen.add(l.line);
     const f = proofFaults(p.proof, { machines: machines?.length ? machines : undefined, repos }); // no list set: any named machine
     if (f.length) out.push(`${at}: line ${l.line} proof is refused: ${faultText(f)}`);
+    else if (p.proof?.source?.type === 'judged-text' && titleOnlyQuestion(p.proof.source.question, l.text)) out.push(`${at}: line ${l.line} proof is refused: the question only repeats the line title; ask for what the line's detail names, with a source that reaches it`);
   });
   return out;
 }

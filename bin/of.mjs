@@ -10,7 +10,7 @@ import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { sweepCodePictures } from '../src/pictures.mjs';
-import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
+import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos, canaryTarget } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
 import { createController, verdictFiles } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
@@ -21,7 +21,7 @@ import { railwayCells } from '../adapters/agent/railway.mjs';
 import { opReader } from '../src/secrets.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
-import { runCanary, runLiveCanary, canaryAfterUpdate, canaryLines } from '../src/proof-canary.mjs';
+import { runCanary, runLiveCanary, canaryAfterUpdate, canaryLines, lastCanary } from '../src/proof-canary.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
@@ -36,7 +36,7 @@ import { reportsMissing } from '../src/report.mjs';
 import { syncInstructions, flagText } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec, runTree } from '../adapters/exec.mjs';
-import { checkBrowser } from '../src/signed-in-browser.mjs';
+import { checkBrowser, reapBrowser } from '../src/signed-in-browser.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { fileOffTracker } from '../src/off-tracker.mjs';
 import { checkReleases, RELEASE_READ_MINUTES } from '../src/release-wait.mjs';
@@ -347,7 +347,7 @@ const commands = {
     const beat = () => sched.timeout(async () => { try { await loop(); } finally { beat(); } }, pullSeconds(o.every, b.cfg, b.adapters?.tracker) * 1000);
     beat();
     let restarting = false; // a stop sets it too: an update that ends while the engine stops never starts a new engine
-    const stop = () => (restarting = true, markStopping(), stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) }));
+    const stop = () => (restarting = true, markStopping(), stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), endBrowser: () => reapBrowser(b.cfg.adapters?.agent?.browser, { force: true }), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) }));
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
@@ -403,11 +403,15 @@ const commands = {
     }));
     const pollEvery = b.cfg.githubPollSeconds ?? SCHEMAS.config.properties.githubPollSeconds.default;
     if (pollEvery > 0) sched.interval(pollOne, pollEvery * 1000).unref();
-    // "proofCanary": the live proof canary runs once after each update, a minute after start.
-    const canary = b.cfg.proofCanary;
-    const canaryName = canary && Object.entries(b.cfg.adapters?.repos ?? {}).find(([, r]) => r?.github === canary.repo)?.[0];
-    if (canary && !canaryName) console.error(`proof canary: ${canary.repo} is not in adapters.repos`);
-    if (canaryName) setTimeout(() => canaryAfterUpdate(b.db, canary, VERSION, { api: servingApi, repoName: canaryName, log: m => console.log(new Date().toISOString(), m) }).catch(e => console.error(`proof canary: ${e.message}`)), 60_000).unref();
+    // The live proof canary runs once after each update, a minute after start: "proofCanary" names its repository, or a repository
+    // of adapters.repos is marked "canary": true. With neither, the start log says it is off.
+    const target = canaryTarget(b.cfg);
+    if (!target) console.log(new Date().toISOString(), 'proof canary: off (no repository in adapters.repos is marked "canary": true, and the config has no proofCanary)');
+    else if (!target.name) console.error(`proof canary: ${target.canary.repo} is not in adapters.repos`);
+    else {
+      console.log(new Date().toISOString(), `proof canary: scheduled for ${target.canary.repo} a minute after start`);
+      setTimeout(() => canaryAfterUpdate(b.db, target.canary, VERSION, { api: servingApi, repoName: target.name, log: m => console.log(new Date().toISOString(), m) }).catch(e => console.error(`proof canary: ${e.message}`)), Number(process.env.OF_CANARY_DELAY_MS) || 60_000).unref();
+    }
     const due = periodic({
       update: { hours: () => updateHours(b.cfg.update), first: 60_000, run: work.track('update', check) },
       learn: { hours: () => (b.adapters.agent?.complete ? b.cfg.learn.everyHours ?? 0 : 0), run: work.track('learn', learnOne) },
@@ -427,6 +431,7 @@ const commands = {
     // The memory of each part with the number of running jobs, every 5 minutes (src/memory-log.mjs).
     const memoryLog = () => { try { logMemory(logFile(b.cfg.db), reading(readMemory({ serve: process.pid }))); } catch (e) { console.error(`memory log: ${e.message}`); } };
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
+    sched.interval(() => { try { reapBrowser(b.cfg.adapters?.agent?.browser); } catch (e) { console.error(`browser: ${e.message}`); } }, 60_000).unref(); // the browser the engine started, once no run has used it for a while
     sched.interval(() => watchTick(b.db, b.cfg.policy.recheck), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
     sched.interval(() => { try { faults.watch(b.db, b.cfg).catch(() => {}); } catch (e) { console.error(`fault watch: ${e.message}`); } }, 60_000).unref(); // loop, stuck run, idle engine
     sched.own(watchConfig(o.config, next => { // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
@@ -646,6 +651,12 @@ const commands = {
       return;
     }
     if (sub === 'canary') {
+      if (!o.repo?.[0]) {
+        // With no repository: the last run after an update (a pass too), or that none has run.
+        const db = open(loadConfig(o.config).db), last = lastCanary(db);
+        db.close();
+        console.log(last ? `last run after the update to ${last.version} at ${last.at}: ${last.ok ? 'pass' : 'fail'}${last.results.map(r => `\n${r.result}\t${r.name}`).join('')}${last.error ? `\n${last.error}` : ''}` : 'no canary has run after an update yet');
+      }
       if (!o.repo?.[0]) return console.log('usage: proof canary --repo <owner/name of a private throwaway repository> [--live [--stream <id>]]');
       const log = m => console.log(m);
       let results;
