@@ -128,7 +128,7 @@ export async function visibilities(slugs, { run = exec, guard = shared, timeout 
   return seen;
 }
 
-const BILLING = /account payments have failed|spending limit/i;
+const BILLING = /account payments have failed|spending limit|actions budget|budget is preventing/i;
 const TIME_LIMIT = /exceeded the maximum execution time/i;
 const HANG_HINT = 'The job was stopped at its time limit, so it has no log: a test or command in it never ends (an open timer, handle or child process, or a wait on a state that never comes). Find what your change added that can hang, make it end, and run each test file by path.';
 // The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).
@@ -710,7 +710,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
         const id = sum.failing.includes(c.name ?? c.context) && checkRunId(c.detailsUrl);
         const notes = id ? await json('api', `${api}/check-runs/${id}/annotations`) : [];
         const refusal = (notes ?? []).find(a => BILLING.test(a.message));
-        if (refusal) throw Object.assign(new Error(`GitHub refused to run ${c.name}: ${refusal.message}`), { kind: 'billing' });
+        if (refusal) throw Object.assign(new Error(`GitHub refused to run ${c.name}: ${refusal.message}`), { kind: 'billing', budget: true });
       }
       return sum;
     },
