@@ -10,7 +10,7 @@ function closeApi(api, ms = 5000) {
   });
 }
 
-export async function stopEngine({ sched, api, ctl, db, release, drain, supervised, err = console.error, exit, hardMs = 60_000 }) {
+export async function stopEngine({ sched, api, ctl, db, release, drain, endBrowser, supervised, err = console.error, exit, hardMs = 60_000 }) {
   const hard = setTimeout(() => { err('stop timed out; exiting'); try { release(); } catch {} exit(supervised ? 75 : 1); }, hardMs);
   hard.unref?.();
   let code = 0;
@@ -19,6 +19,7 @@ export async function stopEngine({ sched, api, ctl, db, release, drain, supervis
     api.close();
     await ctl.shutdown();
     await drain?.();
+    try { endBrowser?.(); } catch {} // the browser the engine started goes with it; an update restart (restartEngine) hands jobs over and keeps it
     db.close();
   } catch (e) {
     err(`stop failed: ${e.message}`);
