@@ -365,6 +365,7 @@ export function agentDone(db, r) {
 // alone: only the running work counts, no ready ticket competes. A run held by a machine-wide fault stops every start (the controller's
 // outage), so the ready tickets ranked above it could never take the slot it was refused: its retry waited for ever (live,
 // 2026-12-19: a git fetch fault held a build, and the engine started nothing for 45 minutes).
+// L.seat and L.holds give the free places and the place the waiting run holds (planState).
 export function fits(db, L, ticket, { alone = false } = {}) {
   return planState(db, L, { resuming: new Set([ticket]), alone }).picks.some(p => p.ticket.id === ticket);
 }
@@ -489,7 +490,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   const off = L.off ?? new Set();
-  let room = shared ? L.total - Object.values(off.size ? usage(db, L, B, running.filter(r => !off.has(r.ticket))) : used).reduce((n, x) => n + x, 0) : Infinity;
+  let room = shared ? L.total + (L.spare ?? 0) - Object.values(off.size ? usage(db, L, B, running.filter(r => !off.has(r.ticket))) : used).reduce((n, x) => n + x, 0) : Infinity;
   let extra = shared ? L.extra ?? 0 : 0;
   const picks = [], taken = new Set(), passed = new Map();
   // An Urgent ticket takes a free slot of its lane in the first pass, before any lane's minimum.
@@ -497,7 +498,10 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     const at = B.route(t);
     const away = off.has(t.id), over = !away && room <= 0;
     if ((over && extra <= 0) || taken.has(t.id) || passed.has(t.id) || !below(at, t)) continue;
-    const where = seat && !away && !inc.has(t.id) && !(fresh && seat.far(t)) ? seat(t, over) : 'any';
+    // A waiting run that goes on (L.holds: ticket -> 'remote' | 'local') is asked for the place it holds: a run placed on the
+    // other machine needs a slot there, one that stays here needs one here.
+    const held1 = inc.has(t.id) ? L.holds?.get(t.id) : undefined;
+    const where = !seat || away || (fresh && seat.far(t)) ? 'any' : inc.has(t.id) ? (held1 ? seat.hold(held1, over) : 'any') : seat(t, over);
     if (!where) { passed.set(t.id, !!seat.far(t)); continue; }
     picks.push({ ticket: t, lane: at, ...(over && { over }) }); used[at]++; taken.add(t.id);
     if (over) extra--; else if (!away && where !== 'burst') room--; // a burst cell is on Railway: it takes no slot of the total

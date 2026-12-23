@@ -1,0 +1,1 @@
+A build that waits to go on takes a free slot on the other machine when the tickets ahead of it cannot: the check that lets a waiting run go on now skips a ready ticket that has no free place, as the start pass does, and asks the run for the place it holds.
