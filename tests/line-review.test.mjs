@@ -59,7 +59,7 @@ test('a met finished line is ticked, the other line is not judged, and the outco
 
 test('a finished line not met gets a new ticket tied to that line only', async () => {
   const { db, c } = world(() => ({ status: 'done', result: 'line 1 is short', verdict: 'more', lines: [{ line: 1, result: 'not met', value: 'no', evidence: 'none' }] }));
-  await c.tick(); await c.settle();
+  for (let i = 0; i < 4; i++) { await c.tick(); await c.settle(); } // the review is asked once for its tickets first (OSS-4236)
   const fresh = db.children('G').filter(k => !['A', 'B'].includes(k.id));
   assert.equal(fresh.length, 1);
   assert.equal(fresh[0].line, 1);

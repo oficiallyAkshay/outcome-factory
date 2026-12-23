@@ -79,3 +79,12 @@ export function browserCause({ text = '', body = '', evidence = null } = {}) {
   const all = [text, body, ...[].concat(evidence ?? [])].map(String).join('\n').replace(/\s+/g, ' ');
   return REASON.exec(all)?.[0].toLowerCase() ?? null;
 }
+
+// A blocked answer from a run on another machine that is about a missing signed-in browser or a sign-in page: the engine runs the
+// step again on its own machine and asks nobody. Any other blocked answer is a question as before.
+const MISSING = /signed[- ]in (chrome|browser|profile)|sign-?in page|OF_BROWSER_(CDP|ERROR)|browser[^.]{0,40}(is |was )?not (set up|available|attached)|no browser (is )?(set up|available)/i;
+export function needsEngineBrowser(r = {}) {
+  if (r.status !== 'blocked') return false;
+  const all = [r.result, r.body, r.suggestion, ...[].concat(r.evidence ?? [])].map(x => (typeof x === 'string' ? x : JSON.stringify(x ?? ''))).join('\n');
+  return browserCause({ text: all }) !== null || MISSING.test(all.replace(/\s+/g, ' '));
+}

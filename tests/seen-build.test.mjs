@@ -16,7 +16,8 @@ import { parseResult } from '../adapters/agent/result.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { placeOf } from '../adapters/agent/cells.mjs';
 import { burstOk } from '../src/place.mjs';
-import { seenChange, seenFiles, hasMock, macSeen } from '../src/seen-build.mjs';
+import { diagnose } from '../src/diagnose.mjs';
+import { seenChange, seenAsk, seenFiles, hasMock, macSeen } from '../src/seen-build.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'open', kind: 'code', run: 'github.pr.open' }] };
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000280000001e0', 'hex'); // 640 x 480
@@ -41,21 +42,33 @@ function build(outs, { files = ['site/index.html'], texts = {}, lines, burst, bo
 
 const SHOT = [{ label: 'Board', image: 'board.png', shows: 'screen' }];
 
-test('a seen build with no images is sent back once, then the run ends blocked', async () => {
+test('a seen build with no images is sent back until its tries are used, then the run ends as an engine fault', async () => {
   const { go, calls, bodies, db } = build([{ status: 'done', result: 'Built.' }]);
   const res = await go();
-  assert.equal(calls(), 2, 'sent back once');
-  const back = db.entries('ABC-1', 'instruction').find(x => x.key.startsWith('seen-build:'));
-  assert.match(back.body.text, /no screenshots of the built app \("images"\)/);
+  assert.equal(calls(), 4, 'sent back three times');
+  const sent = db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('seen-build:'));
+  assert.match(sent[0].body.text, /no screenshots of the built app \("images"\)/);
+  assert.match(sent[2].body.text, /new try with one job/);
+  assert.equal(sent[2].body.session, '', 'the last try is fresh');
   assert.equal(res.state, 'failed');
-  assert.match(res.error, /^blocked: the build changes something the owner sees and ended without images/);
+  assert.match(res.error, /^blocked: the build changes something the owner sees and ended without its pictures/);
+  assert.equal(diagnose(db, { ticket: 'ABC-1', run: 'ABC-1#1', sid: 'build/make', error: res.error, kind: res.kind }).where, 'engine', 'an engine fix ticket, no question');
   assert.equal(bodies.length, 0, 'no pull request opens');
+});
+
+test('a build that forgets its pictures twice and then gives them ends done with no question', async () => {
+  const { go, calls, db, bodies } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', images: SHOT }]);
+  const res = await go();
+  assert.equal(res.state, 'done', res.error);
+  assert.equal(calls(), 3);
+  assert.equal(db.openQuestion('ABC-1'), null);
+  assert.equal(bodies.length, 1);
 });
 
 test('a build that says "seen": true needs images even when its diff touches no screen', async () => {
   const { go, calls } = build([{ status: 'done', result: 'Built.', seen: true }], { files: ['src/count.mjs'] });
   const res = await go();
-  assert.equal(calls(), 2);
+  assert.equal(calls(), 4);
   assert.equal(res.state, 'failed');
 });
 
@@ -88,7 +101,7 @@ test('an outcome with an approved mock sends back a seen build with images and n
 test('an image the engine cannot read is no image', async () => {
   const { go, calls } = build([{ status: 'done', result: 'Built.', images: [{ label: 'Board', image: 'gone.png' }] }]);
   assert.equal((await go()).state, 'failed');
-  assert.equal(calls(), 2);
+  assert.equal(calls(), 4);
 });
 
 test('a build that changes nothing seen needs no images', async () => {
@@ -165,11 +178,11 @@ test('a branch that adds a Swift data reader and its comparison ends done with n
   assert.equal(db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('seen-build:')).length, 0);
 });
 
-test('a branch that changes a Swift view with no pictures goes back once, naming the file, then ends blocked', async () => {
+test('a branch that changes a Swift view with no pictures goes back three times, naming the file, then ends blocked', async () => {
   const files = ['mac/Sources/CountView.swift', 'mac/Sources/LedgerReader.swift'];
   const { go, calls, db } = build([{ status: 'done', result: 'Built.' }], { files, texts: { [files[0]]: VIEW, [files[1]]: READER } });
   const res = await go();
-  assert.equal(calls(), 2, 'sent back once');
+  assert.equal(calls(), 4, "sent back three times");
   const back = db.entries('ABC-1', 'instruction').find(x => x.key.startsWith('seen-build:')).body.text;
   assert.match(back, /These changed files made the engine ask: mac\/Sources\/CountView\.swift\. /);
   assert.doesNotMatch(back, /LedgerReader|"seen": false/, 'a file that draws nothing is not named, and no way out is offered');
@@ -181,7 +194,7 @@ test('"seen": false on a branch that changes a view is refused', async () => {
   const files = ['mac/Sources/CountView.swift'];
   const { go, calls, db } = build([{ status: 'done', result: 'Built.', seen: false, seenWhy: 'Only a data reader changes.' }], { files, texts: { [files[0]]: VIEW } });
   const res = await go();
-  assert.equal(calls(), 2);
+  assert.equal(calls(), 4);
   assert.match(db.entries('ABC-1', 'instruction').find(x => x.key.startsWith('seen-build:')).body.text, /"seen": false is refused: these files draw a view or a window/);
   assert.equal(res.state, 'failed');
   assert.equal(db.entries('ABC-1', 'note').filter(x => x.key.startsWith('seen-why:')).length, 0);
@@ -245,7 +258,7 @@ test('a redo that changes a new app file after the earlier answer is asked about
   const res = await go();
   assert.equal(res.state, 'failed');
   assert.match(res.error, /^blocked: the build changes something the owner sees/);
-  assert.equal(calls(), 3);
+  assert.equal(calls(), 5);
 });
 
 const SETTINGS = 'import SwiftUI\nstruct Settings {\n  var loud = false\n  var quiet = false\n}\nstruct CountView: View {\n  var body: some View { Text("count") }\n}\n';
@@ -264,7 +277,7 @@ test('a changed line inside a view in the same file still asks, and "seen": fals
   const files = ['mac/Sources/Settings.swift'], texts = { [files[0]]: SETTINGS }, lines = { [files[0]]: [4, 7] };
   const { go, calls, db } = build([{ status: 'done', result: 'Built.', seen: false, seenWhy: 'Only a setting.' }], { files, texts, lines });
   const res = await go();
-  assert.equal(calls(), 2);
+  assert.equal(calls(), 4);
   assert.match(db.entries('ABC-1', 'instruction').find(x => x.key.startsWith('seen-build:')).body.text, /"seen": false is refused/);
   assert.equal(res.state, 'failed');
   assert.deepEqual(seenFiles(files, f => texts[f], () => [3]), { draws: [], maybe: files });
@@ -287,9 +300,21 @@ test('a ticket with a line about something seen in the Mac app is not placed on 
   const db = open(':memory:');
   const t = body => ({ id: 'T-1', repo: 'app', job: 'build', body });
   assert.equal(burstOk(db, t('Add a setting.'), remote), true);
-  assert.equal(burstOk(db, t('Add a setting.\nThe Mac app window shows the new toggle.'), remote), false);
+  assert.equal(burstOk(db, t('Add a setting.\nTake a screenshot of the Mac app window with the new toggle.'), remote), false);
   assert.equal(macSeen('Done when: a screenshot of the Mac menu bar shows the count'), true);
   assert.equal(macSeen('Fix the Mac build script.'), false);
+});
+
+test('a ticket that only speaks of a Mac, a screen and a word like shows may take a burst cell; a review is never held', () => {
+  const remote = { repos: ['app'], timeoutMin: 60 };
+  const db = open(':memory:');
+  const t = (body, job = 'build') => ({ id: 'T-1', repo: 'app', job, body });
+  const spec = 'Write a spec for the settings screen of the Mac app.\nThe report shows counts on the Mac and a screen of numbers looks the same.';
+  const report = 'The numbers in the weekly report show on the Mac app screen as totals.';
+  const audit = 'Audit the code. The Mac app view shows what each module does, and the screen looks small.';
+  for (const body of [spec, report, audit]) assert.equal(burstOk(db, t(body), remote), true, body);
+  assert.equal(burstOk(db, t('Photograph the Mac app window and run the Mac app.'), remote), false);
+  assert.equal(burstOk(db, t('Photograph the Mac app window.', 'review'), remote), true, 'a review is not held');
 });
 
 test('the changed lines of a Swift file are read against the base, a deletion included', async () => {
@@ -306,4 +331,13 @@ test('the changed lines of a Swift file are read against the base, a deletion in
   const run = async (cmd, args, o) => (args[0] === 'fetch' ? '' : execFileSync(cmd, cmd === 'git' ? [...ID, ...args] : args, { ...o, encoding: 'utf8' }));
   const g = github({ repo: 'o/r', run, guard: rateGuard(), cwd: work, base: 'main' });
   assert.deepEqual(await g.changedLines({ branch: 'of/T-3', base: 'main' }), { 'S.swift': [2, 4, 5] });
+});
+
+test('a change that only deletes or adds files under .proof or .report never asks for screenshots, and a real screen file still does', () => {
+  const own = ['.proof/dom.html', '.proof/card.png', '.report/page.html', './.proof/x.css'];
+  assert.equal(seenChange({}, own), false);
+  assert.deepEqual(seenFiles(own), { draws: [], maybe: [] });
+  assert.deepEqual(seenAsk({}, own), { ask: false, why: '' });
+  assert.equal(seenChange({}, [...own, 'web/app.css']), true);
+  assert.deepEqual(seenFiles([...own, 'site/index.html']).draws, ['site/index.html']);
 });

@@ -3,6 +3,7 @@
 // its diff touches the repository's web, site or app files that draw (seenFiles below). A done without them goes back once with
 // the reason and the files that made it ask; then the run ends blocked. The images go on the pull request and the ticket, never into the repository.
 import { pictured, unpictured } from './pictures.mjs';
+import { inRunFolder } from './documents.mjs';
 
 // A screen is a page, a view or a style of the web site, the web app or the Mac app. A markup or style file is always one. In the
 // app, a test, a doc, a model and a logic file named below draw nothing. A Swift file draws only when it holds a view or a window
@@ -38,7 +39,7 @@ const linesDraw = (text, lines) => { const w = new Set(lines); for (const hs of 
 export function seenFiles(files, read = () => null, lines = () => null) {
   const draws = [], maybe = [];
   for (const f of Array.isArray(files) ? files : []) {
-    if (!SCREEN.test(f)) continue;
+    if (inRunFolder(f) || !SCREEN.test(f)) continue; // a run's own notes are no screen, added, changed or deleted
     if (MARKUP.test(f) || VIEWS.test(f)) draws.push(f);
     else if (!/\.swift$/i.test(f)) maybe.push(f);
     else {
@@ -52,8 +53,14 @@ export function seenFiles(files, read = () => null, lines = () => null) {
   return { draws, maybe };
 }
 
-// A line of a ticket that asks for a picture of the Mac app: the Mac app (or its window, menu or screen) and a seen word together.
-export const macSeen = text => String(text ?? '').split('\n').some(l => /\bmac\b/i.test(l) && /\b(app|window|menu|menu bar|screen|view|popover)\b/i.test(l) && /\b(see|seen|shows?|screenshots?|pictures?|looks?|appears?|sees)\b/i.test(l));
+// A line of a ticket that must run, build or photograph a Mac app: the Mac app (or its window, menu bar or screen) beside an act word.
+// "Shows" and "looks" are no act: a spec or a report may say them of anything, and a build that changes a Swift screen is sent to a
+// Mac by its own end check (seenMac, src/end-checks.mjs). A review is never held for its text (burstOk, src/place.mjs).
+export const macSeen = text => String(text ?? '').split('\n').some(l => /\bmac(os)? (app|window|menu bar|menu|popover|screen)\b/i.test(l) && /\b(screenshots?|photograph(s|ed)?|pictures? of|launch(es|ed)?|run(s|ning)?|build(s|ing)?|open(s|ed)?)\b/i.test(l));
+
+// A ticket that checks an app while signed in (a sign-in the owner did once, kept only in the engine machine's browser profile): such a
+// line says signed in / sign-in with an app, page, check or browser. The ticket starts here at once, so no remote or burst run is spent to find out.
+export const signedInSeen = text => String(text ?? '').split('\n').some(l => /\bsigned[- ]in\b|\bsign-in\b|\bbehind a (sign-?in|login)\b|\bOF_BROWSER_(CDP|ERROR)\b/i.test(l) && /\b(app|apps|page|pages|screen|browser|check|checks|checking|checked|account|session)\b/i.test(l));
 
 // Does the build show its screens, and which files make it ask? `files`: the paths its branch changes (null when they cannot be
 // read). A build that says "seen": true always shows them. "seen": false with a line of reason in "seenWhy" is taken when no
@@ -95,6 +102,10 @@ export const SEEN_BACK = (lacks, { files = [], refused, mayDecline } = {}) => `Y
   'Send the whole RESULT line again with ' +
   [lacks.includes('images') && '"images":[{"label":"<the screen>","image":"<path of the picture in the worktree>","shows":"screen"}]',
     lacks.includes('mock') && '"mock": one line for each difference from the approved mock, or ["matches"]'].filter(Boolean).join(' and ') + '.';
+
+// The last send-back for pictures: a fresh try of the step that does only this. Past it the run ends as an engine fault, never a question.
+export const SEEN_TRIES = 3, SEEN_ERROR = 'the build changes something the owner sees and ended without its pictures after every send-back';
+export const SEEN_LAST = (lacks, seen) => `This is a new try with one job. The built page is already in your worktree: open it, take the pictures, change no code. ${SEEN_BACK(lacks, seen)}`;
 
 // The lines a pull request body shows the screenshots with: each as a picture when the tracker gave it an address, else by name.
 export const screenLines = screens => screens.length ? ['Screens:', ...screens.map(s => (s.url ? `![${s.label}](${s.url})` : `- ${s.label}${s.name ? ` (${s.name})` : ''}`))] : [];

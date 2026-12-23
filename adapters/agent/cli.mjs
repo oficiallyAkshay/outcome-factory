@@ -9,16 +9,16 @@ import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
-import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE } from './remote.mjs';
+import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
-import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
-import { browserEnv } from '../../src/signed-in-browser.mjs';
+import { browserEnv, needsEngineBrowser } from '../../src/signed-in-browser.mjs';
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
 import { buildPack, namesPins } from './pack.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
@@ -193,6 +193,16 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       return null;
     }
     if (named === undefined ? moved || !builds : named === null || await farGit(dir, 'merge-base', '--is-ancestor', named, 'HEAD').then(() => true, () => false)) return null;
+    // The branch did not move and the named id has the first 7 characters of a commit the branch holds (its head, for a step that
+    // took only pictures): that commit is the one meant (live, 2026-12-23: 7be1f35 and a made-up rest failed a step and lost its pictures).
+    if (named && !moved) {
+      for (const c of String(await farGit(dir, 'rev-parse', `--disambiguate=${named.slice(0, 7)}`).catch(() => '')).split('\n').filter(Boolean)) {
+        if (!(await farGit(dir, 'merge-base', '--is-ancestor', c, 'HEAD').then(() => true, () => false))) continue;
+        r.commit = c;
+        note(`The commit the agent named (${named.slice(0, 12)}) is no commit of the branch ${branch}: ${c.slice(0, 12)}, which starts the same, is the step's commit.`);
+        return null;
+      }
+    }
     return named ? `the other machine made commit ${named.slice(0, 12)}, and it did not reach the branch ${branch} on ${remote ?? 'origin'}: its push was refused or never made, so the work stays on that machine`
       : `the branch ${branch} came back from the other machine with no new commit, and the agent there named no commit: its work, if any, did not reach ${remote ?? 'origin'}`;
   }
@@ -482,9 +492,11 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // A step there that needs what only this machine has (an app, a sign-in): the run loses its place, the ticket stays here for
         // every later run, and the step runs again in a free local cell with the reason in its prompt. Nobody is asked; a step here
         // that answers the same is a question to the owner like any other blocked answer.
-        if (away && r.status === 'blocked' && r.needs === 'engine') {
+        if (away && r.status === 'blocked' && (r.needs === 'engine' || needsEngineBrowser(r))) {
           leaveFar(db, runId);
-          db.kv(`${HERE}${ticket.id}`, String(r.result ?? '').trim().slice(0, 500) || 'it needs the engine machine');
+          // A lack found on a Railway cell keeps the ticket off Railway cells only: the other machine may have it. A lack found on the other machine, or an answer naming the engine, keeps it here.
+          const why = String(r.result ?? '').trim().slice(0, 500) || 'it needs the engine machine';
+          db.kv(`${away.host && r.needs !== 'engine' ? NOCELL : HERE}${ticket.id}`, why);
           throw Object.assign(new Error(`the other machine lacks what this step needs: ${r.result ?? ''}`), { kind: 'transient', remote: true, retryAt: db.now(), proof });
         }
         // Its commits conflict with the branch, which moved while it ran: the run goes back to its build here, in the worktree that
@@ -510,6 +522,16 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       });
     },
     dir: ({ run: runId }) => (wt && runId ? wt.path(runId) : folderOf(runId) ?? cwd ?? repo ?? null),
+    // A run that moves to another machine (src/controller.mjs placedAgain): its edits are committed and its branch is pushed to the
+    // run's own branch first. A fault is thrown with its words; the run then stays here.
+    async handOff({ run: runId, ticket }) {
+      if (!wt || !runId || !existsSync(wt.path(runId))) return true; // no worktree: no work only here
+      const dir = wt.path(runId), branch = wt.branch(runId, ticket?.id);
+      await wt.save(runId);
+      if (String(await farGit(dir, 'status', '--porcelain', '--untracked-files=no')).trim()) throw new Error('the edits of the worktree could not be committed');
+      await farSync(dir, branch, { push: true });
+      return true;
+    },
     async finish({ run: runId, done = false, ticket }) {
       if (wt) return wt.close(runId, { done, ticket: ticket?.id });
       const own = folderOf(runId);
