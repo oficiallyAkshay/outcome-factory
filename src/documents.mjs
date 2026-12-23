@@ -6,8 +6,11 @@ import { basename, resolve, sep } from 'node:path';
 
 export const DOCUMENT_TYPE = 'text/markdown';
 export const DOCUMENT_BYTES = 2_000_000;
-// The folder of a worktree the engine never commits (a run that ends unfinished keeps its other edits as a WIP commit).
+// The folders of a worktree that are the run's own, never committed and never a change of the repository (a run that ends unfinished
+// keeps its other edits as a WIP commit): its notes and proof, and its reports for the owner. Every place that leaves them out reads this list.
 export const REPORT_FOLDER = '.report';
+export const RUN_FOLDERS = ['.proof', REPORT_FOLDER];
+export const inRunFolder = path => RUN_FOLDERS.some(f => String(path ?? '').replace(/^\.\//, '').startsWith(`${f}/`));
 const NAME = /\.(?:md|markdown)$/i;
 export const isDocument = name => NAME.test(String(name ?? ''));
 

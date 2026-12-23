@@ -241,13 +241,15 @@ function afterOf(text, rows) {
 // A line's check-ins are entries on its outcome, of kind sample (the stored name, kept so older rows still read), keyed by the line (its key, else its number) and the time the proof was made.
 const sampleLine = l => l.key ?? `#${l.line}`;
 const samplePrefix = (outcome, l) => `sample:${outcome}:${sampleLine(l)}:`;
-// Sample entries as check-ins, oldest proof first, each once with `got`: the last time a look returned it. Manual ones only with `manual`.
-function gatherCheckIns(entries, manual = false) {
+// Sample entries as check-ins, oldest proof first, each once with `got`: the last time a look returned it, and what that look said. A
+// proof with a window (`first`) keeps what the first look said: a miss inside its window is never read away. Manual ones only with `manual`.
+function gatherCheckIns(entries, manual = false, first = false) {
   const by = new Map();
   for (const e of entries) {
     if (e.body?.manual && !manual) continue;
     const k = e.key.split('@')[0], was = by.get(k);
-    if (!was) by.set(k, { ...e.body, got: e.at });
+    if (was && typeof e.body?.skipped === 'string') continue;
+    if (!was || (!first && e.at >= was.got)) by.set(k, { ...e.body, got: e.at });
     else was.got = Math.max(was.got, e.at);
   }
   return [...by.values()].sort((a, b) => a.made - b.made);
@@ -933,14 +935,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     // verdicts: { line, state (met, wait or not met), value, evidence, method, settled (a met line the owner's answer waived or dropped), for a wait
     // its next look and wake events, and for a line not met its wait reason (the line numbers it waits on, or "owner") }.
-    // A method left out keeps the line's last one, so the next look counts the same way.
+    // A method left out keeps the line's last one, so the next look counts the same way. A verdict's `at` keeps the line's time (a proofed line's row).
     judgeLines(outcome, run, verdicts) {
       api.tx(() => {
         for (const v of verdicts) {
           const state = v.state, text = x => (x == null ? null : String(x));
           const r = st('UPDATE lines SET state=?, value=?, evidence=?, method=coalesce(?, method), next=?, wake=?, waits=?, settled=?, run=?, at=? WHERE outcome=? AND line=?')
             .run(state, text(v.value), text(v.evidence), text(v.method), state === 'wait' ? v.next : null, state === 'wait' ? v.wake ?? null : null,
-              state === 'not met' ? waitsText(v.waits) : null, state === 'met' ? waitsText(v.settled) : null, run, now(), outcome, v.line);
+              state === 'not met' ? waitsText(v.waits) : null, state === 'met' ? waitsText(v.settled) : null, run, 'at' in v ? v.at : now(), outcome, v.line);
           if (r.changes !== 1) throw new Error(`${outcome} has no Done-when line ${v.line}`);
         }
         changed('line');
@@ -959,6 +961,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const { mark, edits } = recount(l, proof, proofChanges(l.proof, proof), by, now());
         // A line its proof met, whose source or machine is now another, was met by a reading that no longer counts: it opens again.
         if (l.proof && l.state === 'met' && l.evidence?.startsWith('its proof met') && proofChanges(l.proof, proof).some(c => c.field === 'source' || c.field === 'readOn')) api.reopenLines(outcome, [line]);
+        // A first proof clears what was written before it existed: that value and evidence are no reading of the proof.
+        if (!l.proof) st('UPDATE lines SET value=NULL, evidence=NULL WHERE outcome=? AND line=?').run(outcome, line);
         st('UPDATE lines SET proof=?, mark=?, edits=?, next=NULL WHERE outcome=? AND line=?').run(JSON.stringify(same ? { ...proof, measure: l.proof.measure } : proof), waitsText(mark), waitsText(edits), outcome, line);
         changed('line');
       });
@@ -968,7 +972,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       st('UPDATE lines SET mark=? WHERE outcome=? AND line=?').run(waitsText(mark), outcome, line);
       changed('line');
     },
-    // The check-ins a look returns for line `line`, each { value, made (ms or ISO time the proof was made), source?, unread?, reason? },
+    // The check-ins a look returns for line `line`, each { value, made (ms or ISO time the proof was made), source?, unread?, reason?, began? (when the run that read it began) },
     // or { skipped: <reason>, made? } for a look that read nothing on purpose (it counts neither way):
     // one entry each, so a check-in returned again (a look after a pause, or out of order) is counted once; a read one returned
     // again is kept as seen at this look (checkIns gives it `got`, the last look that returned it: a Clock line read today is not late,
@@ -981,7 +985,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const unread = r.unread === true, skipped = typeof r.skipped === 'string', made = madeAt(r.made ?? (unread || skipped ? now() : undefined));
         if (!Number.isFinite(made)) throw new Error(`a check-in of ${outcome} line ${line} has no time its proof was made`);
         const body = { line: sampleLine(l), value: unread || skipped ? null : r.value ?? null, source: r.source ?? (l.proof ? sourceText(l.proof) : null), made,
-          ...(unread ? { unread: true, reason: r.reason ?? null } : {}), ...(skipped ? { skipped: r.skipped } : {}), ...(r.manual ? { manual: true } : {}), ...(r.saw ? { saw: r.saw } : {}) };
+          ...(unread ? { unread: true, reason: r.reason ?? null } : {}), ...(skipped ? { skipped: r.skipped } : {}), ...(r.manual ? { manual: true } : {}), ...(r.saw ? { saw: r.saw } : {}), ...(Number.isFinite(r.began) ? { began: r.began } : {}) };
         const key = `${samplePrefix(outcome, l)}${made}`;
         if (api.addEntry({ ticket: outcome, kind: 'sample', key, body })) return n + 1;
         if (!unread) api.addEntry({ ticket: outcome, kind: 'sample', key: `${key}@${now()}`, body });
@@ -992,7 +996,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // owner asked for: src/proof-read.mjs checkNow) is shown only, never counted, so only a reader that shows asks for it (manual: true).
     checkIns(outcome, line, { manual = false } = {}) {
       const l = api.lines(outcome).find(x => x.line === line);
-      return l ? gatherCheckIns(api.keyed(samplePrefix(outcome, l)), manual) : [];
+      return l ? gatherCheckIns(api.keyed(samplePrefix(outcome, l)), manual, !!l.proof?.window) : [];
     },
     // The check-ins of every line in one read, as `(outcome, line record) => checkIns` with checkIns' shape: a whole ticket list's
     // one read of them, never one for each line.
@@ -1002,7 +1006,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const k = e.key.split('@')[0], prefix = k.slice(0, k.lastIndexOf(':') + 1);
         (by.get(prefix) ?? by.set(prefix, []).get(prefix)).push(e);
       }
-      return (outcome, l, { manual = false } = {}) => gatherCheckIns(by.get(samplePrefix(outcome, l)) ?? [], manual);
+      return (outcome, l, { manual = false } = {}) => gatherCheckIns(by.get(samplePrefix(outcome, l)) ?? [], manual, !!l.proof?.window);
     },
     addEntry(e) {
       assertValid('entry', e);

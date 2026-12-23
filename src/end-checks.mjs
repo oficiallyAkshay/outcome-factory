@@ -18,7 +18,7 @@ import { keepDocument, textOf } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
-import { seenAsk, seenFaults, hasMock, SEEN_BACK, MAC_BACK } from './seen-build.mjs';
+import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
 import { stillRuns, LOOK_BACK } from './look-again.mjs';
 
@@ -94,6 +94,9 @@ async function hold(c, list = c.found) {
 async function news(c) {
   const found = doneAgent(c) ? await newsOf(c.db, c.adapters, c.live, c.since, `${c.run}:${c.sid}`) : null;
   if (!found) return GO;
+  // A send-back for pictures that came before is carried: the next answer is read for them again.
+  const asked = seenKeys(c).at(-1);
+  if (asked) found.text += `\n\nThe earlier request still stands: ${asked.body.text}`;
   return back(found.key, found.text, { sent: () => {
     c.db.recordInputs(c.run, c.step.id, { brief: found.brief }); // the next start compares with this text: no second note
     giveInstructions(c.db, c.ticket.id, c.run, c.sid, found.keys); // their words are in the send-back
@@ -151,9 +154,16 @@ function seenMac(c) {
   return back(`seen-mac:${c.at}`, MAC_BACK(c.seen.lacks, c.seen.ask.files), { sent: () => stayHere(c.db, c.run) });
 }
 
+// A build that lacks its pictures is sent back until SEEN_TRIES are used (the last is a fresh try that does only this), then the run
+// ends as an engine fault (src/diagnose.mjs), never a question. Each send-back has its own key: a text change or any other
+// send-back in between never uses one up.
+const seenKeys = c => c.db.entries(c.ticket.id, 'instruction').filter(x => x.key === `seen-build:${c.at}` || x.key.startsWith(`seen-build:${c.at}:`));
 function seenBuild(c) {
   if (!seenLacks(c)) return GO;
-  return back(`seen-build:${c.at}`, SEEN_BACK(c.seen.lacks, c.seen.ask), { otherwise: fatal(`blocked: the build changes something the owner sees and ended without ${c.seen.lacks.join(' and ')} after it was sent back once`, { shape: true }) });
+  const n = seenKeys(c).length, last = n + 1 >= SEEN_TRIES, error = fatal(`blocked: ${SEEN_ERROR} (${c.seen.lacks.join(' and ')})`);
+  if (n >= SEEN_TRIES) return fail(error);
+  return back(n ? `seen-build:${c.at}:${n + 1}` : `seen-build:${c.at}`, (last ? SEEN_LAST : SEEN_BACK)(c.seen.lacks, c.seen.ask),
+    { extra: last ? { session: '' } : undefined, otherwise: error });
 }
 
 // The findings are read before the output is cut to its cap: the question holds their full text. The run's pictures are kept as
@@ -349,7 +359,9 @@ async function askPick(c) {
 async function buildFindings(c) {
   if (c.had || c.pick || !c.found.length || c.step.kind !== 'agent' || !(gateFailed(c.out) || c.found.some(needsOwner))) return GO;
   const dir = c.found.some(f => f.image || f.images?.length) ? await c.dirOf() : null;
-  const { asked, filed } = await askBuildFindings(c.db, c.adapters, c.rules, nowTicket(c), dropCode(c.found).list.map(f => pictured(c.db, dir, f)));
+  // The audit runbook files its own fixes: of its findings only those that are the owner's call are asked here, never one filed twice.
+  const own = c.runbook.id === 'audit' ? c.found.filter(needsOwner) : c.found;
+  const { asked, filed } = await askBuildFindings(c.db, c.adapters, c.rules, nowTicket(c), dropCode(own).list.map(f => pictured(c.db, dir, f)));
   if (c.out && typeof c.out === 'object') c.out = { ...c.out, ...(asked.length ? { asked } : {}), ...(filed.length ? { filed } : {}) };
   return GO;
 }

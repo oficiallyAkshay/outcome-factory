@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { mask } from '../../src/secrets.mjs';
 import { watchRemote } from '../group-track.mjs';
-import { REPORT_FOLDER } from '../../src/documents.mjs';
+import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
@@ -29,6 +29,7 @@ export const DOWN = 'remote:down'; // until this time (ms) no new run is placed 
 export const DOWN_WHY = 'remote:down:why'; // the reason line of that hold: what the command gave for that job, or the words of the failures (GET /api/cells remoteDownReason)
 export const FAILS = 'remote:fails'; // { words, n }: the jobs that failed there in a row with the same words (./cells.mjs farFailed)
 export const FAILS_IN_ROW = 3; // that many equal failures in a row: no new run is placed there for remoteSlots.downSec
+export const NOCELL = 'nocell:'; // nocell:<ticket id> = why a Railway cell could not run its step: the ticket's runs take no Railway cell until it is finished, and the other machine is still tried (src/place.mjs burstOk)
 export const HERE = 'here:'; // here:<ticket id> = why the other machine could not run its step: the ticket's runs stay on this machine until it is finished (src/place.mjs cells)
 export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a job that never started: a call it does not accept, no room, a refusal
 // The job service there answered the job itself with a refusal (a repository it does not hold, a prompt too large): the job never
@@ -126,7 +127,7 @@ export const UNFINISHED_MARK = 'of: unfinished';
 const SAVE_LEAD = 240; // seconds
 export const saveLead = minutes => Math.min(SAVE_LEAD, minutes * 30);
 const saveWait = (wait, lead) => `f=.git; [ -d .git ] && f=.git/description; s=$(( $(date -r $f +%s 2>/dev/null || date +%s) + ${wait} - $(date +%s) )); [ $s -gt ${wait} ] && s=${wait}; [ $s -lt -${lead} ] && s=${wait}; [ $s -lt 0 ] && s=0; sleep $s`;
-export const SAVE_EDITS = (branch, minutes) => `nohup sh -c '${saveWait(minutes * 60 - saveLead(minutes), saveLead(minutes))}; git add -A -- . ":!.proof" ":!${REPORT_FOLDER}"; GIT_AUTHOR_NAME="${BOARD_NAME}" GIT_AUTHOR_EMAIL=${BOARD_EMAIL} GIT_COMMITTER_NAME="${BOARD_NAME}" GIT_COMMITTER_EMAIL=${BOARD_EMAIL} git commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:${branch} ;' >/dev/null 2>&1 &`;
+export const SAVE_EDITS = (branch, minutes) => `nohup sh -c '${saveWait(minutes * 60 - saveLead(minutes), saveLead(minutes))}; git add -A -- . ${RUN_FOLDERS.map(f => `":!${f}"`).join(' ')}; GIT_AUTHOR_NAME="${BOARD_NAME}" GIT_AUTHOR_EMAIL=${BOARD_EMAIL} GIT_COMMITTER_NAME="${BOARD_NAME}" GIT_COMMITTER_EMAIL=${BOARD_EMAIL} git commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:${branch} ;' >/dev/null 2>&1 &`;
 const limitNote = (branch, minutes) => (minutes ? ` This job is stopped ${minutes} minutes after it starts, and its checkout is removed then. Before any other work, start this command in the checkout's top folder and leave it running: \`${SAVE_EDITS(branch, minutes)}\`. Shortly before the stop it saves the edits that no commit holds as one commit "${UNFINISHED_MARK}" on the branch, and the next run goes on from them; what you change after that is lost unless you commit and push it. When that commit is already there as you finish, leave it: commit and push on top of it as before, and the engine takes it out of the branch. Still commit and push after each part of the work, with the first command, so a job that is stopped goes on from what the branch holds.` : '');
 // Takes every saver's commit (one parent, the message UNFINISHED_MARK) out of `from..HEAD` in the worktree `dir`, on the
 // first-parent line: a job that was stopped leaves one on top, and a job that finished after its saver ran leaves one under its
@@ -165,17 +166,18 @@ export const commitNote = branch => `\nAn earlier job of this step ended done wi
 export const homeNote = () => `\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there. Your answer is the text you write, ending with the RESULT line.${needsHere}\n${NO_BROWSER_THERE}${NO_PICTURES}`;
 
 // ---- Pictures --------------------------------------------------------------------------------------------------------------
-// A picture the RESULT names (a build's screenshots, the picture of a choice or a finding) is a file the agent never commits with its
-// work. On the other machine it rides back as one last commit on the ticket branch, the one push a job runner takes, with the message
-// PICTURES_MARK and nothing but picture files in it. When the engine fetches the branch it lifts that commit off (liftPictures): the
+// A picture the RESULT names (a build's screenshots, the picture of a choice or a finding) and a report it names (a file of .report/)
+// is a file the agent never commits with its work. On the other machine it rides back as one last commit on the ticket branch, the
+// one push a job runner takes, with the message PICTURES_MARK and nothing but those files in it (COMES_HOME is the one list of kinds). When the engine fetches the branch it lifts that commit off (liftPictures): the
 // files go into the run's folder at the same paths, hidden from git there, and the branch on the remote goes back to the commit before
 // it. The pull request never holds them.
 export const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
+export const COMES_HOME = path => PICTURE.test(path) || String(path).startsWith(`${REPORT_FOLDER}/`);
 export const PICTURES_MARK = 'of: pictures';
 export const PICTURES_PUSH = branch => `git add -f -- <the paths> && git commit -q -m "${PICTURES_MARK}" && git push origin HEAD:${branch}`;
-export const picturesNote = branch => `Pictures: each picture your RESULT names (a screenshot, the picture of a choice or a finding) is a file in your checkout, its path relative to the checkout's top folder. Never commit it with your work. ` +
+export const picturesNote = branch => `Pictures and reports: each picture your RESULT names (a screenshot, the picture of a choice or a finding) and each report it names (a file of .report/) is a file in your checkout, its path relative to the checkout's top folder. Never commit it with your work. ` +
   `After your work is pushed and before you write the RESULT line, commit all of them at once and push them, from the top folder, with this command (<the paths> is the list of their paths): \`${PICTURES_PUSH(branch)}\`. ` +
-  `The engine takes that commit off the branch again. Your RESULT's "commit" is still the last commit of your work, before the pictures. A picture that is not pushed this way does not come back.\n`;
+  `The engine takes that commit off the branch again. Your RESULT's "commit" is still the last commit of your work, before the pictures. A picture or a report that is not pushed this way does not come back.\n`;
 
 // The pictures commit at `tip` of the fetched branch, or null when `tip` is no such commit: one parent, the message PICTURES_MARK,
 // and only added picture files. Returns { parent, paths }.
@@ -185,7 +187,7 @@ export async function picturesCommit(git, dir, tip) {
   if (subject !== PICTURES_MARK || parent.length !== 1 || !parent[0]) return null;
   const rows = String(await git(['-C', dir, 'diff-tree', '-r', '-z', '--no-renames', '--name-status', parent[0], tip])).split('\0').filter(Boolean);
   const paths = [];
-  for (let i = 0; i < rows.length; i += 2) { if (rows[i] !== 'A' || !PICTURE.test(rows[i + 1] ?? '')) return null; paths.push(rows[i + 1]); }
+  for (let i = 0; i < rows.length; i += 2) { if (rows[i] !== 'A' || !COMES_HOME(rows[i + 1] ?? '')) return null; paths.push(rows[i + 1]); }
   return paths.length ? { parent: parent[0], paths } : null;
 }
 

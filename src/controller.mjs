@@ -14,13 +14,14 @@ import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
-import { PLACE } from '../adapters/agent/remote.mjs';
-import { cellGone, leaveFar } from '../adapters/agent/cells.mjs';
+import { PLACE, HERE } from '../adapters/agent/remote.mjs';
+import { macSeen, signedInSeen } from './seen-build.mjs';
+import { cellGone, leaveFar, isAway } from '../adapters/agent/cells.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proveLines } from './proof-watch.mjs';
-import { scheduleProofs, proofClockDue, dueProofs, checkEnded, triggerOf } from './proof-schedule.mjs';
+import { scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, triggerOf } from './proof-schedule.mjs';
 import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
@@ -37,7 +38,7 @@ import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isRepoFault, isTrackerLimit } from './error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isRepoFault, isTrackerLimit } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits } from './until.mjs';
 import { VERSION } from './update.mjs';
@@ -413,8 +414,15 @@ export function createController(db, cfg) {
   const noCell = new Set();
   function localCell(r, step) {
     const at = cellsOf();
-    if (!at.remote || !resumesIntoWork(db, r, step) || roomHere(db, r, at)) { noCell.delete(r.id); return true; }
-    if (!noCell.has(r.id)) { noCell.add(r.id); log(`${r.id} waits for a free local cell: ${cells(db).local.length} of ${Math.min(at.localCap, Math.max(0, at.total - at.remote.slots))} in use`); }
+    if (!at.remote || !resumesIntoWork(db, r, step) || roomHere(db, r, at)) { noCell.delete(r.id); if (db.alarms().some(a => a.key === `nolocal:${r.id}`)) db.clearAlarm(`nolocal:${r.id}`); return true; }
+    const limit = Math.min(at.localCap, Math.max(0, at.total - at.remote.slots)), used = cells(db).local.length;
+    if (!noCell.has(r.id)) { noCell.add(r.id); log(`${r.id} waits for a free local cell: ${used} of ${limit} in use`); }
+    // The board says why it waits: a ticket marked for this Mac waits for a local slot, and with none set, that there are none.
+    const t = db.ticket(r.ticket), marked = db.kv(`${HERE}${r.ticket}`) !== null || signedInSeen(t?.body) || macSeen(t?.body);
+    if (marked || limit === 0) {
+      const text = `${r.ticket} waits for a local slot${marked ? ': it must run on this Mac' : ''}${limit === 0 ? ', and no local slot is set (0 of 0)' : `, and ${used} of ${limit} are in use`}.`;
+      if (db.alarms().find(a => a.key === `nolocal:${r.id}`)?.text !== text) db.alarm({ key: `nolocal:${r.id}`, ticket: r.ticket, text });
+    }
     return false;
   }
   // The move of a run that goes on. One that goes back into work asks goOn (src/place.mjs): it takes its cell with the move, so the
@@ -428,6 +436,28 @@ export function createController(db, cfg) {
     const was = db.kv(`${PLACE}${r.id}`);
     const where = placeRun(db, db.ticket(r.ticket) ?? { id: r.ticket }, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farWas, caps: caps() });
     if (where) { leaveFar(db, r.id); log(`${r.id} leaves ${was}: the cell is gone or held by another run, so it goes ${where}`); }
+    return where;
+  }
+  // A run that stays on this machine (no place, or STAYS) and goes back into work with no local cell free is placed again by the rule a
+  // new pick has (placeRun): the other machine, then a Railway cell. Its edits are committed and its branch is pushed first
+  // (adapters/agent/cli.mjs handOff); a push that fails keeps the run here, and the board says why. A ticket that must run on this Mac
+  // (HERE, a signed-in or Mac-screen check) is given no other place by placeRun, so it stays and waits (localCell).
+  async function placedAway(r, step) {
+    const far = adapters.agent?.remoteSlots ?? null, at = cellsOf();
+    if (!far || !adapters.agent?.handOff || isAway(db, r.id) || !resumesIntoWork(db, r, step) || roomHere(db, r, at)) return 'kept';
+    const t = db.ticket(r.ticket) ?? { id: r.ticket };
+    const where = placeRun(db, t, { remote: far, total: at.total, longestMs: longestOf(r), held: farWas, caps: caps() });
+    if (where !== 'remote' && where !== 'burst') return 'kept';
+    const key = `handoff:${r.id}`;
+    try { await adapters.agent.handOff({ run: r.id, ticket: t }); }
+    catch (e) {
+      const text = `${r.ticket} cannot move to another machine: its work could not be saved on its branch (${String(e?.message ?? e).slice(0, 200)}), so it stays here and waits for a local slot.`;
+      if (db.alarms().find(a => a.key === key)?.text !== text) { db.alarm({ key, ticket: r.ticket, text }); log(`${r.id} stays: ${text}`); }
+      return 'kept';
+    }
+    if (db.alarms().some(a => a.key === key)) db.clearAlarm(key);
+    leaveFar(db, r.id);
+    log(`${r.id} has no local cell: its work is on its branch and it goes ${where}`);
     return where;
   }
   function saidResume(r, from) {
@@ -645,7 +675,7 @@ export function createController(db, cfg) {
     try { await bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed, pausedLanes())); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
     try { await bound(sendDeadlines(db, adapters.tracker, { ...DEFAULT_POLICY, ...policy })); } catch (e) { log(`look deadlines not sent: ${e.message ?? e}`); }
     // Each proof line of a watched outcome is marked again: a lock that opened or a due date that passed shows with no check (src/proof-watch.mjs).
-    try { await bound(proofLooks(db)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
+    try { await bound(proofLooks(db, adapters)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
     // The proof scheduler lists each open outcome whose unlocked proofs fell due, one pending check each (src/proof-schedule.mjs).
     // The owner's answers to a loosened proof (src/proof-why.mjs) are saved before the scheduler reads the proofs.
     try { settleLoosens(db, { machines: withEngine(rules.filing?.machines) }); } catch (e) { log(`loosened proofs not saved: ${e.message ?? e}`); }
@@ -681,7 +711,8 @@ export function createController(db, cfg) {
         continue;
       }
       const cut = r.state === 'interrupted' ? db.runSteps(r.id).filter(s => s.state === 'running').at(-1) ?? null : null;
-      const again = r.state === 'interrupted' ? placedAgain(r, cut) : 'kept';
+      let again = r.state === 'interrupted' ? placedAgain(r, cut) : 'kept';
+      if (again === 'kept' && r.state === 'interrupted') again = await placedAway(r, cut);
       if (!again || (again === 'kept' && r.state === 'interrupted' && !localCell(r, cut))) continue;
       const back = () => db.moveRun(r.id, ['interrupted'], 'running', { claimUntil: db.now() + ttl, owner });
       const took = r.state !== 'interrupted' ? db.claim(r.id, { owner, ttl }) : again === 'kept' ? goes(r, cut, back) : goOn(db, r, cellsOf(), back, again !== 'local');
@@ -717,6 +748,7 @@ export function createController(db, cfg) {
     // tracker writes wait in the push. While a step waits on it, the tracker is asked once a minute with one small call; once it
     // answers, each such step goes on at once, before its retry time (ended). The board names the limit and the top caller.
     trackerUp = await trackerTick();
+    githubTick();
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it (its words are the pause reason)
     let wanted = 0; // the runs and tickets that wait for a cell and may take a burst cell: the cells to start (adapters/agent/railway.mjs)
     // The other machine over its guard (remoteSlots.guard) takes no new run this tick; its running runs go on (src/place.mjs). A meter
@@ -735,13 +767,14 @@ export function createController(db, cfg) {
       // no lock in this machine's clone and no outage here.
       if (held?.output?.kind === 'transient' && !held.output.remote) {
         if (!held.output.auth && !held.output.credit && isRepoFault(held.output.error)) heldRepos.add(db.ticket(r.ticket)?.repo ?? '');
-        else if (!onTracker(held.output)) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
+        else if (!onTracker(held.output) && !onGithub(held.output)) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
       }
       if (!ended(r, held) || !mayGo(r, held, dead)) continue;
       // A run whose job the other machine did not take has no place (adapters/agent/cli.mjs): it is placed again, there or in a
       // free local cell, and waits while neither has room.
       const who = db.ticket(r.ticket) ?? { id: r.ticket };
-      const again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld, caps: caps() }) : placedAgain(r, held);
+      let again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld, caps: caps() }) : placedAgain(r, held);
+      if (again === 'kept') again = await placedAway(r, held);
       if (!again) { if (burstOk(db, who, adapters.agent?.remoteSlots, longestOf(r))) wanted++; continue; }
       if (again === 'kept' && !localCell(r, held)) continue;
       const move = () => db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true });
@@ -879,7 +912,7 @@ export function createController(db, cfg) {
   // The proof check (src/proof-read.mjs): one run for each outcome the scheduler named, on one of its work stream's slots. A stream
   // that is paused or has 0 slots starts nothing, and each due proof gets the check-in "skipped: stream paused". With no free slot (or
   // a busy machine) the check stays pending: it waits in the stream's queue. A check whose run ended without counting (it failed or
-  // was cancelled) ends, so the scheduler can name it again. A check of a Clock proof is a short run due at its clock time: the heat
+  // was cancelled) ends, and its proofs are due again at once, twice in a row at most (src/proof-schedule.mjs checkFailed). A check of a Clock proof is a short run due at its clock time: the heat
   // cap does not hold it back (only the Settings total does), and the withdraw plan keeps it. Live, 2026-12-20: an every-6-hours
   // Clock look waited hours while the cap held the factory at 1 and a build held that slot.
   function startProofChecks(busy) {
@@ -889,7 +922,7 @@ export function createController(db, cfg) {
     let n = 0, paused, B, used, room;
     for (const d of dueProofs(db)) {
       const t = db.ticket(d.outcome);
-      if (d.run) { if (!OPEN_RUN.includes(db.run(d.run)?.state)) (d.manual ? manualEnded(db, d) : checkEnded(db, d.outcome)); continue; }
+      if (d.run) { if (!OPEN_RUN.includes(db.run(d.run)?.state)) (d.manual ? manualEnded : checkFailed)(db, d); continue; }
       if (!t || t.intent !== 'open') { checkEnded(db, d.outcome); continue; }
       // A paused stream still has its proofs read, quietly: no why step runs, so nothing is filed for it (owner, 2026-12-22).
       // Only a stream with no slot at all reads nothing.
@@ -984,6 +1017,16 @@ export function createController(db, cfg) {
 
   // A step held by a tracker's rate limit (src/error-kind.mjs isTrackerLimit): an older step's words say it too.
   const onTracker = o => o?.kind === 'transient' && isTrackerLimit({ tracker: o.tracker, message: String(o.error ?? '') });
+  // A step held by GitHub's rate limit holds no start either (src/error-kind.mjs isGithubLimit). It has no probe: it goes on at its retry
+  // time. The board line names the limit and its end (the latest retry time of the steps held on it) and goes with the last of them.
+  const onGithub = o => o?.kind === 'transient' && !o.remote && isGithubLimit({ message: String(o.error ?? '') });
+  function githubTick() {
+    const key = 'engine:github-limit', said = db.alarms().find(a => a.key === key);
+    const ends = db.runsIn('waiting').map(r => db.waitingStep(r.id)).filter(h => onGithub(h?.output) && h.output.retryAt > db.now()).map(h => h.output.retryAt);
+    if (!ends.length) { if (said) db.clearAlarm(key); return; }
+    const text = `GitHub rate limit until ${new Date(Math.max(...ends)).toISOString().slice(11, 16)} UTC: steps that need GitHub wait, new builds start.`;
+    if (said?.text !== text) db.alarm({ key, text });
+  }
   // The time the tracker last answered with no limit in force (0: limited, or never): a probe goes out only while a step waits on
   // it and the tracker has not answered since (the client sends at most one a minute, adapters/tracker/core.mjs). The limit's board line names its end and the kind of
   // call that spent the most in the last hour; it goes when the limit ends.

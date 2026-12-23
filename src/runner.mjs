@@ -19,6 +19,7 @@ import { classify, isLocalFault, isRateFault, isServerFault, isTrackerLimit } fr
 import { askFailure, failureAnswer, holdFailure, heldFailure, sameBrowser } from './failure.mjs';
 import { fault } from './engine-alarm.mjs';
 import { browserCause } from './signed-in-browser.mjs';
+import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
 import { keyless } from './stage.mjs';
 import { createHash } from 'node:crypto';
@@ -260,11 +261,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // does not withdraw, is asked as first given. A question with a choice the held set lacks is a new question: nothing is added.
     const memo = { choices: null };
     const choicesHeld = () => memo.choices ?? (e => (e?.body?.note ? JSON.parse(e.body.note).choices ?? null : null))(db.entries(ticket.id, 'instruction').findLast(x => x.key === `ask-split:${at}` || x.key?.startsWith(`ask-pictures:${at}:`)));
-    const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...extra, ...sessionOf(db, ticket.id, run, step.id) } });
-    // A start (the first and each retry) counts one attempt; a send-back resumes the same start: the cut-off limit and the board's
-    // loop watch read attempts, and two send-backs once read as a loop.
-    db.setStep(run, sid, 'running');
+    const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...sessionOf(db, ticket.id, run, step.id), ...extra } });
     for (;;) {
+      db.setStep(run, sid, 'running');
       try {
         let out, live = null, since = null;
         if (step.kind === 'code') {
@@ -456,7 +455,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A fault that already names its cause (a private word the build kept after its send-backs) is diagnosed at once: no retry, no redo.
         // So is a branch GitHub cannot rebase: no retry clears it, and its one send-back is the diagnosed one.
         if (e?.final || e?.noRebase) return failStep(db, run, sid, e, rules.classes);
-        if (tries++ < (step.retries ?? 0)) { db.setStep(run, sid, 'running'); continue; }
+        if (tries++ < (step.retries ?? 0)) continue;
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail, fault: e?.reask ? faultKey(e.message) : null,
             text: e?.reask ?? `The ${step.id} step failed. Fix the cause in this branch, run only the test files of the files you changed, by path, and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
@@ -512,12 +511,16 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
     // A conflict is routine build work, never the owner's (OSS-3451): it has its own CONFLICT_ROUNDS resolve rounds, apart from
     // the check redos, so a run that spent its check redos still resolves a conflict with main.
     if ((e?.conflict || e?.checksFailed) && step.onConflict) {
-      const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head, conflict: !!e.conflict, rewrites: !!e.conflict,
+      // A conflict with main is settled by a merge of origin/main into the branch: a plain push, so the build runs on any machine
+      // (the job service on the other machines refuses a force push). Only a repository that allows rebase merges alone needs the
+      // rebase, which rewrites the branch and so stays on this machine (src/place.mjs rewriteDue).
+      const rebaseOnly = !!e.conflict && !!(await Promise.resolve(hub()?.rebaseOnly?.()).catch(() => false));
+      const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head, conflict: !!e.conflict, rewrites: rebaseOnly,
         // The checks text names the failing tests when the logs showed them. A fix round runs those and the tests of the
         // files it changes, never the full suite: on a developer machine the local full run was a main source of heat, and
         // the required CI check runs the whole suite on the push (owner, 2026-12-07; supersedes the full-suite rule of 2026-12-10).
         text: e.conflict
-          ? `The pull request conflicts with main: other pull requests merged while this one ran. Fetch origin, rebase this branch on origin/main and resolve each conflict so both sides keep their intent: read the ticket of the pull request that changed the other side. ${SCOPED_TESTS} Fix what fails before you commit. A conflict is your work, never a question to the owner. Only when the two tickets want opposite behavior, end blocked with one question that names both tickets and the choice in plain words. ${String(e.message ?? e)}`
+          ? `The pull request conflicts with main: other pull requests merged while this one ran. ${rebaseOnly ? 'Fetch origin, rebase this branch on origin/main' : 'Fetch origin, merge origin/main into this branch (git merge origin/main, never a rebase and never a force push)'} and resolve each conflict so both sides keep their intent: read the ticket of the pull request that changed the other side. ${SCOPED_TESTS} Fix what fails before you commit. A conflict is your work, never a question to the owner. Only when the two tickets want opposite behavior, end blocked with one question that names both tickets and the choice in plain words. ${String(e.message ?? e)}`
           : `The pull request's checks failed. ${(e.failedTests ?? []).length ? `These tests failed in CI: ${e.failedTests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}. ` : ''}Read each failing check's log and fix the cause in this branch. Run the failing tests first, by path. ${SCOPED_TESTS} Do not report done while one of them fails. Commit when they pass. ${String(e.message ?? e)}${e.failedLog ? `\nThe failing log, the last lines of each failed job:\n${e.failedLog}` : ''}` });
       if (r) return r;
     }
@@ -612,6 +615,18 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     db.addEntry({ ticket: ticket.id, kind: 'note', key: `joins:${run}:${sid}:${joins.ticket}:${joins.round}`, body: { text: `The same missing browser stopped ${joins.ticket} (${browser}). This ticket waits on question ${joins.round} there and takes its answer.` } });
     return { state: 'waiting', step: sid, joins };
   }
+  // A question for what his last answer on this ticket already granted, with the named thing unchanged, never goes to him again, however
+  // its words read: the ticket holds, and one fix is filed for the cause (src/ask-cause.mjs).
+  const cause = step.kind === 'agent' ? causeOf(e.question) : null, granted = grantedRound(db, ticket.id, cause);
+  if (granted) {
+    const why = `The owner already answered question ${granted} for this cause and it has not changed: ${cause}. Asking again only runs the ticket again.`;
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: `holds-cause:${run}:${sid}:${granted}`, body: { text: `Held. ${why} Missing: ${cause}.` } });
+    const fix = await fileFix(db, { ticket: ticket.id, run, sid, error: `asked again for ${cause}`, found: { where: 'engine', kind: 'repeat-ask', cause: `${why} Nothing did what his answer asked for. Make the engine do it, or end the run with a reason that names it.` } }, adapters, rules);
+    if (fix) return { state: 'withdrawn', step: sid, on: [fix], by: 'fix' };
+    const at = db.now() + (rules.policy?.recheck ?? DEFAULT_POLICY.recheck);
+    db.setStep(run, sid, 'waiting', { held: cause, error: why, until: time(at) });
+    return { state: 'waiting', step: sid, held: cause, retryAt: at };
+  }
   const { files = [], attachments: kept = [], lost = [], withdrawn, ...q } = e.question;
   const first = step.kind === 'agent' ? choicesHeld() : null;
   if (first && q.choices?.length && q.choices.every(c => first.some(h => labelOf(h) === labelOf(c)))) q.choices = memo.choices = keepHeld(first, q.choices, withdrawnOf({ withdrawn })).list;
@@ -661,6 +676,12 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   // rewrite it asks for is the build's own work, and only this machine lets its push land (src/choice-rules.mjs engineAct).
   const acts = step.kind === 'agent' ? engineActs(q) : [];
   if (acts.length && refuse(`ask-engine-act:${at}`, askEngineAct(q.text, acts), { rewrites: true })) { stayHere(db, run); return AGAIN; }
+  // A choice that names an action (set up, attach, start, turn on) names what does it, or the question is not shown (src/ask-cause.mjs).
+  const idle = step.kind === 'agent' ? unperformed(q) : [];
+  if (idle.length) {
+    if (refuse(`ask-unperformed:${at}:${db.entries(ticket.id, 'question').length}`, askUnperformed(q.text, idle))) return AGAIN;
+    return failStep(db, run, sid, Object.assign(new Error(`the blocked agent offered a choice that names an action nothing performs: ${idle.join(', ')}`), { kind: 'fatal', shape: true }), rules.classes);
+  }
   // One choice for each thing, each with its impact (src/choice-rules.mjs): an agent that bundles them is asked once more.
   const faults = step.kind === 'agent' ? choiceFaults({ ...q, report: documentsOf({ attachments }).length > 0 }, { strict: true }) : [];
   if (faults.length) {
@@ -701,6 +722,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   const long = step.kind === 'agent' ? [...titleFaults(q.text), ...readingFaults(q)] : [];
   if (long.length && refuse(`ask-title:${at}`, `${ASK_TITLE(long)} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
   const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments }, adapters, rules);
+  if (cause) db.kv(causeKey(ticket.id, round), cause);
   db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), ...(browser ? { browser } : {}), until: question(ticket.id, round) });
   return { state: 'waiting', step: sid, asked: round };
 }

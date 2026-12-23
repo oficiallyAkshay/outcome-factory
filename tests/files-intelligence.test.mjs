@@ -28,7 +28,7 @@ const PREF = AUDIT_PREFERENCE.rule;
 function world({ rules = {}, line = 1 } = {}) {
   const db = open(':memory:');
   db.upsertTicket({ id: 'C-1', source: 'test', title: 'Keep the products safe', body: 'Goal.\n\n## Done when\n- Every hole is closed\n- The audit is clean\n', job: 'review', intent: 'open', repo: 'ensemble' });
-  db.upsertTicket({ id: 'C-2', source: 'test', title: 'Full audit', parent: 'C-1', job: 'build', intent: 'open', repo: 'ensemble', ...(line ? { line } : {}) });
+  db.upsertTicket({ id: 'C-2', source: 'test', title: 'Full audit', labels: ['role:audit-pick'], parent: 'C-1', job: 'build', intent: 'open', repo: 'ensemble', ...(line ? { line } : {}) });
   db.startRun({ id: 'C-2#1', ticket: 'C-2', job: 'build' });
   const tracker = local({ db });
   return { db, tracker, rules };
