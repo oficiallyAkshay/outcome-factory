@@ -98,8 +98,8 @@ test('a rate limit answer to a GraphQL call holds only GraphQL calls', async () 
     return JSON.stringify({ private: true });
   };
   const g = github({ repo: 'o/r', run, guard: rateGuard({ now: () => 0 }) });
-  await assert.rejects(g.pr(7));
-  await assert.rejects(g.pr(7), e => e instanceof RateLimited);
+  await assert.rejects(g.closePr(7, 'x'));
+  await assert.rejects(g.closePr(7, 'x'), e => e instanceof RateLimited);
   assert.equal(await g.visibility(), 'private');
 });
 
@@ -140,15 +140,14 @@ test('a REST read goes with the token the pool lends, and the pool is asked once
 
 test('a write, a pull request call and the merge methods stay with the login when a token is lent', async () => {
   const { g, calls } = world();
-  await g.pr(7);
   await g.status({ commit: 'abc', context: 'screen', state: 'success' });
   await g.deleteBranch('b');
   await g.updateBranch(7);
   await g.merge(7, { auto: true }).catch(() => {});
-  assert.deepEqual(asked(calls, 'gh pr view 7'), ['login', 'login']);
   assert.deepEqual(asked(calls, 'statuses/abc'), ['login']);
   assert.deepEqual(asked(calls, '-X DELETE'), ['login']);
-  assert.deepEqual(asked(calls, 'pr update-branch'), ['login']);
+  assert.deepEqual(asked(calls, '-X PUT'), ['login']);
+  assert.deepEqual(asked(calls, 'gh pr update-branch'), []);
   assert.ok(calls.some(c => c === 'login: gh api repos/o/r'), 'the merge methods were read with the login');
 });
 
@@ -207,4 +206,72 @@ test('the poll reads with the token the pool lends, and with the login when the 
   lent = null;
   await p.pass();
   assert.deepEqual(seen, ['Bearer ghs_lent', 'Bearer login-token']);
+});
+
+// A pull request as the REST pulls API shows it, with its check runs and statuses.
+const restWorld = ({ graphqlSpent = false, restSpent = false, lent = true } = {}) => {
+  const calls = [];
+  const run = async (cmd, args, opts) => {
+    const token = opts?.env?.GH_TOKEN ?? 'login';
+    calls.push(`${token}: ${cmd} ${args.join(' ')}`);
+    if (cmd === 'pool') return args[0] === 'lend' ? lease() : '';
+    if (cmd === 'git') return 'abc';
+    if (args.includes('rate_limit')) return limits(restSpent ? 0 : 5000, 5000);
+    if (args[0] === 'pr') { if (graphqlSpent) throw new Error('gh exited 1: GraphQL: API rate limit already exceeded for user'); return JSON.stringify({}); }
+    const path = args.find(a => /^repos\//.test(a)) ?? '';
+    if (/\/pulls\/7$/.test(path)) return JSON.stringify({ state: 'open', merged: false, title: 'T', mergeable: true, mergeable_state: 'clean', changed_files: 2, html_url: 'u',
+      head: { ref: 'of/T-1', sha: 'abc', repo: { full_name: 'o/r' } }, base: { ref: 'main', repo: { full_name: 'o/r' } } });
+    if (/check-runs/.test(path)) return JSON.stringify({ check_runs: [{ name: 'gate', status: 'completed', conclusion: 'success', details_url: 'https://x/runs/5/job/1' }] });
+    if (/\/status$/.test(path)) return JSON.stringify({ statuses: [{ context: 'screen', state: 'success' }] });
+    if (/\/pulls\/7\/files/.test(path)) return JSON.stringify([{ filename: 'a.mjs' }]);
+    if (/commits\/main\/check-runs/.test(path)) return JSON.stringify({ check_runs: [] });
+    return JSON.stringify({ allow_squash_merge: true });
+  };
+  const readToken = lent ? world.mod.lender({ lend: ['pool', 'lend', 'x'], run }) : undefined;
+  return { calls, g: github({ repo: 'o/r', run, guard: rateGuard(), requiredCheck: 'gate', readToken, cwd: '.' }) };
+};
+
+test('a spent GraphQL budget does not hold a pull request read: the lent token reads it over REST', async () => {
+  const { g, calls } = restWorld({ graphqlSpent: true });
+  const p = await g.pr(7);
+  assert.deepEqual([p.state, p.conflicting, p.behind, p.branch, p.head, p.checks.failing, p.checks.pending], ['open', false, false, 'of/T-1', 'abc', [], []]);
+  assert.deepEqual(await g.files(7), ['a.mjs']);
+  assert.equal(calls.filter(c => c.includes(' pr view')).length, 0, 'no GraphQL call was made');
+  assert.ok(calls.filter(c => c.includes('pulls/7')).every(c => c.startsWith('ghs_lent:')));
+});
+
+test('with no token lent, a refused GraphQL read is read over REST with the login', async () => {
+  const { g, calls } = restWorld({ graphqlSpent: true, lent: false });
+  assert.equal((await g.pr(7)).state, 'open');
+  assert.ok(calls.some(c => c.startsWith('login: gh api repos/o/r/pulls/7')));
+});
+
+test('a green pull request is merged with the GraphQL budget spent, every merge check as before', async () => {
+  const { g, calls } = restWorld({ graphqlSpent: true });
+  assert.equal(await g.merge(7, { method: 'squash' }), 'merged');
+  const put = calls.find(c => c.includes('-X PUT'));
+  assert.match(put, /^login: gh api -X PUT repos\/o\/r\/pulls\/7\/merge -f merge_method=squash -f sha=abc -f commit_title=T \(#7\)/);
+});
+
+test('a branch is brought up to date over REST', async () => {
+  const { g, calls } = restWorld({ graphqlSpent: true });
+  await g.updateBranch(7);
+  assert.ok(calls.some(c => /^login: gh api -X PUT repos\/o\/r\/pulls\/7\/update-branch/.test(c)));
+  assert.equal(calls.filter(c => c.includes('gh pr ')).length, 0);
+});
+
+test('a call GitHub refuses for a spent limit waits until the reset time the last reading gave, with no try between', async () => {
+  const resetAt = 1_700_000_000_000 + 40 * 60_000;
+  const run = async (cmd, args) => {
+    if (args.includes('rate_limit')) return JSON.stringify({ resources: { core: { remaining: 4000, reset: resetAt / 1000 }, graphql: { remaining: 3387, reset: resetAt / 1000 } } });
+    throw new Error('gh exited 1: GraphQL: API rate limit already exceeded for user');
+  };
+  let t = 1_700_000_000_000;
+  const g = github({ repo: 'o/r', run, guard: rateGuard({ now: () => t }) });
+  const e = await g.closePr(7, 'x').catch(x => x);
+  assert.equal(e.retryAt, resetAt);
+  assert.equal(e.github, true);
+  t += 20 * 60_000;
+  const again = await g.closePr(7, 'x').catch(x => x);
+  assert.ok(again instanceof RateLimited && again.retryAt === resetAt, 'held until the reset, no call made');
 });
