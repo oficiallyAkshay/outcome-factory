@@ -122,3 +122,22 @@ test('the command prints the number alone, and an error with no number', () => {
     assert.equal(bad.stdout, ''); assert.notEqual(bad.status, 0); assert.match(bad.stderr, /unknown change/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('the jobs record stays valid when the rest of the agent adapter changes', async () => {
+  const { OWN_FILES, versionOf } = await import('../src/trial.mjs');
+  const { denyArgs } = await import('../adapters/agent/deny.mjs');
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  assert.ok(OWN_FILES.jobs.every(f => !/cli\.mjs|stream\.mjs|presets\.mjs/.test(f)), 'the jobs version hashes only the lighter-start code');
+  const dir = mkdtempSync(join(tmpdir(), 'trial-own-'));
+  try {
+    mkdirSync(join(dir, 'adapters/agent'), { recursive: true }); mkdirSync(join(dir, 'src'), { recursive: true });
+    for (const f of [...OWN_FILES.jobs, 'adapters/agent/cli.mjs']) writeFileSync(join(dir, f), readFileSync(join(root, f)));
+    const before = versionOf('jobs', dir);
+    writeFileSync(join(dir, 'adapters/agent/cli.mjs'), '// an unrelated change to the adapter');
+    assert.equal(versionOf('jobs', dir), before);
+    writeFileSync(join(dir, 'adapters/agent/deny.mjs'), '// the lighter start itself changed');
+    assert.notEqual(versionOf('jobs', dir), before);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  assert.deepEqual(denyArgs({ settings: '--settings' }, ['drive', ' ']), ['--settings', '{"deniedMcpServers":[{"serverName":"drive"}]}']);
+  assert.deepEqual(denyArgs({}, ['drive']), []);
+});

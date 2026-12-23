@@ -29,7 +29,7 @@ function factory() {
   const remoteMeter = () => ({ name: 'box-2', host: { cores: 8 }, load: { one: far.load * 8 }, memory: { total: 100, free: 80 }, asOf: Date.now() + ++write, everySec: 15, ...(far.thermal && { thermal: { state: far.thermal } }) });
   const adapters = { tracker: local({ db }), agent: { remoteSlots: remote, run: () => new Promise(() => {}) } };
   const { code, waits } = builtins(adapters);
-  const ctl = createController(db, { lanes, slots: total, runbooks: { build: { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] } }, code, waits, adapters, minFreeGb: 0, disk: () => 1e12, heatFile: () => file, heatRiseMs: 0, remoteMeter });
+  const ctl = createController(db, { lanes, slots: total, runbooks: { build: { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] } }, code, waits, adapters, minFreeGb: 0, disk: () => 1e12, heatFile: () => file, heatRiseMs: 0, heatStopMs: 0, remoteMeter });
   db.upsertTicket({ id: 'H', source: 'local', title: 'Outcome H', job: 'review', intent: 'open', blockers: [], labels: ['stream:side'] });
   // H1 to H4 run only here (a repository the other machine does not take); F1 and F2 may go there.
   for (const id of ['H1', 'H2', 'H3', 'H4']) db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', parent: 'H', outcome: 'H', blockers: [], repo: 'near' });

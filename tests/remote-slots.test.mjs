@@ -14,12 +14,17 @@ import { remoteCall, remoteOf, remoteNote, homeNote, jobMinutes, SAVE_EDITS, UNF
 import { farFailed, OUT } from '../adapters/agent/cells.mjs';
 import { CELL, JOB } from '../src/burst.mjs';
 import { freeCell } from '../src/place.mjs';
-import { seenFaults, signedInSeen } from '../src/seen-build.mjs';
+import { seenFaults, signedInSeen, macSeen } from '../src/seen-build.mjs';
+import { explainer } from '../src/router.mjs';
+import { layoutOf } from '../src/lanes.mjs';
 import { pictured } from '../src/pictures.mjs';
 import { runJob } from '../src/runner.mjs';
 import { remember, forget, MASK } from '../src/secrets.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-remote-test-'));
+// The fixture's repositories are throwaway ones in a temp folder. A push hook the machine sets for real work (it refuses every
+// branch but the one a job owns) must not judge them: git there reads no hooks folder but an empty one, and nothing else changes.
+Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: mkdtempSync(join(tmpdir(), 'of-no-hooks-')) });
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex'); // a picture's first bytes: enough to keep
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
 // A job runner's own brief check: a job may push only its own branch, so a `git push` command in the brief to any other branch
@@ -1363,4 +1368,28 @@ test('a step a Railway cell lacks something for runs next on the other machine; 
   assert.equal(placeRun(db, t, { remote, total: 3 }), 'remote', 'the other machine has room');
   db.kv(`${HERE}T-1`, 'the other machine lacks it');
   assert.equal(placeRun(db, t, { remote, total: 3 }), 'local', 'a lack there keeps it here');
+});
+
+test('a body whose only matching words stand in a link address may run on every machine', () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
+  const db = open(':memory:');
+  const url = 'https://tracker.example/team/issue/T-1/check-the-page-signed-in-to-the-app';
+  const t = body => ({ id: 'T-9', repo: 'r', body });
+  const linked = `Also see [T-1](${url}) and <${url}> and ${url}`;
+  assert.equal(signedInSeen(linked), false);
+  assert.equal(macSeen(`See [T-2](https://tracker.example/t/the-mac-app-window-shows-a-picture)`), false);
+  assert.equal(seats(db, { remote, total: 3 })(t(linked)), 'remote');
+  assert.equal(burstOk(db, t(linked), remote), true);
+  assert.equal(signedInSeen(`Check the page [signed in to the app](${url})`), true);
+});
+
+test('a ticket kept for the engine machine, with no slot there, names that as its waiting reason', () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 2, repos: ['r'] });
+  const db = open(':memory:');
+  for (const [id, body] of [['A', 'Fix the footer.'], ['B', 'Check the page signed in to the app.']]) db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', blockers: [], repo: 'r', body });
+  const L = layoutOf([{ id: 'main', catchAll: true, slots: 1 }], 2, []);
+  const why = explainer(db, L, { seat: () => seats(db, { remote, total: 2 }) });
+  const text = why(db.ticket('B'));
+  assert.match(text, /only on this machine, and this machine has no slot/);
+  assert.doesNotMatch(text, /\bin main\b/);
 });

@@ -11,7 +11,7 @@ import { PRESETS } from '../adapters/agent/cli.mjs';
 import { ghToken, READY_LABEL } from '../adapters/tracker/github-issues.mjs';
 import { claudeStatus } from '../adapters/agent/claude-env.mjs';
 import * as platform from '../adapters/platform/index.mjs';
-import { loadConfig, DEFAULTS } from './config.mjs';
+import { loadConfig, DEFAULTS, canaryTarget } from './config.mjs';
 import { checkConfig } from './workflows.mjs';
 import { screenState } from './screen.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -155,8 +155,13 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   }
   if (cfg) { const st = screenState(cfg.screen); line('outbound screen', st.ok, st.detail, 'fix screen.wordsFile in the config: the list is a file of one pattern a line'); }
   // With no setting the line passes (a browser is optional) and says the same words a run gets in OF_BROWSER_ERROR.
-  if (cfg?.adapters.agent?.browser) { const b = await checkBrowser(cfg.adapters.agent.browser); line('signed-in browser', b.ok, b.ok ? `Chrome on its own profile folder at ${b.cdpUrl}` : b.reason, 'start the signed-in browser job, and sign in to it once (the installer in the config repository)'); }
+  if (cfg?.adapters.agent?.browser) {
+    const set = cfg.adapters.agent.browser, b = await checkBrowser(set);
+    const idle = !b.ok && set.app && /^no Chrome answers on port/.test(b.reason); // the engine starts it before the first run that needs it
+    line('signed-in browser', b.ok || idle, b.ok ? `Chrome on its own profile folder at ${b.cdpUrl}` : idle ? `not running; the engine starts ${set.app} on its own profile folder before the first run that needs it` : b.reason, set.app ? 'check that app, port and profileDir are right, and that the profile is signed in' : 'set "app" (the program that made the profile) so the engine starts the browser itself');
+  }
   else if (cfg) line('signed-in browser', true, NO_BROWSER);
+  if (cfg) { const t = canaryTarget(cfg); line('proof canary', true, !t ? 'off: no repository in adapters.repos is marked "canary": true, and there is no proofCanary key, so no canary runs after an update' : t.name ? `runs once after each update, in ${t.canary.repo}` : `${t.canary.repo} is not in adapters.repos, so no canary runs`); }
   if (cfg) { const faults = engineFaults(cfg.db); line('engine faults', !faults.length, faults.join('; ') || 'none recorded', 'fix what the line says, then restart the engine'); }
   const port = cfg?.port ?? DEFAULTS.port;
   line('port', await portFree(port), `127.0.0.1:${port}`, `stop what holds port ${port}, or set "port" to a free one`);

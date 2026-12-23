@@ -37,4 +37,8 @@ What grows and what prunes it:
 | Pinned configs (`.config-*.json`) | Removed after an hour, by the serving engine. |
 | `serve.log` | Rotated at 10 MB, 5 files kept. |
 | Worktrees | Removed when the run ends; a run that waits keeps its worktree. |
-| `of/*` branches | Deleted only for a done run whose tip is on the remote. |
+| `of/*` branches | Deleted for a done run whose tip is on the remote. A step may also name leftover branches: see Leftover branches below. |
+
+## Leftover branches
+
+A job on another machine may push only its own ticket's branch, so a ticket whose work is to remove leftover branches hands the engine the list: `deleteBranches` in the answer of its step. The engine deletes a branch only when its name starts with the branch prefix (`of/` by default), its newest pull request is merged or closed, no open run uses it, and its last commit is still on that pull request. It deletes no other branch. The step's output lists each branch it kept in `branchesKept.kept`, with the reason, and each one it deleted in `branchesKept.deleted`. GitHub's own setting that deletes merged branches does not reach a branch whose pull request was closed unmerged, or one a job pushed again after its merge, so the list stays useful.

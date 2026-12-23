@@ -34,7 +34,20 @@ test('the GitHub adapter pushes a branch with git', async () => {
   const { g, calls } = gh([['rev-parse --verify refs/heads/of/T-1', 'abc\n']]);
   await g.push({ branch: 'of/T-1' });
   // No remote branch yet: the lease says it must still not exist.
-  assert.deepEqual(calls, ['git rev-parse --verify refs/heads/of/T-1', 'git ls-remote origin refs/heads/of/T-1', 'git push --force-with-lease=refs/heads/of/T-1: origin abc:refs/heads/of/T-1']);
+  assert.deepEqual(calls, ['git rev-parse --verify refs/heads/of/T-1', 'git ls-remote origin refs/heads/of/T-1', 'git fetch --quiet origin +HEAD:refs/remotes/origin/HEAD', 'git merge-base --is-ancestor refs/remotes/origin/HEAD abc', 'git push --force-with-lease=refs/heads/of/T-1: origin abc:refs/heads/of/T-1']);
+});
+
+test('a branch that does not build on the remote default branch is refused and nothing is pushed', async () => {
+  const { g, calls } = gh([['rev-parse --verify refs/heads/of/T-1', 'abc\n'], ['merge-base --is-ancestor', Object.assign(new Error('git exited 1: '), { code: 1 })]], { base: 'main' });
+  await assert.rejects(g.push({ branch: 'of/T-1' }), e => e.kind === 'refused' && /does not build on origin\/main/.test(e.message));
+  assert.ok(calls.some(c => c.startsWith('git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main')));
+  assert.ok(!calls.some(c => c.startsWith('git push')));
+});
+
+test('a failed ancestor check other than "not an ancestor" is a failure, not a refusal of the history, and pushes nothing', async () => {
+  const { g, calls } = gh([['rev-parse --verify refs/heads/of/T-1', 'abc\n'], ['merge-base --is-ancestor', Object.assign(new Error('git exited 128: bad object'), { code: 128 })]], { base: 'main' });
+  await assert.rejects(g.push({ branch: 'of/T-1' }), e => !/does not build on/.test(e.message));
+  assert.ok(!calls.some(c => c.startsWith('git push')));
 });
 
 test('the GitHub adapter reuses an open pull request for the branch', async () => {
@@ -157,10 +170,10 @@ test('the rate guard refuses a call when the reset is far off', async () => {
 });
 
 test('the rate guard backs off after GitHub says the limit is hit', async () => {
-  const f = fake([plenty, ['pr view', new Error('gh exited 1: API rate limit exceeded')]]);
+  const f = fake([plenty, ['pr close', new Error('gh exited 1: API rate limit exceeded')]]);
   const g = github({ repo: 'o/r', run: f.run, guard: rateGuard({ now: () => 0 }) });
-  await assert.rejects(g.checks(1));
-  await assert.rejects(g.checks(1), e => e instanceof RateLimited);
+  await assert.rejects(g.closePr(1, 'x'));
+  await assert.rejects(g.closePr(1, 'x'), e => e instanceof RateLimited);
 });
 
 // The steps and wait checks that runbooks name.
@@ -736,4 +749,21 @@ test('archived reads whether GitHub keeps the repository read only', async () =>
   assert.equal(await gh([['api repos/o/r', { archived: true }]]).g.archived(), true);
   assert.equal(await gh([['api repos/o/r', { archived: false }]]).g.archived(), false);
   assert.equal(await github({ run: fake([]).run, guard: rateGuard() }).archived(), false, 'no repository: nothing to hold');
+});
+
+test('a check cancelled again after its rerun is run again, up to three times, before it counts as failed (replay of a run that ended in a checks-failed fault)', async () => {
+  // Live shape (a pull request's rollup, 2026-12-23): the test jobs and the gate of one run, cancelled together twice with no newer run.
+  const url = 'https://github.com/o/r/actions/runs/5/job/95';
+  const reruns = [], c = ctx();
+  const hub = fakeHub({ rerun: async u => reruns.push(u), pr: async () => view({ head: 'h', checks: { failing: ['test (ubuntu-latest, 22, 1/3)', 'gate'], pending: [], cancelled: [url] } }) });
+  const wait = () => builtins({ github: hub }).waits['github.pr.merged'](c);
+  for (let i = 0; i < 3; i++) assert.equal(await wait(), false, `look ${i + 1} reruns the cancelled run`);
+  assert.equal(reruns.length, 3);
+  await assert.rejects(wait(), e => e.checksFailed, 'a run cancelled past its reruns is a failed check');
+  assert.equal(reruns.length, 3);
+});
+
+test('the GitHub adapter reads a branch\'s tip and every pull request that had it as head', async () => {
+  const { g } = gh([['git/ref/heads/of/T-1', { object: { sha: 'a1' } }], ['pr list --head of/T-1 --state all', [{ number: 1, state: 'MERGED', headRefOid: 'a1' }]]]);
+  assert.deepEqual(await g.branchFacts('of/T-1'), { tip: 'a1', prs: [{ number: 1, state: 'MERGED', head: 'a1' }] });
 });

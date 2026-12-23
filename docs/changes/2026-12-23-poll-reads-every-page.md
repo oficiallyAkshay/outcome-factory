@@ -1,0 +1,1 @@
+The GitHub poll now keeps reading the next page of a list while the oldest item it read is newer than the time it counts from, up to 5 pages, so an engine outage longer than one page covers no longer loses events. When the cap stops it, the log says so.

@@ -435,6 +435,13 @@ function noPickRoles(db) {
   db.exec('COMMIT');
 }
 
+// A finding at fixed names where its fix is. One written before that rule with no `fixedIn` has no fix that anything holds: a planted
+// fault (ruled removed) is dropped, any other goes back to new so the watcher asks again. Done at open while one is left.
+function unheldFixes(db) {
+  if (!db.prepare(`SELECT 1 FROM watch_findings WHERE state='fixed' AND (fixedIn IS NULL OR fixedIn='') LIMIT 1`).get()) return;
+  db.exec(`UPDATE watch_findings SET state = CASE WHEN fingerprint LIKE '%#plantedError' THEN 'dropped' ELSE 'new' END WHERE state='fixed' AND (fixedIn IS NULL OR fixedIn='')`);
+}
+
 const WAKES = new Set(['event', 'run', 'ticket']);
 // What a running agent does now ('act') is a run change for the stream, but no tick plans from it: it wakes nothing.
 const shown = kind => (kind === 'act' ? 'run' : kind);
@@ -451,6 +458,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     migrate(db, path !== ':memory:' ? path : null);
     reportTitles(db);
     noPickRoles(db);
+    unheldFixes(db);
   } catch (e) { try { db.close(); } catch {} throw e; }
   let ticketsCache = null, tracker;
   const deepFreeze = t => { for (const v of Object.values(t)) if (v && typeof v === 'object') Object.freeze(v); return Object.freeze(t); };

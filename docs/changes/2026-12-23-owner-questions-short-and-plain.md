@@ -1,0 +1,1 @@
+An owner's question from a finding now has four parts: a title of at most 12 plain words, its impact, what you decide and why it is yours, and two choices that each say what they change for you, the recommended one first. A finding that lacks a part, or shows a file path, code, ticket id or run id in its title or problem, goes back to the agent once and never reaches you.

@@ -9,7 +9,7 @@ concurrency:
   group: gate-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  # Which test legs run (scripts/gate-legs.mjs): Linux in three shards on each Node version; macOS on a pull request only when it
+  # Which test legs run (scripts/gate-legs.mjs): Linux in five shards on each Node version; macOS, in three, on a pull request only when it
   # changes a file that reads the platform, the gate or the package, and on every push to main.
   scope:
     runs-on: ubuntu-latest

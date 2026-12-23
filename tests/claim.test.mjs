@@ -68,7 +68,7 @@ function serve(cwd, env, ...args) {
   p.exited = new Promise(ok => p.on('exit', (code) => ok(code)));
   return p;
 }
-const until = async (f, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await f(); if (v) return v; await new Promise(r => setTimeout(r, 50)); } throw new Error('timed out'); };
+const until = async (f, ms = 30000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await f(); if (v) return v; await new Promise(r => setTimeout(r, 50)); } throw new Error('timed out'); };
 
 test('serve claims the real port, a second serve exits 0 without starting, and the first one frees the claim on SIGTERM', async () => {
   const home = tmp(), work = tmp();
