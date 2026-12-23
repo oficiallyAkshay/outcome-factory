@@ -7,12 +7,15 @@ import { join } from 'node:path';
 import { commitOnMain } from '../adapters/agent/worktree.mjs';
 
 const ID = ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Ada', '-c', 'user.email=noreply@ada.invalid'];
-const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? [...ID, ...args] : args, { ...o, encoding: 'utf8' });
+// Its own git environment: no author or committer value of the process reaches a commit of this file.
+const STRAY = ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'];
+const clean = extra => { const e = { ...process.env, ...extra }; if (!extra) for (const k of STRAY) delete e[k]; return e; };
+const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? [...ID, ...args] : args, { ...o, env: { ...clean(), ...o?.env }, encoding: 'utf8' });
 
 // A remote with main; a branch of/T-1 that holds one commit and a merge of main, pushed (the branch GitHub cannot rebase).
 function rig({ conflictOnMain = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'of-own-'));
-  const git = (cwd, ...a) => execFileSync('git', [...ID, ...a], { cwd, encoding: 'utf8' }).trim();
+  const git = (cwd, ...a) => execFileSync('git', [...ID, ...a], { cwd, env: clean(), encoding: 'utf8' }).trim();
   const remote = join(root, 'remote.git'), work = join(root, 'work'), other = join(root, 'other');
   git(root, 'init', '-q', '--bare', '-b', 'main', remote);
   git(root, 'clone', '-q', remote, work);
@@ -81,11 +84,18 @@ test('a real conflict with a newer main is left to the build: nothing changes', 
   assert.equal(r.git(r.work, 'status', '--porcelain'), '');
 });
 
+// The machine's git of the runner needs an identity (a CI runner has none): give one for the call and put the old values back.
+const withIdentity = async fn => {
+  const put = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' }, was = Object.fromEntries(Object.keys(put).map(k => [k, process.env[k]]));
+  Object.assign(process.env, put);
+  try { return await fn(); } finally { for (const k of Object.keys(put)) was[k] === undefined ? delete process.env[k] : process.env[k] = was[k]; }
+};
+
 // The wait that GitHub refuses ("This branch can't be rebased"): where only rebase merges are allowed the engine acts alone.
-async function refused({ rebaseOnly, work, head, git }) {
+const refused = args => withIdentity(() => refusedRun(args));
+async function refusedRun({ rebaseOnly, work, head, git }) {
   const { open } = await import('../src/db.mjs');
   const { runJob } = await import('../src/runner.mjs');
-  for (const [k, v] of Object.entries({ GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' })) process.env[k] ??= v;
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 'tracker', job: 'build', intent: 'open' });
   db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
