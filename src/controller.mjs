@@ -15,6 +15,7 @@ import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReaso
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
+import { cellGone, leaveFar } from '../adapters/agent/cells.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
@@ -419,6 +420,16 @@ export function createController(db, cfg) {
   // The move of a run that goes on. One that goes back into work asks goOn (src/place.mjs): it takes its cell with the move, so the
   // next run of the same pass reads it as counted.
   const goes = (r, step, move) => (resumesIntoWork(db, r, step) ? goOn(db, r, cellsOf(), move) : move());
+  // A run that goes back into work on a Railway cell that is gone or held by another run (adapters/agent/cells.mjs cellGone) is placed
+  // again: 'remote', 'burst', 'local', or null while no place is free, and it waits. It leaves the cell only once it has a new place.
+  // Any other run keeps its place: 'kept'. Seen live, 2026-12-22: two running builds placed on one removed cell, one cell with two.
+  function placedAgain(r, step) {
+    if (!resumesIntoWork(db, r, step) || !cellGone(db, r.id)) return 'kept';
+    const was = db.kv(`${PLACE}${r.id}`);
+    const where = placeRun(db, db.ticket(r.ticket) ?? { id: r.ticket }, { remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farWas, caps: caps() });
+    if (where) { leaveFar(db, r.id); log(`${r.id} leaves ${was}: the cell is gone or held by another run, so it goes ${where}`); }
+    return where;
+  }
   function saidResume(r, from) {
     const at = cellsOf();
     if (!at.remote) return;
@@ -670,11 +681,13 @@ export function createController(db, cfg) {
         continue;
       }
       const cut = r.state === 'interrupted' ? db.runSteps(r.id).filter(s => s.state === 'running').at(-1) ?? null : null;
-      if (r.state === 'interrupted' && !localCell(r, cut)) continue;
-      const took = r.state === 'interrupted'
-        ? goes(r, cut, () => db.moveRun(r.id, ['interrupted'], 'running', { claimUntil: db.now() + ttl, owner }))
-        : db.claim(r.id, { owner, ttl });
+      const again = r.state === 'interrupted' ? placedAgain(r, cut) : 'kept';
+      if (!again || (again === 'kept' && r.state === 'interrupted' && !localCell(r, cut))) continue;
+      const back = () => db.moveRun(r.id, ['interrupted'], 'running', { claimUntil: db.now() + ttl, owner });
+      const took = r.state !== 'interrupted' ? db.claim(r.id, { owner, ttl }) : again === 'kept' ? goes(r, cut, back) : goOn(db, r, cellsOf(), back, again !== 'local');
       if (!took) continue;
+      if (again === 'remote') db.kv(`${PLACE}${r.id}`, 'remote');
+      if (again === 'burst') takeCell(db, r.id);
       // The job of an earlier engine process (after a handoff or a restart) may still be alive and writing in the
       // worktree: its group stops before the new job starts.
       if (r.state === 'running' && reapJob(r)) log(`${r.id} earlier job killed on takeover`);
@@ -714,7 +727,8 @@ export function createController(db, cfg) {
     farWas = farHeld;
     const heldRepos = new Set(); // a run held on a git fault in its own clone holds new starts in that repository only
     const dead = new Map(); // run id -> [ticket, why]: a run to go on that no plan will ever pick
-    for (const r of db.runsIn('waiting')) {
+    // A run whose Railway cell is still its own goes on before one placed again, which could take that idle cell (placedAgain).
+    for (const r of db.runsIn('waiting').sort((a, b) => cellGone(db, a.id) - cellGone(db, b.id))) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
       // A fault of a job on the other machine (a job that failed, a refused push of its branch, a job not taken) holds that run alone: its words are
@@ -727,7 +741,7 @@ export function createController(db, cfg) {
       // A run whose job the other machine did not take has no place (adapters/agent/cli.mjs): it is placed again, there or in a
       // free local cell, and waits while neither has room.
       const who = db.ticket(r.ticket) ?? { id: r.ticket };
-      const again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld, caps: caps() }) : 'kept';
+      const again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld, caps: caps() }) : placedAgain(r, held);
       if (!again) { if (burstOk(db, who, adapters.agent?.remoteSlots, longestOf(r))) wanted++; continue; }
       if (again === 'kept' && !localCell(r, held)) continue;
       const move = () => db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true });
