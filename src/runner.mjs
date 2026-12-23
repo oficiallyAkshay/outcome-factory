@@ -484,8 +484,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const texts = {};
           for (const f of (files ?? []).filter(f => /\.swift$/i.test(f))) texts[f] = await (async () => hub?.fileAt?.({ branch, path: f, cwd: pushAt.cwd }))().catch(() => null);
           const ask = seenAsk(out, files, f => texts[f] ?? null);
-          if (ask.why) db.addEntry({ ticket: ticket.id, kind: 'note', key: `seen-why:${at}`, body: { text: `Nothing the owner sees changes: ${ask.why}` } });
-          if (ask.ask) {
+          if (ask.why) db.addEntry({ ticket: ticket.id, kind: 'note', key: `seen-why:${at}`, body: { text: `Nothing the owner sees changes: ${ask.why}`, files: ask.files } });
+          // A redo in the same run keeps the build's earlier reason that nothing seen changes, for the same files: the reason is
+          // given once, like the screenshots (OSS-3995 declined, then a fix for a failed check found the send-back used up).
+          const whyKey = `seen-why:${run}:${sid}`;
+          const declined = ask.mayDecline && db.entries(ticket.id, 'note').some(x => (x.key === whyKey || x.key.startsWith(`${whyKey}~`))
+            && (!Array.isArray(x.body?.files) || ask.files.every(f => x.body.files.includes(f))));
+          if (ask.ask && !declined) {
             const { lacks, screens } = seenFaults(db, await dirOf(), out, hasMock(db, live));
             if (lacks.length && !gave) {
               if (refuse(`seen-build:${at}`, SEEN_BACK(lacks, ask))) continue;
