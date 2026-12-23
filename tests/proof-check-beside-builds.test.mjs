@@ -3,12 +3,15 @@
 // Live, 2026-12-23: the total was 4, 5 of 9 runs sat on Railway cells, and no proof check started for hours.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { PROOF_JOB, PROOF_RUNBOOK } from '../src/proof-read.mjs';
-import { nextCheckOf } from '../src/proof-schedule.mjs';
+import { nextCheckOf, proofWaits } from '../src/proof-schedule.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { CELL } from '../src/burst.mjs';
 import { filed } from './fixtures/filed.mjs';
@@ -20,7 +23,7 @@ const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never
 const BUILD = { id: 'build', steps: [{ id: 's', kind: 'code', run: 'hold' }] };
 
 // `cells` runs on Railway cells and `here` builds on the machines (total 4), and `due` outcomes whose proof falls due an hour on.
-function world({ cells, here, due }) {
+function world({ cells, here, due, hot = false }) {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
   const ids = Array.from({ length: due }, (_, i) => `G${i + 1}`);
@@ -29,8 +32,9 @@ function world({ cells, here, due }) {
   const release = [];
   adapters.agent = { burst: true, run: async a => { await new Promise(ok => release.push(ok)); return { status: 'done', result: 'read', proof: { sessionId: 's', turns: 1 }, checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, value: 1, made: new Date(clock.now).toISOString(), method: 'GET /r' })) }; } };
   const { code, waits } = builtins(adapters);
-  const hold = new Promise(() => {});
-  const ctl = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 9 }, { id: 'spare', slots: 1 }], slots: 4, minFreeGb: 0, disk: () => 1e12,
+  const hold = new Promise(() => {}), heat = join(mkdtempSync(join(tmpdir(), 'proof-heat-')), 'verdict');
+  writeFileSync(heat, hot ? 'hot\n' : 'cool\n');
+  const ctl = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 9 }, { id: 'spare', slots: 1 }], slots: 4, minFreeGb: 0, disk: () => 1e12, heatFile: () => heat, heatRiseMs: 0, heatStopMs: 3_600_000, remoteMeter: () => null,
     runbooks: { [PROOF_JOB]: structuredClone(PROOF_RUNBOOK), review: REVIEW, build: BUILD }, code: { ...code, hold: () => hold }, waits: { ...waits, never: async () => false }, adapters });
   const builds = () => { for (let i = 0; i < cells + here; i++) {
     const id = `b${i}`;
@@ -79,4 +83,33 @@ test('the card of a proof due for more than 15 minutes names what holds it', asy
   w.clock.now += 16 * MIN;
   await w.ctl.tick();
   assert.match(nextCheckOf(w.db, held, line()).holds, /^waits: every slot is held by builds, and 2 proof checks already run/);
+});
+
+test('each proof check run records how long its check waited and what held it', async () => {
+  const w = world({ cells: 0, here: 4, due: 3 });
+  await w.ctl.tick();
+  w.builds();
+  const taken = T0 + HOUR + MIN;
+  w.clock.now = taken;
+  await w.ctl.tick();
+  const held = w.ids.find(id => !w.db.runsOf(id).some(r => r.job === PROOF_JOB));
+  w.clock.now = taken + 5 * MIN;
+  for (let i = 0; i < 100 && !w.release.length; i++) await new Promise(r => setTimeout(r, 10));
+  w.release.shift()();
+  for (let i = 0; i < 20 && !w.db.runsOf(held).some(r => r.job === PROOF_JOB); i++) { await new Promise(r => setTimeout(r, 10)); await w.ctl.tick(); }
+  const waits = proofWaits(w.db), mine = waits.find(x => x.outcome === held);
+  assert.equal(waits.length, 3);
+  assert.equal(mine.waited_ms, 5 * MIN, 'the wait counts from the time the check was taken');
+  assert.equal(mine.held, 'every slot is held by builds, and 2 proof checks already run');
+  assert.equal(waits.find(x => x.outcome !== held).waited_ms, 0, 'a check that started at once waited 0');
+  assert.equal(waits.find(x => x.outcome !== held).held, undefined);
+});
+
+test('two due checks start on a hot machine while builds hold every slot', async () => {
+  const w = world({ cells: 0, here: 4, due: 2, hot: true });
+  await w.ctl.tick();
+  w.builds();
+  w.clock.now = T0 + HOUR + MIN;
+  await w.ctl.tick();
+  assert.equal(w.checks().length, 2, 'a hot machine holds no proof check');
 });

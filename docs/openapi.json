@@ -3792,6 +3792,15 @@
                         }
                       }
                     },
+                    "proof_wait": {
+                      "type": "object",
+                      "description": "How long the newest 10 proof checks waited between the time the check was taken and the time its run started: last (newest first, each with run, outcome, at, started, waited_ms, and held or manual when they apply), avg_ms and max_ms (null with none).",
+                      "properties": {
+                        "last": { "type": "array", "items": { "type": "object" } },
+                        "avg_ms": { "type": ["integer", "null"] },
+                        "max_ms": { "type": ["integer", "null"] }
+                      }
+                    },
                     "proof_canary": {
                       "type": "object",
                       "description": "The last proof canary run after an engine update, a pass too: version, time, ok, the error text and each wake type's result (pass, fail or skip). Absent until one has run."
