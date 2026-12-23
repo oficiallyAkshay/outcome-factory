@@ -1,0 +1,1 @@
+A new test kills each part of the one job watcher in turn with eight jobs running (a job, the watcher, both, an engine update and an engine crash) and checks that nothing of a dead job is left, the seven others finish, a dead remote step cancels its remote job once, a process with a reused number lives and the watcher holds under 50 MB.
