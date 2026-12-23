@@ -103,7 +103,37 @@ test('a poll follows the next page of CI runs while the oldest run is newer than
   const q = githubPoll(w2.db, { fetch: gh.fetch, token: async () => 't', log: t => said.push(t) });
   assert.equal(await q.pass(), 10);
   assert.ok(said.some(t => /stopped at 5 pages/.test(t)));
+  assert.equal(w2.db.alarms().filter(a => a.key === 'ghpoll:short:o/a ci-finished').length, 1, 'one alarm for the list that stopped short');
+  assert.match(w2.db.alarms().find(a => a.key === 'ghpoll:short:o/a ci-finished').text, /o\/a \(ci-finished\).*minutes/);
   w.db.close(); w2.db.close();
+});
+
+test('a read pages back only to the last full read, and the short-read alarm clears at the next complete read', async () => {
+  const gh = github(), said = [];
+  gh.pageSize.set('o/a', 2);
+  const w = scratch({ lines: ['CI is green [a]'], proofs: { 1: on('ci-finished', 'o/a') }, clock: { get now() { return Date.now(); } } });
+  await w.pass();
+  const p = githubPoll(w.db, { fetch: gh.fetch, token: async () => 't', log: t => said.push(t) });
+  // Every item is newer than since, so the first read pages to the cap and alarms.
+  for (let id = 1; id <= 14; id++) gh.run('o/a', id, 'main');
+  await p.pass();
+  assert.equal(w.db.alarms().length, 1);
+  // A short read keeps no newest time: the next change reads back as far again.
+  gh.asked.length = 0;
+  gh.of('o/a').runs.length = 0;
+  for (let id = 1; id <= 3; id++) gh.run('o/a', id, 'main');
+  await p.pass();
+  assert.equal(w.db.alarms().length, 0, 'a complete read clears it');
+  assert.equal(said.filter(t => /stopped at 5 pages/.test(t)).length, 1);
+  // The complete read stored its newest time: a busy list changing again is read back to it, not to since.
+  gh.asked.length = 0;
+  for (let id = 4; id <= 20; id++) gh.run('o/a', id, 'main');
+  gh.of('o/a').runs.forEach(r => { r.updated_at = new Date(Date.now() - 2 * HOUR).toISOString(); });
+  gh.of('o/a').runs.slice(-2).forEach(r => { r.updated_at = new Date().toISOString(); });
+  await p.pass();
+  assert.deepEqual(gh.asked.map(a => a.page), [1], 'the first page already holds items older than the last read');
+  assert.equal(w.db.alarms().length, 0);
+  w.db.close();
 });
 
 test('a run that arrived by the webhook is not stored again by the poll', async () => {
