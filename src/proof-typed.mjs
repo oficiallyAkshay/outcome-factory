@@ -7,6 +7,8 @@
 //   trigger:  { type: 'clock', every, unit } | { type: 'clock', at: 'HH:MM', day? } | { type: 'event', event, line? }   (EVENTS)
 //   source:   { type, ...its fields }                                  (SOURCES)
 //   measure:  optional plain words for what the target counts or what is true: a reader sees "Goal: 3 <measure>"
+//   watchOnly: optional true: no work of ours can make the line true (another person's merge, a round that keeps it true), so the
+//             line is watched and needs no session ticket (src/filing-check.mjs watchedLine)
 //   readOn:   'anywhere', or a machine from the engine's settings; a file or command source needs a machine
 //   check-in: { value: true | false | <number>, made } | { skipped: <reason>, made } | { unread: <reason>, made }
 //   state:    locked, waiting, met or not met                          (STATES)
@@ -53,7 +55,8 @@ export const withEngine = machines => [ENGINE_MACHINE, ...new Set((machines ?? [
 export function proofFaults(proof, { machines, repos } = {}) {
   const out = [], bad = (field, reason) => out.push({ field, reason });
   if (!isObj(proof)) return [{ field: 'proof', reason: 'a proof is an object with target, window, trigger, source and readOn' }];
-  for (const k of Object.keys(proof)) if (!FIELDS.includes(k) && k !== 'measure') bad(k, `not a proof field: the fields are ${list(FIELDS)}, and an optional measure`);
+  for (const k of Object.keys(proof)) if (!FIELDS.includes(k) && !['measure', 'watchOnly'].includes(k)) bad(k, `not a proof field: the fields are ${list(FIELDS)}, and an optional measure and watchOnly`);
+  if ('watchOnly' in proof && proof.watchOnly !== true) bad('watchOnly', 'true, or left out');
   if ('measure' in proof && !(text(proof.measure) && proof.measure.length <= MEASURE_MAX)) bad('measure', `not words of at most ${MEASURE_MAX} characters`);
   for (const k of FIELDS) if (!(k in proof)) bad(k, k === 'window' ? 'missing: give null for no window' : 'missing');
   if ('target' in proof) target(proof.target, bad);

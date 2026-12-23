@@ -193,7 +193,9 @@ event comes, and a line with no look due),
 `parents` (the numbers of the lines its After row names; `[]` for none), `locked` and `waitsFor`. A line with no proof gives the same
 fields, empty. API 0.10.0 took off `samples` and `proofState`: the check-ins and the state are in `typedProof`.
 Each line of an outcome also carries `reason`, why nothing of it runs (src/filing-check.mjs), or null: `{ code: "not-filed", text }`
-when no session ticket serves the line, or `{ code: "stream-off", stream, text }` when the outcome's work stream is off (every line
+when no session ticket serves the line, `{ code: "watching", text }` for a watched line (its proof has a source, and every other
+line is met or the proof has `watchOnly: true`: it needs no session ticket, holds neither the outcome's look nor its review, and its
+`text` reads "Watching: <its measure, else its source>, next look <time>"), or `{ code: "stream-off", stream, text }` when the outcome's work stream is off (every line
 then carries it), or every open ticket of the line sits in a work stream that is off; `stream` is that work stream's id. An outcome
 that fails the filing check also carries `filing`: `{ text: "Not fully filed", lines }`, `lines` being the numbers of the lines at
 fault; null when it passes. A ticket that is not an outcome has neither field.
@@ -230,7 +232,7 @@ line are open. It files nothing while the proof's own fix is open, nor a ticket 
 The store reads and writes a line's check-ins with `checkIns(outcome, line)` and `addCheckIns(outcome, line, checkIns)` (they were
 `samples` and `addSamples`); stored rows keep their entry kind `sample`, so every row written before still reads.
 
-The typed proof (src/proof-typed.mjs) is the only proof. A proof is `{ target, window, trigger, source, readOn }`, with an optional `measure`: at most 120 characters of plain words for what the target counts or what is true, read after "Goal:". No count or bar reads it, a change of it is no edit, and a save that sends none keeps the line's while the target and source stay. `target` is
+The typed proof (src/proof-typed.mjs) is the only proof. A proof is `{ target, window, trigger, source, readOn }`, with an optional `watchOnly` (only `true`: no work can make the line true, so it is watched with no session ticket) and an optional `measure`: at most 120 characters of plain words for what the target counts or what is true, read after "Goal:". No count or bar reads it, a change of it is no edit, and a save that sends none keeps the line's while the target and source stay. `target` is
 `"yes"` or `{ comparison, number, unit }`, with the comparison one of =, !=, <, <=, >, >= and the unit one of count, percent, seconds,
 minutes, hours, days, bytes, dollars. `window` is null (one check-in meets the proof) or `{ count, unit, reason }` in minutes, hours or
 days, always with its reason. `trigger` is a clock (`{ type: "clock", every, unit }`, or `{ type: "clock", at: "HH:MM", day? }`) or an
@@ -579,7 +581,7 @@ choice the question does not offer or for neither a choice nor text. A free note
 {
   "stages": { "done": 2, "new": 1 },
   "lanes": [{ "id": "main", "used": 1, "slots": 2 }],
-  "slots": { "used": 1, "total": 3 },
+  "slots": { "used": 1, "total": 3, "burst": { "used": 0, "total": 0 } },
   "claim_to_done": {
     "last5": { "ms": [100, 90, 80, 70, 60], "avg_ms": 80 },
     "prev5": { "ms": [50, 40, 30, 20, 10], "avg_ms": 30 }
@@ -587,7 +589,7 @@ choice the question does not offer or for neither a choice nor text. A free note
 }
 ```
 
-`used` counts the runs that do work, the same count the planner and `/api/lanes` use: a run that only re-checks a wait holds no slot.
+`used` counts the runs that do work, the same count the planner and `/api/lanes` use: a run that only re-checks a wait holds no slot. `slots.used` and `slots.total` are this Mac and the other machine: the busy local and remote cells of `GET /api/cells`, side jobs aside. `slots.burst` is Railway: `used` counts the runs on a Railway cell, and `total` is the Railway limit while a burst is open, never fewer than the cells that exist.
 
 Claim-to-done is `ended - started` of runs that ended `done`, newest first: the last 5, then the 5 before.
 

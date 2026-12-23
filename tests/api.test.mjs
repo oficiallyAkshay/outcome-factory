@@ -103,7 +103,7 @@ test('the dashboard counts slots like the planner: a run that only re-checks its
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }] });
   try {
     const s = await (await fetch(`${base}/api/stats`)).json();
-    assert.deepEqual(s.slots, { used: 1, total: 2 });
+    assert.deepEqual(s.slots, { used: 1, total: 2, burst: { used: 0, total: 0 } });
     assert.deepEqual(s.lanes, [{ id: 'main', used: 1, slots: 2 }]);
     assert.equal((await (await fetch(`${base}/api/lanes`)).json()).lanes[0].used, 1);
   } finally { srv.close(); }
@@ -121,7 +121,7 @@ test('stats give stage counts, slots per lane, and claim-to-done times', async (
   const s = await (await fetch(`${base}/api/stats`)).json();
   assert.deepEqual(s.stages, { done: 2, running: 1 }); // C has a live run, so it is running
   assert.deepEqual(s.lanes, [{ id: 'main', used: 1, slots: 2 }, { id: 'audits', used: 0, slots: 1 }]);
-  assert.deepEqual(s.slots, { used: 1, total: 3 });
+  assert.deepEqual(s.slots, { used: 1, total: 3, burst: { used: 0, total: 0 } }); // no burst block: Railway has no slots
   assert.deepEqual(s.claim_to_done.last5.ms, [100, 90, 80, 70, 60]);
   assert.equal(s.claim_to_done.last5.avg_ms, 80);
   assert.equal(s.claim_to_done.prev5.avg_ms, 30);

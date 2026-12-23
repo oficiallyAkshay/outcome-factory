@@ -593,6 +593,21 @@ test('a step on a burst cell that is stopped here leaves that cell unused, since
   } finally { ok.done(); }
 });
 
+test('a step placed on a Railway cell with no address, or held by another run, is sent nowhere and is placed again', async () => {
+  for (const [name, cell] of [['gone', null], ['starting', { state: 'starting', url: null }], ['another run', { state: 'up', url: 'https://cell-1.example.invalid', run: 'O-1#1' }]]) {
+    const w = world(), rig = agentRig(w, 'ok');
+    try {
+      if (cell) rig.db.kv(`${CELL}cell-1`, JSON.stringify({ id: 'cell-1', startedAt: 1, upAt: 1, idleSince: null, ...cell }));
+      rig.db.kv(`${PLACE}T-1#1`, 'burst:cell-1');
+      const e = await rig.go().catch(x => x);
+      assert.deepEqual(w.said(), [], `${name}: no job goes to the other machine`);
+      assert.deepEqual([e.kind, e.remote], ['transient', true], name);
+      assert.match(e.message, /the burst cell cell-1 is gone or held by another run/);
+      assert.equal(rig.db.kv(`${PLACE}T-1#1`), null, `${name}: the run is placed again`);
+    } finally { rig.done(); }
+  }
+});
+
 test('a job the other machine does not take: the run loses its place, placements hold, and the step waits as a fault that charges no try', async () => {
   const w = world(), rig = agentRig(w, 'busy');
   try {
