@@ -4,8 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
-import { isGithubLimit } from '../src/error-kind.mjs';
-import { prLimitHold, prLimitSettle, PR_LIMIT_FIRST, PR_LIMIT_MAX } from '../src/pr-limit.mjs';
+import { classify, isGithubLimit, isPrPace } from '../src/error-kind.mjs';
+import { prLimitHold, prLimitSettle, PR_LIMIT_FIRST, PR_LIMIT_MAX, PR_PACE, PR_PACE_MAX } from '../src/pr-limit.mjs';
 
 const WORDS = 'GraphQL: was submitted too quickly (createPullRequest)';
 const MIN = 60_000;
@@ -63,8 +63,8 @@ test('the wait doubles to 30 minutes, and a pass lets every run go on', async ()
   const before = f.state.calls;
   const go = await f.all();
   assert.ok(go.some(r => r.ok), 'the trying run opens its pull request');
-  const next = await f.all();
-  assert.ok(next.every(r => r.ok), 'after a pass the others ask at once');
+  for (let i = 0; i < 4; i++) { await f.all(); f.at(PR_PACE_MAX); }
+  assert.ok((await f.all()).every(r => r.ok), 'after a pass the others go out, each at its turn');
   assert.ok(f.state.calls > before + 1);
 });
 
@@ -78,4 +78,42 @@ test('a run that is lost mid-try does not hold the others for ever, and another 
   assert.equal(prLimitHold(f.db, 'r2'), null, 'a try that never answered is taken to be lost');
   assert.equal(prLimitSettle(f.db, 'r2', new Error('GraphQL: Could not resolve to a Repository')), null, 'another fault is not this limit');
   assert.equal(prLimitHold(f.db, 'r3'), null, 'its try is given back');
+});
+
+test('new pull requests go out one turn apart, each run keeps its turn, and an open one takes none', () => {
+  const f = four(), hold = (run, o) => prLimitHold(f.db, run, o);
+  assert.equal(hold('r1'), null, 'the first goes at once');
+  const two = hold('r2'), three = hold('r3');
+  assert.equal(two.retryAt, f.now() + PR_PACE);
+  assert.equal(three.retryAt, f.now() + 2 * PR_PACE);
+  assert.equal(hold('r2').retryAt, two.retryAt, 'asking again does not move its turn');
+  assert.equal(hold('r4', { paced: false }), null, 'an update of an open pull request waits for nothing');
+  assert.ok(isPrPace(two) && !isGithubLimit(two), 'a turn is no limit, so no alarm names one');
+  assert.equal(classify(two), 'transient');
+  f.at(PR_PACE);
+  assert.equal(hold('r2'), null);
+  assert.ok(hold('r3'), 'the third still waits');
+  f.at(PR_PACE);
+  assert.equal(hold('r3'), null);
+  f.at(10 * PR_PACE);
+  assert.equal(hold('r1'), null, 'a quiet time leaves no wait');
+});
+
+test('a refusal slows the pace and passes bring it back; no crowd goes out when the wait ends', () => {
+  const f = four(), gap = () => { prLimitHold(f.db, 'x'); const g = prLimitHold(f.db, 'y').retryAt - f.now(); f.at(10 * PR_PACE_MAX); prLimitHold(f.db, 'x'); prLimitHold(f.db, 'y'); f.at(10 * PR_PACE_MAX); return g; };
+  assert.equal(gap(), PR_PACE);
+  prLimitSettle(f.db, 'r1', new Error(WORDS));
+  prLimitSettle(f.db, 'r2', new Error(WORDS)); // asked before the first refusal came back
+  f.at(PR_LIMIT_FIRST);
+  assert.equal(prLimitHold(f.db, 'r1'), null, 'one try');
+  prLimitSettle(f.db, 'r1', null);
+  const waits = ['r2', 'r3', 'r4'].map(r => prLimitHold(f.db, r)?.retryAt);
+  assert.ok(waits.every(Boolean) && new Set(waits).size === 3, 'the three held go out apart');
+  f.at(10 * PR_PACE_MAX);
+  for (const r of ['r2', 'r3', 'r4']) prLimitHold(f.db, r);
+  f.at(10 * PR_PACE_MAX);
+  const slow = gap();
+  assert.ok(slow > PR_PACE && slow <= 1.5 * PR_PACE, 'slowed once, not twice');
+  for (let i = 0; i < 40; i++) prLimitSettle(f.db, 'r1', null);
+  assert.equal(gap(), PR_PACE, 'back to the pace');
 });
