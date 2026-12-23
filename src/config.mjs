@@ -399,3 +399,12 @@ export function watchConfig(file, onChange, log = () => {}, { interval = 1000, d
   }, interval);
   return { close() { clearTimeout(timer); clearInterval(poll); } };
 }
+
+// The canary repository of a config: "proofCanary" names it; with none, the repository of adapters.repos marked "canary": true.
+// Returns { canary: { repo, stream }, name } (name null when the repository is not in adapters.repos), or null when none is set.
+export function canaryTarget(cfg) {
+  const repos = Object.entries(cfg?.adapters?.repos ?? {});
+  if (cfg?.proofCanary) return { canary: cfg.proofCanary, name: repos.find(([, r]) => r?.github === cfg.proofCanary.repo)?.[0] ?? null };
+  const marked = repos.find(([, r]) => r?.canary);
+  return marked ? { canary: { repo: marked[1].github }, name: marked[0] } : null;
+}

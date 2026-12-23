@@ -58,6 +58,9 @@ function readAt(lines, at, end) {
     const p = SCHEMAS.result.properties[k];
     if (typeof v === 'string' && p?.type === 'array' && p.items?.type === 'string') kept[k] = v.trim() ? [v] : [];
   }
+  // A question given as one text is that question's text: OSS-4214 was stopped by "$.question: expected object, got string" after every resend.
+  if (typeof kept.question === 'string') kept.question = kept.question.trim() ? { text: kept.question } : undefined;
+  if (kept.question === undefined) delete kept.question;
   assertValid('result', kept);
   return { ...kept, result: kept.result ?? '' };
 }

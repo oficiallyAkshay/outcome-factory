@@ -10,6 +10,7 @@ import { engineHome } from './claim.mjs';
 import { send as sendEvent, ALLOWLIST } from './telemetry.mjs';
 import { schedule, workingRuns } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
+import { isTrackerLimit } from './error-kind.mjs';
 
 export const THRESHOLDS = JSON.parse(readFileSync(new URL('./fault-thresholds.json', import.meta.url), 'utf8'));
 export const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -91,8 +92,8 @@ export function createFaults({ send = sendEvent, sendOpts = {}, home = engineHom
     seen,
     /** An uncaught error or an unhandled rejection. */
     uncaught: e => (thresholds.uncaught.count <= 1 ? report('uncaught', fromError(e), { error: errorKind(e) }) : null),
-    /** A connector call that failed `failures` times in a row. */
-    connect: (name, failures, e) => (failures >= thresholds.connect.failures ? report('connect', fromError(e), { connector: name }) : null),
+    /** A connector call that failed `failures` times in a row. A tracker's rate-limit wait is expected, never a fault. */
+    connect: (name, failures, e) => (failures >= thresholds.connect.failures && !isTrackerLimit(e) ? report('connect', fromError(e), { connector: name }) : null),
     /** One action that took `ms`. */
     slow: ms => (ms > thresholds.slow.seconds * 1000 ? report('slow', here()) : null),
     /** Write the crash marker, at once and synchronously, before a hard exit. It holds the code place only. */
