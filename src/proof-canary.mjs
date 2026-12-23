@@ -223,7 +223,7 @@ const eventTime = (record, field, now) => Date.parse(record?.[field] ?? '') || n
 
 // The canary once after each engine update ("proofCanary" in the config): no restart, its outcome parked, an alarm names what
 // failed. A stream that is off is recorded as a skip and tried again (see canaryWatch), because the version stays unset.
-export const VERSION_KEY = 'proofcanary:version', OVERDUE_MS = 60 * 60_000;
+export const VERSION_KEY = 'proofcanary:version', FIRST_KEY = 'proofcanary:first', OVERDUE_MS = 60 * 60_000;
 const record = (db, now, version, ok, error, results = []) => db.kv(LAST, JSON.stringify({ version, at: new Date(now()).toISOString(), ok, error, results }));
 // A skip: the last record names the version and the reason, never a pass.
 export const canarySkip = (db, version, reason, now = () => Date.now()) => record(db, now, version, false, `The proof canary was skipped on ${version}: ${reason}.`, [{ name: 'canary', result: 'skip', readings: 0, seconds: null }]);
@@ -246,9 +246,16 @@ export async function canaryAfterUpdate(db, { repo, stream = 'OF-System' }, vers
   return text;
 }
 
-// An hour after start with no pass recorded for the running version: the proof-canary alarm, once (a failure already raised it).
+// The first start of a version, kept in the store beside proofcanary:version: a restart does not reset the overdue hour.
+function firstStart(db, version, startedAt) {
+  try { const f = JSON.parse(db.kv(FIRST_KEY) ?? 'null'); if (f?.version === version && Number.isFinite(f.at)) return f.at; } catch { /* unreadable: count from this start */ }
+  db.kv(FIRST_KEY, JSON.stringify({ version, at: startedAt }));
+  return startedAt;
+}
+
+// An hour after the first start of the running version with no pass recorded for it: the proof-canary alarm, once (a failure already raised it).
 export function canaryOverdue(db, version, startedAt, now = () => Date.now()) {
-  if (now() - startedAt < OVERDUE_MS) return false;
+  if (now() - firstStart(db, version, startedAt) < OVERDUE_MS) return false;
   const last = lastCanary(db);
   if (last?.version === version && last.ok) return false;
   if (db.alarmed('proof-canary').count > 0) return true;
@@ -266,7 +273,14 @@ export function canaryWatch(db, target, version, { api, log = () => {}, delay = 
     if (stopped || busy) return;
     busy = true;
     try {
-      if (reason) { if (!skipped) canarySkip(db, version, reason, now); skipped = true; }
+      if (reason) {
+        if (!skipped) {
+          canarySkip(db, version, reason, now);
+          // A canary that cannot run is off, not late: say so at once, with the fix.
+          db.alarm({ key: 'proof-canary', text: `The proof canary is off on ${version}: ${reason}. Name a repository with: outcome-factory proof canary --use <repository>` });
+        }
+        skipped = true;
+      }
       else await canaryAfterUpdate(db, target.canary, version, { api, repoName: target.name, log, now, ...(run && { run }) });
     } catch (e) { log(`proof canary: ${e.message}`); }
     busy = false;
