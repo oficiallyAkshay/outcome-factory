@@ -1,8 +1,8 @@
 /* Footer v3: three calm zones, a hairline on top */
-footer.foot { padding: 56px var(--pad) 28px; border-top: 1px solid #1f1f22; background: #050505; color: #6f6b63; font-size: 14px; }
+footer.foot { padding: 56px var(--pad) 28px; border-top: 1px solid #1f1f22; background: #0d0c0a; color: #6f6b63; font-size: 14px; }
 .foot .fgrid { width: min(1240px, 100%); margin: 0 auto; display: grid; grid-template-columns: 1.3fr 1.2fr 1fr; gap: 40px; align-items: start; text-align: left; }
 .foot .fbrand { display: flex; align-items: center; gap: 10px; color: #f2efe9; font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
-.foot .fbrand .inf { width: 30px; height: 18px; color: #8fd08e; flex: none; }
+.foot .fbrand .inf { width: 28px; height: 29px; color: var(--of-paper, #f2efe9); flex: none; }
 .foot .fline { margin: 10px 0 0; color: #a9a59d; font-size: 14px; }
 .foot .fcols { display: flex; gap: 56px; }
 .foot .fcol { display: flex; flex-direction: column; gap: 10px; }
