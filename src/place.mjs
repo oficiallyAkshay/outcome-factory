@@ -129,7 +129,7 @@ export function seats(db, { remote, total, held = null, caps = {}, longestOf = (
     if (where) free[where]--; else if (burstOk(db, ticket, remote, longestMs)) seat.wanted++;
     return where;
   };
-  return Object.assign(seat, { far, wanted: 0 });
+  return Object.assign(seat, { far, wanted: 0, localSlots: free.local });
 }
 
 // The place of one run, asked alone: seats() for a single ticket.

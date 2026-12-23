@@ -619,6 +619,9 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
     const fault = (faults ??= repoFaults(db)).get(t.repo ?? '');
     if (fault && fault !== t.id) return `waits: ${fault} met a git fault in the ${t.repo || 'default'} clone, so no new run starts in that repository until it clears`;
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}${note}`;
+    // A ticket kept for this machine (it may not go to the other one) while this machine has no slot: say that, not a place in line.
+    const sp = seat?.();
+    if (sp && !sp.far(t) && sp.localSlots <= 0) return `waits: it may run only on this machine, and this machine has no slot${noCell(t)}${note}`;
     // Passed over for a place (planState, L.seat): its turn came and no cell of a kind it may take was free.
     if (st.passed.has(t.id)) return `${st.passed.get(t.id) ? 'waits for a free slot on this machine or the other one' : 'waits for a free local slot: it cannot go to the other machine now'}${noCell(t)}${note}`;
     // Each ready ticket's place in its lane's line, counted once for every ticket this explainer explains.
