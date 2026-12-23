@@ -1,0 +1,1 @@
+A line with a proof shows only readings its proof made. Setting a proof on a line for the first time clears the value and evidence written before it, and a review that judges a proofed line no longer moves its check time forward, so the time never reads as a check that did not happen.
