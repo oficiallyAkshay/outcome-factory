@@ -18,7 +18,7 @@ import { coveredBy, linkLine } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { kindOf, noteGap, noteOf, OUTCOME } from '../scripts/pr-kind.mjs';
-import { mendNote } from '../scripts/plain-note.mjs';
+import { mendNote, mendTitle } from '../scripts/plain-note.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf, rootOf } from './filing.mjs';
@@ -183,9 +183,12 @@ export function builtins(adapters, rules = {}) {
       let gap = kind === 'feature' ? noteGap(pr.body) : null;
       // Once those send-backs are spent, a note of several sentences is cut to its first one that passes, so the run goes on.
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${key.slice(run.length + 1)}:`)).length;
-      const was = gap && sent >= (step.maxRedo ?? 2) ? noteOf(pr.body).note : null, mended = was && mendNote(was);
-      const fixed = mended && pr.body.replace(`Note: ${was}`, `Note: ${mended}`);
-      if (fixed && !noteGap(fixed)) { pr.body = fixed; gap = null; }
+      const spent = gap && sent >= (step.maxRedo ?? 2), held0 = spent ? noteOf(pr.body) : {};
+      const was = spent ? held0.note : null, mended = was && mendNote(was), shorter = spent && held0.title && mendTitle(held0.title);
+      let fixed = pr.body;
+      if (mended) fixed = fixed.replace(`Note: ${was}`, `Note: ${mended}`);
+      if (shorter) fixed = fixed.replace(`Title: ${held0.title}`, `Title: ${shorter}`);
+      if (fixed !== pr.body && !noteGap(fixed)) { pr.body = fixed; gap = null; }
       if (gap) throw Object.assign(new Error(gap), { sendBack: `The pull request was not opened or updated: the gate check would refuse its release note. ${gap} Give a note that passes in your result, with the same "prKind", "title", "note", "picture" and "steps" fields, and end again.` });
       const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
       // The run's one pull request fact: later steps and the controller read it, never an output.
