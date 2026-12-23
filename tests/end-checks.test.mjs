@@ -181,6 +181,7 @@ test('gateOwner: findings of a failed gate that do not say whose call each is go
 test('requiredAsk: an audit that gives no findings field goes back for it', async () => {
   const { c } = mk();
   c.runbook = { id: 'audit', steps: [c.step] };
+  c.adapters = { tracker: { roles: async () => ['audit-pick'] } };
   const a = await entry('requiredAsk')(c);
   assert.equal(c.required, 'must');
   assert.equal(a.back.key, 'findings-field:r1:build/make');
@@ -242,6 +243,7 @@ test('pickedOnce: a ticket that is no owner review has no earlier pick', () => {
 test('pickPictures: an audit\'s findings are the owner\'s to pick', async () => {
   const { c } = mk({ found: [{ key: 'slow-page', title: 'The page is slow', text: 'It takes 9 seconds.' }] });
   c.runbook = { id: 'audit', steps: [c.step] };
+  c.adapters = { tracker: { roles: async () => ['audit-pick'] } };
   const a = await entry('pickPictures')(c);
   assert.equal(c.pick, true);
   assert.ok(a === GO || a.back?.key === c.heldKey);

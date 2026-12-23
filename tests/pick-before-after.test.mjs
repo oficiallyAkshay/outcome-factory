@@ -19,7 +19,7 @@ const pair = (b = 'before.png', a = 'after.png') => ({ images: [{ label: 'Before
 
 function setup(...turns) {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'A', source: 's', title: 'Audit the page', job: 'audit', intent: 'open' });
+  db.upsertTicket({ id: 'A', source: 's', title: 'Audit the page', labels: ['role:audit-pick'], job: 'audit', intent: 'open' });
   db.startRun({ id: 'A#1', ticket: 'A', job: 'audit' });
   const dir = mkdtempSync(join(tmpdir(), 'pairs-'));
   for (const f of ['before.png', 'after.png', 'gap.png']) writeFileSync(join(dir, f), `${f} bytes`);
@@ -95,7 +95,7 @@ test('the re-asked agent that gives nothing back still has its findings asked', 
 
 test('an open pick with nothing visible is left as it was', () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'A', source: 's', title: 'Audit', job: 'audit', intent: 'open' });
+  db.upsertTicket({ id: 'A', source: 's', title: 'Audit', labels: ['role:audit-pick'], job: 'audit', intent: 'open' });
   db.startRun({ id: 'A#1', ticket: 'A', job: 'audit' });
   const round = ask(db, 'A', pickQuestion([codeOne]));
   db.setStep('A#1', 'audit/make', 'waiting', { picks: { round, out: {} }, until: { kind: 'question', ticket: 'A', round } });
