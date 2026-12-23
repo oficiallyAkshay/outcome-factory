@@ -1,0 +1,1 @@
+The repair of a red main now gets its results. The engine asked GitHub for finished checks only in a repository that a waiting proof names, so for any other repository a failed check on main started no rerun and no repair ticket. It now reads the newest runs of a push for each repository with a `requiredCheck`: one page, which costs no allowance while nothing changed.
