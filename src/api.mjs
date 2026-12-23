@@ -211,6 +211,7 @@ function parseUrl(target) {
 export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   const tracker = trackerOpt ?? hookOpts?.tracker ?? null; // the tracker that owns the tickets: it writes the blocks the graph asks for
   const hooks = createHooks(db, hookOpts); // they carry their own signature, not the token
+  push.keys(db); // the push keys are made here at first start, so no GET route ever writes
   const visibilities = new Map(); // a repository's visibility as GitHub gave it, kept an hour for the done reports (markPrivate)
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.

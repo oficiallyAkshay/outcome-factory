@@ -86,7 +86,7 @@ export const alertOf = (kind, count = 0) => ({ kind, ...(kind === 'questions' &&
  * Sends one alert to each saved phone. A subscription the push service reports gone (404 or 410) is removed. A failed send is counted
  * and never thrown: a run never waits on a phone. Answers { sent, gone, failed }.
  */
-export async function send(db, alert, { fetch = globalThis.fetch, subject = 'mailto:alerts@outcome-factory.invalid', now = Date.now } = {}) {
+export async function send(db, alert, { fetch = globalThis.fetch, subject = 'mailto:noreply@outcome-factory.invalid', now = Date.now } = {}) {
   const out = { sent: 0, gone: 0, failed: 0 };
   let subs, k;
   try { subs = subscriptions(db); k = subs.length ? keys(db) : null; } catch { return { ...out, failed: 1 }; }

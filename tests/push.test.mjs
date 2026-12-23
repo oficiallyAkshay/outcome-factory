@@ -168,7 +168,7 @@ test('a request to subscribe from anyone the phone address does not allow is ref
   const base = `http://127.0.0.1:${srv.address().port}`, h = { authorization: 'Bearer t', 'content-type': 'application/json' };
   const call = (path, method, body, login) => fetch(base + path, { method, headers: { ...h, ...(login && { 'tailscale-user-login': login }) }, ...(body && { body: JSON.stringify(body) }) });
   try {
-    for (const login of ['someone@else', 'ME@GITHUB.evil', '']) {
+    for (const login of ['someone@else', 'me@githubx', '']) {
       assert.equal((await call('/api/push/subscriptions', 'POST', a.sub, login || 'x')).status, 403, `login ${login}`);
       assert.equal((await call('/api/push/test', 'POST', null, login || 'x')).status, 403);
       assert.equal((await call('/api/push', 'GET', null, login || 'x')).status, 403);
