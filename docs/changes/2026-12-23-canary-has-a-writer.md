@@ -1,0 +1,1 @@
+The proof canary has one writer: proof canary --use <repo> marks that repository as the canary and clears the mark on every other one, and doctor names the canary repository or says how to turn it on.
