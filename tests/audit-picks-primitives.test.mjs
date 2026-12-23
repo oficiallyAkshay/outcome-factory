@@ -18,7 +18,7 @@ import { rolesOf, isPickGated } from '../src/roles.mjs';
 import { settle } from './fixtures/conductor-review.mjs';
 
 const FINDINGS = [
-  { key: 'no-security-policy', title: 'No SECURITY.md', problem: 'The repository has no SECURITY.md.', evidence: 'repo root' },
+  { key: 'no-security-policy', title: 'No security policy', problem: 'The repository has no security policy.', evidence: 'repo root' },
   { key: 'stale-pull-request', title: 'A stale pull request', problem: 'Pull request 105 is three weeks old.', evidence: 'pr 105' },
 ];
 const OUT = { status: 'done', result: 'Two findings.', findings: FINDINGS };

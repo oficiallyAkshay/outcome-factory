@@ -8,7 +8,7 @@ import { local } from '../adapters/tracker/local.mjs';
 
 const RB = { id: 'audit', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
 const ORDINARY = { key: 'stale-docs', title: 'Docs are stale', problem: 'Impact: readers follow a step that fails.', evidence: 'docs', needsOwner: false, done: ['The docs match the code.'] };
-const CALL = { key: 'new-vendor', title: 'A paid vendor is needed', problem: 'Impact: the scan costs money each month.', evidence: 'ci', needsOwner: true, done: ['The owner chose.'] };
+const CALL = { key: 'new-vendor', title: 'A paid vendor is needed', problem: 'Impact: the scan costs money each month.', evidence: 'ci', needsOwner: true, question: 'Should the desk fix this now?', decides: 'You decide, because it changes what your users see.', ifFix: 'One build ticket is filed and you see it fixed.', ifKeep: 'Nothing changes for you.', suggestion: 'Fix it', done: ['The owner chose.'] };
 
 function setup(out) {
   const db = open(':memory:');

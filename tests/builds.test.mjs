@@ -88,14 +88,15 @@ test('a run that ends removes its worktree; a done run whose branch reached the 
 });
 
 // A git runner for the push tests: real git, in the given folder.
-const realGit = (c, a, o) => new Promise((ok, no) => { try { ok(execFileSync(c, a, { ...o, stdio: 'pipe' }).toString()); } catch (e) { no(Object.assign(new Error(`${c} failed: ${e.stderr}`), { err: String(e.stderr) })); } });
+const realGit = (c, a, o) => new Promise((ok, no) => { try { ok(execFileSync(c, a, { ...o, stdio: 'pipe' }).toString()); } catch (e) { no(Object.assign(new Error(`${c} failed: ${e.stderr}`), { err: String(e.stderr), code: e.status })); } });
 
 test('a push over a remote branch that is its ancestor fast-forwards it under the lease it read, and the same tip pushes nothing', async () => {
   const { remote, repo } = remoteAndClone();
   const calls = [];
   const run = (c, a, o) => { calls.push(a.join(' ')); return realGit(c, a, o); };
   const hub = github({ run, cwd: repo });
-  git(repo, 'checkout', '-q', '-b', 'of/T-4');
+  git(repo, 'fetch', '-q');
+  git(repo, 'checkout', '-q', '-b', 'of/T-4', 'origin/main');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'a');
   await hub.push({ branch: 'of/T-4' });
   assert.ok(calls.some(c => c.startsWith('push --force-with-lease=refs/heads/of/T-4: ')), 'a new branch must not exist yet');
@@ -115,7 +116,8 @@ test("a retry's push replaces the ticket branch's earlier work with the value it
   const calls = [];
   const run = (c, a, o) => { calls.push(a.join(' ')); return realGit(c, a, o); };
   const hub = github({ run, cwd: repo });
-  git(repo, 'checkout', '-q', '-b', 'of/T-5');
+  git(repo, 'fetch', '-q');
+  git(repo, 'checkout', '-q', '-b', 'of/T-5', 'origin/main');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'first run');
   await hub.push({ branch: 'of/T-5' });
   const old = git(remote, 'rev-parse', 'of/T-5');

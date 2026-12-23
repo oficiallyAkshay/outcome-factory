@@ -295,16 +295,19 @@ export function askCheck(db, outcome, line) {
 // A skipped check of an event proof: its event is not used up, so it is read once when the stream is live again.
 export function holdEvent(db, outcome, l) { if (triggerOf(l)?.event) db.kv(HELD + lid(outcome, l), '1'); }
 
-// An unmet event proof no check has read for STUCK_DAYS: nothing may ever wake it. One alarm names them.
+// An unmet event proof no event has woken for STUCK_DAYS: nothing may ever wake it. One alarm names them.
 export const STUCK_DAYS = 3;
 export function tellStuckProofs(db, now = db.now(), { paused = () => false } = {}) {
   const found = [];
   for (const [outcome, lines] of db.proofLines()) {
     if (!open(db, outcome) || paused(db.ticket(outcome))) continue;
+    const ids = [outcome, ...db.children(outcome).map(c => c.id)];
     for (const l of lines) {
       const t = triggerOf(l), unlock = num(db.kv(UNLOCK + lid(outcome, l)));
       if (!t?.event || met(l) || unlock == null) continue;
-      if (now - Math.max(unlock, num(db.kv(LAST + lid(outcome, l))) ?? 0) >= STUCK_DAYS * DAY) found.push(`${outcome} line ${l.line} (${t.event})`);
+      // The age counts from the unlock or the last event that woke the line, never from a daily read of a spent line.
+      if (now - unlock < STUCK_DAYS * DAY || heard(db, outcome, ids, t, now - STUCK_DAYS * DAY, l)) continue;
+      found.push(`${outcome} line ${l.line} (${t.event}${num(db.kv(LAST + lid(outcome, l))) != null && spent(db, outcome, l) ? ', nothing can emit it' : ''})`);
     }
   }
   const text = found.length ? `No event has woken ${found.length === 1 ? 'this proof' : 'these proofs'} for ${STUCK_DAYS} days: ${found.slice(0, 10).join(', ')}${found.length > 10 ? ` and ${found.length - 10} more` : ''}. Check what each waits for.` : null;

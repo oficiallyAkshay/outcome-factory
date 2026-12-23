@@ -9,13 +9,17 @@ import { proofState, countedOf, sourceText } from './proof-typed.mjs';
 import { lockOn } from './proof-look.mjs';
 import { PROOF_MET } from './proof-schedule.mjs';
 import { tickMet } from './outcomes.mjs';
+import { heldUntil } from './due.mjs';
 export { lockOn };
 
 // The state of line l's proof now, from its counted check-ins (those after the one its count restarted after) and its lock.
 export function stateOf(db, outcome, l, lock, now) {
   if (lock.locked) return { state: 'locked', reason: `waits for ${lock.waitsFor} build ticket${lock.waitsFor > 1 ? 's' : ''} under it to be done` };
-  if (l.state === 'met') return { state: 'met', reason: l.mark?.state === 'met' ? l.mark.reason : 'a review met the line' };
-  return proofState(l.proof, countedOf(l, db.checkIns(outcome, l.line)), now, { due: l.due });
+  const held = heldUntil(l.text, now);
+  const s = l.state === 'met' && !held ? { state: 'met', reason: l.mark?.state === 'met' ? l.mark.reason : 'a review met the line' }
+    : proofState(l.proof, countedOf(l, db.checkIns(outcome, l.line)), now, { due: l.due });
+  // A line that runs until a date is never met before it: a good check-in keeps it at wait, a bad one shows as it does.
+  return held && s.state === 'met' ? { state: 'waiting', reason: `the line runs until ${new Date(held).toISOString().slice(0, 10)}; ${s.reason}` } : s;
 }
 
 // The state of each proof line of an outcome, by line number: the engine's decision a review's line result never moves.
@@ -65,6 +69,11 @@ export async function proofLooks(db, adapters = {}) {
   for (const [id, lines] of db.watched()) if (lines.some(l => l.proof)) ids.add(id);
   // A line opened again whose mark still says met reads as met, so nothing would check it: its mark is read again too.
   for (const [id, lines] of db.proofLines()) if (lines.some(l => l.state === 'open' && l.mark?.state === 'met')) ids.add(id);
+  // A line that runs until a date and was closed before it goes back to wait by itself.
+  for (const [id, lines] of db.proofLines()) {
+    const early = lines.filter(l => l.proof && l.state === 'met' && heldUntil(l.text, db.now()) !== null).map(l => l.line);
+    if (early.length && db.ticket(id)?.intent === 'open') { db.reopenLines(id, early); ids.add(id); }
+  }
   for (const id of ids) {
     if (db.ticket(id)?.intent !== 'open') continue;
     await proveLines(db, id);
