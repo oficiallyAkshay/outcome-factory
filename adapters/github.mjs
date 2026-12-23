@@ -761,7 +761,15 @@ export function failedLogTail(log) {
     if (!jobs.has(job)) jobs.set(job, []);
     jobs.get(job).push(l);
   }
-  const text = [...jobs].map(([job, lines]) => [...(job ? [`== ${job}`] : []), ...lines.slice(-LOG_LINES)].join('\n')).join('\n');
+  // Each job keeps its own last lines within an equal share of the bound, so a long job never crowds the others out: a `gate` that
+  // failed for a short job (kind, note, pack) is sent with that job's line, not only the tail of the longest log.
+  const share = Math.floor(MAX_LOG / Math.max(jobs.size, 1));
+  const text = [...jobs].map(([job, lines]) => {
+    const head = job ? `== ${job}\n` : '';
+    let body = lines.slice(-LOG_LINES).join('\n');
+    if (head.length + body.length > share) body = body.slice(-Math.max(share - head.length, 0));
+    return head + body;
+  }).join('\n');
   return text.length > MAX_LOG ? text.slice(-MAX_LOG) : text;
 }
 function dedupeTests(list) {

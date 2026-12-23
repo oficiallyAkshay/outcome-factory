@@ -16,7 +16,7 @@ import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked 
 import { coveredBy, linkLine } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
-import { noteGap, noteOf, OUTCOME } from '../scripts/pr-kind.mjs';
+import { kindOf, noteGap, noteOf, OUTCOME } from '../scripts/pr-kind.mjs';
 import { mendNote } from '../scripts/plain-note.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
@@ -147,7 +147,9 @@ export function builtins(adapters, rules = {}) {
       if (noPr(outputs)) return NO_CHANGE;
       const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `${Object.values(outputs).some(v => v?.lookAfter) ? 'Part of' : 'Closes'} ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge; a build that looks again after the merge closes at that look */, base: step.base };
       // Its kind, from the agent's result: the gate check fails a pull request without one, and the release sets the version from it.
-      const kind = Object.values(outputs).findLast(v => v?.prKind)?.prKind;
+      // A result that names none (a fix round's, often) is a fix: only a feature needs the note, so the gate never fails on a missing
+      // line (pull request 667). A body the step gives with its own kind keeps it.
+      const kind = Object.values(outputs).findLast(v => v?.prKind)?.prKind ?? (kindOf(pr.body) ? null : 'fix');
       // A feature's note, in lines the gate check (scripts/pr-kind.mjs) and the release read by pull request.
       const out = Object.values(outputs).findLast(v => v?.prKind) ?? {};
       // A later round (a fix round, or one that settles a conflict with main) may give its note again without every field: the

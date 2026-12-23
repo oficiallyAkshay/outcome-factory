@@ -61,7 +61,7 @@ test('a secret value is masked in the run log, a commit message, a ticket commen
   assert.deepEqual(said, [`The key is ${MASK}.`]);
   const { code } = builtins(out, {});
   await code['github.pr.open']({ db, run: 'r1', ticket, outputs: {}, step: { branch: 'of/T-1', body: `Reads ${VALUE}` } });
-  assert.equal(opened[0].body, `Reads ${MASK}`);
+  assert.equal(opened[0].body, `Reads ${MASK}\n\nKind: fix`, 'a body with no kind is opened as a fix');
   assert.equal(await out.github.release({ ticket: 'T-1', tag: 'v1', title: 'One', notes: `Uses ${VALUE}` }), `Uses ${MASK}`);
   // A commit message cannot be written again after the fact: the push is refused, and the refusal shows the message masked.
   const stop = await code['github.push']({ db, ticket, outputs: {}, step: { branch: 'of/T-1' } }).catch(x => x);

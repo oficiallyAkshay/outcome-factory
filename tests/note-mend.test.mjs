@@ -11,7 +11,7 @@ import { executeRun, bundleOf } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { mendNote } from '../scripts/plain-note.mjs';
-import { noteOf, noteGap } from '../scripts/pr-kind.mjs';
+import { noteOf, noteGap, kindFault } from '../scripts/pr-kind.mjs';
 
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'pr', kind: 'code', run: 'github.pr.open' }] };
 const NOTE = 'Search the loads list by city name. The list shows each match at once.';
@@ -51,6 +51,16 @@ test('a build that fixes its note on a send-back keeps its own note', async () =
   for (let i = 0; res.state === 'waiting' && i < 5; i++) { again(db, run); res = await go(); }
   assert.equal(res.state, 'done');
   assert.equal(noteOf(opened[0].body).note, 'Search the loads list by city name and see each match.');
+});
+
+// A fix round whose result named no kind opened pull request 667 with no "Kind:" line, and the gate's kind check failed it.
+test('a build that names no kind opens its pull request as a fix, so the kind check passes', async () => {
+  const { db, run, opened, go } = board(() => ({ status: 'done', result: 'Fixed the failing log.' }));
+  const res = await go();
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.match(opened[0].body, /\nKind: fix$/);
+  assert.equal(kindFault(opened[0].body), null, 'the gate check passes the body');
+  assert.equal(db.openQuestion('ABC-1'), null, 'no question to the owner');
 });
 
 test('a note is mended only to a sentence that passes every rule alone', () => {

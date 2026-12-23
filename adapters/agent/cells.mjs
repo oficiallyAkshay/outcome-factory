@@ -102,7 +102,8 @@ function farHold(db, downSec, why) {
   const was = (() => { try { return JSON.parse(db.kv(OUT) ?? 'null'); } catch { return null; } })();
   const since = was && now - was.last <= 2 * win ? was.since : now;
   db.kv(OUT, JSON.stringify({ since, last: now }));
-  if (now - since > win && !db.alarmed('engine:remote-down').count) fault(db, 'remote-down', `the other machine has taken no job for ${Math.round((now - since) / 60_000)} minutes: ${String(why).slice(0, 600)}`);
+  const min = Math.round((now - since) / 60_000);
+  if (now - since > win && !db.alarmed('engine:remote-down').count) fault(db, 'remote-down', `the other machine has taken no job for ${min} minute${min === 1 ? '' : 's'}: ${String(why).slice(0, 600)}`);
 }
 export function farUp(db) {
   db.kvDelete(OUT);
@@ -124,7 +125,9 @@ export function farFailed(db, runId, e, downSec, branch = null) {
   const was = (() => { try { return JSON.parse(db.kv(FAILS) ?? 'null'); } catch { return null; } })();
   const n = was?.words === words ? was.n + 1 : 1;
   db.kv(FAILS, JSON.stringify({ words, n }));
-  if (n >= FAILS_IN_ROW) farHold(db, downSec, `${n} jobs in a row failed there with the same words: ${String(e.message ?? e)}`);
+  // The card shows the first 120 characters of the reason: what the job runner said comes first, without its "[name] " tag, and the
+  // count after it (a copy engine with a closed address, 2026-12-22: the engine's own words filled all 120).
+  if (n >= FAILS_IN_ROW) farHold(db, downSec, `${String(e.reason ?? e.message ?? e).replace(/^\[[^\]\s]+\] /, '').slice(0, 500)} (${n} jobs in a row failed there with the same words)`);
 }
 
 // A job there that answered ends the row of failures.
