@@ -58,6 +58,15 @@ test('news: a ticket text that changed while the step ran sends it back with the
   assert.deepEqual(await entry('news')(mk().c), GO);
 });
 
+test('news: a send-back for pictures made earlier is carried in the text-change instruction', async () => {
+  const { c, db } = mk();
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Make the page load fast' });
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'seen-build:r1:build/make', body: { text: 'Send the whole RESULT line again with "images": [...]' } });
+  const a = await entry('news')(c);
+  assert.match(a.back.text, /The ticket text changed while you worked/);
+  assert.match(a.back.text, /still stands: Send the whole RESULT line again with "images"/);
+});
+
 test('proof: a proof the step gave is kept on the ticket', () => {
   const { c, db } = mk({ out: { status: 'done', proof: { sessionId: 's1', ok: true } } });
   assert.deepEqual(entry('proof')(c), GO);
@@ -84,11 +93,20 @@ test('seenMac: only a Linux cell sends a Mac screen back to a Mac', () => {
   assert.deepEqual(entry('seenMac')(c), GO);
 });
 
-test('seenBuild: a seen change without its screenshots goes back once, then fails', () => {
-  const { c } = mk({ seen: { lacks: ['screenshots'], gave: false, ask: { ask: true, files: ['page.html'] } } });
+test('seenBuild: a seen change without its screenshots is sent back each time, the last a fresh try, then fails', () => {
+  const { c, db } = mk({ seen: { lacks: ['screenshots'], gave: false, ask: { ask: true, files: ['page.html'] } } });
   const a = entry('seenBuild')(c);
   assert.equal(a.back.key, 'seen-build:r1:build/make');
-  assert.equal(a.back.otherwise.shape, true);
+  assert.equal(a.back.extra, undefined);
+  assert.match(a.back.otherwise.message, /without its pictures/);
+  assert.equal(a.back.otherwise.shape, undefined);
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: a.back.key, body: { text: a.back.text } });
+  assert.equal(entry('seenBuild')(c).back.key, 'seen-build:r1:build/make:2');
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'seen-build:r1:build/make:2', body: { text: 'x' } });
+  const last = entry('seenBuild')(c).back;
+  assert.equal(last.key, 'seen-build:r1:build/make:3');
+  assert.deepEqual(last.extra, { session: '' });
+  assert.match(last.text, /change no code/);
   assert.deepEqual(entry('seenBuild')(mk({ seen: { lacks: ['screenshots'], gave: true, ask: {} } }).c), GO);
 });
 
