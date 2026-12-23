@@ -133,6 +133,7 @@ test("a retry's push replaces the ticket branch's earlier work with the value it
 test('a refused push carries a kind: a stale lease is transient, a hook that declines is refused', async () => {
   const fake = err => async (c, a) => {
     if (a[0] === 'rev-parse') return 'aaa\n';
+    if (a[0] === 'rev-list') return 'r0\n';
     if (a[0] === 'ls-remote') return 'bbb\trefs/heads/of/T-6\n';
     if (a[0] === 'push') throw new Error(err);
     return '';

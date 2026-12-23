@@ -75,7 +75,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   // What an agent run's own push is screened with (adapters/agent/push-guard.mjs).
   // adapters.repos is live (setRepos below): every reader holds these same objects, which a reload changes in place.
   const repoMap = a.repos ? { ...a.repos } : null, names = Object.keys(repoMap ?? {});
-  const guard = { screen: cfg.screen ?? {}, repo: a.github?.repo, repos: Object.values(a.repos ?? {}).map(r => r.github).filter(Boolean) };
+  const guard = { screen: cfg.screen ?? {}, repo: a.github?.repo, ownRootBranches: a.github?.ownRootBranches, repos: Object.values(a.repos ?? {}).map(r => r.github).filter(Boolean) };
   // The public repository names, read in one GraphQL call and kept an hour in the database for every process (publicWords below).
   const openNames = { batch: slugs => visibilities(slugs), ...(db?.kv && { store: { get: () => db.kv('github:public-names'), set: v => db.kv('github:public-names', v) } }) };
   // Whether a repository (by its repos name; none: the one repository) allows only rebase merges: its worktrees then take in fresh
@@ -98,8 +98,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     // With burst.railway, the burst's cells are Railway instances (adapters/agent/railway.mjs); the token is read from the vault.
     agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree }), paceMs: 30_000, log: t => console.log(t) }) }),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
-    githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths })) : null,
-    githubFor: a.repos ? (t => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths }); }) : null,
+    githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches })) : null,
+    githubFor: a.repos ? (t => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches }); }) : null,
     chat: chat({ policy: pol, ...(a.chat ?? {}) }),
     // The fix outcome, which never takes an outcome link (src/wait-link.mjs): every ticket filed through src/child.mjs reads it here.
     ...(cfg.filing?.alarms?.under && { home: cfg.filing.alarms.under }),
@@ -128,7 +128,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     Object.assign(repoMap, next);
     names.splice(0, Infinity, ...Object.keys(next));
     guard.repos.splice(0, Infinity, ...Object.values(next).map(r => r.github).filter(Boolean));
-    adapters.githubs.splice(0, Infinity, ...Object.values(next).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths })));
+    adapters.githubs.splice(0, Infinity, ...Object.values(next).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches })));
     adapters.agent.forget?.(changed);
     if (['linear', 'github-issues', 'jira'].includes(adapters.tracker?.name)) db?.kvDelete?.(`${adapters.tracker.name}:since`);
     return true;
@@ -320,7 +320,7 @@ export function routedAgent(repos, cfg) {
     if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, ...(cfg.remoteSlots?.home && { remoteSlots: { ...cfg.remoteSlots, homeDir: repoOf(repos, cfg.remoteSlots.home)?.path } }) }, cfg.cwd ? {} : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo') }));
     const r = repoOf(repos, name);
     if (!r) throw new Error(`no repo ${name ?? '(none)'} in adapters.repos`);
-    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { grant: grantOf(cfg.repoSecrets, name), repoName: name }));
+    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github, ownRootBranches: r.ownRootBranches } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { grant: grantOf(cfg.repoSecrets, name), repoName: name }));
   };
   let far = remoteOf(cfg.remoteSlots);
   return {
@@ -356,6 +356,8 @@ export function routedAgent(repos, cfg) {
     handOff: async ctx => forRepo(ctx.ticket?.repo).handOff?.(ctx),
     // A run that comes back from the other machine: its own repository's agent brings in what the other machine pushed.
     handBack: async ctx => forRepo(ctx.ticket?.repo).handBack?.(ctx),
+    // A push refused for old history: its own repository's agent moves the old branches out and drops the run's worktree.
+    restartFromMain: async ctx => forRepo(ctx.ticket?.repo).restartFromMain?.(ctx),
     limitMs: step => cliAgent(cfg).limitMs(step),
     secrets: list => cliAgent(cfg).secrets(list), // a code step's own vault read (the PostHog watcher's look)
     interpret: (...x) => cliAgent(cfg).interpret?.(...x),

@@ -24,9 +24,10 @@ function fake(replies) {
 }
 const plenty = ['api rate_limit', { resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } }];
 // The head the engine pushed: a merge reads the pull request's head and the local branch tip, and pins to it.
+const roots = ['rev-list --max-parents=0', 'r0\n']; // every ref has the one root: the push check of old history (src/roots.mjs) passes
 const pushed = [['headRefOid', { headRefName: 'b', headRefOid: 'abc', isCrossRepository: false }], ['rev-parse --verify refs/heads/b', 'abc\n']];
 const gh = (replies, opts = {}) => {
-  const f = fake([plenty, ...replies, ...pushed]);
+  const f = fake([plenty, ...replies, roots, ...pushed]);
   return { ...f, g: github({ repo: 'o/r', run: f.run, guard: rateGuard(), ...opts }) };
 };
 
@@ -34,7 +35,7 @@ test('the GitHub adapter pushes a branch with git', async () => {
   const { g, calls } = gh([['rev-parse --verify refs/heads/of/T-1', 'abc\n']]);
   await g.push({ branch: 'of/T-1' });
   // No remote branch yet: the lease says it must still not exist.
-  assert.deepEqual(calls, ['git rev-parse --verify refs/heads/of/T-1', 'git ls-remote origin refs/heads/of/T-1', 'git fetch --quiet origin +HEAD:refs/remotes/origin/HEAD', 'git merge-base --is-ancestor refs/remotes/origin/HEAD abc', 'git push --force-with-lease=refs/heads/of/T-1: origin abc:refs/heads/of/T-1']);
+  assert.deepEqual(calls, ['git rev-parse --verify refs/heads/of/T-1', 'git ls-remote origin refs/heads/of/T-1', 'git fetch --quiet origin +HEAD:refs/remotes/origin/HEAD', 'git rev-list --max-parents=0 abc', 'git rev-list --max-parents=0 refs/remotes/origin/HEAD', 'git merge-base --is-ancestor refs/remotes/origin/HEAD abc', 'git push --force-with-lease=refs/heads/of/T-1: origin abc:refs/heads/of/T-1']);
 });
 
 test('a branch that does not build on the remote default branch is refused and nothing is pushed', async () => {

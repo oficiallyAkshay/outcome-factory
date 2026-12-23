@@ -8,6 +8,7 @@ import { exec } from '../exec.mjs';
 import { isShortFault } from '../../src/error-kind.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { RUN_FOLDERS } from '../../src/documents.mjs';
+import { retireOldHistory } from '../../src/roots.mjs';
 
 export const BOARD_NAME = 'Outcome Factory', BOARD_EMAIL = 'noreply@outcome-factory.invalid';
 
@@ -21,7 +22,7 @@ export function branchFor(ticket, prefix = 'of/') {
 // or a hung volume never holds a run slot for the exec default.
 // linear: async () => true where the repository allows only rebase merges: a branch that carries on takes in fresh main by a rebase,
 // never a merge commit GitHub would refuse to rebase-merge.
-export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', run: runRaw = exec, policy = DEFAULT_POLICY, linear = async () => false }) {
+export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', run: runRaw = exec, policy = DEFAULT_POLICY, linear = async () => false, ownRootBranches }) {
   const run = (cmd, args, o) => runRaw(cmd, args, { timeout: policy.pushTimeout, ...o });
   const root = resolve(dir ?? join(repo, '.worktrees'));
   const name = id => String(id).replace(/[^\w.-]+/g, '-');
@@ -113,7 +114,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     head: async id => String(await run('git', ['-C', join(root, name(id)), 'rev-parse', 'HEAD'])).trim(),
     // The run's uncommitted edits become one commit on its branch (a run that moves to another machine takes only commits).
     async save(id) { const path = join(root, name(id)); if (existsSync(path)) await commitWip(path); },
-    async open(id, ticket) {
+    async open(id, ticket, note) {
       const path = join(root, name(id));
       const b = branch(id, ticket);
       if (existsSync(path)) {
@@ -127,6 +128,12 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       await git('worktree', 'prune');
       await release(b, path);
       const start = await fresh();
+      // Branches of an older history of the repository (it was made again from one clean commit) leave refs/heads and refs/remotes, so
+      // the run starts from the remote main (src/roots.mjs). Only a clone with a base to compare with: a local repository has none.
+      if (start.startsWith('refs/remotes/')) {
+        const moved = await retireOldHistory(git, { main: start, own: ownRootBranches });
+        if (moved.length) await note?.(moved);
+      }
       // A branch that holds work the base lacks (a run that was paused, withdrawn or cut off; its dirty edits were
       // committed as WIP on close) carries on from that tip and takes in fresh main; starting again from main would
       // throw that work away. A conflict with main is left for the agent. Commits whose change the base already holds are no
@@ -144,6 +151,8 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       await identify(path);
       return path;
     },
+    // Every local and remote-tracking branch of the old history moves out of refs/heads and refs/remotes (src/roots.mjs). Returns the names.
+    async retire() { const main = await fresh(); return main.startsWith('refs/remotes/') ? retireOldHistory(git, { main, own: ownRootBranches }) : []; },
     // done: the run finished, so its pull request merged or it had none. The local branch then goes too, when the
     // remote holds its tip; otherwise (failed, cancelled, paused) it stays for the open pull request and the retry.
     async close(id, { done = false, ticket } = {}) {
