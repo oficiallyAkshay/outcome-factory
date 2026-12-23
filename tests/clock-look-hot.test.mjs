@@ -39,7 +39,7 @@ test('a due Clock look starts within one tick of its due time and finishes while
   // The outcome's own review starts and waits (it holds no slot); then the build takes the one slot.
   for (let i = 0; i < 5 && !db.runsOf('b1').some(r => r.state === 'running'); i++) { await ctl.tick(); await until(() => db.runsOf('G').some(r => r.state === 'waiting')); }
   assert.ok(db.runsOf('b1').some(r => r.state === 'running'), 'the build holds the one slot');
-  assert.deepEqual(db.heat(), { total: 1, reason: 'hot' }, 'the heat cap is at 1');
+  assert.deepEqual((({ total, reason }) => ({ total, reason }))(db.heat()), { total: 1, reason: 'hot' }, 'the heat cap is at 1');
   clock.now = T0 + 6 * HOUR; // the look is due
   await ctl.tick();
   const look = db.runsOf('G').find(r => r.job === PROOF_JOB);
@@ -48,6 +48,6 @@ test('a due Clock look starts within one tick of its due time and finishes while
   assert.ok(await until(() => db.run(look.id).state === 'done'), `the look finishes (it is ${db.run(look.id).state}, ${db.run(look.id).end_reason ?? 'no reason'})`);
   assert.equal(db.checkIns('G', 1)[0]?.value, 1, 'the line gets its reading');
   assert.equal(db.runsOf('b1').at(-1).state, 'running', 'the build keeps its slot');
-  assert.deepEqual(db.heat(), { total: 1, reason: 'hot' }, 'the heat cap is still at 1');
+  assert.deepEqual((({ total, reason }) => ({ total, reason }))(db.heat()), { total: 1, reason: 'hot' }, 'the heat cap is still at 1');
   free(); await ctl.settle();
 });
