@@ -54,11 +54,14 @@ export function seenFiles(files, read = () => null, lines = () => null) {
 }
 
 // A line of a ticket that asks for a picture of the Mac app: the Mac app (or its window, menu or screen) and a seen word together.
-export const macSeen = text => String(text ?? '').split('\n').some(l => /\bmac\b/i.test(l) && /\b(app|window|menu|menu bar|screen|view|popover)\b/i.test(l) && /\b(see|seen|shows?|screenshots?|pictures?|looks?|appears?|sees)\b/i.test(l));
+// The words of a ticket: a link's text stays and its address goes (the tracker makes a link of a ticket id, and the address holds that
+// ticket's title); a bare address is no words.
+export const wordsOf = text => String(text ?? '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<?\bhttps?:\/\/[^\s>)]+>?/gi, ' ');
+export const macSeen = text => wordsOf(text).split('\n').some(l => /\bmac\b/i.test(l) && /\b(app|window|menu|menu bar|screen|view|popover)\b/i.test(l) && /\b(see|seen|shows?|screenshots?|pictures?|looks?|appears?|sees)\b/i.test(l));
 
 // A ticket that checks an app while signed in (a sign-in the owner did once, kept only in the engine machine's browser profile): such a
 // line says signed in / sign-in with an app, page, check or browser. The ticket starts here at once, so no remote or burst run is spent to find out.
-export const signedInSeen = text => String(text ?? '').split('\n').some(l => /\bsigned[- ]in\b|\bsign-in\b|\bbehind a (sign-?in|login)\b|\bOF_BROWSER_(CDP|ERROR)\b/i.test(l) && /\b(app|apps|page|pages|screen|browser|check|checks|checking|checked|account|session)\b/i.test(l));
+export const signedInSeen = text => wordsOf(text).split('\n').some(l => /\bsigned[- ]in\b|\bsign-in\b|\bbehind a (sign-?in|login)\b|\bOF_BROWSER_(CDP|ERROR)\b/i.test(l) && /\b(app|apps|page|pages|screen|browser|check|checks|checking|checked|account|session)\b/i.test(l));
 
 // Does the build show its screens, and which files make it ask? `files`: the paths its branch changes (null when they cannot be
 // read). A build that says "seen": true always shows them. "seen": false with a line of reason in "seenWhy" is taken when no
