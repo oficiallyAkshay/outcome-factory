@@ -788,7 +788,8 @@ export function createController(db, cfg) {
       if (again === 'kept') again = await placedAway(r, held);
       if (!again) { if (burstOk(db, who, adapters.agent?.remoteSlots, longestOf(r))) wanted++; continue; }
       if (again === 'kept' && !localCell(r, held)) continue;
-      const move = () => db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true });
+      // A run that re-checks a wait keeps its stage; one sent back to a step has none to keep, so its ticket runs from this move.
+      const move = () => db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: !!held });
       if (!(again === 'kept' ? goes(r, held, move) : goOn(db, r, cellsOf(), move, again !== 'local'))) continue;
       if (again === 'remote') db.kv(`${PLACE}${r.id}`, 'remote');
       if (again === 'burst') takeCell(db, r.id);
