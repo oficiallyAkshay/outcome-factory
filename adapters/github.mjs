@@ -408,6 +408,19 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       await fetchBase(base, dir, remote);
       return String(await run('git', ['diff', '--name-only', `refs/remotes/${remote}/${base}...${commit ?? `refs/heads/${branch}`}`], dir ? { cwd: dir } : undefined)).split('\n').filter(Boolean);
     },
+    // The new line numbers the branch changes in each Swift file ({ path: [n] }), for the build check that reads whether they are in a view.
+    async changedLines({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
+      base = bare(base, remote);
+      await fetchBase(base, dir, remote);
+      const out = String(await run('git', ['diff', '-U0', '--no-color', `refs/remotes/${remote}/${base}...${commit ?? `refs/heads/${branch}`}`, '--', '*.swift'], dir ? { cwd: dir } : undefined)), by = {};
+      let at = null;
+      for (const l of out.split('\n')) {
+        if (l.startsWith('+++ ')) { at = l.startsWith('+++ b/') ? l.slice(6) : null; if (at) by[at] ??= []; continue; }
+        const h = at && /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(l);
+        if (h) { const n = Number(h[1]), c = h[2] === undefined ? 1 : Number(h[2]); if (c === 0) by[at].push(n, n + 1); else for (let i = 0; i < c; i++) by[at].push(n + i); }
+      }
+      return by;
+    },
     // A file's text on the branch, for the build check that reads whether a Swift file draws: null when it is not there.
     async fileAt({ branch, commit, path, cwd: dir = cwd }) {
       return run('git', ['show', `${commit ?? `refs/heads/${branch}`}:${path}`], dir ? { cwd: dir } : undefined).then(String, () => null);
