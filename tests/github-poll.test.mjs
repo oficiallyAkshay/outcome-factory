@@ -245,3 +245,20 @@ test('a live canary delay runs from the source event to when the engine stored t
   const results = await runLiveCanary('o/c', { api, repoName: 'c', github, every: 1, now: () => (t += 1), sleep: async () => {} });
   assert.equal(results.find(r => r.name === 'release published').seconds, 53);
 });
+
+test('the runs of a push are read for each repository with a required check, with no proof waiting: one page, each run and each rerun once', async () => {
+  const gh = github(), w = scratch({ lines: ['A line [a]'], proofs: {}, read: () => ({ value: 1 }), clock: { get now() { return Date.now(); } } });
+  const p = githubPoll(w.db, { fetch: gh.fetch, token: async () => 't', repos: () => ({ a: { github: 'o/a', requiredCheck: 'gate' }, b: { github: 'o/b' } }) });
+  const finished = () => w.db.pendingEvents().filter(e => e.type === 'check.finished').map(e => [e.payload.repo, e.payload.run, e.payload.attempt]);
+  gh.run('o/a', 1, 'main'); gh.run('o/b', 2, 'main');
+  assert.equal(await p.pass(), 1);
+  assert.equal(await p.pass(), 0, 'an unchanged list answers 304');
+  assert.ok(gh.asked.every(a => a.name === 'o/a'), 'a repository with no required check is not read');
+  gh.of('o/a').runs.push({ ...gh.of('o/a').runs[0], run_attempt: 2 });
+  assert.equal(await p.pass(), 1, 'the rerun is a result of its own');
+  assert.deepEqual(finished(), [['o/a', 1, 1], ['o/a', 1, 2]]);
+  gh.pageSize.set('o/a', 1); gh.asked.length = 0;
+  await p.pass();
+  assert.equal(gh.asked.length, 1, 'one page only');
+  w.db.close();
+});
