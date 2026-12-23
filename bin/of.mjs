@@ -16,6 +16,7 @@ import { createController, verdictFiles } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { createMeters } from '../src/meters.mjs';
 import { schedule, noLineStatus } from '../src/router.mjs';
+import { watchRequired, offRepos, offLine } from '../src/main-red.mjs';
 import { openBurst, stopBurst, startBurst, burstStopped, burstOf, burstDone } from '../src/burst.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { opReader } from '../src/secrets.mjs';
@@ -396,6 +397,8 @@ const commands = {
     // with "github": { "strays": "adopt" }; once an hour ("strays": { "everyHours": n } changes it), never inside the tick.
     const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix, limit: b.cfg.policy.startFails }));
     // Tools that update themselves ("updaters"): every few minutes the waited versions are read back (src/release-wait.mjs).
+    // The repositories with no required check on GitHub and no setting: named in the status, the hold and the repair are off for them (src/main-red.mjs).
+    const requiredOne = serial(e => console.error(`required checks: ${e.message}`))(() => watchRequired(b.db, b.adapters.githubs ?? [b.adapters.github]));
     const releasesOne = serial(e => console.error(`release wait: ${e.message}`))(() => checkReleases(b.db, b.cfg.updaters));
     const screensOne = serial(e => console.error(`screen status: ${e.message}`))(() => b.adapters.screenOpen?.());
     // Pull requests, CI runs and releases of repositories a proof waits on are read from GitHub (no webhook reaches this machine).
@@ -420,6 +423,7 @@ const commands = {
       strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
       // screen.status on open pull requests the engine did not push: every 10 minutes, the first a minute after start.
       screens: { hours: () => (b.adapters.screenOpen ? 1 / 6 : 0), first: 60_000, run: work.track('screens', screensOne) },
+      required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
       releases: { hours: () => RELEASE_READ_MINUTES / 60, first: 60_000, run: work.track('releases', releasesOne) },
     }, { paused: () => b.cfg.paused, db: b.db });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
@@ -483,14 +487,14 @@ const commands = {
     const next = schedule(db, L).map(p => `${p.ticket.id}@${p.lane}`), noLine = noLineStatus(db, L);
     const tracker = trackerHealth(db);
     const failing = Object.entries(tracker ?? {}).filter(([, v]) => v.error).map(([c, v]) => `tracker ${c} failing x${v.failures}: ${v.error} (last ok ${v.ok ? new Date(v.ok).toISOString() : 'never'})`);
-    const faults = engineFaults(cfg.db), age = tickAge(db);
+    const faults = engineFaults(cfg.db), age = tickAge(db), off = offRepos(db);
     const line = engine ? `engine ${engine.url} pid ${engine.pid} version ${engine.version} since ${engine.startedAt}` : 'engine not running';
     // A burst of more cells (adapters.agent.burst, src/burst.mjs): the open one, or why it is stopped, and the runs that ended done on a
     // burst cell ({ open, stopped, cellDone: { count, last } } in --json).
     const burstOn = !!cfg.adapters?.agent?.burst, shown = burstOn ? openBurst(db) : null, burst = burstOn ? { open: shown, stopped: burstStopped(db), cellDone: burstDone(db) } : null;
     const burstLine = !burstOn ? [] : [shown ? `burst ${shown.state}: ${shown.cells} cells asked, ${shown.running} running, opened ${new Date(shown.openedAt).toISOString()}`
       : burst.stopped ? `burst: stopped (${burst.stopped}); outcome-factory burst start starts it again` : 'burst: none open', `burst cells: ${burst.cellDone.count} runs ended done on a burst cell${burst.cellDone.last.length ? ` (last ${burst.cellDone.last.at(-1)})` : ''}`];
-    console.log(o.json ? JSON.stringify({ engine, paused: cfg.paused, stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, noLine, ...(tracker && { tracker }), ...(burstOn && { burst }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${total} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...(cfg.paused ? ['paused: no job starts until the pause is lifted'] : []), ...failing, ...faults.map(f => `fault: ${f}`), ...burstLine, ...noLine].join('\n'));
+    console.log(o.json ? JSON.stringify({ engine, paused: cfg.paused, stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, noLine, holdOff: off, ...(tracker && { tracker }), ...(burstOn && { burst }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${total} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...(cfg.paused ? ['paused: no job starts until the pause is lifted'] : []), ...failing, ...faults.map(f => `fault: ${f}`), ...burstLine, ...[offLine(off)].filter(Boolean), ...noLine].join('\n'));
   },
   // The owner's off switch for a burst (docs/reference/burst.md): the open burst closes and every Railway cell stops now, a busy one
   // too, each stop confirmed with Railway. The serving engine does it; with none serving it is done here, and the token is read

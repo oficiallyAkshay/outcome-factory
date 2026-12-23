@@ -168,6 +168,10 @@ export const MERGE_LATER = 'merge-when-green';
 // The host's answer to a rerun of a check run that is still running ("This workflow is already running", "cannot be rerun: it is in progress").
 const ALREADY_RUNNING = /already running|cannot be rerun[^\n]*\b(?:in progress|running)\b/i;
 
+// How long the required checks read from GitHub are kept.
+const REQUIRED_KEPT_MS = 86_400_000;
+const PASSED_RUN = new Set(['success', 'neutral', 'skipped']);
+
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
@@ -268,13 +272,44 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     try { await gh('run', 'rerun', id, '--failed'); }
     catch (e) { if (!ALREADY_RUNNING.test(String(e?.message ?? e))) throw e; }
   };
-  const required = (rollup = []) => newest(requiredCheck ? (rollup ?? []).filter(c => (c.name ?? c.context) === requiredCheck) : rollup);
+  const required = (rollup = [], names = []) => newest(names.length ? (rollup ?? []).filter(c => names.includes(c.name ?? c.context)) : rollup);
   const api = `repos/${repo ?? '{owner}/{repo}'}`;
+  // The required checks of the base branch: the setting wins; with none, GitHub's rules of the branch name them (classic branch
+  // protection when the rules name none), and the answer is kept for a day. A read that fails gives the last answer, or none, and is
+  // not kept. `requiredRead` throws on a fault; `requiredChecks` never does.
+  let known = null;
+  const requiredRead = async onBranch => {
+    if (requiredCheck) return [requiredCheck];
+    if (known && Date.now() - known.at < REQUIRED_KEPT_MS) return known.list;
+    const branch = onBranch ?? baseName ?? (await json('api', api))?.default_branch;
+    if (!branch) return [];
+    const names = new Set();
+    for (const r of [(await json('api', `${api}/rules/branches/${encodeURIComponent(branch)}`)) ?? []].flat())
+      if (r?.type === 'required_status_checks') for (const c of r.parameters?.required_status_checks ?? []) if (c?.context) names.add(c.context);
+    if (!names.size) {
+      try {
+        const p = await json('api', `${api}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`);
+        for (const c of [...(p?.contexts ?? []), ...(p?.checks ?? []).map(x => x?.context)]) if (c) names.add(c);
+      } catch (e) { if (!/HTTP 404|not protected|not enabled/i.test(String(e?.message ?? e))) throw e; }
+    }
+    known = { at: Date.now(), list: [...names] };
+    return known.list;
+  };
+  const requiredChecks = async branch => { try { return await requiredRead(branch); } catch { return known?.list ?? []; } };
+  // The newest finished run of each named check at a commit (a cancelled run is no result): { name, run } for each, run null when none.
+  const finishedAt = async (sha, names) => {
+    const out = [];
+    for (const name of names) {
+      const runs = (await json('api', `${api}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&per_page=100`))?.check_runs ?? [];
+      out.push({ name, run: runs.filter(r => String(r.status).toLowerCase() === 'completed' && String(r.conclusion).toLowerCase() !== 'cancelled').sort((a, b) => b.id - a.id)[0] ?? null });
+    }
+    return out;
+  };
   // The checks that count for a pull request: the required ones, less each failing check whose newest run on the base branch's
   // head failed too. A check red on main is not the branch's fault: it never sends the build to a fix round, which cannot make it
   // green, and never holds the merge. The base is read only when a check fails.
   const gated = async (rollup, base) => {
-    const checks = required(rollup), { failing } = summarizeChecks(checks);
+    const checks = required(rollup, await requiredChecks(base)), { failing } = summarizeChecks(checks);
     if (!failing.length || !base) return checks;
     const last = new Map();
     for (const r of (await json('api', `${api}/commits/${base}/check-runs?per_page=100`))?.check_runs ?? []) if (r?.name && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
@@ -598,15 +633,20 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // The required check on the base branch (src/main-red.mjs). `slug` names the repository for the one place that holds a hub per repository.
     slug: repo,
     requiredCheck,
+    requiredChecks,
+    requiredRead,
     // The newest finished run of the required check at the base branch's tip, as { sha, conclusion, run, url }. Null when the tip is not
     // `sha` (a newer commit has its own run), when no run of it has finished, or when the finished run was cancelled: a cancelled run is no result.
     async mainRun(sha) {
-      if (!requiredCheck) return null;
+      const names = await requiredChecks();
+      if (!names.length) return null;
       const base = baseName ?? (await json('api', api))?.default_branch;
       const tip = (await json('api', `${api}/commits/${base}`))?.sha;
       if (!tip || (sha && tip !== sha)) return null;
-      const runs = (await json('api', `${api}/commits/${tip}/check-runs?check_name=${encodeURIComponent(requiredCheck)}&per_page=100`))?.check_runs ?? [];
-      const done = runs.filter(r => String(r.status).toLowerCase() === 'completed' && String(r.conclusion).toLowerCase() !== 'cancelled').sort((a, b) => b.id - a.id)[0];
+      // Red when any required check failed; passed only when every one has finished and passed.
+      const got = await finishedAt(tip, names);
+      const bad = got.find(g => g.run && !PASSED_RUN.has(String(g.run.conclusion).toLowerCase()));
+      const done = bad ? bad.run : got.every(g => g.run) ? got[0].run : null;
       return done ? { sha: tip, base, conclusion: String(done.conclusion).toLowerCase(), run: runIdOf(done.details_url) ?? null, url: done.html_url ?? done.details_url } : null;
     },
     // Runs again the failed jobs of one run (the same call a pull request's checks use).
@@ -619,11 +659,16 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     },
     // The newest commit before `from` on the base branch whose required check passed (null when none of the last 20 did).
     async lastPassed(from) {
-      if (!requiredCheck) return null;
+      const names = await requiredChecks();
+      if (!names.length) return null;
       const list = (await json('api', `${api}/commits?sha=${from}&per_page=20`)) ?? [];
       for (const c of list.slice(1)) {
-        const runs = (await json('api', `${api}/commits/${c.sha}/check-runs?check_name=${encodeURIComponent(requiredCheck)}&per_page=100`))?.check_runs ?? [];
-        if (runs.some(r => String(r.conclusion).toLowerCase() === 'success')) return c.sha;
+        let all = true;
+        for (const name of names) {
+          const runs = (await json('api', `${api}/commits/${c.sha}/check-runs?check_name=${encodeURIComponent(name)}&per_page=100`))?.check_runs ?? [];
+          if (!runs.some(r => String(r.conclusion).toLowerCase() === 'success')) { all = false; break; }
+        }
+        if (all) return c.sha;
       }
       return null;
     },
@@ -711,11 +756,14 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (ours && p?.headRefOid && ours !== p.headRefOid && (await updatedFrom(ours, p.headRefOid, p.baseRefName) || await rebasedFrom(ours, p.headRefOid, p.baseRefName))) ours = p.headRefOid;
       if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`);
       // Held while the required check's newest run on the base branch failed: a merge would land on a red main.
-      if (requiredCheck && p?.baseRefName && !repair) {
-        const runs = (await json('api', `${api}/commits/${p.baseRefName}/check-runs?check_name=${encodeURIComponent(requiredCheck)}`))?.check_runs ?? [];
-        const last = runs.sort((a, b) => b.id - a.id)[0];
-        if (last && String(last.status).toLowerCase() === 'completed' && !['success', 'neutral', 'skipped'].includes(String(last.conclusion).toLowerCase()))
-          refuse(`${requiredCheck} is red on ${p.baseRefName}`, { kind: 'transient', mainRed: true });
+      const names = await requiredChecks(p?.baseRefName);
+      if (names.length && p?.baseRefName && !repair) {
+        for (const name of names) {
+          const runs = (await json('api', `${api}/commits/${p.baseRefName}/check-runs?check_name=${encodeURIComponent(name)}`))?.check_runs ?? [];
+          const last = runs.sort((a, b) => b.id - a.id)[0];
+          if (last && String(last.status).toLowerCase() === 'completed' && !PASSED_RUN.has(String(last.conclusion).toLowerCase()))
+            refuse(`${name} is red on ${p.baseRefName}`, { kind: 'transient', mainRed: true });
+        }
       }
       // Held until every check of the head has reported and passed. With no branch protection GitHub merges at once on
       // any merge call (gh's --auto included), and right after a push the head has no check yet: an empty list is not
@@ -723,7 +771,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       const rollup = p?.statusCheckRollup ?? [];
       const { state } = summarizeChecks(await gated(rollup, p?.baseRefName));
       const waiting = rollup.some(c => classify(c) === 'pending');
-      if (waiting || (state === 'none' ? !!requiredCheck || await prWorkflows(ours) : state !== 'pass'))
+      if (waiting || (state === 'none' ? names.length > 0 || await prWorkflows(ours) : state !== 'pass'))
         refuse(`the checks of ${ours} ${state === 'none' ? 'have not reported yet' : waiting ? 'still run' : `are ${state}`}`, { kind: 'transient', notGreen: true });
       // A squash commit is the title and number only: GitHub's default message adds the pull request text and every
       // commit message, which can carry a tracker id into a public history.
