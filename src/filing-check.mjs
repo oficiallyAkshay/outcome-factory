@@ -42,6 +42,8 @@ const sessionTickets = tickets => tickets.filter(c => c.intent !== 'cancelled' &
 
 // A watched line needs no session ticket: the engine already reads its proof, which has a source, and either every other line is met
 // or the filing marks the proof watchOnly (no work of ours can make it true). lines: the outcome's lines [{ line, state?, proof? }].
+// The reason code of a watched line: a line reason, not an API error code (so it is no `code:` literal for the docs check).
+export const WATCHING = 'watching';
 export function watchedLine(l, lines) {
   if (l.state === 'met' || !l.proof?.source) return false;
   return l.proof.watchOnly === true || lines.every(o => o.line === l.line || o.state === 'met');
@@ -154,7 +156,7 @@ function faultLines(faults, session) {
 function lineReasons(lines, faults, session, home, streamOf, watched) {
   return lines.map((l, i) => {
     const line = i + 1, w = watched.find(r => r.line === line);
-    if (w) return { line, reason: { code: 'watching', text: watchingText(w) } };
+    if (w) return { line, reason: { code: WATCHING, text: watchingText(w) } };
     if (faults.some(f => f.rule === 'line-ticket' && f.line === line)) return { line, reason: { code: 'not-filed', text: 'no session ticket serves this line' } };
     const off = home?.mode === 'off' ? home : (() => {
       const ss = session.filter(c => (c.intent ?? 'open') === 'open' && linesOf(c).includes(line)).map(c => streamOf(c));

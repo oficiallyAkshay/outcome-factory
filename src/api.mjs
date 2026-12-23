@@ -37,7 +37,7 @@ import { lineTree } from './after.mjs';
 import { nextCheckOf, listReads } from './proof-schedule.mjs';
 import { lockOn } from './proof-look.mjs';
 import { checkNow } from './proof-read.mjs';
-import { checkFiling, watchingText } from './filing-check.mjs';
+import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
 import { callerOf, noteRunnerChange, runnerChanges, SESSION_REFUSAL } from './caller.mjs';
 import { fileFiling, planTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
@@ -470,7 +470,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       // An outcome's lines each carry why nothing of them runs (src/filing-check.mjs); one that fails the check says "Not fully filed".
       const check = lines.length && placeCtx().isHead(t) ? filingOf(t) : null, why = new Map((check?.lines ?? []).map(l => [l.line, l.reason]));
       const filing = check && !check.ok ? { text: check.text, lines: check.atFault } : null;
-      json(res, 200, { ...placed([t])[0], lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, reason: r?.code === 'watching' ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.entries(params.id), runs: db.runsOf(params.id) });
+      json(res, 200, { ...placed([t])[0], lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.entries(params.id), runs: db.runsOf(params.id) });
     } },
     // One line's typed proof (its number or key): GET reads it as typedView gives it; PUT saves { proof, by } through the one proof
     // writer, the filing check's faults first (400), and a loosening only from the owner (by "owner"; 403 owner_only from anyone else).
