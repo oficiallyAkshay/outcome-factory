@@ -4,7 +4,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf } from './router.mjs';
-import { cellView, remoteHold, seats } from './place.mjs';
+import { cellView, remoteHold, seats, limitOf } from './place.mjs';
 import { LIMIT, stopBurst, startBurst } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
@@ -237,9 +237,15 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   const capacityUntil = () => { const t = db.capacityUntil(); return t > db.now() ? t : null; };
   // The one pause is the controller's: the engine passes `paused`, a function that asks it. A file the watcher has not accepted is no pause.
   const isPaused = () => paused() || (capacityUntil() ? `starts wait until ${new Date(capacityUntil()).toISOString()}, capacity` : db.guardReason() || false);
+  // The heat of each machine (src/controller.mjs checkHeat): the machines that are hot, by the name a reason gives them, and the
+  // Settings slots and the slots each machine may fill now, `local` for this machine and `remote` for the other one (with remote slots on).
+  const heatView = () => {
+    const h = db.heat(), far = agent?.remoteSlots ?? null, local = far ? Math.max(0, L.total - far.slots) : L.total, remote = far ? limitOf(db, 'remote', far.slots) : 0;
+    return { machines: h?.machines ?? [], slots: h?.slots ?? { local: { settings: local, total: local }, ...(far && { remote: { settings: remote, total: remote } }) } };
+  };
   const laneView = () => {
     const used = usage(db, L, placeCtx().B);
-    return { key: L.key, total: L.total, cap: L.cap, lanes: listed(L.lanes, order).map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
+    return { key: L.key, total: L.total, cap: L.cap, heat: heatView(), lanes: listed(L.lanes, order).map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
       pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0, mode: modeOf(p) })) };
   };
   const headTest = () => {
@@ -697,7 +703,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     { method: 'GET', path: '/api/cells', handler: async ({ res }) => {
       const remote = agent?.remoteSlots ?? null;
       const held = remote?.guard ? remoteHold(await machine.remote?.().catch(() => null), remote.guard, db.now()) : null;
-      json(res, 200, cellView(db, { remote, total: L.total, burst: agent?.burst, held }));
+      json(res, 200, { ...cellView(db, { remote, total: L.total, burst: agent?.burst, held }), heat: heatView() });
     } },
     // The owner's cell limit for each remote source, set on its own: { remote, burst }, each a whole number of 0 or more, or null to
     // go back to the settings (remoteSlots.slots, burst.cells). It applies on the next tick, with no restart; a lower limit lets
@@ -718,7 +724,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was === null ? null : Number(was), to: v }, log);
       }
       const held = agent.remoteSlots.guard ? remoteHold(await machine.remote?.().catch(() => null), agent.remoteSlots.guard, db.now()) : null;
-      json(res, 200, cellView(db, { remote: agent.remoteSlots, total: L.total, burst: agent.burst, held }));
+      json(res, 200, { ...cellView(db, { remote: agent.remoteSlots, total: L.total, burst: agent.burst, held }), heat: heatView() });
     } },
     // The owner's off switch for a burst (`outcome-factory burst stop`): the open burst closes and every Railway cell stops now, each
     // stop confirmed with Railway (adapters/agent/railway.mjs stopNow). Answers { closed, cells: [{ id, gone }] }. No burst opens

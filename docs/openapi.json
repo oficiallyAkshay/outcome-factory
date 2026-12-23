@@ -19,6 +19,27 @@
       }
     },
     "schemas": {
+      "MachineSlots": {
+        "type": "object",
+        "required": ["settings", "total"],
+        "properties": {
+          "settings": { "type": "integer", "minimum": 0, "description": "The Settings slots of the machine." },
+          "total": { "type": "integer", "minimum": 0, "description": "The slots it may fill now: lower while it is hot." }
+        }
+      },
+      "Heat": {
+        "type": "object",
+        "description": "Heat on each machine: a machine's hot or cool reading limits only its own slots.",
+        "required": ["machines", "slots"],
+        "properties": {
+          "machines": { "type": "array", "items": { "type": "string" }, "description": "The machines that are hot now: this machine, or the other machine by its meter name (the other machine when it gives none)." },
+          "slots": {
+            "type": "object",
+            "required": ["local"],
+            "properties": { "local": { "$ref": "#/components/schemas/MachineSlots" }, "remote": { "$ref": "#/components/schemas/MachineSlots" } }
+          }
+        }
+      },
       "FilingAnswer": {"type": "object", "required": ["ok", "status", "faults", "notes", "receipt"], "properties": {"ok": {"type": "boolean"}, "status": {"type": "string", "enum": ["filed", "refused", "partial"]}, "faults": {"type": "array", "items": {"type": "object", "required": ["ticket", "rule", "text"], "properties": {"ticket": {"type": "string", "description": "plan:outcome, or plan:<ticket key>."}, "rule": {"type": "string", "description": "A rule of GET /api/filing/check/{outcome}, or plan, blocker, fate or screen."}, "text": {"type": "string"}, "line": {"type": "integer"}}}}, "notes": {"type": "array", "items": {"type": "object"}}, "receipt": {"type": "object", "required": ["key", "outcome", "ok", "rows", "first"], "properties": {"key": {"type": "string"}, "outcome": {"type": ["string", "null"]}, "ok": {"type": "boolean"}, "error": {"type": "string"}, "rows": {"type": "array", "items": {"type": "object", "required": ["row", "done"], "properties": {"row": {"type": "string", "enum": ["outcome", "ticket", "fate"]}, "done": {"type": "boolean"}, "id": {"type": ["string", "null"]}, "key": {"type": "string"}, "title": {"type": "string"}, "line": {"type": ["integer", "null"]}, "repo": {"type": ["string", "null"]}, "waitsOn": {"type": "array", "items": {"type": "string"}}, "outcome": {"type": "string"}, "fate": {"type": "string"}, "defaulted": {"type": "boolean", "description": "A fate row the plan named no fate for: kept by default."}}}}, "first": {"type": ["object", "null"], "properties": {"key": {"type": "string"}, "id": {"type": ["string", "null"]}, "waitsOn": {"type": "array", "items": {"type": "string"}}}}}}}},
       "Layout": {
         "type": "object",
@@ -758,6 +779,7 @@
             ]
           },
           "total": { "type": "integer", "minimum": 0, "description": "The slots the scheduler uses now: the machine total, or the sum of the slots when that is lower." },
+          "heat": { "$ref": "#/components/schemas/Heat" },
           "cap": { "type": "integer", "minimum": 0, "description": "The machine total: the most slots one lane can use. With a lane by label (no key) it is the config's slots; else the sum of the slots." },
           "lanes": {
             "type": "array",
@@ -2736,6 +2758,7 @@
                     "remote"
                   ],
                   "properties": {
+                    "heat": { "$ref": "#/components/schemas/Heat" },
                     "local": {
                       "type": "array",
                       "items": {

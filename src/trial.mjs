@@ -15,7 +15,7 @@ export const CHANGES = ['jobs', 'light-window', 'sleep', 'watcher', 'changes'];
 export const DAY_MS = 24 * 3600 * 1000;
 
 // The files each change owns, relative to the engine folder. The tickets that build a change list its files here.
-export const OWN_FILES = { jobs: [], 'light-window': [], sleep: [], watcher: [], changes: ['src/held-rows.mjs'] };
+export const OWN_FILES = { jobs: ['adapters/agent/cli.mjs', 'adapters/agent/presets.mjs', 'adapters/agent/stream.mjs', 'src/trial-jobs.mjs'], 'light-window': [], sleep: [], watcher: ['src/job-watcher.mjs'], changes: ['src/held-rows.mjs'] };
 
 export function known(change) {
   if (!CHANGES.includes(change)) throw new Error(`unknown change "${change}"; the changes are ${CHANGES.join(', ')}`);
@@ -49,8 +49,8 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
   const guard = {
     valid,
     // The trial's result for the change as its files are now. No checks run is a failure, never a pass.
-    record(c, { checks, mismatches }) {
-      const record = { version: versionOf(known(c), root, own), checks, mismatches, result: checks > 0 && mismatches === 0 ? 'passed' : 'failed', at: now() };
+    record(c, { checks, mismatches, ...detail }) {
+      const record = { ...detail, version: versionOf(known(c), root, own), checks, mismatches, result: checks > 0 && mismatches === 0 ? 'passed' : 'failed', at: now() };
       edit(c, e => { e.record = record; if (record.result !== 'passed') e.on = false; });
       return record;
     },
