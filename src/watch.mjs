@@ -677,7 +677,8 @@ export const holdsWork = (db, id) => { const q = db.openQuestion(id); return !!q
 const missedKey = (id, last) => `missed:${id}:${last}`;
 const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 
-// A watcher's work stream, as missedLooks last read it: 'off' while the stream is off or has 0 slots, then the time it came back on.
+// A watcher's work stream, as missedLooks last read it: 'off' while the stream is off or has 0 slots, or while the engine holds the
+// outcome back itself (an open child ticket, an open blocker, a hold), then the time it came back on.
 const streamKey = id => `lookStream:${id}`;
 
 // When the look of a watched outcome counts as missed, as { last, next, late } (ms); null when it is not watched, its date has come
@@ -698,10 +699,12 @@ export function lookLate(db, id, lines, now = db.now(), policy = DEFAULT_POLICY,
 // Run on each tick of the engine, the first one at its start: note which watchers' work streams are off (`paused`, the controller's
 // pausedLanes: off or 0 slots, owner 2026-12-20), close each alarm whose gap a good look ended or whose stream went off, then raise one
 // for each watcher whose look is late and has no alarm yet for this gap. A watcher with another question open is asked nothing more.
-export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAULT_POLICY, resumed = 0, paused = () => false) {
+// `held(ticket)` says the engine holds the ticket back itself (the controller's heldBack): its look cannot start, so it is not late;
+// when the hold ends, the look falls due then, as after a pause.
+export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAULT_POLICY, resumed = 0, paused = () => false, held = () => false) {
   const now = db.now(), watched = db.watched();
   for (const [id] of watched) {
-    const off = paused(db.ticket(id) ?? { id }), was = db.kv(streamKey(id));
+    const off = paused(db.ticket(id) ?? { id }) || held(db.ticket(id) ?? { id }), was = db.kv(streamKey(id));
     if (off && was !== 'off') db.kv(streamKey(id), 'off');
     else if (!off && was === 'off') db.kv(streamKey(id), now);
   }
@@ -710,7 +713,7 @@ export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAUL
     const q = db.openQuestion(e.ticket);
     if (!q?.body?.missed || q.round !== e.round) continue;
     if (lookLate(db, e.ticket, db.lines(e.ticket), now, policy, resumed)?.last === q.body.missed) continue;
-    const why = db.kv(streamKey(e.ticket)) === 'off' ? 'its work stream is off, so a missed look is not late' : 'the watcher looked again';
+    const why = db.kv(streamKey(e.ticket)) === 'off' ? (held(db.ticket(e.ticket) ?? { id: e.ticket }) && !paused(db.ticket(e.ticket) ?? { id: e.ticket }) ? 'the engine holds its look back (an open child ticket, an open blocker or a hold), so a missed look is not late' : 'its work stream is off, so a missed look is not late') : 'the watcher looked again';
     db.tx(() => {
       db.addEntry({ ticket: e.ticket, kind: 'note', round: q.round, key: `settled:${e.ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${why}.` } });
       db.refreshStage(e.ticket);
