@@ -15,7 +15,7 @@ test('save commits the edits of a run worktree and leaves its own folders out', 
   const repo = join(root, 'repo');
   mkdirSync(repo);
   g(repo, 'init', '-q', '-b', 'main');
-  g(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'start');
+  g(repo, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '--allow-empty', '-m', 'start');
   const wt = worktrees({ repo, dir: join(root, 'wt'), base: 'HEAD' });
   const path = await wt.open('T-1#1', 'T-1');
   writeFileSync(join(path, 'a.txt'), 'work\n');
