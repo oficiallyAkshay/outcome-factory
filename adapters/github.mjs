@@ -566,6 +566,14 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       // gate checks the body, not the branch. Kept as it was, the gate fails on the old note after every fix round.
       if (open && body != null && open.body != null && open.body !== body) await gh('pr', 'edit', String(open.number), '--body', body);
       if (open) return open.url;
+      // A branch whose pull request already merged holds nothing new: a squash merge leaves main with one commit for the
+      // branch's several, so git still sees the branch ahead and gh would open a second, empty pull request. Only a branch
+      // with commits past the merged head goes on.
+      const merged = (await json('pr', 'list', '--head', branch, '--state', 'merged', '--json', 'number,headRefOid', '--limit', '1'))?.[0];
+      if (merged) {
+        const tip = String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}`], cwd ? { cwd } : undefined).catch(() => '')).trim();
+        if (!tip || tip === merged.headRefOid) return NO_CHANGE;
+      }
       // A branch with no commits past the base: the work is already on main. Not a failure; there is nothing to merge.
       let out;
       try { out = await gh('pr', 'create', '--head', branch, '--title', title, '--body', body, ...((base ?? baseName) ? ['--base', base ?? baseName] : [])); }

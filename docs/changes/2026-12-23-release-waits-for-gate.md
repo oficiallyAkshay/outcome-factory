@@ -1,0 +1,1 @@
+The release workflow no longer runs the test suite itself. It waits for the gate check of its own commit, which already runs the suite on Linux and on macOS for every push to main, so a merge to main runs the suite once on each system. A gate that fails or does not finish in an hour means no release.

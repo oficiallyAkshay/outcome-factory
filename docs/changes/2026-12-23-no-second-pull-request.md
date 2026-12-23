@@ -1,0 +1,1 @@
+A ticket whose branch already merged opens no new pull request. A squash merge leaves main with one commit where the branch had several, so git still saw the branch ahead and GitHub accepted a second, empty pull request. Now the engine checks for a merged pull request on the branch first, and it opens one only when the branch has commits past the merged head.

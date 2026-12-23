@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { github, rateGuard, RateLimited } from '../adapters/github.mjs';
+import { github, rateGuard, RateLimited, NO_CHANGE } from '../adapters/github.mjs';
 import { builtins } from '../src/steps.mjs';
 import { runJob } from '../src/runner.mjs';
 import { open } from '../src/db.mjs';
@@ -60,6 +60,18 @@ test('the GitHub adapter opens a pull request when none is open for the branch',
   const { g, calls } = gh([['pr list', []], ['pr create', 'Creating\nhttps://github.com/o/r/pull/8\n']]);
   assert.equal(await g.openPr({ branch: 'b', title: 't', body: 'x', base: 'main' }), 'https://github.com/o/r/pull/8');
   assert.ok(calls.some(c => c.includes('pr create --head b --title t --body x --base main --repo o/r')));
+});
+
+test('a branch whose pull request already merged opens no second pull request', async () => {
+  const { g, calls } = gh([['--state merged', [{ number: 5, headRefOid: 'abc' }]], ['pr list', []]]);
+  assert.equal(await g.openPr({ branch: 'b', title: 't', body: 'x', base: 'main' }), NO_CHANGE);
+  assert.ok(!calls.some(c => c.includes('pr create')), calls.join('\n'));
+});
+
+test('a merged branch that gained commits after the merge opens its pull request', async () => {
+  const { g, calls } = gh([['--state merged', [{ number: 5, headRefOid: 'abc' }]], ['pr list', []], ['rev-parse --verify refs/heads/b', 'def\n'], ['pr create', 'https://github.com/o/r/pull/9\n']]);
+  assert.equal(await g.openPr({ branch: 'b', title: 't', body: 'x', base: 'main' }), 'https://github.com/o/r/pull/9');
+  assert.ok(calls.some(c => c.includes('pr create')));
 });
 
 test('the GitHub adapter reads checks as pass, fail or pending and names the failing ones', async () => {

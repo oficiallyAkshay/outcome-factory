@@ -123,15 +123,15 @@ test('a change to any file the notes build reads starts a release', () => {
   assert.deepEqual(unwatched, [], `release.yml push paths miss files the notes build reads: ${unwatched.join(', ')}`);
 });
 
-test('a release waits for the whole suite on macOS: every shard, and no condition that skips the wait', () => {
+test('a release runs no test suite of its own: it waits for the gate check of its commit, which runs the suite once per system', () => {
   const wf = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
-  const mac = wf.slice(wf.indexOf('\n  mac:'), wf.indexOf('\n  release:')), release = wf.slice(wf.indexOf('\n  release:'));
-  assert.match(mac, /runs-on: macos-latest/);
-  const shards = [...mac.matchAll(/'(\d+)\/(\d+)'/g)].map(m => [Number(m[1]), Number(m[2])]);
-  assert.ok(shards.length > 0);
-  assert.deepEqual(shards, shards.map((_, i) => [i + 1, shards.length]), 'the shards cover the suite once');
-  assert.match(mac, /run: node scripts\/test\.mjs --shard=\$\{\{ matrix\.shard \}\}/);
-  assert.doesNotMatch(mac, /continue-on-error/);
-  assert.match(release, /^\s+needs: mac\b/m);
-  assert.doesNotMatch(release.slice(0, release.indexOf('steps:')), /^\s+if:/m, 'an if on the job would run it after a failed leg');
+  assert.doesNotMatch(wf, /npm test|scripts\/test\.mjs/, 'the release reruns the suite');
+  assert.doesNotMatch(wf, /^\s+mac:/m, 'a macOS job would run the suite a second time');
+  assert.match(wf, /^\s+checks: read\b/m, 'the gate check cannot be read without checks: read');
+  assert.match(wf, /commits\/\$GITHUB_SHA\/check-runs\?check_name=gate/, 'the release reads the gate check of its own commit');
+  assert.match(wf, /"completed success"\) echo "gate passed/, 'a gate that did not pass ends the release');
+  const gate = readFileSync(join(root, '.github/workflows/gate.yml'), 'utf8');
+  assert.match(gate, /^\s+name: gate$|^\s+gate:\s*$/m, 'the gate job keeps its name');
+  assert.match(gate, /push: \{ branches: \[main\] \}/, 'the gate runs on every push to main');
+  assert.match(readFileSync(join(root, 'scripts/gate-legs.mjs'), 'utf8'), /if \(event !== 'pull_request'\) for \(const node of \[22, 24\]\)[^\n]*macos-latest/, 'the gate runs macOS on a push to main');
 });

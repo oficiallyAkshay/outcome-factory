@@ -14,27 +14,29 @@ concurrency: { group: release, cancel-in-progress: false }
 permissions:
   contents: write
   pull-requests: read # the kind of each merged pull request
+  checks: read # the gate's result on this commit
 jobs:
-  # The engine runs on Macs, and a test can fail only there: no version goes out before the whole suite passed on macOS
-  # at this commit. The release job below runs it on Linux.
-  mac:
-    runs-on: macos-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix: { shard: ['1/3', '2/3', '3/3'] }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 24 }
-      - run: node scripts/test.mjs --shard=${{ matrix.shard }}
-        env: { OF_TEST_AGAIN: 1 }
+  # The gate workflow (gate.yml) runs the whole suite on Linux and on macOS for every push to main, so a merge runs it once on
+  # each system. A release waits for that gate's pass on its own commit and never runs the suite again. A failed or unfinished
+  # gate means no release.
   release:
-    needs: mac # a failed or cancelled leg skips the release
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
+      - name: Wait for the gate of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 120); do
+            res="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=gate&filter=latest" --jq '.check_runs[0] | "\(.status) \(.conclusion)"' 2>/dev/null || true)"
+            case "$res" in
+              "completed success") echo "gate passed at $GITHUB_SHA"; break ;;
+              completed*) echo "gate $res at $GITHUB_SHA: no release"; exit 1 ;;
+            esac
+            sleep 30
+          done
+          [ "$res" = "completed success" ] || { echo "gate not passed after an hour: no release"; exit 1; }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - name: Tag and release the next version
@@ -50,7 +52,6 @@ jobs:
           v="v$ver"
           if git ls-remote --exit-code --tags origin "refs/tags/$v" >/dev/null; then echo "$v already tagged; nothing to release"; exit 0; fi
           npm version "$ver" --no-git-tag-version --allow-same-version >/dev/null # the package carries its release version
-          npm test
           printf '{"repo":"%s"}\n' "$GITHUB_REPOSITORY" > release.json # tells the installed engine where its updates come from
           npm pack
           node scripts/release-notes.mjs --repo "$GITHUB_REPOSITORY" --version "$ver" "${tagv[@]}" # release-notes.md, notes.json, held.json, notes-assets/

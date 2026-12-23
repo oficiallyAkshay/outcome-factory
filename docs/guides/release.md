@@ -1,6 +1,6 @@
 # The release workflow
 
-Runs on every merge to main that changes the engine: a file under `src/`, `bin/`, `adapters/`, `template/` or `schemas/`, or `package.json`, `scripts/next-version.mjs`, `scripts/pr-kind.mjs` or the workflow itself. You can also start it by hand from the Actions tab. You never bump `package.json` yourself: the workflow picks the next version (below), writes it into the package, runs the tests, tags `v<version>` and makes a GitHub release that installed engines pick up. A re-run on a commit that already has a tag does nothing. First the whole test suite runs on macOS, in three parts side by side: a version goes out only when all three pass at that commit, and then the Linux tests pass too.
+Runs on every merge to main that changes the engine: a file under `src/`, `bin/`, `adapters/`, `template/` or `schemas/`, or `package.json`, `scripts/next-version.mjs`, `scripts/pr-kind.mjs` or the workflow itself. You can also start it by hand from the Actions tab. You never bump `package.json` yourself: the workflow picks the next version (below), writes it into the package, waits for the gate to pass on that commit, tags `v<version>` and makes a GitHub release that installed engines pick up. A re-run on a commit that already has a tag does nothing. The release runs no test suite of its own. The gate workflow runs the whole suite on Linux and on macOS for every push to main, so a merge runs it once on each system; the release waits for the gate's pass on its commit, and a version goes out only then.
 
 Each release carries three files:
 
