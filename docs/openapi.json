@@ -2901,6 +2901,20 @@
                               "up"
                             ]
                           },
+                          "commit": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "The commit the cell was built from."
+                          },
+                          "latest": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ],
+                            "description": "True when no newer change to the uploaded files exists on main (or in the last good build); null when the commit is not known."
+                          },
                           "run": {
                             "type": [
                               "object",
