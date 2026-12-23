@@ -99,6 +99,7 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
 
 const REPORT_ROOM = 30_000; // characters of the children's reports a review reads, in all
 const MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60, MERGE_SOON_MS = 60_000;
+const CANCEL_RERUNS = 3; // reruns of one cancelled run before its cancelled checks count as failed
 
 export function builtins(adapters, rules = {}) {
   const hub = ticket => adapters.githubFor?.(ticket) ?? adapters.github;
@@ -283,14 +284,15 @@ export function builtins(adapters, rules = {}) {
       if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
       if (conflicting) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
-      // A cancelled check (a lost runner, a newer push) runs again once per run before it counts as failed.
-      // The rerun is recorded after the call succeeds, so a failed call leaves the one rerun unspent.
+      // A cancelled check (a lost runner, a newer push) runs again up to CANCEL_RERUNS times per run before it counts as failed:
+      // a cancel again after the first rerun is no fault of the branch, and the fix rounds cannot cure it (OSS-4325).
+      // Each rerun is recorded after the call succeeds, so a failed call leaves it unspent.
       let again = false;
       for (const url of checks.cancelled) {
-        const key = `rerun:${run}:${url}`;
-        if (db.entrySeq(key)) continue;
+        const base = `rerun:${run}:${url}`, spent = [base, ...Array.from({ length: CANCEL_RERUNS - 1 }, (_, i) => `${base}:${i + 2}`)].filter(k => db.entrySeq(k)).length;
+        if (spent >= CANCEL_RERUNS) continue;
         await hub(ticket).rerun(url);
-        db.addEntry({ ticket: ticket.id, kind: 'finding', body: { rerun: url }, key });
+        db.addEntry({ ticket: ticket.id, kind: 'finding', body: { rerun: url }, key: spent ? `${base}:${spent + 1}` : base });
         again = true;
       }
       if (again) { ctx.said.on = 'checks'; return false; }
