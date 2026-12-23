@@ -3,6 +3,8 @@
 ```bash
 outcome-factory proof audit
 outcome-factory proof scenarios
+outcome-factory proof shape [--fix]
+outcome-factory proof canary --use <repo>
 outcome-factory proof canary --repo <owner/name> [--live [--stream <id>]]
 ```
 
@@ -16,9 +18,15 @@ It finds these faults:
 - An event the engine does not hear, or a chained proof (`proof-met`) that names no line of the outcome, its own line, or a line with no proof.
 - The lock on the line's record does not agree with the open build tickets under the line.
 
+It also lists each open line of an open outcome that has neither a typed proof nor a reason (see [filing](../filing.md)), one row each that starts with `open`, then the outcome, the line, its title, the fault and its fix, split by tabs. These rows come after the faults and are not counted as faults, so outcomes filed before the rule show here and the count does not jump. The engine adds no proof to an old outcome.
+
 Each fault line has four parts, split by tabs: the outcome, the line, the fault and its fix. The last line is the count of faults alone, so a proof can read it: `0` when every proof is clean. The exit code is 0 when the check ran, whatever the count.
 
 The proof check run (`proof-check`, `index/proof-check.md`) is the only reader of a proof. Its first step runs a command proof with a number target that is read on `engine Mac` itself: when the command prints one number (`42` or `42%`), that number is the check-in and no model reads it. So a live limit (free disk, memory, CPU) can be read every few minutes at no model cost. Its why step (`index/proof-why.md`) is the only one that files for a red proof: see the outcome section of the template README.
+
+## proof shape
+
+Reads the open round and audit tickets under every parent whose title says "is audited on a schedule", and prints one line for each ticket that is not in the one audit shape (see [filing](../filing.md)): the ticket, a tab, and what is wrong. The words it flags are fixed in `src/audit-shape.mjs`: "owner picks", "his pick", "picks which", "one pick each", "findings come to him", "ask him which", and a text with no "root cause" or no "typed proof". The last line is the count alone, so a proof can read it: `0` when every ticket has the shape, and two reads of one board give one count. With `--fix` it first rewrites the text of each flagged ticket (it drops the sentences with old words and adds the shape once); the tracker gets the new text on the next tick. It closes nothing and files nothing. A title with old words is named and left as it is.
 
 ## proof scenarios
 
@@ -38,7 +46,7 @@ CI runs it in `tests/proof-scenarios.test.mjs`.
 
 ## proof canary
 
-With `"proofCanary": { "repo": "owner/name", "stream": "OF-System" }` in the config, or with `"canary": true` on one repository of `adapters.repos` (the stream is then OF-System), the live canary also runs once after each engine update: it skips the restart, puts its test outcome in Backlog, and raises the alarm `proof-canary` when a line fails. A stream that is off is tried again at the next start. Every run, a pass too, writes `proofcanary:last` (version, time, each wake type's result): `proof canary` with no `--repo` prints it and `GET /api/stats` shows it as `proof_canary`. With no canary set, the start log and `doctor` say it is off.
+With `"proofCanary": { "repo": "owner/name", "stream": "OF-System" }` in the config, or with `"canary": true` on one repository of `adapters.repos` (the stream is then OF-System), the live canary also runs once after each engine update: it skips the restart, puts its test outcome in Backlog, and raises the alarm `proof-canary` when a line fails. A skip (the stream is off or not there, no canary repository, or one missing from `adapters.repos`) is written to `proofcanary:last` with its reason, never a pass. A stream that is off leaves `proofcanary:version` unset, so the canary is tried again every 5 minutes and runs once the stream is live. A skip for no canary repository, or one missing from `adapters.repos`, raises the alarm `proof-canary` at once, with the fix `outcome-factory proof canary --use <repository>`. When the running version has no pass an hour after its first start, the alarm `proof-canary` is raised; the first start is kept in the store (`proofcanary:first`), so a restart does not reset the hour. Every run, a pass too, writes `proofcanary:last` (version, time, each wake type's result): `proof canary` with no `--repo` prints it and `GET /api/stats` shows it as `proof_canary`. With no canary set, the start log and `doctor` say it is off. `proof canary --use <repo>` is the one writer of the setting: `<repo>` is an `adapters.repos` name or its `owner/name`; the command sets `"canary": true` on that entry, clears it on every other entry, removes a `proofCanary` key (it would outrank the mark) and refuses a repository that is not in `adapters.repos`. The engine reads it at its next start. `doctor` names the canary repository.
 
 Scenarios write their events into the store; the canary causes them. It runs a scratch engine with the real GitHub poll, then merges a pull request, lets a one-step CI run finish and publishes a release in the repository you name, which must be private and throwaway (the command adds its workflow file when missing). It also closes a ticket, ends a run, lands a report, meets a proof and lets a clock fall due, turns a work stream off and on across an engine restart, and reads the same events twice. Each line says `pass` or `fail`, the readings and the seconds; the last line is `yes` or `no`. It needs `gh` signed in.
 

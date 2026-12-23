@@ -8,21 +8,24 @@ import { execFileSync, spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
+import { shapeReport, fixShape } from '../src/audit-shape.mjs';
 import { open } from '../src/db.mjs';
 import { sweepCodePictures } from '../src/pictures.mjs';
-import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos, canaryTarget } from '../src/config.mjs';
+import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos, canaryTarget, setCanary } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
 import { createController, verdictFiles } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { createMeters } from '../src/meters.mjs';
 import { schedule, noLineStatus } from '../src/router.mjs';
+import { watchRequired, offRepos, offLine } from '../src/main-red.mjs';
 import { openBurst, stopBurst, startBurst, burstStopped, burstOf, burstDone } from '../src/burst.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { opReader } from '../src/secrets.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
-import { runCanary, runLiveCanary, canaryAfterUpdate, canaryLines, lastCanary } from '../src/proof-canary.mjs';
+import { runCanary, runLiveCanary, canaryWatch, canaryLines, lastCanary } from '../src/proof-canary.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
+import { runnerFallback } from '../src/runner-fallback.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
@@ -50,17 +53,22 @@ import { trialGuard, trialFile } from '../src/trial.mjs';
 import { runJobsTrial } from '../src/trial-jobs.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { receiptText } from '../src/filing-door.mjs';
-import { auditProofs, auditLines, reachOf } from '../src/proof-check.mjs';
+import { linear } from '../adapters/tracker/linear.mjs';
+import { openStream, openStreamText } from '../src/open-stream.mjs';
+import { auditProofs, auditLines, bareLines, reachOf } from '../src/proof-check.mjs';
 import { runScenarios, scenarioLines } from '../src/proof-scenarios.mjs';
+import { proofWaits } from '../src/proof-schedule.mjs';
 import { installFilingHooks } from '../src/filing-hook.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 import { noteRunnerFile } from '../src/caller.mjs';
+import * as phone from '../src/phone.mjs';
+import { createAlerts } from '../src/push.mjs';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 // The one start guard for a controller (serve and tick): a probe of the claim, then the O_EXCL lock, which also catches an engine that is
@@ -161,7 +169,20 @@ const servingApi = async (method, path, body) => {
   return answer;
 };
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof scenarios | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+// The jobs trial: one real job of each runbook with the board's denied servers left out (`trial run jobs`, and the engine at start
+// when an update left the switch on with a stale record).
+async function jobsTrial(cfg, g, switchOn = true) {
+  const agent = cliAgent({ ...(cfg.adapters?.agent ?? {}), repo: undefined, worktrees: undefined, denyOn: () => true }, { scratch: join(dirname(resolve(cfg.db)), 'trial-scratch') });
+  const run = async kind => {
+    const r = await agent.run({ index: undefined, ticket: { id: `TRIAL-${kind}`, title: `Trial job: ${kind}`, body: 'This is a trial of a lighter job. Reply with one RESULT line saying done. Change nothing.' }, outputs: {}, step: { maxTurns: 3 } });
+    // agent.run returns the parsed RESULT line and the proof entry (which holds the servers the session started), never the raw stream.
+    const bad = /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(String(r.result ?? ''));
+    return { ok: r.status === 'done' && !r.proof?.isError, servers: r.proof?.servers ?? [], missingTool: bad };
+  };
+  return runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, switchOn, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
+}
+
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof shape [--fix] | proof scenarios | proof waits | proof canary --use <repo> | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -309,12 +330,13 @@ const commands = {
     if (managed) { const why = linkCommand(managed); if (why) { console.log(new Date().toISOString(), `command: ${why}`); fault(b.db, 'command', why); } else healed(b.db, 'command'); }
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
-    const api = createApi(b.db, { token, meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
+    const api = createApi(b.db, { token, meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, reportCommands: b.cfg.adapters.reportCommands, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...b.hooks }, limits: b.cfg.apiLimits,
       updates: { status: () => updateStatus(), run: () => updateNow(), setAuto: on => (autoSwitch = on), notes: () => notesNow(), picture: (tag, name) => notePicture(tag, name), restart: () => restartOnce(VERSION) } });
     b.gate = () => api.changed();
+    b.adapters.door = api.door;
     api.once('error', fatal); // a failed bind (EADDRINUSE) must not leave a headless engine ticking
     api.listen(port, '127.0.0.1', () => {
       try {
@@ -328,6 +350,9 @@ const commands = {
     const one = serial(e => { console.error(e.message); fault(b.db, 'tick', e); }); // one tick at a time; a tick that throws leaves its reason as an alarm
     tickFinished(b.db); // the clock of the stalled-tick check starts with the engine
     const work = tracker(); // the periodic chains below: a stop or a restart waits for them (bounded) before the database closes
+    // An update that changed the jobs files leaves the switch on with a stale record: the old start runs while the trial runs again here, by itself.
+    { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
+      work.track('jobs-trial', () => g.decide('jobs', async () => (await jobsTrial(b.cfg, g, false)).record).then(r => console.log(new Date().toISOString(), `jobs trial after update: ${r} way`), e => console.error(`jobs trial: ${e.message}`)))(); }
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
     // reports, never sooner than 1 s so no condition can spin the loop; the --every beat is only the safety net (and the intake pull).
@@ -346,8 +371,12 @@ const commands = {
     loop();
     const beat = () => sched.timeout(async () => { try { await loop(); } finally { beat(); } }, pullSeconds(o.every, b.cfg, b.adapters?.tracker) * 1000);
     beat();
+    // Alerts to the saved phones (src/push.mjs): a new question, no work left, and the stop. A look every 10 s, never inside the tick.
+    const alerts = createAlerts(b.db, { subject: b.cfg.proxy?.origin, log: m => console.error(m),
+      idle: () => !b.cfg.paused && !b.ctl.isPaused() && b.db.openRuns().length === 0 && schedule(b.db, layoutOf(b.cfg.lanes ?? [], b.cfg.machineSlots ?? b.cfg.slots ?? 1, b.cfg.pools ?? [])).length === 0 });
+    sched.interval(serial(e => console.error(`alerts: ${e.message}`))(() => alerts.look()), 10_000).unref();
     let restarting = false; // a stop sets it too: an update that ends while the engine stops never starts a new engine
-    const stop = () => (restarting = true, markStopping(), stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), endBrowser: () => reapBrowser(b.cfg.adapters?.agent?.browser, { force: true }), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) }));
+    const stop = () => (restarting = true, markStopping(), Promise.race([alerts.stopping(), new Promise(r => setTimeout(r, 3000))]).then(() => stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), endBrowser: () => reapBrowser(b.cfg.adapters?.agent?.browser, { force: true }), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) })));
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
@@ -394,30 +423,37 @@ const commands = {
     // with "github": { "strays": "adopt" }; once an hour ("strays": { "everyHours": n } changes it), never inside the tick.
     const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix, limit: b.cfg.policy.startFails }));
     // Tools that update themselves ("updaters"): every few minutes the waited versions are read back (src/release-wait.mjs).
+    // The repositories with no required check on GitHub and no setting: named in the status, the hold and the repair are off for them (src/main-red.mjs).
+    const requiredOne = serial(e => console.error(`required checks: ${e.message}`))(() => watchRequired(b.db, b.adapters.githubs ?? [b.adapters.github]));
     const releasesOne = serial(e => console.error(`release wait: ${e.message}`))(() => checkReleases(b.db, b.cfg.updaters));
     const screensOne = serial(e => console.error(`screen status: ${e.message}`))(() => b.adapters.screenOpen?.());
     // Pull requests, CI runs and releases of repositories a proof waits on are read from GitHub (no webhook reaches this machine).
     const polled = githubPoll(b.db, { repos: () => b.cfg.adapters?.repos, prefix: b.cfg.adapters?.agent?.branchPrefix, log: m => console.log(new Date().toISOString(), m), ...(b.lend && { lend: b.lend }) });
+    // A CI job that waits more than 3 minutes for a Railway runner moves to GitHub (src/runner-fallback.mjs), read on the same timer.
+    const runners = runnerFallback(b.db, { repos: () => b.cfg.adapters?.repos, token: async () => (await exec('gh', ['auth', 'token'])).trim(), log: m => console.log(new Date().toISOString(), m), ...(b.lend && { lend: b.lend }) });
     const pollOne = serial(e => console.error(`github poll: ${e.message}`))(work.track('github-poll', async () => {
       try { await polled.pass(); healed(b.db, 'github-poll'); } catch (e) { fault(b.db, 'github-poll', e); }
+      try { await runners.pass(); healed(b.db, 'ci-runner'); } catch (e) { fault(b.db, 'ci-runner', e); }
     }));
     const pollEvery = b.cfg.githubPollSeconds ?? SCHEMAS.config.properties.githubPollSeconds.default;
     if (pollEvery > 0) sched.interval(pollOne, pollEvery * 1000).unref();
     // The live proof canary runs once after each update, a minute after start: "proofCanary" names its repository, or a repository
     // of adapters.repos is marked "canary": true. With neither, the start log says it is off.
-    const target = canaryTarget(b.cfg);
-    if (!target) console.log(new Date().toISOString(), 'proof canary: off (no repository in adapters.repos is marked "canary": true, and the config has no proofCanary)');
-    else if (!target.name) console.error(`proof canary: ${target.canary.repo} is not in adapters.repos`);
-    else {
-      console.log(new Date().toISOString(), `proof canary: scheduled for ${target.canary.repo} a minute after start`);
-      setTimeout(() => canaryAfterUpdate(b.db, target.canary, VERSION, { api: servingApi, repoName: target.name, log: m => console.log(new Date().toISOString(), m) }).catch(e => console.error(`proof canary: ${e.message}`)), Number(process.env.OF_CANARY_DELAY_MS) || 60_000).unref();
-    }
+    const target = canaryTarget(b.cfg), stamp = m => console.log(new Date().toISOString(), m);
+    if (!target) stamp('proof canary: off (no repository in adapters.repos is marked "canary": true, and the config has no proofCanary); recorded as a skip');
+    else if (!target.name) console.error(`proof canary: ${target.canary.repo} is not in adapters.repos; recorded as a skip`);
+    else stamp(`proof canary: scheduled for ${target.canary.repo} a minute after start, and tried again every 5 minutes until it has run`);
+    canaryWatch(b.db, target, VERSION, { api: servingApi, log: stamp, delay: Number(process.env.OF_CANARY_DELAY_MS) || 60_000 });
+    // Tailscale Funnel on the engine's port makes the phone address public: an alarm that names it, every 5 minutes (src/phone.mjs).
+    const phoneOne = serial(e => console.error(`phone: ${e.message}`))(() => phone.watch(b.db, { run: phone.tailscale(), enginePort: b.cfg.port }));
     const due = periodic({
       update: { hours: () => updateHours(b.cfg.update), first: 60_000, run: work.track('update', check) },
       learn: { hours: () => (b.adapters.agent?.complete ? b.cfg.learn.everyHours ?? 0 : 0), run: work.track('learn', learnOne) },
       strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
       // screen.status on open pull requests the engine did not push: every 10 minutes, the first a minute after start.
       screens: { hours: () => (b.adapters.screenOpen ? 1 / 6 : 0), first: 60_000, run: work.track('screens', screensOne) },
+      phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
+      required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
       releases: { hours: () => RELEASE_READ_MINUTES / 60, first: 60_000, run: work.track('releases', releasesOne) },
     }, { paused: () => b.cfg.paused, db: b.db });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
@@ -432,7 +468,8 @@ const commands = {
     const memoryLog = () => { try { logMemory(logFile(b.cfg.db), reading(readMemory({ serve: process.pid }))); } catch (e) { console.error(`memory log: ${e.message}`); } };
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
     sched.interval(() => { try { reapBrowser(b.cfg.adapters?.agent?.browser); } catch (e) { console.error(`browser: ${e.message}`); } }, 60_000).unref(); // the browser the engine started, once no run has used it for a while
-    sched.interval(() => watchTick(b.db, b.cfg.policy.recheck), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
+    const watch = {};
+    sched.interval(() => watchTick(b.db, b.cfg.policy.recheck, watch), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
     sched.interval(() => { try { faults.watch(b.db, b.cfg).catch(() => {}); } catch (e) { console.error(`fault watch: ${e.message}`); } }, 60_000).unref(); // loop, stuck run, idle engine
     sched.own(watchConfig(o.config, next => { // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
       const follow = !restartKeys(b.pinned, next, ['boot']).length;
@@ -481,14 +518,14 @@ const commands = {
     const next = schedule(db, L).map(p => `${p.ticket.id}@${p.lane}`), noLine = noLineStatus(db, L);
     const tracker = trackerHealth(db);
     const failing = Object.entries(tracker ?? {}).filter(([, v]) => v.error).map(([c, v]) => `tracker ${c} failing x${v.failures}: ${v.error} (last ok ${v.ok ? new Date(v.ok).toISOString() : 'never'})`);
-    const faults = engineFaults(cfg.db), age = tickAge(db);
+    const faults = engineFaults(cfg.db), age = tickAge(db), off = offRepos(db);
     const line = engine ? `engine ${engine.url} pid ${engine.pid} version ${engine.version} since ${engine.startedAt}` : 'engine not running';
     // A burst of more cells (adapters.agent.burst, src/burst.mjs): the open one, or why it is stopped, and the runs that ended done on a
     // burst cell ({ open, stopped, cellDone: { count, last } } in --json).
     const burstOn = !!cfg.adapters?.agent?.burst, shown = burstOn ? openBurst(db) : null, burst = burstOn ? { open: shown, stopped: burstStopped(db), cellDone: burstDone(db) } : null;
     const burstLine = !burstOn ? [] : [shown ? `burst ${shown.state}: ${shown.cells} cells asked, ${shown.running} running, opened ${new Date(shown.openedAt).toISOString()}`
       : burst.stopped ? `burst: stopped (${burst.stopped}); outcome-factory burst start starts it again` : 'burst: none open', `burst cells: ${burst.cellDone.count} runs ended done on a burst cell${burst.cellDone.last.length ? ` (last ${burst.cellDone.last.at(-1)})` : ''}`];
-    console.log(o.json ? JSON.stringify({ engine, paused: cfg.paused, stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, noLine, ...(tracker && { tracker }), ...(burstOn && { burst }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${total} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...(cfg.paused ? ['paused: no job starts until the pause is lifted'] : []), ...failing, ...faults.map(f => `fault: ${f}`), ...burstLine, ...noLine].join('\n'));
+    console.log(o.json ? JSON.stringify({ engine, paused: cfg.paused, stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, noLine, holdOff: off, ...(tracker && { tracker }), ...(burstOn && { burst }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${total} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...(cfg.paused ? ['paused: no job starts until the pause is lifted'] : []), ...failing, ...faults.map(f => `fault: ${f}`), ...burstLine, ...[offLine(off)].filter(Boolean), ...noLine].join('\n'));
   },
   // The owner's off switch for a burst (docs/reference/burst.md): the open burst closes and every Railway cell stops now, a busy one
   // too, each stop confirmed with Railway. The serving engine does it; with none serving it is done here, and the token is read
@@ -546,15 +583,8 @@ const commands = {
   async trial([sub, change]) {
     if (sub === 'run' && change === 'jobs') {
       const cfg = loadConfig(o.config), g = trialGuard({ file: trialFile(cfg.db), root });
-      const agent = cliAgent({ ...(cfg.adapters?.agent ?? {}), repo: undefined, worktrees: undefined }, { scratch: join(dirname(resolve(cfg.db)), 'trial-scratch') });
-      const run = async kind => {
-        const r = await agent.run({ index: undefined, ticket: { id: `TRIAL-${kind}`, title: `Trial job: ${kind}`, body: 'This is a trial of a lighter job. Reply with one RESULT line saying done. Change nothing.' }, outputs: {}, step: { maxTurns: 3 } });
-        // agent.run returns the parsed RESULT line and the proof entry (which holds the servers the session started), never the raw stream.
-        const bad = /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(String(r.result ?? ''));
-        return { ok: r.status === 'done' && !r.proof?.isError, servers: r.proof?.servers ?? [], missingTool: bad };
-      };
       try {
-        const { record, on } = await runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
+        const { record, on } = await jobsTrial(cfg, g);
         console.log(`${record.result}: ${record.kinds.join(', ')}; servers answered: ${record.servers.join(', ') || 'none'}${on ? '; on' : ''}`);
         process.exitCode = record.result === 'passed' ? 0 : 1;
       } catch (e) { console.error(e.message); process.exit(1); }
@@ -594,13 +624,13 @@ const commands = {
   async report([id]) {
     if (!id) return console.log('usage: report <id> | report missing|backfill [--since YYYY-MM-DD] [--team T,...] [--json]');
     if (id === 'missing' || id === 'backfill') return reportBackfill(id === 'backfill');
-    try { if (await toEngine(`/api/tickets/${encodeURIComponent(id)}/report`)) return console.log(`the report of ${id} is queued`); } catch (e) { console.error(e.message); process.exit(1); }
+    try { if (await toEngine(`/api/tickets/${encodeURIComponent(id)}/report${o.preview ? '?preview=1' : ''}`)) return console.log(`the ${o.preview ? 'preview of the report' : 'report'} of ${id} is queued`); } catch (e) { console.error(e.message); process.exit(1); }
     const db = open(loadConfig(o.config).db);
     try {
       const t = db.ticket(id);
       if (!t) { console.error(`no ticket ${id}`); process.exit(1); }
-      if (!['done', 'stopped'].includes(t.stage)) { console.error(`${id} is ${t.stage}: only a closed outcome gets a report`); process.exit(1); }
-      db.addEvent({ key: `report:${id}:${db.now()}`, source: 'cli', type: 'report', ticket: id });
+      if (!o.preview && !['done', 'stopped'].includes(t.stage)) { console.error(`${id} is ${t.stage}: only a closed outcome gets a report (--preview makes a preview of an open one)`); process.exit(1); }
+      db.addEvent({ key: `report:${id}:${db.now()}`, source: 'cli', type: 'report', ticket: id, ...(o.preview && { payload: { preview: true } }) });
     } finally { db.close(); }
     console.log(`the report of ${id} is queued`);
   },
@@ -651,6 +681,11 @@ const commands = {
       return;
     }
     if (sub === 'canary') {
+      if (o.use) {
+        // The one writer of the canary setting: the engine reloads it at its next start, where the canary is scheduled.
+        const name = setCanary(o.config, o.use), g = loadConfig(o.config).adapters.repos[name].github;
+        return console.log(`canary set to ${name} (${g}); the mark is cleared on every other repository. It runs once after the next engine start.`);
+      }
       if (!o.repo?.[0]) {
         // With no repository: the last run after an update (a pass too), or that none has run.
         const db = open(loadConfig(o.config).db), last = lastCanary(db);
@@ -672,11 +707,54 @@ const commands = {
       if (lines.at(-1) !== 'yes') process.exitCode = 1;
       return;
     }
-    if (sub !== 'audit') return console.log('usage: proof audit | proof scenarios | proof canary');
+    if (sub === 'waits') {
+      const db = open(loadConfig(o.config).db);
+      let w;
+      try { w = proofWaits(db, 20); } finally { db.close(); }
+      console.log(w.length ? w.map(x => `${new Date(x.started).toISOString()}\t${x.outcome}\twaited ${Math.round(x.waited_ms / 1000)} s${x.held ? ` (${x.held})` : ''}${x.manual ? ' manual' : ''}`).join('\n') : 'no proof check has started since waits were recorded');
+      return;
+    }
+    if (sub === 'shape') {
+      const db = open(loadConfig(o.config).db);
+      try {
+        if (o.fix) { const r = fixShape(db); console.log(`rewrote ${r.fixed.length}${r.titled.length ? `; title still has old words: ${r.titled.join(', ')}` : ''}`); }
+        console.log(shapeReport(db.tickets()).lines.join('\n'));
+      } finally { db.close(); }
+      return;
+    }
+    if (sub !== 'audit') return console.log('usage: proof audit | proof shape [--fix] | proof scenarios | proof canary | proof waits');
     const cfg = loadConfig(o.config), db = open(cfg.db);
-    let faults;
-    try { faults = await auditProofs(db, { machines: cfg.filing?.machines, repos: Object.keys(cfg.adapters?.repos ?? {}), reach: reachOf({ repos: cfg.adapters?.repos ?? {} }), parentJob: cfg.adapters?.tracker?.parentJob }); } finally { db.close(); }
-    console.log(auditLines(faults).join('\n'));
+    let faults, bare;
+    try { bare = bareLines(db, { parentJob: cfg.adapters?.tracker?.parentJob }); faults = await auditProofs(db, { machines: cfg.filing?.machines, repos: Object.keys(cfg.adapters?.repos ?? {}), reach: reachOf({ repos: cfg.adapters?.repos ?? {} }), parentJob: cfg.adapters?.tracker?.parentJob }); } finally { db.close(); }
+    console.log(auditLines(faults, bare).join('\n'));
+  },
+  async 'open-stream'([name]) {
+    if (!name) return console.log('usage: open-stream <repository name> [--stream <id>] [--github <owner[/name]>] [--dir <folder>] [--slots <n>] [--public]');
+    const cfg = loadConfig(o.config), t = cfg.adapters.tracker, tracker = t?.kind === 'linear' ? linear({ ...t }) : null; // only Linear has labels the engine can make
+    const r = await openStream({ name, stream: o.stream, github: o.github, dir: o.dir, config: o.config, tracker, slots: o.slots ? Number(o.slots) : 1, isPublic: !!o.public });
+    console.log(openStreamText(r));
+    if (!r.ok) process.exitCode = 1;
+  },
+  // The phone address (src/phone.mjs): the engine's page on the owner's private Tailscale network. Never Funnel.
+  async phone([sub]) {
+    if (!['on', 'off', 'status'].includes(sub)) return commands.help();
+    const cfg = loadConfig(o.config), args = { run: phone.tailscale(), file: o.config, enginePort: cfg.port };
+    const https = o.https == null ? undefined : Number(o.https);
+    if (https !== undefined && !Number.isInteger(https)) { console.error('--https takes a port number'); process.exitCode = 1; return; }
+    try {
+      if (sub === 'status') {
+        const s = await phone.status(args);
+        if (o.json) console.log(JSON.stringify(s)); else for (const l of s.say) console.log(l);
+        process.exitCode = s.fault || s.public ? 1 : 0;
+      } else if (sub === 'on') {
+        const r = await phone.on({ ...args, port: https });
+        if (o.json) console.log(JSON.stringify(r));
+        else console.log(`The phone address is on: ${r.address}\nAllowed: ${r.login}\nRestart the engine so it takes the setting.`);
+      } else {
+        const r = await phone.off(args);
+        if (o.json) console.log(JSON.stringify(r)); else console.log(r.say + (r.closed ? '\nRestart the engine so it takes the setting.' : ''));
+      }
+    } catch (e) { console.error(e.message); process.exitCode = 1; }
   },
   async lane([id, mode]) {
     if (!id || !mode) return console.log('usage: lane <id> <live|off>');
@@ -689,7 +767,7 @@ const commands = {
   },
 };
 
-if (['serve', 'doctor', 'tick', 'learn', 'webhooks'].includes(cmd)) await platform.envSecret('LINEAR_API_KEY'); // the Keychain's key when env has none (the Mac app stores it there)
+if (['serve', 'doctor', 'tick', 'learn', 'webhooks', 'open-stream'].includes(cmd)) await platform.envSecret('LINEAR_API_KEY'); // the Keychain's key when env has none (the Mac app stores it there)
 // Claude Code gets its PATH and login from the user's shell and the usual places, once, before any command uses it.
 // A config that cannot be read counts as Claude Code, the default agent, so doctor can still say what is wrong.
 const claudeAgent = () => { try { const a = loadConfig(o.config).adapters.agent ?? {}; return (a.preset ?? 'claude-code') === 'claude-code' && !a.cmd; } catch { return true; } };

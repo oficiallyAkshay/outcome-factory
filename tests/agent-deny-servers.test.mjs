@@ -19,3 +19,17 @@ test('with no setting, the job starts exactly as before', async () => {
   assert.ok(!(await argsOf({})).includes('--settings'));
   assert.ok(!(await argsOf({ denyServers: [] })).includes('--settings'));
 });
+
+test('the denied servers apply only while the jobs switch is on', async () => {
+  assert.ok(!(await argsOf({ denyServers: ['x'], denyOn: () => false })).includes('--settings'));
+  assert.ok((await argsOf({ denyServers: ['x'], denyOn: () => true })).includes('--settings'));
+});
+
+test('a job that lacks a tool without its denied servers puts the old start back', async () => {
+  const bad = '{"type":"result","subtype":"success","is_error":true,"result":"the tool server is missing"}\n';
+  for (const [on, want] of [[true, 1], [false, 0]]) {
+    let faults = 0;
+    await cliAgent({ run: async () => bad, denyServers: ['x'], denyOn: () => on, onDenyFault: () => { faults++; } }).run({ index: 'i.md', ticket, outputs: {} }).catch(() => {});
+    assert.equal(faults, want);
+  }
+});

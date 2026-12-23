@@ -31,7 +31,7 @@ import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey,
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
-import { LOOK, stillRuns, lookMs, lookUntil, lookCame, LOOK_BACK } from './look-again.mjs';
+import { LOOK, stillRuns, lookMs, lookUntil, lookCame, LOOK_BACK, BACKGROUND_MAX_MS } from './look-again.mjs';
 import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs';
 import { walkEndChecks, mergeTargets, branchMoved, noteProof } from './end-checks.mjs';
 
@@ -231,9 +231,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     const look = prior?.state === 'waiting' && step.kind === 'agent' ? prior.output?.look : null;
     if (look) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `look:${run}:${sid}:${look.n}`, body: { text: lookCame(look) } });
     // The run waits for its next look and holds no slot: a waiting run is no working run (src/router.mjs workingRuns).
-    const lookLater = (minutes, reason) => {
-      const l = { n: (look?.n ?? 0) + 1, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300) }, ms = lookMs(minutes, l.n);
-      db.addEntry({ ticket: ticket.id, kind: 'note', key: `looks-again:${run}:${sid}:${l.n}`, body: { text: `Waits to look again in ${Math.round(ms / 60_000)} minutes${l.reason ? `: ${l.reason}` : ''}. It holds no slot while it waits, and nothing is filed.` } });
+    // background: the run waits for a command it started on its own machine; that machine is kept for the look, up to 2 hours
+    // (adapters/agent/cells.mjs backgroundOn).
+    const lookLater = (minutes, reason, background = false) => {
+      const l = { n: (look?.n ?? 0) + 1, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), ...(background && { background: true }) }, ms = Math.min(lookMs(minutes, l.n), background ? BACKGROUND_MAX_MS : Infinity);
+      db.addEntry({ ticket: ticket.id, kind: 'note', key: `looks-again:${run}:${sid}:${l.n}`, body: { text: `Waits to look again in ${Math.round(ms / 60_000)} minutes${l.reason ? `: ${l.reason}` : ''}. It holds no slot while it waits, and nothing is filed.${background ? ' Its background work keeps its machine up until then.' : ''}` } });
       db.setStep(run, sid, 'waiting', { look: l, until: lookUntil(db, ms) });
       return { state: 'waiting', step: sid, look: l };
     };
@@ -264,8 +266,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     const memo = { choices: null };
     const choicesHeld = () => memo.choices ?? (e => (e?.body?.note ? JSON.parse(e.body.note).choices ?? null : null))(db.entries(ticket.id, 'instruction').findLast(x => x.key === `ask-split:${at}` || x.key?.startsWith(`ask-pictures:${at}:`)));
     const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...sessionOf(db, ticket.id, run, step.id), ...extra } });
+    // Why the step starts (src/db.mjs START_WHY): from what it was left in, then a send-back or a retry. Only a start anew counts toward a loop.
+    let why = { running: 'restart', interrupted: 'resume', waiting: 'answer', redo: 'redo', failed: 'retry' }[prior?.state] ?? 'first';
     for (;;) {
       db.setStep(run, sid, 'running');
+      db.startedStep(run, sid, why);
+      why = 'send-back';
       try {
         let out, live = null, since = null;
         if (step.kind === 'code') {
@@ -297,8 +303,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // An outcome review has no repository of its own: its run package then holds no recent merges.
           const hub = (() => { try { return adapters.githubFor?.(ticket) ?? adapters.github; } catch { return null; } })();
           const merges = await Promise.resolve(hub?.recentMerges?.(namedPaths(`${live.title ?? ''}\n${live.body ?? ''}`))).catch(() => []) ?? [];
-          const own = adapters.agent.limitMs?.(step);
-          const agentLimit = Number.isFinite(own) ? own : step.timeout ? step.timeout * 1000 : policy.stepTimeout;
+          const ownMs = adapters.agent.limitMs?.(step);
+          const agentLimit = Number.isFinite(ownMs) ? ownMs : step.timeout ? step.timeout * 1000 : policy.stepTimeout;
           // A run placed on the other machine waits past the limit as long as its remote call does, and a minute more: the job service
           // there stops the job at the same limit, saves its edits and pushes them, and only then does the step go on here from them.
           // Cut at the limit here, the job was cancelled first and the run went back there (live, 2026-12-22).
@@ -313,9 +319,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket: live, run, outputs, instructions, resume, follows, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) + farGrace : 0, `agent step ${step.id}`, () => stop.abort()); }
           catch (err) { threw = err; }
           const baseNow = baseAt ? await Promise.resolve(hub.baseHead()).catch(() => baseAt) : baseAt;
-          const stray = baseNow !== baseAt ? await Promise.resolve(hub.strayOnBase?.(baseAt, baseNow)).catch(() => []) ?? [] : [];
+          const own = baseNow !== baseAt && hub?.directPaths?.length ? await Promise.resolve(dirOf().then(d => d && hub.ownCommits?.(d, baseAt))).catch(() => []) ?? [] : [];
+          const stray = baseNow !== baseAt ? await Promise.resolve(hub.strayOnBase?.(baseAt, baseNow, { own })).catch(() => []) ?? [] : [];
           if (stray.length) {
-            const text = `the base branch moved during agent step ${step.id} without a merged pull request (${baseAt} to ${baseNow ?? 'deleted'}): ${stray.slice(0, 5).join(', ')}`;
+            const way = hub?.directPaths?.length ? ` (a commit only under ${hub.directPaths.join(', ')} is allowed: repository setting directPaths)` : ' (the repository setting directPaths names paths a job may push straight to the base)';
+            const text = `the base branch moved during agent step ${step.id} without a merged pull request (${baseAt} to ${baseNow ?? 'deleted'}): ${stray.slice(0, 5).join(', ')}${way}`;
             db.alarm({ key: `base-moved:${run}:${sid}`, ticket: ticket.id, text });
             return failStep(db, run, sid, Object.assign(new Error(text), { kind: 'fatal' }), rules.classes);
           }
@@ -348,7 +356,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // The agent waits for a condition, not for tickets (src/quiet-wait.mjs): this run alone is held and looks again by itself.
         // The tickets it may also name get no link.
         if (e?.waiting?.condition === LOOK && step.kind === 'agent') {
-          if (!(await mergesFirst(e.waiting))) return lookLater(Number(e.waiting.lookIn), e.waiting.reason);
+          if (!(await mergesFirst(e.waiting))) return lookLater(Number(e.waiting.lookIn), e.waiting.reason, e.waiting.background === true);
           const o = { status: 'done', result: String(e.waiting.reason ?? ''), lookAfter: lookAfter(Number(e.waiting.lookIn), e.waiting.reason) };
           db.setStep(run, sid, 'done', o); outputs[step.id] = o;
           break;
@@ -459,7 +467,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A fault that already names its cause (a private word the build kept after its send-backs) is diagnosed at once: no retry, no redo.
         // So is a branch GitHub cannot rebase: no retry clears it, and its one send-back is the diagnosed one.
         if (e?.final || e?.noRebase) return failStep(db, run, sid, e, rules.classes);
-        if (tries++ < (step.retries ?? 0)) continue;
+        if (tries++ < (step.retries ?? 0)) { why = 'retry'; continue; }
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail, fault: e?.reask ? faultKey(e.message) : null,
             text: e?.reask ?? `The ${step.id} step failed. Fix the cause in this branch, run only the test files of the files you changed, by path, and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
@@ -532,7 +540,7 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
   }
   // What the wait last read (ctx.said: its pull request and what it waits for) stays on the step for the explainer.
   // ctx.soon (ms): the wait expects its end soon with no event to say so (a merge the host makes in seconds): read it again then.
-  if (!met) { db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : {}), until: event(check.wake, { at: ctx.soon > 0 ? db.now() + ctx.soon : null }) }); return { state: 'waiting', step: sid }; }
+  if (!met) { db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : {}), until: ctx.until ?? event(check.wake, { at: ctx.soon > 0 ? db.now() + ctx.soon : null }) }); return { state: 'waiting', step: sid }; }
   db.setStep(run, sid, 'done', true);
       return null;
 }
@@ -764,10 +772,10 @@ function transientLeft(prior, policy = {}, e) {
 }
 
 // The step waits out a short fault: the controller resumes the run once retryAt has passed. `faults` grows the back-off
-// with every fault in a row; `tries` counts only the faults that are no outage.
+// with every fault in a row; `tries` counts only the faults that are no outage. A try that ends in "the other machine lacks" is no fault of the step.
 function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const was = prior?.state === 'waiting' ? prior.output ?? {} : {};
-  const faults = (was.faults ?? was.tries ?? 0) + 1, tries = (was.tries ?? 0) + (charged(e) ? 1 : 0);
+  const faults = (was.faults ?? was.tries ?? 0) + (e?.lacks ? 0 : 1), tries = (was.tries ?? 0) + (charged(e) ? 1 : 0);
   const retryAt = e?.retryAt ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
   if (e?.browserDown) fault(db, 'browser', e); // the signed-in browser did not start: an alarm and a retry, never a question to the owner
   db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), ...(e?.remote && { remote: true }), ...(isTrackerLimit(e) && { tracker: true }), until: time(retryAt) });
@@ -827,9 +835,12 @@ async function actOn(db, { ticket, run, sid, error, runbook, found }, adapters, 
   if (found.where === 'rebase') {
     const step = runbook.steps.find(s => `${runbook.id}/${s.id}` === sid);
     const to = step && (step.onConflict ?? runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent')?.id);
-    const back = to && redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, rewrites: true, owner: found.kind === 'no-rebase' ? (found.owner ?? noRebaseKey(run)) : `diagnosed:${run}:${sid}:${found.kind}`,
-      text: found.kind === 'no-rebase' ? `The step "${step.id}" broke. Cause: ${found.cause}. ${ONE_COMMIT} ${SCOPED_TESTS} Fix what fails before you push.`
-        : `The step "${step.id}" broke. Cause: ${found.cause}. Fetch origin, rebase this branch on origin/main and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.` });
+    // A conflict is settled by a merge of main on any machine, as the onConflict path does; only a repository that takes no merge commit rewrites the branch.
+    const noRebase = found.kind === 'no-rebase';
+    const rebaseOnly = !noRebase && !!(await Promise.resolve((() => { try { const t = db.ticket(ticket); return (adapters.githubFor?.(t) ?? adapters.github)?.rebaseOnly?.(); } catch { return false; } })()).catch(() => false));
+    const back = to && redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, conflict: !noRebase, rewrites: noRebase || rebaseOnly, owner: noRebase ? (found.owner ?? noRebaseKey(run)) : `diagnosed:${run}:${sid}:${found.kind}`,
+      text: noRebase ? `The step "${step.id}" broke. Cause: ${found.cause}. ${ONE_COMMIT} ${SCOPED_TESTS} Fix what fails before you push.`
+        : `The step "${step.id}" broke. Cause: ${found.cause}. ${rebaseOnly ? REBASE_TEXT : MERGE_TEXT} and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.` });
     if (back) return back;
     if (found.kind === 'no-rebase') return null; // no build to send it to: the owner is asked, with the cause
     found = { ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };

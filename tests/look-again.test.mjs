@@ -223,3 +223,24 @@ test('a build with commits that names only "still runs" as left undone is merged
   assert.equal((await s.go()).state, 'done');
   assert.equal(s.prs.length, 1);
 });
+
+// Live, 2026-12-23: a result that says in its text that its own live step is not done closed at the merge and the work was lost.
+const NOT_LOADED = { result: 'The new code is in. The live load of the nightly job on the new code (arm timer, load, check, confirm) is not done; a merge never loads a job.' };
+test('a result whose text says a part of its own Done when is not done is merged, then goes on to that part', async () => {
+  const s = shipping([NOT_LOADED, NOT_LOADED, 'The nightly job now runs on the new code. Tests: job 3/3.']), { db } = s;
+  db.upsertTicket({ id: 'L-1', source: 'local', body: '## Done when\n- The nightly job is loaded live on the new code, and the live load is checked', job: 'build', intent: 'open', repo: 'app' });
+  const res = await s.go();
+  assert.equal(res.state, 'waiting', 'the run waits for the live step');
+  assert.ok(s.prs[0].merged, 'merged first');
+  assert.doesNotMatch(s.bodies[0], /^Closes /);
+  assert.notEqual(db.ticket('L-1').stage, 'done');
+  s.add(LOOK_BASE_MS + 1);
+  assert.equal((await s.go()).state, 'done', 'the look after the merge does the live step');
+  assert.match(s.told.at(-1), /Your change is merged/);
+});
+
+test('a result that names only a part of another ticket closes as today', async () => {
+  const s = shipping(['The new code is in. The report page of the other ticket is not done; it is filed as its own work.']);
+  assert.equal((await s.go()).state, 'done');
+  assert.equal(s.starts, 1, 'no send-back');
+});

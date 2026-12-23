@@ -65,6 +65,21 @@ export const macSeen = text => wordsOf(text).split('\n').some(l => /\bmac(os)? (
 // line says signed in / sign-in with an app, page, check or browser. The ticket starts here at once, so no remote or burst run is spent to find out.
 export const signedInSeen = text => wordsOf(text).split('\n').some(l => /\bsigned[- ]in\b|\bsign-in\b|\bbehind a (sign-?in|login)\b|\bOF_BROWSER_(CDP|ERROR)\b/i.test(l) && /\b(app|apps|page|pages|screen|browser|check|checks|checking|checked|account|session)\b/i.test(l));
 
+// A ticket whose text or proof commands need what only the engine machine holds: the board's own database or settings, the engine's own
+// API (its local address), the tracker read through the engine, or a skill or tool installed on that machine only. A line that names one
+// starts here at once, so no remote or burst run is spent to find out (OSS-4347, 2026-12-23: at least 8 steps went away, ran for
+// minutes and came back lacking it). Unclear text matches nothing and goes out as before.
+const ENGINE_ONLY = [
+  /\b(?:board|engine)(?:'s|s)?\s+(?:own\s+|live\s+)?(?:database|db|settings|api|state)\b/i,
+  /\bthe tracker(?:'s)?\s+(?:api|database|comments?|tickets?|board)\b/i,
+  /\b(?:skills?|tools?)\s+(?:that (?:is|are) )?installed (?:on|only on)\s+the engine\b|\binstalled (?:skills?|tools?) (?:of|on) the engine\b/i,
+];
+// The engine's own address is a bare link, which wordsOf drops, so it is read from the raw text.
+const LOCAL_API = /\b(?:localhost|127\.0\.0\.1):\d+\/api\b|\bGET \/api\/(?:tickets|runs|cells|settings)\b/i;
+export const engineSeen = text => LOCAL_API.test(String(text ?? '')) || wordsOf(text).split('\n').some(l => ENGINE_ONLY.some(re => re.test(l)));
+// One rule for every place that asks: must this ticket's runs stay on the engine machine, before any remote try?
+export const engineBound = text => signedInSeen(text) || engineSeen(text);
+
 // Does the build show its screens, and which files make it ask? `files`: the paths its branch changes (null when they cannot be
 // read). A build that says "seen": true always shows them. "seen": false with a line of reason in "seenWhy" is taken when no
 // changed file draws, and the reason is kept on the ticket (`why`); it is refused when one draws.

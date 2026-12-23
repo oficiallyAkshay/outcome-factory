@@ -409,3 +409,42 @@ test('a build that names no kind opens its pull request as a fix, so the kind ch
   await code['github.pr.open']({ db, run, key: `${run}:build/pr`, ticket: db.ticket('S-1'), outputs: { make: results[2] }, step: {} });
   assert.equal(kindOf(pr.body), 'fix');
 });
+
+// Replay of a live run: a build's two fix rounds ended with the same red checks. The linter's rule and file sat far above the last
+// 40 lines of its job, and a test shard ended with a pass summary after its one failure, so each round read only the diff and the
+// summary and could not name the cause. The log now keeps the first error lines the tail leaves out.
+test('the failing log keeps the cause lines above the tail of a long job', () => {
+  const row = (job, text) => `${job}\tstep\t2026-12-23T07:40:00.0000000Z ${text}`;
+  const lint = [row('Quick Checks', 'src/server.mjs:1:1 assist/source/organizeImports ━━━━━━━━'), row('Quick Checks', '  × The imports and exports are not sorted.'), ...Array.from({ length: 80 }, (_, i) => row('Quick Checks', `     ${i} │ - import { a${i} } from "./a${i}.mjs";`)), row('Quick Checks', '##[error]Process completed with exit code 1.')];
+  const shard = [row('Shard (6)', 'FAIL  [splitwise] queued-expense-keeps-a-finalize-error'), ...Array.from({ length: 60 }, (_, i) => row('Shard (6)', `PASS  [text] case-${i}`)), row('Shard (6)', 'driver exit 1; instrumented suites exit 0')];
+  const tail = failedLogTail([...lint, ...shard].join('\n'));
+  assert.ok(tail.length <= MAX_LOG);
+  assert.ok(tail.includes('assist/source/organizeImports'), tail);
+  assert.ok(tail.includes('The imports and exports are not sorted'), tail);
+  assert.ok(tail.includes('FAIL  [splitwise] queued-expense-keeps-a-finalize-error'), tail);
+  assert.ok(tail.includes('driver exit 1'), 'the last lines stay');
+  // A short job is not changed: no lead, no marker.
+  assert.doesNotMatch(failedLogTail(row('note', 'Error: missing')), /\.\.\./);
+});
+
+// Replay of a live run: a build's ci job ran past its 15 minute limit. The host stopped it, so `--log-failed` gave nothing and the
+// fix round went out with no log; the rounds ran out and the engine filed itself a fix. The annotation of the job is now the log.
+test('a job stopped at its time limit has no log: its annotation and a hang hint go to the fix round', async () => {
+  const red = { __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/5/job/95' };
+  const notes = [{ message: 'The job has exceeded the maximum execution time of 15m0s' }, { message: 'The operation was canceled.' }];
+  const mk = (notesOf) => github({ repo: 'o/r', guard: rateGuard(), run: async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+    if (line.includes('pr view')) return JSON.stringify({ statusCheckRollup: [red] });
+    if (line.includes('--log-failed')) return '';
+    if (line.includes('check-runs/95/annotations')) return notesOf();
+    return '';
+  } });
+  const log = await mk(() => JSON.stringify(notes)).failedLog(3);
+  assert.match(log, /^== ci$/m);
+  assert.match(log, /exceeded the maximum execution time of 15m0s/);
+  assert.match(log, /never ends/);
+  // An annotation that cannot be read, or that names no time limit, leaves the log empty as before.
+  assert.equal(await mk(() => { throw new Error('no notes'); }).failedLog(3), '');
+  assert.equal(await mk(() => JSON.stringify([{ message: 'Process completed with exit code 1.' }])).failedLog(3), '');
+});

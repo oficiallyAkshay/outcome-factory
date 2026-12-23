@@ -34,6 +34,7 @@ refuses a `ticket.upsert` for a new ticket with `409` (`not_in_tracker`), stores
 the door that files work in the tracker. `POST /api/goals` files the outcome in the tracker first and answers with the
 tracker's id; when the tracker cannot be reached it answers `502` with the reason and stores nothing, and the same key
 sent again later files the goal once. A goal's `stream` names the work stream it is filed in. With the local board alone, both work as before. A reopen is a restart: when the tracker moves
+`POST /api/tickets/:id/restart` also takes a done ticket back to work when its body holds a `note` saying what is missing (409 without it).
 a closed or cancelled ticket to an open state, or a restart lifts a stop, the run that ended before it no longer
 makes the ticket `done` or `stopped`.
 
@@ -50,6 +51,14 @@ The engine adds the token to `index.html` as `<meta name="of-token">`. `EventSou
 ## Private network proxy
 
 A private-network proxy such as Tailscale Serve may forward to the engine. Set `"proxy": { "logins": ["person@corp"], "origin": "https://engine.example.net" }` in the config (a boot key). A request through a proxy needs a `Tailscale-User-Login` header that names one of `logins` (compared without case), the login the private network vouches for: Tailscale Serve sets that header itself and strips the client's own copy. Any other proxied request gets `403`, on the page (so no token is shown) and on every `/api/` path. An empty or missing list allows nobody. A request that carries `Tailscale-Funnel-Request`, the mark of a public request through Tailscale Funnel (which sets no login header), is always refused, whoever it names. An allowed request must name the `origin` host (or a local one) as its `Host`. The `origin` is also the one https origin a page may write from: a write from any other origin gets `403`. Requests from this machine, with no proxy header, work as before. `/hooks/` keep their signature.
+
+## Phone address
+
+`GET /api/phone` answers `{ open, address, port, logins, public, publicPorts, say }`: whether the Tailscale Serve address is open, who is allowed, and whether Funnel reaches the engine. `POST /api/phone/on` (optional `{ "port": 8443 }`) opens it on a port of its own, writes `proxy.origin`, `proxy.logins` and `proxy.phone`, and answers `{ address, port, login, restart: true }`; `POST /api/phone/off` removes only what that made and answers `{ closed, say }`. A step that is missing, a port that Funnel has open and a port that holds another entry answer `409` with the reason. A build session gets `403`. See [phone](reference/phone.md).
+
+## Phone alerts
+
+`GET /api/push` answers `{ key, subscriptions }`: the engine's public push key (made on this machine at first use; the private key never leaves it) and how many phones are saved. `POST /api/push/subscriptions` saves one phone with `{ endpoint, keys: { p256dh, auth } }` as the browser's `PushSubscription` gives it, and `DELETE /api/push/subscriptions` with `{ endpoint }` removes it; a malformed subscription, or an endpoint that is not an https address of a push service, answers `400`. `POST /api/push/test` sends one test alert to each saved phone and answers `{ sent, gone, failed }`. Through the phone address these routes are open only to the logins in `proxy.logins`: any other login gets `403`. The engine sends one alert when a new question waits for you (several that arrive together are one alert), when the factory has no work left for 5 minutes, and when it stops. An answered question sends none. An alert holds only its kind, a count and the page to open, such as `2 questions wait`: it passes through the phone maker's push service, so it never holds a ticket title, question text or name. A subscription the push service reports gone is removed, and a failed send never holds up a run. See [phone](reference/phone.md#alerts).
 
 ## Paging
 
@@ -185,6 +194,8 @@ prove gives that line `addProof`, a typed proof (src/proof-typed.mjs); the engin
 (`POST /api/planner`, its `proofs`), a goal (`POST /api/goals`, `proofs`), the ticket door (`POST /api/filing`, `outcome.proofs`) and
 a filing plan (`proofs` on a head) write through the same writer, and each refuses a proof with a missing field, a source whose fields
 are not filled, a `readOn` machine that is not `engine Mac` and not in `filing.machines`, or a window with no reason, naming the fault.
+
+The planner (`reasons`), a goal (`reasons`) and the ticket door (`outcome.reasons`, `{ line, reason }`, a sentence of at most 200 characters) also take, for a line that has no proof, a short reason why merged code alone shows it. A new outcome's line with neither a proof nor a reason is refused, and the fault names the line and both ways to fix it. The door's receipt lists each line filed with a reason (`receipt.reasons`).
 
 `GET /api/tickets/:id` gives each line its proof in one shape (`LineProof` in docs/openapi.json): `proof` (the typed proof, or null),
 `typedProof` (the view below, or null with no proof), `nextCheck` (ms: the time of the proof's next check, `typedProof.next.at`; a
@@ -372,7 +383,9 @@ default, `done`, `stopped` or `open`: its child tickets by stage, counted from t
 and metrics the report shape allows: a report with any other is refused when it is saved. Each measure carries `read`,
 the time its value was read, and `stale`. A source that fails or gives no answer in 15 seconds keeps the saved value and
 its saved `read`, with `stale: true` and the `error`; the other measures still load.
+A `command` measure (ref the name of an entry of the config's `adapters.reportCommands`; metric the label of a number the command prints; `from`, `to`, and `beforeFrom`, `beforeTo` for the earlier window) is read the same way and also carries `before`, the number for the earlier window. One whose command is not listed, fails or prints no such number is left out of the answer, not marked stale.
 Nothing read is saved: no cache outlives the request. No report: `404`.
+`GET /api/reports/:outcome?preview=1` reads the preview of an outcome that is still open instead (`404` before one is made). `POST /api/tickets/:id/report?preview=1` asks for it (`202`), for an open outcome only; without `preview`, an open outcome still answers `409`. A preview is never saved as the report and closes nothing.
 Its `work` holds six counts, read from the board on every call and when the report is saved: `ticketsDone` (child
 tickets done), `filed` (child tickets an engine run filed while the outcome ran: a later review round, a watch or a chat
 ask, not the plan's, nor those of the first review round that filed when the outcome had no plan), `fixes` (the items of the report's `fixes` list), `reviews` (the outcome's review runs), `cancelled` (child
@@ -503,7 +516,7 @@ ones; a changed line asks again. `Stop` ends the step as `refused` with the reas
 `screen`: `protected` (path globs, none by default), `maxDeletions` (still read, and ignored), `hosts` (hosts that are never new) and
 `wordsFile` (a private word list, one regular expression a line, kept outside every repository; a file set but
 missing, unreadable or empty refuses) and `wordsSources` (the files or folders the list is made from; a list older than
-one of them is stale and refuses, see [screen](reference/screen.md)) and `status` (a commit status context, such as `public-scan`, that the screen posts as `success` on the pushed head once it passed, for a repository rule that requires it; every 10 minutes the engine also screens the head of each open pull request that does not carry it yet, whoever pushed it, and posts `success` when clean or `failure` when the screen stops it; not set posts none) and `tracker` (false: the tracker is private, so its comments are not screened for private words). `outcome-factory screen history <repo>` names each commit of a repository whose message,
+one of them is stale and refuses, see [screen](reference/screen.md)) and `status` (a commit status context, such as `public-scan`, that the screen posts as `success` on the pushed head once it passed, for a repository rule that requires it; every 10 minutes the engine also screens the head of each open pull request that does not carry it yet, whoever pushed it, and posts `success` when clean or `failure` when the screen stops it; not set posts none) and `tracker` (false: the tracker is private, so its comments are not screened for private words) and `pictureFolders` (the folders where a new picture or video may be added, a list or an object of lists by repository name with `*` for the rest; a new picture or video anywhere else is refused by its path and never asked about or read, and a changed existing one passes; not set: no folder rule, an empty list: no folder is allowed). `outcome-factory screen history <repo>` names each commit of a repository whose message,
 added lines or file names hold a private word, before the repository goes public.
 
 A question has `text` and `body`. `text` is the title: one whole question of at most 120 characters, on one line,
@@ -596,6 +609,8 @@ Claim-to-done is `ended - started` of runs that ended `done`, newest first: the 
 `tracker_limit` (Linear): `{ until, remaining, calls }`. `until` is the end of the tracker's rate limit, or `null` when none holds; `calls` lists the tracker calls of the last hour by kind (`issues`, `issueUpdate`, ...), most first. While a limit holds, the board shows one line with its end and the kind that used the most calls.
 
 `proof_canary`: present once a canary has run after an engine update: `{ version, at, ok, error, results: [{ name, result, readings, seconds }] }`, `result` being `pass`, `fail` or `skip`. A pass is recorded as well as a failure. `outcome-factory proof canary` with no `--repo` prints it.
+
+`proof_wait`: `{ last, avg_ms, max_ms }` of the newest 10 proof checks, newest first. Each entry of `last` is `{ run, outcome, at, started, waited_ms, held?, manual? }`: `at` is when the check was taken, `started` when its run started, `waited_ms` the wait between them, and `held` what held it while it waited (a check that started at once has none). A check starts beside builds on a hot machine too, at most 2 at a time. `outcome-factory proof waits` prints the newest 20.
 
 ## Throughput
 
@@ -745,6 +760,7 @@ because its last job was not taken or 3 jobs in a row failed there with the same
 (or the words of those failures). A hold that comes once the other machine has taken no job for longer than `downSec` (no
 finished step there since the first hold) raises one engine alarm (`engine:remote-down`) with that reason; a shorter outage raises
 none, however many runs it held. A finished step there closes it, and the stream sends the cleared alarm (`recovered`).
+`keptHere` counts the open tickets kept on the engine machine, by the kind of the reason: `runner` (the job runner refused the repository), `data` (the step needs the engine's data), `tool` (a tool or skill the cells lack), `signin` (a sign-in the cells lack), `mac` (a step needs a real Mac), `limit` (its job there hit the time limit) and `other`. `pinned` lists the same tickets by kind, each as `{ ticket, lacks, step, since }`: the thing it lacks by name, the step, and when it was marked, so an empty cell has a visible reason. Each start decides the place again: a mark is tried once more after a new version of the engine or the job runner, a repository added to the runner's map (`remoteSlots.repos`), a tool, skill or sign-in added to the cells (`remoteSlots.has`: `tools`, `skills`, `signins`), a new step, a changed ticket text, an owner's answer, or a day. The same cause marked twice at the same versions is not tried a third time. A `mac` mark goes only with its step.
 `remoteHeldFor` is `"load"` while no new run is placed there because its last meter is past
 `adapters.agent.remoteSlots.guard`; runs already there go on. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
 `state`), or `null` when none is open, `burstCells` is the third row (each Railway cell that is `up` or `starting`, with its `commit`, `latest` (false when main has a newer change to the files the cell runs) and its `run` or

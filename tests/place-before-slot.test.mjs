@@ -11,7 +11,7 @@ import { cellView, seats } from '../src/place.mjs';
 import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 import { LIMIT } from '../src/burst.mjs';
 
-const LOCAL = 'waits: it may run only on this machine, and this machine has no slot';
+const LOCAL = 'waits: it may run only on this machine, and this machine has no slot'; // the reason goes on to name the runs that hold the slots
 const clock = () => { let t = 1000; return () => ++t; };
 const make = { id: 'make', kind: 'code', run: 'make' };
 const build = { id: 'build', steps: [make] };
@@ -47,8 +47,8 @@ test('with the local cells full, a ticket that may run anywhere starts in the sa
   w.ready('p1', 'near'); w.ready('p2', 'near'); w.ready('s1', 'far');
   assert.deepEqual(w.used(), [3, 5], '3 of 3 local and 5 of 8 remote cells in use');
   // Before the pass: the reason line of each ticket that runs only here names the local slot, never "starts next".
-  assert.equal(w.why('p1'), LOCAL);
-  assert.equal(w.why('p2'), LOCAL);
+  assert.ok(w.why('p1').startsWith(LOCAL), w.why('p1'));
+  assert.ok(w.why('p2').startsWith(LOCAL), w.why('p2'));
   assert.equal(w.why('s1'), 'starts next in sys');
   assert.equal(await w.ctl.tick(), 1, 'one pass starts one run');
   assert.equal(w.runs('s1').length, 1, 'the ticket that may run anywhere started');
@@ -63,7 +63,7 @@ test('with the local cells full, a ticket that may run anywhere starts in the sa
   assert.equal(w.runs('p1').length, 1, 'the first local ticket took the free local cell');
   assert.equal(db.kv(`${PLACE}${w.runs('p1')[0].id}`), null, 'here');
   assert.equal(db.runsOf('p2').length, 0);
-  assert.equal(w.why('p2'), LOCAL);
+  assert.ok(w.why('p2').startsWith(LOCAL), w.why('p2'));
   assert.deepEqual(w.used(), [3, 6]);
   await w.end();
 });

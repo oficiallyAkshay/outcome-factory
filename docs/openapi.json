@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.14.0",
+    "version": "0.15.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -2863,6 +2863,32 @@
                       "type": "integer",
                       "description": "Set while no run is placed on the other machine: its last job was not taken, or 3 jobs in a row failed there with the same words. Milliseconds since 1970."
                     },
+                    "keptHere": {
+                      "type": "object",
+                      "description": "The open tickets kept on the engine machine, counted by the kind of the reason: runner, data, tool, signin, mac, limit and other.",
+                      "properties": {
+                        "runner": { "type": "integer" },
+                        "data": { "type": "integer" },
+                        "tool": { "type": "integer" },
+                        "signin": { "type": "integer" },
+                        "mac": { "type": "integer" },
+                        "limit": { "type": "integer" },
+                        "other": { "type": "integer" }
+                      }
+                    },
+                    "pinned": {
+                      "type": "object",
+                      "description": "The same tickets by kind, each with the thing it lacks, its step and the time.",
+                      "properties": {
+                        "runner": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
+                        "data": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
+                        "tool": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
+                        "signin": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
+                        "mac": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
+                        "limit": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
+                        "other": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } }
+                      }
+                    },
                     "remoteHeldFor": {
                       "type": "string",
                       "enum": [
@@ -2944,6 +2970,300 @@
               }
             }
           }
+        }
+      }
+    },
+    "/api/push": {
+      "get": {
+        "summary": "The engine's public push key for a phone to subscribe with (made on this machine at first use; the private key never leaves it) and how many phones are saved. Reached through the phone address only by the logins it allows.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The key and the count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "key",
+                    "subscriptions"
+                  ],
+                  "properties": {
+                    "key": {
+                      "type": "string",
+                      "description": "The public key, base64url, for applicationServerKey."
+                    },
+                    "subscriptions": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request came through the phone address from a login that is not allowed."
+          }
+        }
+      }
+    },
+    "/api/push/subscriptions": {
+      "post": {
+        "summary": "Saves one phone's web push subscription. A second call with the same endpoint replaces the first. Answers 400 for an address that is not https or that names a local or numeric host.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "endpoint",
+                  "keys"
+                ],
+                "properties": {
+                  "endpoint": {
+                    "type": "string",
+                    "description": "The https address of the phone's push service, as the browser's PushSubscription gives it."
+                  },
+                  "keys": {
+                    "type": "object",
+                    "required": [
+                      "p256dh",
+                      "auth"
+                    ],
+                    "properties": {
+                      "p256dh": {
+                        "type": "string",
+                        "description": "The phone's public key, base64url, 65 bytes."
+                      },
+                      "auth": {
+                        "type": "string",
+                        "description": "The phone's secret, base64url, 16 bytes."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "subscribed",
+                    "subscriptions"
+                  ],
+                  "properties": {
+                    "subscribed": {
+                      "type": "boolean"
+                    },
+                    "subscriptions": {
+                      "type": "integer",
+                      "description": "Phones saved now."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The subscription is malformed."
+          },
+          "403": {
+            "description": "The request came through the phone address from a login that is not allowed."
+          }
+        }
+      },
+      "delete": {
+        "summary": "Removes one phone's subscription. The engine also removes a subscription the push service reports gone.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "endpoint"
+                ],
+                "properties": {
+                  "endpoint": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Removed, or it was not saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "removed",
+                    "subscriptions"
+                  ],
+                  "properties": {
+                    "removed": {
+                      "type": "boolean"
+                    },
+                    "subscriptions": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request came through the phone address from a login that is not allowed."
+          }
+        }
+      }
+    },
+    "/api/push/test": {
+      "post": {
+        "summary": "Sends one test alert to each saved phone. An alert holds only its kind, a count and the page to open: never a ticket title, question text or name.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What the push services answered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "sent",
+                    "gone",
+                    "failed"
+                  ],
+                  "properties": {
+                    "sent": {
+                      "type": "integer"
+                    },
+                    "gone": {
+                      "type": "integer",
+                      "description": "Subscriptions the push service reported gone; they are removed."
+                    },
+                    "failed": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request came through the phone address from a login that is not allowed."
+          }
+        }
+      }
+    },
+    "/api/phone": {
+      "get": {
+        "summary": "Whether the phone address is open (Tailscale Serve on the owner's private network), who is allowed, and whether Funnel makes the engine public. Answers 409 with the missing step when Tailscale is not installed or signed out.",
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": {
+            "description": "The state now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["open", "address", "port", "logins", "public", "say"],
+                  "properties": {
+                    "open": { "type": "boolean" },
+                    "address": { "type": ["string", "null"], "description": "The https address, when open." },
+                    "port": { "type": ["integer", "null"], "description": "The https port the entry was made on." },
+                    "logins": { "type": "array", "items": { "type": "string" }, "description": "The logins allowed through the proxy." },
+                    "public": { "type": "boolean", "description": "true when Funnel is on for an entry that reaches the engine." },
+                    "publicPorts": { "type": "array", "items": { "type": "integer" } },
+                    "say": { "type": "array", "items": { "type": "string" }, "description": "The status lines; a public warning comes first." }
+                  }
+                }
+              }
+            }
+          },
+          "409": { "description": "Tailscale is not installed or signed out, or there is no config file." }
+        }
+      }
+    },
+    "/api/phone/on": {
+      "post": {
+        "summary": "Opens the phone address on a https port of its own, writes it to the settings (proxy.origin, proxy.logins, proxy.phone) and allows the login of the person whose Tailscale runs here. Never uses Funnel. Refused from a build session.",
+        "security": [{ "bearer": [] }],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "port": { "type": "integer", "description": "One of 8443, 10000 or 443. With none, the first one that holds no entry and has no Funnel." } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The address now open. The engine reads the proxy setting at start, so it restarts to take it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["address", "port", "login", "restart"],
+                  "properties": { "address": { "type": "string" }, "port": { "type": "integer" }, "login": { "type": "string" }, "restart": { "type": "boolean" } }
+                }
+              }
+            }
+          },
+          "403": { "description": "The call came from a build session." },
+          "409": { "description": "A step is missing (Tailscale not installed or signed out), the port has Funnel open or holds an entry this command did not make, or no port is free." }
+        }
+      }
+    },
+    "/api/phone/off": {
+      "post": {
+        "summary": "Removes only what phone on made: its Serve entry, the origin and the login it added. Other entries are never touched. Refused from a build session.",
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": {
+            "description": "What closed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["closed", "say"],
+                  "properties": { "closed": { "type": "boolean", "description": "false when the address was not on." }, "say": { "type": "string" }, "restart": { "type": "boolean" } }
+                }
+              }
+            }
+          },
+          "403": { "description": "The call came from a build session." }
         }
       }
     },
@@ -3248,7 +3568,8 @@
             "lines": { "type": "array", "items": { "oneOf": [{ "type": "string", "description": "The short title, a line break, then its sentence." }, { "type": "object", "required": ["title"], "properties": { "title": { "type": "string" }, "detail": { "type": "string" } } }] } },
             "stream": { "type": "string", "description": "The work stream id, given as its stream: label. With none, its repositories pick it." },
             "parent": { "type": "string", "description": "An outcome to file it under. With none, it is a top-level outcome." },
-            "proofs": { "type": "array", "items": { "type": "object", "required": ["line", "proof"], "properties": { "line": { "type": "integer", "minimum": 1, "description": "The Done-when line it proves; 1 is the first." }, "proof": { "type": "object", "description": "The typed proof (src/proof-typed.mjs): target, window (null, or count, unit and reason), trigger, source and readOn." } } }, "description": "The typed proofs of its lines, written on the lines by the one proof writer, never into the text. A bad one, or a Proof row in a line, is refused and named." }
+            "proofs": { "type": "array", "items": { "type": "object", "required": ["line", "proof"], "properties": { "line": { "type": "integer", "minimum": 1, "description": "The Done-when line it proves; 1 is the first." }, "proof": { "type": "object", "description": "The typed proof (src/proof-typed.mjs): target, window (null, or count, unit and reason), trigger, source and readOn." } } }, "description": "The typed proofs of its lines, written on the lines by the one proof writer, never into the text. A bad one, or a Proof row in a line, is refused and named." },
+            "reasons": { "type": "array", "items": { "type": "object", "required": ["line", "reason"], "properties": { "line": { "type": "integer", "minimum": 1, "description": "The Done-when line it covers; 1 is the first." }, "reason": { "type": "string", "maxLength": 200, "description": "One short sentence on why merged code alone shows the line." } } }, "description": "A line with no typed proof gives a reason here. A new outcome's line with neither a proof nor a reason is refused, and the fault names the line." }
           } },
           "tickets": { "type": "array", "items": { "type": "object", "required": ["title", "repo", "line", "done"], "properties": {
             "key": { "type": "string", "description": "Its key in the plan, which blockers name. Default t1, t2, ..." },
@@ -3766,6 +4087,15 @@
                         }
                       }
                     },
+                    "proof_wait": {
+                      "type": "object",
+                      "description": "How long the newest 10 proof checks waited between the time the check was taken and the time its run started: last (newest first, each with run, outcome, at, started, waited_ms, and held or manual when they apply), avg_ms and max_ms (null with none).",
+                      "properties": {
+                        "last": { "type": "array", "items": { "type": "object" } },
+                        "avg_ms": { "type": ["integer", "null"] },
+                        "max_ms": { "type": ["integer", "null"] }
+                      }
+                    },
                     "proof_canary": {
                       "type": "object",
                       "description": "The last proof canary run after an engine update, a pass too: version, time, ok, the error text and each wake type's result (pass, fail or skip). Absent until one has run."
@@ -4124,6 +4454,7 @@
                   },
                   "stream": { "type": "string", "description": "The id of the work stream to file it in, as its stream:<id> label (an outside tracker connected). 400 when there is no such stream." },
                   "proofs": { "type": "array", "items": { "type": "object", "required": ["line", "proof"], "properties": { "line": { "type": "integer", "minimum": 1, "description": "The Done-when line it proves; 1 is the first." }, "proof": { "type": "object", "description": "The typed proof (src/proof-typed.mjs): target, window (null, or count, unit and reason), trigger, source and readOn." } } }, "description": "The typed proofs of its Done-when lines (as the planner gives them), written on the lines by the one proof writer. A bad one, or a Proof row in the text, is refused with 400 and named." },
+                  "reasons": { "type": "array", "items": { "type": "object", "required": ["line", "reason"], "properties": { "line": { "type": "integer", "minimum": 1, "description": "The Done-when line it covers; 1 is the first." }, "reason": { "type": "string", "maxLength": 200, "description": "One short sentence on why merged code alone shows the line." } } }, "description": "A line with no typed proof gives a reason here. A new outcome's line with neither a proof nor a reason is refused, and the fault names the line." },
                   "key": {
                     "type": "string",
                     "description": "A client key (or the Idempotency-Key header). A repeat with the same key returns the goal already made."
@@ -4260,6 +4591,7 @@
                       }
                     },
                     "proofs": { "type": "array", "items": { "type": "object", "required": ["line", "proof"], "properties": { "line": { "type": "integer", "minimum": 1, "description": "The Done-when line it proves; 1 is the first." }, "proof": { "type": "object", "description": "The typed proof (src/proof-typed.mjs): target, window (null, or count, unit and reason), trigger, source and readOn." } } }, "description": "The typed proofs the one writer takes, by their number in lines." },
+                    "reasons": { "type": "array", "items": { "type": "object", "required": ["line", "reason"], "properties": { "line": { "type": "integer", "minimum": 1, "description": "The Done-when line it covers; 1 is the first." }, "reason": { "type": "string", "maxLength": 200, "description": "One short sentence on why merged code alone shows the line." } } }, "description": "A line with no typed proof gives a reason here. A new outcome's line with neither a proof nor a reason is refused, and the fault names the line." },
                     "refused": { "type": "array", "items": { "type": "string" }, "description": "Each proof the model gave that was refused, with its fault." },
                     "plan": {
                       "type": "array",

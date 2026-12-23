@@ -5,7 +5,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { github, rateGuard, MERGE_LATER } from '../adapters/github.mjs';
-import { readMain, isRepair, REPAIR_ROLE, FLAKY } from '../src/main-red.mjs';
+import { readMain, isRepair, REPAIR_ROLE, FLAKY, watchRequired, offRepos, offLine } from '../src/main-red.mjs';
 
 const DAY = 86_400_000;
 // A fake hub: the newest required-check result on main is whatever `main` holds; it records the reruns.
@@ -165,4 +165,150 @@ test('mainRun reads the required check at the tip of main: a cancelled run and a
   assert.equal(await mk(runs([bad])).mainRun('older'), null);
   assert.equal(await mk(runs([{ ...bad, id: 4, conclusion: 'cancelled' }])).mainRun('tip'), null, 'only a cancelled run: no result');
   assert.equal((await mk(runs([bad, { ...bad, id: 4, conclusion: 'cancelled' }])).mainRun('tip')).conclusion, 'failure', 'the cancelled run is skipped, the finished one before it counts');
+});
+
+// The required checks come from GitHub when no setting names one (OSS-4365).
+const ruleOf = (...ctx) => ['rules/branches/main', [{ type: 'required_status_checks', parameters: { required_status_checks: ctx.map(context => ({ context })) } }]];
+const runOf = (id, conclusion, name) => [`check_name=${name}`, { check_runs: [{ id, status: 'completed', conclusion, details_url: `https://example.invalid/o/r/actions/runs/${id}/job/9`, html_url: `https://example.invalid/o/r/actions/runs/${id}` }] }];
+const noSetting = replies => { const f = fake([plenty, ...replies]); return { ...f, g: github({ repo: 'o/r', run: f.run, guard: rateGuard(), base: 'main' }) }; };
+
+test('a repository with a rule on GitHub and no setting gets the hold and the repair', async () => {
+  const f = noSetting([ruleOf('gate'), runOf(2, 'failure', 'gate'), ['commits/main', { sha: 'tip' }], head, ...tail]);
+  assert.deepEqual(await f.g.requiredChecks(), ['gate']);
+  assert.equal((await f.g.mainRun('tip')).conclusion, 'failure', 'the repair reads main');
+  assert.equal(await f.g.armMerge(3), MERGE_LATER, 'the hold: a merge waits while main is red');
+  assert.equal(await f.g.armMerge(3, undefined, { repair: true }), 'armed', 'the repair passes');
+  assert.equal(f.calls.filter(c => c.includes('rules/branches/main')).length, 1, 'the answer is kept for a day');
+  const t = rig(); // the controller side: a hub with no setting still feeds readMain
+  t.h.requiredCheck = undefined; t.h.requiredChecks = async () => ['gate'];
+  t.h.main = result('c1', 'failure');
+  await readMain(t.ctx, event('c1'));
+  assert.deepEqual(t.h.reruns, [100]);
+});
+
+test('classic branch protection names the checks when the rules name none, and the setting wins over both', async () => {
+  const classic = noSetting([['rules/branches/main', []], ['protection/required_status_checks', { contexts: ['ci'], checks: [{ context: 'ci' }, { context: 'scan' }] }]]);
+  assert.deepEqual(await classic.g.requiredChecks(), ['ci', 'scan']);
+  const set = fake([plenty, ruleOf('other')]);
+  assert.deepEqual(await github({ repo: 'o/r', run: set.run, guard: rateGuard(), requiredCheck: 'mine', base: 'main' }).requiredChecks(), ['mine']);
+  assert.equal(set.calls.filter(c => c.includes('rules/')).length, 0, 'the setting is the whole answer');
+});
+
+test('a repository with two required checks is red when either fails and passes only when both passed', async () => {
+  const at = (ci, scan) => noSetting([ruleOf('ci', 'scan'), runOf(...ci, 'ci'), runOf(...scan, 'scan'), ['commits/main', { sha: 'tip' }]]).g.mainRun('tip');
+  assert.equal((await at([2, 'success'], [3, 'failure'])).conclusion, 'failure', 'the second fails');
+  assert.equal((await at([2, 'failure'], [3, 'success'])).conclusion, 'failure', 'the first fails');
+  assert.equal((await at([2, 'success'], [3, 'success'])).conclusion, 'success');
+  const waiting = noSetting([ruleOf('ci', 'scan'), runOf(2, 'success', 'ci'), ['check_name=scan', { check_runs: [] }], ['commits/main', { sha: 'tip' }]]);
+  assert.equal(await waiting.g.mainRun('tip'), null, 'one has not finished: no result');
+  const red = noSetting([ruleOf('ci', 'scan'), runOf(2, 'success', 'ci'), runOf(3, 'failure', 'scan'), head, ...tail]);
+  await assert.rejects(red.g.merge(3), e => e.mainRed && /scan is red on main/.test(e.message), 'a merge is held by the second check');
+});
+
+test('a merge reads all the required checks and no other', async () => {
+  const roll = [{ __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }, { __typename: 'CheckRun', name: 'scan', status: 'COMPLETED', conclusion: 'FAILURE' }, { __typename: 'CheckRun', name: 'extra', status: 'COMPLETED', conclusion: 'FAILURE' }];
+  const pr = ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, statusCheckRollup: roll }];
+  const f = noSetting([ruleOf('ci', 'scan'), pr, ...tail]);
+  await assert.rejects(f.g.merge(3), e => e.notGreen && /are fail/.test(e.message), 'a failed required check holds the merge');
+  const g = noSetting([ruleOf('ci'), pr, ...tail]);
+  assert.equal((await g.g.checks(3)).state, 'pass', 'a check GitHub does not require is not read');
+});
+
+test('the status names each repository where the hold and the repair are off', async () => {
+  const db = open(':memory:');
+  const hubs = [{ slug: 'o/on', requiredRead: async () => ['gate'] }, { slug: 'o/off', requiredRead: async () => [] }, { slug: 'o/down', requiredRead: async () => { throw new Error('refused'); } }, { slug: 'o/zero', requiredCheck: undefined }];
+  assert.deepEqual(await watchRequired(db, hubs), ['o/off', 'o/zero']);
+  assert.deepEqual(offRepos(db), ['o/off', 'o/zero'], 'kept for the status command');
+  assert.match(offLine(offRepos(db)), /off .*: o\/off, o\/zero/);
+  assert.equal(offLine([]), null, 'nothing is named when every repository has a check');
+});
+
+// OSS-4422: a main that was red before the engine looked.
+import { lookMain, redWhy } from '../src/main-red.mjs';
+
+test('main red before the engine started: the first look files one repair ticket, and no second look files another', async () => {
+  const { db, h, ctx, disarmed } = rig();
+  h.main = result('c1', 'failure');
+  const id = await lookMain({ ...ctx, first: true });
+  assert.equal(repairs(db).length, 1);
+  assert.equal(repairs(db)[0].id, id);
+  assert.match(repairs(db)[0].body, /already failing on main/);
+  assert.match(repairs(db)[0].body, /tests\/a\.test\.mjs > adds/);
+  assert.deepEqual(disarmed, ['o/r']);
+  assert.deepEqual(h.reruns, [], 'the red was there before: no rerun');
+  await lookMain({ ...ctx, first: true });
+  assert.equal(repairs(db).length, 1);
+  h.main = result('c1', 'success');
+  assert.equal(await lookMain({ ...ctx, first: true }), null, 'a green main files nothing');
+});
+
+test('a look is throttled, and a hand-filed ticket with the repair role is the repair: no second one is filed', async () => {
+  const { db, h, ctx, at } = rig();
+  db.upsertTicket({ id: 'T-9', source: 'test', job: 'build', intent: 'open', repo: 'r', roles: [REPAIR_ROLE] });
+  h.main = result('c1', 'failure');
+  assert.equal(await lookMain({ ...ctx, first: true }), 'T-9');
+  assert.equal(repairs(db).length, 1, 'only the hand-filed one');
+  assert.equal(JSON.parse(db.kv('mainred:o/r')).ticket, 'T-9', 'the red main record names it');
+  // The event path adopts it too.
+  db.upsertTicket({ id: 'T-9', source: 'test', intent: 'cancelled' });
+  db.upsertTicket({ id: 'T-10', source: 'test', job: 'build', intent: 'open', repo: 'r', roles: [REPAIR_ROLE] });
+  h.main = result('c2', 'failure', 200);
+  await readMain(ctx, event('c2')); await readMain(ctx, event('c2', 2));
+  assert.equal(JSON.parse(db.kv('mainred:o/r')).ticket, 'T-10');
+  assert.equal(repairs(db).filter(t => t.intent !== 'cancelled').length, 1);
+  // Throttle: a second look inside the gap reads nothing.
+  let reads = 0; h.mainRun = async () => { reads++; return null; };
+  at(11 * 60_000); await lookMain(ctx); await lookMain(ctx);
+  assert.equal(reads, 1, 'one read in the gap');
+  at(11 * 60_000); await lookMain(ctx);
+  assert.equal(reads, 2);
+});
+
+test('a green pull request of a hand-filed repair ticket merges while main is red, and one with no role does not', async () => {
+  const red = ['commits/main/check-runs', { check_runs: [{ id: 2, status: 'completed', conclusion: 'failure' }] }];
+  const f = fake([plenty, head, red, ...tail]);
+  const g = github({ repo: 'o/r', run: f.run, guard: rateGuard(), requiredCheck: 'gate' });
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'H-1', source: 'test', job: 'build', intent: 'open', roles: [REPAIR_ROLE] });
+  db.upsertTicket({ id: 'H-2', source: 'test', job: 'build', intent: 'open', roles: [] });
+  assert.equal(isRepair(db.ticket('H-1')), true);
+  assert.equal(isRepair(db.ticket('H-2')), false);
+  assert.equal(await g.armMerge(3, undefined, { repair: isRepair(db.ticket('H-1')) }), 'armed');
+  assert.equal(await g.armMerge(3, undefined, { repair: isRepair(db.ticket('H-2')) }), MERGE_LATER);
+});
+
+test('the reason of a held merge names the red main, since when and the repair ticket', async () => {
+  const { db, h, ctx } = rig();
+  assert.equal(redWhy(db, 'o/r'), null, 'main is not red');
+  h.main = result('c1', 'failure');
+  const id = await lookMain({ ...ctx, first: true });
+  const why = redWhy(db, 'o/r');
+  assert.match(why, /^main is red since \d{4}-\d\d-\d\d \d\d:\d\d UTC, the repair ticket is /);
+  assert.ok(why.includes(id));
+  h.main = result('c2', 'success', 300); await readMain(ctx, event('c2'));
+  assert.equal(redWhy(db, 'o/r'), null, 'main passes again');
+});
+
+test('a pull request that failed on the same test as main is brought up to date once main passes; one that failed on another test is not', async () => {
+  const { db, h, ctx } = rig();
+  const updated = [], fails = { 11: ['tests/a.test.mjs > adds'], 12: ['tests/a.test.mjs > adds', 'tests/z.test.mjs > other'], 13: [] };
+  Object.assign(h, { openPrs: async () => [11, 12, 13].map(number => ({ number, head: `of/T-${number}` })), failedTests: async n => fails[n].map(name => ({ name })), updateBranch: async n => updated.push(n) });
+  h.main = result('c1', 'failure'); await readMain(ctx, event('c1')); await readMain(ctx, event('c1', 2));
+  assert.deepEqual(updated, [], 'nothing while main is red');
+  h.main = result('c2', 'success', 300); await readMain(ctx, event('c2'));
+  assert.deepEqual(updated, [11], 'only the pull request that failed on main\'s test alone');
+  await readMain(ctx, event('c2'));
+  assert.deepEqual(updated, [11], 'once');
+});
+
+test('the controller looks at main once at its first tick: a main red before the engine started gets its repair ticket', async () => {
+  const db = open(':memory:'), tracker = local({ db }), h = hub();
+  const adapters = { tracker, agent: { run: async () => 'ok' }, github: h, githubs: [h], githubFor: () => h };
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 3 }], slots: 3, runbooks, adapters, rules: { repoInfo: { r: { github: 'o/r' } } } });
+  h.main = result('c1', 'failure');
+  await c.tick(); await c.settle();
+  assert.equal(repairs(db).length, 1);
+  await c.tick(); await c.settle();
+  assert.equal(repairs(db).length, 1, 'one look at start, no polling');
 });

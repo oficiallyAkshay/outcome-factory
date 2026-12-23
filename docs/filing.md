@@ -16,6 +16,10 @@ for each part ([file](reference/file.md)).
     "lines": [
       { "title": "Waits are visible", "detail": "A ticket held by a blocker shows what it waits on." },
       { "title": "Questions are named", "detail": "A ticket waiting on you shows its question." }
+    ],
+    "reasons": [
+      { "line": 1, "reason": "A test of the wire shows a blocked ticket names its blocker." },
+      { "line": 2, "reason": "A test of the card shows the open question." }
     ]
   },
   "tickets": [
@@ -34,7 +38,7 @@ for each part ([file](reference/file.md)).
 - **Its lines.** Each line is a short title (2 to 5 words) with the full sentence as its detail. A line only a later
   outcome's ticket could meet belongs on that later outcome.
 - **Its tickets.** Every line has at least one ticket, and every ticket serves exactly one line (`line`, 1 is the first). One
-  ticket, one repository (`repo`, a key of `adapters.repos` in the config), one line: split anything else. Order is a
+  ticket, one repository (`repo`, a key of `adapters.repos` in the config, or the GitHub name of one repository, which the engine turns into its key), one line: split anything else. A name that is no key and matches no single GitHub name is refused with the known keys. Order is a
   `blockers` entry (the key of a ticket in the plan, or the id of an open ticket), never a sentence in the text. Two tickets
   that touch the same code are linked. A link joins two tickets of one outcome, or two outcomes: a ticket that waits on a
   ticket of another outcome is refused, and the fault names the outcome link to use. The fix outcome (`filing.alarms.under`) never
@@ -58,6 +62,12 @@ for each part ([file](reference/file.md)).
 - **Where it goes.** `into` names an open outcome (not a question, a work ticket, or a closed, cancelled or failed outcome).
   `outcome.parent` names an open ticket. A blocker is an open ticket, or one that failed and still holds. Each rule is checked
   before any write, and the fault says which rule failed.
+- **Every line has a proof or a reason.** A new outcome gives each line a typed proof in `outcome.proofs`, or a short reason in
+  `outcome.reasons` (one `{ "line": <its number>, "reason": "<one sentence, at most 200 characters>" }` each) that says why merged
+  code alone shows it. The plan check, the filing door, a goal, the planner and the draft check (a fenced ` ```reasons ` block)
+  refuse a line with neither, and the fault names the line and both ways to fix it. The engine does not guess from a line's words
+  which one it needs, and it adds no proof to an outcome filed before this rule. The receipt lists each line filed with a reason
+  in place of a proof. `outcome-factory proof audit` lists each open line of an open outcome that has neither.
 - **Proofs.** A line that merged code alone cannot prove gets a typed proof in `outcome.proofs`: one `{ "line": <its number>,
   "proof": {...} }` each; nothing in the line's text is read as a proof. The engine writes it on the line
   through its one proof writer, the same one the planner and a review use. A proof is `{ target, window, trigger, source, readOn }`:
@@ -76,7 +86,7 @@ fault of the typed proofs in a fenced ` ```proofs ` block (the JSON list the pla
 and, for each `repo:` label the text names, a label the team lacks or a repository the engine does not run.
 
 <!-- example:outcome -->
-```markdown
+````markdown
 You see why a ticket is not running without opening it.
 
 ## Done when
@@ -85,7 +95,12 @@ You see why a ticket is not running without opening it.
       A ticket held by a blocker shows what it waits on.
 - [ ] Questions are named
       A ticket waiting on you shows its question.
+
+```reasons
+[{ "line": 1, "reason": "A test of the wire shows a blocked ticket names its blocker." },
+ { "line": 2, "reason": "A test of the card shows the open question." }]
 ```
+````
 
 ## 2. Run the command
 
@@ -105,12 +120,45 @@ same plan sent again files nothing twice, so a run that a tracker error stopped 
 done  outcome OSS-40  team OSS  Parent: you see why a ticket is not running
 done  ticket OSS-41  line 1  app  Draw the wait wire
 done  ticket OSS-42  line 2  app  Show the open question  (waits on OSS-41)
+reason  line 1  Waits are visible  filed with a reason, no proof: A test of the wire shows a blocked ticket names its blocker.
+reason  line 2  Questions are named  filed with a reason, no proof: A test of the card shows the open question.
 done  fate OSS-12 keep
 done  fate OSS-15 keep (by default: the plan names no fate)
 first ticket OSS-41 waits on nothing
 ```
 
 Say the work is filed only from a receipt with every row `done`. A row `not done` is not filed: run the same plan again.
+
+## A build on a cell with no command
+
+A build that runs on a remote or Railway cell has no `outcome-factory` command. When its ticket asks for filing, the build gives
+the plan in its RESULT line as `"filing"`, in the same shape as the plan file above, and ends done. Before the build ends, the
+engine checks the plan with the same rules and files it on the engine machine, then puts the receipt (each ticket, its line, what
+was refused and why) in the build's result. A plan with a fault files nothing and goes back to the same build with the reason,
+once for each reason, as a review's plan does. A plan with no `outcome.parent` and no `into`, from a build that sits under an
+outcome, is filed under that outcome. The plan is filed once for each run: the same run giving its plan twice files nothing
+twice and gets the same receipt. A build that has the command runs it, as above.
+
+## Opening a work stream
+
+A work stream for a new repository opens with one command, and nothing is copied by hand:
+
+```bash
+outcome-factory open-stream <name>
+```
+
+The command reads the GitHub owner, the clone folder, the tracker team and the remote-cell list from the config, so it asks for the name alone. In this order, each step reading what is there first:
+
+1. **Repository.** It makes `<owner>/<name>` private when it does not exist ([open-stream](reference/open-stream.md) takes `--public`).
+2. **Clone.** It clones the repository next to the others in `adapters.repos`.
+3. **Seed.** It adds each file of `seed/` the repository lacks (a rules file, an ignore list and a `gate` check) and pushes them to the default branch. A file already there is never replaced.
+4. **Auto-merge and protection.** It turns on auto-merge and makes the default branch require the `gate` check. A branch with its own rules keeps them and gains `gate`.
+5. **Labels.** It makes `repo:<name>` and `stream:<id>` in the tracker's first team.
+6. **Config.** It adds the repository to `adapters.repos`, a lane for the stream and the repository to `adapters.agent.remoteSlots.repos`. It keeps the old file beside the new one as `<config>.before-<name>`. The running engine takes the change at its next config read.
+
+It prints one row for each step, then one `todo` line for each thing a person or another repository must still do. The job service's repository list is always one: it is in the job service's own repository, and until the name is there, every remote job of the stream is refused. A second run prints `already` for every step and changes nothing.
+
+Then file the stream's first outcome with a plan as above; its tickets name the repository in `repo`.
 
 ## Direct tracker writes are refused
 
@@ -131,6 +179,14 @@ engine looks for an open ticket on its board that the tracker does not hold. It 
 under the same parent and Done-when line, its text naming its branch, pull request and open question, and then closes
 the board copy with a note that names the new ticket. Closed ones stay as history. Until then the ticket starts no run;
 one the tracker refuses raises one alarm that names it and the reason, and is tried again after 15 minutes.
+
+## A repair of a red main you file by hand
+
+The engine files the repair of a red main by itself, but it files nothing for a main that was already red before it looked. At start
+and when a merge is refused because main is red, it reads the newest run of the required check on main once. With no open repair ticket
+it then files one. When you file the repair yourself, give its plan ticket `"role": "main-repair"`: the red main record then names your
+ticket and files no second one, and its pull request merges while main is red. A ticket without the role is held like any other.
+`why` of a held merge says that main is red, since when, and the repair ticket.
 
 ## Fix tickets the engine files
 
@@ -184,6 +240,12 @@ Every ticket the engine files by itself (a review's fix, a proof or watch fix, a
 role, kept by the engine and shown in the tracker, and names the Done-when line it serves. The filing check counts only the
 tickets a session filed, so an engine ticket never fills an empty line. A review files its fix tickets only on an outcome that
 passes the filing check.
+
+Every audit round and audit ticket carries one shape, from `src/audit-shape.mjs`:
+
+> Audit shape: find faults, rank them, and file the fixes grouped by root cause, with a typed proof on every Done-when line. The owner gets no pick of findings. Ask the owner only about money, client data or secrets, a new name or look, a release, or a step only he can do.
+
+`outcome-factory proof shape` lists the open round and audit tickets under a parent "<name> is audited on a schedule" whose text holds an old word (owner picks, his pick, one pick each, findings come to him) or lacks "root cause" or "typed proof", and ends with the count alone. `--fix` rewrites their text to the shape.
 
 An audit whose text rules that the owner gets no pick ("The owner gets no pick for this audit", or a line `Owner review: no`) does
 not carry the `owner-review` role, whatever its role record says. A round filed under it, by a schedule or by the engine, does not

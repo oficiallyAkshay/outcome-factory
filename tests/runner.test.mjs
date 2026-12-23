@@ -635,6 +635,14 @@ test('a fault of the whole machine (a credential refused) holds the step with no
     assert.equal((await runJob(db, { run: 'r', runbook, ticket: db.ticket('N-1'), code })).state, 'done');
   }
 });
+test('a try that ends in "the other machine lacks" adds no fault to the step', async () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('L-1', 'x')); db.startRun({ id: 'r', ticket: 'L-1', job: 'x' });
+  const runbook = { id: 'x', steps: [{ id: 'make', kind: 'code', run: 'make' }] };
+  const code = { make: () => { throw Object.assign(new Error('the other machine lacks what this step needs: a sign-in'), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() }); } };
+  for (let i = 0; i < 3; i++) assert.equal((await runJob(db, { run: 'r', runbook, ticket: db.ticket('L-1'), code })).state, 'waiting');
+  assert.equal(db.step('r', 'x/make').output.faults, 0);
+});
 test('an agent step on the other machine outlives its own limit until the job service stops the job there; a local one ends at it', async () => {
   // Live, 2026-12-22: a canary step of 6 minutes on the other machine was cut here at 6 minutes and 10 seconds, so its job was
   // cancelled ("cancelled by the caller") before the job service could stop it at its limit; the run went back there instead of

@@ -266,6 +266,22 @@ test('a check of an older run that a newer run of the same workflow replaced is 
   assert.deepEqual((await pr([check('FAILURE', '1/job/7'), { ...check('SUCCESS', '2/job/8'), workflowName: 'mac' }])).checks.failing, ['gate']);
 });
 
+test('a rerun of a lower-numbered run that is still live speaks for its workflow, not the cancelled newer run (replay of a stopped run)', async () => {
+  const c = (run, name, conclusion, startedAt, status = 'COMPLETED') => ({ __typename: 'CheckRun', name, workflowName: 'gate', status, conclusion, startedAt, detailsUrl: `https://x/runs/${run}/job/${name.length}` });
+  // The live shape: run 2 (the higher number) was cancelled by run 1 and its aggregate failed; run 1 was rerun and still runs.
+  const rollup = [
+    c(1, 'scope', 'SUCCESS', '2026-12-23T09:24:05Z'), c(2, 'scope', 'SUCCESS', '2026-12-23T09:21:50Z'),
+    c(2, 'test 1/5', 'CANCELLED', '2026-12-23T09:22:07Z'), c(1, 'test 1/5', '', '2026-12-23T09:24:15Z', 'IN_PROGRESS'),
+    c(2, 'gate', 'FAILURE', '2026-12-23T09:23:54Z'),
+    { __typename: 'StatusContext', context: 'public-scan', state: 'SUCCESS', startedAt: '2026-12-23T09:23:26Z' },
+  ];
+  const checks = (await gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]]).g.pr(3)).checks;
+  assert.deepEqual(checks, { failing: [], pending: ['test 1/5'], cancelled: [] });
+  // The older-numbered run finished green: the pull request is green.
+  const done = rollup.map(x => x.workflowName && x.detailsUrl.includes('/runs/1/') ? { ...x, status: 'COMPLETED', conclusion: 'SUCCESS' } : x);
+  assert.deepEqual((await gh([['pr view', { state: 'OPEN', statusCheckRollup: done }]]).g.pr(3)).checks, { failing: [], pending: [], cancelled: [] });
+});
+
 test('the github.pr.merged wait sends failed checks back for a fix once every check has finished', async () => {
   const w = (failing, pending = []) => builtins({ github: fakeHub({ pr: async () => view({ checks: { failing, pending, cancelled: [] } }) }) }).waits['github.pr.merged'](ctx());
   assert.equal(await w(['gate'], ['shard 2']), false);
@@ -391,12 +407,12 @@ test('a merged pull request has its branch deleted', async () => {
 });
 
 test('a merge reads the methods the repository allows and uses only those', async () => {
-  const { g, calls } = gh([['api repos/o/r', { allow_squash_merge: false, allow_rebase_merge: true, allow_merge_commit: false }]]);
+  const { g, calls } = gh([['api repos/o/r', { allow_squash_merge: false, allow_rebase_merge: true, allow_merge_commit: false }]], { base: 'main' });
   assert.equal(await g.armMerge(3), 'armed');
   await g.merge(4);
   const merges = calls.filter(c => c.includes('pr merge'));
   assert.deepEqual(merges, ['gh pr merge 3 --auto --rebase --match-head-commit abc --repo o/r', 'gh pr merge 4 --rebase --match-head-commit abc --repo o/r']);
-  assert.equal(calls.filter(c => c.startsWith('gh api repos/o/r')).length, 1, 'read once');
+  assert.equal(calls.filter(c => c === 'gh api repos/o/r').length, 1, 'read once');
 });
 
 test('only the one required check named in config decides', async () => {
@@ -766,4 +782,188 @@ test('a check cancelled again after its rerun is run again, up to three times, b
 test('the GitHub adapter reads a branch\'s tip and every pull request that had it as head', async () => {
   const { g } = gh([['git/ref/heads/of/T-1', { object: { sha: 'a1' } }], ['pr list --head of/T-1 --state all', [{ number: 1, state: 'MERGED', headRefOid: 'a1' }]]]);
   assert.deepEqual(await g.branchFacts('of/T-1'), { tip: 'a1', prs: [{ number: 1, state: 'MERGED', head: 'a1' }] });
+});
+
+test('a branch squash merged and then re-run opens no pull request when its merged files read the same as the base', async () => {
+  const { NO_CHANGE } = await import('../adapters/github.mjs');
+  for (const [diffFails, opens] of [[false, false], [true, true]]) {
+    const { g, calls } = gh([
+      ['--state merged', [{ files: [{ path: 'src/a.mjs' }] }]],
+      ['pr list', []],
+      ['git diff --quiet', () => { if (diffFails) throw Object.assign(new Error('git exited 1'), { code: 1 }); return ''; }],
+      ['pr create', 'https://github.com/o/r/pull/9\n'],
+    ], { base: 'main' });
+    const got = await g.openPr({ branch: 'of/T-1', title: 't', body: 'x' });
+    assert.equal(got, opens ? 'https://github.com/o/r/pull/9' : NO_CHANGE);
+    assert.equal(calls.some(c => c.includes('pr create')), opens);
+    assert.ok(calls.some(c => c.includes('git diff --quiet refs/remotes/origin/main refs/heads/of/T-1 -- src/a.mjs')));
+  }
+});
+
+// A used-up Actions budget (live, 2026-12-23): no step ran, and the annotation names the budget. No fault, no question per run.
+const BUDGET_NOTE = 'The job was not started because an Actions budget is preventing further use.';
+const budgetHub = (log = []) => fakeHub({ pr: async () => view({ checks: { failing: ['gate'], pending: [], cancelled: [] } }), rerunFailed: async n => log.push(n),
+  checks: async () => { throw Object.assign(new Error(`GitHub refused to run gate: ${BUDGET_NOTE}`), { kind: 'billing', budget: true }); } });
+const budgetCtx = (db, id) => { db.upsertTicket({ id, title: id, source: 'local', job: 'build', intent: 'open' }); db.setPr(`${id}#1`, 9); return { db, run: `${id}#1`, ticket: db.ticket(id), outputs: { ...pr }, step: {} }; };
+
+test('a check with no steps and a budget annotation leaves the run waiting: no fault, no build step, no question of its own', async () => {
+  const red = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/11/job/22' };
+  const budget = gh([['pr view', { statusCheckRollup: [red] }], ['check-runs/22/annotations', [{ annotation_level: 'failure', message: BUDGET_NOTE }]]]);
+  const e = await budget.g.checks(3).catch(x => x);
+  assert.equal(e.budget, true);
+  const db = open(':memory:'), c = budgetCtx(db, 'T-1');
+  assert.equal(await builtins({ github: budgetHub() }).waits['github.pr.merged'](c), false);
+  assert.deepEqual(c.said, { pr: 9, on: 'budget' });
+  assert.ok(c.soon > 0);
+  assert.equal(db.alarms().filter(a => a.key === 'budget:actions').length, 1);
+});
+
+test('a job with no steps for another reason is still read as a failed check', async () => {
+  const red = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/11/job/22' };
+  const other = gh([['pr view', { statusCheckRollup: [red] }], ['check-runs/22/annotations', [{ annotation_level: 'failure', message: 'The runner lost communication with the server.' }]]]);
+  assert.deepEqual(await other.g.checks(3), { state: 'fail', failing: ['gate'], pending: [] });
+  const db = open(':memory:'), c = budgetCtx(db, 'T-1');
+  const hub = fakeHub({ pr: async () => view({ checks: { failing: ['gate'], pending: [], cancelled: [] } }) });
+  hub.checks = async () => ({ state: 'fail', failing: ['gate'], pending: [] });
+  await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](c), e => e.kind === 'checks-failed');
+  assert.equal(db.alarms().length, 0);
+});
+
+test('ten budget refusals give one alarm and one question', async () => {
+  const db = open(':memory:'), posted = [];
+  const w = builtins({ github: budgetHub(), tracker: { comment: async id => posted.push(id) } }).waits['github.pr.merged'];
+  for (let i = 1; i <= 10; i++) assert.equal(await w(budgetCtx(db, `T-${i}`)), false);
+  const alarms = db.alarms().filter(a => a.key === 'budget:actions');
+  assert.equal(alarms.length, 1);
+  assert.match(alarms[0].text, /Actions budget is used up\. 10 pull requests wait/);
+  assert.equal(db.tickets().flatMap(t => db.entries(t.id, 'question')).length, 1);
+});
+
+test('when checks start again the alarm clears and every waiting pull request runs its checks again, the oldest first', async () => {
+  const db = open(':memory:'), log = [];
+  let now = 1_000_000;
+  db.now = () => now;
+  const refused = builtins({ github: budgetHub(log) }).waits['github.pr.merged'];
+  for (const i of [1, 2, 3]) { await refused(budgetCtx(db, `T-${i}`)); now += 1000; }
+  assert.deepEqual(log, [], 'no probe before 15 minutes');
+  now += 15 * 60_000;
+  await refused(budgetCtx(db, 'T-2'));
+  assert.deepEqual(log, [9], 'any waiting run that is looked at starts the probe, once');
+  await refused(budgetCtx(db, 'T-1'));
+  assert.deepEqual(log, [9], 'no second probe while one runs');
+  // Its checks now run (pending) after the settle time: the others start again.
+  now += 61_000;
+  const started = builtins({ github: budgetHub(log) });
+  const running = fakeHub({ pr: async () => view({ checks: { failing: [], pending: ['gate'], cancelled: [] } }), rerunFailed: async n => log.push(`again ${n}`) });
+  const c = budgetCtx(db, 'T-2');
+  assert.equal(await builtins({ github: running }).waits['github.pr.merged'](c), false);
+  assert.equal(log.length, 3, 'the two others run again');
+  assert.equal(db.alarms().filter(a => a.key === 'budget:actions').length, 0, 'the alarm is cleared');
+  assert.ok(started);
+});
+
+// Replay of a run that stopped on "checks failed" (live, 2026-12-23): two fix rounds for real failures, then a third push whose job
+// never started because the Actions budget was used up (no steps, the annotation names the budget). The run waits: no fault, no
+// third fix round, no question to the owner.
+test('a budget refusal after two fix rounds leaves the run waiting, never "checks failed"', async () => {
+  const red = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/11/job/22' };
+  const live = gh([['pr view', { statusCheckRollup: [red] }], ['check-runs/22/annotations', [{ path: '.github', annotation_level: 'failure', message: BUDGET_NOTE }]]]);
+  const db = open(':memory:'), c = budgetCtx(db, 'T-1');
+  for (const n of [1, 2]) db.addEntry({ ticket: 'T-1', kind: 'instruction', key: `redo:T-1#1:build/merged:${n}`, body: { text: "The pull request's checks failed. Fix it." } });
+  const hub = fakeHub({ pr: async () => view({ checks: { failing: ['gate'], pending: [], cancelled: [] } }), checks: n => live.g.checks(n) });
+  assert.equal(await builtins({ github: hub }).waits['github.pr.merged'](c), false);
+  assert.deepEqual(c.said, { pr: 9, on: 'budget' });
+  assert.equal(db.entries('T-1', 'instruction').length, 2, 'no third fix round');
+});
+
+// Replay of a run that stopped on "checks failed on pull request 56: ci" (live, 2026-12-23): six jobs (ci, example, four test jobs) all
+// refused for the Actions budget within seconds, after two fix rounds. The run waits: no fault, no third fix round, no question of its own.
+test('six budget-refused jobs after two fix rounds leave the run waiting, never "checks failed"', async () => {
+  const names = ['ci', 'example', 'test (20)', 'test (22)', 'test (24)', 'test (26)'];
+  const rows = names.map((name, i) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/o/r/actions/runs/11/job/${30 + i}` }));
+  const notes = Object.fromEntries(rows.map((_, i) => [`check-runs/${30 + i}/annotations`, [{ path: '.github', annotation_level: 'failure', message: BUDGET_NOTE }]]));
+  const live = gh([['pr view', { statusCheckRollup: rows }], ...Object.entries(notes)]);
+  const db = open(':memory:'), c = budgetCtx(db, 'T-1');
+  for (const n of [1, 2]) db.addEntry({ ticket: 'T-1', kind: 'instruction', key: `redo:T-1#1:build/merged:${n}`, body: { text: "The pull request's checks failed. Fix it." } });
+  const hub = fakeHub({ pr: async () => view({ checks: { failing: names, pending: [], cancelled: [] } }), checks: n => live.g.checks(n) });
+  assert.equal(await builtins({ github: hub }).waits['github.pr.merged'](c), false);
+  assert.deepEqual(c.said, { pr: 9, on: 'budget' });
+  assert.equal(db.entries('T-1', 'instruction').length, 2, 'no third fix round');
+});
+
+// The hold's own pass (OSS-4455): the ticket that carries the question is never looked at, so the engine starts the probe itself.
+const { budgetPass, BUDGET_LOOK_MS, BUDGET_SETTLE_MS, BUDGET_OVER } = await import('../src/actions-budget.mjs');
+const { resumesIntoWork } = await import('../src/router.mjs');
+const budgetState = db => JSON.parse(db.kv('budget:actions'));
+
+test('one waiting ticket that carries the open question still has its check run again after 15 minutes', async () => {
+  const db = open(':memory:'), log = [];
+  let now = 1_000_000;
+  db.now = () => now;
+  const c = budgetCtx(db, 'T-1');
+  await builtins({ github: budgetHub(log) }).waits['github.pr.merged'](c);
+  assert.equal(db.entries('T-1', 'question').length, 1, 'it carries the question');
+  const pass = () => budgetPass(db, { rerun: async (id, n) => log.push(`${id}:${n}`), view: async () => 'running' });
+  now += BUDGET_LOOK_MS - 1000;
+  await pass();
+  assert.deepEqual(log, [], 'not before 15 minutes');
+  now += 1000;
+  await pass();
+  assert.deepEqual(log, ['T-1:9'], 'the engine starts the probe with no look at the ticket');
+  assert.equal(budgetState(db).probe.ticket, 'T-1');
+});
+
+test('checks that start again clear the alarm, close the question and run the checks of the others', async () => {
+  const db = open(':memory:'), log = [];
+  let now = 1_000_000;
+  db.now = () => now;
+  const refused = builtins({ github: budgetHub() }).waits['github.pr.merged'];
+  for (const i of [1, 2, 3]) { await refused(budgetCtx(db, `T-${i}`)); now += 1000; }
+  const rerun = async (id, n) => log.push(`${id}:${n}`);
+  now += BUDGET_LOOK_MS;
+  await budgetPass(db, { rerun, view: async () => 'refused' });
+  assert.deepEqual(log, ['T-1:9']);
+  now += BUDGET_SETTLE_MS;
+  await budgetPass(db, { rerun, view: async () => 'refused' });
+  assert.equal(budgetState(db).probe, null, 'refused again: the next probe is 15 minutes later');
+  now += BUDGET_LOOK_MS;
+  await budgetPass(db, { rerun, view: async () => 'refused' });
+  assert.equal(log.length, 2);
+  now += BUDGET_SETTLE_MS;
+  await budgetPass(db, { rerun, view: async () => 'started' });
+  assert.deepEqual(log.slice(2), ['T-2:9', 'T-3:9'], 'the others run again, the oldest first');
+  assert.equal(db.alarms().filter(a => a.key === 'budget:actions').length, 0);
+  assert.equal(db.openQuestion('T-1'), null, 'the question is closed');
+  assert.ok(db.eventSeen('T-2', 0, [BUDGET_OVER]), 'the waiting runs are woken');
+});
+
+test('a waiting run is resumed no more than once in 15 minutes and takes no slot', async () => {
+  const db = open(':memory:');
+  let now = 1_000_000;
+  db.now = () => now;
+  const c = budgetCtx(db, 'T-1');
+  await builtins({ github: budgetHub() }).waits['github.pr.merged'](c);
+  const u = c.until;
+  assert.deepEqual(u.events, [BUDGET_OVER], 'no merge or finished check beside it wakes the run');
+  assert.equal(u.recheck, false, 'no recheck of the controller');
+  assert.equal(u.at, now + BUDGET_LOOK_MS);
+  db.setStep(c.run, 'wait', 'waiting', { until: u });
+  assert.equal(resumesIntoWork(db, { id: c.run }, { id: 'wait', output: { until: u } }), false, 'a wait that only looks holds no slot');
+});
+
+test('a ticket with its own open question about the budget joins the hold', async () => {
+  const db = open(':memory:'), log = [];
+  let now = 1_000_000;
+  db.now = () => now;
+  const c = budgetCtx(db, 'T-9');
+  db.startRun({ id: 'T-9#1', ticket: 'T-9', job: 'build' });
+  const { raise } = await import('../src/questions.mjs');
+  await raise(db, 'T-9', { text: 'Is the Actions budget fixed?', body: 'Checks fail with the Actions budget message.', choices: [{ label: 'Try again', description: 'Run the checks again.' }, { label: 'Drop it', description: 'Stop.' }], class: 'money', suggestion: 'Try again', evidence: 'x' }, {}, {});
+  assert.ok(db.openQuestion('T-9'));
+  await budgetPass(db, { rerun: async () => {}, view: async () => 'running' });
+  assert.equal(db.openQuestion('T-9'), null, 'its question closes');
+  assert.ok(db.entries('T-9', 'note').some(n => /closed/.test(n.body.text)), 'with a note');
+  assert.deepEqual(budgetState(db).waiting.map(w => w.ticket), ['T-9']);
+  assert.equal(db.alarms().filter(a => a.key === 'budget:actions').length, 1);
+  assert.ok(c);
 });

@@ -136,7 +136,16 @@ export function restartNeeded(db, keys) {
 }
 export function tickFinished(db) { try { db.meta('tick', db.now()); } catch { return; } healed(db, 'tick'); healed(db, 'stalled'); }
 export function tickAge(db) { const at = Number(db.meta('tick') ?? 0); return at ? db.now() - at : null; }
-export function watchTick(db, limit) { const age = tickAge(db); if (age > limit) fault(db, 'stalled', `no tick finished for ${Math.round(age / 60_000)} minutes`); }
+// A watch that fires much later than its beat means the process was suspended (a sleeping Mac) or blocked, which is no hung tick:
+// the clock then restarts at the wake, so the tick has one whole limit to finish. A hang keeps the beat and still alarms.
+export function watchTick(db, limit, watch = {}, beat = 30_000) {
+  const now = db.now();
+  if (watch.at != null && now - watch.at > 3 * beat) watch.woke = now;
+  watch.at = now;
+  let age = tickAge(db);
+  if (age != null && watch.woke != null) age = Math.min(age, now - watch.woke);
+  if (age > limit) fault(db, 'stalled', `no tick finished for ${Math.round(age / 60_000)} minutes`);
+}
 
 const calls = ['pull', 'push'];
 function record(db, call, err) {

@@ -19,8 +19,9 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, needsOwner, undoneParts, notDoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
 import { stillRuns, LOOK_BACK } from './look-again.mjs';
+import { planKey, roundOf, receiptText } from './filing-door.mjs';
 
 export const GO = Object.freeze({ go: true });
 export const back = (key, text, more = {}) => ({ back: { key, text, ...more } });
@@ -114,6 +115,24 @@ async function notMerged(c) {
   if (!open.length) return GO;
   const text = `pull request ${open.join(', ')} is not merged, and this ticket's job is to take it to merge`;
   return back(`not-merged:${c.at}`, `You ended "done", but ${text}. The ticket is done only once it is merged. Take it to merge; if it waits on a check, a review or the owner, end "waiting" or "blocked" with why, never "done".`, { otherwise: fatal(text) });
+}
+
+// A picture a build makes to show its work (a screenshot, a design option, a before and after) is kept by the engine on the ticket
+// and its question, never in the repository (owner ruling, OSS-4480). A build whose branch adds such a file goes back once to take it
+// off the branch and name it in its RESULT (`images` or `attachments`); the same file again fails the step. Release note pictures
+// (.github/notes/) and pictures a change ships as its own product files are no review pictures and stay.
+const SHOT_FILE = /\.(png|jpe?g|gif|webp|svg)$/i;
+const SHOT_PATH = /(^|\/)(\.?proof|\.?report|screenshots?|shots?|review|reviews|mocks?|options?|before-after)\/|(^|[\/_.-])(screenshots?|shots?|mock|option|before|after)([_.-]|\d|\.)/i;
+export const reviewPictures = added => (Array.isArray(added) ? added : []).filter(f => SHOT_FILE.test(f) && !f.startsWith('.github/notes/') && SHOT_PATH.test(f));
+export const PICTURES_BACK = files => `Your branch adds picture files that show your work: ${files.join(', ')}. A picture of a screen, a design option or a before and after lives on the ticket in the engine, never in the repository. Take them off the branch (git rm them and commit), keep the files in your folder uncommitted, and name each in "images" or "attachments" of your RESULT line. Then send the whole RESULT line again.`;
+async function noPictureFiles(c) {
+  const pushAt = doneAgent(c) && c.out.noChange !== true ? pushAfter(c) : null;
+  if (!pushAt) return GO;
+  const hub = hubOf(c), branch = pushAt.branch ?? c.out.branch ?? branchFor(c.ticket.id, c.adapters.agent?.branchPrefix);
+  const added = await Promise.resolve(hub?.addedFiles?.({ branch, base: pushAt.base, cwd: pushAt.cwd })).catch(() => null);
+  const files = reviewPictures(added);
+  if (!files.length) return GO;
+  return back(`picture-files:${c.at}`, PICTURES_BACK(files), { otherwise: fatal(`blocked: the branch holds picture files that belong on the ticket: ${files.join(', ')}`) });
 }
 
 // A build of something the owner sees ends with screenshots of the built app, and a mock comparison when the outcome has an
@@ -297,7 +316,10 @@ async function undoneBack(c) {
   const all = c.step.kind === 'agent' && !c.required && !reviews ? undoneParts(c.out) : [];
   const self = nowTicket(c), runs = all.filter(stillRuns), own = all.filter(p => !stillRuns(p) && ownPart(self, p));
   c.undone = { self, runs, own, parts: all.filter(p => !runs.includes(p) && !own.includes(p)) };
-  if (!all.length) return GO;
+  // A sentence of the result that says a part of the ticket's own Done when is not done waits for the merge and then carries on.
+  const said = c.step.kind === 'agent' && !c.required && !reviews ? notDoneParts(c.out).filter(p => !all.includes(p) && ownPart(self, p)) : [];
+  c.undone.own.push(...said);
+  if (!all.length && !said.length) return GO;
   const held = await hold(c);
   const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts), (runs.length || own.length) && LOOK_BACK(runs, own)].filter(Boolean).join(' ');
   return back(`undone:${c.at}`, `${text}${held?.word ?? ''}`, { extra: held?.extra });
@@ -311,6 +333,33 @@ async function undoneFile(c) {
   const why = [...runs, ...own].join('; ');
   if (await c.mergesFirst(c.out)) { c.out = { ...c.out, lookAfter: c.lookAfter(null, why) }; return GO; }
   return end(c.lookLater(null, why));
+}
+
+// A build on a cell has no `outcome-factory` command: it gives its filing plan in the result (`filing`, the shape of the file the command
+// reads) and the engine files it here, through the same door and the same check, before the build ends as done. The key holds the run,
+// so the same run giving its plan twice files once and gets the same receipt. A plan with a fault files nothing and goes back to the
+// agent with the reason, once for each reason.
+const FILING_FAULT = text => `The engine refused your filing plan and filed nothing: ${text}. Send the whole RESULT line again with the plan corrected (docs/filing.md).`;
+async function filePlan(c) {
+  if (!doneAgent(c) || c.out.filing === undefined) return GO;
+  const { filing: plan, ...rest } = c.out, self = nowTicket(c);
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return back(`filing-shape:${c.at}`, FILING_FAULT('"filing" is not a plan object'), { otherwise: fatal('the filing plan is not an object', { shape: true }) });
+  if (typeof c.adapters.door !== 'function') return fail(fatal('the build gave a filing plan, and this engine has no ticket door to file it'));
+  const own = { ...plan, key: `${self.id}:${c.run}:${planKey(plan)}` };
+  if (!plan.into && plan.outcome && typeof plan.outcome === 'object' && !plan.outcome.parent && roundOf(c.db, self.id)) own.outcome = { ...plan.outcome, parent: self.id };
+  const kept = `build-filing:${own.key}`, before = c.db.kv(kept);
+  let got = before ? JSON.parse(before) : null;
+  if (!got) {
+    const r = await c.adapters.door(own);
+    got = { status: r.status, text: receiptText(r), ids: r.receipt.rows.filter(x => x.done && x.id).map(x => x.id) };
+    if (r.status === 'filed') c.db.kv(kept, JSON.stringify(got));
+  }
+  if (got.status !== 'filed') {
+    const why = got.text.replace(/\n/g, '; ').slice(0, 2500);
+    return back(`filing:${c.at}:${createHash('sha256').update(why).digest('hex').slice(0, 12)}`, FILING_FAULT(why), { otherwise: fatal(`the filing plan was refused: ${why.slice(0, 300)}`, { shape: true }) });
+  }
+  c.out = { ...rest, result: `${rest.result ?? ''} Filed the plan:\n${got.text}`.trim(), filingReceipt: got.ids };
+  return GO;
 }
 
 // The output is cut to its cap here. A build that returns a findings list and changed nothing is a read-only piece of work: its
@@ -386,9 +435,9 @@ async function buildFindings(c) {
   return GO;
 }
 
-export const END_CHECKS = [news, proof, notMerged, noChangeCommits, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneFile,
-  capOut, pickedOnce, questionShape, pickPictures, askPick, buildFindings];
+  filePlan, capOut, pickedOnce, questionShape, pickPictures, askPick, buildFindings];
 
 // Walk the list in order. The answer: { again } (a send-back was made: the agent runs again), { fail: error }, { end: result },
 // or { done } with the step's output in c.out.

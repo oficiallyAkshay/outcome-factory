@@ -25,6 +25,7 @@ import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
 export const STAYS = 'here'; // place:<run id> = STAYS: the run stays on this machine for the rest of its steps, in a local cell (./cells.mjs stayHere)
+export const LEFT = 'left:'; // left:<run id> = why work of the run is only on the other machine (a commit or edit its step did not push): the run keeps its place there (./cli.mjs handBack)
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken, or its jobs keep failing alike
 export const DOWN_WHY = 'remote:down:why'; // the reason line of that hold: what the command gave for that job, or the words of the failures (GET /api/cells remoteDownReason)
 export const FAILS = 'remote:fails'; // { words, n }: the jobs that failed there in a row with the same words (./cells.mjs farFailed)
@@ -70,7 +71,7 @@ const finite = v => typeof v === 'number' && Number.isFinite(v);
 // The settings as the engine uses them, or null when remote slots are off (none, or 0 slots).
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots > 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard) };
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), ...(r.has && typeof r.has === 'object' && { has: Object.fromEntries(['tools', 'skills', 'signins'].map(k => [k, Array.isArray(r.has[k]) ? r.has[k].map(String) : []])) }) };
 }
 
 // The live step lines (--steps): on by default, as the load guard is, for every job runner but poolshark, which does not take the
@@ -251,6 +252,35 @@ export function jobThere({ cmd, id, cwd, env = process.env, spawner = spawn, wai
       c.on('close', code => end(code === 0 && /\b(?:queued|running)\b/i.test(out)));
     } catch { end(false); }
   });
+}
+// A mark kept because the job service did not know the repository ("repo must be one of ...", adapters/agent/cells.mjs farLost): the
+// repository it names, or null for any other mark. The service may learn the repository later, so such a mark is not for good.
+export const repoMarkOf = text => /^its job runner refused the step \((\S+?): .*repo must be one of/i.exec(String(text ?? ''))?.[1] ?? null;
+// The repositories the job service knows now: asks the command (`repos`, one name a line or separated by commas) and gives null for
+// no answer, a failure, an empty list or no answer in time, so the marks stay.
+export function jobRepos({ cmd, cwd, env = process.env, spawner = spawn, waitMs = 30_000 }) {
+  return new Promise(resolve => {
+    let out = '', timer;
+    const end = v => { clearTimeout(timer); resolve(v); };
+    try {
+      const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
+      const c = spawner(cmd[0], [...cmd.slice(1), 'repos'], { ...(cwd && { cwd }), env: clean, stdio: ['ignore', 'pipe', 'ignore'] });
+      timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(null); }, waitMs);
+      c.stdout.on('data', d => { out += d; });
+      c.on('error', () => end(null));
+      c.on('close', code => { const names = out.split(/[\s,]+/).filter(Boolean); end(code === 0 && names.length ? names : null); });
+    } catch { end(null); }
+  });
+}
+// Drops each such mark whose repository is on the service's list now, so the ticket's next run may go out. Returns the tickets freed.
+export function releaseRepoMarks(db, repos) {
+  if (!Array.isArray(repos)) return [];
+  const freed = [];
+  for (const k of db.kvKeys(HERE)) {
+    const repo = repoMarkOf(db.kv(k));
+    if (repo && repos.includes(repo)) { db.kvDelete(k); freed.push(k.slice(HERE.length)); }
+  }
+  return freed;
 }
 const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller']]); // flag: the call's field that adds it
 const DROPPED = new Map(); // the command line: the OPTIONAL flags it refused

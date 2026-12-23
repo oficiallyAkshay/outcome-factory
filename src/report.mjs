@@ -15,12 +15,14 @@ export const REPORT_RUNBOOK = { id: REPORT_JOB, description: 'Write the done rep
     { id: 'report', label: 'Writing the done report', kind: 'agent', index: REPORT_INDEX, retries: 1 },
     { id: 'save', label: 'Checking and saving the report', kind: 'code', run: 'report.save', onFail: 'report', maxRedo: 1 }] };
 
+export const PREVIEW = 'report:preview:'; // the preview of an open outcome's report: kept apart from saved reports, never final
 const SINCE = 'report:since', WANT = 'report:want:', SEEN = 'report:seen:', ASKED = 'report:constraints-asked';
 const iso = ms => (ms == null ? null : new Date(ms).toISOString());
 const cut = (s, n) => (s == null ? null : String(s).slice(0, n));
 
 // The kind a closed outcome's report takes: full when it is done, short when it was cancelled or stopped.
-export const kindOf = t => (t?.stage === 'done' ? 'full' : 'short');
+// An outcome still open is read as done: its preview is a full report.
+export const kindOf = t => (t?.stage === 'done' || (t && !settled(t)) ? 'full' : 'short');
 
 // The last close of an outcome: its newest stage entry to done or stopped.
 const lastClose = (db, id) => db.entries(id, 'stage').filter(e => ['done', 'stopped'].includes(e.body?.stage)).at(-1) ?? null;
@@ -29,10 +31,12 @@ const lastClose = (db, id) => db.entries(id, 'stage').filter(e => ['done', 'stop
 // any job), never a gate. A child ticket is part of its outcome's report.
 const isOutcome = (t, parentJob) => !isGate(t) && (t.job === parentJob || !t.parent);
 
-// Ask for a report of one closed outcome (the command, through an event). An open outcome has no report yet.
-export function wantReport(db, id) {
+// Ask for a report of one closed outcome (the command, through an event). An open outcome has no report yet; with `preview` it
+// gets a preview, written the same way as a full report but kept under PREVIEW, never saved as its report, with no close.
+export function wantReport(db, id, { preview = false } = {}) {
   const t = db.ticket(id);
   if (!t) return { error: `no ticket ${id}` };
+  if (preview && !settled(t) && !isGate(t)) { db.kv(`${WANT}${id}`, '1'); return { ok: true }; }
   if (!settled(t)) return { error: `${id} is ${t.stage}: only a closed outcome (done or stopped) gets a report` };
   db.kv(`${WANT}${id}`, '1');
   return { ok: true };
@@ -280,6 +284,14 @@ export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
       // An order still left out after the send-back is listed as not checked, so the section never drops one.
       if (unsaid(r, want).length) r.constraints = [...(Array.isArray(r.constraints) ? r.constraints : []), ...unsaid(r, want).map(o => ({ text: o.text, result: NOT_CHECKED }))];
       Object.assign(r, boardFacts(db, db.ticket(ticket.id) ?? ticket, r));
+      const open = !settled(db.ticket(ticket.id) ?? ticket);
+      if (open) {
+        // A preview of an open outcome: checked against the same shape, kept for reading, not saved as a report.
+        const bad = validate('report', r);
+        if (bad.length) throw Object.assign(new Error('the preview does not fit'), { errors: bad });
+        db.kv(`${PREVIEW}${ticket.id}`, JSON.stringify(r));
+        return { saved: false, preview: true, kind: r.kind };
+      }
       db.saveReport(r);
       db.clearAlarm(`report:${ticket.id}`);
       return { saved: true, kind: r.kind };

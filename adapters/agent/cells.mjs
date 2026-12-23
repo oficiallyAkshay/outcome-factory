@@ -1,5 +1,6 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
+import { markHere } from './here.mjs';
 import { PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS } from './remote.mjs';
 import { CELL, LIMIT, LOST, SLOT, JOB } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
@@ -22,6 +23,32 @@ export function stayHere(db, runId) {
   leaveFar(db, runId);
   db.kv(`${PLACE}${runId}`, STAYS);
   return true;
+}
+
+// Did git refuse the push as a non-fast-forward (a rewritten branch, or one that moved)? Only that refusal counts as a rewrite. A
+// push check (a hook: "prepush: N fault(s)") refuses a branch that did not move either, and that is no rewrite.
+export const nonFastForward = text => /non-fast-forward|fetch first|tip of your current branch is behind/i.test(String(text ?? ''));
+// The faults a push check gave in a refused push's text: its own lines from the first "prepush:" line (else from the first hook or
+// rejection line), without git's progress and hint lines, at most 1200 characters.
+export function pushCheckFaults(text) {
+  const lines = String(text ?? '').split('\n').map(l => l.replace(/^remote:\s?/, '').trimEnd()).filter(l => l.trim() && !/^(hint:|To |Everything up-to-date)/.test(l));
+  let from = lines.findIndex(l => /prepush:/i.test(l));
+  if (from < 0) from = lines.findIndex(l => /hook|rejected|refused|declined/i.test(l));
+  return lines.slice(Math.max(from, 0)).join('\n').slice(0, 1200);
+}
+export const PUSHFAULTS = 'pushfaults:'; // pushfaults:<ticket id> = the faults the push check gave; the next try's brief holds them
+
+// Once at the update: a run kept here because a push check's refusal was read as a rewritten branch goes back to its place rule.
+const WRONG_STAYS = 'fixed:pushcheck-stays';
+export function dropWrongStays(db) {
+  if (db.kv(WRONG_STAYS) !== null) return 0;
+  let n = 0;
+  for (const a of db.alarms()) {
+    if (!a.ticket || !/the job rewrote the branch/.test(a.text) || nonFastForward(a.text.split('The next try runs on this machine.')[1])) continue;
+    for (const r of db.runsOf(a.ticket)) if (db.kv(`${PLACE}${r.id}`) === STAYS) { db.kvDelete(`${PLACE}${r.id}`); n++; }
+  }
+  db.kv(WRONG_STAYS, String(db.now()));
+  return n;
 }
 
 // The cell limits the owner set in the app (PUT /api/cells/limits), else the settings: remoteSlots.slots and burst.cells. Read on
@@ -53,6 +80,30 @@ export function cellStopped(db, runId, why) {
   if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why }));
   return true;
 }
+// The runs that wait for their own background work on a cell (the step's look says `background`, src/runner.mjs lookLater) and whose
+// look is not yet due: the cell holds that work, so it is not stopped by the idle rule, not given to another run, and counts as in
+// use. The wait is at most 2 hours (src/look-again.mjs BACKGROUND_MAX_MS). Each is { run, step, look, at }.
+export function backgroundOn(db, cellId) {
+  const out = [];
+  for (const key of db.kvKeys(PLACE)) {
+    if (db.kv(key) !== `burst:${cellId}`) continue;
+    const id = key.slice(PLACE.length);
+    if (db.run(id)?.state !== 'waiting') continue;
+    const s = db.runSteps(id).findLast(x => x.state === 'waiting' && x.output?.look?.background);
+    const at = s?.output?.until?.at;
+    if (s && !s.output.look.lost && Number(at) > db.now()) out.push({ run: id, step: s.id, look: s.output.look, at });
+  }
+  return out;
+}
+// The machine of a run that waits for its background work is lost: its work ended, so the run is resumed now, not at the look, and the
+// prompt says so (src/look-again.mjs lookCame). False for a run with no such wait.
+export function backgroundLost(db, runId) {
+  const s = db.runSteps(runId).findLast(x => x.state === 'waiting' && x.output?.look?.background && !x.output.look.lost);
+  if (!s || db.run(runId)?.state !== 'waiting') return false;
+  db.setStep(runId, s.id, 'waiting', { ...s.output, look: { ...s.output.look, lost: true }, until: { kind: 'time', at: db.now() } });
+  return true;
+}
+
 // Is the cell's job still open with no running run to wait for it? Then the cell is busy for good.
 export const jobLeft = (db, id, holder) => { const r = db.kv(`${JOB}${id}`); return r !== null && r !== holder; };
 
@@ -64,7 +115,8 @@ export function cellGone(db, runId) {
   const id = cellAt(db, runId);
   if (id === null) return false;
   const c = burstCells(db).find(x => x.id === id);
-  if (!c || c.state !== 'up' || !c.url) return true;
+  if (!c || c.state !== 'up' || !c.url) { backgroundLost(db, runId); return true; }
+  if (backgroundOn(db, id).some(b => b.run !== runId)) return true;
   if (c.run) return c.run !== runId;
   if (jobLeft(db, id, runId)) return true;
   return db.kvKeys(PLACE).some(k => k !== `${PLACE}${runId}` && db.kv(k) === `burst:${id}` && db.run(k.slice(PLACE.length))?.state === 'running');
@@ -80,7 +132,11 @@ export function farLost(db, runId, e, downSec, ticketId = null) {
   leaveFar(db, runId);
   db.kvDelete(`${LOST}${runId}`);
   // A call the command does not accept (exit 2) is refused again as it is: the ticket's later runs stay here.
-  if (e?.refused && lost === null) { if (ticketId) db.kv(`${HERE}${ticketId}`, `its job runner refused the step (${e.refused})`.slice(0, 500)); }
+  // A burst cell that does not know the repository runs an older job service: the cell is the fault, so it takes no new run and
+  // stops once idle (older, behind), and the ticket is placed again, not kept here (live, 2026-12-23: two tickets kept for one old cell).
+  const oldCell = e?.refused && lost === null && at.startsWith('burst:') && /repo must be one of/i.test(String(e.refused)) ? burstCells(db).find(x => x.id === at.slice('burst:'.length)) : null;
+  if (oldCell) db.kv(`${CELL}${oldCell.id}`, JSON.stringify({ ...oldCell, run: null, older: true, behind: true }));
+  else if (e?.refused && lost === null) { if (ticketId) markHere(db, ticketId, `its job runner refused the step (${e.refused})`.slice(0, 500), 'runner'); }
   else if (at.startsWith('burst:')) {
     const c = burstCells(db).find(x => x.id === at.slice('burst:'.length));
     if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why: 'it did not take the job' }));

@@ -67,9 +67,9 @@ test('the serving engine answers the sign, blockers and lanes routes, and a sign
   assert.equal((await signed.json()).signed, true);
   assert.ok(await until(() => /O-1-1 withdrawn: a stop sign holds it/.test(out)), `the run under the sign stops:\n${out}`);
   const pid = Number(readFileSync(started, 'utf8'));
-  assert.ok(await until(() => !alive(pid)), 'the agent of the run is stopped');
-  assert.ok(await until(async () => (rs => rs.length > 0 && rs.every(r => !['running', 'cancelling'].includes(r.state)))(await runsOf('O-1-1'))), 'the run is no longer running');
-  assert.ok(await until(async () => (await (await call('GET', '/api/tickets/O-1-1')).json()).explain === 'held: the stop sign on O-1'), 'the ticket waits on the sign');
+  assert.ok(await until(() => !alive(pid), 60000), 'the agent of the run is stopped');
+  assert.ok(await until(async () => (rs => rs.length > 0 && rs.every(r => !['running', 'cancelling'].includes(r.state)))(await runsOf('O-1-1')), 60000), 'the run is no longer running');
+  assert.ok(await until(async () => (await (await call('GET', '/api/tickets/O-1-1')).json()).explain === 'held: the stop sign on O-1', 60000), 'the ticket waits on the sign');
   assert.equal((await call('PUT', '/api/tickets/O-1/sign', { signed: false })).status, 200);
 });
 

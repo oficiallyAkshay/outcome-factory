@@ -13,6 +13,7 @@ import { execFile } from 'node:child_process';
 import { proofFaults, withEngine } from './proof-typed.mjs';
 import { lockOn } from './proof-look.mjs';
 import { settled, isGate } from './router.mjs';
+import { reasonsOf, reasonKey } from './proof-write.mjs';
 
 // The open outcomes, in board order: heads not done or stopped (a parent of other tickets, or a ticket of the review job) with Done-when lines.
 export function openOutcomes(db, { parentJob = 'review' } = {}) {
@@ -63,9 +64,20 @@ export async function auditProofs(db, { machines = [], repos, reach = async () =
   return out;
 }
 
-// One line for each fault (outcome, line, fault, fix), then the count of faults alone on the last line.
-export function auditLines(faults) {
-  return [...faults.map(f => `${f.outcome}\t${f.line == null ? 'description' : `line ${f.line}`}\t${f.fault}\tfix: ${f.fix}`), String(faults.length)];
+// Each open line of an open outcome that has neither a typed proof nor a reason: { outcome, line, text }. A list apart from the faults:
+// outcomes filed before the rule show here, and the count of faults does not move for them.
+export function bareLines(db, { parentJob = 'review' } = {}) {
+  return openOutcomes(db, { parentJob }).flatMap(o => {
+    const why = reasonsOf(db, o.id);
+    return db.lines(o.id).filter(l => l.state !== 'met' && !l.proof && !why.has(reasonKey(l.text))).map(l => ({ outcome: o.id, line: l.line, text: String(l.text ?? '').split('\n')[0] }));
+  });
+}
+
+// One line for each fault (outcome, line, fault, fix), then one line for each bare line (`open`, outcome, line, title, fix), then the
+// count of faults alone on the last line.
+export function auditLines(faults, bare = []) {
+  return [...faults.map(f => `${f.outcome}\t${f.line == null ? 'description' : `line ${f.line}`}\t${f.fault}\tfix: ${f.fix}`),
+    ...bare.map(b => `open\t${b.outcome}\tline ${b.line}\t${b.text}\thas no proof and no reason\tfix: write a typed proof on the line, or a short reason why merged code alone shows it`), String(faults.length)];
 }
 
 // The reach of a proof's source from this machine, read only: a web page's host answers below 500 (a 4xx such as a 404 on a package not

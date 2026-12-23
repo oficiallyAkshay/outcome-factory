@@ -22,7 +22,7 @@ import { seenChange, seenAsk, seenFiles, hasMock, macSeen } from '../src/seen-bu
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'open', kind: 'code', run: 'github.pr.open' }] };
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000280000001e0', 'hex'); // 640 x 480
 
-function build(outs, { files = ['site/index.html'], texts = {}, lines, burst, body = 'Make the board page show the count.', parent, attach } = {}) {
+function build(outs, { files = ['site/index.html'], texts = {}, lines, burst, body = 'Make the board page show the count.', parent, attach, added } = {}) {
   const db = open(':memory:');
   const dir = mkdtempSync(join(tmpdir(), 'of-seen-'));
   writeFileSync(join(dir, 'board.png'), PNG);
@@ -32,7 +32,7 @@ function build(outs, { files = ['site/index.html'], texts = {}, lines, burst, bo
   db.startRun({ id: 'ABC-1#1', ticket: 'ABC-1', job: 'build' });
   if (burst) db.kv(`${PLACE}ABC-1#1`, `burst:${burst}`);
   const asked = [], bodies = [], uploads = [];
-  const hub = { changed: async () => true, changedFiles: async () => files, ...(lines ? { changedLines: async () => lines } : {}), fileAt: async ({ path }) => texts[path] ?? null, push: async () => 'pushed', openPr: async ({ body: b }) => { bodies.push(b); return 'https://github.com/o/r/pull/7'; } };
+  const hub = { changed: async () => true, changedFiles: async () => files, ...(added ? { addedFiles: async () => added } : {}), ...(lines ? { changedLines: async () => lines } : {}), fileAt: async ({ path }) => texts[path] ?? null, push: async () => 'pushed', openPr: async ({ body: b }) => { bodies.push(b); return 'https://github.com/o/r/pull/7'; } };
   const tracker = { ...local({ db }), ...(attach ? { name: 'linear', attach: async (id, f) => { uploads.push([id, f.name, f.data.length]); return `https://uploads.example/${f.name}`; } } : {}) };
   let n = 0;
   const adapters = { agent: { run: async ({ instructions }) => { asked.push(instructions); return outs[Math.min(n++, outs.length - 1)]; }, dir: async () => dir }, tracker, githubFor: () => hub };
@@ -340,4 +340,18 @@ test('a change that only deletes or adds files under .proof or .report never ask
   assert.deepEqual(seenAsk({}, own), { ask: false, why: '' });
   assert.equal(seenChange({}, [...own, 'web/app.css']), true);
   assert.deepEqual(seenFiles([...own, 'site/index.html']).draws, ['site/index.html']);
+});
+
+test('a build whose branch adds a review picture is sent back to take it off, and a branch that holds none goes on', async () => {
+  const shot = ['site/index.html', 'docs/screenshots/board.png'];
+  const { go, calls, db } = build([{ status: 'done', result: 'Built.', images: SHOT }], { files: shot, added: ['docs/screenshots/board.png'] });
+  const res = await go();
+  const sent = db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('picture-files:'));
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].body.text, /docs\/screenshots\/board\.png.*never in the repository/);
+  assert.equal(res.state, 'failed', 'the same file again fails the step');
+  assert.equal(calls(), 2);
+  const ok = build([{ status: 'done', result: 'Built.', images: SHOT }], { added: ['.github/notes/run.svg', 'site/hero.png'] });
+  assert.equal((await ok.go()).state, 'done', 'a release note picture and a product asset stay');
+  assert.equal(ok.calls(), 1);
 });

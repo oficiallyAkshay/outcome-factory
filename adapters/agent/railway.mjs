@@ -31,7 +31,7 @@ import { join } from 'node:path';
 import { guardedReader, mask } from '../../src/secrets.mjs';
 import { runTree } from '../exec.mjs';
 import { openBurst, closeBurst, stopBurst, cellStarted, railwayHeld, CELL, WANT, LOST, JOB, COST, HELD } from '../../src/burst.mjs';
-import { burstCells, limitOf, jobLeft } from './cells.mjs';
+import { burstCells, limitOf, jobLeft, backgroundOn, backgroundLost } from './cells.mjs';
 import { PLACE } from './remote.mjs';
 
 export const API = 'https://backboard.railway.com/graphql/v2';
@@ -312,6 +312,7 @@ export async function stopNow(db, { api, say = () => {} }, why = 'by hand') {
   for (const c of burstCells(db)) {
     const run = held.get(c.id);
     if (run) { db.kvDelete(`${PLACE}${run}`); db.kv(`${LOST}${run}`, c.id); }
+    for (const b of backgroundOn(db, c.id)) backgroundLost(db, b.run);
     mark(db, run ? { ...c, run: null } : c, why);
   }
   let gone = new Map();
@@ -395,6 +396,7 @@ async function cellPass(db, burst, { api, say, upMs }) {
     } else if (h.state !== 'up') {
       const run = runOn.get(c.id);
       if (run) { db.kvDelete(`${PLACE}${run}`); db.kv(`${LOST}${run}`, c.id); runOn.delete(c.id); }
+      for (const b of backgroundOn(db, c.id)) backgroundLost(db, b.run);
       save(db, { ...c, state: 'dead', run: null, why: `it went down${run ? ` while it held ${run}` : ''}`, tries: 0, nextAt: now });
     } else save(db, { ...c, checkedAt: now });
   }
@@ -404,7 +406,8 @@ async function cellPass(db, burst, { api, say, upMs }) {
   // Which cells run an older commit. older: a newer image is good (a cell came up on it) and a file of the upload differs, so the
   // cell takes no new run. behind: main (the last good commit when main's build failed) differs from it, so it is replaced once idle.
   const same = new Map(), differs = async (a, b) => {
-    if (!a || !b || a === b) return false;
+    if (!b || a === b) return false;
+    if (!a) return true; // no recorded commit: the cell started before cells recorded one, so it runs an older job service
     if (!same.has(`${a} ${b}`)) same.set(`${a} ${b}`, await api.changed(a, b).catch(() => false));
     return same.get(`${a} ${b}`);
   };
@@ -415,9 +418,13 @@ async function cellPass(db, burst, { api, say, upMs }) {
   }
   // A place a run keeps on a cell while it waits is as good as a job: the cell is not stopped.
   const kept = id => db.kvKeys(PLACE).some(k => db.kv(k) === `burst:${id}` && KEPT.includes(db.run(k.slice(PLACE.length))?.state));
+  // A cell that holds the background work of a waiting run is in use until that run's look (at most 2 hours): no idle stop, no stop for
+  // the limit, and it counts against the limit on cells.
+  const held = id => backgroundOn(db, id).length > 0;
   // Idle cells stop; a cell that holds a run is not idle.
   for (const c of all().filter(c => c.state === 'up')) {
     if (!runOn.has(c.id) && !kept(c.id) && c.behind) { halt(c, 'main has a newer change to the files it runs'); continue; }
+    if (!runOn.has(c.id) && held(c.id)) { if (c.idleSince !== null || c.run) save(db, { ...c, idleSince: null, run: null }); continue; }
     if (runOn.has(c.id)) { if (c.idleSince !== null || c.run !== runOn.get(c.id)) save(db, { ...c, idleSince: null, run: runOn.get(c.id) }); continue; }
     const since = c.idleSince ?? now;
     if (c.idleSince === null || c.run) save(db, { ...c, idleSince: since, run: null });
@@ -427,12 +434,12 @@ async function cellPass(db, burst, { api, say, upMs }) {
   // cells alive stops free cells only: running work finishes.
   const limit = Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells));
   const live = all().filter(c => c.state === 'up' || c.state === 'starting');
-  const free = live.filter(c => !runOn.has(c.id));
+  const free = live.filter(c => !runOn.has(c.id) && !held(c.id));
   for (const c of free.slice(0, Math.max(0, live.length - limit))) halt(c, 'the cell limit is lower');
   // The stops of this pass go before its starts.
   await sweep(db, api, say);
   const alive = all().length; // a cell stopping or not confirmed gone still counts against maxCells
-  const want = Number(db.kv(WANT) ?? 0) - all().filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id)).length;
+  const want = Number(db.kv(WANT) ?? 0) - all().filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id) && !held(c.id)).length;
   const room = Math.min(limit - all().filter(c => c.state === 'up' || c.state === 'starting').length, burst.maxCells - alive);
   const wait = json(db, FAILS, { nextAt: 0 }).nextAt;
   for (let i = 0; i < Math.min(want, room) && now >= wait; i++) {

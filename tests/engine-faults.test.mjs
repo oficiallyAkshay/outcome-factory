@@ -47,6 +47,32 @@ test('the age of the last finished tick is kept, and a tick that has not finishe
   assert.deepEqual(reasons(db), []);
 });
 
+test('a process that was suspended (a sleeping Mac) is not a hung tick: the stalled clock restarts at the wake, and a real hang still raises the alarm', () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  const watch = {};
+  tickFinished(db);
+  for (let i = 0; i < 4; i++) { t += 30_000; watchTick(db, 10 * 60_000, watch); }
+  t += 8 * 3600_000; // the Mac sleeps; the watch timer and the tick timer both fire at the wake
+  watchTick(db, 10 * 60_000, watch);
+  assert.deepEqual(reasons(db), []);
+  tickFinished(db);
+  t += 30_000; watchTick(db, 10 * 60_000, watch);
+  assert.deepEqual(reasons(db), []);
+  // a hang: the process runs, the watch fires every 30 s, and no tick finishes
+  for (let i = 0; i < 19; i++) { t += 30_000; watchTick(db, 10 * 60_000, watch); }
+  assert.deepEqual(reasons(db), []);
+  t += 30_000; watchTick(db, 10 * 60_000, watch);
+  assert.deepEqual(reasons(db), ['engine:stalled']);
+  // a wake that finds the tick still unfinished waits one limit from the wake before it alarms
+  tickFinished(db);
+  t += 8 * 3600_000; watchTick(db, 10 * 60_000, watch);
+  for (let i = 0; i < 19; i++) { t += 30_000; watchTick(db, 10 * 60_000, watch); }
+  assert.deepEqual(reasons(db), []);
+  t += 60_000; watchTick(db, 10 * 60_000, watch);
+  assert.deepEqual(reasons(db), ['engine:stalled']);
+});
+
 test('an alarm that recovers 3 times in 24 hours files one fix ticket, raises nothing more while it is open, and counts again once it closes', async () => {
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });

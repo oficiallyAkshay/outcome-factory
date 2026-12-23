@@ -7,12 +7,14 @@ One page per command of the `outcome-factory` CLI.
 | [init](init.md) | Writes a starting config folder: the config file, runbooks, a workflow and index files, copied from `template/`. The board is local unless Linear is asked for. |
 | [goal](goal.md) | Types a goal onto the local board. It becomes a ticket that runs the outcome review. |
 | [file](file.md) | Files a whole outcome from one filing plan through the engine's door, and prints the receipt. |
+| [open-stream](open-stream.md) | Opens a work stream for a new repository: seeds it, protects it, clones it, makes the tracker labels, and adds it and its lane to the config. |
 | [install](install.md) | Sets up a config repository you already have: clones it (or uses the folder), checks each link and tool it needs, writes the service file, then runs `doctor`. |
 | [doctor](doctor.md) | Checks the config, the links and the tools, one line each. |
 | [tick](tick.md) | Pulls the tracker once, starts the work that is ready, and waits for it to settle. |
 | [serve](serve.md) | Starts the API on 127.0.0.1 (port from the config, 7420 by default) and the controller loop. |
 | [status](status.md) | Prints the ticket count by stage and what would start next. |
 | [burst](burst.md) | `burst stop` closes the open burst and stops every Railway cell at once: the owner's off switch. `burst start` starts a stopped burst again. |
+| [phone](phone.md) | `phone on` opens the engine's page and API on an https address only your own Tailscale network reaches; `phone off` closes it; `phone status` says who can reach it and whether anything makes it public. |
 | [service](service.md) | Manages the background service: launchd on macOS, systemd on Linux. |
 | [schema](schema.md) | Checks each file against the JSON schemas in `schemas/`. |
 | [runbook](runbook.md) | Checks that every named step, wait, runbook and filed blocker exists and that there are no cycles. |

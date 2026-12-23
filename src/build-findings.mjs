@@ -133,6 +133,11 @@ export function undoneParts(out) {
   return [...new Set(listed(out).filter(e => !e.ticket && !e.plan).map(e => e.part))];
 }
 
+// A result that says in its text that a part of the ticket's own Done when is not done (live, 2026-12-23: "the live load ... is not done;
+// a merge never loads a job"; the ticket closed at the merge and the work was lost). The sentences of the result that say so.
+const NOT_DONE = /\b(?:is|are|was|were|has|have)(?: not|n't)(?: yet)?(?: been)? (?:done|built|made|loaded|switched|run|finished|completed|checked|confirmed)\b|\bnot (?:yet )?(?:done|built|loaded)\b/i;
+export const notDoneParts = out => (out?.status !== 'done' ? [] : [...new Set(String(out?.result ?? '').split(/(?<=[.;!?])\s+/).map(x => x.replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').replace(/[.;]$/, '').trim()).filter(x => NOT_DONE.test(x)))]);
+
 // A review's plan is the one place that files its findings: the engine files nothing from a review's summary (live, 2026-12-22: a
 // review's "what is left open" was filed as a build's part left undone, with no repository, before its plan filed the same work).
 // The open parts a review lists in `leftOut` (as undoneParts reads them) that no ticket of its plan holds: a ticket holds a part when it names a

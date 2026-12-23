@@ -31,6 +31,10 @@ Repositories: repo:${repo}
 \`\`\`proofs
 ${JSON.stringify([{ line: 2, proof: p }])}
 \`\`\`
+
+\`\`\`reasons
+[{"line":1,"reason":"A test of the page shows it answers."}]
+\`\`\`
 `;
 const live = { team: 'WEB', labels: ['repo:web', 'bug'], repos: ['web', 'api'], key: 'repo', streams: [{ id: 'site', values: ['web'] }] };
 
