@@ -107,7 +107,7 @@ export async function screenDiff(diff, { protected: protect = [], words = [], he
   const globs = protect.map(glob), guarded = p => globs.some(g => g.test(p));
   // A protected path stops whatever changed in it; a file with no changed line (a rename, a mode change, a binary) is named by its path.
   add('protected', [...lines.filter(l => guarded(l.path)), ...paths.filter(p => guarded(p) && !lines.some(l => l.path === p)).map(p => ({ path: p, sign: '', text: '(changed)' }))]);
-  add('secret', lines.filter(l => l.sign === '+' && KEY_SHAPES.some(p => p.test(l.text))));
+  add('secret', lines.filter(l => (l.sign === '+' || l.sign === 'm') && KEY_SHAPES.some(p => p.test(l.text))));
   add('secret-value', lines.filter(l => l.sign !== '-' && held(l.text)));
   const hit = s => words.some(w => w.test(s));
   add('private-words', [...lines.filter(l => l.sign !== '-' && hit(l.text)).map(l => ({ ...l, found: found(words, l.text) })), ...paths.filter(hit).map(p => ({ path: p, sign: 'path', text: p, found: found(words, p) }))]);
@@ -123,7 +123,7 @@ export async function screenDiff(diff, { protected: protect = [], words = [], he
 
 // texts: { name: text }; one private-words stop names the texts that hit.
 export function screenText(texts, words = []) {
-  const hit = Object.entries(texts).filter(([, t]) => t && words.some(w => w.test(String(t)))).map(([name, t]) => ({ path: name, sign: 'text', text: String(t), found: found(words, String(t)) }));
+  const hit = Object.entries(texts).filter(([, t]) => t && (words.some(w => w.test(String(t))) || KEY_SHAPES.some(p => p.test(String(t))))).map(([name, t]) => ({ path: name, sign: 'text', text: KEY_SHAPES.some(p => p.test(String(t))) ? '(text that looks like a credential)' : String(t), found: found(words, String(t)) }));
   return hit.length ? [{ rule: 'private-words', lines: hit }] : [];
 }
 

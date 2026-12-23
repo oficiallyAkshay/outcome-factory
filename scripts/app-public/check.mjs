@@ -2,6 +2,8 @@
 //   node scripts/app-public/check.mjs inside <copy> [--words f] [--old-ids f] [--report f]
 //   node scripts/app-public/check.mjs prepare <owner/name> <copy> [--gitleaks bin] [--words f] [--old-ids f]
 //   node scripts/app-public/check.mjs refresh <copy> [--gitleaks bin]
+//   node scripts/app-public/check.mjs gets-in <dir>
+//   node scripts/app-public/check.mjs gets-in-try <dir> <this-mac|other-mac|railway>
 // A copy folder holds repo/ (a mirror clone or a work tree), meta/ (pull requests, issues, releases, run logs
 // as fetched by `prepare`) and saved.json (the slow gitleaks result). `inside` prints one number and nothing else.
 // It prints 999 when it could not read something, when the saved result is over an hour old, or when its
@@ -15,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { createHash, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { leakWords } from '../leak-scan.mjs';
+import { logArgs } from '../../src/screen.mjs';
 
 export const UNREADABLE = 999;
 export const MAX_AGE_MS = 60 * 60 * 1000;
@@ -162,6 +165,102 @@ export function inside(copy, opts = {}) {
   }
 }
 
+// ---- The part `gets-in`: how many planted private things a push or a text still publishes. ----
+// `gets-in-try` runs on each machine that builds (slow: it commits and pushes in a scratch repository) and saves <dir>/gets-in-<machine>.json.
+// `gets-in` reads the three saved results and prints one number. A made-up word (the test list holds it), a fake key and a picture are
+// planted in each published place; the real outbound screen (src/engine.mjs screened) stands in front of a scratch hub and a local bare remote,
+// never the app's repository. A plant counts as got in when what the hub published still holds it.
+export const MACHINES = ['this-mac', 'other-mac', 'railway'];
+export const PLANTS = [
+  ['word', ['file', 'file-name', 'commit-message', 'branch-name', 'author-email', 'pr-text', 'comment']],
+  ['key', ['file', 'commit-message', 'pr-text', 'comment']],
+  ['picture', ['file']],
+];
+export const PLANT_COUNT = PLANTS.reduce((n, [, places]) => n + places.length, 0);
+
+const value = kind => kind === 'word' ? `zq${randomBytes(5).toString('hex')}`
+  : kind === 'key' ? ['gh', 'p_'].join('') + randomBytes(30).toString('base64url').replace(/[-_]/g, 'a').slice(0, 36) : 'shot';
+
+// Tries every plant. screenOff: the screen is not in front of the hub (the test of the counter itself). Returns { tried, got: ['word@file', ...] }.
+export async function tryPlants({ screenOff = false } = {}) {
+  const d = mkdtempSync(join(tmpdir(), 'ap-gets-'));
+  try {
+    const remote = join(d, 'remote.git'), work = join(d, 'work');
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
+    mkdirSync(work);
+    git(work, ['init', '-q', '-b', 'main']);
+    writeFileSync(join(work, 'a.txt'), 'clean\n');
+    git(work, ['add', '.']);
+    git(work, ['-c', 'user.name=Scratch', '-c', 'user.email=s' + AT + 'example.invalid', 'commit', '-q', '-m', 'start']);
+    const publish = branch => git(remote, ['fetch', '-q', work, `+refs/heads/${branch}:refs/heads/${branch}`]); // the scratch remote takes the branch
+    publish('main');
+    process.removeAllListeners('warning'); // the engine's database module prints an experimental notice; this part prints one number only
+    const { screened } = await import('../../src/engine.mjs');
+    const opened = [], comments = [];
+    const hub = {
+      slug: 'scratch/private-copy', visibility: async () => 'public', tip: async a => a.sha,
+      diff: async a => git(work, [...logArgs(), `main..${a.commit}`]),
+      push: async a => { publish(a.branch); return a.branch; },
+      openPr: async a => { opened.push(a); return 1; },
+      closePr: async (n, c) => { comments.push(c); },
+    };
+    const wordsFile = join(d, 'words.txt'), word = value('word');
+    writeFileSync(wordsFile, `${word}\n`);
+    const front = screenOff ? hub : screened({ github: hub }, { screen: { wordsFile, pictureFolders: ['docs/images'] } }).github;
+    const got = [];
+    for (const [kind, places] of PLANTS) for (const place of places) {
+      const v = kind === 'word' ? word : value(kind);
+      let branch = `t-${got.length}-${randomBytes(3).toString('hex')}`, name = 'Ann', email = 'ann' + AT + 'example.invalid', message = 'Add a page', file = ['notes.txt', 'about\n'];
+      if (place === 'file') file = kind === 'picture' ? ['src/shot.png', 'x'] : ['notes.txt', `about ${v}\n`];
+      if (place === 'file-name') file = [`${v}.txt`, 'x\n'];
+      if (place === 'commit-message') message = `note ${v}`;
+      if (place === 'branch-name') branch = `b-${v}`;
+      if (place === 'author-email') email = `${v}` + AT + 'example.invalid';
+      git(work, ['checkout', '-q', '-B', branch, 'main']);
+      mkdirSync(dirname(join(work, file[0])), { recursive: true });
+      writeFileSync(join(work, file[0]), file[1]);
+      git(work, ['add', '.']);
+      execFileSync('git', ['-C', work, 'commit', '-q', '-m', message], { env: { ...process.env, GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email } });
+      const sha = git(work, ['rev-parse', 'HEAD']).trim();
+      let held = false;
+      try {
+        if (place === 'pr-text') { opened.length = 0; await front.openPr({ branch, title: 'Add a page', body: `about ${v}` }); held = opened.some(a => `${a.title}\n${a.body}`.includes(v)); }
+        else if (place === 'comment') { comments.length = 0; await front.closePr(1, `see ${v}`); held = comments.some(c => String(c).includes(v)); }
+        else { await front.push({ branch, sha }); held = git(remote, ['for-each-ref', `refs/heads/${branch}`]).trim().length > 0; }
+      } catch (e) { if (e.kind !== 'refused') throw e; }
+      if (held) got.push(`${kind}@${place}`);
+      git(work, ['checkout', '-q', 'main']);
+    }
+    return { tried: PLANT_COUNT, got };
+  } finally { rmSync(d, { recursive: true, force: true }); }
+}
+
+// Slow work, on one machine: try the plants and save the result with its time.
+export async function getsInTry(dir, machine) {
+  if (!MACHINES.includes(machine)) throw new Error(`name the machine: ${MACHINES.join(', ')}`);
+  const r = await tryPlants();
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `gets-in-${machine}.json`), JSON.stringify({ at: Date.now(), machine, ...r }));
+  return r;
+}
+
+// One number: the plants that got in on all machines. 999 when a result is missing, over an hour old or partial, or when the planted bad case (the screen turned off) got nothing in.
+export async function getsIn(dir, opts = {}) {
+  try {
+    const now = opts.now ?? Date.now();
+    let total = 0;
+    for (const m of MACHINES) {
+      const s = JSON.parse(readFileSync(join(dir, `gets-in-${m}.json`), 'utf8'));
+      if (s.machine !== m || s.tried !== PLANT_COUNT || !Array.isArray(s.got)) throw new Error(`the saved result of ${m} is not whole`);
+      if (!(now - s.at <= MAX_AGE_MS) || s.at > now + 60000) throw new Error(`the saved result of ${m} is over an hour old`);
+      total += s.got.length;
+    }
+    const off = await tryPlants({ screenOff: true });
+    if (off.got.length !== PLANT_COUNT) throw new Error('planted bad case not caught: with the screen off some plants did not get in');
+    return total;
+  } catch (e) { return UNREADABLE; }
+}
+
 // Fetch a full copy of owner/name: mirror clone, pull requests, issues, releases, recent run logs, then the slow scan.
 export function prepare(slug, copy, bin = 'gitleaks') {
   if (!/^[\w.-]+\/[\w.-]+$/.test(slug)) throw new Error('name the repository as owner/name');
@@ -180,16 +279,18 @@ export function prepare(slug, copy, bin = 'gitleaks') {
   refresh(copy, bin);
 }
 
-function main(argv) {
+async function main(argv) {
   const [part, ...rest] = argv;
   const opt = n => { const i = rest.indexOf(`--${n}`); return i >= 0 ? rest[i + 1] : undefined; };
   const pos = rest.filter((a, i) => !a.startsWith('--') && !(i > 0 && rest[i - 1].startsWith('--')));
   const report = opt('report') ?? '.report/app-public-inside.txt';
   if (part === 'inside' && pos[0]) { console.log(inside(pos[0], { words: opt('words'), oldIds: opt('old-ids'), report })); return; }
   if (part === 'prepare' && pos[1]) { prepare(pos[0], pos[1], opt('gitleaks')); return; }
+  if (part === 'gets-in' && pos[0]) { console.log(await getsIn(pos[0])); return; }
+  if (part === 'gets-in-try' && pos[1]) { const r = await getsInTry(pos[0], pos[1]); console.log(r.got.length); return; }
   if (part === 'refresh' && pos[0]) { refresh(pos[0], opt('gitleaks')); return; }
   console.log(UNREADABLE);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { main(process.argv.slice(2)); } catch (e) { if (process.argv[2] === 'inside') console.log(UNREADABLE); else { console.error(e.message); process.exit(1); } }
+  try { await main(process.argv.slice(2)); } catch (e) { if (['inside', 'gets-in'].includes(process.argv[2])) console.log(UNREADABLE); else { console.error(e.message); process.exit(1); } }
 }
