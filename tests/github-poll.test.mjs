@@ -12,18 +12,25 @@ const on = (event, repo) => ({ target: { comparison: '>=', number: 1, unit: 'cou
 
 // A fake GitHub: each repository's lists, answering 304 while a list is unchanged.
 function github() {
-  const repos = new Map(), asked = [];
+  const repos = new Map(), asked = [], pageSize = new Map();
   const of = name => repos.get(name) ?? repos.set(name, { pulls: [], runs: [], releases: [] }).get(name);
   const fetch = async (url, { headers }) => {
     const [, name, what] = /repos\/([^/]+\/[^/]+)\/(pulls|actions\/runs|releases)/.exec(url);
     const list = of(name)[what === 'actions/runs' ? 'runs' : what], etag = `"${name}-${what}-${list.length}"`;
     const head = { etag, 'x-ratelimit-remaining': '4000' };
+    const pageNo = Number(new URL(url).searchParams.get('page') ?? 1), size = pageSize.get(name);
+    if (size) {
+      const part = list.slice((pageNo - 1) * size, pageNo * size);
+      if (pageNo * size < list.length) head.link = `<https://api.github.com/repos/${name}/${what}?page=${pageNo + 1}>; rel="next"`;
+      asked.push({ name, what, page: pageNo, status: 200 });
+      return new Response(JSON.stringify(what === 'actions/runs' ? { workflow_runs: part } : part), { headers: head });
+    }
     asked.push({ name, what, status: headers['if-none-match'] === etag ? 304 : 200 });
     if (headers['if-none-match'] === etag) return new Response(null, { status: 304, headers: head });
     return new Response(JSON.stringify(what === 'actions/runs' ? { workflow_runs: list } : list), { headers: head });
   };
   const iso = () => new Date().toISOString();
-  return { of, fetch, asked,
+  return { of, fetch, asked, pageSize,
     release: (name, id) => of(name).releases.push({ id, tag_name: `v${id}`, published_at: iso() }),
     merge: (name, number, branch) => of(name).pulls.push({ number, merged_at: iso(), head: { ref: branch } }),
     run: (name, id, branch) => of(name).runs.push({ id, name: 'canary', path: '.github/workflows/canary.yml', head_branch: branch, updated_at: iso(), conclusion: 'success' }) };
@@ -63,14 +70,40 @@ test('a release that came while the proof was locked is read once at the unlock'
 });
 
 test('an event of a stream that is off is read once when the stream turns on', async () => {
-  const w = scratch({ slots: 0, proofs: { 1: { ...on('release-published', 'o/a') } } });
+  const w = scratch({ slots: 0, proofs: { 1: { ...on('release-published', 'o/a') } }, read: () => ({ value: 1 }) });
   await w.pass();
   w.db.addEvent({ key: 'r1', source: 'github', type: 'release.published', ticket: null, payload: { repo: 'o/a' } });
   await w.later(MIN);
   assert.equal(w.db.checkIns('G', 1).map(c => c.skipped).join(), 'stream paused');
   await w.later(MIN);
   assert.equal(w.db.checkIns('G', 1).length, 1, 'no second skip while it stays off');
+  assert.equal(w.reads().length, 0);
+  w.c.configure({ lanes: [{ id: 'main', catchAll: true, slots: 2 }], slots: 2 });
+  await w.later(MIN);
+  assert.equal(w.reads().length, 1, 'exactly one proof read once the stream is on');
+  await w.later(MIN);
+  assert.equal(w.reads().length, 1, 'the event is not read again');
   w.db.close();
+});
+
+test('a poll follows the next page of CI runs while the oldest run is newer than since, and stops at its cap with a log line', async () => {
+  const gh = github(), said = [];
+  gh.pageSize.set('o/a', 2);
+  const w = scratch({ lines: ['CI is green [a]'], proofs: { 1: on('ci-finished', 'o/a') }, read: () => ({ value: 1 }), clock: { get now() { return Date.now(); } } });
+  await w.pass();
+  for (let id = 1; id <= 4; id++) gh.run('o/a', id, 'main');
+  const p = githubPoll(w.db, { fetch: gh.fetch, token: async () => 't', log: t => said.push(t) });
+  assert.equal(await p.pass(), 4);
+  assert.deepEqual(gh.asked.map(a => a.page), [1, 2]);
+  // The cap: more newer pages than MAX_PAGES say so in the log.
+  gh.of('o/a').runs.length = 0;
+  for (let id = 1; id <= 14; id++) gh.run('o/a', id, 'main');
+  const w2 = scratch({ lines: ['CI is green [a]'], proofs: { 1: on('ci-finished', 'o/a') }, clock: { get now() { return Date.now(); } } });
+  await w2.pass();
+  const q = githubPoll(w2.db, { fetch: gh.fetch, token: async () => 't', log: t => said.push(t) });
+  assert.equal(await q.pass(), 10);
+  assert.ok(said.some(t => /stopped at 5 pages/.test(t)));
+  w.db.close(); w2.db.close();
 });
 
 test('a run that arrived by the webhook is not stored again by the poll', async () => {
