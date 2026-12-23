@@ -169,7 +169,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
     await tickMet(db, db.ticket(id), adapters);
   }
   checkEnded(db, id);
-  return { checked: [...got.keys()], met, red: quiet || manual ? [] : redOf(db, id, new Map([...got].filter(([n]) => !older.has(n) && !extra.includes(n)))) };
+  return { checked: [...got.keys()], met, ...(rules.repos?.length ? { repos: rules.repos } : {}), red: quiet || manual ? [] : redOf(db, id, new Map([...got].filter(([n]) => !older.has(n) && !extra.includes(n)))) };
 }
 
 // A manual check whose run ended with no reading for a line (the run failed or was cancelled): each such line gets one unread manual
