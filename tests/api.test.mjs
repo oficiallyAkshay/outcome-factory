@@ -1404,3 +1404,18 @@ test('a live update to a stream window that already closed never stops the engin
   } finally { process.off('uncaughtException', onFault); ac.abort(); }
   assert.deepEqual(errors.map(e => e.code), []);
 });
+
+test('POST /api/tickets/:id/restart takes a done ticket back to work only with a note that says what is missing', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'D-1', source: 't', job: 'build' });
+  db.setIntent('D-1', 'closed');
+  const { srv, base } = await serve(db);
+  const post = b => fetch(`${base}/api/tickets/D-1/restart`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+  assert.equal(db.ticket('D-1').stage, 'done');
+  assert.equal((await post({})).status, 409, 'no note, no restart');
+  assert.equal((await post({ note: 'The live load on the production machine is not done.' })).status, 200);
+  await apply(db);
+  assert.equal(db.ticket('D-1').stage, 'ready');
+  assert.match(db.entries('D-1', 'note').at(-1).body.text, /live load/);
+  srv.close();
+});
