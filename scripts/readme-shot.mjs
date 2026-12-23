@@ -4,6 +4,7 @@ import { chromePath } from './chrome.mjs';
 const [,, out, waitMs] = process.argv;
 const ch = spawn(chromePath(), ['--headless=new','--remote-debugging-port=9333','--window-size=1440,900','--hide-scrollbars',`--user-data-dir=${process.cwd()}/prof`,'about:blank'], { stdio: 'ignore' });
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+try {
 await sleep(1500);
 const tabs = await (await fetch('http://127.0.0.1:9333/json')).json();
 const ws = new WebSocket(tabs.find(t => t.type === 'page').webSocketDebuggerUrl);
@@ -23,4 +24,5 @@ const r = await send('Runtime.evaluate', { expression: "JSON.stringify((()=>{con
 const b = JSON.parse(r.result.value);
 const s = await send('Page.captureScreenshot', { format: 'png', clip: { x: b.x, y: b.y, width: b.w, height: Math.min(b.h, 900 - b.y), scale: 1 } });
 writeFileSync(out, Buffer.from(s.data, 'base64'));
-ws.close(); ch.kill();
+ws.close();
+} finally { ch.kill(); }

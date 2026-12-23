@@ -152,12 +152,14 @@ sits under it, the ticket under it moves to the other end's outcome: its parent,
 change, the open tickets beside it that it is linked to move with it, a note on each says so, and the wait is a ticket link there. The blockers route and the filing door's `blocks` and
 `waits` fates refuse an outcome link with that outcome at either end.
 
-A build whose done report names part of its Done when as not built ("Not built:", "Not done in this run:", "Left out:",
-"Still open:", or its `leftOut` list) is sent back once to carry on. A part it still names is then filed under the build's parent,
-on the build's line, with "Left undone by" and the build's id, and the build's done comment names each filed ticket before it closes.
-A sentence that only points to the `leftOut` list is no part of its own when the list has entries, and a label the report only
-quotes (a "Not built:" sentence) names no part.
-Two kinds of part are never filed. A part that says only that something still runs ("the job still runs") is no work left
+A build whose result lists open work in its `leftOut` field (one entry each) is sent back once to carry on. A part it still lists is
+then filed under the build's parent, on the build's line, with "Left undone by" and the build's id, and the build's done comment names
+each filed ticket before it closes. An entry that an open ticket already holds is `{"part", "ticket"}` and is not filed. The engine
+reads the fields of a result (`gate`, `findings`, `leftOut`, with `needsOwner` on each finding) and nothing in its words: a sentence
+such as "Not built:" or "Gate: FAIL", a numbered list in `result` or a phrase such as "your call" files nothing and asks nothing. A
+result whose `gate` is `fail` with no `findings` list, an empty one or a finding with no `needsOwner` is sent back once with the field
+to give; a result with no `gate` field (a run that started before the field) ends as it is. `finished` lists finished work for people.
+Two kinds of `leftOut` entry are never filed. A part that says only that something still runs ("the job still runs") is no work left
 undone, and a part that says the same as the build's own Done when or title would be a copy of the build. For either, the build
 is asked once to end with `"status":"waiting"`, `"waitsFor":"look-again"` and `"lookIn"` (the minutes to its next look). A build
 that names the part again waits too: its first look is in 30 minutes, and each next one is twice as far, up to a day. The ticket
@@ -169,10 +171,10 @@ A build with no repository of its own files the part in the repository of the ti
 repository. A part that names none takes the repository the tickets on its Done-when line share; only with no answer there is the
 owner asked.
 
-A review's findings are filed once, by its plan: the engine files nothing from a review's summary. A review that names a part as
-open ("Still open:", "Left out:", its `leftOut` list) with no ticket for it in its plan is sent back once to add the ticket, with
-its line and its repository. A ticket of the plan holds a part when it names a ticket the part names or shares two of its words. A
-part still left out after that is noted on the outcome. A review that asks or waits is not sent back.
+A review's findings are filed once, by its plan: the engine files nothing from a review's summary. A review that lists an open part in
+its `leftOut` field with no ticket for it is sent back once to add the ticket, with its line and its repository. An entry is held by
+the ticket of its plan it numbers (`{"part", "plan"}`, from 1) or the open ticket it names (`{"part", "ticket"}`); shared words hold
+nothing. A part still left out after that is noted on the outcome. A review that asks or waits is not sent back.
 
 An edit of a ticket's text or an owner comment on it while its build runs reaches the build before it ends. When a build step ends
 done, the engine reads the ticket from the tracker again. A changed text (line keys aside) or a comment written during the step sends
