@@ -56,6 +56,9 @@ export function behind(get, id, memo = new Map()) {
 // repository lifts, or child tickets (it is an outcome then, and runs its review). It starts no run, so it is never sent back.
 export const NO_REPO = id => `norepo:${id}:`;
 export const NO_REPO_TEXT = 'held: it has no repo: label. Add one, or answer which repository';
+// A work ticket whose one repo: label names no repository of the engine has no job (src/unstick.mjs unknownRepoRule): this flag, per
+// ticket and name, holds the card's reason (the known names), and one alarm says so. The name changed or made known ends it.
+export const UNKNOWN_REPO = (id, repo) => `unknownrepo:${id}:${repo}:`;
 export const NOT_FILED = 'Not fully filed';
 // A work ticket with two repo: labels (a hand edit in the tracker after the filing check) is refused a job by the tracker adapter:
 // it is held with one reason naming both labels, starts no run, and is never split (the session that files it splits it).
@@ -70,7 +73,11 @@ export function holdReason(db, t, ctx) {
   if (sign) return { code: 'signed', text: sign === t.id ? 'held: a stop sign is on it' : `held: the stop sign on ${sign}`, sign };
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
-  if (!t.job) return repoLabels(t).length > 1 ? { code: 'tworepos', text: TWO_REPOS_TEXT(repoLabels(t)) } : { code: 'nojob', text: 'no job is set' };
+  if (!t.job) {
+    if (repoLabels(t).length > 1) return { code: 'tworepos', text: TWO_REPOS_TEXT(repoLabels(t)) };
+    const unknown = t.repo ? (ctx?.unknown ? ctx.unknown.get(UNKNOWN_REPO(t.id, t.repo)) : db.keyed(UNKNOWN_REPO(t.id, t.repo))[0]?.body.text) : null;
+    return unknown ? { code: 'unknownrepo', text: unknown } : { code: 'nojob', text: 'no job is set' };
+  }
   if (!t.repo && (ctx?.noRepo ? ctx.noRepo.has(t.id) : db.keyed(NO_REPO(t.id)).length) && !(ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id)).length) return { code: 'norepo', text: NO_REPO_TEXT };
   // The blocker walk reads tickets only, so for a board ticket it is kept on the board view until a ticket changes: the start plan
   // and the withdraw plan of one tick, and the ticks after it while only runs and steps change, judge each ticket's links once.
@@ -429,6 +436,7 @@ export function holdContext(db, all = db.tickets()) {
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
   ctx.noRepo = new Set(db.keyed('norepo:').map(e => e.ticket));
+  ctx.unknown = new Map(db.keyed('unknownrepo:').map(e => [e.key, e.body.text]));
   ctx.tracker = db.tracker?.() ?? null;
   ctx.kids = view?.kids ?? new Map();
   if (!view) for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }

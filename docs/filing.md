@@ -34,7 +34,7 @@ for each part ([file](reference/file.md)).
 - **Its lines.** Each line is a short title (2 to 5 words) with the full sentence as its detail. A line only a later
   outcome's ticket could meet belongs on that later outcome.
 - **Its tickets.** Every line has at least one ticket, and every ticket serves exactly one line (`line`, 1 is the first). One
-  ticket, one repository (`repo`, a key of `adapters.repos` in the config), one line: split anything else. Order is a
+  ticket, one repository (`repo`, a key of `adapters.repos` in the config, or the GitHub name of one repository, which the engine turns into its key), one line: split anything else. A name that is no key and matches no single GitHub name is refused with the known keys. Order is a
   `blockers` entry (the key of a ticket in the plan, or the id of an open ticket), never a sentence in the text. Two tickets
   that touch the same code are linked. A link joins two tickets of one outcome, or two outcomes: a ticket that waits on a
   ticket of another outcome is refused, and the fault names the outcome link to use. The fix outcome (`filing.alarms.under`) never

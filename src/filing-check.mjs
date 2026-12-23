@@ -72,7 +72,7 @@ export function ticketFaults(c, { repos = null, lines = 0, stated = false } = {}
   if (served.length !== 1 && !(stated && !served.length)) fault('serves', `must serve one line, serves ${served.length}`);
   else if (served.length === 1 && lines && served[0] > lines) fault('serves', `serves line ${served[0]}, the outcome has ${lines} line${lines === 1 ? '' : 's'}`);
   if (repo.length !== 1) { if (!stated || repo.length > 1) fault('repository', `needs one repo: label, has ${repo.length}`); }
-  else if (repos && !repos.includes(repo[0])) fault('repo-key', `repository ${repo[0]} has no key in adapters.repos of the engine config`);
+  else if (repos && !repos.includes(repo[0])) fault('repo-key', `repository ${repo[0]} has no key in adapters.repos of the engine config; known repositories: ${repos.join(', ')}`);
   if (!stated && !doneWhenDetail(c.body).length) fault('done-when', 'no "Done when" list');
   return out;
 }
