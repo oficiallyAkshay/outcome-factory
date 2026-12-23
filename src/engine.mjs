@@ -89,6 +89,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow })) : null,
     githubFor: a.repos ? (t => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow }); }) : null,
+    // The key of the repository whose GitHub name is `slug` (src/main-red.mjs files its repair under it).
+    repoKeyOf: a.repos ? (slug => Object.keys(repoMap).find(k => String(repoMap[k].github).toLowerCase() === String(slug).toLowerCase()) ?? null) : null,
     chat: chat({ policy: pol, ...(a.chat ?? {}) }),
     // The fix outcome, which never takes an outcome link (src/wait-link.mjs): every ticket filed through src/child.mjs reads it here.
     ...(cfg.filing?.alarms?.under && { home: cfg.filing.alarms.under }),
