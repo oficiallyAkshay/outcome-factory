@@ -6,7 +6,7 @@ import { exec } from '../adapters/exec.mjs';
 import { ticketOf, prEvent, runEvent, releaseEvent } from '../adapters/github.mjs';
 import { triggerOf, proofRepos, SKEW, countingFrom, repoNames, keepRepoNames, GITHUB_EVENTS, workflowNames } from './proof-schedule.mjs';
 
-export const SLOW_BELOW = 1500, STOP_BELOW = 500, SLOW_EVERY = 4;
+export const SLOW_BELOW = 1500, STOP_BELOW = 500, SLOW_EVERY = 4, MAX_PAGES = 5;
 
 const PATHS = {
   'pr-merged': 'pulls?state=closed&sort=updated&direction=desc&per_page=30',
@@ -24,6 +24,15 @@ const SEEN = {
   'ci-finished': body => [...new Set((body.workflow_runs ?? []).flatMap(r => workflowNames(r)))],
   'release-published': body => (body.some(r => !r.draft) ? ['release'] : []),
 };
+
+// When an item of a list happened, to tell whether a page reaches back to the list's `since`.
+const STAMP = {
+  'pr-merged': p => Date.parse(p.updated_at ?? p.merged_at),
+  'ci-finished': r => Date.parse(r.updated_at),
+  'release-published': r => Date.parse(r.published_at ?? r.created_at),
+};
+const ITEMS = (event, body) => (event === 'ci-finished' ? body.workflow_runs : body) ?? [];
+const nextOf = res => /<([^>]+)>;\s*rel="next"/.exec(res.headers.get('link') ?? '')?.[1] ?? null;
 
 // What waiting proofs need: `owner/name trigger` -> the earliest time counting began for one of them.
 export function watched(db) {
@@ -72,7 +81,17 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
     if (res.status === 401 && !lent) auth = null;
     if (!res.ok) throw new Error(`GitHub answered ${res.status} for ${repo} (${event})`);
     const body = await res.json();
-    const found = READ[event](body, repo, ticket).filter(e => e.payload.at >= kept.since).sort((a, b) => a.payload.at - b.payload.at);
+    let found = READ[event](body, repo, ticket);
+    // Follow the next page while the oldest item read is still newer than `since`, so an outage longer than one page covers loses nothing.
+    let page = body, pages = 1, more = nextOf(res);
+    while (more && ITEMS(event, page).length && Math.min(...ITEMS(event, page).map(STAMP[event])) >= kept.since) {
+      if (pages >= MAX_PAGES) { log(`github poll stopped at ${MAX_PAGES} pages for ${repo} (${event}): older events may be missing`); break; }
+      const more1 = await fetch(more, { signal: AbortSignal.timeout(20_000), headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory' } });
+      if (!more1.ok) throw new Error(`GitHub answered ${more1.status} for ${repo} (${event}) page ${pages + 1}`);
+      page = await more1.json(); pages++; more = nextOf(more1);
+      found = found.concat(READ[event](page, repo, ticket));
+    }
+    found = found.filter(e => e.payload.at >= kept.since).sort((a, b) => a.payload.at - b.payload.at);
     let added = 0;
     db.tx(() => {
       for (const e of found) if (db.addEvent(e)) { added++; log(`${e.type} ${repo}${e.ticket ? ` ${e.ticket}` : ''}`); }
