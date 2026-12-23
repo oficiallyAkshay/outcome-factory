@@ -348,12 +348,16 @@ export function routedAgent(repos, cfg) {
     // The ticket's repository when it is known (a controller that never ran the job made no agent for it).
     finish: async ctx => {
       if (!ctx.ticket?.repo || repoOf(repos, ctx.ticket.repo)) return forRepo(ctx.ticket?.repo).finish?.(ctx);
-      for (const a of Object.values(made)) await a.finish?.(ctx);
+      let saved = null;
+      for (const a of Object.values(made)) saved = (await a.finish?.(ctx)) ?? saved;
+      return saved;
     },
     // The job service's repository list (src/controller.mjs): read through the no-repository agent, which holds the home folder.
     repoList: () => forRepo('').repoList(),
     // A run that moves to another machine: its own repository's agent commits and pushes its worktree.
     handOff: async ctx => forRepo(ctx.ticket?.repo).handOff?.(ctx),
+    // A run that goes on under its own id (a shutdown, a crash): its work saved, its worktree kept.
+    save: async ctx => forRepo(ctx.ticket?.repo).save?.(ctx),
     // A run that comes back from the other machine: its own repository's agent brings in what the other machine pushed.
     handBack: async ctx => forRepo(ctx.ticket?.repo).handBack?.(ctx),
     // A push refused for old history: its own repository's agent moves the old branches out and drops the run's worktree.
