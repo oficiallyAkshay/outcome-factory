@@ -21,6 +21,7 @@ import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, leaveFar, c
 import { browserEnv } from '../../src/signed-in-browser.mjs';
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
 import { buildPack, namesPins } from './pack.mjs';
+import { RUN_VAR } from '../../src/caller.mjs';
 
 export { PRESETS };
 
@@ -318,7 +319,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const unnamed = text => { try { const r = parseResult(text); return r.status === 'done' && !r.noChange && builds(r) && commitOf(r) === undefined; } catch { return false; } };
       if (!away && db && runId) db.kvDelete?.(kept);
       return env(async (vars, account) => {
-        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...secrets }, account, signal, ...(away && { away }), onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); } catch {} } : undefined };
+        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, ...(away && { away }), onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
         // that is gone (another account, a cleaned folder) never starts, and the step starts fresh with the whole prompt.
         // The step on the other machine: a fresh session there each time (its checkout does not outlive the job, so no session is

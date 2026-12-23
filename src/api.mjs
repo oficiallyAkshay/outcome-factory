@@ -38,6 +38,7 @@ import { nextCheckOf, listReads } from './proof-schedule.mjs';
 import { lockOn } from './proof-look.mjs';
 import { checkNow } from './proof-read.mjs';
 import { checkFiling } from './filing-check.mjs';
+import { callerOf, noteRunnerChange, runnerChanges, SESSION_REFUSAL } from './caller.mjs';
 import { fileFiling, planTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
 import { heldRows } from './held-rows.mjs';
@@ -197,7 +198,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   const tracker = trackerOpt ?? hookOpts?.tracker ?? null; // the tracker that owns the tickets: it writes the blocks the graph asks for
   const hooks = createHooks(db, hookOpts); // they carry their own signature, not the token
   const visibilities = new Map(); // a repository's visibility as GitHub gave it, kept an hour for the done reports (markPrivate)
@@ -225,6 +226,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   let L = layoutOf(lanes, slots, pools);
   // The free places a reason line counts with (src/place.mjs seats): a ticket passed over for a place says so, not "starts next".
   const seat = () => seats(db, { remote: agent?.remoteSlots ?? null, total: L.total });
+  // A write to the live limits from a build session is refused, and the refusal is kept beside the changes (src/caller.mjs).
+  const fromApp = async (req, what, to) => {
+    const c = await caller(req);
+    if (!c) return;
+    noteRunnerChange(db, { what, by: `build session ${c.run}`, to, refused: true }, log);
+    throw httpError(403, SESSION_REFUSAL, { code: 'build_session' });
+  };
   let order = laneOrder ?? []; // the saved list order of the work streams (PUT /api/lanes/order): reads only, never the scheduler
   const capacityUntil = () => { const t = db.capacityUntil(); return t > db.now() ? t : null; };
   // The one pause is the controller's: the engine passes `paused`, a function that asks it. A file the watcher has not accepted is no pause.
@@ -697,13 +705,18 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     { method: 'PUT', path: '/api/cells/limits', handler: async ({ req, res }) => {
       if (!agent?.remoteSlots) throw httpError(409, 'remote slots are off');
       const b = await body(req);
+      await fromApp(req, 'cell limits', b);
       for (const [k, v] of Object.entries(b ?? {})) {
         if (!['remote', 'burst'].includes(k)) throw httpError(400, `unknown limit: ${k}`);
         if (k === 'burst' && !agent.burst) throw httpError(409, 'there is no burst block');
         if (v !== null && !(Number.isInteger(v) && v >= 0)) throw httpError(400, `${k} must be a whole number of 0 or more, or null`);
         if (k === 'burst' && v > agent.burst.maxCells) throw httpError(400, `burst is over maxCells (${agent.burst.maxCells})`);
       }
-      for (const [k, v] of Object.entries(b ?? {})) { if (v === null) db.kvDelete(`${LIMIT}${k}`); else db.kv(`${LIMIT}${k}`, v); }
+      for (const [k, v] of Object.entries(b ?? {})) {
+        const was = db.kv(`${LIMIT}${k}`);
+        if (v === null) db.kvDelete(`${LIMIT}${k}`); else db.kv(`${LIMIT}${k}`, v);
+        noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was === null ? null : Number(was), to: v }, log);
+      }
       const held = agent.remoteSlots.guard ? remoteHold(await machine.remote?.().catch(() => null), agent.remoteSlots.guard, db.now()) : null;
       json(res, 200, cellView(db, { remote: agent.remoteSlots, total: L.total, burst: agent.burst, held }));
     } },
@@ -748,7 +761,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     } },
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
-      L = saveLanes(configFile, await body(req));
+      const b = await body(req);
+      await fromApp(req, 'lanes', null);
+      L = saveLanes(configFile, b);
       watcher.config();
       json(res, 200, laneView());
     } },
@@ -763,6 +778,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const { mode, slots } = await body(req);
       if (mode === undefined && slots === undefined) throw httpError(400, 'send mode, slots or both');
       if (mode !== undefined && !MODES.includes(mode)) throw httpError(400, `mode must be one of ${MODES.join(', ')}`);
+      if (slots !== undefined) await fromApp(req, `lane slots of ${params.id}`, slots);
       const lane = [...L.lanes, ...L.pools].find(l => l.id === params.id);
       if (!lane) throw httpError(404, 'no lane or pool');
       if (!configFile) throw httpError(409, 'no config file');
@@ -901,7 +917,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     } },
     { method: 'GET', path: '/api/config', handler: ({ res }) => {
       if (!configFile) throw httpError(409, 'no config file');
-      json(res, 200, settings(configFile));
+      json(res, 200, { ...settings(configFile), runnerChanges: runnerChanges(db) });
     } },
     { method: 'POST', path: '/api/config', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
@@ -914,8 +930,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     // A lower remote count stops no run there: its cells empty as runs end.
     { method: 'PUT', path: '/api/config/slots', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
-      const r = setSlotCounts(configFile, await body(req));
+      const b = await body(req);
+      await fromApp(req, 'machine total and remote slots', b);
+      const was = JSON.parse(await readFile(configFile, 'utf8')).adapters?.agent?.remoteSlots ?? null;
+      const r = setSlotCounts(configFile, b);
       L = r.layout;
+      if (JSON.stringify(was) !== JSON.stringify(r.remoteSlots)) noteRunnerChange(db, { what: 'remoteSlots', by: 'the API', from: was, to: r.remoteSlots }, log);
       agent?.setRemote?.(r.remoteSlots);
       placeMemo = null;
       watcher.config();

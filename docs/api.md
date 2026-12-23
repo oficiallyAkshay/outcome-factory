@@ -703,6 +703,15 @@ none, however many runs it held. A finished step there closes it, and the stream
 `{ "remote": 6, "burst": 2 }` (either alone, a whole number of 0 or more; `null` goes back to the settings) sets each limit on its own,
 with no restart, and answers with the cells; a burst limit over `maxCells` answers 400.
 
+A build session may not change the live limits: `PUT /api/cells/limits`, `PUT /api/config/slots`, `PUT /api/lanes` and the
+`slots` of `POST /api/lanes/:id` answer 403 (`build_session`) with the reason when the call comes from one, and write nothing. The
+engine gives each agent session it starts `OF_RUN=<run id>`; a call is a build session's when it sends the `x-of-run` header, or
+when the local process at the other end of its connection has `OF_RUN` in its environment (read with `lsof` and `ps`, or `/proc`
+on Linux; a machine that cannot tell accepts the call). An outage trial runs on a second engine with its own database, port and
+settings. `GET /api/config` lists the last 20 changes of the cell limits and the job runner setting (`adapters.agent.remoteSlots`)
+in `runnerChanges`, newest first: each `{ at, what, by, from, to }`, `by` being `the API`, `the settings file` or
+`build session <run>`, and a refused one with `refused: true`. Each change is also a line in the engine log.
+
 `POST /api/burst/stop` is the owner's off switch for a burst ([burst](reference/burst.md)): the open burst closes and every Railway cell
 stops now, a busy one too. It answers `{ closed, cells: [{ id, gone }] }`; `gone` is false for a cell Railway did not confirm gone.
 Without a burst block it answers 409. The burst then stays stopped: `POST /api/burst/start` starts it again on the next tick and answers

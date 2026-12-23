@@ -1000,6 +1000,22 @@
               "cleanup": { "type": ["string", "null"] },
               "resources": { "type": ["string", "null"] }
             }
+          },
+          "runnerChanges": {
+            "type": "array",
+            "description": "GET only: the last 20 changes of the cell limits and the job runner setting, newest first; a change a build session asked for is refused and has refused: true.",
+            "items": {
+              "type": "object",
+              "required": ["at", "what", "by"],
+              "properties": {
+                "at": { "type": "integer" },
+                "what": { "type": "string" },
+                "by": { "type": "string", "description": "the API, the settings file, or build session <run id>" },
+                "from": {},
+                "to": {},
+                "refused": { "type": "boolean" }
+              }
+            }
           }
         }
       },
