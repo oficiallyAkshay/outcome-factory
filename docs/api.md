@@ -44,8 +44,12 @@ Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "det
 
 `serve` always runs with a token: `OF_TOKEN` when set, else one made at boot and written to the claim file (`engine.json`, readable by its owner only).
 When a token is set, every `/api/` request, GET included, needs `Authorization: Bearer <token>`, else `401`. Only `GET /api/version` and `GET /api/blobs/:hash` are open (a blob's SHA-256 is its capability). The compare takes the same time for any wrong value.
-A request whose `Host` is not `localhost`, `127.0.0.1` or `[::1]` gets `403`. A page may call the API from the engine's own origin or an origin in `cors`, not from any local port.
+A request whose `Host` is not `localhost`, `127.0.0.1` or `[::1]`, or that carries a proxy header (`Forwarded`, `Via`, `X-Real-IP`, `X-Forwarded-*`, `Tailscale-*`), came through a proxy and gets `403` unless it names a login in `proxy.logins` (see Private network proxy). A bare request for `GET /api/blobs/:hash` with a foreign `Host` and no proxy header stays open. A page may call the API from the engine's own origin or an origin in `cors`, not from any local port.
 The engine adds the token to `index.html` as `<meta name="of-token">`. `EventSource` cannot send a header, so `GET /api/stream` also takes `?token=<token>`. Webhooks under `/hooks/` keep their signature and skip both checks.
+
+## Private network proxy
+
+A private-network proxy such as Tailscale Serve may forward to the engine. Set `"proxy": { "logins": ["person@example.com"], "origin": "https://engine.example.net" }` in the config (a boot key). A request through a proxy needs a `Tailscale-User-Login` header that names one of `logins` (compared without case), the login the private network vouches for: Tailscale Serve sets that header itself and strips the client's own copy. Any other proxied request gets `403`, on the page (so no token is shown) and on every `/api/` path. An empty or missing list allows nobody. A request that carries `Tailscale-Funnel-Request`, the mark of a public request through Tailscale Funnel (which sets no login header), is always refused, whoever it names. An allowed request must name the `origin` host (or a local one) as its `Host`. The `origin` is also the one https origin a page may write from: a write from any other origin gets `403`. Requests from this machine, with no proxy header, work as before. `/hooks/` keep their signature.
 
 ## Paging
 

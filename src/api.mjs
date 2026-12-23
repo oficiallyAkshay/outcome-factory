@@ -47,6 +47,8 @@ const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascrip
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
 // served by the engine itself, or listed in "cors", may call it from a browser.
 const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+// A header only a proxy adds: a request that carries one, or names another Host, came through a proxy.
+const PROXY_HEADER = /^(forwarded|via|x-real-ip|x-forwarded-.+|tailscale-.+)$/;
 // A lesson's level is where it came from: runbook (a file), you (the owner: the planner, or no source) or review (runs).
 const levelOf = runs => runs.some(r => r.startsWith('file:')) ? 'runbook' : !runs.length || runs.includes('planner') ? 'you' : 'review';
 const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs, level: levelOf(runs) }; };
@@ -198,7 +200,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   const tracker = trackerOpt ?? hookOpts?.tracker ?? null; // the tracker that owns the tickets: it writes the blocks the graph asks for
   const hooks = createHooks(db, hookOpts); // they carry their own signature, not the token
   const visibilities = new Map(); // a repository's visibility as GitHub gave it, kept an hour for the done reports (markPrivate)
@@ -1061,9 +1063,21 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     };
   }
 
-  function allowOrigin(origin, host) {
+  // The people a private-network proxy may let through, by the login it vouches for, and the one https address its page is served on.
+  const allowedLogins = new Set((proxy.logins ?? []).map(l => String(l).toLowerCase()));
+  const proxyOrigin = proxy.origin ? new URL(proxy.origin).origin : null;
+  // Tailscale Serve sets Tailscale-User-Login itself and strips the client's own copy; it sets none on Funnel traffic, which it marks with Tailscale-Funnel-Request.
+  function proxiedRefusal(req) {
+    const h = req.headers;
+    if (h['tailscale-funnel-request'] !== undefined) return 'public requests are not allowed';
+    const login = String(h['tailscale-user-login'] ?? '').toLowerCase();
+    if (!login || !allowedLogins.has(login)) return 'login not allowed';
+    return LOOPBACK_HOST.test(h.host ?? '') || (proxyOrigin && h.host === new URL(proxyOrigin).host) ? null : 'host not allowed';
+  }
+  // Through a proxy the page is on the one https address of the settings, so the plain http address of the Host is no origin of ours.
+  function allowOrigin(origin, host, proxied) {
     if (!origin) return null;
-    return origin === `http://${host}` || cors.includes(origin) || cors.includes('*') ? origin : null;
+    return (!proxied && origin === `http://${host}`) || origin === proxyOrigin || cors.includes(origin) || cors.includes('*') ? origin : null;
   }
   const server = createServer(async (req, res) => {
     let p = '';
@@ -1073,9 +1087,15 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       if (p.startsWith('/hooks/') && req.method === 'POST') return await hooks(req, res, p.slice(7));
       const blob = req.method === 'GET' && /^\/api\/blobs\/[^/]+$/.test(p); // its SHA-256 is the capability: a link in a comment or an <img> works, on the public address too
       const picture = req.method === 'GET' && /^\/api\/notes\/pictures\/[^/]+\/[^/]+$/.test(p); // a public release file: an <img> on the What's new page needs no token
-      if (!blob && !LOOPBACK_HOST.test(req.headers.host ?? '')) return fail(res, httpError(403, 'host not allowed'));
+      const host = req.headers.host ?? '';
+      // A request through a proxy, or for another Host, passes only for an allowed login. A blob link on a bare public address (no proxy header) stays open: its hash is its capability.
+      const forwarded = Object.keys(req.headers).some(k => PROXY_HEADER.test(k)), foreign = !LOOPBACK_HOST.test(host), proxied = forwarded || foreign;
+      if (forwarded || (!blob && foreign)) {
+        const why = proxiedRefusal(req);
+        if (why) return fail(res, httpError(403, why));
+      }
       if (p.startsWith('/api/')) {
-        const origin = allowOrigin(req.headers.origin, req.headers.host);
+        const origin = allowOrigin(req.headers.origin, req.headers.host, proxied);
         if (origin) {
           res.setHeader('access-control-allow-origin', origin);
           res.setHeader('vary', 'origin');
