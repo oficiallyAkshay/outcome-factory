@@ -19,6 +19,7 @@ export function parseStream(text) {
     apiError: typeof res.api_error === 'string' ? res.api_error : (res.api_error?.type ?? null), // its typed name ("no_credential", "token_revoked"), when the CLI says one
     sessionId: res.session_id ?? init.session_id ?? null,
     model: init.model ?? null,
+    servers: Array.isArray(init.mcp_servers) ? init.mcp_servers.map(x => ({ name: String(x?.name ?? ''), status: String(x?.status ?? '') })) : [], // the tool servers the session started, and whether each answered
     costUsd: res.total_cost_usd ?? res.cost_usd ?? null,
     turns: res.num_turns ?? null,
     durationMs: res.duration_ms ?? null,
