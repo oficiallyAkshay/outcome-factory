@@ -2973,6 +2973,89 @@
         }
       }
     },
+    "/api/phone": {
+      "get": {
+        "summary": "Whether the phone address is open (Tailscale Serve on the owner's private network), who is allowed, and whether Funnel makes the engine public. Answers 409 with the missing step when Tailscale is not installed or signed out.",
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": {
+            "description": "The state now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["open", "address", "port", "logins", "public", "say"],
+                  "properties": {
+                    "open": { "type": "boolean" },
+                    "address": { "type": ["string", "null"], "description": "The https address, when open." },
+                    "port": { "type": ["integer", "null"], "description": "The https port the entry was made on." },
+                    "logins": { "type": "array", "items": { "type": "string" }, "description": "The logins allowed through the proxy." },
+                    "public": { "type": "boolean", "description": "true when Funnel is on for an entry that reaches the engine." },
+                    "publicPorts": { "type": "array", "items": { "type": "integer" } },
+                    "say": { "type": "array", "items": { "type": "string" }, "description": "The status lines; a public warning comes first." }
+                  }
+                }
+              }
+            }
+          },
+          "409": { "description": "Tailscale is not installed or signed out, or there is no config file." }
+        }
+      }
+    },
+    "/api/phone/on": {
+      "post": {
+        "summary": "Opens the phone address on a https port of its own, writes it to the settings (proxy.origin, proxy.logins, proxy.phone) and allows the login of the person whose Tailscale runs here. Never uses Funnel. Refused from a build session.",
+        "security": [{ "bearer": [] }],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "port": { "type": "integer", "description": "One of 8443, 10000 or 443. With none, the first one that holds no entry and has no Funnel." } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The address now open. The engine reads the proxy setting at start, so it restarts to take it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["address", "port", "login", "restart"],
+                  "properties": { "address": { "type": "string" }, "port": { "type": "integer" }, "login": { "type": "string" }, "restart": { "type": "boolean" } }
+                }
+              }
+            }
+          },
+          "403": { "description": "The call came from a build session." },
+          "409": { "description": "A step is missing (Tailscale not installed or signed out), the port has Funnel open or holds an entry this command did not make, or no port is free." }
+        }
+      }
+    },
+    "/api/phone/off": {
+      "post": {
+        "summary": "Removes only what phone on made: its Serve entry, the origin and the login it added. Other entries are never touched. Refused from a build session.",
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": {
+            "description": "What closed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["closed", "say"],
+                  "properties": { "closed": { "type": "boolean", "description": "false when the address was not on." }, "say": { "type": "string" }, "restart": { "type": "boolean" } }
+                }
+              }
+            }
+          },
+          "403": { "description": "The call came from a build session." }
+        }
+      }
+    },
     "/api/burst/stop": {
       "post": {
         "summary": "The owner's off switch for a burst (outcome-factory burst stop): the open burst closes and every Railway cell stops now, a busy one too. Each stop is confirmed with Railway; a run a cell held goes back to the queue. The burst then stays stopped until POST /api/burst/start.",

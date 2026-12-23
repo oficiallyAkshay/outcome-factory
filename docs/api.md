@@ -51,6 +51,10 @@ The engine adds the token to `index.html` as `<meta name="of-token">`. `EventSou
 
 A private-network proxy such as Tailscale Serve may forward to the engine. Set `"proxy": { "logins": ["person@corp"], "origin": "https://engine.example.net" }` in the config (a boot key). A request through a proxy needs a `Tailscale-User-Login` header that names one of `logins` (compared without case), the login the private network vouches for: Tailscale Serve sets that header itself and strips the client's own copy. Any other proxied request gets `403`, on the page (so no token is shown) and on every `/api/` path. An empty or missing list allows nobody. A request that carries `Tailscale-Funnel-Request`, the mark of a public request through Tailscale Funnel (which sets no login header), is always refused, whoever it names. An allowed request must name the `origin` host (or a local one) as its `Host`. The `origin` is also the one https origin a page may write from: a write from any other origin gets `403`. Requests from this machine, with no proxy header, work as before. `/hooks/` keep their signature.
 
+## Phone address
+
+`GET /api/phone` answers `{ open, address, port, logins, public, publicPorts, say }`: whether the Tailscale Serve address is open, who is allowed, and whether Funnel reaches the engine. `POST /api/phone/on` (optional `{ "port": 8443 }`) opens it on a port of its own, writes `proxy.origin`, `proxy.logins` and `proxy.phone`, and answers `{ address, port, login, restart: true }`; `POST /api/phone/off` removes only what that made and answers `{ closed, say }`. A step that is missing, a port that Funnel has open and a port that holds another entry answer `409` with the reason. A build session gets `403`. See [phone](reference/phone.md).
+
 ## Paging
 
 Lists take `?limit=` (1 to 1000) and `?offset=` (0 or more). The body stays a plain array;

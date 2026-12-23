@@ -14,6 +14,7 @@ One page per command of the `outcome-factory` CLI.
 | [serve](serve.md) | Starts the API on 127.0.0.1 (port from the config, 7420 by default) and the controller loop. |
 | [status](status.md) | Prints the ticket count by stage and what would start next. |
 | [burst](burst.md) | `burst stop` closes the open burst and stops every Railway cell at once: the owner's off switch. `burst start` starts a stopped burst again. |
+| [phone](phone.md) | `phone on` opens the engine's page and API on an https address only your own Tailscale network reaches; `phone off` closes it; `phone status` says who can reach it and whether anything makes it public. |
 | [service](service.md) | Manages the background service: launchd on macOS, systemd on Linux. |
 | [schema](schema.md) | Checks each file against the JSON schemas in `schemas/`. |
 | [runbook](runbook.md) | Checks that every named step, wait, runbook and filed blocker exists and that there are no cycles. |
