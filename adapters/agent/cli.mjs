@@ -17,7 +17,7 @@ import { join, resolve, sep, basename, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
-import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
+import { secretEnv, grantedEnv, opReader, mask } from '../../src/secrets.mjs';
 import { healed } from '../../src/engine-alarm.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
 import { needsEngineBrowser, startedEnv, markUsed } from '../../src/signed-in-browser.mjs';
@@ -105,7 +105,7 @@ export const FOLLOW_MODEL = 'default';
 // scratch: where a run with no repository gets its folder. The engine sets it; it is no config option.
 // secretReader: how a step's 1Password items are read; tests pass a fake.
 // packRun: how the pack filler is run (./pack.mjs); tests pass a fake.
-export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree }), packRun } = {}) {
+export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree }), packRun, grant = [], repoName } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules } = cfg; // pushRules: set by the engine, no config key
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const folderOf = runId => (!wt && scratch && runId ? join(scratch, String(runId).replace(/[^\w.-]+/g, '-')) : null);
@@ -233,7 +233,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     if (away) {
       // The other machine's own login and model defaults serve the step; a model the step names goes with it.
       const model = step.model ?? cfg.models?.[purpose] ?? cfg.model;
-      const text = await remoteCall({ cmd: far.cmd, cwd: away.cwd ?? dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: far.steps, signal, onNote: onAct });
+      const text = await remoteCall({ cmd: far.cmd, cwd: away.cwd ?? dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: far.steps, signal, onNote: onAct, secrets: away.secrets });
       return { text, raw: text };
     }
     const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model, resume, denyServers: set('denyServers') });
@@ -309,12 +309,16 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       if (db && runId) db.recordInputs(runId, step.id ?? '', { runbook: runbook && JSON.stringify(runbook), rules: text, brief: `${ticket.title ?? ''}\n${ticket.body ?? ''}`, lessons: lessons.length ? lessons.join('\n') : null, merges: merged || null, labels: ticket.labels?.join('\n') || null, prompt, lockfile: lockfile(dir) });
       // The 1Password items the step names (src/secrets.mjs), as environment variables; their values are masked in all it writes.
       const secrets = await secretEnv(step.secrets, { vaults: cfg.secretVaults ?? [], reader: secretReader });
+      // The items this repository's steps may read (adapters.agent.repoSecrets): read for this run alone, masked, and the only items a
+      // step on a Railway cell gets. An item of the step's own that the grant lacks keeps the step on this machine, as before.
+      const granted = await grantedEnv(grant, { vaults: cfg.secretVaults ?? [], reader: secretReader, repo: repoName });
+      const ownOnly = (step.secrets ?? []).some(s => !grant.some(g => g.vault === s.vault && g.item === s.item && g.field === s.field && g.env === s.env));
       // A run the engine placed on the other machine (src/place.mjs) sends this step there. A step with 1Password items, or with
       // edits in the worktree that no commit holds, runs here: neither reaches the other machine. So does a step whose limit is
       // longer than the longest job the other machine takes (timeoutMin): there it would be killed with its work half done.
       // A run with no repository works there in the home repository's default branch and pushes nothing (remoteSlots.home).
       const at = far && db && runId ? String(db.kv(`${PLACE}${runId}`) ?? '') : '';
-      const canGo = (at === 'remote' || at.startsWith('burst:')) && !Object.keys(secrets ?? {}).length && limitMs(step) <= far.timeoutMin * 60_000;
+      const canGo = (at === 'remote' || at.startsWith('burst:')) && !ownOnly && limitMs(step) <= far.timeoutMin * 60_000;
       // The rule files the runbook names by their place on this machine (the pins folder): filled here and sent with the job
       // (./pack.mjs). A step whose files cannot be given there is placed here from the start, with no try there first.
       const pack = canGo && namesPins(text) ? await buildPack({ repoUrl: await farGit(dir ?? far.homeDir ?? repo, 'remote', 'get-url', remote ?? 'origin').then(u => String(u).trim(), () => null), extra: far.files ?? [], ...(packRun && { run: packRun }) }) : null;
@@ -352,7 +356,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const unnamed = text => { try { const r = parseResult(text); return r.status === 'done' && !r.noChange && builds(r) && commitOf(r) === undefined; } catch { return false; } };
       if (!away && db && runId) db.kvDelete?.(kept);
       return env(async (vars, account) => {
-        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ...(away && { away }), onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); } catch {} } : undefined };
+        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...granted, ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ...(away && { away: { ...away, ...(Object.keys(granted).length && { secrets: granted }) } }), onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
         // that is gone (another account, a cleaned folder) never starts, and the step starts fresh with the whole prompt.
         // The step on the other machine: a fresh session there each time (its checkout does not outlive the job, so no session is
