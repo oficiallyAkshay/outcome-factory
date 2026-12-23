@@ -1,0 +1,1 @@
+The passed trial of lighter jobs no longer goes stale when other code in the agent adapter changes: its version now hashes only the code that leaves tool servers out, so an update that does not touch that code keeps `trial check jobs` at 1.
