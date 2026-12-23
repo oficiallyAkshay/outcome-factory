@@ -166,8 +166,9 @@ export function roomHere(db, run, { remote, total, localCap = Infinity, reserved
 // May a run placed on the other machine go on there now? The check a new pick has (seats): a remote cell is free (the slots, less
 // the cut of heat: remoteCap) and the other machine is under its guard (held). A run that has no place there is not asked. Live,
 // 2026-12-23: waiting and interrupted runs went back to the other machine without it, '4 of 2 remote'.
-export function roomFar(db, run, { remote, remoteCap = Infinity, held = null }) {
-  if (!remote || SIDE_JOBS.has(run.job) || placeOf(db, run.id) !== 'remote') return true;
+// place: where the run is going now, when its place is not stored yet (a run placed again, as on the burst fallback).
+export function roomFar(db, run, { remote, remoteCap = Infinity, held = null }, place = placeOf(db, run.id)) {
+  if (!remote || SIDE_JOBS.has(run.job) || place !== 'remote') return true;
   return !held && cells(db).remote.length < Math.min(limitOf(db, 'remote', remote.slots), remoteCap);
 }
 
@@ -176,10 +177,13 @@ export function roomFar(db, run, { remote, remoteCap = Infinity, held = null }) 
 // move `go` (false: the move was lost) and counts the run on its cell from then on (cells). Each run asked the count by itself
 // before, and a run that went on was not counted until its job started: the runs of one pass each took the last free cell (live,
 // 2026-12-22: 5 local runs of 3, three within a minute). away: placeRun gave the run a cell on the other machine or a burst cell
-// in this pass, so it asks for none here. False: no local cell is free, or the move was lost; nothing is changed.
-export function goOn(db, run, at, go, away = false) {
+// in this pass, so it asks for none here. place: the place placeRun gave ('remote', 'burst', 'local'); a run given 'remote' is asked
+// roomFar here and its place is stored with the move, so the next run of the pass counts it. False: no local cell is free, no remote
+// cell is free, or the move was lost; nothing is changed.
+export function goOn(db, run, at, go, away = false, place = placeOf(db, run.id)) {
   return db.tx(() => {
-    if ((!away && !roomHere(db, run, at)) || !roomFar(db, run, at) || !go()) return false;
+    if ((!away && !roomHere(db, run, at)) || !roomFar(db, run, at, place) || !go()) return false;
+    if (place === 'remote' && at.remote && !SIDE_JOBS.has(run.job)) db.kv(`${PLACE}${run.id}`, 'remote');
     if (at.remote) db.kv(`${GOES}${run.id}`, db.now());
     return true;
   });

@@ -1,0 +1,1 @@
+A run that loses its Railway cell, and several runs that come back from a wait in one tick, take a remote cell only while one is free: the same check gates every move to a remote cell, and each seat it gives is counted at once.
