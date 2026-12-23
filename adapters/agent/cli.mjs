@@ -11,7 +11,7 @@ import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
 import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
-import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { isDocument } from '../../src/documents.mjs';
@@ -512,6 +512,16 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       });
     },
     dir: ({ run: runId }) => (wt && runId ? wt.path(runId) : folderOf(runId) ?? cwd ?? repo ?? null),
+    // A run that moves to another machine (src/controller.mjs placedAgain): its edits are committed and its branch is pushed to the
+    // run's own branch first. A fault is thrown with its words; the run then stays here.
+    async handOff({ run: runId, ticket }) {
+      if (!wt || !runId || !existsSync(wt.path(runId))) return true; // no worktree: no work only here
+      const dir = wt.path(runId), branch = wt.branch(runId, ticket?.id);
+      await wt.save(runId);
+      if (String(await farGit(dir, 'status', '--porcelain', '--untracked-files=no')).trim()) throw new Error('the edits of the worktree could not be committed');
+      await farSync(dir, branch, { push: true });
+      return true;
+    },
     async finish({ run: runId, done = false, ticket }) {
       if (wt) return wt.close(runId, { done, ticket: ticket?.id });
       const own = folderOf(runId);
