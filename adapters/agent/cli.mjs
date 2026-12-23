@@ -14,6 +14,7 @@ import { markHere } from './here.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS } from './cells.mjs';
 import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
+import { checkRoots, oldHistoryLine } from '../../src/roots.mjs';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
 import { homedir } from 'node:os';
@@ -123,7 +124,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const p = PRESETS[preset];
   if (!p && !cfg.cmd) throw new Error(`unknown agent preset: ${preset}`);
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
-  const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, ...(cfg.linear && { linear: cfg.linear }), ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}) }) : null;
+  const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, ...(cfg.linear && { linear: cfg.linear }), ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}), ...(cfg.guard?.ownRootBranches && { ownRootBranches: cfg.guard.ownRootBranches }) }) : null;
 
   // Remote slots (./remote.mjs): the settings. The repository's name on the other machine is the last part of its remote's address.
   // A config reload sets them again (setRemote): the next placement and the next step read the new ones.
@@ -140,6 +141,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // worktree follows the commit before it, and the branch on the remote goes back there (only while it still holds that commit).
   async function farSync(dir, branch, { push = false } = {}) {
     const at = remote ?? 'origin';
+    // Nothing of old history goes out from here either (src/roots.mjs): the roots of the head against the remote main's, read now.
+    if (push) {
+      const main = String(base ?? 'HEAD').replace(/^refs\/heads\//, '').replace(new RegExp(`^${at}/`), '');
+      await farGit(dir, 'fetch', '-q', at, `+${main === 'HEAD' ? 'HEAD' : `refs/heads/${main}`}:refs/remotes/${at}/${main}`).catch(e => { throw Object.assign(new Error(`push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`), { kind: 'refused' }); });
+      await checkRoots((...a) => farGit(dir, ...a), { branch, commit: 'HEAD', main: `refs/remotes/${at}/${main}`, own: pushRules?.ownRootBranches });
+    }
     let tip = String(await farGit(dir, 'ls-remote', at, `refs/heads/${branch}`)).split(/\s/)[0] || null;
     // The branch follows its copy on the remote (-u, --set-upstream-to): a job runner may ask that the branch it is given is pushed.
     if (!tip) { if (push) await farGit(dir, 'push', '-q', '-u', at, `HEAD:refs/heads/${branch}`); return; }
@@ -286,7 +293,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       if ((runbook?.id ?? runbook) === 'review' && cfg.models?.review) step = { ...step, model: cfg.models.review };
       if (step.purpose === 'check') step = { ...step, model: step.model ?? (outputs?.due?.stronger ? cfg.models?.judge : cfg.models?.check ?? (spec.cmd === 'claude' ? CHECK_MODEL : undefined)) };
       else if (follows || step.session) step = { ...step, model: step.model ?? cfg.models?.build ?? cfg.model ?? (spec.cmd === 'claude' ? FOLLOW_MODEL : undefined) };
-      const dir = wt && runId ? await wt.open(runId, ticket?.id) : undefined;
+      const dir = wt && runId ? await wt.open(runId, ticket?.id, async moved => { const text = oldHistoryLine(moved), key = `old-history:${runId}`; db?.addEntry?.({ ticket: ticket.id, kind: 'note', key, body: { text } }); }) : undefined;
       const words = repo && cfg.words ? await cfg.words(pushRules?.repo) : [];
       // The agent may push; the guard screens what it sends and keeps it to its ticket's branches, and reads each commit for the same
       // words as it is made. Only this session's git sees it.
@@ -547,6 +554,13 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       });
     },
     dir: ({ run: runId }) => (wt && runId ? wt.path(runId) : folderOf(runId) ?? cwd ?? repo ?? null),
+    // A push was refused for old history: the run's worktree goes, and every branch of the old history leaves refs/heads and refs/remotes,
+    // so the next try of the run starts from the remote main (worktree.mjs open). Returns the names moved.
+    async restartFromMain({ run: runId, ticket }) {
+      if (!wt) return [];
+      await wt.close(runId, { ticket: ticket?.id });
+      return wt.retire();
+    },
     // A run that moves to another machine (src/controller.mjs placedAgain): its edits are committed and its branch is pushed to the
     // run's own branch first. A fault is thrown with its words; the run then stays here.
     async handOff({ run: runId, ticket }) {

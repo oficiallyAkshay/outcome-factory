@@ -1,4 +1,5 @@
 import { resolve as resolvePath, join } from 'node:path';
+import { oldHistoryLine } from './roots.mjs';
 import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
@@ -137,7 +138,7 @@ export function builtins(adapters, rules = {}) {
     // A branch whose merge would change nothing (main already holds the work) is not pushed: no pull request, the build ends done.
     // Unless the owner had its stopped lines taken out (OSS-3502): then main holds none of it, and the ticket stops, not done.
     // The same holds when the agent itself says it changed nothing after the lines were taken out: that check comes first.
-    'github.push': async ({ db, ticket, outputs, step }) => {
+    'github.push': async ({ db, run, ticket, outputs, step }) => {
       const none = () => {
         if (db && takenOut(db, ticket.id)) throw Object.assign(new Error('the change was taken out: the owner had the outbound screen take out its stopped lines, and no change is left. Main does not hold the work, so the ticket is not done.'), { kind: 'fatal', class: 'owner' });
         return NO_CHANGE;
@@ -145,7 +146,16 @@ export function builtins(adapters, rules = {}) {
       if (noPr(outputs)) return none();
       const a = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), base: step.base, cwd: step.cwd, ticket: ticket.id };
       if ((await hub(ticket).changed?.(a)) === false) return none();
-      return hub(ticket).push(a);
+      try { return await hub(ticket).push(a); }
+      catch (e) {
+        // A branch of old history is never pushed. The clone's old branches leave refs/heads and refs/remotes, the next try starts from the
+        // remote main, and the ticket gets one plain line. The owner is asked nothing.
+        if (!e?.oldHistory) throw e;
+        const moved = await adapters.agent?.restartFromMain?.({ run, ticket }).catch(() => []) ?? [];
+        const text = oldHistoryLine(moved);
+        db.addEntry({ ticket: ticket.id, kind: 'note', key: `old-history:${run}`, body: { text } });
+        throw Object.assign(new Error(`${e.message}. ${text}`), { kind: 'transient' });
+      }
     },
     'github.pr.open': async ({ db, run, key = '', ticket, outputs, step }) => {
       if (noPr(outputs)) return NO_CHANGE;

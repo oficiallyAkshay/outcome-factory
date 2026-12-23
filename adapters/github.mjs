@@ -1,5 +1,6 @@
 // The GitHub adapter, through git and the gh CLI. Every gh call passes a shared rate guard first, so many jobs on one
 // token back off together.
+import { checkRoots, ownRoot } from '../src/roots.mjs';
 import { exec } from './exec.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { logArgs, diffSplitter } from '../src/screen.mjs';
@@ -187,7 +188,7 @@ const PASSED_RUN = new Set(['success', 'neutral', 'skipped']);
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
-export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, directPaths, readToken, mergeToken, onNote } = {}) {
+export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, directPaths, ownRootBranches, readToken, mergeToken, onNote } = {}) {
   // onNote(text): told once, for this adapter, when the merge token is refused for access and the login goes on in its place.
   let noted = false;
   // readToken: a lender (one for the process, src/engine.mjs) or the config's { lend, report }.
@@ -453,10 +454,14 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       // A branch that does not build on the remote's default branch (cut from a clone with other history) is never pushed.
       const b = bare(baseName ?? 'HEAD', remote);
       try { await fetchBase(b, dir, remote); } catch (e) { throw pushError(e, branch); }
-      try { await git('merge-base', '--is-ancestor', `refs/remotes/${remote}/${b}`, ours); }
-      catch (e) {
-        if (e?.code !== 1) throw pushError(e, branch);
-        throw Object.assign(new Error(`push of ${branch} refused: it does not build on ${remote}/${b}, so nothing was pushed; make the branch again from the current ${remote}/${b}`), { kind: 'refused' });
+      // Its root commits are read against the remote main's, fresh: a branch of old history is never pushed (src/roots.mjs).
+      await checkRoots(git, { branch, commit: ours, main: `refs/remotes/${remote}/${b}`, own: ownRootBranches });
+      if (!ownRoot(branch, ownRootBranches)) {
+        try { await git('merge-base', '--is-ancestor', `refs/remotes/${remote}/${b}`, ours); }
+        catch (e) {
+          if (e?.code !== 1) throw pushError(e, branch);
+          throw Object.assign(new Error(`push of ${branch} refused: it does not build on ${remote}/${b}, so nothing was pushed; make the branch again from the current ${remote}/${b}`), { kind: 'refused' });
+        }
       }
       try { await git('push', `--force-with-lease=${ref}:${theirs ?? ''}`, remote, `${ours}:${ref}`); }
       catch (e) { throw pushError(e, branch); }
