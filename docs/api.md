@@ -589,6 +589,38 @@ Claim-to-done is `ended - started` of runs that ended `done`, newest first: the 
 
 `tracker_limit` (Linear): `{ until, remaining, calls }`. `until` is the end of the tracker's rate limit, or `null` when none holds; `calls` lists the tracker calls of the last hour by kind (`issues`, `issueUpdate`, ...), most first. While a limit holds, the board shows one line with its end and the kind that used the most calls.
 
+## Throughput
+
+`GET /api/throughput` gives every figure the Home page needs in one read, so a phone on a mobile network reads the board's tickets and run history no more. It is under 50 KB on a board of 5,000 tickets and answers in under 200 ms. The queue is played forward in the scheduler's own order (Urgent first, then the lane's rank, the outcome's turn and the ticket's rank), with each place's slots, the machine total and the blockers. Each ticket takes the measured slot hours of its job, so every hour is an estimate that moves as work finishes. The answer is kept with the board and built again when the board changes.
+
+```json
+{
+  "at": 1766400000000,
+  "paused": false,
+  "rates": { "days": 7, "hours": { "build": 0.34, "review": 0.23 }, "unitsPerHour": 0.57,
+             "measured": { "build": false, "review": false, "units": false }, "tickets": { "build": 0, "review": 0 }, "agentHours": 0 },
+  "streams": [
+    { "id": "main", "slots": 2, "used": 1, "off": false, "n": 12, "work": 4.1, "hours": 2.4,
+      "run": [[0, 1.2], [1.9, 2.4]],
+      "waits": [{ "from": 1.2, "to": 1.9, "after": "web" }],
+      "add": 0.8, "holds": [{ "from": "web", "work": 0.7, "hours": 0.8 }] }
+  ],
+  "factory": {
+    "hours": 2.4, "add": 0.9, "work": 4.1, "freed": 1.0, "n": 12, "open": 30, "held": 14, "queued": 9.3,
+    "parked": { "n": 3, "hours": 1.0 }, "heldBy": { "owner step": 0.6, "ring": 0.7 },
+    "pace": { "added": 1.2, "done": 1.0, "addedN": 70, "doneN": 60, "hours": 24, "ratio": 1.2 },
+    "units": { "points": [[0, 180]], "refills": [{ "at": 30, "add": 80 }], "uses": 40, "out": null, "hours": 168, "perHour": 0.57 },
+    "credit": { "points": [[0, 300]], "refills": [{ "at": 100, "add": 200 }], "expires": [{ "at": 172, "lost": 60, "told": true }], "day": 4.2, "hours": 720 }
+  }
+}
+```
+
+For each work stream (a paused one, `off`, shows what it would run on its own slots): `slots` and `used` (slots in use now); `run`, its stretches of work as `[from, to]` in hours from now with no answer from you; `waits`, each pause between two stretches with `after`, the work stream it waits for (`null` when the pause is its own order); `add`, the hours your answers add; and `holds`, the work stream of each question that holds some of its work, with the agent-hours it holds and the hours of `add` they cause. For the factory: `hours` without you, `add` (the hours your answers add), `queued` agent-hours of open work, `parked` (work of a paused work stream), `heldBy` (agent-hours held for good, by reason: `paused`, `stopped`, `not ready`, `owner step`, `ring` for a ring of tickets that wait on each other), and `pace`, the agent-hours added each hour against those done each hour over the last 24 hours (above 1, work arrives faster than it is finished). A finished ticket counts at the end of its last run, not at its `updated`, which also moves when it is edited later.
+
+`rates` are measured on the last 7 days of finished work: a run counts as slot hours from its start to its end, cut at 2 hours, so a run that only waited is not work. The usage units per agent-hour stay at the fixed 0.57 (`measured.units` is `false`): the engine keeps no history of the units a run used. A job with fewer than 5 finished tickets in the window keeps its fixed rate (`measured` says which). `units` and `credit` are `null` when `GET /api/meters` has no such source. `units.points` and `credit.points` are `[hour, left]` every 6 and 24 hours. `credit.expires` lists each grant that expires with money left; `told` is `true` when the source gave the day (`expiresAt` of the key), `false` when the engine counted it (a grant lasts 33 days).
+
+The stream sends `throughput` (`{ change }`) after every change that moves the board, and after a config reload: read `GET /api/throughput` again on it.
+
 ## Meters
 
 `GET /api/meters` reads the machine the engine runs on. This machine's figures are at most about a second old; nothing runs on a timer.
@@ -606,6 +638,8 @@ Claim-to-done is `ended - started` of runs that ended `done`, newest first: the 
   "remote": { "host": { "cores": 10 }, "cpu": { "busy": 40 }, "load": { "one": 3.2 }, "memory": { "total": 17179869184, "free": 8589934592 } }
 }
 ```
+
+A credit key may also give `expiresAt` (when the grant in hand ends, a date or a time in ms): `GET /api/throughput` uses it for the day that grant expires, and counts 33 days from the grant when it is not given.
 
 `thermal` comes from the load guard unless the config names a source. `units`, `credit` and `remote` are present only with a source under `meters` in the config (see the template README); until the first answer they say `{ "reading": true }`, and a source that cannot be read says `{ "error": "..." }` in a fixed sentence. A source's period is `everySec` (units 120 s, credit 600 s, thermal 10 s, remote 15 s). `remote` is the machine that takes remote slots: its source prints `{ "cores": 10, "load": 3.2, "busy": 40, "memory": { "total": 0, "free": 0 } }` (`busy` is optional). It can add `name` (what you call that machine, up to 24 characters), `disk` (`{ "total": 0, "free": 0 }`), `thermal` (`"hot"` or `"cool"`), `load5` and `load15`. Nothing else it prints is shown. With `"stream": true` a source's command stays running and prints one reading per line, and the newest line is the value: use it for `remote` to see a new figure each second. It starts with the first reader and stops 30 seconds after the last. `procs` lists the five programs using the most processor and memory, by name only.
 
@@ -664,7 +698,7 @@ message holds the full list. A row the list no longer has sends `board`. A recon
 restart, and the moment the change turns on send `reset`: read the whole list again.
 Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
 config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload
-`/api/config`, `/api/lanes` and `/api/stats` on `config`. It is not replayed after a gap; a client that reconnects reloads them.
+`/api/config`, `/api/lanes` and `/api/stats` on `config`; `GET /api/throughput` also on `throughput`. It is not replayed after a gap; a client that reconnects reloads them.
 An accepted `PUT` or `DELETE` on `/api/streams/:id/layout/:kind/:item` sends `layout` (`{ change, stream }`, its `id:` a new number
 from the same counter, with no `board` signal): reload `GET /api/streams/:stream/layout`. A refused write sends none. It is not
 replayed after a gap; a client that reconnects reloads the layout it shows.
