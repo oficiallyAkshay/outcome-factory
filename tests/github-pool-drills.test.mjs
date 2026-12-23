@@ -27,6 +27,10 @@ function drill({ login = 'ok', read = 'ok', merge = 'ok' } = {}) {
     }
     if (st[token] === 'limited') throw new Error('gh exited 1: API rate limit exceeded');
     if (st[token] === 'noaccess' && token !== 'login') throw new Error('gh exited 1: Resource not accessible by integration (mergePullRequest)');
+    if (args[0] === 'api' && /^repos\/o\/r\/pulls\/\d+$/.test(args[1])) return JSON.stringify({ title: 'T', state: 'open', merged: false, mergeable: true, mergeable_state: 'clean', changed_files: 1, head: { ref: 'b', sha: 'abc', repo: { full_name: 'o/r' } }, base: { ref: 'main', repo: { full_name: 'o/r' } } });
+    if (args[0] === 'api' && /^repos\/o\/r\/pulls\/\d+\/files/.test(args[1])) return '[]';
+    if (args[0] === 'api' && /check-runs/.test(args[1])) return JSON.stringify({ check_runs: [{ name: 'gate', status: 'completed', conclusion: 'success' }] });
+    if (args[0] === 'api' && /\/status$/.test(args[1])) return JSON.stringify({ statuses: [] });
     if (args[0] === 'pr' && args[1] === 'view' && args.includes('mergeStateStatus')) return JSON.stringify({ mergeStateStatus: 'CLEAN' });
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ title: 'T', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', changedFiles: 1, files: [], statusCheckRollup: green, mergeable: 'MERGEABLE' });
     if (args[0] === 'api' && /^repos\/o\/r$/.test(args[1])) return JSON.stringify({ allow_squash_merge: true, allow_merge_commit: false, allow_rebase_merge: false });
@@ -39,22 +43,23 @@ function drill({ login = 'ok', read = 'ok', merge = 'ok' } = {}) {
 const by = (calls, part) => calls.filter(c => c.line.includes(part) && !c.line.includes('rate_limit')).map(c => c.token);
 const real = (calls, token) => calls.filter(c => c.token === token && !c.line.includes('rate_limit'));
 
-test('drill 1: every call of the login answers "rate limit": reads and the merge go with the apps, the login-only steps wait and then go on', async () => {
+test('drill 1: every call of the login answers "rate limit": reads, the update and the merge go with the apps; the one login-only step (the repository merge settings) waits and then goes on', async () => {
   const d = drill({ login: 'limited' });
-  // The REST read goes with the read app.
   await d.g.strayOnBase('a', 'b');
-  assert.deepEqual(by(d.calls, 'compare/a...b'), ['read']);
-  // A pull request read is login-only (GraphQL): it waits, with the login making no call but the budget read.
-  await assert.rejects(d.g.pr(7), e => e.rateLimited && e.retryAt > Date.parse('2026-12-23T10:00:00Z'));
-  await assert.rejects(d.g.merge(7, { method: 'squash' }), e => e.rateLimited);
-  assert.equal(real(d.calls, 'login').length, 0, 'while limited the login makes no call but its budget read');
-  // The limit passes: the same work goes on.
-  d.st.login = 'ok'; d.advance(11 * 60_000);
-  assert.equal(await d.g.merge(7, { method: 'squash' }), 'merged');
+  assert.ok(await d.g.pr(7));
   await d.g.updateBranch(7);
+  assert.equal(await d.g.merge(7, { method: 'squash' }), 'merged');
+  assert.deepEqual(by(d.calls, 'compare/a...b'), ['read']);
+  assert.ok(by(d.calls, 'pulls/7').includes('read') && !by(d.calls, 'pulls/7').includes('login'));
+  assert.deepEqual(by(d.calls, 'update-branch'), ['merge']);
   assert.deepEqual(by(d.calls, 'pr merge 7'), ['merge']);
-  assert.deepEqual(by(d.calls, 'pr update-branch'), ['merge']);
-  assert.ok(by(d.calls, 'pr view').every(x => x === 'login'), 'the pull request reads are the login-only step');
+  assert.deepEqual(real(d.calls, 'login').filter(c => c.line.startsWith('gh')), [], 'the login makes no gh call while limited');
+  // The login-only step: with no merge method given, the repository's merge settings are read with the login. It waits.
+  await assert.rejects(d.g.merge(7), e => e.rateLimited && e.retryAt > Date.parse('2026-12-23T10:00:00Z'));
+  assert.deepEqual(real(d.calls, 'login').filter(c => c.line.startsWith('gh')), [], 'it waits without calling');
+  d.st.login = 'ok'; d.advance(11 * 60_000);
+  assert.equal(await d.g.merge(7), 'merged');
+  assert.deepEqual(d.calls.filter(c => c.line === 'gh api repos/o/r').map(c => c.token), ['login'], 'the settings read is the login\'s');
 });
 
 test('drill 2: the read apps and the merge app answer "rate limit": the same work goes on with the login', async () => {
@@ -64,7 +69,7 @@ test('drill 2: the read apps and the merge app answer "rate limit": the same wor
   await d.g.updateBranch(7);
   assert.equal(await d.g.merge(7, { method: 'squash' }), 'merged');
   assert.deepEqual(by(d.calls, 'pr merge 7'), ['login']);
-  assert.deepEqual(by(d.calls, 'pr update-branch'), ['login']);
+  assert.deepEqual(by(d.calls, 'update-branch'), ['login']);
   assert.deepEqual(by(d.calls, 'compare/a...b'), ['login']);
   assert.equal(d.notes.length, 0, 'a limit is no lack of access: the board is told nothing');
 });
