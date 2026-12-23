@@ -67,6 +67,13 @@ export function proofFaults(proof, { machines, repos } = {}) {
   return out;
 }
 
+// A judged-text source is read by an agent, so its target is "yes": a number is read by code from a typed source (owner, 2026-12-23: no
+// agent reads a line that code can read). The rule reads the proof's shape, never its words. One sentence, or null.
+export function judgedTargetFault(proof) {
+  if (proof?.source?.type !== 'judged-text' || proof.target === 'yes') return null;
+  return `a judged-text source takes the target "yes"; a number target is read by code from a typed source: ${Object.keys(SOURCES).filter(t => t !== 'judged-text').join(', ')}`;
+}
+
 function target(t, bad) {
   if (t === 'yes') return;
   if (!isObj(t)) return bad('target', 'not "yes" or { comparison, number, unit }');
