@@ -44,7 +44,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # Full history: Spillproof tells the commits a pull request adds from the base's by walking back to it, and a shallow
+      # checkout makes the head look like a root commit, so it would screen every file in the tree as new.
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       # The private word list is the repository secret OF_LEAK_WORDS (comma-separated), so the scan names nothing private.
