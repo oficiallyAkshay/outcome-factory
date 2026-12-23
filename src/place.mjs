@@ -130,8 +130,8 @@ export function seats(db, { remote, total, held = null, caps = {}, longestOf = (
     return where;
   };
   // only(ticket): it can run nowhere but here, on no cell of the other machine and on no Railway cell.
-  const only = (ticket, longestMs = longestOf(ticket)) => !far(ticket, longestMs) && !burstOk(db, ticket, remote, longestMs);
-  return Object.assign(seat, { far, only, wanted: 0, localSlots: free.local });
+  const only = (ticket, longestMs = longestOf(ticket)) => !far(ticket, longestMs) && !(free.burst > 0 && burstOk(db, ticket, remote, longestMs));
+  return Object.assign(seat, { far, only, wanted: 0, localSlots: free.local, own: used.local.map(x => x.id) });
 }
 
 // The place of one run, asked alone: seats() for a single ticket.
