@@ -124,3 +124,29 @@ test('the-app-sees-an-urgent-ticket', async () => {
   const spec = JSON.parse(readFileSync(new URL('../docs/openapi.json', import.meta.url), 'utf8'));
   assert.equal(spec.components.schemas.Ticket.properties.priority?.type, 'integer', 'the API contract names the field');
 });
+
+test('a-build-inside-an-urgent-outcome-is-picked-before-a-higher-ranked-build', () => {
+  const db = open(':memory:', { now: clock() });
+  const lane = layoutOf([{ id: 'all', catchAll: true, slots: 1 }], 0, []);
+  goal(db, 'U-1'); kid(db, 'U-2', 'U-1', { rank: 9 });
+  goal(db, 'V-1', { priority: 1 }); kid(db, 'V-2', 'V-1', { rank: 0 });
+  assert.deepEqual(ids(plan(db, lane)), ['V-2@all']);
+});
+
+test('a-build-inside-an-outcome-that-blocks-an-urgent-ticket-is-picked-first', () => {
+  const db = open(':memory:', { now: clock() });
+  const lane = layoutOf([{ id: 'all', catchAll: true, slots: 1 }], 0, []);
+  goal(db, 'U-1'); kid(db, 'U-2', 'U-1', { rank: 9 });
+  goal(db, 'W-1'); kid(db, 'W-2', 'W-1', { rank: 0 });
+  goal(db, 'X-1'); kid(db, 'X-2', 'X-1', { priority: 1, blockers: ['W-1'] });
+  assert.deepEqual(ids(plan(db, lane)), ['W-2@all']);
+});
+
+test('one-urgent-child-does-not-make-its-sibling-tickets-urgent', () => {
+  const db = open(':memory:', { now: clock() });
+  const lane = layoutOf([{ id: 'all', catchAll: true, slots: 2 }], 0, []);
+  goal(db, 'U-1'); kid(db, 'U-2', 'U-1', { rank: 9 });
+  goal(db, 'Y-1'); kid(db, 'Y-2', 'Y-1', { rank: 0 }); kid(db, 'Y-3', 'Y-1', { priority: 1, blockers: ['Y-4'] }); kid(db, 'Y-4', 'Y-1');
+  // Y-4 holds the Urgent Y-3 and goes first; Y-2 is only a sibling, so U-2 (the usual order) takes the second slot.
+  assert.deepEqual(ids(plan(db, lane)), ['Y-4@all', 'U-2@all']);
+});

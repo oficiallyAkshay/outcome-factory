@@ -173,3 +173,33 @@ test('a stuck report names the kind of step that was running, a job step by its 
     'an agent step is named by its kind only (its id is the user\'s own); a job step by the engine function it runs');
   for (const p of got) assert.doesNotThrow(() => buildEvent('engine_fault', Object.fromEntries(Object.entries(p).filter(([k]) => k in ALLOWLIST.events.engine_fault.fields)), { installId: ID, version: '0.3.0', os: '22.13.0' }));
 });
+
+test('a step that started the limit many times and is done is no loop: the run moved on', async () => {
+  const t = 1_800_000_000_000;
+  const { faults, events } = launch({ now: () => t });
+  const steps = state => [{ id: 'build', state, attempts: THRESHOLDS.loop.repeats, at: t }];
+  const db = open(':memory:', { now: () => t });
+  const view = state => Object.assign(Object.create(db), { runsIn: () => [{ id: 'r1', state: 'running', started: t }], runSteps: () => steps(state) });
+  await faults.watch(view('done'), { lanes: LANES, slots: 0, paused: true });
+  assert.equal(events().length, 0, 'a done step reports nothing');
+  await faults.watch(view('running'), { lanes: LANES, slots: 0, paused: true });
+  assert.deepEqual(events().map(e => e.properties.kind), ['loop'], 'the same count on an open step is a loop');
+});
+
+test('a tracker rate-limit wait is no connect fault, however many calls in a row it holds', () => {
+  const { faults, events } = launch({ now: () => 10 ** 9 });
+  const e = Object.assign(ours('adapters/tracker/core.mjs', 133, 'limited'), { retryAt: 10 ** 9 + 60_000, tracker: 'linear', message: 'linear: rate limit, retry at 2026-12-22T00:00:00.000Z' });
+  assert.equal(faults.connect('linear', 99, e), null);
+  assert.equal(events().length, 0);
+});
+
+test('an uncaught report names the class and the Node code of the error from fixed lists, never its message', async () => {
+  const { faults, events } = launch();
+  const e = Object.assign(ours('src/api.mjs', 135, 'send'), { name: 'Error', code: 'ERR_STREAM_WRITE_AFTER_END' });
+  await faults.uncaught(e);
+  await faults.uncaught(Object.assign(ours('src/api.mjs', 136, 'send'), { name: 'WeirdError', code: 'E_PRIVATE' }));
+  await faults.uncaught(ours('src/api.mjs', 137, 'send'));
+  const got = events().map(x => [x.properties.error_name, x.properties.error_code]);
+  assert.deepEqual(got, [['error', 'err_stream_write_after_end'], ['other', 'other'], ['error', undefined]]);
+  assert.ok(!JSON.stringify(events()).includes(MESSAGE));
+});

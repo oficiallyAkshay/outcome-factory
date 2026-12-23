@@ -14,7 +14,7 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
 
 // The agent says where each of its steps runs, as the real adapter reads it (adapters/agent/cli.mjs): the run's place at that time.
 // `breaks`: what the merge wait throws the first time it reads each ticket's pull request.
-function rig(breaks) {
+function rig(breaks, github) {
   let t = 1000;
   const db = open(':memory:', { now: () => ++t });
   const ran = [], told = [], blocks = new Map(), broke = new Set(), logs = [];
@@ -30,14 +30,14 @@ function rig(breaks) {
     broke.add(ticket.id);
     throw Object.assign(new Error('the branch conflicts with main'), breaks);
   } };
-  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: total }], slots: total, runbooks: { build }, adapters: { agent }, code: {}, waits, rules: {}, minFreeGb: 0, disk: () => 1e12, log: l => logs.push(l) });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: total }], slots: total, runbooks: { build }, adapters: { agent, ...(github && { github }) }, code: {}, waits, rules: {}, minFreeGb: 0, disk: () => 1e12, log: l => logs.push(l) });
   const cellsNow = () => { const v = cellView(db, { remote, total }); return { local: v.local.filter(Boolean).map(c => c.ticket), remote: v.remote.filter(Boolean).map(c => c.ticket) }; };
   return { db, ctl, ran, told, blocks, logs, cellsNow };
 }
 const T = (id, repo) => ({ id, source: 'test', title: id, job: 'build', intent: 'open', repo });
 
-test('a build sent back to rebase runs on this machine while the other machine has free cells, and waits for a local cell', async () => {
-  const w = rig({ conflict: true });
+test('a build sent back to rebase (a repository that allows rebase merges only) runs on this machine while the other machine has free cells, and waits for a local cell', async () => {
+  const w = rig({ conflict: true }, { rebaseOnly: async () => true });
   w.db.upsertTicket(T('L-1', 'other')); // a repository the other machine does not take: it holds the one local cell
   w.db.upsertTicket(T('R-1', 'x'));
   await w.ctl.tick();
@@ -62,6 +62,26 @@ test('a build sent back to rebase runs on this machine while the other machine h
   await w.ctl.settle();
 });
 
+test('a conflict with main is settled by a merge of main: no rewrite mark, so the build runs on the other machine while this machine has 0 free local cells', async () => {
+  const w = rig({ conflict: true });
+  w.db.upsertTicket(T('L-1', 'other')); // holds the one local cell for the whole test
+  w.db.upsertTicket(T('R-1', 'x'));
+  await w.ctl.tick();
+  assert.ok(await until(() => w.db.runsIn('waiting').some(r => r.ticket === 'R-1')), 'the conflict sends the build back');
+  const run = w.db.runsOf('R-1')[0].id;
+  assert.equal(rewriteDue(w.db, 'R-1'), false, 'the instruction carries no rewrites');
+  assert.equal(w.db.entries('R-1', 'instruction').some(e => e.body.rewrites), false);
+  assert.equal(w.db.kv(`${PLACE}${run}`), 'remote', 'the run keeps its place');
+  assert.deepEqual(w.cellsNow().local, ['L-1']);
+  await w.ctl.tick();
+  assert.ok(await until(() => w.db.run(run).state === 'done'), w.logs.join('\n'));
+  assert.deepEqual(w.ran.filter(l => l.startsWith('R-1')), ['R-1 there', 'R-1 there'], 'both builds ran on the other machine');
+  assert.ok(w.told.some(i => /merge origin\/main into this branch.*never a rebase and never a force push/.test(i)), w.told.join('\n'));
+  assert.ok(!w.told.some(i => /rebase this branch on origin\/main/.test(i)));
+  w.blocks.get('L-1')();
+  await w.ctl.settle();
+});
+
 test('a build sent back for failed checks does not rewrite its branch: it keeps its place on the other machine', async () => {
   const w = rig({ checksFailed: true });
   w.db.upsertTicket(T('R-1', 'x'));
@@ -81,7 +101,7 @@ test('a new run of a ticket whose rebase instruction no build has taken is place
   const db = open(':memory:');
   db.upsertTicket(T('R-1', 'x'));
   assert.equal(placeRun(db, db.ticket('R-1'), { remote, total }), 'remote');
-  db.addEntry({ ticket: 'R-1', kind: 'instruction', key: 'redo:R-1#1:build/merged:1', body: { text: 'Fetch origin, rebase this branch on origin/main.', conflict: true, rewrites: true } });
+  db.addEntry({ ticket: 'R-1', kind: 'instruction', key: 'redo:R-1#1:build/merged:1', body: { text: 'Fetch origin, rebase this branch on origin/main.', conflict: true, rewrites: true, rebase: true } });
   assert.equal(placeRun(db, db.ticket('R-1'), { remote, total }), 'local');
   db.addEntry({ ticket: 'R-1', kind: 'instruction', key: 'g:redo:R-1#1:build/merged:1', body: { given: 'redo:R-1#1:build/merged:1', run: 'R-1#2', step: 'build/make' } });
   assert.equal(placeRun(db, db.ticket('R-1'), { remote, total }), 'remote');

@@ -69,7 +69,7 @@ test('push sends the run branch, not the HEAD of the checkout it runs in', async
   const { github } = await import('../adapters/github.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'of-push-'));
   const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
-  git(dir, 'init', '-q', '--bare', 'remote.git');
+  git(dir, 'init', '-q', '--bare', '-b', 'main', 'remote.git');
   const repo = join(dir, 'repo');
   git(dir, 'clone', '-q', join(dir, 'remote.git'), 'repo');
   git(repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'base');
@@ -155,7 +155,7 @@ test('a merge conflict sends the run back to its build step with a rebase instru
   for (let i = 0; i < 3 && db.ticket('C-1').stage !== 'done'; i++) { await c.tick(); await c.settle(); }
   assert.equal(db.ticket('C-1').stage, 'done');
   assert.equal(made, 2);
-  assert.match(seen.join(' '), /rebase this branch on origin\/main/);
+  assert.match(seen.join(' '), /merge origin\/main into this branch/);
 });
 
 test('failed checks send the run back to its build step with the failing checks named, then it finishes', async () => {

@@ -19,7 +19,7 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
 import { stillRuns, LOOK_BACK } from './look-again.mjs';
 
 export const GO = Object.freeze({ go: true });
@@ -200,18 +200,28 @@ async function cutFinding(c) {
 }
 
 // An agent whose ticket says no repository change says `noChange`: nothing is pushed and no pull request opens. A branch
-// that does hold commits goes back to it once, then fails, so such a change never goes out.
+// that holds commits of its own is a finished build: "this run added nothing" while commits of an earlier try wait on it. The
+// answer drops noChange and the newest commit of the branch is its commit. It runs early, so every check after it judges the
+// whole branch.
+async function noChangeCommits(c) {
+  const later = pushAfter(c);
+  if (!(doneAgent(c) && c.out.noChange === true && !!later)) return GO;
+  const ticket = nowTicket(c);
+  if (await branchMoved(c.adapters, ticket, c.out, later) !== true) return GO;
+  const hub = c.adapters.githubFor?.(ticket) ?? c.adapters.github;
+  const branch = later.branch ?? c.out.branch ?? branchFor(c.ticket.id, c.adapters.agent?.branchPrefix);
+  const tip = await Promise.resolve(hub?.tip?.({ branch, cwd: later.cwd })).catch(() => null);
+  const { noChange: _n, ...kept } = c.out;
+  c.out = typeof tip === 'string' && tip ? { ...kept, commit: tip } : kept;
+  return GO;
+}
+
+// A noChange answer on a branch with no commit of its own: no pull request, as before.
 async function noChange(c) {
   const later = pushAfter(c);
   c.untouched = false;
   if (!(doneAgent(c) && c.out.noChange === true && !!later)) return GO;
-  const moved = await branchMoved(c.adapters, nowTicket(c), c.out, later);
-  if (moved === true) {
-    const mine = await hold(c);
-    return back(`no-change:${c.at}`, `You ended with "noChange": true, and your branch holds commits. If the ticket says no repository change, take your commits back (reset the branch to where it started, keep your report uncommitted) and end the same way. If the change is wanted, leave out "noChange".${mine?.word ?? ''}`,
-      { extra: mine?.extra, otherwise: fatal('the agent said noChange and its branch holds commits; nothing is pushed', { shape: true }) });
-  }
-  c.untouched = moved === false;
+  c.untouched = (await branchMoved(c.adapters, nowTicket(c), c.out, later)) === false;
   const { noChange: _, ...rest } = c.out;
   c.out = rest; // set again after the output is cut to its cap
   return GO;
@@ -324,6 +334,16 @@ function pickedOnce(c) {
   return GO;
 }
 
+// A finding the owner is asked about has the four parts of a question (src/build-findings.mjs, questionFaults). One that lacks a part,
+// or holds a path or code in its title or problem, goes back once and is not shown to him; a second list with the fault fails.
+function questionShape(c) {
+  if (!doneAgent(c) || c.before || c.had || !c.found.length) return GO;
+  const audit = c.runbook.id === 'audit';
+  const bad = c.found.filter(f => needsOwner(f) || audit).map(f => [f, needsOwner(f) ? questionFaults(f) : questionFaults({ ...f, ...(f.question ? {} : { question: '?' }) }).filter(x => /hold a file path/.test(x))]).filter(([, x]) => x.length);
+  if (!bad.length) return GO;
+  return back(`question-shape:${c.at}`, QUESTION_BACK(bad), { otherwise: fatal(`a question for the owner lacks a part: ${bad.map(([f]) => f.key).join(', ')}`, { shape: true }) });
+}
+
 // Findings the owner picks from: no picture of code reaches him (src/pictures.mjs, dropCode), and one in doubt, a thing with no
 // picture or a change with no before and after goes back with the pictures asked for.
 async function pickPictures(c) {
@@ -359,14 +379,16 @@ async function askPick(c) {
 async function buildFindings(c) {
   if (c.had || c.pick || !c.found.length || c.step.kind !== 'agent' || !(gateFailed(c.out) || c.found.some(needsOwner))) return GO;
   const dir = c.found.some(f => f.image || f.images?.length) ? await c.dirOf() : null;
-  const { asked, filed } = await askBuildFindings(c.db, c.adapters, c.rules, nowTicket(c), dropCode(c.found).list.map(f => pictured(c.db, dir, f)));
+  // The audit runbook files its own fixes: of its findings only those that are the owner's call are asked here, never one filed twice.
+  const own = c.runbook.id === 'audit' ? c.found.filter(needsOwner) : c.found;
+  const { asked, filed } = await askBuildFindings(c.db, c.adapters, c.rules, nowTicket(c), dropCode(own).list.map(f => pictured(c.db, dir, f)));
   if (c.out && typeof c.out === 'object') c.out = { ...c.out, ...(asked.length ? { asked } : {}), ...(filed.length ? { filed } : {}) };
   return GO;
 }
 
-export const END_CHECKS = [news, proof, notMerged, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneFile,
-  capOut, pickedOnce, pickPictures, askPick, buildFindings];
+  capOut, pickedOnce, questionShape, pickPictures, askPick, buildFindings];
 
 // Walk the list in order. The answer: { again } (a send-back was made: the agent runs again), { fail: error }, { end: result },
 // or { done } with the step's output in c.out.

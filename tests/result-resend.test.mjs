@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cliAgent, RESULT_RESENDS } from '../adapters/agent/cli.mjs';
-import { isShapeFault } from '../adapters/agent/result.mjs';
+import { isShapeFault, parseResult } from '../adapters/agent/result.mjs';
 import { open } from '../src/db.mjs';
 import { askFailure } from '../src/failure.mjs';
 
@@ -62,4 +62,15 @@ test('other faults still share one question', async () => {
   await askFailure(db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error, kind: 'fatal' });
   const two = await askFailure(db, { ticket: 'T-2', run: 'T-2#1', sid: 'build/make', error, kind: 'fatal' });
   assert.deepEqual(two.joins, { ticket: 'T-1', round: 1 });
+});
+
+// OSS-4214 (run OSS-4214#1798000443641-23, step build/make) ended on "$.question: expected object, got string" after every resend.
+test('a question given as one text is read as that question, with no resend and no question to the owner', async () => {
+  const line = 'RESULT: {"status":"done","result":"built","question":"Which look do you want?"}';
+  const { a, calls } = agent([line]);
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(calls.length, 1, 'no resend');
+  assert.deepEqual(r.question, { text: 'Which look do you want?' });
+  assert.equal(parseResult('RESULT: {"status":"done","result":"ok","question":"  "}').question, undefined);
+  assert.throws(() => parseResult('RESULT: {"status":"done","question":7}'), /question/);
 });

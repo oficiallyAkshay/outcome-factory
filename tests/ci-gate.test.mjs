@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { SHARDS, legs, macChanged } from '../scripts/gate-legs.mjs';
+import { MAC_SHARDS, SHARDS, legs, macChanged } from '../scripts/gate-legs.mjs';
 
 const dir = fileURLToPath(new URL('../.github/workflows/', import.meta.url));
 const gate = readFileSync(dir + 'gate.yml', 'utf8');
@@ -53,11 +53,11 @@ test('ci-gate: every gate.yml job has a timeout and the token is read-only', () 
 
 // The test legs come from scripts/gate-legs.mjs: the scope job prints them and the test job's matrix reads them.
 const names = (rows) => rows.map((l) => `${l.os} ${l.node} ${l.shard}`);
-const LINUX = ['ubuntu-latest 22 1/3', 'ubuntu-latest 22 2/3', 'ubuntu-latest 22 3/3', 'ubuntu-latest 24 1/3', 'ubuntu-latest 24 2/3', 'ubuntu-latest 24 3/3'];
+const LINUX = [22, 24].flatMap((node) => [1, 2, 3, 4, 5].map((part) => `ubuntu-latest ${node} ${part}/5`));
 
-test('ci-gate: a pull request runs Linux in three shards on both Node versions, and macOS on one only for a platform change; push to main runs macOS on both', () => {
+test('ci-gate: a pull request runs Linux in five shards on both Node versions, and macOS in three on one only for a platform change; push to main runs macOS whole on both', () => {
   assert.deepEqual(names(legs('pull_request', false)), LINUX);
-  assert.deepEqual(names(legs('pull_request', true)), [...LINUX, 'macos-latest 24 1/1']);
+  assert.deepEqual(names(legs('pull_request', true)), [...LINUX, 'macos-latest 24 1/3', 'macos-latest 24 2/3', 'macos-latest 24 3/3']);
   assert.deepEqual(names(legs('push', false)), [...LINUX, 'macos-latest 22 1/1', 'macos-latest 24 1/1']);
 });
 
@@ -76,7 +76,8 @@ test('ci-gate: the test job runs the legs the scope job printed, each in its sha
   assert.match(t, /include: \$\{\{ fromJSON\(needs\.scope\.outputs\.legs\) \}\}/);
   assert.match(t, /run: node scripts\/test\.mjs --shard=\$\{\{ matrix\.shard \}\}/, 'the shared-process runner, one shard a leg');
   assert.doesNotMatch(t, /--test-concurrency/, 'a test file on every core fails the tick budgets measured in wall time');
-  assert.equal(SHARDS, 3);
+  assert.equal(SHARDS, 5);
+  assert.equal(MAC_SHARDS, 3);
 });
 
 test('ci-gate: the gate has no browser lane; the browser scene tests were removed because they added about 2 minutes to each pull request', () => {

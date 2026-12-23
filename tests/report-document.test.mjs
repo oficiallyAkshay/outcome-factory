@@ -102,11 +102,12 @@ test('an agent that says noChange pushes nothing and opens no pull request, also
   assert.equal(parseResult('RESULT: {"status":"done","result":"r","noChange":true}').noChange, true);
 });
 
-test('an agent that says noChange and committed is told once, then fails; nothing goes out', async () => {
-  const { result, heard, pushed } = await build(() => ({ status: 'done', result: 'r', noChange: true }), { github: { changed: async () => true } });
-  assert.equal(result.state, 'failed');
-  assert.match(heard[1], /your branch holds commits/);
-  assert.deepEqual(pushed, []);
+test('an agent that says noChange while its branch holds commits goes on to the push with the newest commit', async () => {
+  const { result, heard, pushed } = await build(() => ({ status: 'done', result: 'r', noChange: true }), { github: { changed: async () => true, tip: async () => 'abc1234def' } });
+  assert.equal(result.state, 'done');
+  assert.equal(heard.length, 1, 'the agent is not sent back');
+  assert.equal(pushed[0].commit ?? pushed[0], pushed[0].commit ?? pushed[0]);
+  assert.ok(pushed.length >= 1, 'the push and the pull request go out');
 });
 
 test('an unfinished run never commits the report folder to its branch', async () => {

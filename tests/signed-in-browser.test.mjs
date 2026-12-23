@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, cpSync, rmSync } from 'node:fs';
+import { mkdtempSync, cpSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkBrowser, browserEnv, browserCause, parseUserDataDir, NO_BROWSER } from '../src/signed-in-browser.mjs';
@@ -54,4 +54,81 @@ test('the shipped agent instructions read the browser reason before other work a
     const md = readFileSync(join(import.meta.dirname, `../template/index/${f}.md`), 'utf8');
     assert.match(md, /Before any other work, read `OF_BROWSER_ERROR`[^\n]*End blocked at once with that reason, word for word, in your question's evidence/, f);
   }
+});
+
+// --- the engine starts the browser itself ---
+import { ensureBrowser, startedEnv, reapBrowser, recordFile, browserArgs } from '../src/signed-in-browser.mjs';
+import { mkdtempSync as mk, existsSync, readFileSync as rd } from 'node:fs';
+const withApp = home => ({ port: 9444, profileDir: `${home}/profile`, app: '/apps/Chrome' });
+// A fake browser: answers on the port once `start` has run, as the folder's own browser.
+function fake(home) {
+  const st = { starts: 0, up: false };
+  const deps = {
+    home, stepMs: 5, waitMs: 2000,
+    fetchImpl: async () => { if (!st.up) throw new Error('refused'); return { ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://x' }) }; },
+    command: async () => ({ processInfo: [{ type: 'browser', id: process.pid }] }),
+    execFile: async () => ({ stdout: `Chrome --user-data-dir=${home}/profile` }),
+    start: (app, args) => { st.starts++; st.args = args; st.app = app; setTimeout(() => { st.up = true; }, 30); return { pid: process.pid }; },
+  };
+  return { st, deps };
+}
+test('with the setting and nothing on the port, a run gets OF_BROWSER_CDP for a browser the engine started on that folder', async () => {
+  const home = mk(join(tmpdir(), 'of-b-')); const { st, deps } = fake(home);
+  try {
+    assert.deepEqual(await startedEnv(withApp(home), deps), { OF_BROWSER_CDP: 'http://127.0.0.1:9444' });
+    assert.equal(st.starts, 1); assert.equal(st.app, '/apps/Chrome');
+    assert.ok(st.args.includes('--headless=new') && st.args.includes(`--user-data-dir=${home}/profile`) && st.args.includes('--remote-debugging-port=9444') && st.args.includes('--remote-debugging-address=127.0.0.1'));
+    assert.equal(browserArgs(withApp(home), home).length, st.args.length);
+    assert.ok(existsSync(recordFile(withApp(home), home)));
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+test('without an app the engine starts nothing', async () => {
+  const home = mk(join(tmpdir(), 'of-b-')); const { st, deps } = fake(home);
+  try {
+    const r = await startedEnv({ port: 9444, profileDir: `${home}/profile` }, deps);
+    assert.match(r.OF_BROWSER_ERROR, /no Chrome answers/); assert.equal(st.starts, 0);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+test('two runs that start together start the browser once', async () => {
+  const home = mk(join(tmpdir(), 'of-b-')); const { st, deps } = fake(home);
+  try {
+    const [a, b] = await Promise.all([ensureBrowser(withApp(home), deps), ensureBrowser(withApp(home), deps)]);
+    assert.equal(a.ok && b.ok, true); assert.equal(st.starts, 1);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+test('the engine ends only a browser it started, once unused, or at once on stop', async () => {
+  const home = mk(join(tmpdir(), 'of-b-')); const { deps } = fake(home); const cfgB = withApp(home); const killed = [];
+  try {
+    // One already running (no record): never ended.
+    deps.start = () => { throw new Error('must not start'); }; deps.fetchImpl = async () => ({ ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://x' }) });
+    assert.equal((await ensureBrowser(cfgB, deps)).ok, true);
+    assert.equal(reapBrowser(cfgB, { home, force: true, kill: p => killed.push(p) }), false); assert.deepEqual(killed, []);
+    // One the engine started: kept while in use, ended when idle or on stop.
+    const file = recordFile(cfgB, home);
+    writeFileSync(file, JSON.stringify({ pid: process.pid, at: 1000, used: 1000 }));
+    assert.equal(reapBrowser(cfgB, { home, now: () => 1000 + 60_000, kill: p => killed.push(p) }), false);
+    assert.equal(reapBrowser(cfgB, { home, now: () => 1000 + 31 * 60_000, kill: p => killed.push(p) }), true);
+    assert.deepEqual(killed, [process.pid]); assert.equal(existsSync(file), false);
+    writeFileSync(file, JSON.stringify({ pid: process.pid, at: 1000, used: 1000 }));
+    assert.equal(reapBrowser(cfgB, { home, force: true, now: () => 1001, kill: p => killed.push(p) }), true);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+test('a browser that does not start is a retried fault with an alarm and asks the owner nothing', async () => {
+  const home = mk(join(tmpdir(), 'of-b-')); const { deps } = fake(home);
+  try {
+    deps.start = () => ({ pid: 2 ** 22 + 12345 }); deps.waitMs = 100; // a process that is not there
+    await assert.rejects(startedEnv(withApp(home), deps), e => e.browserDown === true && e.kind === 'transient' && /did not start/.test(e.message) && !e.question && !e.blocked);
+    assert.equal(existsSync(`${recordFile(withApp(home), home)}.lock`), false);
+    // The runner holds it as a transient step and raises engine:browser.
+    const { kindOf } = await import('../src/runner.mjs');
+    assert.equal(kindOf(Object.assign(new Error('x'), { kind: 'transient', browserDown: true })), 'transient');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+test('a port held by another profile is refused and nothing is started', async () => {
+  const home = mk(join(tmpdir(), 'of-b-')); const { st, deps } = fake(home);
+  try {
+    st.up = true; deps.execFile = async () => ({ stdout: 'Chrome --user-data-dir=/other' });
+    const r = await ensureBrowser(withApp(home), deps);
+    assert.equal(r.ok, false); assert.equal(st.starts, 0);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

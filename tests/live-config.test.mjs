@@ -160,3 +160,17 @@ test('every top-level config section edited on a running engine is applied live 
     assert.deepEqual(await restartAlarms(call), []);
   } finally { await stop(p, x.home, x.work); }
 });
+
+test('a repository marked canary in adapters.repos schedules the canary with no proofCanary key, and an engine with none says it is off', async () => {
+  const off = install(), on = install();
+  on.cfg.adapters.repos.alpha.canary = true;
+  writeFileSync(on.file, JSON.stringify(on.cfg, null, 2));
+  const a = serve(off), b = serve(on);
+  try {
+    await started(off.home, a); await started(on.home, b);
+    await until(() => /proof canary: off \(/.test(a.out));
+    await until(() => /proof canary: scheduled for o\/alpha/.test(b.out));
+    assert.doesNotMatch(a.out, /scheduled for/);
+    assert.doesNotMatch(b.out, /proof canary: off/);
+  } finally { await stop(a, off.home, off.work); await stop(b, on.home, on.work); }
+});

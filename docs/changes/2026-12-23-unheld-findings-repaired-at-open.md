@@ -1,0 +1,1 @@
+A finding marked fixed with no place that holds its fix is repaired when the engine opens its database: a planted fault is dropped, and any other goes back to the watcher to be asked again. The count for "Picked findings fixed" no longer holds such a row.

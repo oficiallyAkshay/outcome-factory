@@ -15,7 +15,7 @@ export const CHANGES = ['jobs', 'light-window', 'sleep', 'watcher', 'changes'];
 export const DAY_MS = 24 * 3600 * 1000;
 
 // The files each change owns, relative to the engine folder. The tickets that build a change list its files here.
-export const OWN_FILES = { jobs: ['adapters/agent/cli.mjs', 'adapters/agent/presets.mjs', 'adapters/agent/stream.mjs', 'src/trial-jobs.mjs'], 'light-window': [], sleep: [], watcher: ['src/job-watcher.mjs'], changes: ['src/held-rows.mjs'] };
+export const OWN_FILES = { jobs: ['adapters/agent/deny.mjs', 'src/trial-jobs.mjs'], 'light-window': [], sleep: [], watcher: ['src/job-watcher.mjs'], changes: ['src/held-rows.mjs'] };
 
 export function known(change) {
   if (!CHANGES.includes(change)) throw new Error(`unknown change "${change}"; the changes are ${CHANGES.join(', ')}`);

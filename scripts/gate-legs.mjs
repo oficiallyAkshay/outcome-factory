@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The test legs of one gate run (.github/workflows/gate.yml, job scope), as the matrix the test job reads.
-// Linux runs the suite in three shards on each Node version. The account has five macOS runners for all its repositories, and a
+// Linux runs the suite in five shards on each Node version. The account has five macOS runners for all its repositories, and a
 // pull request waited up to 31 minutes for one (2026-12-20), so a pull request runs its macOS leg only when it changes a file that
 // reads the platform, the gate or the package. A push to main always runs macOS on both Node versions, so a break that only
 // macOS shows is seen on main.
@@ -9,7 +9,10 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-export const SHARDS = 3;
+export const SHARDS = 5;
+// The macOS leg of a pull request, in one piece, took 10 minutes while every Linux leg ended in 5 (2026-12-23), and the merge turn
+// waits for it. Three of the account's five macOS runners are free for it, as one pull request has the turn at a time.
+export const MAC_SHARDS = 3;
 // A file that holds one of these reads the platform it runs on.
 export const PLATFORM = /darwin|process\.platform|launchctl|osascript|plist/;
 const ALWAYS = new Set(['.github/workflows/gate.yml', 'scripts/gate-legs.mjs', 'package.json']);
@@ -26,13 +29,13 @@ export function macChanged(files, read) {
   });
 }
 
-// The legs as matrix rows. macOS takes no shards: each shard would hold one of the five runners.
+// The legs as matrix rows. On a push to main macOS takes no shards: nothing waits for it, and each shard holds one of the five runners.
 export function legs(event, mac) {
   const out = [];
   for (const node of [22, 24]) for (let part = 1; part <= SHARDS; part++) out.push({ os: 'ubuntu-latest', node, shard: `${part}/${SHARDS}` });
   // The macOS legs are the slowest: a pull request runs macOS on one Node version, a push to main runs both.
   if (event !== 'pull_request') for (const node of [22, 24]) out.push({ os: 'macos-latest', node, shard: '1/1' });
-  else if (mac) out.push({ os: 'macos-latest', node: 24, shard: '1/1' });
+  else if (mac) for (let part = 1; part <= MAC_SHARDS; part++) out.push({ os: 'macos-latest', node: 24, shard: `${part}/${MAC_SHARDS}` });
   return out;
 }
 

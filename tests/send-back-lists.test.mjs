@@ -23,7 +23,7 @@ const listIn = (text, mark) => JSON.parse(text.slice(text.indexOf(mark)).replace
 
 function audit(...turns) {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'A', source: 's', title: 'Audit the page', job: 'audit', intent: 'open' });
+  db.upsertTicket({ id: 'A', source: 's', title: 'Audit the page', labels: ['role:audit-pick'], job: 'audit', intent: 'open' });
   db.startRun({ id: 'A#1', ticket: 'A', job: 'audit' });
   const dir = mkdtempSync(join(tmpdir(), 'lists-'));
   for (const f of ['before.png', 'after.png']) writeFileSync(join(dir, f), `${f} bytes`);
@@ -71,7 +71,7 @@ test('a finding the agent withdraws by name in the second pass is not asked', as
 
 test('an open pick that goes back for its pairs at engine start holds its whole list too', () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'A', source: 's', title: 'Audit', job: 'audit', intent: 'open' });
+  db.upsertTicket({ id: 'A', source: 's', title: 'Audit', labels: ['role:audit-pick'], job: 'audit', intent: 'open' });
   db.startRun({ id: 'A#1', ticket: 'A', job: 'audit' });
   const { visible, ...old } = seenOne({ image: 'a'.repeat(64) });
   const round = ask(db, 'A', pickQuestion([old, ...THIRTEEN.slice(1)]));
@@ -137,7 +137,7 @@ const MANY = Array.from({ length: 12 }, (_, i) => choice(i + 1));
 
 async function build(...questions) {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'A', source: 's', title: 'Look at the page', job: 'build', intent: 'open' });
+  db.upsertTicket({ id: 'A', source: 's', title: 'Look at the page', labels: ['role:audit-pick'], job: 'build', intent: 'open' });
   db.startRun({ id: 'A#1', ticket: 'A', job: 'build' });
   const dir = mkdtempSync(join(tmpdir(), 'lists-'));
   for (let i = 1; i <= 12; i++) writeFileSync(join(dir, `h${i}.png`), `picture ${i}`);

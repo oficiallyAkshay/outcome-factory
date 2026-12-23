@@ -11,7 +11,7 @@ import { cellView, seats } from '../src/place.mjs';
 import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 import { LIMIT } from '../src/burst.mjs';
 
-const LOCAL = 'waits for a free local slot: it cannot go to the other machine now';
+const LOCAL = 'waits: it may run only on this machine, and this machine has no slot';
 const clock = () => { let t = 1000; return () => ++t; };
 const make = { id: 'make', kind: 'code', run: 'make' };
 const build = { id: 'build', steps: [make] };
