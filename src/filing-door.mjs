@@ -25,7 +25,7 @@ export const FATES = ['keep', 'blocks', 'waits'];
 // outcome: an outcome under a build changes the build into an outcome in the tracker (2026-12-23). Returns that outcome's id, or null.
 export function roundOf(db, id, parentJob = 'review') {
   const t = id ? db.ticket(id) : null, up = t?.parent ? db.ticket(t.parent) : null;
-  return t && !isGate(t) && t.job && t.job !== parentJob && up && isOutcome(db, up, parentJob) ? up.id : null;
+  return t && !isGate(t) && !ended(t) && t.job && t.job !== parentJob && up && isOutcome(db, up, parentJob) ? up.id : null;
 }
 // The ids the check reads the plan under, before anything has a tracker id.
 export const PLAN_OUTCOME = 'plan:outcome';

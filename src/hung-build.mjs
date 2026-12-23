@@ -5,6 +5,7 @@
 // holds moves to the round, the outcome above it.
 import { isGate, isOutcome } from './board-facts.mjs';
 import { SIDE_JOBS } from './router.mjs';
+import { applyMove } from './wait-link.mjs';
 
 // The job a ticket goes on with, or null when it is no build under an outcome. t: the incoming ticket data; prior: the stored ticket.
 export function buildJobOf(db, t, prior, { parentJob = 'review', runbooks = {} } = {}) {
@@ -21,11 +22,7 @@ export async function mendHung(db, tracker, id, parentJob = 'review') {
   const t = db.ticket(id), round = t?.parent;
   const held = round ? db.children(id).filter(c => !isGate(c) && c.job === parentJob) : [];
   if (!held.length) return [];
-  if (!tracker?.setParent) throw new Error(`the tracker cannot move ${held.map(c => c.id).join(', ')} under ${round}`);
-  for (const c of held) {
-    await tracker.setParent(c.id, round);
-    db.upsertTicket({ id: c.id, source: c.source, parent: round, ...(c.outcome != null ? { outcome: round } : {}) });
-  }
+  for (const c of held) await applyMove(db, tracker, { id: c.id, to: round, from: id, line: null }, `its fixes were filed under ${id}, a build that goes on as a build`);
   const ids = held.map(c => c.id).join(', ');
   db.addEntry({ ticket: id, kind: 'note', key: `hung-build:${id}:${ids}`, body: { text: `Its fixes are filed: ${ids} moved to ${round}, the outcome above this ticket. This ticket goes on as a build.` } });
   return held.map(c => c.id);
