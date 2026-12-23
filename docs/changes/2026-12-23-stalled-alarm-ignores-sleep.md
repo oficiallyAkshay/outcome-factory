@@ -1,0 +1,1 @@
+The stalled-engine alarm no longer fires when the Mac sleeps or the engine process is blocked. The watch timer and the tick timer both fire at the wake, and the watch counted the whole sleep as a hung tick, so it raised engine:stalled and the next tick cleared it. The clock now restarts at the wake; a tick that really hangs still raises the alarm after the same 10 minutes.
