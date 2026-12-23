@@ -224,6 +224,12 @@ role, kept by the engine and shown in the tracker, and names the Done-when line 
 tickets a session filed, so an engine ticket never fills an empty line. A review files its fix tickets only on an outcome that
 passes the filing check.
 
+Every audit round and audit ticket carries one shape, from `src/audit-shape.mjs`:
+
+> Audit shape: find faults, rank them, and file the fixes grouped by root cause, with a typed proof on every Done-when line. The owner gets no pick of findings. Ask the owner only about money, client data or secrets, a new name or look, a release, or a step only he can do.
+
+`outcome-factory proof shape` lists the open round and audit tickets under a parent "<name> is audited on a schedule" whose text holds an old word (owner picks, his pick, one pick each, findings come to him) or lacks "root cause" or "typed proof", and ends with the count alone. `--fix` rewrites their text to the shape.
+
 An audit whose text rules that the owner gets no pick ("The owner gets no pick for this audit", or a line `Owner review: no`) does
 not carry the `owner-review` role, whatever its role record says. A round filed under it, by a schedule or by the engine, does not
 take the role either, unless its own text asks the owner. Its pull request merges with no question when it names no picture, and

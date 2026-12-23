@@ -3,6 +3,7 @@
 ```bash
 outcome-factory proof audit
 outcome-factory proof scenarios
+outcome-factory proof shape [--fix]
 outcome-factory proof canary --use <repo>
 outcome-factory proof canary --repo <owner/name> [--live [--stream <id>]]
 ```
@@ -20,6 +21,10 @@ It finds these faults:
 Each fault line has four parts, split by tabs: the outcome, the line, the fault and its fix. The last line is the count of faults alone, so a proof can read it: `0` when every proof is clean. The exit code is 0 when the check ran, whatever the count.
 
 The proof check run (`proof-check`, `index/proof-check.md`) is the only reader of a proof. Its first step runs a command proof with a number target that is read on `engine Mac` itself: when the command prints one number (`42` or `42%`), that number is the check-in and no model reads it. So a live limit (free disk, memory, CPU) can be read every few minutes at no model cost. Its why step (`index/proof-why.md`) is the only one that files for a red proof: see the outcome section of the template README.
+
+## proof shape
+
+Reads the open round and audit tickets under every parent whose title says "is audited on a schedule", and prints one line for each ticket that is not in the one audit shape (see [filing](../filing.md)): the ticket, a tab, and what is wrong. The words it flags are fixed in `src/audit-shape.mjs`: "owner picks", "his pick", "picks which", "one pick each", "findings come to him", "ask him which", and a text with no "root cause" or no "typed proof". The last line is the count alone, so a proof can read it: `0` when every ticket has the shape, and two reads of one board give one count. With `--fix` it first rewrites the text of each flagged ticket (it drops the sentences with old words and adds the shape once); the tracker gets the new text on the next tick. It closes nothing and files nothing. A title with old words is named and left as it is.
 
 ## proof scenarios
 

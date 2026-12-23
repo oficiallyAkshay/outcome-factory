@@ -1,0 +1,54 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { AUDIT_SHAPE, shapeFaults, reshape, scheduledAudits, shapeReport, fixShape } from '../src/audit-shape.mjs';
+import { rulesNoPick } from '../src/roles.mjs';
+import { open } from '../src/db.mjs';
+
+const OLD = 'Run the audit.\n\nThe owner picks which findings to fix. Rank them first.\n- [ ] The owner picks one pick each.';
+
+test('the templates carry the one shape word for word', () => {
+  for (const f of ['template/index/audit.md', 'template/index/review.md', 'docs/filing.md']) assert.ok(readFileSync(new URL(`../${f}`, import.meta.url), 'utf8').includes(AUDIT_SHAPE), f);
+  assert.deepEqual(shapeFaults(AUDIT_SHAPE), []);
+  assert.equal(rulesNoPick({ title: 'Sample Audit', body: AUDIT_SHAPE }), true);
+});
+
+test('old words and missing proof words are flagged, and the same text gives the same faults', () => {
+  assert.deepEqual(shapeFaults(OLD), ['owner-picks', 'picks-which', 'one-pick-each', 'no-root-cause', 'no-typed-proof']);
+  assert.deepEqual(shapeFaults(OLD), shapeFaults(OLD));
+  assert.deepEqual(shapeFaults('The owner gets no pick. Group by root cause, typed proof.'), []);
+  assert.deepEqual(shapeFaults('Audit. Root cause. Typed proof.'), []);
+});
+
+test('reshape drops the old sentences, adds the shape once, and is idempotent', () => {
+  const once = reshape(OLD);
+  assert.deepEqual(shapeFaults(once), []);
+  assert.match(once, /Rank them first\./);
+  assert.equal(reshape(once), once);
+});
+
+const board = [
+  { id: 'P', title: 'Parent: Sample is audited on a schedule', intent: 'open' },
+  { id: 'R', parent: 'P', title: 'Sample Audit (Dec 12)', body: OLD, intent: 'open' },
+  { id: 'A', parent: 'R', title: 'Audit the sample repository', body: 'Fix every finding.', intent: 'open' },
+  { id: 'F', parent: 'R', title: 'Sample Fixes (Dec 12)', body: OLD, intent: 'open' },
+  { id: 'D', parent: 'P', title: 'Sample Audit (Dec 5)', body: OLD, intent: 'closed' },
+  { id: 'X', title: 'Other Audit', body: OLD, intent: 'open' },
+];
+
+test('only open rounds and audits under a scheduled parent are read', () => {
+  assert.deepEqual(scheduledAudits(board).map(t => t.id), ['R', 'A']);
+  const r = shapeReport(board);
+  assert.deepEqual(r.lines.at(-1), '2');
+  assert.deepEqual(r.lines, shapeReport(board).lines);
+});
+
+test('proof shape --fix rewrites the flagged tickets and the count is then 0', () => {
+  const db = open(':memory:');
+  for (const t of board) db.upsertTicket({ source: 's', job: 'build', ...t });
+  const r = fixShape(db);
+  assert.deepEqual(r.fixed.sort(), ['A', 'R']);
+  assert.equal(shapeReport(db.tickets()).lines.join('|'), '0');
+  assert.equal(db.ticket('F').body, OLD);
+  db.close();
+});
