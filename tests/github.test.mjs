@@ -767,3 +767,19 @@ test('the GitHub adapter reads a branch\'s tip and every pull request that had i
   const { g } = gh([['git/ref/heads/of/T-1', { object: { sha: 'a1' } }], ['pr list --head of/T-1 --state all', [{ number: 1, state: 'MERGED', headRefOid: 'a1' }]]]);
   assert.deepEqual(await g.branchFacts('of/T-1'), { tip: 'a1', prs: [{ number: 1, state: 'MERGED', head: 'a1' }] });
 });
+
+test('a branch squash merged and then re-run opens no pull request when its merged files read the same as the base', async () => {
+  const { NO_CHANGE } = await import('../adapters/github.mjs');
+  for (const [diffFails, opens] of [[false, false], [true, true]]) {
+    const { g, calls } = gh([
+      ['--state merged', [{ files: [{ path: 'src/a.mjs' }] }]],
+      ['pr list', []],
+      ['git diff --quiet', () => { if (diffFails) throw Object.assign(new Error('git exited 1'), { code: 1 }); return ''; }],
+      ['pr create', 'https://github.com/o/r/pull/9\n'],
+    ], { base: 'main' });
+    const got = await g.openPr({ branch: 'of/T-1', title: 't', body: 'x' });
+    assert.equal(got, opens ? 'https://github.com/o/r/pull/9' : NO_CHANGE);
+    assert.equal(calls.some(c => c.includes('pr create')), opens);
+    assert.ok(calls.some(c => c.includes('git diff --quiet refs/remotes/origin/main refs/heads/of/T-1 -- src/a.mjs')));
+  }
+});
