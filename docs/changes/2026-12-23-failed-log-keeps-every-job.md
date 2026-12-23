@@ -1,0 +1,1 @@
+A build sent back for a failed check now gets the last lines of every failed job, not only the longest one: a long test log no longer pushes a short failed job, such as the note or kind check, out of the log, so the fix round can read why the gate failed.
