@@ -247,9 +247,13 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     limitMs,
     get remoteSlots() { return far; },
     setRemote: r => { far = remoteOf(r); },
+    // A config reload (and PUT /api/config/models) sets the models again: the next call names the new one. A call already made keeps its own.
+    setModels: ({ model, models } = {}) => { cfg = { ...cfg, model, models }; },
     // A code step's own vault read (the PostHog watcher): the same guard as an agent step's `secrets`, and the values are masked.
     secrets: list => secretEnv(list, { vaults: cfg.secretVaults ?? [], reader: secretReader }),
     async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], resume, follows, lessons = [], merges = [], signal }) {
+      // The owner's model for outcome reviews (models.review) goes before the one the review runbook names: it changes with no restart.
+      if ((runbook?.id ?? runbook) === 'review' && cfg.models?.review) step = { ...step, model: cfg.models.review };
       if (step.purpose === 'check') step = { ...step, model: step.model ?? (outputs?.due?.stronger ? cfg.models?.judge : cfg.models?.check ?? (spec.cmd === 'claude' ? CHECK_MODEL : undefined)) };
       else if (follows || step.session) step = { ...step, model: step.model ?? cfg.models?.build ?? cfg.model ?? (spec.cmd === 'claude' ? FOLLOW_MODEL : undefined) };
       const dir = wt && runId ? await wt.open(runId, ticket?.id) : undefined;

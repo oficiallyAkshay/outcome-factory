@@ -226,6 +226,30 @@ export function setSlotCounts(file, body) {
   return { total, remote: far ? remote : 0, local: total - (far ? remote : 0), layout, remoteSlots: far ?? null };
 }
 
+// PUT /api/config/models { build, review, check, judge, plan, interpret, default }: the model of each kind of job
+// (adapters.agent.models; `default` is adapters.agent.model). Only the named ones change; null takes one out. A refused body
+// writes nothing. Answers the models as written.
+export const MODEL_JOBS = ['build', 'review', 'check', 'judge', 'plan', 'interpret'];
+export const modelsOf = agent => ({ ...(agent?.model && { default: agent.model }), ...agent?.models });
+export function setModelChoices(file, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !Object.keys(body).length) throw httpError(400, 'body must name at least one job and its model');
+  const path = resolve(file);
+  const raw = JSON.parse(readFileSync(path, 'utf8'));
+  const agent = raw.adapters?.agent;
+  if (!agent) throw httpError(409, 'the config names no agent (adapters.agent)');
+  const models = { ...agent.models };
+  for (const [job, model] of Object.entries(body)) {
+    if (job !== 'default' && !MODEL_JOBS.includes(job)) throw httpError(400, `unknown job: ${job}; use ${[...MODEL_JOBS, 'default'].join(', ')}`);
+    if (model !== null && !(typeof model === 'string' && model.length <= 100 && /^[A-Za-z0-9][A-Za-z0-9._[\]-]*$/.test(model))) throw httpError(400, `${job} must be a model name, or null`);
+    if (job === 'default') { if (model === null) delete agent.model; else agent.model = model; }
+    else if (model === null) delete models[job]; else models[job] = model;
+  }
+  if (Object.keys(models).length) agent.models = models; else delete agent.models;
+  try { assertValid('config', raw); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
+  writeConfig(path, raw);
+  return agent;
+}
+
 // PUT /api/lanes/order { ids }: the order the app lists the work streams in, every lane id once. Only laneOrder is written, so
 // every field of every lane stays, lanes by label too.
 export function saveLaneOrder(file, body) {
