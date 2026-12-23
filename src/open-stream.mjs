@@ -103,9 +103,10 @@ export async function openStream({ name, stream, github, dir, config, tracker = 
   });
 
   await step('labels', async () => {
-    if (!tracker?.ensureLabels) { todo.push(`Make the labels repo:${name} and stream:${id} in the tracker team: this tracker has no label call.`); return row('labels', 'skipped', 'the tracker keeps no labels the engine can make'); }
-    const r = await tracker.ensureLabels([`repo:${name}`, `stream:${id}`]);
-    row('labels', r.made.length ? 'done' : 'already', r.made.length ? `${r.made.join(', ')} made in team ${r.team}` : `repo:${name} and stream:${id} are in team ${r.team}`);
+    if (!tracker?.makeLabel || !tracker.labels) { todo.push(`Make the labels repo:${name} and stream:${id} in the tracker team: this tracker has no label call.`); return row('labels', 'skipped', 'the tracker keeps no labels the engine can make'); }
+    const { team, labels } = await tracker.labels(), have = new Set(labels.map(l => l.toLowerCase())), made = [];
+    for (const n of [`repo:${name}`, `stream:${id}`].filter(n => !have.has(n.toLowerCase()))) { await tracker.makeLabel(n); made.push(n); }
+    row('labels', made.length ? 'done' : 'already', made.length ? `${made.join(', ')} made in team ${team}` : `repo:${name} and stream:${id} are in team ${team}`);
   });
 
   await step('config', async () => {
