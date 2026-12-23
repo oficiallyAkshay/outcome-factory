@@ -655,6 +655,13 @@ The explain, lane and order that the ticket list adds depend on other tickets, s
 followed by a `board` signal: reload the ticket list on it. So is an `entry` message of kind `question`, `answer` or `finding` (they set a ticket's explain and the hold of every ticket of a repository). A line that a re-read removed sends no message; the `board`
 signal covers it. A `step` message sends no `board` signal and no `ticket` message: a client that shows a ticket's `now`
 updates it from the `step` messages of `now.run` (each carries `label`), and reads `now` again on the next ticket list.
+With the `changes` memory change on (it ships off and turns on only with a passed trial: `outcome-factory trial check changes`), no
+change sends `board`. The engine holds the rows it last sent, as the full ticket list gives them, and after each change (a ticket, run,
+outcome, line or entry, a lane setting or a config reload) it sends a `ticket` message for each row that moved: the ticket the change
+touched and each other ticket whose lane, explain, order or lines it moved. The read of the stored marks every 10 seconds sends the
+rows a clock time moved (a capacity wait that ended, a look that fell due). A window that holds the full list and applies each `ticket`
+message holds the full list. A row the list no longer has sends `board`. A reconnect that missed a change, a number from before a
+restart, and the moment the change turns on send `reset`: read the whole list again.
 Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
 config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload
 `/api/config`, `/api/lanes` and `/api/stats` on `config`. It is not replayed after a gap; a client that reconnects reloads them.

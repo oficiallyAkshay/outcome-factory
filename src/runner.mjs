@@ -11,7 +11,7 @@ import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct } from './choice-rules.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
-import { stayHere, isAway } from '../adapters/agent/cells.mjs';
+import { stayHere, isAway, placeOf } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE } from '../adapters/agent/remote.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
@@ -21,7 +21,7 @@ import { browserCause } from './signed-in-browser.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
 import { keyless } from './stage.mjs';
 import { createHash } from 'node:crypto';
-import { seenAsk, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
+import { seenAsk, seenFaults, hasMock, SEEN_BACK, MAC_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
 import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey, settledMergeKey } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
@@ -483,7 +483,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const files = out.seen === true ? null : await (async () => hub?.changedFiles?.({ branch, base: pushAt.base, cwd: pushAt.cwd }))().catch(() => null);
           const texts = {};
           for (const f of (files ?? []).filter(f => /\.swift$/i.test(f))) texts[f] = await (async () => hub?.fileAt?.({ branch, path: f, cwd: pushAt.cwd }))().catch(() => null);
-          const ask = seenAsk(out, files, f => texts[f] ?? null);
+          const marks = (files ?? []).some(f => /\.swift$/i.test(f)) ? await (async () => hub?.changedLines?.({ branch, base: pushAt.base, cwd: pushAt.cwd }))().catch(() => null) : null;
+          const ask = seenAsk(out, files, f => texts[f] ?? null, marks ? f => marks[f] ?? null : undefined);
           if (ask.why) db.addEntry({ ticket: ticket.id, kind: 'note', key: `seen-why:${at}`, body: { text: `Nothing the owner sees changes: ${ask.why}`, files: ask.files } });
           // A redo in the same run keeps the build's earlier reason that nothing seen changes, for the same files: the reason is
           // given once, like the screenshots (OSS-3995 declined, then a fix for a failed check found the send-back used up).
@@ -493,6 +494,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (ask.ask && !declined) {
             const { lacks, screens } = seenFaults(db, await dirOf(), out, hasMock(db, live));
             if (lacks.length && !gave) {
+              // A Linux cell cannot build or open a Mac app: the step runs again on a Mac (a local cell), from the commits on its branch.
+              if (String(placeOf(db, run) ?? '').startsWith('burst:') && ask.files.some(f => /\.swift$/i.test(f))) {
+                if (refuse(`seen-mac:${at}`, MAC_BACK(lacks, ask.files))) { stayHere(db, run); continue; }
+              }
               if (refuse(`seen-build:${at}`, SEEN_BACK(lacks, ask))) continue;
               return failStep(db, run, sid, Object.assign(new Error(`blocked: the build changes something the owner sees and ended without ${lacks.join(' and ')} after it was sent back once`), { kind: 'fatal', shape: true }), rules.classes);
             }
