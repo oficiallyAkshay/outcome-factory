@@ -21,7 +21,7 @@ import { kindOf, noteGap, noteOf, OUTCOME } from '../scripts/pr-kind.mjs';
 import { mendNote, mendTitle } from '../scripts/plain-note.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
-import { isRepair } from './main-red.mjs';
+import { isRepair, redWhy } from './main-red.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf, rootOf } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
@@ -373,6 +373,12 @@ export function builtins(adapters, rules = {}) {
       if (armed && !checks.pending.length && !checks.failing.length && past(`green:${run}:${head}`, MERGE_GRACE_MINUTES)) {
         try { const said = await hub(ticket).mergeIfReady?.(n, { repair: isRepair(ticket) }); if (said && said !== 'merged') why = said; }
         catch (e) { if (e.kind === 'transient' || e.noRebase) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
+      }
+      // A merge held by a red main says so: since when, and the repair ticket. The engine looks at main once when none is known (src/main-red.mjs).
+      if (Object.values(outputs).includes(MERGE_LATER) && !isRepair(ticket)) {
+        await adapters.lookMain?.(hub(ticket));
+        const red = redWhy(db, hub(ticket).slug);
+        if (red) { why = red; ctx.said = { ...ctx.said, why: red }; }
       }
       if (past(`held:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}` });
       return false;
