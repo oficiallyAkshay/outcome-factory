@@ -18,6 +18,7 @@ import { planWait, applyMove } from './wait-link.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault, isTrackerLimit } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure, sameBrowser } from './failure.mjs';
 import { browserCause } from './signed-in-browser.mjs';
+import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
 import { keyless } from './stage.mjs';
 import { createHash } from 'node:crypto';
@@ -611,6 +612,18 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     db.addEntry({ ticket: ticket.id, kind: 'note', key: `joins:${run}:${sid}:${joins.ticket}:${joins.round}`, body: { text: `The same missing browser stopped ${joins.ticket} (${browser}). This ticket waits on question ${joins.round} there and takes its answer.` } });
     return { state: 'waiting', step: sid, joins };
   }
+  // A question for what his last answer on this ticket already granted, with the named thing unchanged, never goes to him again, however
+  // its words read: the ticket holds, and one fix is filed for the cause (src/ask-cause.mjs).
+  const cause = step.kind === 'agent' ? causeOf(e.question) : null, granted = grantedRound(db, ticket.id, cause);
+  if (granted) {
+    const why = `The owner already answered question ${granted} for this cause and it has not changed: ${cause}. Asking again only runs the ticket again.`;
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: `holds-cause:${run}:${sid}:${granted}`, body: { text: `Held. ${why} Missing: ${cause}.` } });
+    const fix = await fileFix(db, { ticket: ticket.id, run, sid, error: `asked again for ${cause}`, found: { where: 'engine', kind: 'repeat-ask', cause: `${why} Nothing did what his answer asked for. Make the engine do it, or end the run with a reason that names it.` } }, adapters, rules);
+    if (fix) return { state: 'withdrawn', step: sid, on: [fix], by: 'fix' };
+    const at = db.now() + (rules.policy?.recheck ?? DEFAULT_POLICY.recheck);
+    db.setStep(run, sid, 'waiting', { held: cause, error: why, until: time(at) });
+    return { state: 'waiting', step: sid, held: cause, retryAt: at };
+  }
   const { files = [], attachments: kept = [], lost = [], withdrawn, ...q } = e.question;
   const first = step.kind === 'agent' ? choicesHeld() : null;
   if (first && q.choices?.length && q.choices.every(c => first.some(h => labelOf(h) === labelOf(c)))) q.choices = memo.choices = keepHeld(first, q.choices, withdrawnOf({ withdrawn })).list;
@@ -660,6 +673,12 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   // rewrite it asks for is the build's own work, and only this machine lets its push land (src/choice-rules.mjs engineAct).
   const acts = step.kind === 'agent' ? engineActs(q) : [];
   if (acts.length && refuse(`ask-engine-act:${at}`, askEngineAct(q.text, acts), { rewrites: true })) { stayHere(db, run); return AGAIN; }
+  // A choice that names an action (set up, attach, start, turn on) names what does it, or the question is not shown (src/ask-cause.mjs).
+  const idle = step.kind === 'agent' ? unperformed(q) : [];
+  if (idle.length) {
+    if (refuse(`ask-unperformed:${at}:${db.entries(ticket.id, 'question').length}`, askUnperformed(q.text, idle))) return AGAIN;
+    return failStep(db, run, sid, Object.assign(new Error(`the blocked agent offered a choice that names an action nothing performs: ${idle.join(', ')}`), { kind: 'fatal', shape: true }), rules.classes);
+  }
   // One choice for each thing, each with its impact (src/choice-rules.mjs): an agent that bundles them is asked once more.
   const faults = step.kind === 'agent' ? choiceFaults({ ...q, report: documentsOf({ attachments }).length > 0 }, { strict: true }) : [];
   if (faults.length) {
@@ -700,6 +719,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   const long = step.kind === 'agent' ? [...titleFaults(q.text), ...readingFaults(q)] : [];
   if (long.length && refuse(`ask-title:${at}`, `${ASK_TITLE(long)} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
   const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments }, adapters, rules);
+  if (cause) db.kv(causeKey(ticket.id, round), cause);
   db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), ...(browser ? { browser } : {}), until: question(ticket.id, round) });
   return { state: 'waiting', step: sid, asked: round };
 }

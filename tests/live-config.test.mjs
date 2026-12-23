@@ -124,6 +124,7 @@ function edits(work) {
     screen: () => ({ maxDeletions: 500 }),
     classes: () => ['security'],
     cors: () => ['http://localhost:3000'],
+    proxy: () => ({ logins: ['person@corp'] }),
     filing: c => ({ ...c.filing, compound: 'Fix it all' }),
     webhooks: () => ({ fallbackMinutes: 20 }),
     limits: () => ({ resumes: 4 }),

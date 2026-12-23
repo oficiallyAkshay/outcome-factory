@@ -7,7 +7,7 @@ import { basename, join, resolve } from 'node:path';
 import { exec } from '../exec.mjs';
 import { isShortFault } from '../../src/error-kind.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
-import { REPORT_FOLDER } from '../../src/documents.mjs';
+import { RUN_FOLDERS } from '../../src/documents.mjs';
 
 export const BOARD_NAME = 'Outcome Factory', BOARD_EMAIL = 'noreply@outcome-factory.invalid';
 
@@ -69,7 +69,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     const set = String(await run('git', ['-C', path, 'config', '--global', '--path', 'core.excludesFile']).catch(() => '')).trim();
     let theirs = '';
     try { theirs = readFileSync(set || join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'git', 'ignore'), 'utf8'); } catch {}
-    writeFileSync(own, `${theirs}${theirs && !theirs.endsWith('\n') ? '\n' : ''}/.proof/\n/${REPORT_FOLDER}/\n`);
+    writeFileSync(own, `${theirs}${theirs && !theirs.endsWith('\n') ? '\n' : ''}${RUN_FOLDERS.map(f => `/${f}/\n`).join('')}`);
     await run('git', ['-C', path, 'config', '--worktree', 'core.excludesFile', own]);
   }
 
@@ -80,11 +80,11 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     const who = [`user.name=${BOARD_NAME}`, `user.email=${BOARD_EMAIL}`, 'commit.gpgsign=false'];
     const wip = (...a) => run('git', ['-C', path, ...who.flatMap(c => ['-c', c]), ...a]);
     try {
-      // A report for the owner is never committed: it lives with his question, not in the repository.
+      // A run's own folders (.proof, .report) are never committed: it lives with his question, not in the repository.
       // (Staged and then unstaged: an exclude pathspec fails where the repository ignores the folder itself.)
       if (!String(await wip('status', '--porcelain')).trim()) return;
       await wip('add', '-A');
-      await wip('reset', '-q', '--', REPORT_FOLDER);
+      await wip('reset', '-q', '--', ...RUN_FOLDERS);
       if (!String(await wip('diff', '--cached', '--name-only')).trim()) return;
       await wip('commit', '-q', '--no-verify', '-m', 'WIP: work of a run that ended before it finished');
     } catch (e) { throw Object.assign(new Error(`the worktree ${path} was kept: its edits could not be saved (${e?.message ?? e})`), { kind: 'transient' }); }
