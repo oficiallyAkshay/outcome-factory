@@ -1,5 +1,6 @@
 // The GitHub poll: pull requests, CI runs and releases become the same events the webhook door makes (adapters/github.mjs), for an
-// engine no webhook can reach. Only repositories a waiting proof names are read, only the lists its triggers need. Every request is
+// engine no webhook can reach. Only repositories a waiting proof names are read, only the lists its triggers need; and for each
+// repository with a required check, the newest runs of a push, so a red main reaches its repair (src/main-red.mjs). Every request is
 // conditional (ETag): an unchanged list answers 304, which does not count against the hourly allowance. The token is the `gh` one,
 // which the agents share, so the poll slows when the allowance runs low.
 import { exec } from '../adapters/exec.mjs';
@@ -12,6 +13,8 @@ const PATHS = {
   'pr-merged': 'pulls?state=closed&sort=updated&direction=desc&per_page=30',
   'ci-finished': 'actions/runs?status=completed&per_page=50',
   'release-published': 'releases?per_page=10',
+  // The runs a merge started, on any branch: main-red.mjs keeps those at the tip of main. One page: only the newest result counts.
+  'main-checked': 'actions/runs?event=push&status=completed&per_page=50',
 };
 
 // Each list's items as events. A list also says what can emit one (`seen`): no release at all, or the workflows that ran lately.
@@ -19,6 +22,7 @@ const READ = {
   'pr-merged': (body, repo, ticket) => body.filter(p => p.merged_at).map(p => prEvent(repo, p, ticket)),
   'ci-finished': (body, repo, ticket) => (body.workflow_runs ?? []).map(r => runEvent(repo, r, ticket)),
   'release-published': (body, repo) => body.filter(r => !r.draft && r.published_at).map(r => releaseEvent(repo, r)),
+  'main-checked': (body, repo, ticket) => (body.workflow_runs ?? []).map(r => runEvent(repo, r, ticket)),
 };
 const SEEN = {
   'ci-finished': body => [...new Set((body.workflow_runs ?? []).flatMap(r => workflowNames(r)))],
@@ -83,7 +87,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
     const body = await res.json();
     let found = READ[event](body, repo, ticket);
     // Follow the next page while the oldest item read is still newer than `since`, so an outage longer than one page covers loses nothing.
-    let page = body, pages = 1, more = nextOf(res);
+    let page = body, pages = 1, more = event === 'main-checked' ? null : nextOf(res);
     while (more && ITEMS(event, page).length && Math.min(...ITEMS(event, page).map(STAMP[event])) >= kept.since) {
       if (pages >= MAX_PAGES) { log(`github poll stopped at ${MAX_PAGES} pages for ${repo} (${event}): older events may be missing`); break; }
       const more1 = await fetch(more, { signal: AbortSignal.timeout(20_000), headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory' } });
@@ -100,14 +104,18 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
     return added;
   }
 
-  // One pass over every list a waiting proof needs. Returns the number of events added; throws the first list's failure after the rest.
+  // The list of each repository with a required check, from an hour before the first read, so a main that is red already is seen.
+  const mains = () => [...new Set(Object.values(repos() ?? {}).filter(r => r?.github && r.requiredCheck).map(r => `${r.github} main-checked`))]
+    .map(id => [id, JSON.parse(db.kv(`ghpoll:${id}`) ?? 'null')?.since ?? now() - 3_600_000]);
+
+  // One pass over every list a waiting proof or a required check needs. Returns the number of events added; throws the first list's failure after the rest.
   return {
     async pass() {
       keepRepoNames(db, Object.fromEntries(Object.entries(repos() ?? {}).filter(([, r]) => r?.github).map(([k, r]) => [k, r.github])));
       beat++;
       if (now() < until || (low && beat % SLOW_EVERY)) return 0;
       let added = 0, failed = null;
-      for (const [id, since] of watched(db)) {
+      for (const [id, since] of [...watched(db), ...mains()]) {
         if (now() < until) break;
         try { added += await list(id, since); } catch (e) { failed ??= e; }
       }
