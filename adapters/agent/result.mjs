@@ -27,15 +27,28 @@ function parseObject(body) {
   }
 }
 
+// A later RESULT that names no lines and no tickets ("Review already given ...") never replaces an earlier one that names some
+// (OSS-4236: the second line lost a review's four tickets).
+const names = r => ['lines', 'tickets'].some(k => Array.isArray(r[k]) && r[k].length);
+
 export function parseResult(text) {
   const lines = String(text).split('\n');
-  const at = lines.findLastIndex(l => /^\s*RESULT:/.test(l));
-  if (at < 0) throw new Error('agent gave no RESULT line');
+  const ats = lines.flatMap((l, i) => /^\s*RESULT:/.test(l) ? [i] : []);
+  if (!ats.length) throw new Error('agent gave no RESULT line');
+  let got = readAt(lines, ats.at(-1), lines.length);
+  if (!names(got)) for (const i of ats.slice(0, -1).reverse()) {
+    let earlier; try { earlier = readAt(lines, i, ats[ats.indexOf(i) + 1]); } catch { continue; }
+    if (names(earlier)) { got = earlier; break; }
+  }
+  return got;
+}
+
+function readAt(lines, at, end) {
   const body = lines[at].replace(/^\s*RESULT:\s*/, '').trim();
   if (!body.startsWith('{')) return { status: 'done', result: body };
   // A long object (a done report) that the agent broke over several lines, or with a raw line break inside a string, is read with
   // the lines after it (OSS-1625 and OSS-1722 asked the owner for this, 2026-12-11).
-  const rest = [body, ...lines.slice(at + 1)].join('\n').trim();
+  const rest = [body, ...lines.slice(at + 1, end)].join('\n').trim();
   const r = parseObject(body) ?? parseObject(rest) ?? parseObject(rest.replace(/\r?\n/g, '\\n')) ?? parseObject(rest.replace(/\r?\n/g, ' '));
   if (r === undefined) throw new Error(`RESULT line starts with { but is not valid JSON: ${body.slice(0, 200)}`);
   const kept = Object.fromEntries(Object.entries(r).filter(([k]) => k in SCHEMAS.result.properties));

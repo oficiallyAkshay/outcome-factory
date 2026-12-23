@@ -1,0 +1,70 @@
+// With the local slots at 0, a run that began here and goes back into work moved nowhere and waited for ever. It is now placed again
+// by the rule a new pick has (the other machine, then a Railway cell); its work is saved on its branch first, and a failed save keeps
+// it here with words on the board. A ticket that must run on this Mac stays, and the board says that no local slot is set.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { remoteOf, PLACE, HERE } from '../adapters/agent/remote.mjs';
+
+const clock = () => { let t = 1000; return () => ++t; };
+const T = id => ({ id, source: 'test', job: 'build', repo: 'x' });
+const make = { id: 'make', kind: 'code', run: 'make' };
+const push = { id: 'push', kind: 'code', run: 'push' };
+const build = { id: 'build', steps: [make, push] };
+const remote = remoteOf({ cmd: ['runner'], slots: 2, repos: ['x'] }), total = 2; // 2 remote cells, 0 local cells
+
+function rig(db, handOff) {
+  const pushes = [], logs = [], saved = [];
+  const code = { make: () => ({ ok: true }), push: ctx => { pushes.push(ctx.ticket.id); return { ok: true }; } };
+  const agent = { remoteSlots: remote, handOff: async ({ run }) => { saved.push(run); return handOff(run); } };
+  const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: total }], slots: total, runbooks: { build }, code, adapters: { agent }, log: l => logs.push(l) });
+  const waiting = id => {
+    db.upsertTicket(T(id));
+    assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: build }));
+    const r = `${id}#1`;
+    db.setStep(r, 'build/make', 'done', { status: 'done' });
+    db.setStep(r, 'build/push', 'waiting', { retryAt: db.now() + 5, tries: 0, faults: 1, kind: 'transient', error: 'cannot lock ref', until: { kind: 'time', at: db.now() + 5 } });
+    assert.ok(db.moveRun(r, ['running'], 'waiting'));
+    for (let i = 0; i < 20; i++) db.now();
+    return r;
+  };
+  return { ctl, pushes, logs, saved, waiting };
+}
+const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise(r => setTimeout(r, 10)); } return false; };
+
+test('with no local slot a run placed here and sent back to work goes on on another machine, its work saved first', async () => {
+  const db = open(':memory:', { now: clock() });
+  const w = rig(db, () => true);
+  const r = w.waiting('a1');
+  await w.ctl.tick();
+  assert.deepEqual(w.saved, [r], 'its work was saved on its branch before the move');
+  assert.equal(db.kv(`${PLACE}${r}`), 'remote');
+  assert.ok(await until(() => w.pushes.includes('a1')), 'the run went on');
+  assert.ok(w.logs.some(l => l.startsWith(`${r} has no local cell: its work is on its branch and it goes remote`)), w.logs.join('\n'));
+  await w.ctl.settle();
+});
+
+test('a failed save keeps the run here, and the board says why', async () => {
+  const db = open(':memory:', { now: clock() });
+  const w = rig(db, () => { throw new Error('push refused: the branch is protected'); });
+  const r = w.waiting('b1');
+  await w.ctl.tick();
+  assert.equal(db.run(r).state, 'waiting');
+  assert.equal(db.kv(`${PLACE}${r}`), null);
+  const said = db.alarms().find(a => a.key === `handoff:${r}`);
+  assert.ok(said && /could not be saved/.test(said.text) && /push refused/.test(said.text), JSON.stringify(db.alarms()));
+  assert.equal(said.ticket, 'b1');
+});
+
+test('a ticket marked for this Mac stays, and the board says it waits for a local slot and that none is set', async () => {
+  const db = open(':memory:', { now: clock() });
+  const w = rig(db, () => true);
+  const r = w.waiting('c1');
+  db.kv(`${HERE}c1`, 'its job runner refused the step');
+  await w.ctl.tick();
+  assert.equal(db.run(r).state, 'waiting');
+  assert.deepEqual(w.saved, [], 'nothing was moved or saved');
+  const said = db.alarms().find(a => a.key === `nolocal:${r}`);
+  assert.ok(said && /waits for a local slot/.test(said.text) && /must run on this Mac/.test(said.text) && /no local slot is set \(0 of 0\)/.test(said.text), JSON.stringify(db.alarms()));
+});
