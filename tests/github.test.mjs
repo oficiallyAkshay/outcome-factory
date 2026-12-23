@@ -266,6 +266,22 @@ test('a check of an older run that a newer run of the same workflow replaced is 
   assert.deepEqual((await pr([check('FAILURE', '1/job/7'), { ...check('SUCCESS', '2/job/8'), workflowName: 'mac' }])).checks.failing, ['gate']);
 });
 
+test('a rerun of a lower-numbered run that is still live speaks for its workflow, not the cancelled newer run (replay of a stopped run)', async () => {
+  const c = (run, name, conclusion, startedAt, status = 'COMPLETED') => ({ __typename: 'CheckRun', name, workflowName: 'gate', status, conclusion, startedAt, detailsUrl: `https://x/runs/${run}/job/${name.length}` });
+  // The live shape: run 2 (the higher number) was cancelled by run 1 and its aggregate failed; run 1 was rerun and still runs.
+  const rollup = [
+    c(1, 'scope', 'SUCCESS', '2026-12-23T09:24:05Z'), c(2, 'scope', 'SUCCESS', '2026-12-23T09:21:50Z'),
+    c(2, 'test 1/5', 'CANCELLED', '2026-12-23T09:22:07Z'), c(1, 'test 1/5', '', '2026-12-23T09:24:15Z', 'IN_PROGRESS'),
+    c(2, 'gate', 'FAILURE', '2026-12-23T09:23:54Z'),
+    { __typename: 'StatusContext', context: 'public-scan', state: 'SUCCESS', startedAt: '2026-12-23T09:23:26Z' },
+  ];
+  const checks = (await gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]]).g.pr(3)).checks;
+  assert.deepEqual(checks, { failing: [], pending: ['test 1/5'], cancelled: [] });
+  // The older-numbered run finished green: the pull request is green.
+  const done = rollup.map(x => x.workflowName && x.detailsUrl.includes('/runs/1/') ? { ...x, status: 'COMPLETED', conclusion: 'SUCCESS' } : x);
+  assert.deepEqual((await gh([['pr view', { state: 'OPEN', statusCheckRollup: done }]]).g.pr(3)).checks, { failing: [], pending: [], cancelled: [] });
+});
+
 test('the github.pr.merged wait sends failed checks back for a fix once every check has finished', async () => {
   const w = (failing, pending = []) => builtins({ github: fakeHub({ pr: async () => view({ checks: { failing, pending, cancelled: [] } }) }) }).waits['github.pr.merged'](ctx());
   assert.equal(await w(['gate'], ['shard 2']), false);

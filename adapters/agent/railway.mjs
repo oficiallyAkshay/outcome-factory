@@ -404,7 +404,8 @@ async function cellPass(db, burst, { api, say, upMs }) {
   // Which cells run an older commit. older: a newer image is good (a cell came up on it) and a file of the upload differs, so the
   // cell takes no new run. behind: main (the last good commit when main's build failed) differs from it, so it is replaced once idle.
   const same = new Map(), differs = async (a, b) => {
-    if (!a || !b || a === b) return false;
+    if (!b || a === b) return false;
+    if (!a) return true; // no recorded commit: the cell started before cells recorded one, so it runs an older job service
     if (!same.has(`${a} ${b}`)) same.set(`${a} ${b}`, await api.changed(a, b).catch(() => false));
     return same.get(`${a} ${b}`);
   };
