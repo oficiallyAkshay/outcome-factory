@@ -1,0 +1,1 @@
+`trial run jobs` runs one real job of each kind with the board's denied tool servers left out, and records the memory of the engine before and after each. The trial record names each job kind and each tool server that answered. On a pass the guard switches the lighter jobs on.
