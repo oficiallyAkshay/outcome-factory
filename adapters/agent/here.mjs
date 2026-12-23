@@ -77,21 +77,21 @@ export function markHere(db, id, why, kind = kindOfText(why), { thing, step } = 
   db.kv(`${HERETRY}${id}`, JSON.stringify({ sig, n: prev?.sig === sig ? prev.n + 1 : 1 }));
 }
 
-// What took the mark of this ticket away, or null when nothing did. An old mark with only text has no baseline: every part that has a
+// What took the mark of this ticket away, or null when nothing did. An old mark with only text has no baseline: only a new engine or runner ends it, and a day never does. Parts that have a
 // value now counts as changed once. A day passing counts only until the same cause was marked twice at the same versions.
 export function liftReason(db, id) {
   const text = db.kv(`${HERE}${id}`);
   if (text === null) return null;
   const meta = metaOf(db, id), kind = meta?.kind ?? kindOfText(text), now = versionsOf(db);
   if (!meta && kind === 'mac') return null;
-  const differs = (base, cur) => cur !== null && cur !== undefined && base !== cur;
+  const differs = (base, cur) => cur !== null && cur !== undefined && cur !== '[]' && base !== cur; // an empty list is nothing the cells have
   let try_ = null; try { try_ = JSON.parse(db.kv(`${HERETRY}${id}`) ?? 'null'); } catch {}
   for (const trigger of TRIGGERS[kind] ?? TRIGGERS.other) {
-    if (trigger === 'day') { if (!meta || (db.now() - meta.at >= DAY && (try_?.n ?? 1) < 2)) return 'day'; }
+    if (trigger === 'day') { if (meta && (db.now() - meta.at >= DAY && (try_?.n ?? 1) < 2)) return 'day'; }
     else if (trigger === 'step') { if (meta && differs(meta.step, stepOf(db, id))) return 'step'; }
     else if (trigger === 'text') { if (meta && differs(meta.text, ticketText(db, id))) return 'text'; }
     else if (trigger === 'answers') { if (meta && answersOf(db, id) > (meta.answers ?? 0)) return 'answers'; }
-    else if (differs(meta?.[trigger], now[trigger])) return trigger;
+    else if (differs(meta?.[trigger], now[trigger]) && (meta || trigger === 'engine' || trigger === 'runner')) return trigger; // a text-only mark has no baseline for the repositories or the cells' tools: only a new engine or runner ends it
   }
   return null;
 }
