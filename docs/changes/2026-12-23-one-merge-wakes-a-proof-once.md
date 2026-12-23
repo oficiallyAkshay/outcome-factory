@@ -1,0 +1,1 @@
+One merge now wakes a proof once. The engine's own record of a merge no longer counts as a merge for a proof, so a proof is not checked a second time, and paid for again, when that record lands after GitHub's.
