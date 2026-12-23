@@ -34,6 +34,7 @@ refuses a `ticket.upsert` for a new ticket with `409` (`not_in_tracker`), stores
 the door that files work in the tracker. `POST /api/goals` files the outcome in the tracker first and answers with the
 tracker's id; when the tracker cannot be reached it answers `502` with the reason and stores nothing, and the same key
 sent again later files the goal once. A goal's `stream` names the work stream it is filed in. With the local board alone, both work as before. A reopen is a restart: when the tracker moves
+`POST /api/tickets/:id/restart` also takes a done ticket back to work when its body holds a `note` saying what is missing (409 without it).
 a closed or cancelled ticket to an open state, or a restart lifts a stop, the run that ended before it no longer
 makes the ticket `done` or `stopped`.
 
