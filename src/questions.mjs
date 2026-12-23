@@ -97,7 +97,7 @@ export function titled(q) {
 // quoted: the engine wrote the question and its text quotes other words (an error, a title); `choiceFaults` does not read it.
 // reports: the raw reports under a watch question (src/watch.mjs), kept apart from its body so the app can fold them away.
 // A pick, screen, approval or round-cap question is the engine's own too. Any other must give one choice for each thing.
-export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, commands = null, watch = null, missed = null, status = null, change = null, reports = null, class: cls, classes }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, undoable = false, needsOwner = false, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, commands = null, watch = null, missed = null, status = null, change = null, reports = null, class: cls, classes }) {
   const detail = typeof body === 'string' ? body.replace(/\r/g, '').trim().slice(0, QUESTION_CHARS) : '';
   const cmds = commandsOf({ commands });
   if (cmds.length) text = plainTitle(text, cmds);
@@ -126,7 +126,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
     attachments = versioned(db, ticket, attachments, change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
-    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
+    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, ...(undoable === true ? { undoable: true } : {}), ...(needsOwner === true ? { needsOwner: true } : {}), evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
     db.refreshStage(ticket);
     return round;
   });
@@ -168,9 +168,13 @@ function followsOf(db, ticket) {
 export function settleChoice(q = {}, classes) {
   if (classOf(q.class, classes) !== 'other') return null;
   if (q.picks || q.screen || q.approval || q.cap || q.watch || q.missed || q.status || commandsOf(q).length || documentsOf(q).length) return null;
+  const said = String(q.suggestion ?? '').trim();
+  // With no choices the suggestion is the one call: it is taken only when the run marked it (the question's own `undoable`, and not
+  // `needsOwner`). The run is sent back once before that, to mark it or to give choices (src/runner.mjs).
+  if (!(q.choices ?? []).length)
+    return said && q.undoable === true && q.needsOwner !== true && !engineAct(said) ? { choice: said.slice(0, 500), why: 'It is the suggestion, and the run marked it as needing nothing from the owner and as undoable.' } : null;
   const ok = (q.choices ?? []).filter(c => c && typeof c === 'object' && c.label && c.undoable === true && c.needsOwner !== true && !engineAct(c));
   if (!ok.length) return null;
-  const said = String(q.suggestion ?? '').trim();
   const named = ok.find(c => c.label.toLowerCase() === said.toLowerCase());
   return named ? { choice: named.label, why: 'It is the suggestion, it needs nothing from the owner, and it can be undone.' }
     : { choice: ok[0].label, why: `The suggestion${said ? ` (${said.slice(0, 200)})` : ''} needs the owner or cannot be undone; this is the first choice that needs nothing from the owner and can be undone.` };

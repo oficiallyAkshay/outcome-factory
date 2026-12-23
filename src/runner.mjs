@@ -75,6 +75,11 @@ export const kindOf = classify;
 
 export const backoff = (n, base = DEFAULT_POLICY.stepBackoff, max = DEFAULT_POLICY.stepBackoffMax) => capped(n, base, max);
 
+// The one send-back of a class other question with no choices (live, 2026-12-22: one reached the owner with its own answer as its suggestion).
+export const OTHER_BARE = 'Your question has class other and no choices, so the engine did not show it to the owner. Take your own suggestion if it is right: do the work, record the call and why in your result, and end done. '
+  + 'Else end blocked again with "choices", each {"label","description"} with "undoable": true when it can be undone and "needsOwner": true when it needs the owner. '
+  + 'If you ask again with no choices, mark the suggestion itself with "undoable" and "needsOwner": the engine takes it only when it is undoable and needs nothing from the owner; else the owner is asked.';
+
 // A saved output that lost its shape to the cap: a later step never reads it as whole.
 export const isCut = out => out?.truncated === true && typeof out.head === 'string';
 
@@ -784,6 +789,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (refuse(`ask-lacks:${at}`, `Your question (${q.text.slice(0, 1500)}) left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked without ${lacks}: ${q.text.slice(0, 1500)}`), { kind: 'fatal', shape: true }), rules.classes);
           }
+          // A question outside his classes with no choices gives the engine nothing to take: it goes back once, to take its own
+          // suggestion or to give choices with each one marked. Asked so again, the suggestion is taken only when the run marked it
+          // undoable and needing nothing from him (src/questions.mjs settleChoice); else he is asked.
+          if (step.kind === 'agent' && classOf(q.class, rules.classes) === 'other' && !(q.choices ?? []).length && !(q.commands ?? []).length && !documentsOf({ attachments }).length
+            && refuse(`ask-other-bare:${at}`, `${OTHER_BARE} Your question was: ${q.text.slice(0, 1500)} Your suggestion was: ${String(q.suggestion).slice(0, 500)}`)) continue;
           // The owner is never asked what no answer can change, nor the same thing twice (src/choice-rules.mjs): the question is not
           // shown, and the agent gets it back with what he already said.
           const settled = step.kind === 'agent' ? settledFaults(q, answeredAsks(db, ticket.id)) : [];

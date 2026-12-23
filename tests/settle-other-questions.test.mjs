@@ -86,3 +86,67 @@ for (const cls of ['money', 'client data', 'brand', 'security', 'accounts', 'del
     assert.equal(db.entries('a', 'decision').length, 0);
   });
 }
+
+// A class other question with no choices gave the engine nothing to take, so it reached the owner with its own answer as its suggestion.
+const bareRun = (results) => {
+  const db = open();
+  const f = fakes();
+  const seen = [];
+  let calls = 0;
+  const run = async () => `RESULT: ${JSON.stringify(results[Math.min(calls++, results.length - 1)])}`;
+  const base = cliAgent({ preset: 'codex', run });
+  const agent = { run: async ctx => { seen.push(ctx.instructions ?? []); return base.run(ctx); } };
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, chat: f.chat } });
+  db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
+  return { db, f, seen, c, calls: () => calls };
+};
+const BARE = { status: 'blocked', result: 'Is the link to a private repository a fault?', suggestion: 'Leave the link out of the page', evidence: 'a visitor sees a 404 on it', class: 'other' };
+
+test('a class other question with no choices is sent back to the run once and is not posted', async () => {
+  const { db, f, seen, c, calls } = bareRun([BARE, { status: 'done', result: 'left the link out; call recorded' }]);
+  await c.tick(); await c.settle();
+  await c.tick(); await c.settle();
+  assert.equal(calls(), 2, 'the run gets the question back');
+  assert.match(seen[1].join('\n'), /class other and no choices.*Take your own suggestion/s);
+  assert.equal(f.comments.length + f.posts.length, 0, 'nothing reaches the owner');
+  assert.equal(db.entries('L-1', 'question').length, 0);
+  assert.equal(db.ticket('L-1').stage, 'done');
+});
+
+test('sent back and marked undoable, the suggestion is recorded as the engine decision and the run goes on', async () => {
+  const { db, f, seen, c, calls } = bareRun([BARE, { ...BARE, undoable: true }, { status: 'done', result: 'ok' }]);
+  for (let i = 0; i < 4; i++) { await c.tick(); await c.settle(); }
+  assert.equal(calls(), 3);
+  assert.equal(f.posts.length, 0);
+  assert.equal(f.comments.length, 1, 'only the call reaches the tracker');
+  assert.match(f.comments[0].body, /It took: Leave the link out of the page/);
+  const [d] = db.entries('L-1', 'decision');
+  assert.equal(d.body.choice, 'Leave the link out of the page');
+  assert.match(d.body.why, /marked it as needing nothing from the owner and as undoable/);
+  assert.match(seen[2].join('\n'), /The engine decided: Leave the link out of the page/);
+  assert.equal(db.ticket('L-1').stage, 'done');
+});
+
+test('asked again with no choices and not marked, or marked as needing the owner, the question is posted', async () => {
+  for (const again of [BARE, { ...BARE, undoable: true, needsOwner: true }]) {
+    const { db, f, c } = bareRun([BARE, again]);
+    for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); }
+    assert.equal(f.comments.length, 1);
+    assert.match(f.comments[0].body, /private repository a fault/);
+    assert.equal(db.entries('L-1', 'decision').length, 0);
+    assert.ok(db.openQuestion('L-1'));
+  }
+  assert.equal(settleChoice({ class: 'other', suggestion: 'Let the engine reset the branch', undoable: true }), null, 'an act of the engine on the branch is never taken');
+});
+
+for (const cls of ['money', 'client data', 'brand', 'security', 'accounts', 'deletion', 'release', 'owner']) {
+  test(`a question of the owner class ${cls} with no choices still reaches the owner, with no send-back`, async () => {
+    const { db, f, c, calls } = bareRun([{ ...BARE, class: cls, undoable: true }]);
+    await c.tick(); await c.settle();
+    assert.equal(calls(), 1);
+    assert.equal(f.comments.length, 1);
+    assert.equal(db.openQuestion('L-1').body.class, cls);
+    assert.equal(db.entries('L-1', 'decision').length, 0);
+  });
+}
