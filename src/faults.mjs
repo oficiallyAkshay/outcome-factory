@@ -100,14 +100,14 @@ export function createFaults({ send = sendEvent, sendOpts = {}, home = engineHom
       const place = typeof m?.file === 'string' && SOURCE.test(m.file) && Number.isInteger(m.line) ? { file: m.file, line: m.line, ...(SYMBOL.test(m.function ?? '') ? { function: m.function } : {}) } : {};
       return report('crash', place);
     },
-    /** The board checks: a step started too often (loop), a running run with no progress (stuck: with the kind of its open step,
+    /** The board checks: a step started too often and still not done (loop: a done step moved on),a running run with no progress (stuck: with the kind of its open step,
      *  a code step's function and the minutes since its last progress, one report per step in a launch), ready work with nothing running (idle). */
     watch(db, cfg = {}) {
       const out = [];
       const t = now();
       for (const r of db.runsIn('running', 'waiting')) {
         const steps = db.runSteps(r.id);
-        if (steps.some(s => s.attempts >= thresholds.loop.repeats)) out.push(report('loop', codePlace(new Error().stack)));
+        if (steps.some(s => s.state !== 'done' && s.attempts >= thresholds.loop.repeats)) out.push(report('loop', codePlace(new Error().stack)));
         const last = Math.max(r.started ?? 0, r.act_at ?? 0, ...steps.map(s => s.at ?? 0));
         if (r.state === 'running' && t - last > thresholds.stuck.minutes * 60_000) out.push(report('stuck', codePlace(new Error().stack), { step: { ...openStep(db, r, steps), idleMinutes: (t - last) / 60_000 } }));
       }

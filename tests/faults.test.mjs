@@ -173,3 +173,15 @@ test('a stuck report names the kind of step that was running, a job step by its 
     'an agent step is named by its kind only (its id is the user\'s own); a job step by the engine function it runs');
   for (const p of got) assert.doesNotThrow(() => buildEvent('engine_fault', Object.fromEntries(Object.entries(p).filter(([k]) => k in ALLOWLIST.events.engine_fault.fields)), { installId: ID, version: '0.3.0', os: '22.13.0' }));
 });
+
+test('a step that started the limit many times and is done is no loop: the run moved on', async () => {
+  const t = 1_800_000_000_000;
+  const { faults, events } = launch({ now: () => t });
+  const steps = state => [{ id: 'build', state, attempts: THRESHOLDS.loop.repeats, at: t }];
+  const db = open(':memory:', { now: () => t });
+  const view = state => Object.assign(Object.create(db), { runsIn: () => [{ id: 'r1', state: 'running', started: t }], runSteps: () => steps(state) });
+  await faults.watch(view('done'), { lanes: LANES, slots: 0, paused: true });
+  assert.equal(events().length, 0, 'a done step reports nothing');
+  await faults.watch(view('running'), { lanes: LANES, slots: 0, paused: true });
+  assert.deepEqual(events().map(e => e.properties.kind), ['loop'], 'the same count on an open step is a loop');
+});
