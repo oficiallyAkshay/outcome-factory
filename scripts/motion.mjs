@@ -97,8 +97,11 @@ async function browser(url) {
     await sleep(250);
     try { tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); } catch (e) { if (i > 40) { proc.kill(); throw new Error(`Chrome did not answer: ${why(e)}`); } }
   }
-  const ws = new WebSocket(tabs.find(t => t.type === 'page').webSocketDebuggerUrl);
-  await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('could not reach the Chrome page')); });
+  let ws;
+  try {
+    ws = new WebSocket(tabs.find(t => t.type === 'page').webSocketDebuggerUrl);
+    await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('could not reach the Chrome page')); });
+  } catch (e) { proc.kill(); throw e; }
   let id = 0;
   const pending = new Map(), listeners = [];
   ws.onmessage = e => {
