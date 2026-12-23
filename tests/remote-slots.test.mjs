@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
+import { NOCELL } from '../adapters/agent/remote.mjs';
 import { placeRun, cellView, longestAgentMs, seats, burstOk } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { remoteCall, remoteOf, remoteNote, homeNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, HERE, FAILS, FAILS_IN_ROW, STAYS, DOWN_WHY } from '../adapters/agent/remote.mjs';
@@ -1316,4 +1317,34 @@ test('commits that conflict with the moved branch send the run back to its build
     assert.deepEqual(rig.here, ['claude'], 'the build ran on this machine');
     assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the same job did not run there again');
   } finally { rig.done(); }
+});
+
+// Live, 2026-12-22: a Railway cell lacked a browser, and the ticket then waited for the engine machine although the other machine had one.
+test('a step a Railway cell lacks something for runs next on the other machine; one that machine lacks, or that names the engine, stays here', async () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
+  const w = world(), rig = agentRig(w, 'needs');
+  try {
+    rig.db.kv(`${CELL}cell-1`, JSON.stringify({ id: 'cell-1', state: 'up', url: 'https://cell-1.example.invalid', startedAt: 1, upAt: 1, idleSince: null, run: 'T-1#1' }));
+    rig.db.kv(`${PLACE}T-1#1`, 'burst:cell-1');
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient', e.message);
+    assert.equal(e.blocked, undefined);
+    assert.equal(rig.db.kv(`${HERE}T-1`), 'it needs the 1Password sign-in', 'the engine named itself: the ticket stays here');
+  } finally { rig.done(); }
+  // A lack a cell found without naming the engine (no browser there) marks the cell only.
+  const w2 = world(), cellRig = agentRig(w2, 'browser');
+  try {
+    cellRig.db.kv(`${CELL}cell-1`, JSON.stringify({ id: 'cell-1', state: 'up', url: 'https://cell-1.example.invalid', startedAt: 1, upAt: 1, idleSince: null, run: 'T-1#1' }));
+    cellRig.db.kv(`${PLACE}T-1#1`, 'burst:cell-1');
+    const e = await cellRig.go().catch(x => x);
+    assert.equal(e.kind, 'transient', e.message);
+    assert.equal(cellRig.db.kv(`${HERE}T-1`), null, 'the other machine is still tried');
+    assert.match(cellRig.db.kv(`${NOCELL}T-1`), /sign-in/);
+  } finally { cellRig.done(); }
+  const db = cellRig.db;
+  const t = db.ticket('T-1');
+  assert.equal(burstOk(db, t, remote), false, 'no Railway cell again');
+  assert.equal(placeRun(db, t, { remote, total: 3 }), 'remote', 'the other machine has room');
+  db.kv(`${HERE}T-1`, 'the other machine lacks it');
+  assert.equal(placeRun(db, t, { remote, total: 3 }), 'local', 'a lack there keeps it here');
 });
