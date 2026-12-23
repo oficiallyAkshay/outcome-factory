@@ -15,6 +15,7 @@ import { attach as attachFile, MAX_BYTES as ATTACH_BYTES } from './attachments.m
 import { plan as planOutcome, intake } from './planner.mjs';
 import { planGoal, fileGoal, REVIEW_JOB } from './outcomes.mjs';
 import { totals } from './totals.mjs';
+import { plan as throughputPlan, pace as throughputPace, ratesOf, unitsAhead, creditAhead, FIXED, UNITS_PER_HOUR } from './throughput.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
 import { VERSION, notesSince } from './update.mjs';
@@ -54,7 +55,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.13.0';
+const API_VERSION = '0.14.0';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -112,7 +113,7 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
   const frame = (id, event, data) => `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   const held = changes && heldRows(changes);
   const isOn = () => { try { return !!changes?.on(); } catch { return false; } };
-  const movedText = change => { const m = held.moved(); return m.rows.map(t => frame(change, 'ticket', t)).join('') + (m.gone ? frame(change, 'board', { change }) : ''); };
+  const movedText = change => { const m = held.moved(); return m.rows.map(t => frame(change, 'ticket', t)).join('') + (m.gone ? frame(change, 'board', { change }) : '') + (m.rows.length || m.gone ? frame(change, 'throughput', { change }) : ''); };
   function replay(kinds, from, to = {}, on = false) {
     const out = [];
     for (const k of kinds) {
@@ -125,6 +126,7 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
     out.sort((x, y) => x[0] - y[0]);
     const text = out.map(([c, k, d]) => frame(c, k, d));
     if (!on && out.some(([, k, d]) => moves(k, d))) text.push(frame(out.at(-1)[0], 'board', { change: out.at(-1)[0] }));
+    if (out.some(([, k, d]) => moves(k, d))) text.push(frame(out.at(-1)[0], 'throughput', { change: out.at(-1)[0] })); // the throughput read moves with the board
     return text;
   }
   let mark = {};
@@ -166,7 +168,7 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
   return {
     // State that is no row (pause, lane layout or mode, a config reload) changed: send `config` with a new number from the one
     // counter, then `board`, so a client reloads the views that depend on it. Rows already waiting go first, so the ids stay in order.
-    config() { signal(change => frame(change, 'config', { change }) + (held?.holding && isOn() ? movedText(change) : frame(change, 'board', { change }))); },
+    config() { signal(change => frame(change, 'config', { change }) + (held?.holding && isOn() ? movedText(change) : frame(change, 'board', { change })) + frame(change, 'throughput', { change })); },
     // A work stream's layout was written: send `layout` naming the stream, so a client reloads that stream's layout.
     layout(stream) { signal(change => frame(change, 'layout', { change, stream })); },
     add(res, from = null) {
@@ -838,6 +840,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
     } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
+    // Every throughput figure the Home page shows, in one small read (src/throughput.mjs). The plan is kept with the board memo; the
+    // units and credit ahead are read each time from the meters' own cache. The stream's `throughput` message says when it changed.
+    { method: 'GET', path: '/api/throughput', handler: async ({ res }) => json(res, 200, await throughputNow()) },
     { method: 'GET', path: '/api/meters', handler: async ({ res }) => json(res, 200, await machine.read()) },
     { method: 'GET', path: '/api/stream', handler: ({ req, res, url }) => {
       const last = req.headers['last-event-id'] || url.searchParams.get('since') || null;
@@ -1037,6 +1042,34 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   function slotsView() {
     const used = cells(db), b = agent?.burst && openBurst(db), alive = burstCells(db).filter(c => c.state === 'up' || c.state === 'starting').length;
     return { used: used.local.length + used.remote.length, total: L.total, burst: { used: used.burst.length, total: Math.max(alive, b ? Math.min(agent.burst.maxCells, limitOf(db, 'burst', agent.burst.cells)) : 0) } };
+  }
+  // The rates of the last 7 days of finished work, kept for a minute: each finished ticket's slot hours, by job.
+  let ratesMemo = null;
+  const ratesNow = () => {
+    const at = Date.now();
+    if (ratesMemo && at - ratesMemo.at < 60_000) return ratesMemo.rates;
+    const runs = db.raw.prepare(`SELECT ticket, job, started, ended FROM runs WHERE state='done' AND ended >= ? AND job IN (${Object.keys(FIXED).map(() => '?').join(',')})`).all(at - 7 * 864e5, ...Object.keys(FIXED));
+    ratesMemo = { at, rates: ratesOf(runs, null) };
+    return ratesMemo.rates;
+  };
+  async function throughputNow() {
+    const ctx = placeCtx(), at = Date.now();
+    if (!ctx.throughput) {
+      const { B, all } = ctx, rates = ratesNow(), hours = rates.hours, rank = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.rank ?? 0]));
+      const route = t => B.route(t), streamOf = t => B.place.get(outcomeKey(t))?.lane ?? null, byId = ctx.byId;
+      // Urgent (priority 1) goes first, with its open blockers and parents; then the lane's rank and the outcome's turn (src/router.mjs).
+      const urgent = new Set(), lift = t => { if (!t || urgent.has(t.id) || ['done', 'stopped'].includes(t.stage)) return; urgent.add(t.id); for (const b of t.blockers ?? []) lift(byId.get(b)); lift(byId.get(t.parent)); };
+      for (const t of all) if (t.priority === 1) lift(t);
+      const turn = (a, b) => { const pa = B.place.get(outcomeKey(a)), pb = B.place.get(outcomeKey(b)); return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || a.id.localeCompare(b.id); };
+      const before = (a, b) => urgent.has(b.id) - urgent.has(a.id) || (rank[route(b)] ?? 0) - (rank[route(a)] ?? 0) || turn(a, b);
+      const lanes = listed(L.lanes, order).map(l => ({ id: l.id, slots: l.slots, off: modeOf(l) === 'off' }));
+      const p = throughputPlan(all, { asking: new Set(db.openQuestionIds()), lanes, pools: L.pools, total: L.total, route, streamOf, before, used: usage(db, L, B), hours });
+      const finished = new Map(db.raw.prepare(`SELECT ticket, job, max(ended) ended FROM runs WHERE state='done' AND ended IS NOT NULL GROUP BY ticket`).all().map(r => [r.ticket, r]));
+      ctx.throughput = { p, rates, pace: throughputPace(all, finished, at, hours) };
+    }
+    const { p, rates, pace } = ctx.throughput, { spans, streams, ...rest } = p;
+    const m = await machine.read().catch(() => ({})), perHour = rates.unitsPerHour ?? UNITS_PER_HOUR;
+    return { at, paused: isPaused() || false, rates, streams, factory: { ...rest, pace, units: unitsAhead(m.units, spans, perHour, at), credit: creditAhead(m.credit, at) } };
   }
   function stats() {
     const stages = db.stageCounts();
