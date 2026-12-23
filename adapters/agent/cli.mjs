@@ -193,6 +193,16 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       return null;
     }
     if (named === undefined ? moved || !builds : named === null || await farGit(dir, 'merge-base', '--is-ancestor', named, 'HEAD').then(() => true, () => false)) return null;
+    // The branch did not move and the named id has the first 7 characters of a commit the branch holds (its head, for a step that
+    // took only pictures): that commit is the one meant (live, 2026-12-23: 7be1f35 and a made-up rest failed a step and lost its pictures).
+    if (named && !moved) {
+      for (const c of String(await farGit(dir, 'rev-parse', `--disambiguate=${named.slice(0, 7)}`).catch(() => '')).split('\n').filter(Boolean)) {
+        if (!(await farGit(dir, 'merge-base', '--is-ancestor', c, 'HEAD').then(() => true, () => false))) continue;
+        r.commit = c;
+        note(`The commit the agent named (${named.slice(0, 12)}) is no commit of the branch ${branch}: ${c.slice(0, 12)}, which starts the same, is the step's commit.`);
+        return null;
+      }
+    }
     return named ? `the other machine made commit ${named.slice(0, 12)}, and it did not reach the branch ${branch} on ${remote ?? 'origin'}: its push was refused or never made, so the work stays on that machine`
       : `the branch ${branch} came back from the other machine with no new commit, and the agent there named no commit: its work, if any, did not reach ${remote ?? 'origin'}`;
   }

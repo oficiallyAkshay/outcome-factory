@@ -137,6 +137,8 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
   else if (e.FAKE_MODE === 'unnamed') process.stdout.write('NOT PUSHED.\\nRESULT: {"status":"done","result":"added made-there.txt"}\\n');
   // review: a step that reads only: no commit, no push, and no commit field. forgot: the same from a build, which names "commit": null
   // once the engine sends the step there again for it.
+  // headtyped: nothing pushed, the branch did not move, and the commit named has the start of the branch head and a made-up rest.
+  else if (e.FAKE_MODE === 'headtyped') process.stdout.write('RESULT: {"status":"done","result":"took the pictures","commit":"' + g(join(work, 'c'), 'rev-parse', 'HEAD~1').trim().slice(0, 7) + '0'.repeat(33) + '"}\\n');
   else if (e.FAKE_MODE === 'review' || (e.FAKE_MODE === 'forgot' && !again)) process.stdout.write('RESULT: {"status":"done","result":"every line is met"}\\n');
   else if (e.FAKE_MODE === 'forgot') process.stdout.write('RESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
   else if (e.FAKE_MODE === 'none') process.stdout.write('Main already holds it.\\nRESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
@@ -508,6 +510,17 @@ test('a build whose branch moved and whose typed commit id has a right start and
     const out = await rig.agent.run({ db: rig.db, run: 'T-1#1', runbook: BUILD, step: BUILD.steps[0], ticket: rig.db.ticket('T-1'), outputs: {} });
     assert.equal(out.status, 'done');
     assert.equal(out.commit, sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim(), 'the head of the fetched branch is the commit');
+  } finally { rig.done(); }
+});
+
+test('a step that left the branch where it was and named an id with the head\'s first 7 characters and a wrong rest passes, with the head as its commit', async () => {
+  const w = world(), rig = agentRig(w, 'headtyped');
+  try {
+    const out = await rig.agent.run({ db: rig.db, run: 'T-1#1', runbook: REVIEW, step: REVIEW.steps[0], ticket: rig.db.ticket('T-1'), outputs: {} });
+    assert.equal(out.status, 'done');
+    const head = sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim();
+    assert.equal(head, sh(w.origin, 'rev-parse', 'refs/heads/main').trim(), 'the branch did not move');
+    assert.equal(out.commit, head, 'the head of the branch is the commit');
   } finally { rig.done(); }
 });
 
