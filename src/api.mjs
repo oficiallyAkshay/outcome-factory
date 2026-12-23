@@ -18,7 +18,7 @@ import { totals } from './totals.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
 import { VERSION, notesSince } from './update.mjs';
-import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setSlotCounts, saveStates } from './config.mjs';
+import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setSlotCounts, setModelChoices, modelsOf, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
@@ -946,6 +946,20 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       placeMemo = null;
       watcher.config();
       json(res, 200, { total: r.total, local: r.local, remote: r.remote });
+    } },
+    // The model of each kind of job. A change applies to the next step on every machine, with no restart; a step that runs keeps its own.
+    { method: 'GET', path: '/api/config/models', handler: async ({ res }) => {
+      if (!configFile) throw httpError(409, 'no config file');
+      json(res, 200, { models: modelsOf(JSON.parse(await readFile(configFile, 'utf8')).adapters?.agent) });
+    } },
+    { method: 'PUT', path: '/api/config/models', handler: async ({ req, res }) => {
+      if (!configFile) throw httpError(409, 'no config file');
+      const b = await body(req);
+      await fromApp(req, 'job models', b);
+      const set = setModelChoices(configFile, b);
+      agent?.setModels?.(set);
+      watcher.config();
+      json(res, 200, { models: modelsOf(set) });
     } },
     { method: 'GET', path: '/api/roles', handler: async ({ res, signal }) => {
       if (!configFile) throw httpError(409, 'no config file');

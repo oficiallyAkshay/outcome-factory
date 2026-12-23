@@ -303,6 +303,11 @@ export function routedAgent(repos, cfg) {
       for (const n of Object.keys(made)) delete made[n];
       return true;
     },
+    // A reload that changes adapters.agent.model or models: each repository's agent names the new model at its next call.
+    setModels: ({ model, models } = {}) => {
+      cfg = { ...cfg, model, models };
+      for (const a of Object.values(made)) a.setModels({ model, models });
+    },
     forget: names => { for (const n of names) delete made[n]; }, // a repository whose entry changed gets a new agent at its next run
     run: async ctx => forRepo(ctx.ticket?.repo).run(ctx),
     dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),

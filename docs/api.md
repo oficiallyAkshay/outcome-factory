@@ -733,6 +733,14 @@ with no `adapters.agent.remoteSlots` in the config, or a total the lanes' own sl
 the machine total), answer 409 with the reason. The placing rule and `GET /api/cells` take the counts at once, with no restart. A
 lower remote count stops no run on the other machine: no new run goes there until fewer run than the count.
 
+`GET /api/config/models` answers `{ "models" }`: the model of each kind of job. `PUT /api/config/models` with
+`{ "build": "sonnet", "review": "opus" }` changes the ones it names and answers the same shape. The jobs are `build` (every ticket
+step), `review` (the outcome review, before the model its runbook names), `check` and `judge` (the proof check), `plan` and
+`interpret` (the planner and short readings), and `default` for a job with none of its own. `null` takes one out. An unknown job
+or a value that is no model name answers 400 and writes nothing. The change applies to the next step on every machine, with no
+restart; a step that runs keeps its model. The same change in the config file (`adapters.agent.models`, `adapters.agent.model`)
+is live too.
+
 `PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in, as the config
 key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It
 writes `laneOrder` alone, so every field of every lane stays, lanes by label too. `GET /api/lanes`, `GET /api/filing` and

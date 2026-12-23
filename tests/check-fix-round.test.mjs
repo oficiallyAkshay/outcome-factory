@@ -354,3 +354,58 @@ test('a failing check counts when main is green, still running or holds no run o
   }
   assert.deepEqual((await view([{ id: 2, name: 'lint', status: 'completed', conclusion: 'failure' }, { id: 1, name: 'lint', status: 'completed', conclusion: 'success' }]).checks(3)).failing, [], 'newest run on main red');
 });
+
+// The failing log of a run that holds several failed jobs keeps every job's own last lines: a long job never crowds the others out
+// (a pull request whose `gate` failed for its `note` job, behind a long test job, was sent its fix rounds without that job's line).
+test('the failing log gives each failed job its share, so a long job never crowds out the others', () => {
+  const row = (job, text) => `${job}\tstep\t2026-12-19T21:22:00.2062437Z ${text}`;
+  const long = Array.from({ length: 200 }, (_, i) => row('test (ubuntu-latest, 22)', `ℹ ${'x'.repeat(200)} line ${i}`));
+  const log = [row('note', 'Error: the note picture is missing from the branch'), ...long, row('gate', 'gate failed: note=failure')].join('\n');
+  const tail = failedLogTail(log);
+  assert.ok(tail.length <= MAX_LOG);
+  assert.match(tail, /^== note$/m);
+  assert.ok(tail.includes('the note picture is missing'), tail);
+  assert.ok(tail.includes('gate failed: note=failure'), tail);
+  assert.ok(tail.includes('line 199'), 'the long job keeps its last line');
+});
+
+// Replay of a live run (pull request 665): the build and both fix rounds ended done with no "prKind", so the pull request opened
+// with no kind line and the kind check failed it each time. The fix rounds asked for a line of the description, which the build
+// cannot write, so the rounds ran out and the engine filed itself a fix. A change whose build names no kind now opens as a fix,
+// and an open pull request with no kind line takes it at the next open.
+test('a build that names no kind opens its pull request as a fix, so the kind check passes: no fault and no question', async () => {
+  const { kindOf, KINDS } = await import('../scripts/pr-kind.mjs');
+  const pr = { body: null };
+  const gh = async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 665, url: 'https://github.com/o/r/pull/665', body: pr.body }]);
+    if (line.startsWith('gh pr create') || line.startsWith('gh pr edit 665')) { pr.body = args[args.indexOf('--body') + 1]; return 'https://github.com/o/r/pull/665'; }
+    return '';
+  };
+  // The kind check as it ran (scripts/pr-kind.mjs): it reads the kind from the pull request's body.
+  const red = () => !KINDS.includes(kindOf(pr.body));
+  const hub = { ...github({ repo: 'o/r', run: gh, guard: rateGuard() }),
+    pr: async () => ({ state: red() ? 'open' : 'merged', conflicting: false, behind: false, head: 'h1', checks: { failing: red() ? ['kind', 'gate'] : [], pending: [], cancelled: [] } }),
+    checks: async () => ({}), failedTests: async () => [], failedLog: async () => '== kind\nThis pull request names no kind.' };
+  const { code, waits } = builtins({ github: hub });
+  // The results as the run record holds them: done, a short result, and no kind.
+  const results = [{ status: 'done', result: 'built' }, { status: 'done', result: 'fix round 1' }, { status: 'done', result: 'fix round 2' }];
+  let rounds = 0;
+  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open' },
+    { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 }] };
+  const { db, run } = board(flow);
+  const engine = { runbooks: { build: flow }, rules, code, waits,
+    adapters: { tracker: local({ db }), github: hub, agent: { run: async () => results[Math.min(rounds++, results.length - 1)] } } };
+  const res = await drive(db, run, engine);
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(rounds, 1, 'the build alone: no fix round');
+  assert.equal(kindOf(pr.body), 'fix');
+  assert.equal(db.meta(`kind:${run}`), 'fix', 'the outcome review reads the kind it opened with');
+  assert.equal(db.tickets().filter(t => t.parent === 'FIXES' || /^Fix the engine fault/.test(t.title)).length, 0, 'no engine fix filed');
+  assert.equal(db.entries('S-1', 'question').length, 0, 'no question to the owner');
+  // The pull request already open with no kind line takes it at the next open, as the waiting ticket runs again.
+  pr.body = 'Part of S-1\n\nBuilt by Outcome Factory.';
+  await code['github.pr.open']({ db, run, key: `${run}:build/pr`, ticket: db.ticket('S-1'), outputs: { make: results[2] }, step: {} });
+  assert.equal(kindOf(pr.body), 'fix');
+});
