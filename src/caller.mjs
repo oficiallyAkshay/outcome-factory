@@ -5,8 +5,9 @@
 // cell limits, the lane slots, the machine total and the job runner setting refuse such a caller.
 import { readFileSync } from 'node:fs';
 import { exec } from '../adapters/exec.mjs';
+import { RUN_VAR } from './run-var.mjs';
 
-export const RUN_VAR = 'OF_RUN';
+export { RUN_VAR };
 export const RUNNER_CHANGES = 'runner-changes'; // kv: the last changes of the job runner setting and the cell limits, newest first
 const KEEP = 20;
 

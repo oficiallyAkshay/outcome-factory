@@ -21,7 +21,7 @@ import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, leaveFar, c
 import { browserEnv } from '../../src/signed-in-browser.mjs';
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
 import { buildPack, namesPins } from './pack.mjs';
-import { RUN_VAR } from '../../src/caller.mjs';
+import { RUN_VAR } from '../../src/run-var.mjs';
 
 export { PRESETS };
 
