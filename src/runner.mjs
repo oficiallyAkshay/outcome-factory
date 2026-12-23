@@ -185,125 +185,15 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       if (!(await go(ctx))) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
     }
     if (step.kind === 'wait') {
-      const check = waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); });
-      let met;
-      try { met = await withDeadline(() => check(ctx), step.timeout ? step.timeout * 1000 : policy.stepTimeout, `wait ${step.until}`); }
-      catch (e) {
-        if (isLocalFault(e)) throw e; // a locked or full database or disk: the job ends, the claim lapses, the run starts again
-        // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
-        // checks again after a backoff that grows with each fault in a row.
-        if (kindOf(e) === 'transient') return transientLeft(prior, policy, e) ? holdTransient(db, { run, sid, prior, e, policy }) : failStep(db, run, sid, e, rules.classes);
-        // A billing refusal is no fault of the branch: no agent round. One question per repository tells the owner once;
-        // its finding entry is the hold.
-        if (kindOf(e) === 'billing') {
-          if (!billingHold(db, ticket.repo)) {
-            const round = await raise(db, ticket.id, { quoted: true, text: 'Is the billing of the code host fixed?', body: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: [{ label: 'Billing fixed', description: 'Work starts again there. Until then, none starts.' }], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters, rules);
-            db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${billingKey(ticket.repo)}${db.keyed(billingKey(ticket.repo)).length + 1}`, body: { repo: ticket.repo ?? null, round, error: String(e.message ?? e) } });
-          }
-          return failStep(db, run, sid, e, rules.classes);
-        }
-        // A conflict only in generated files (lock files, changelogs) is settled here, with no session: the wait checks again.
-        // Where only rebase merges are allowed it rebases, so the branch never holds a merge commit GitHub refuses; a merge commit the
-        // engine makes elsewhere is recorded, and never uses up the build's one send-back for a branch GitHub cannot rebase (src/diagnose.mjs).
-        const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
-        const hub = () => adapters.githubFor?.(ticket) ?? adapters.github;
-        if (cwd && transientLeft(prior, policy, e) && (await settleGenerated({ cwd, timeout: policy.pushTimeout, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: rules.generated, base: rules.agentBase, remote: rules.agentRemote,
-          rebase: !!(await Promise.resolve(hub()?.rebaseOnly?.()).catch(() => false)),
-          merged: commit => { const k = settledMergeKey(run); db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, commit } }); },
-          push: ({ lease } = {}) => hub().push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id, ...(lease !== undefined && { lease }) }) }).catch(err => { const k = `settle-failed:${run}:${sid}:`; db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, error: String(err?.message ?? err) } }); return false; }))) return holdTransient(db, { run, sid, prior, e, policy });
-        // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
-        // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
-        if (e?.checksFailed && e.head) {
-          const before = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).at(-1)?.body.head;
-          const key = `rerun:${run}:${sid}:${e.head}`;
-          if (before === e.head && !db.entrySeq(key)) {
-            await (adapters.githubFor?.(ticket) ?? adapters.github).rerunFailed(e.pr);
-            db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { rerun: e.pr, before, after: e.head } });
-            db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : {}), until: event(check.wake) });
-            return { state: 'waiting', step: sid };
-          }
-        }
-        // A conflict is routine build work, never the owner's (OSS-3451): it has its own CONFLICT_ROUNDS resolve rounds, apart from
-        // the check redos, so a run that spent its check redos still resolves a conflict with main.
-        if ((e?.conflict || e?.checksFailed) && step.onConflict) {
-          const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head, conflict: !!e.conflict, rewrites: !!e.conflict,
-            // The checks text names the failing tests when the logs showed them. A fix round runs those and the tests of the
-            // files it changes, never the full suite: on a developer machine the local full run was a main source of heat, and
-            // the required CI check runs the whole suite on the push (owner, 2026-12-07; supersedes the full-suite rule of 2026-12-10).
-            text: e.conflict
-              ? `The pull request conflicts with main: other pull requests merged while this one ran. Fetch origin, rebase this branch on origin/main and resolve each conflict so both sides keep their intent: read the ticket of the pull request that changed the other side. ${SCOPED_TESTS} Fix what fails before you commit. A conflict is your work, never a question to the owner. Only when the two tickets want opposite behavior, end blocked with one question that names both tickets and the choice in plain words. ${String(e.message ?? e)}`
-              : `The pull request's checks failed. ${(e.failedTests ?? []).length ? `These tests failed in CI: ${e.failedTests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}. ` : ''}Read each failing check's log and fix the cause in this branch. Run the failing tests first, by path. ${SCOPED_TESTS} Do not report done while one of them fails. Commit when they pass. ${String(e.message ?? e)}${e.failedLog ? `\nThe failing log, the last lines of each failed job:\n${e.failedLog}` : ''}` });
-          if (r) return r;
-        }
-        return failStep(db, run, sid, e, rules.classes);
-      }
-      // What the wait last read (ctx.said: its pull request and what it waits for) stays on the step for the explainer.
-      // ctx.soon (ms): the wait expects its end soon with no event to say so (a merge the host makes in seconds): read it again then.
-      if (!met) { db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : {}), until: event(check.wake, { at: ctx.soon > 0 ? db.now() + ctx.soon : null }) }); return { state: 'waiting', step: sid }; }
-      db.setStep(run, sid, 'done', true); outputs[step.id] = true; continue;
+      const r = await waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope, waits, adapters, rules, policy });
+      if (r) return r;
+      outputs[step.id] = true; continue;
     }
     // A step that ended with findings waits for the owner's picks: the answer files them, then the step ends with its own output.
     if (prior?.state === 'waiting' && prior.output?.picks) {
-      const { round, out: made, finish, repoAsk = null, chosen: chosenBefore = {} } = prior.output.picks;
-      const chosen = { ...chosenBefore };
-      // An open "file under which repository?" question comes first: its answer names the repository of one pick.
-      if (repoAsk) {
-        const ra = db.entries(ticket.id, 'answer').find(x => x.round === repoAsk.round);
-        if (!ra) return { state: 'waiting', step: sid, asked: repoAsk.round };
-        giveInstructions(db, ticket.id, run, sid, [`answer:${ticket.id}:${repoAsk.round}`]);
-        const named = (rules.repos ?? []).find(r => [ra.body?.choice, ra.body?.text].some(v => String(v ?? '').trim().toLowerCase() === r.toLowerCase()));
-        if (!named) {
-          const again = await raise(db, ticket.id, repoQuestion({ ...repoAsk, known: rules.repos ?? [] }, true), adapters, rules);
-          db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}), repoAsk: { ...repoAsk, round: again }, chosen }, until: question(ticket.id, again) });
-          return { state: 'waiting', step: sid, asked: again };
-        }
-        chosen[repoAsk.key] = named;
-      }
-      const a = db.entries(ticket.id, 'answer').find(x => x.round === round);
-      if (!a && pickClosed(db, ticket.id, round)) { const o = finish ?? made; db.setStep(run, sid, 'done', o); outputs[step.id] = o; continue; }
-      if (!a) return { state: 'waiting', step: sid, asked: round };
-      const q = db.entries(ticket.id, 'question').find(x => x.round === round)?.body;
-      // An answer that names no finding decides nothing (and a round that was not our question has no picks): ask once more.
-      const found = q?.picks ?? findingsOf(made);
-      if (found.length && (!q?.picks || picksOf(q, a.body ?? {}).unread)) {
-        const again = await raise(db, ticket.id, pickQuestion(found, { again: true, repo: ticket.repo }), adapters, rules);
-        db.setStep(run, sid, 'waiting', { picks: { round: again, out: made, ...(finish ? { finish } : {}) }, until: question(ticket.id, again) });
-        return { state: 'waiting', step: sid, asked: again };
-      }
-      // The answer is read here, so it is not also handed to a later agent step as an instruction. One that named no finding stays
-      // untaken, so its words reach the next agent step.
-      giveInstructions(db, ticket.id, run, sid, [`answer:${ticket.id}:${round}`]);
-      // "None of these" with words would end the step and lose them: the agent gets them instead (src/questions.mjs, ruling).
-      // Words with a pick are a change he asks for (OSS-2309, 2026-12-16: he picked one finding and asked for the choices written
-      // again; the pick alone was filed and the ticket closed): the agent gets them and asks again. Only "Something else" takes words as a finding.
-      const none = picksOf(q, a.body ?? {}).words;
-      if (none) {
-        const e = sendBack(new Error('the owner sent the findings back'), ticket.id, round, { choice: a.body?.choice, words: none });
-        const back = redo(db, { run, runbook, ticket, step, sid, scope, to: step.id, text: e.sendBack, owner: e.ownerKey });
-        if (back) return back;
-      }
-      let filed;
-      try { filed = await filePicks(db, adapters, rules, db.ticket(ticket.id) ?? ticket, round, q, a.body ?? {}, chosen); }
-      catch (e) {
-        if (isLocalFault(e)) throw e;
-        // A finding names a repository the config does not list: the owner chooses one, and nothing is filed or dropped meanwhile.
-        if (e?.needRepo) {
-          const ask = await raise(db, ticket.id, repoQuestion(e.needRepo), adapters, rules);
-          db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}), repoAsk: { key: e.needRepo.key, title: e.needRepo.title, repo: e.needRepo.repo, round: ask }, chosen }, until: question(ticket.id, ask) });
-          return { state: 'waiting', step: sid, asked: ask };
-        }
-        // A stop of the outbound screen on a filed text is the owner's to answer, like any step's: its question opens and this step waits.
-        if (e?.blocked && e.question?.text) {
-          const stop = await raise(db, ticket.id, e.question, adapters, rules);
-          db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}) }, asked: stop, error: String(e.message ?? e), until: question(ticket.id, stop) });
-          return { state: 'waiting', step: sid, asked: stop };
-        }
-        const back = e?.sendBack && redo(db, { run, runbook, ticket, step, sid, scope, to: step.id, text: e.sendBack, owner: e.ownerKey });
-        if (back) return back;
-        return failStep(db, run, sid, e, rules.classes);
-      }
-      const out = finish ?? { ...made, picked: filed, noChange: true }; // an audit changes nothing: no push or pull request follows
-      db.setStep(run, sid, 'done', out); outputs[step.id] = out; continue;
+      const r = await pickAnswer(db, { run, sid, step, prior, ticket, runbook, scope, adapters, rules });
+      if (r.state) return r;
+      outputs[step.id] = r.output; continue;
     }
     const limit = (step.retries ?? 0) + 1 + resumes;
     if (step.kind !== 'workflow' && prior?.state === 'running' && prior.attempts >= limit) {
@@ -367,9 +257,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // agent keeps its context and redoes nothing. A fresh agent started for a send-back once redid a finished 2-hour run.
     // The choices of a question that went back for its pictures are held the same way: a choice the next question leaves out, and
     // does not withdraw, is asked as first given. A question with a choice the held set lacks is a new question: nothing is added.
-    let heldChoices = null;
-    const choicesHeld = () => heldChoices ?? (e => (e?.body?.note ? JSON.parse(e.body.note).choices ?? null : null))(db.entries(ticket.id, 'instruction').findLast(x => x.key === `ask-split:${at}` || x.key?.startsWith(`ask-pictures:${at}:`)));
-    const labelOf = c => String(typeof c === 'string' ? c : c?.label ?? '').trim().toLowerCase();
+    const memo = { choices: null };
+    const choicesHeld = () => memo.choices ?? (e => (e?.body?.note ? JSON.parse(e.body.note).choices ?? null : null))(db.entries(ticket.id, 'instruction').findLast(x => x.key === `ask-split:${at}` || x.key?.startsWith(`ask-pictures:${at}:`)));
     const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...extra, ...sessionOf(db, ticket.id, run, step.id) } });
     // A start (the first and each retry) counts one attempt; a send-back resumes the same start: the cut-off limit and the board's
     // loop watch read attempts, and two send-backs once read as a loop.
@@ -547,108 +436,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           return { state: 'waiting', step: sid, release };
         }
         if (e?.blocked && e.question?.text) {
-          // Two tickets stopped by the same missing browser ask one question: the second waits on the first's and takes its answer.
-          const browser = step.kind === 'agent' ? browserCause(e.question) : null;
-          const joins = db.tx(() => {
-            const j = sameBrowser(db, ticket.id, browser);
-            if (j) db.setStep(run, sid, 'waiting', { joins: j, browser, question: e.question.text, error: String(e.message ?? e), until: question(j.ticket, j.round) });
-            return j;
-          });
-          if (joins) {
-            db.addEntry({ ticket: ticket.id, kind: 'note', key: `joins:${run}:${sid}:${joins.ticket}:${joins.round}`, body: { text: `The same missing browser stopped ${joins.ticket} (${browser}). This ticket waits on question ${joins.round} there and takes its answer.` } });
-            return { state: 'waiting', step: sid, joins };
-          }
-          const { files = [], attachments: kept = [], lost = [], withdrawn, ...q } = e.question;
-          const first = step.kind === 'agent' ? choicesHeld() : null;
-          if (first && q.choices?.length && q.choices.every(c => first.some(h => labelOf(h) === labelOf(c)))) q.choices = heldChoices = keepHeld(first, q.choices, withdrawnOf({ withdrawn })).list;
-          // A report is kept with its title. One that is named and cannot be kept goes back to the agent: a question without it is no review.
-          const read = files.map(f => (isDocument(f) ? keepDocument(db, dirname(f), basename(f)) ?? { lost: basename(f) } : { hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
-          const missing = [...lost, ...read.filter(a => a.lost).map(a => a.lost)];
-          if (missing.length && step.kind === 'agent') {
-            if (refuse(`ask-report:${at}`, `${lostDocument(missing)} Your question was: ${q.text.slice(0, 1500)}`)) continue;
-            return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's report is not there: ${missing.join(', ')}`), { kind: 'fatal', shape: true }), rules.classes);
-          }
-          const attached = [...kept, ...read.filter(a => !a.lost)];
-          // A choice names its picture: an attached file by its name (the page draws it), or a file of the worktree, which is kept.
-          // A choice may carry several labeled screens in `images`, each drawn the same way, in order.
-          const dir = (q.choices ?? []).some(c => c?.image || c?.images?.length) ? await dirOf() : null;
-          const given = q.choices ?? [];
-          // No picture of code reaches the owner (src/pictures.mjs, dropCode): it leaves the choice and the attached files.
-          const typed = given.map(c => (typeof c === 'string' ? { label: c } : c));
-          const doubt = step.kind === 'agent' ? doubtful(typed) : [], clean = dropCode(typed);
-          const gone = new Set(clean.dropped.map(d => basename(String(d))));
-          const names = attached.map(a => a.name);
-          const shown = clean.list.map(c => pictured(db, dir, c, names));
-          // A plain word stays a plain word: the choice rules let a "Yes" / "No" pair go without descriptions.
-          q.choices = shown.map((c, i) => (typeof given[i] === 'string' ? given[i] : { label: c.label, ...(c.description ? { description: c.description } : {}), ...(c.undoable === true ? { undoable: true } : {}), ...(c.needsOwner === true ? { needsOwner: true } : {}), ...(c.image ? { image: c.image } : {}), ...(c.images ? { images: c.images } : {}) }));
-          const attachments = [...new Map([...attached.filter(a => !gone.has(a.name)), ...shown.flatMap(c => [c.picture, ...(c.pictures ?? [])]).filter(Boolean)].map(a => [`${a.hash}:${a.name}`, a])).values()];
-          // A question needs a recommendation and its evidence (ask refuses a bare one). A blocked agent without them gets
-          // one retry that says what is missing; a second bare question fails the step with that reason.
-          const lacks = [!q.suggestion && 'a recommendation', !(Array.isArray(q.evidence) ? q.evidence.length : q.evidence) && 'its evidence'].filter(Boolean).join(' and ');
-          if (lacks) {
-            if (refuse(`ask-lacks:${at}`, `Your question (${q.text.slice(0, 1500)}) left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.`)) continue;
-            return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked without ${lacks}: ${q.text.slice(0, 1500)}`), { kind: 'fatal', shape: true }), rules.classes);
-          }
-          // A question outside his classes with no choices gives the engine nothing to take: it goes back once, to take its own
-          // suggestion or to give choices with each one marked. Asked so again, the suggestion is taken only when the run marked it
-          // undoable and needing nothing from him (src/questions.mjs settleChoice); else he is asked.
-          if (step.kind === 'agent' && classOf(q.class, rules.classes) === 'other' && !(q.choices ?? []).length && !(q.commands ?? []).length && !documentsOf({ attachments }).length
-            && refuse(`ask-other-bare:${at}`, `${OTHER_BARE} Your question was: ${q.text.slice(0, 1500)} Your suggestion was: ${String(q.suggestion).slice(0, 500)}`)) continue;
-          // The owner is never asked what no answer can change, nor the same thing twice (src/choice-rules.mjs): the question is not
-          // shown, and the agent gets it back with what he already said.
-          const settled = step.kind === 'agent' ? settledFaults(q, answeredAsks(db, ticket.id)) : [];
-          const had = step.kind === 'agent' && asksWhichFixes(q) ? pickedBefore(db, ticket.id, { own: true }) : null;
-          if (had) settled.push(`the owner already picked on ${had.ticket}: ${had.said}`);
-          if (settled.length) {
-            if (refuse(`ask-settled:${at}:${db.entries(ticket.id, 'question').length}`, askSettled(q.text, settled))) continue;
-            return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked again what is settled: ${settled.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
-          }
-          // A choice that has the engine act on the branch gets the question back once, and the step runs here from then on: the
-          // rewrite it asks for is the build's own work, and only this machine lets its push land (src/choice-rules.mjs engineAct).
-          const acts = step.kind === 'agent' ? engineActs(q) : [];
-          if (acts.length && refuse(`ask-engine-act:${at}`, askEngineAct(q.text, acts), { rewrites: true })) { stayHere(db, run); continue; }
-          // One choice for each thing, each with its impact (src/choice-rules.mjs): an agent that bundles them is asked once more.
-          const faults = step.kind === 'agent' ? choiceFaults({ ...q, report: documentsOf({ attachments }).length > 0 }, { strict: true }) : [];
-          if (faults.length) {
-            if (refuse(`ask-choices:${at}:${db.entries(ticket.id, 'question').length}`, askAgain(q.text, faults))) continue;
-            return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's question was refused twice: ${faults.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
-          }
-          // A report with no ways to apply it goes back once; after that the question is asked as it is, report and all.
-          const unapplied = step.kind === 'agent' ? reportFaults(q, documentsOf({ attachments }).length) : [];
-          if (unapplied.length && refuse(`ask-apply:${at}`, askAgain(q.text, unapplied))) continue;
-          // Pictures go back once for each question, whatever is wrong with them: pairs attached with no choice for each (the guess
-          // reads file names), or a pick of several seen things with a picture missing. Then the question is asked as it is.
-          // A very wide picture on a choice is several screens stitched into one strip: it goes back once, to be split.
-          const refs = new Set(shown.flatMap(c => [c.image, ...(c.images ?? []).map(x => x.image)]));
-          const strips = step.kind === 'agent' ? attachments.filter(a => (refs.has(a.hash) || refs.has(a.name)) && stitched(db.blob(a.hash)?.data)) : [];
-          const wide = [...new Set(strips.map(a => a.name))];
-          const inStrip = c => [c.image, ...(c.images ?? []).map(x => x.image)].some(r => strips.some(a => a.hash === r || a.name === r));
-          if (wide.length && refuse(`ask-split:${at}`, `${ASK_SPLIT(wide)} Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(given, given.filter((_, i) => inStrip(shown[i])), CHOICES)}`, { note: JSON.stringify({ choices: given }) })) continue;
-          // A look question (one pick among designs, not a list of things to tick) whose option pictures the owner cannot tell apart, or
-          // whose before and after does not say which side is which, never reaches him: it goes back to the agent with the measure and
-          // the crop, twice; a third such question goes back once more to ask with the build's own first choice as one before and
-          // after, and what comes back is asked as it is: never a Try again or Drop it (src/pictures.mjs, lookFaults).
-          const fileOf = ref => attachments.find(a => a.hash === ref || a.name === ref);
-          const byHash = shown.map(c => ({ ...c, ...(c.image ? { image: fileOf(c.image)?.hash ?? c.image } : {}), ...(c.images ? { images: c.images.map(x => ({ ...x, image: fileOf(x.image)?.hash ?? x.image })) } : {}) }));
-          const look = step.kind === 'agent' && !q.multi ? lookFaults(byHash, ref => db.blob(ref)?.data ?? null, ref => fileOf(ref)?.name ?? '') : [];
-          if (look.length) {
-            const sent = db.entries(ticket.id, 'instruction').filter(x => x.key?.startsWith(`ask-alike:${at}:`)).length;
-            const tail = ` Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(given, given, CHOICES)}`;
-            if (sent < 2 && refuse(`ask-alike:${at}:${sent}`, `${ASK_ALIKE(look)}${tail}`)) continue;
-            if (refuse(`ask-alike-one:${at}`, `${ASK_ALIKE_ONE(look)}${tail}`)) continue;
-          }
-          const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
-          const bare = q.multi ? unpictured(shown.filter(isThing)) : [];
-          if (loose.length || bare.length || doubt.length) {
-            const text = [loose.length && askAgain(q.text, loose), doubt.length && `${ASK_SHOWS(doubt.map(c => c.label))} Your question was: ${q.text.slice(0, 1500)}`, bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(shown, bare, { ...CHOICES, show: ({ label, description }) => ({ label, description }) })}`].filter(Boolean).join(' ');
-            if (refuse(`ask-pictures:${at}:${db.entries(ticket.id, 'question').length}`, text, { note: JSON.stringify({ choices: given }) })) continue;
-          }
-          // A question is a short whole title and a plain short body: one that is not goes back once; then a long title is split.
-          const long = step.kind === 'agent' ? [...titleFaults(q.text), ...readingFaults(q)] : [];
-          if (long.length && refuse(`ask-title:${at}`, `${ASK_TITLE(long)} Your question was: ${q.text.slice(0, 1500)}`)) continue;
-          const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments }, adapters, rules);
-          db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), ...(browser ? { browser } : {}), until: question(ticket.id, round) });
-          return { state: 'waiting', step: sid, asked: round };
+          const r = await askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, refuse, dirOf, choicesHeld, memo });
+          if (r.again) continue;
+          return r;
         }
         // A failed result says why, what was tried and what the agent recommends: a bare one is asked for once (src/failure.mjs).
         if (e?.failed && step.kind === 'agent' && !(e.failed.tried && e.failed.suggestion)
@@ -676,6 +466,242 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     }
   }
   return (!scope && lookAfterMerge(db, { run, runbook, ticket, outputs })) || { state: 'done', outputs };
+}
+
+// A wait step: done (null), or the run waits, goes back to an agent step or fails (the result).
+async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope, waits, adapters, rules, policy }) {
+  const check = waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); });
+  let met;
+  try { met = await withDeadline(() => check(ctx), step.timeout ? step.timeout * 1000 : policy.stepTimeout, `wait ${step.until}`); }
+  catch (e) {
+    if (isLocalFault(e)) throw e; // a locked or full database or disk: the job ends, the claim lapses, the run starts again
+    // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
+    // checks again after a backoff that grows with each fault in a row.
+    if (kindOf(e) === 'transient') return transientLeft(prior, policy, e) ? holdTransient(db, { run, sid, prior, e, policy }) : failStep(db, run, sid, e, rules.classes);
+    // A billing refusal is no fault of the branch: no agent round. One question per repository tells the owner once;
+    // its finding entry is the hold.
+    if (kindOf(e) === 'billing') {
+      if (!billingHold(db, ticket.repo)) {
+        const round = await raise(db, ticket.id, { quoted: true, text: 'Is the billing of the code host fixed?', body: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: [{ label: 'Billing fixed', description: 'Work starts again there. Until then, none starts.' }], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters, rules);
+        db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${billingKey(ticket.repo)}${db.keyed(billingKey(ticket.repo)).length + 1}`, body: { repo: ticket.repo ?? null, round, error: String(e.message ?? e) } });
+      }
+      return failStep(db, run, sid, e, rules.classes);
+    }
+    // A conflict only in generated files (lock files, changelogs) is settled here, with no session: the wait checks again.
+    // Where only rebase merges are allowed it rebases, so the branch never holds a merge commit GitHub refuses; a merge commit the
+    // engine makes elsewhere is recorded, and never uses up the build's one send-back for a branch GitHub cannot rebase (src/diagnose.mjs).
+    const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
+    const hub = () => adapters.githubFor?.(ticket) ?? adapters.github;
+    if (cwd && transientLeft(prior, policy, e) && (await settleGenerated({ cwd, timeout: policy.pushTimeout, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: rules.generated, base: rules.agentBase, remote: rules.agentRemote,
+      rebase: !!(await Promise.resolve(hub()?.rebaseOnly?.()).catch(() => false)),
+      merged: commit => { const k = settledMergeKey(run); db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, commit } }); },
+      push: ({ lease } = {}) => hub().push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id, ...(lease !== undefined && { lease }) }) }).catch(err => { const k = `settle-failed:${run}:${sid}:`; db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, error: String(err?.message ?? err) } }); return false; }))) return holdTransient(db, { run, sid, prior, e, policy });
+    // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
+    // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
+    if (e?.checksFailed && e.head) {
+      const before = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).at(-1)?.body.head;
+      const key = `rerun:${run}:${sid}:${e.head}`;
+      if (before === e.head && !db.entrySeq(key)) {
+        await (adapters.githubFor?.(ticket) ?? adapters.github).rerunFailed(e.pr);
+        db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { rerun: e.pr, before, after: e.head } });
+        db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : {}), until: event(check.wake) });
+        return { state: 'waiting', step: sid };
+      }
+    }
+    // A conflict is routine build work, never the owner's (OSS-3451): it has its own CONFLICT_ROUNDS resolve rounds, apart from
+    // the check redos, so a run that spent its check redos still resolves a conflict with main.
+    if ((e?.conflict || e?.checksFailed) && step.onConflict) {
+      const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head, conflict: !!e.conflict, rewrites: !!e.conflict,
+        // The checks text names the failing tests when the logs showed them. A fix round runs those and the tests of the
+        // files it changes, never the full suite: on a developer machine the local full run was a main source of heat, and
+        // the required CI check runs the whole suite on the push (owner, 2026-12-07; supersedes the full-suite rule of 2026-12-10).
+        text: e.conflict
+          ? `The pull request conflicts with main: other pull requests merged while this one ran. Fetch origin, rebase this branch on origin/main and resolve each conflict so both sides keep their intent: read the ticket of the pull request that changed the other side. ${SCOPED_TESTS} Fix what fails before you commit. A conflict is your work, never a question to the owner. Only when the two tickets want opposite behavior, end blocked with one question that names both tickets and the choice in plain words. ${String(e.message ?? e)}`
+          : `The pull request's checks failed. ${(e.failedTests ?? []).length ? `These tests failed in CI: ${e.failedTests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}. ` : ''}Read each failing check's log and fix the cause in this branch. Run the failing tests first, by path. ${SCOPED_TESTS} Do not report done while one of them fails. Commit when they pass. ${String(e.message ?? e)}${e.failedLog ? `\nThe failing log, the last lines of each failed job:\n${e.failedLog}` : ''}` });
+      if (r) return r;
+    }
+    return failStep(db, run, sid, e, rules.classes);
+  }
+  // What the wait last read (ctx.said: its pull request and what it waits for) stays on the step for the explainer.
+  // ctx.soon (ms): the wait expects its end soon with no event to say so (a merge the host makes in seconds): read it again then.
+  if (!met) { db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : {}), until: event(check.wake, { at: ctx.soon > 0 ? db.now() + ctx.soon : null }) }); return { state: 'waiting', step: sid }; }
+  db.setStep(run, sid, 'done', true);
+      return null;
+}
+
+// A step that ended with findings and waits for the owner's picks: the answer files them, then the step ends with its own output
+// ({ output }); else the result (it waits, goes back or fails).
+async function pickAnswer(db, { run, sid, step, prior, ticket, runbook, scope, adapters, rules }) {
+  const { round, out: made, finish, repoAsk = null, chosen: chosenBefore = {} } = prior.output.picks;
+  const chosen = { ...chosenBefore };
+  // An open "file under which repository?" question comes first: its answer names the repository of one pick.
+  if (repoAsk) {
+    const ra = db.entries(ticket.id, 'answer').find(x => x.round === repoAsk.round);
+    if (!ra) return { state: 'waiting', step: sid, asked: repoAsk.round };
+    giveInstructions(db, ticket.id, run, sid, [`answer:${ticket.id}:${repoAsk.round}`]);
+    const named = (rules.repos ?? []).find(r => [ra.body?.choice, ra.body?.text].some(v => String(v ?? '').trim().toLowerCase() === r.toLowerCase()));
+    if (!named) {
+      const again = await raise(db, ticket.id, repoQuestion({ ...repoAsk, known: rules.repos ?? [] }, true), adapters, rules);
+      db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}), repoAsk: { ...repoAsk, round: again }, chosen }, until: question(ticket.id, again) });
+      return { state: 'waiting', step: sid, asked: again };
+    }
+    chosen[repoAsk.key] = named;
+  }
+  const a = db.entries(ticket.id, 'answer').find(x => x.round === round);
+  if (!a && pickClosed(db, ticket.id, round)) { const o = finish ?? made; db.setStep(run, sid, 'done', o); return { output: o }; }
+  if (!a) return { state: 'waiting', step: sid, asked: round };
+  const q = db.entries(ticket.id, 'question').find(x => x.round === round)?.body;
+  // An answer that names no finding decides nothing (and a round that was not our question has no picks): ask once more.
+  const found = q?.picks ?? findingsOf(made);
+  if (found.length && (!q?.picks || picksOf(q, a.body ?? {}).unread)) {
+    const again = await raise(db, ticket.id, pickQuestion(found, { again: true, repo: ticket.repo }), adapters, rules);
+    db.setStep(run, sid, 'waiting', { picks: { round: again, out: made, ...(finish ? { finish } : {}) }, until: question(ticket.id, again) });
+    return { state: 'waiting', step: sid, asked: again };
+  }
+  // The answer is read here, so it is not also handed to a later agent step as an instruction. One that named no finding stays
+  // untaken, so its words reach the next agent step.
+  giveInstructions(db, ticket.id, run, sid, [`answer:${ticket.id}:${round}`]);
+  // "None of these" with words would end the step and lose them: the agent gets them instead (src/questions.mjs, ruling).
+  // Words with a pick are a change he asks for (OSS-2309, 2026-12-16: he picked one finding and asked for the choices written
+  // again; the pick alone was filed and the ticket closed): the agent gets them and asks again. Only "Something else" takes words as a finding.
+  const none = picksOf(q, a.body ?? {}).words;
+  if (none) {
+    const e = sendBack(new Error('the owner sent the findings back'), ticket.id, round, { choice: a.body?.choice, words: none });
+    const back = redo(db, { run, runbook, ticket, step, sid, scope, to: step.id, text: e.sendBack, owner: e.ownerKey });
+    if (back) return back;
+  }
+  let filed;
+  try { filed = await filePicks(db, adapters, rules, db.ticket(ticket.id) ?? ticket, round, q, a.body ?? {}, chosen); }
+  catch (e) {
+    if (isLocalFault(e)) throw e;
+    // A finding names a repository the config does not list: the owner chooses one, and nothing is filed or dropped meanwhile.
+    if (e?.needRepo) {
+      const ask = await raise(db, ticket.id, repoQuestion(e.needRepo), adapters, rules);
+      db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}), repoAsk: { key: e.needRepo.key, title: e.needRepo.title, repo: e.needRepo.repo, round: ask }, chosen }, until: question(ticket.id, ask) });
+      return { state: 'waiting', step: sid, asked: ask };
+    }
+    // A stop of the outbound screen on a filed text is the owner's to answer, like any step's: its question opens and this step waits.
+    if (e?.blocked && e.question?.text) {
+      const stop = await raise(db, ticket.id, e.question, adapters, rules);
+      db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}) }, asked: stop, error: String(e.message ?? e), until: question(ticket.id, stop) });
+      return { state: 'waiting', step: sid, asked: stop };
+    }
+    const back = e?.sendBack && redo(db, { run, runbook, ticket, step, sid, scope, to: step.id, text: e.sendBack, owner: e.ownerKey });
+    if (back) return back;
+    return failStep(db, run, sid, e, rules.classes);
+  }
+  const out = finish ?? { ...made, picked: filed, noChange: true }; // an audit changes nothing: no push or pull request follows
+  db.setStep(run, sid, 'done', out);
+  return { output: out };
+}
+
+// A blocked agent's question: it is joined to another ticket's, goes back to the agent once for what it lacks (AGAIN), or is
+// asked, and the step waits for the answer (the result).
+const AGAIN = Object.freeze({ again: true });
+async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, refuse, dirOf, choicesHeld, memo }) {
+  const labelOf = c => String(typeof c === 'string' ? c : c?.label ?? '').trim().toLowerCase();
+  // Two tickets stopped by the same missing browser ask one question: the second waits on the first's and takes its answer.
+  const browser = step.kind === 'agent' ? browserCause(e.question) : null;
+  const joins = db.tx(() => {
+    const j = sameBrowser(db, ticket.id, browser);
+    if (j) db.setStep(run, sid, 'waiting', { joins: j, browser, question: e.question.text, error: String(e.message ?? e), until: question(j.ticket, j.round) });
+    return j;
+  });
+  if (joins) {
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: `joins:${run}:${sid}:${joins.ticket}:${joins.round}`, body: { text: `The same missing browser stopped ${joins.ticket} (${browser}). This ticket waits on question ${joins.round} there and takes its answer.` } });
+    return { state: 'waiting', step: sid, joins };
+  }
+  const { files = [], attachments: kept = [], lost = [], withdrawn, ...q } = e.question;
+  const first = step.kind === 'agent' ? choicesHeld() : null;
+  if (first && q.choices?.length && q.choices.every(c => first.some(h => labelOf(h) === labelOf(c)))) q.choices = memo.choices = keepHeld(first, q.choices, withdrawnOf({ withdrawn })).list;
+  // A report is kept with its title. One that is named and cannot be kept goes back to the agent: a question without it is no review.
+  const read = files.map(f => (isDocument(f) ? keepDocument(db, dirname(f), basename(f)) ?? { lost: basename(f) } : { hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
+  const missing = [...lost, ...read.filter(a => a.lost).map(a => a.lost)];
+  if (missing.length && step.kind === 'agent') {
+    if (refuse(`ask-report:${at}`, `${lostDocument(missing)} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
+    return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's report is not there: ${missing.join(', ')}`), { kind: 'fatal', shape: true }), rules.classes);
+  }
+  const attached = [...kept, ...read.filter(a => !a.lost)];
+  // A choice names its picture: an attached file by its name (the page draws it), or a file of the worktree, which is kept.
+  // A choice may carry several labeled screens in `images`, each drawn the same way, in order.
+  const dir = (q.choices ?? []).some(c => c?.image || c?.images?.length) ? await dirOf() : null;
+  const given = q.choices ?? [];
+  // No picture of code reaches the owner (src/pictures.mjs, dropCode): it leaves the choice and the attached files.
+  const typed = given.map(c => (typeof c === 'string' ? { label: c } : c));
+  const doubt = step.kind === 'agent' ? doubtful(typed) : [], clean = dropCode(typed);
+  const gone = new Set(clean.dropped.map(d => basename(String(d))));
+  const names = attached.map(a => a.name);
+  const shown = clean.list.map(c => pictured(db, dir, c, names));
+  // A plain word stays a plain word: the choice rules let a "Yes" / "No" pair go without descriptions.
+  q.choices = shown.map((c, i) => (typeof given[i] === 'string' ? given[i] : { label: c.label, ...(c.description ? { description: c.description } : {}), ...(c.undoable === true ? { undoable: true } : {}), ...(c.needsOwner === true ? { needsOwner: true } : {}), ...(c.image ? { image: c.image } : {}), ...(c.images ? { images: c.images } : {}) }));
+  const attachments = [...new Map([...attached.filter(a => !gone.has(a.name)), ...shown.flatMap(c => [c.picture, ...(c.pictures ?? [])]).filter(Boolean)].map(a => [`${a.hash}:${a.name}`, a])).values()];
+  // A question needs a recommendation and its evidence (ask refuses a bare one). A blocked agent without them gets
+  // one retry that says what is missing; a second bare question fails the step with that reason.
+  const lacks = [!q.suggestion && 'a recommendation', !(Array.isArray(q.evidence) ? q.evidence.length : q.evidence) && 'its evidence'].filter(Boolean).join(' and ');
+  if (lacks) {
+    if (refuse(`ask-lacks:${at}`, `Your question (${q.text.slice(0, 1500)}) left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.`)) return AGAIN;
+    return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked without ${lacks}: ${q.text.slice(0, 1500)}`), { kind: 'fatal', shape: true }), rules.classes);
+  }
+  // A question outside his classes with no choices gives the engine nothing to take: it goes back once, to take its own
+  // suggestion or to give choices with each one marked. Asked so again, the suggestion is taken only when the run marked it
+  // undoable and needing nothing from him (src/questions.mjs settleChoice); else he is asked.
+  if (step.kind === 'agent' && classOf(q.class, rules.classes) === 'other' && !(q.choices ?? []).length && !(q.commands ?? []).length && !documentsOf({ attachments }).length
+    && refuse(`ask-other-bare:${at}`, `${OTHER_BARE} Your question was: ${q.text.slice(0, 1500)} Your suggestion was: ${String(q.suggestion).slice(0, 500)}`)) return AGAIN;
+  // The owner is never asked what no answer can change, nor the same thing twice (src/choice-rules.mjs): the question is not
+  // shown, and the agent gets it back with what he already said.
+  const settled = step.kind === 'agent' ? settledFaults(q, answeredAsks(db, ticket.id)) : [];
+  const had = step.kind === 'agent' && asksWhichFixes(q) ? pickedBefore(db, ticket.id, { own: true }) : null;
+  if (had) settled.push(`the owner already picked on ${had.ticket}: ${had.said}`);
+  if (settled.length) {
+    if (refuse(`ask-settled:${at}:${db.entries(ticket.id, 'question').length}`, askSettled(q.text, settled))) return AGAIN;
+    return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked again what is settled: ${settled.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
+  }
+  // A choice that has the engine act on the branch gets the question back once, and the step runs here from then on: the
+  // rewrite it asks for is the build's own work, and only this machine lets its push land (src/choice-rules.mjs engineAct).
+  const acts = step.kind === 'agent' ? engineActs(q) : [];
+  if (acts.length && refuse(`ask-engine-act:${at}`, askEngineAct(q.text, acts), { rewrites: true })) { stayHere(db, run); return AGAIN; }
+  // One choice for each thing, each with its impact (src/choice-rules.mjs): an agent that bundles them is asked once more.
+  const faults = step.kind === 'agent' ? choiceFaults({ ...q, report: documentsOf({ attachments }).length > 0 }, { strict: true }) : [];
+  if (faults.length) {
+    if (refuse(`ask-choices:${at}:${db.entries(ticket.id, 'question').length}`, askAgain(q.text, faults))) return AGAIN;
+    return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's question was refused twice: ${faults.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
+  }
+  // A report with no ways to apply it goes back once; after that the question is asked as it is, report and all.
+  const unapplied = step.kind === 'agent' ? reportFaults(q, documentsOf({ attachments }).length) : [];
+  if (unapplied.length && refuse(`ask-apply:${at}`, askAgain(q.text, unapplied))) return AGAIN;
+  // Pictures go back once for each question, whatever is wrong with them: pairs attached with no choice for each (the guess
+  // reads file names), or a pick of several seen things with a picture missing. Then the question is asked as it is.
+  // A very wide picture on a choice is several screens stitched into one strip: it goes back once, to be split.
+  const refs = new Set(shown.flatMap(c => [c.image, ...(c.images ?? []).map(x => x.image)]));
+  const strips = step.kind === 'agent' ? attachments.filter(a => (refs.has(a.hash) || refs.has(a.name)) && stitched(db.blob(a.hash)?.data)) : [];
+  const wide = [...new Set(strips.map(a => a.name))];
+  const inStrip = c => [c.image, ...(c.images ?? []).map(x => x.image)].some(r => strips.some(a => a.hash === r || a.name === r));
+  if (wide.length && refuse(`ask-split:${at}`, `${ASK_SPLIT(wide)} Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(given, given.filter((_, i) => inStrip(shown[i])), CHOICES)}`, { note: JSON.stringify({ choices: given }) })) return AGAIN;
+  // A look question (one pick among designs, not a list of things to tick) whose option pictures the owner cannot tell apart, or
+  // whose before and after does not say which side is which, never reaches him: it goes back to the agent with the measure and
+  // the crop, twice; a third such question goes back once more to ask with the build's own first choice as one before and
+  // after, and what comes back is asked as it is: never a Try again or Drop it (src/pictures.mjs, lookFaults).
+  const fileOf = ref => attachments.find(a => a.hash === ref || a.name === ref);
+  const byHash = shown.map(c => ({ ...c, ...(c.image ? { image: fileOf(c.image)?.hash ?? c.image } : {}), ...(c.images ? { images: c.images.map(x => ({ ...x, image: fileOf(x.image)?.hash ?? x.image })) } : {}) }));
+  const look = step.kind === 'agent' && !q.multi ? lookFaults(byHash, ref => db.blob(ref)?.data ?? null, ref => fileOf(ref)?.name ?? '') : [];
+  if (look.length) {
+    const sent = db.entries(ticket.id, 'instruction').filter(x => x.key?.startsWith(`ask-alike:${at}:`)).length;
+    const tail = ` Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(given, given, CHOICES)}`;
+    if (sent < 2 && refuse(`ask-alike:${at}:${sent}`, `${ASK_ALIKE(look)}${tail}`)) return AGAIN;
+    if (refuse(`ask-alike-one:${at}`, `${ASK_ALIKE_ONE(look)}${tail}`)) return AGAIN;
+  }
+  const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
+  const bare = q.multi ? unpictured(shown.filter(isThing)) : [];
+  if (loose.length || bare.length || doubt.length) {
+    const text = [loose.length && askAgain(q.text, loose), doubt.length && `${ASK_SHOWS(doubt.map(c => c.label))} Your question was: ${q.text.slice(0, 1500)}`, bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(shown, bare, { ...CHOICES, show: ({ label, description }) => ({ label, description }) })}`].filter(Boolean).join(' ');
+    if (refuse(`ask-pictures:${at}:${db.entries(ticket.id, 'question').length}`, text, { note: JSON.stringify({ choices: given }) })) return AGAIN;
+  }
+  // A question is a short whole title and a plain short body: one that is not goes back once; then a long title is split.
+  const long = step.kind === 'agent' ? [...titleFaults(q.text), ...readingFaults(q)] : [];
+  if (long.length && refuse(`ask-title:${at}`, `${ASK_TITLE(long)} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
+  const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments }, adapters, rules);
+  db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), ...(browser ? { browser } : {}), until: question(ticket.id, round) });
+  return { state: 'waiting', step: sid, asked: round };
 }
 
 // The look a build asked for while its branch held commits (lookAfter on its step's output) comes once the run has merged them: the
