@@ -74,3 +74,12 @@ test('a question given as one text is read as that question, with no resend and 
   assert.equal(parseResult('RESULT: {"status":"done","result":"ok","question":"  "}').question, undefined);
   assert.throws(() => parseResult('RESULT: {"status":"done","question":7}'), /question/);
 });
+
+// OSS-4352 (run OSS-4352#1798054266802-20, step review/review) ended on "agent gave no RESULT line" after every resend.
+test('a RESULT line the agent decorated or put after words is still read', () => {
+  const body = '{"status":"done","result":"ok"}';
+  for (const line of [`RESULT: ${body}`, `**RESULT:** ${body}`, `\`RESULT: ${body}\``, `- RESULT: ${body}`, `> RESULT: ${body}`, `All checked. RESULT: ${body}`, `result: ${body}`]) {
+    assert.equal(parseResult(`text\n${line}\n`).result, 'ok', line);
+  }
+  assert.throws(() => parseResult('the RESULT was fine'), /no RESULT line/);
+});
