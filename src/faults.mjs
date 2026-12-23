@@ -55,8 +55,9 @@ export function codePlace(stack, { root = ROOT, skip = [] } = {}) {
 /** The class and the Node code of an error, each as a listed word ("other" when not listed): never its message. */
 export function errorKind(e) {
   if (!e || typeof e !== 'object') return {};
-  const name = typeof e.name === 'string' && ERROR_NAMES.includes(e.name) ? e.name : 'other';
-  return { error_name: name, ...(typeof e.code === 'string' ? { error_code: ERROR_CODES.includes(e.code) ? e.code : 'other' } : {}) };
+  const word = (v, list) => (list.includes(String(v).toLowerCase()) ? String(v).toLowerCase() : 'other');
+  const name = word(e.name, ERROR_NAMES);
+  return { error_name: name, ...(typeof e.code === 'string' ? { error_code: word(e.code, ERROR_CODES) } : {}) };
 }
 
 /** The engine_fault fields of one fault: kind, code place, connector, the stuck step and the Mac app's version. Nothing else. */

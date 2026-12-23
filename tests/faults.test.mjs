@@ -181,6 +181,6 @@ test('an uncaught report names the class and the Node code of the error from fix
   await faults.uncaught(Object.assign(ours('src/api.mjs', 136, 'send'), { name: 'WeirdError', code: 'E_PRIVATE' }));
   await faults.uncaught(ours('src/api.mjs', 137, 'send'));
   const got = events().map(x => [x.properties.error_name, x.properties.error_code]);
-  assert.deepEqual(got, [['Error', 'ERR_STREAM_WRITE_AFTER_END'], ['other', 'other'], ['Error', undefined]]);
+  assert.deepEqual(got, [['error', 'err_stream_write_after_end'], ['other', 'other'], ['error', undefined]]);
   assert.ok(!JSON.stringify(events()).includes(MESSAGE));
 });
