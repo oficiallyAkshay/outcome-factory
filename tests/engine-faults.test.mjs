@@ -132,12 +132,34 @@ test('a config reload that fails is an alarm until a reload works', async () => 
     const f = join(dir, 'outcome-factory.json');
     writeFileSync(f, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1, mode: 'live' }] }));
     const db = open(':memory:');
-    const w = watchConfig(f, () => {}, () => {}, { interval: 30, debounce: 20, settled: e => (e ? fault(db, 'config', e) : healed(db, 'config')) });
+    const w = watchConfig(f, () => {}, () => {}, { interval: 30, debounce: 20, grace: 0, settled: e => (e ? fault(db, 'config', e) : healed(db, 'config')) });
     const until = async ok => { for (let i = 0; i < 100 && !ok(); i++) await new Promise(r => setTimeout(r, 30)); return ok(); };
     writeFileSync(f, '{ not json');
     assert.ok(await until(() => reasons(db).includes('engine:config')), 'the failed reload left its reason');
     writeFileSync(f, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 2, mode: 'live' }] }));
     assert.ok(await until(() => !reasons(db).length), 'a good reload cleared it');
+    w.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a reload refused for less than the grace raises no fault; one that lasts the grace does', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-faults-'));
+  try {
+    const f = join(dir, 'outcome-factory.json');
+    const good = slots => JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots, mode: 'live' }] });
+    writeFileSync(f, good(1));
+    const db = open(':memory:');
+    const w = watchConfig(f, () => {}, () => {}, { interval: 30, debounce: 20, grace: 400, settled: e => (e ? fault(db, 'config', e) : healed(db, 'config')) });
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    writeFileSync(f, '{ not json');
+    await wait(150);
+    assert.deepEqual(reasons(db), [], 'a refusal inside the grace is not yet a fault');
+    writeFileSync(f, good(2));
+    await wait(700);
+    assert.deepEqual(reasons(db), [], 'a file mended inside the grace left no alarm');
+    writeFileSync(f, '{ still not json');
+    await wait(900);
+    assert.deepEqual(reasons(db), ['engine:config'], 'a refusal that lasted the grace left its reason');
     w.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -158,7 +180,7 @@ test('a reload that would leave open tickets with no repository is refused with 
     let live = repos(['engine', 'desk', 'janitor']);
     const applied = [];
     const w = watchConfig(f, next => { applied.push(Object.keys(next.adapters.repos)); live = next.adapters.repos; }, () => {}, {
-      interval: 30, debounce: 20, validate: next => droppedRepos(live, next.adapters?.repos, db.openRepos()),
+      interval: 30, debounce: 20, grace: 0, validate: next => droppedRepos(live, next.adapters?.repos, db.openRepos()),
       settled: e => (e ? fault(db, 'config', e) : healed(db, 'config')) });
     const until = async ok => { for (let i = 0; i < 100 && !ok(); i++) await new Promise(r => setTimeout(r, 30)); return ok(); };
     writeFileSync(f, cfg(['engine']));
