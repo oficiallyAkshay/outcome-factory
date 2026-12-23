@@ -69,6 +69,9 @@ export const isTrackerLimit = e => !!e?.tracker || TRACKER_LIMIT_TEXT.test(msg(e
 // Its limit on new pull requests has its own words (src/pr-limit.mjs), and the engine's card for it names the limit too.
 const PR_LIMIT_TEXT = /was submitted too quickly|temporarily blocked from content creation/i;
 export const isPrLimit = e => PR_LIMIT_TEXT.test(msg(e));
+// The engine's own pace of new pull requests (src/pr-limit.mjs): a turn to wait for, no fault and no limit. It holds that step alone.
+export const PR_PACE_WORDS = 'New pull requests go out one at a time, so GitHub does not refuse them';
+export const isPrPace = e => msg(e).startsWith(PR_PACE_WORDS);
 const GITHUB_LIMIT_TEXT = /API rate limit|secondary rate limit|was submitted too quickly|temporarily blocked from content creation|GitHub takes no new pull requests/i;
 export const isGithubLimit = e => !e?.claudeAuth && !e?.claudeCredit && GITHUB_LIMIT_TEXT.test(msg(e));
 
