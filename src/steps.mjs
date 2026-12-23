@@ -18,9 +18,10 @@ import { coveredBy, linkLine } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { kindOf, noteGap, noteOf, OUTCOME } from '../scripts/pr-kind.mjs';
-import { mendNote } from '../scripts/plain-note.mjs';
+import { mendNote, mendTitle } from '../scripts/plain-note.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
+import { isRepair } from './main-red.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf, rootOf } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
@@ -183,9 +184,12 @@ export function builtins(adapters, rules = {}) {
       let gap = kind === 'feature' ? noteGap(pr.body) : null;
       // Once those send-backs are spent, a note of several sentences is cut to its first one that passes, so the run goes on.
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${key.slice(run.length + 1)}:`)).length;
-      const was = gap && sent >= (step.maxRedo ?? 2) ? noteOf(pr.body).note : null, mended = was && mendNote(was);
-      const fixed = mended && pr.body.replace(`Note: ${was}`, `Note: ${mended}`);
-      if (fixed && !noteGap(fixed)) { pr.body = fixed; gap = null; }
+      const spent = gap && sent >= (step.maxRedo ?? 2), held0 = spent ? noteOf(pr.body) : {};
+      const was = spent ? held0.note : null, mended = was && mendNote(was), shorter = spent && held0.title && mendTitle(held0.title);
+      let fixed = pr.body;
+      if (mended) fixed = fixed.replace(`Note: ${was}`, `Note: ${mended}`);
+      if (shorter) fixed = fixed.replace(`Title: ${held0.title}`, `Title: ${shorter}`);
+      if (fixed !== pr.body && !noteGap(fixed)) { pr.body = fixed; gap = null; }
       if (gap) throw Object.assign(new Error(gap), { sendBack: `The pull request was not opened or updated: the gate check would refuse its release note. ${gap} Give a note that passes in your result, with the same "prKind", "title", "note", "picture" and "steps" fields, and end again.` });
       const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
       // The run's one pull request fact: later steps and the controller read it, never an output.
@@ -197,9 +201,9 @@ export function builtins(adapters, rules = {}) {
       if (noPr(outputs)) return null;
       const n = pullOf(db, run);
       await ownerYes(db, run, ticket, outputs, n, adapters);
-      return hub(ticket).armMerge(n);
+      return hub(ticket).armMerge(n, undefined, { repair: isRepair(ticket) });
     },
-    'github.pr.merge': async ({ db, run, ticket, step }) => hub(ticket).merge(pullOf(db, run), { auto: !!step.auto }),
+    'github.pr.merge': async ({ db, run, ticket, step }) => hub(ticket).merge(pullOf(db, run), { auto: !!step.auto, repair: isRepair(ticket) }),
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
     'outcome.children': reads(({ db, ticket }) => {
@@ -324,7 +328,7 @@ export function builtins(adapters, rules = {}) {
         ctx.said.on = 'checks'; // the update starts the checks again
         return false;
       }
-      if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket).armMerge(n);
+      if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket).armMerge(n, undefined, { repair: isRepair(ticket) });
       // No wait is endless or silent. A host can leave a green, armed pull request open for hours with no event to wake the
       // run: the engine then merges it itself. Whatever else holds a merge for an hour is said as an alarm on the ticket.
       const past = (key, minutes) => {
@@ -337,7 +341,7 @@ export function builtins(adapters, rules = {}) {
       // Armed and green, the host merges in seconds, and no event names the ticket after a merge: read it again in a minute.
       if (armed && !checks.pending.length && !checks.failing.length) ctx.soon = MERGE_SOON_MS;
       if (armed && !checks.pending.length && !checks.failing.length && past(`green:${run}:${head}`, MERGE_GRACE_MINUTES)) {
-        try { const said = await hub(ticket).mergeIfReady?.(n); if (said && said !== 'merged') why = said; }
+        try { const said = await hub(ticket).mergeIfReady?.(n, { repair: isRepair(ticket) }); if (said && said !== 'merged') why = said; }
         catch (e) { if (e.kind === 'transient' || e.noRebase) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
       }
       if (past(`held:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}` });

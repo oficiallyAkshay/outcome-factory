@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.13.0",
+    "version": "0.14.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -2927,6 +2927,20 @@
                               "up"
                             ]
                           },
+                          "commit": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "The commit the cell was built from."
+                          },
+                          "latest": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ],
+                            "description": "True when no newer change to the uploaded files exists on main (or in the last good build); null when the commit is not known."
+                          },
                           "run": {
                             "type": [
                               "object",
@@ -3598,6 +3612,47 @@
                       "lane": {
                         "type": "string"
                       }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/throughput": {
+      "get": {
+        "summary": "Every throughput figure of the Home page in one read: each work stream's stretches of work, waits and holds, the factory's hours, parked and held work, pace, and the usage units and API credit ahead.",
+        "description": "Under 50 KB and 200 ms on a board of 5,000 tickets. The stream sends a throughput message when it changed.",
+        "responses": {
+          "200": {
+            "description": "The throughput.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["at", "paused", "rates", "streams", "factory"],
+                  "properties": {
+                    "at": { "type": "integer", "description": "When it was read, in ms." },
+                    "paused": { "description": "The pause reason, or false." },
+                    "rates": { "type": "object", "description": "The slot hours per ticket of each job and the usage units per agent-hour, measured on the last 7 days, with which of them are measured and not fixed." },
+                    "streams": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "string" }, "slots": { "type": "integer" }, "used": { "type": "integer" }, "off": { "type": "boolean" },
+                          "n": { "type": "integer" }, "work": { "type": "number" }, "hours": { "type": "number" }, "add": { "type": "number" },
+                          "run": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "Stretches of work as [from, to], in hours from now." },
+                          "waits": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": "number" }, "to": { "type": "number" }, "after": { "type": ["string", "null"], "description": "The work stream it waits for." } } } },
+                          "holds": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": ["string", "null"] }, "work": { "type": "number" }, "hours": { "type": "number" } } } }
+                        }
+                      }
+                    },
+                    "factory": {
+                      "type": "object",
+                      "description": "hours (without the owner), add (the hours his answers add), work, freed, n, open, held, queued (agent-hours), parked { n, hours }, heldBy (agent-hours by reason), pace { added, done, addedN, doneN, hours, ratio }, units and credit (each null with no meter source): points, refills, expires (credit; each with told), uses, out."
                     }
                   }
                 }

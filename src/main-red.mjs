@@ -1,0 +1,102 @@
+// A red main repairs itself (owner, 2026-12-23). The events the engine already gets for a finished check are the only read: an event of
+// a run on the base branch of a repository with a required check asks the host for that check at the branch's tip (nothing polls).
+//  - Failed: the failed jobs run again once. Passed on that rerun: the test is recorded as flaky with the link to the run; a test flaky
+//    FLAKY.count times in FLAKY.days days files the repair ticket, as does a rerun that fails again.
+//  - One open repair ticket (Urgent, the role main-repair) for a repository at a time: a new failure is added to it. It holds the failed
+//    tests, the last lines of the log, the last commit that passed and each merge since, with its ticket. When main passes before its
+//    build starts, the ticket closes itself.
+//  - While main is red the engine takes the automatic merge off its own open pull requests, except the repair's (the hold on a new
+//    merge is adapters/github.mjs merge, which lets the repair through); the merge waits arm them again once main passes.
+import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
+import { ended } from './board-facts.mjs';
+import { ticketOf } from '../adapters/github.mjs';
+
+export const REPAIR_ROLE = 'main-repair';
+export const FLAKY = Object.freeze({ count: 3, days: 7 });
+export const isRepair = t => (t?.roles ?? []).includes(REPAIR_ROLE);
+const PASSED = new Set(['success', 'neutral', 'skipped']);
+const LOG_CHARS = 3000;
+
+const keyOf = slug => `mainred:${String(slug).toLowerCase()}`;
+const load = (db, slug) => {
+  let s = null;
+  try { s = JSON.parse(db.kv(keyOf(slug)) ?? 'null'); } catch {}
+  return { red: false, ticket: null, rerun: null, flaky: [], ...s };
+};
+const save = (db, slug, s) => db.kv(keyOf(slug), JSON.stringify(s));
+
+// ctx: { db, hub, tracker, repoKey, into: cfg.filing.alarms, prefix, disarm(slug), now }
+export async function readMain(ctx, ev) {
+  const { db, hub } = ctx, p = ev?.payload ?? {};
+  // A run of a pull request, or of a repository with no required check, is not a read of main.
+  if (ev?.type !== 'check.finished' || !hub?.requiredCheck || p.prs?.length || String(p.repo).toLowerCase() !== String(hub.slug).toLowerCase()) return;
+  const res = await hub.mainRun(p.sha);
+  if (!res) return;
+  const s = load(db, hub.slug), now = (ctx.now ?? Date.now)();
+  if (PASSED.has(res.conclusion)) {
+    if (s.rerun?.sha === res.sha) {
+      for (const test of s.rerun.tests.length ? s.rerun.tests : ['(no test named)']) s.flaky.push({ test, at: now, url: s.rerun.url });
+      s.rerun = null;
+    }
+    s.flaky = s.flaky.filter(f => now - f.at <= FLAKY.days * 86_400_000);
+    const counts = {};
+    for (const f of s.flaky) counts[f.test] = (counts[f.test] ?? 0) + 1;
+    const often = Object.keys(counts).filter(t => counts[t] >= FLAKY.count);
+    if (often.length) {
+      const links = s.flaky.filter(f => often.includes(f.test)).map(f => `- ${f.test}: ${f.url}`);
+      await fileRepair(ctx, s, { sha: res.sha, url: res.url, tests: often, log: '', lead: `These tests failed on main and passed on a rerun ${FLAKY.count} times in ${FLAKY.days} days:\n${links.join('\n')}` });
+      s.flaky = s.flaky.filter(f => !often.includes(f.test));
+    }
+    if (s.red) {
+      s.red = false;
+      // Main passes before the build starts: the repair has nothing left to do.
+      const t = s.ticket && db.ticket(s.ticket);
+      if (t && !ended(t) && !db.runsOf(t.id).length) {
+        try { await ctx.tracker?.comment?.(t.id, 'Main passes again before the build started: this ticket closes itself.', `mainred:close:${t.id}:${res.sha}`); } catch {}
+        try { await ctx.tracker?.moveTo?.(t.id, 'Canceled'); } catch {}
+        db.upsertTicket({ id: t.id, source: t.source, intent: 'cancelled' });
+      }
+    }
+    return save(db, hub.slug, s);
+  }
+  // Failed. The first failure of a commit runs its failed jobs again; the result of that rerun, or a run with no id to rerun, is the second.
+  const reran = s.rerun?.sha === res.sha, again = reran && (p.attempt ?? 1) > s.rerun.attempt;
+  if (reran && !again) return; // this run was already read: its rerun is on the way
+  const seen = res.run ? await hub.runFailures(res.run) : { tests: [], log: '' };
+  if (!s.red) { s.red = true; await ctx.disarm?.(hub.slug); }
+  if (!reran && res.run) {
+    await hub.rerunMain(res.run);
+    s.rerun = { sha: res.sha, run: res.run, attempt: p.attempt ?? 1, url: res.url, tests: seen.tests };
+    return save(db, hub.slug, s);
+  }
+  s.rerun = null;
+  await fileRepair(ctx, s, { sha: res.sha, url: res.url, tests: seen.tests, log: seen.log, lead: 'The required check failed on main, and it failed again when its failed jobs ran again.' });
+  save(db, hub.slug, s);
+}
+
+async function fileRepair(ctx, s, info) {
+  const { db, hub, tracker, into } = ctx, slug = hub.slug;
+  const pass = await hub.lastPassed?.(info.sha).catch(() => null);
+  const merges = pass ? await hub.mergesSince(pass, info.sha).catch(() => []) : [];
+  const prefix = ctx.prefix ?? 'of/';
+  const lines = merges.map(m => { const t = ticketOf(prefix)(m.branch, m.title); return `- ${m.number ? `pull request ${m.number}` : m.sha.slice(0, 8)}: ${m.title}${t ? ` (ticket ${t})` : ''}`; });
+  const text = [info.lead, `Run: ${info.url}`, `Commit that failed: ${info.sha}`,
+    `Failed tests: ${info.tests.length ? info.tests.join(', ') : 'none named in the log'}`,
+    info.log ? `The last lines of the log:\n${String(info.log).slice(-LOG_CHARS)}` : '',
+    `Last commit that passed: ${pass ?? 'not found in the last 20 commits'}`,
+    `Merges since then:\n${lines.length ? lines.join('\n') : '- none found'}`].filter(Boolean).join('\n\n');
+  const open = s.ticket && !ended(db.ticket(s.ticket)) ? s.ticket : null;
+  if (open) { await tracker?.comment?.(open, `Main failed again.\n\n${text}`, `mainred:${open}:${info.sha}`); return; }
+  if (!tracker?.create) return;
+  const head = into?.under && db.ticket(into.under), under = head && !ended(head) ? into.under : null;
+  const title = `Repair the red main of ${ctx.repoKey ?? slug}`;
+  const body = [text, 'Find the cause. Fix it, or revert the merge that caused it and open that merge\'s ticket again with the reason. Never turn a test off.',
+    'The engine files no other repair ticket for this repository while this one is open: a new failure is added to it.'].join('\n\n');
+  const roles = [ENGINE_ROLE, REPAIR_ROLE];
+  const { refused: _r, unmapped: _u, stage: _s, ...made } = await tracker.create({ title, body, parent: under, ...(ctx.repoKey ? { repo: ctx.repoKey } : {}), job: tracker.defaultJob ?? 'build', roles, priority: 1, key: `mainred:${slug}:${info.sha}` });
+  db.tx(() => {
+    if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, line: engineLine(db, under), roles, priority: 1, source: tracker.name ?? made.source ?? 'local' });
+    s.ticket = made.id;
+    db.upsertTicket({ id: made.id, source: db.ticket(made.id).source, priority: 1 }); // the tracker's own Urgent comes back with its next read
+  });
+}

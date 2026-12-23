@@ -53,7 +53,7 @@ function readUnits(text, now) {
 
 function readCredit(text, now) {
   const v = json(text);
-  const keys = (Array.isArray(v.keys) ? v.keys.slice(0, KEEP_ROWS) : []).map((k, i) => ({ label: word(k?.label, String(i + 1)), usd: finite(k?.usd), nextAt: timeOf(k?.nextAt) > now ? timeOf(k.nextAt) : null })); // a passed day is no next grant
+  const keys = (Array.isArray(v.keys) ? v.keys.slice(0, KEEP_ROWS) : []).map((k, i) => ({ label: word(k?.label, String(i + 1)), usd: finite(k?.usd), nextAt: timeOf(k?.nextAt) > now ? timeOf(k.nextAt) : null, expiresAt: timeOf(k?.expiresAt) })); // a passed day is no next grant; expiresAt: when the grant in hand ends, when the source knows it
   const known = keys.filter(k => k.usd !== null);
   const usd = finite(v.usd) ?? (known.length ? known.reduce((s, k) => s + k.usd, 0) : null);
   if (usd === null) throw fault('the output has no dollar figure');
