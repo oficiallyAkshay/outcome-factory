@@ -62,22 +62,26 @@ export function canaryRepo(repo, { run = exec, now = () => Date.now(), sleep = p
   };
 }
 
+// The CI proof is a ci-check, so a finished check wakes it (src/proof-schedule.mjs); code reads it by its selector, never a session.
+const ciSource = (repo, branch) => ({ type: 'ci-check', repo, workflow: 'canary', branch, select: 'field:workflow_runs.0.conclusion=success' });
+
 export async function runCanary(repo, { github = canaryRepo(repo), poll = githubPoll, every = EVERY_MS, limit = LIMIT_MS, patience = 6, log = () => {}, sleep = pause } = {}) {
   const base = await github.ready();
   const dir = mkdtempSync(join(tmpdir(), 'of-canary-'));
   const clock = { get now() { return Date.now(); } };
   const reads = new Map(WAKES.map(([k]) => [k, []]));
   const lines = WAKES.map(([k]) => `The ${k} canary is read [${k}]`);
-  const source = { type: 'web-page', url: `https://github.com/${repo}`, read: 'the canary', select: 'field:count' };
+  const source = { type: 'judged-text', text: `https://github.com/${repo}`, question: 'Did the canary run?' };
   const proofs = Object.fromEntries(WAKES.map(([, trigger], i) => [i + 1, { target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger,
-    source: trigger.event === 'ci-finished' ? { type: 'ci-check', repo, workflow: 'canary', branch: base, select: 'field:workflow_runs.0.conclusion=success' } : source, readOn: 'anywhere' }]));
+    source: trigger.event === 'ci-finished' ? ciSource(repo, base) : source, readOn: 'anywhere' }]));
   // The stub agent reads a value that never meets the target, except the ticket line's, which the chained line waits on.
   const read = (a, n, line) => { const key = WAKES[line - 1][0]; reads.get(key).push(Date.now()); return { value: key === 'ticket' ? 1 : 0 }; };
   let w = null, p = null;
   const start = (slots, seed = false) => {
     w?.db.close();
     const why = a => a.outputs.count.red.map(r => ({ line: r.line, pick: 'not-yet', reason: 'the canary never meets its target' }));
-    w = scratch({ ids: ['CANARY'], lines, proofs, read, why, slots, seed, clock, file: join(dir, 'work.db') });
+    w = scratch({ ids: ['CANARY'], lines, proofs, read, why, slots, seed, clock, file: join(dir, 'work.db'),
+      proofRead: { slug: n => n, gh: async () => { reads.get('ci').push(Date.now()); return '{"workflow_runs":[{"conclusion":"failure"}]}'; } } });
     p = poll(w.db);
   };
   const step = async () => { await p.pass(); await w.pass(); };
@@ -147,9 +151,9 @@ export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System',
   const lane = (await api('GET', '/api/lanes')).lanes?.find(l => l.id === stream);
   if (lane?.mode !== 'live') throw new Error(`work stream ${stream} is ${lane ? 'off' : 'not there'}: turn it on, or name another with --stream`);
   const names = [...WAKES.map(([k]) => k), 'off'];
-  const source = { type: 'github-query', repo, query: 'releases', select: 'count:' };
+  const source = { type: 'judged-text', text: `releases of ${repo}`, question: 'How many releases are published?' };
   const proofOf = trigger => ({ target: { comparison: '>=', number: 0, unit: 'count' }, window: null, trigger,
-    source: trigger.event === 'ci-finished' ? { type: 'ci-check', repo, workflow: 'canary', branch: base, select: 'field:workflow_runs.0.conclusion=success' } : source, readOn: 'anywhere' });
+    source: trigger.event === 'ci-finished' ? ciSource(repo, base) : source, readOn: 'anywhere' });
   const lineOf = k => names.indexOf(k) + 1;
   const stamp = now();
   const made = await api('POST', '/api/goals', { key: `canary:${stamp}`, repo: repoName, stream,

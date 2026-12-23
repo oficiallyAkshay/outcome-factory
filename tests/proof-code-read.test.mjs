@@ -122,3 +122,17 @@ test('a proof moved from a typed source to judged-text is a loosening, the owner
   assert.match(loosenings(typed, judged)[0], /agent read of a line code can read/);
   assert.deepEqual(loosenings(judged, typed), []);
 });
+
+test('the engine\'s own readers run a command and read a file on this machine', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const file = join(mkdtempSync(join(tmpdir(), 'code-read-')), 'run.log');
+  writeFileSync(file, 'done\ndone\nwait\n');
+  const ctx = defaultContext({ machine: 'engine Mac' });
+  assert.equal((await readByCode({ readOn: 'engine Mac', source: { type: 'command', command: 'printf 42', select: 'number' } }, ctx)).value, 42);
+  assert.equal((await readByCode({ readOn: 'engine Mac', source: { type: 'file', path: file, select: 'match:^done' } }, ctx)).value, 2);
+  assert.match((await readByCode({ readOn: 'engine Mac', source: { type: 'file', path: `${file}.gone`, select: 'match:x' } }, ctx)).reason, /could not be read/);
+  assert.match((await readByCode({ readOn: 'anywhere', source: { type: 'nothing' } }, ctx)).reason, /no code reader/);
+});

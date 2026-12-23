@@ -25,7 +25,7 @@ const expect = (ok, what) => { if (!ok) throw new Miss(what); };
 // A scratch engine: open outcomes `ids`, each with `lines` (Done-when texts, keyed) and their typed `proofs` (by line), each line served
 // by a finished build ticket and judged at wait by its review. The stub agent answers the read step with `read(a, n)` (fields for each due proof, by line) and the why
 // step with `why(a, n)`; `hold` keeps each answer until it is released. `slots` 0 is a paused work stream.
-export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], proofs = { 1: typed() }, slots = 2, read = () => ({ value: 0 }), why = () => [], hold = false, clock = { now: T0 }, file = ':memory:', seed = true } = {}) {
+export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], proofs = { 1: typed() }, slots = 2, read = () => ({ value: 0 }), why = () => [], hold = false, clock = { now: T0 }, file = ':memory:', seed = true, proofRead } = {}) {
   const db = open(file, { now: () => clock.now });
   for (const id of seed ? ids : []) {
     db.upsertTicket({ id, source: 's', job: 'review', intent: 'open', title: `Goal ${id}`, body: `## Done when\n${lines.map(t => `- ${t}`).join('\n')}` });
@@ -35,7 +35,7 @@ export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], p
     db.judgeLines(id, 'r0', lines.map((_, i) => ({ line: i + 1, state: 'wait', next: null, value: '0', method: 'scratch' })));
   }
   const calls = [], waiting = [], said = [];
-  const adapters = { tracker: local({ db }) };
+  const adapters = { tracker: local({ db }), ...(proofRead && { proofRead }) };
   adapters.agent = {
     run: async a => {
       calls.push(a);
