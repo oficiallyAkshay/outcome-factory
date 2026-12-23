@@ -56,7 +56,7 @@ test('two pull requests that each add an entry file merge into main one after th
   git('checkout', '-q', 'main');
   git('merge', '-q', '--no-ff', '--no-edit', 'a');
   git('merge', '-q', '--no-ff', '--no-edit', 'b'); // throws on a conflict
-  assert.deepEqual(readdirSync(join(tmp, 'docs/changes')).filter((f) => f.includes('-fix')), ['2026-12-14-first-fix.md', '2026-12-14-second-fix.md']);
+  assert.deepEqual(readdirSync(join(tmp, 'docs/changes')).filter((f) => f.endsWith('-first-fix.md') || f.endsWith('-second-fix.md')), ['2026-12-14-first-fix.md', '2026-12-14-second-fix.md']);
 
   // The old way, a line each at the top of the list, conflicts on the second merge.
   for (const branch of ['c', 'd']) {
