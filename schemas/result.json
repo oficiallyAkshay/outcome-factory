@@ -13,6 +13,7 @@
  "multi":{"type":"boolean"},
  "change":{"type":"string","maxLength":500},
  "suggestion":{"type":["string","null"]},
+ "undoable":{"type":"boolean","description":"blocked, class other, no choices: the suggestion can be undone (src/questions.mjs settleChoice)."},"needsOwner":{"type":"boolean","description":"blocked, class other, no choices: the suggestion needs the owner."},
  "body":{"type":"string"},
  "tried":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},
  "commands":{"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":8000}},
