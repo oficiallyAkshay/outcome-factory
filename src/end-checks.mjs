@@ -200,16 +200,21 @@ async function cutFinding(c) {
 }
 
 // An agent whose ticket says no repository change says `noChange`: nothing is pushed and no pull request opens. A branch
-// that does hold commits goes back to it once, then fails, so such a change never goes out.
+// that holds commits of its own is a finished build (see below).
 async function noChange(c) {
   const later = pushAfter(c);
   c.untouched = false;
   if (!(doneAgent(c) && c.out.noChange === true && !!later)) return GO;
   const moved = await branchMoved(c.adapters, nowTicket(c), c.out, later);
   if (moved === true) {
-    const mine = await hold(c);
-    return back(`no-change:${c.at}`, `You ended with "noChange": true, and your branch holds commits. If the ticket says no repository change, take your commits back (reset the branch to where it started, keep your report uncommitted) and end the same way. If the change is wanted, leave out "noChange".${mine?.word ?? ''}`,
-      { extra: mine?.extra, otherwise: fatal('the agent said noChange and its branch holds commits; nothing is pushed', { shape: true }) });
+    // "This run added nothing" while the branch holds finished commits of an earlier try: a normal finished build. The newest
+    // commit of the branch is its commit, and the checks after this one judge the whole branch.
+    const ticket = nowTicket(c), hub = c.adapters.githubFor?.(ticket) ?? c.adapters.github;
+    const branch = later.branch ?? c.out.branch ?? branchFor(c.ticket.id, c.adapters.agent?.branchPrefix);
+    const tip = await Promise.resolve(hub?.tip?.({ branch, cwd: later.cwd })).catch(() => null);
+    const { noChange: _n, ...kept } = c.out;
+    c.out = typeof tip === 'string' && tip ? { ...kept, commit: tip } : kept;
+    return GO;
   }
   c.untouched = moved === false;
   const { noChange: _, ...rest } = c.out;
@@ -364,7 +369,7 @@ async function buildFindings(c) {
   return GO;
 }
 
-export const END_CHECKS = [news, proof, notMerged, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
+export const END_CHECKS = [news, proof, notMerged, noChange, seenRead, seenMac, seenBuild, readFindings, cutFinding, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneFile,
   capOut, pickedOnce, pickPictures, askPick, buildFindings];
 
