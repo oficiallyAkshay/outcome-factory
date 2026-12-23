@@ -19,7 +19,7 @@ const layout = more => ({ key: 'footer-gap', title: 'The footer overlaps the tex
 
 function setup(...turns) {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'A', source: 's', title: 'Audit the app', job: 'audit', intent: 'open' });
+  db.upsertTicket({ id: 'A', source: 's', title: 'Audit the app', labels: ['role:audit-pick'], job: 'audit', intent: 'open' });
   db.startRun({ id: 'A#1', ticket: 'A', job: 'audit' });
   const dir = mkdtempSync(join(tmpdir(), 'codepics-'));
   for (const f of ['boot-copies.png', 'trust.png', 'gap.png']) writeFileSync(join(dir, f), `${f} bytes`);
@@ -68,7 +68,7 @@ test('a blocked question\'s choice with a picture of code reaches the owner with
 
 test('a question already open when the engine starts loses its picture of code once; the diagram and the screen stay', () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'B', source: 's', title: 'Audit the app', job: 'audit', intent: 'open' });
+  db.upsertTicket({ id: 'B', source: 's', title: 'Audit the app', labels: ['role:audit-pick'], job: 'audit', intent: 'open' });
   const kept = (name, type = 'image/png') => ({ hash: db.putBlob(Buffer.from(name), type), name, type });
   const shot = { boot: kept('test-boot-copies.png'), trust: kept('trust.svg', 'image/svg+xml'), gap: kept('gap.png') };
   const found = [
