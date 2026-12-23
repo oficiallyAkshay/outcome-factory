@@ -7,7 +7,7 @@ import { workingRuns, cancelled } from './router.mjs';
 import { PLACE, DOWN, DOWN_WHY, HERE, NOCELL, STAYS, optionalFlagIn } from '../adapters/agent/remote.mjs';
 import { burstCells, limitOf, placeOf, isAway, farLost, jobLeft } from '../adapters/agent/cells.mjs';
 import { openBurst, railwayHeld, SIDE_JOBS, CELL, SLOT } from './burst.mjs';
-import { macSeen, signedInSeen } from './seen-build.mjs';
+import { macSeen, engineBound } from './seen-build.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 
@@ -72,7 +72,7 @@ export function remoteHold(meter, guard, now) {
 
 // May this ticket run on the other machine's kind of cell at all: no side job, not held here, no agent step longer than the
 // longest job that machine takes (that step runs here, so a far cell would be held for nothing), and no step that rewrites its branch.
-const farOk = (db, ticket, remote, longestMs) => !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null && !rewriteDue(db, ticket?.id) && !signedInSeen(ticket?.body);
+const farOk = (db, ticket, remote, longestMs) => !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null && !rewriteDue(db, ticket?.id) && !engineBound(ticket?.body);
 // A ticket that may take a burst cell: its repository is in remoteSlots.repos (a run with no repository never does).
 export const burstOk = (db, ticket, remote, longestMs = 0) => !!remote && farOk(db, ticket, remote, longestMs) && !!ticket?.repo && remote.repos.includes(ticket.repo) && (ticket.job === 'review' || !macSeen(ticket.body)) && db.kv(`${NOCELL}${ticket.id}`) === null;
 

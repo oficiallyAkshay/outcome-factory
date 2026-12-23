@@ -14,7 +14,7 @@ import { remoteCall, remoteOf, remoteNote, homeNote, jobMinutes, SAVE_EDITS, UNF
 import { farFailed, OUT } from '../adapters/agent/cells.mjs';
 import { CELL, JOB } from '../src/burst.mjs';
 import { freeCell } from '../src/place.mjs';
-import { seenFaults, signedInSeen, macSeen } from '../src/seen-build.mjs';
+import { seenFaults, signedInSeen, macSeen, engineSeen } from '../src/seen-build.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { pictured } from '../src/pictures.mjs';
@@ -71,6 +71,7 @@ if (e.FAKE_MODE === 'fail') { process.stderr.write('the model call failed\\n'); 
 if (e.FAKE_MODE === 'hang') setInterval(() => {}, 1000);
 else if (e.FAKE_MODE === 'browser') process.stdout.write('RESULT: {"status":"blocked","result":"The app opens a Google sign-in page. Can you sign the browser in?","class":"accounts","suggestion":"Sign in once","evidence":"The page showed a sign-in page and neither OF_BROWSER_CDP nor OF_BROWSER_ERROR is set"}\\n');
 else if (e.FAKE_MODE === 'other') process.stdout.write('RESULT: {"status":"blocked","result":"Which colour should the badge be?","class":"brand","suggestion":"Blue","evidence":"The ticket does not say"}\\n');
+else if (e.FAKE_MODE === 'mac') process.stdout.write('RESULT: {"status":"blocked","needs":"engine","result":"it needs a Mac to build the Mac app"}\\n');
 else if (e.FAKE_MODE === 'needs') process.stdout.write('No 1Password sign-in here.\\nRESULT: {"status":"blocked","needs":"engine","result":"it needs the 1Password sign-in"}\\n');
 else {
   const g = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
@@ -1392,4 +1393,48 @@ test('a ticket kept for the engine machine, with no slot there, names that as it
   const text = why(db.ticket('B'));
   assert.match(text, /only on this machine, and this machine has no slot/);
   assert.doesNotMatch(text, /\bin main\b/);
+});
+
+// OSS-4347: a step that can only run on the engine machine starts there, with no remote try.
+test('a ticket that names the board database, its settings, the engine API or the tracker starts here, on no remote or burst place', () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
+  const db = open(':memory:');
+  const t = body => ({ id: 'T-9', repo: 'r', job: 'build', body });
+  for (const body of ["Read the board's database for the held rows.", "Change the engine's settings file and read it back.", 'Run `curl http://127.0.0.1:4000/api/runs` and check the count.', 'Post the result on the tracker ticket through the tracker API.', 'Use a skill installed on the engine machine only.']) {
+    assert.equal(engineSeen(body), true, body);
+    assert.equal(seats(db, { remote, total: 3 })(t(body)), 'local', body);
+    assert.equal(burstOk(db, t(body), remote), false, body);
+    assert.equal(placeRun(db, t(body), { remote, total: 3 }), 'local', body);
+  }
+  for (const body of ['Fix the footer text.', 'Add a board game page to the site.', 'A tracker of weights in the app.']) {
+    assert.equal(engineSeen(body), false, body);
+    assert.equal(placeRun(db, t(body), { remote, total: 3 }), 'remote', body);
+  }
+});
+
+test('a ticket that needs a Mac never takes a Linux cell and may go to the other Mac', () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
+  const db = open(':memory:');
+  const t = { id: 'T-9', repo: 'r', job: 'build', body: 'Build the Mac app and take a screenshot of the Mac app window.' };
+  assert.equal(burstOk(db, t, remote), false, 'no Linux cell');
+  assert.equal(placeRun(db, t, { remote, total: 3 }), 'remote', 'the other Mac has room');
+});
+
+test('a Linux cell that lacks a Mac sends the ticket on to the other Mac; after one return from there no later step leaves this machine', async () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
+  const w = world(), rig = agentRig(w, 'mac');
+  try {
+    rig.db.kv(`${CELL}cell-1`, JSON.stringify({ id: 'cell-1', state: 'up', url: 'https://cell-1.example.invalid', startedAt: 1, upAt: 1, idleSince: null, run: 'T-1#1' }));
+    rig.db.kv(`${PLACE}T-1#1`, 'burst:cell-1');
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient', e.message);
+    assert.equal(rig.db.kv(`${HERE}T-1`), null, 'the other Mac is still tried');
+    assert.match(rig.db.kv(`${NOCELL}T-1`), /needs a Mac/);
+    const t = rig.db.ticket('T-1');
+    assert.equal(burstOk(rig.db, t, remote), false, 'no Linux cell again');
+    assert.equal(placeRun(rig.db, t, { remote, total: 3 }), 'remote');
+    rig.db.kv(`${HERE}T-1`, 'the other machine lacks it');
+    assert.equal(placeRun(rig.db, t, { remote, total: 3 }), 'local', 'after one return from there it stays here');
+    assert.equal(seats(rig.db, { remote, total: 3 })(t), 'local');
+  } finally { rig.done(); }
 });

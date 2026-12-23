@@ -21,6 +21,7 @@ import { secretEnv, grantedEnv, opReader, mask } from '../../src/secrets.mjs';
 import { healed } from '../../src/engine-alarm.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
 import { needsEngineBrowser, startedEnv, markUsed } from '../../src/signed-in-browser.mjs';
+import { macLack } from '../../src/seen-build.mjs';
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
 import { buildPack, namesPins } from './pack.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
@@ -506,7 +507,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           leaveFar(db, runId);
           // A lack found on a Railway cell keeps the ticket off Railway cells only: the other machine may have it. A lack found on the other machine, or an answer naming the engine, keeps it here.
           const why = String(r.result ?? '').trim().slice(0, 500) || 'it needs the engine machine';
-          db.kv(`${away.host && r.needs !== 'engine' ? NOCELL : HERE}${ticket.id}`, why);
+          db.kv(`${away.host && (r.needs !== 'engine' || macLack(why)) ? NOCELL : HERE}${ticket.id}`, why);
           throw Object.assign(new Error(`the other machine lacks what this step needs: ${r.result ?? ''}`), { kind: 'transient', remote: true, retryAt: db.now(), proof });
         }
         // Its commits conflict with the branch, which moved while it ran: the run goes back to its build here, in the worktree that

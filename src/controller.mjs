@@ -15,7 +15,7 @@ import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReaso
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
 import { PLACE, HERE } from '../adapters/agent/remote.mjs';
-import { macSeen, signedInSeen } from './seen-build.mjs';
+import { macSeen, engineBound } from './seen-build.mjs';
 import { cellGone, leaveFar, isAway } from '../adapters/agent/cells.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
@@ -428,7 +428,7 @@ export function createController(db, cfg) {
     const limit = Math.min(at.localCap, Math.max(0, at.total - at.remote.slots)), used = cells(db).local.length;
     if (!noCell.has(r.id)) { noCell.add(r.id); log(`${r.id} waits for a free local cell: ${used} of ${limit} in use`); }
     // The board says why it waits: a ticket marked for this Mac waits for a local slot, and with none set, that there are none.
-    const t = db.ticket(r.ticket), marked = db.kv(`${HERE}${r.ticket}`) !== null || signedInSeen(t?.body) || macSeen(t?.body);
+    const t = db.ticket(r.ticket), marked = db.kv(`${HERE}${r.ticket}`) !== null || engineBound(t?.body) || macSeen(t?.body);
     if (marked || limit === 0) {
       const text = `${r.ticket} waits for a local slot${marked ? ': it must run on this Mac' : ''}${limit === 0 ? ', and no local slot is set (0 of 0)' : `, and ${used} of ${limit} are in use`}.`;
       if (db.alarms().find(a => a.key === `nolocal:${r.id}`)?.text !== text) db.alarm({ key: `nolocal:${r.id}`, ticket: r.ticket, text });
