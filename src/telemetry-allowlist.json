@@ -123,6 +123,8 @@
       "step_kind": { "type": "word", "values": ["code", "agent", "wait", "workflow"], "summary": "For a stuck run: the kind of its open step, a job (code) or an agent." },
       "step": { "type": "symbol", "summary": "For a stuck run on a job step: the engine function the step runs, such as github.push." },
       "idle_minutes": { "type": "number", "summary": "For a stuck run: the minutes since its last progress." },
+      "error_name": { "type": "word", "values": ["Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "other"], "summary": "For an uncaught error: its class, from a fixed list." },
+      "error_code": { "type": "word", "values": ["EPIPE", "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOENT", "EACCES", "ENOSPC", "EMFILE", "ERR_STREAM_WRITE_AFTER_END", "ERR_STREAM_DESTROYED", "ERR_STREAM_PREMATURE_CLOSE", "ERR_HTTP_HEADERS_SENT", "ERR_UNHANDLED_ERROR", "ERR_SQLITE_ERROR", "other"], "summary": "For an uncaught error: its Node error code, from a fixed list." },
       "mac_version": { "type": "version", "summary": "The version of the Mac app that runs the engine." }
     } },
     "run_failed": { "kind": "error", "sender": "engine", "summary": "A run ended with an error.", "fields": {

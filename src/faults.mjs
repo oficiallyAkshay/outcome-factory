@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync, unlinkSync, mkdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { engineHome } from './claim.mjs';
-import { send as sendEvent } from './telemetry.mjs';
+import { send as sendEvent, ALLOWLIST } from './telemetry.mjs';
 import { schedule, workingRuns } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
 
@@ -21,6 +21,8 @@ const SYMBOL = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
 const FRAME = /^\s*at (?:async )?(?:(.+?) \()?(.+?):(\d+):\d+\)?\s*$/;
 const CONNECTORS = { linear: 'linear', 'github-issues': 'github', github: 'github', jira: 'jira', local: 'local', slack: 'slack', claude: 'claude' };
 export const connectorOf = name => CONNECTORS[name] ?? 'other';
+const ERROR_NAMES = ALLOWLIST.events.engine_fault.fields.error_name.values;
+const ERROR_CODES = ALLOWLIST.events.engine_fault.fields.error_code.values;
 const STEP_KINDS = ['code', 'agent', 'wait', 'workflow'];
 
 // The open step of a run (the last one running or waiting) and its runbook entry: a step id is `<runbook>/<step>`, a child
@@ -50,14 +52,22 @@ export function codePlace(stack, { root = ROOT, skip = [] } = {}) {
   return {};
 }
 
+/** The class and the Node code of an error, each as a listed word ("other" when not listed): never its message. */
+export function errorKind(e) {
+  if (!e || typeof e !== 'object') return {};
+  const name = typeof e.name === 'string' && ERROR_NAMES.includes(e.name) ? e.name : 'other';
+  return { error_name: name, ...(typeof e.code === 'string' ? { error_code: ERROR_CODES.includes(e.code) ? e.code : 'other' } : {}) };
+}
+
 /** The engine_fault fields of one fault: kind, code place, connector, the stuck step and the Mac app's version. Nothing else. */
-export function faultProps(kind, place = {}, { connector, appVersion, step } = {}) {
+export function faultProps(kind, place = {}, { connector, appVersion, step, error } = {}) {
   if (!Object.hasOwn(THRESHOLDS, kind) || kind === 'about') throw new Error(`no fault kind ${kind}`);
   const out = { kind };
   if (place.file) Object.assign(out, { file: place.file, line: place.line }, place.function ? { function: place.function } : {});
   if (kind === 'connect') out.connector = connectorOf(connector);
   if (kind === 'stuck' && step) Object.assign(out, STEP_KINDS.includes(step.kind) ? { step_kind: step.kind } : {}, step.kind === 'code' && SYMBOL.test(step.run ?? '') && step.run.length <= 80 ? { step: step.run } : {},
     Number.isFinite(step.idleMinutes) ? { idle_minutes: Math.max(0, Math.floor(step.idleMinutes)) } : {});
+  if (kind === 'uncaught' && error) Object.assign(out, error);
   if (typeof appVersion === 'string' && /^\d+(\.\d+){0,3}$/.test(appVersion)) out.mac_version = appVersion;
   return out;
 }
@@ -66,9 +76,9 @@ export function createFaults({ send = sendEvent, sendOpts = {}, home = engineHom
   const seen = new Set();
   // The caller's place in our code; with none (a caller outside the source root), the detector's own place.
   const here = (stack = new Error().stack) => { const p = codePlace(stack, { skip: [SELF] }); return p.file ? p : codePlace(stack); };
-  const report = (kind, place = here(), { connector, step } = {}) => {
-    const props = faultProps(kind, place, { connector, appVersion, step });
-    const key = [kind, props.file, props.line, props.function, props.connector, props.step_kind, props.step].join('|');
+  const report = (kind, place = here(), { connector, step, error } = {}) => {
+    const props = faultProps(kind, place, { connector, appVersion, step, error });
+    const key = [kind, props.file, props.line, props.function, props.connector, props.step_kind, props.step, props.error_name, props.error_code].join('|');
     if (seen.has(key)) return Promise.resolve({ sent: 0, repeat: true });
     seen.add(key);
     return Promise.resolve().then(() => send('engine_fault', props, sendOpts)).catch(e => { log(`fault report not sent: ${e.message}`); return { sent: 0 }; });
@@ -79,7 +89,7 @@ export function createFaults({ send = sendEvent, sendOpts = {}, home = engineHom
     report,
     seen,
     /** An uncaught error or an unhandled rejection. */
-    uncaught: e => (thresholds.uncaught.count <= 1 ? report('uncaught', fromError(e)) : null),
+    uncaught: e => (thresholds.uncaught.count <= 1 ? report('uncaught', fromError(e), { error: errorKind(e) }) : null),
     /** A connector call that failed `failures` times in a row. */
     connect: (name, failures, e) => (failures >= thresholds.connect.failures ? report('connect', fromError(e), { connector: name }) : null),
     /** One action that took `ms`. */
