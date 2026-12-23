@@ -86,20 +86,30 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
     if (!res.ok) throw new Error(`GitHub answered ${res.status} for ${repo} (${event})`);
     const body = await res.json();
     let found = READ[event](body, repo, ticket);
-    // Follow the next page while the oldest item read is still newer than `since`, so an outage longer than one page covers loses nothing.
-    let page = body, pages = 1, more = event === 'main-checked' ? null : nextOf(res);
-    while (more && ITEMS(event, page).length && Math.min(...ITEMS(event, page).map(STAMP[event])) >= kept.since) {
-      if (pages >= MAX_PAGES) { log(`github poll stopped at ${MAX_PAGES} pages for ${repo} (${event}): older events may be missing`); break; }
+    // Follow the next page while the oldest item read is still newer than the last full read's newest item (never before `since`),
+    // so an outage longer than one page covers loses nothing, and a busy list is not paged back to `since` at every change.
+    const floor = Math.max(kept.since, (kept.newest ?? -Infinity) - SKEW), alarm = `ghpoll:short:${id}`;
+    let page = body, pages = 1, more = event === 'main-checked' ? null : nextOf(res), short = null;
+    while (more && ITEMS(event, page).length && Math.min(...ITEMS(event, page).map(STAMP[event])) >= floor) {
+      if (pages >= MAX_PAGES) {
+        short = Math.min(...ITEMS(event, page).map(STAMP[event])) - floor;
+        log(`github poll stopped at ${MAX_PAGES} pages for ${repo} (${event}): older events may be missing`);
+        break;
+      }
       const more1 = await fetch(more, { signal: AbortSignal.timeout(20_000), headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory' } });
       if (!more1.ok) throw new Error(`GitHub answered ${more1.status} for ${repo} (${event}) page ${pages + 1}`);
       page = await more1.json(); pages++; more = nextOf(more1);
       found = found.concat(READ[event](page, repo, ticket));
     }
     found = found.filter(e => e.payload.at >= kept.since).sort((a, b) => a.payload.at - b.payload.at);
+    // A read that stopped short keeps the old newest time, so the next change reads back to the same point again.
+    const newest = STAMP[event] ? (short == null ? Math.max(...ITEMS(event, body).map(STAMP[event]).filter(Number.isFinite), kept.newest ?? -Infinity) : kept.newest) : undefined;
     let added = 0;
     db.tx(() => {
+      if (short != null && !db.alarmed(alarm).count) db.alarm({ key: alarm, text: `github poll for ${repo} (${event}) stopped at ${MAX_PAGES} pages, ${Math.ceil(short / 60_000)} minutes of events not reached` });
+      else db.clearAlarm(alarm);
       for (const e of found) if (db.addEvent(e)) { added++; log(`${e.type} ${repo}${e.ticket ? ` ${e.ticket}` : ''}`); }
-      db.kv(key, JSON.stringify({ since: kept.since, etag: res.headers.get('etag'), ...(SEEN[event] && { seen: SEEN[event](body) }) }));
+      db.kv(key, JSON.stringify({ since: kept.since, ...(Number.isFinite(newest) && { newest }), etag: res.headers.get('etag'), ...(SEEN[event] && { seen: SEEN[event](body) }) }));
     });
     return added;
   }
