@@ -21,6 +21,12 @@ export { isOpenOutcome };
 // outcome waits on it) or waits (it waits on the new outcome). The fix outcome (config filing.alarms.under) takes only keep: it never
 // takes an outcome link.
 export const FATES = ['keep', 'blocks', 'waits'];
+// A plan whose `outcome.parent` is a work ticket (its job is a build, and it sits under an outcome) is filed under that ticket's
+// outcome: an outcome under a build changes the build into an outcome in the tracker (2026-12-23). Returns that outcome's id, or null.
+export function roundOf(db, id, parentJob = 'review') {
+  const t = id ? db.ticket(id) : null, up = t?.parent ? db.ticket(t.parent) : null;
+  return t && !isGate(t) && !ended(t) && t.job && t.job !== parentJob && up && isOutcome(db, up, parentJob) ? up.id : null;
+}
 // The ids the check reads the plan under, before anything has a tracker id.
 export const PLAN_OUTCOME = 'plan:outcome';
 const planId = key => `plan:${key}`;
@@ -66,7 +72,7 @@ export const teamOf = t => t?.team ?? /^([A-Za-z][A-Za-z0-9]*)-\d/.exec(String(t
 // the team that holds most of its work stream's outcomes (the first such team on a tie); a stream with no outcome yet gives
 // null, and the tracker then uses the first team of its settings. ctx: streamsFor, inStream and parentJob as checkPlan reads them.
 export function planTeam(db, plan, { streamsFor = () => () => null, inStream = () => [], parentJob = 'review' } = {}) {
-  const p = shapePlan(plan), held = p.into || p.parent;
+  const p = shapePlan(plan), held = p.into || roundOf(db, p.parent, parentJob) || p.parent;
   if (held) return teamOf(db.ticket(held));
   const o = planOutcome(p, parentJob), stream = streamsFor(o, [])(o)?.id;
   const count = new Map();
@@ -113,6 +119,8 @@ function order(tickets, fault) {
 export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines, home: fixHome = null } = {}) {
   const key = planKey(plan), p = shapePlan(plan), extra = [];
   const fault = (ticket, rule, text) => extra.push({ ticket, rule, text });
+  const round = roundOf(db, p.parent, parentJob), moved = round ? [{ ticket: PLAN_OUTCOME, rule: 'parent', text: `the parent ${p.parent} is a work ticket: the outcome is filed under its outcome ${round}` }] : [];
+  if (round) p.parent = round;
   // A proof is a typed record on its line (outcome.proofs: [{ line, proof }]), checked by the one proof writer's rule.
   for (const f of proofsFaults(p.proofs, p.lines.length, { machines })) fault(PLAN_OUTCOME, 'proof', f);
   if (p.into && p.proofs.length) fault(PLAN_OUTCOME, 'proof', 'a plan with into adds tickets only: give proofs on the outcome that holds the lines');
@@ -170,7 +178,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
     for (const h of hits.flatMap(s => s.lines)) fault(h.path === 'outcome' ? PLAN_OUTCOME : h.path, 'screen', 'holds a word of the private word list');
   }
   const faults = [...checked.faults, ...extra];
-  return { key, ok: !faults.length, faults, notes: [...checked.notes, ...seen], shaped: p, order: ordered };
+  return { key, ok: !faults.length, faults, notes: [...moved, ...checked.notes, ...seen], shaped: p, order: ordered };
 }
 
 // The receipt: each row of the plan as done or not done, each ticket's id, the outcome's team, and what the first ticket waits on.
