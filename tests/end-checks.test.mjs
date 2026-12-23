@@ -1,0 +1,231 @@
+// The end checks of a step (src/end-checks.mjs): each entry of the one ordered list, on its own, and the walk of the list.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { END_CHECKS, walkEndChecks, GO, back, fail, end } from '../src/end-checks.mjs';
+
+const entry = name => { const f = END_CHECKS.find(x => x.name === name); assert.ok(f, `no end check ${name}`); return f; };
+const PUSH = { id: 'push', kind: 'code', run: 'github.push' };
+
+function mk(over = {}) {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Make the page load', body: 'Goal\n\n## Done when\n- The page loads', job: 'build', intent: 'open', repo: 'app' });
+  db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
+  const step = { id: 'make', kind: 'agent', index: 'i.md' };
+  const sent = [], asked = [], looks = [];
+  const c = {
+    db, run: 'r1', sid: 'build/make', at: 'r1:build/make', step, runbook: { id: 'build', steps: [step, PUSH] }, ticket: db.ticket('T-1'),
+    adapters: {}, rules: {}, cap: 100_000, out: { status: 'done', result: 'built' }, live: db.ticket('T-1'), since: db.entrySeq(), heldKey: 'pick-pictures:r1:build/make',
+    refuse: (key, text) => (sent.includes(key) ? false : (sent.push(key), true)), dirOf: async () => null, held: () => null,
+    askPicks: async (found, out, shots) => (asked.push({ found, out, shots }), { state: 'waiting', asked: 1 }),
+    lookLater: (minutes, reason) => (looks.push(reason), { state: 'waiting', look: { n: 1 } }), mergesFirst: async () => false,
+    lookAfter: (minutes, reason) => ({ lookIn: minutes, reason, n: 1 }), capOutput: o => o,
+    found: [], shots: [], cut: [], before: null, withdrawn: new Set(), carry: false, required: false, untouched: false,
+    ...over,
+  };
+  return { c, db, sent, asked, looks };
+}
+
+test('the list holds each end check once, in its order', () => {
+  assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'seenRead', 'seenMac', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
+    'gateFailBack', 'gateAgree', 'gateOwner', 'requiredAsk', 'requiredEnd', 'gateNoFindings', 'noFindingsNote', 'undoneBack', 'undoneFile',
+    'capOut', 'pickedOnce', 'pickPictures', 'askPick', 'buildFindings']);
+});
+
+test('the walk: a send-back made runs the agent again, one already made goes on or fails, and fail and end stop the walk', async () => {
+  const { c } = mk();
+  const seen = [];
+  const at = name => c2 => (seen.push(name), GO);
+  assert.deepEqual(await walkEndChecks(c, [at('a'), () => back('k', 'words'), at('b')]), { again: true });
+  assert.deepEqual(seen, ['a']);
+  assert.deepEqual(await walkEndChecks(c, [() => back('k', 'words'), at('b')]), { done: true });
+  const err = new Error('no');
+  assert.deepEqual(await walkEndChecks(c, [() => back('k', 'words', { otherwise: err }), at('c')]), { fail: err });
+  assert.deepEqual(await walkEndChecks(c, [() => fail(err), at('d')]), { fail: err });
+  assert.deepEqual(await walkEndChecks(c, [() => end({ state: 'waiting' }), at('e')]), { end: { state: 'waiting' } });
+  let ran = 0;
+  assert.deepEqual(await walkEndChecks(c, [() => back('new', 'words', { sent: () => ran++ })]), { again: true });
+  assert.equal(ran, 1);
+  assert.deepEqual(seen, ['a', 'b']);
+});
+
+test('news: a ticket text that changed while the step ran sends it back with the new text', async () => {
+  const { c, db } = mk();
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Make the page load fast' });
+  const a = await entry('news')(c);
+  assert.match(a.back.key, /^news:r1:build\/make:/);
+  assert.match(a.back.text, /The ticket text changed while you worked/);
+  assert.deepEqual(await entry('news')(mk().c), GO);
+});
+
+test('proof: a proof the step gave is kept on the ticket', () => {
+  const { c, db } = mk({ out: { status: 'done', proof: { sessionId: 's1', ok: true } } });
+  assert.deepEqual(entry('proof')(c), GO);
+  assert.equal(db.entries('T-1', 'proof').length, 1);
+});
+
+test('notMerged: a ticket whose job is a merge goes back while its pull request is open, then fails', async () => {
+  const { c, db } = mk({ adapters: { github: { merged: async () => false } } });
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Take the fix to merge', body: 'See acme/app#7' });
+  const a = await entry('notMerged')(c);
+  assert.equal(a.back.key, 'not-merged:r1:build/make');
+  assert.match(a.back.otherwise.message, /acme\/app#7 is not merged/);
+  assert.deepEqual(await entry('notMerged')(mk().c), GO);
+});
+
+test('seenRead: a build whose changed files draw nothing is not asked for screenshots', async () => {
+  const { c } = mk({ adapters: { github: { changedFiles: async () => ['README.md'] } } });
+  assert.deepEqual(await entry('seenRead')(c), GO);
+  assert.equal(c.seen, null);
+});
+
+test('seenMac: only a Linux cell sends a Mac screen back to a Mac', () => {
+  const { c } = mk({ seen: { lacks: ['screenshots'], gave: false, ask: { files: ['App.swift'] } } });
+  assert.deepEqual(entry('seenMac')(c), GO);
+});
+
+test('seenBuild: a seen change without its screenshots goes back once, then fails', () => {
+  const { c } = mk({ seen: { lacks: ['screenshots'], gave: false, ask: { ask: true, files: ['page.html'] } } });
+  const a = entry('seenBuild')(c);
+  assert.equal(a.back.key, 'seen-build:r1:build/make');
+  assert.equal(a.back.otherwise.shape, true);
+  assert.deepEqual(entry('seenBuild')(mk({ seen: { lacks: ['screenshots'], gave: true, ask: {} } }).c), GO);
+});
+
+test('readFindings: the findings are read from the answer, with nothing held before', async () => {
+  const { c } = mk({ out: { status: 'done', result: 'r', findings: [{ key: 'slow-page', title: 'The page is slow', problem: 'It takes 9 seconds.' }] } });
+  assert.deepEqual(await entry('readFindings')(c), GO);
+  assert.equal(c.found.length, 1);
+  assert.deepEqual(c.cut, []);
+  assert.equal(c.before, null);
+});
+
+test('cutFinding: a finding cut mid sentence goes back', async () => {
+  const cut = { key: 'cut', title: 'A cut one', text: 'It stops' };
+  const a = await entry('cutFinding')(mk({ found: [cut], cut: [cut] }).c);
+  assert.equal(a.back.key, 'cut-findings:r1:build/make');
+  assert.deepEqual(await entry('cutFinding')(mk().c), GO);
+});
+
+test('noChange: a no-change answer whose branch holds commits goes back, then fails; an untouched branch goes on', async () => {
+  const moved = mk({ out: { status: 'done', noChange: true }, adapters: { github: { changed: async () => true } } }).c;
+  const a = await entry('noChange')(moved);
+  assert.equal(a.back.key, 'no-change:r1:build/make');
+  assert.match(a.back.otherwise.message, /noChange/);
+  const still = mk({ out: { status: 'done', noChange: true, result: 'r' }, adapters: { github: { changed: async () => false } } }).c;
+  assert.deepEqual(await entry('noChange')(still), GO);
+  assert.equal(still.untouched, true);
+  assert.equal('noChange' in still.out, false);
+});
+
+test('heldList: a held list the new answer does not stand for is asked as it was held', async () => {
+  const held = { found: [{ key: 'k', title: 'K' }], out: { status: 'done', result: 'r' }, shots: [], goesOn: false };
+  const { c, asked } = mk({ before: held });
+  const a = await entry('heldList')(c);
+  assert.deepEqual(a, { end: { state: 'waiting', asked: 1 } });
+  assert.equal(asked[0].found[0].key, 'k');
+  const goes = mk({ before: { ...held, goesOn: true } }).c;
+  assert.deepEqual(await entry('heldList')(goes), GO);
+  assert.equal(goes.carry, true);
+});
+
+test('gateFailBack: a failed gate with no findings list goes back for the list', () => {
+  assert.equal(entry('gateFailBack')(mk({ out: { status: 'done', gate: 'fail' } }).c).back.key, 'gate-fail:r1:build/make');
+  assert.deepEqual(entry('gateFailBack')(mk({ out: { status: 'done', gate: 'pass' } }).c), GO);
+});
+
+test('gateAgree: a failed gate with an empty findings list goes back', () => {
+  assert.equal(entry('gateAgree')(mk({ out: { status: 'done', gate: 'fail', findings: [] } }).c).back.key, 'gate-agree:r1:build/make');
+  assert.deepEqual(entry('gateAgree')(mk({ out: { status: 'done', gate: 'fail', findings: [], leftOut: ['x'] } }).c), GO);
+});
+
+test('gateOwner: findings of a failed gate that do not say whose call each is go back', () => {
+  const a = entry('gateOwner')(mk({ out: { status: 'done', gate: 'fail' }, found: [{ key: 'k' }, { key: 'j', needsOwner: false }] }).c);
+  assert.equal(a.back.key, 'gate-owner:r1:build/make');
+  assert.match(a.back.text, /k/);
+});
+
+test('requiredAsk: an audit that gives no findings field goes back for it', async () => {
+  const { c } = mk();
+  c.runbook = { id: 'audit', steps: [c.step] };
+  const a = await entry('requiredAsk')(c);
+  assert.equal(c.required, 'must');
+  assert.equal(a.back.key, 'findings-field:r1:build/make');
+});
+
+test('requiredEnd: an audit with nothing to ask and no plain "no findings" fails', () => {
+  const a = entry('requiredEnd')(mk({ required: 'must' }).c);
+  assert.match(a.fail.message, /no question for the owner/);
+  assert.deepEqual(entry('requiredEnd')(mk({ required: 'must', out: { status: 'done', findings: [] } }).c), GO);
+  const should = mk({ required: 'should' });
+  assert.deepEqual(entry('requiredEnd')(should.c), GO);
+  assert.equal(should.c.required, false);
+  assert.equal(should.db.entries('T-1', 'note').length, 1);
+});
+
+test('gateNoFindings: a failed gate that names no finding fails the step', () => {
+  assert.equal(entry('gateNoFindings')(mk({ out: { status: 'done', gate: 'fail' } }).c).fail.shape, true);
+  assert.deepEqual(entry('gateNoFindings')(mk({ out: { status: 'done', gate: 'fail', findings: [] } }).c), GO);
+});
+
+test('noFindingsNote: a plain "no findings" is noted', () => {
+  const { c, db } = mk({ required: 'must', out: { status: 'done', findings: [], result: 'Nothing wrong.' } });
+  assert.deepEqual(entry('noFindingsNote')(c), GO);
+  assert.match(db.entries('T-1', 'note')[0].body.text, /^No findings\. Nothing wrong\./);
+});
+
+test('undoneBack: a part of the Done when named as not done goes back once to carry on', async () => {
+  const { c } = mk({ out: { status: 'done', result: 'r', leftOut: ['the second settings page'] } });
+  const a = await entry('undoneBack')(c);
+  assert.equal(a.back.key, 'undone:r1:build/make');
+  assert.deepEqual(c.undone.parts, ['the second settings page']);
+});
+
+test('undoneFile: a part that only says something still runs waits to look again', async () => {
+  const { c, looks } = mk();
+  c.undone = { self: c.ticket, runs: ['the deploy still runs'], own: [], parts: [] };
+  assert.deepEqual(await entry('undoneFile')(c), { end: { state: 'waiting', look: { n: 1 } } });
+  assert.deepEqual(looks, ['the deploy still runs']);
+  const after = mk({ mergesFirst: async () => true }).c;
+  after.undone = { self: after.ticket, runs: ['the deploy still runs'], own: [], parts: [] };
+  assert.deepEqual(await entry('undoneFile')(after), GO);
+  assert.equal(after.out.lookAfter.reason, 'the deploy still runs');
+});
+
+test('capOut: the answer is cut to its cap, and an untouched branch is marked no change', async () => {
+  let capped = 0;
+  const { c } = mk({ untouched: true, capOutput: o => (capped++, o) });
+  assert.deepEqual(await entry('capOut')(c), GO);
+  assert.equal(capped, 1);
+  assert.equal(c.out.noChange, true);
+});
+
+test('pickedOnce: a ticket that is no owner review has no earlier pick', () => {
+  const { c } = mk({ found: [{ key: 'k', title: 'K' }] });
+  assert.deepEqual(entry('pickedOnce')(c), GO);
+  assert.equal(c.had, null);
+});
+
+test('pickPictures: an audit\'s findings are the owner\'s to pick', async () => {
+  const { c } = mk({ found: [{ key: 'slow-page', title: 'The page is slow', text: 'It takes 9 seconds.' }] });
+  c.runbook = { id: 'audit', steps: [c.step] };
+  const a = await entry('pickPictures')(c);
+  assert.equal(c.pick, true);
+  assert.ok(a === GO || a.back?.key === c.heldKey);
+  const none = mk().c;
+  assert.deepEqual(await entry('pickPictures')(none), GO);
+  assert.equal(none.pick, false);
+});
+
+test('askPick: a pick asks the owner and the step waits', async () => {
+  const { c, asked } = mk({ pick: true, found: [{ key: 'k' }] });
+  assert.deepEqual(await entry('askPick')(c), { end: { state: 'waiting', asked: 1 } });
+  assert.equal(asked.length, 1);
+  assert.deepEqual(await entry('askPick')(mk({ pick: false }).c), GO);
+});
+
+test('buildFindings: findings of a passed gate that are nobody\'s call stay in the answer and file nothing', async () => {
+  const { c } = mk({ found: [{ key: 'k', title: 'K', needsOwner: false }], out: { status: 'done', gate: 'pass' } });
+  assert.deepEqual(await entry('buildFindings')(c), GO);
+  assert.deepEqual(c.out, { status: 'done', gate: 'pass' });
+});
