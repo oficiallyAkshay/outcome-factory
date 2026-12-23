@@ -1,0 +1,1 @@
+A proof canary that cannot run (no canary repository, or one missing from the repositories list) now raises the proof-canary alarm at once and names the fix, and the hour before the overdue alarm counts from the first start of a version, so a restart no longer resets it.

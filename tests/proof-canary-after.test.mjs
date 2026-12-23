@@ -54,3 +54,26 @@ test('no alarm when the running version has passed', async () => {
   assert.equal(canaryOverdue(db, 'v4', 0, () => 10 * 3600_000), false);
   assert.equal(db.alarmed('proof-canary').count, 0);
 });
+
+test('no canary target raises the proof-canary alarm on the first tick, naming the --use command', async () => {
+  for (const t of [null, { canary: target, name: null }]) {
+    const db = open(); let fn = null;
+    canaryWatch(db, t, 'v5', { api: apiOf({ now: 'live' }), timers: { setTimeout: f => { fn = f; return {}; }, clearTimeout() {} } });
+    assert.equal(db.alarmed('proof-canary').count, 0);
+    await fn();
+    assert.equal(db.alarmed('proof-canary').count, 1);
+    assert.match(db.alarms().find(a => a.key === 'proof-canary').text, /outcome-factory proof canary --use <repository>/);
+    await fn();
+    assert.equal(db.alarmed('proof-canary').count, 1);
+  }
+});
+
+test('three restarts of the watch within an hour on one version do not reset the overdue clock', async () => {
+  const db = open(); let t = 5_000_000;
+  const starts = [0, 20, 40].map(m => () => { t = 5_000_000 + m * 60_000; const w = canaryWatch(db, { canary: target, name: 'canary' }, 'v6', { api: apiOf({ now: 'off' }), now: () => t, timers: { setTimeout: () => ({}), clearTimeout() {} } }); return w; });
+  for (const start of starts) { const w = start(); await w.tick(); w.stop(); }
+  assert.equal(db.alarmed('proof-canary').count, 0);
+  t = 5_000_000 + 59 * 60_000; assert.equal(canaryOverdue(db, 'v6', t, () => t), false);
+  t = 5_000_000 + 61 * 60_000; assert.equal(canaryOverdue(db, 'v6', t, () => t), true);
+  assert.equal(db.alarmed('proof-canary').count, 1);
+});
