@@ -103,7 +103,7 @@ test('the dashboard counts slots like the planner: a run that only re-checks its
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }] });
   try {
     const s = await (await fetch(`${base}/api/stats`)).json();
-    assert.deepEqual(s.slots, { used: 1, total: 2 });
+    assert.deepEqual(s.slots, { used: 1, total: 2, burst: { used: 0, total: 0 } });
     assert.deepEqual(s.lanes, [{ id: 'main', used: 1, slots: 2 }]);
     assert.equal((await (await fetch(`${base}/api/lanes`)).json()).lanes[0].used, 1);
   } finally { srv.close(); }
