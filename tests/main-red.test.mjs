@@ -222,3 +222,93 @@ test('the status names each repository where the hold and the repair are off', a
   assert.match(offLine(offRepos(db)), /off .*: o\/off, o\/zero/);
   assert.equal(offLine([]), null, 'nothing is named when every repository has a check');
 });
+
+// OSS-4422: a main that was red before the engine looked.
+import { lookMain, redWhy } from '../src/main-red.mjs';
+
+test('main red before the engine started: the first look files one repair ticket, and no second look files another', async () => {
+  const { db, h, ctx, disarmed } = rig();
+  h.main = result('c1', 'failure');
+  const id = await lookMain({ ...ctx, first: true });
+  assert.equal(repairs(db).length, 1);
+  assert.equal(repairs(db)[0].id, id);
+  assert.match(repairs(db)[0].body, /already failing on main/);
+  assert.match(repairs(db)[0].body, /tests\/a\.test\.mjs > adds/);
+  assert.deepEqual(disarmed, ['o/r']);
+  assert.deepEqual(h.reruns, [], 'the red was there before: no rerun');
+  await lookMain({ ...ctx, first: true });
+  assert.equal(repairs(db).length, 1);
+  h.main = result('c1', 'success');
+  assert.equal(await lookMain({ ...ctx, first: true }), null, 'a green main files nothing');
+});
+
+test('a look is throttled, and a hand-filed ticket with the repair role is the repair: no second one is filed', async () => {
+  const { db, h, ctx, at } = rig();
+  db.upsertTicket({ id: 'T-9', source: 'test', job: 'build', intent: 'open', repo: 'r', roles: [REPAIR_ROLE] });
+  h.main = result('c1', 'failure');
+  assert.equal(await lookMain({ ...ctx, first: true }), 'T-9');
+  assert.equal(repairs(db).length, 1, 'only the hand-filed one');
+  assert.equal(JSON.parse(db.kv('mainred:o/r')).ticket, 'T-9', 'the red main record names it');
+  // The event path adopts it too.
+  db.upsertTicket({ id: 'T-9', source: 'test', intent: 'cancelled' });
+  db.upsertTicket({ id: 'T-10', source: 'test', job: 'build', intent: 'open', repo: 'r', roles: [REPAIR_ROLE] });
+  h.main = result('c2', 'failure', 200);
+  await readMain(ctx, event('c2')); await readMain(ctx, event('c2', 2));
+  assert.equal(JSON.parse(db.kv('mainred:o/r')).ticket, 'T-10');
+  assert.equal(repairs(db).filter(t => t.intent !== 'cancelled').length, 1);
+  // Throttle: a second look inside the gap reads nothing.
+  let reads = 0; h.mainRun = async () => { reads++; return null; };
+  at(11 * 60_000); await lookMain(ctx); await lookMain(ctx);
+  assert.equal(reads, 1, 'one read in the gap');
+  at(11 * 60_000); await lookMain(ctx);
+  assert.equal(reads, 2);
+});
+
+test('a green pull request of a hand-filed repair ticket merges while main is red, and one with no role does not', async () => {
+  const red = ['commits/main/check-runs', { check_runs: [{ id: 2, status: 'completed', conclusion: 'failure' }] }];
+  const f = fake([plenty, head, red, ...tail]);
+  const g = github({ repo: 'o/r', run: f.run, guard: rateGuard(), requiredCheck: 'gate' });
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'H-1', source: 'test', job: 'build', intent: 'open', roles: [REPAIR_ROLE] });
+  db.upsertTicket({ id: 'H-2', source: 'test', job: 'build', intent: 'open', roles: [] });
+  assert.equal(isRepair(db.ticket('H-1')), true);
+  assert.equal(isRepair(db.ticket('H-2')), false);
+  assert.equal(await g.armMerge(3, undefined, { repair: isRepair(db.ticket('H-1')) }), 'armed');
+  assert.equal(await g.armMerge(3, undefined, { repair: isRepair(db.ticket('H-2')) }), MERGE_LATER);
+});
+
+test('the reason of a held merge names the red main, since when and the repair ticket', async () => {
+  const { db, h, ctx } = rig();
+  assert.equal(redWhy(db, 'o/r'), null, 'main is not red');
+  h.main = result('c1', 'failure');
+  const id = await lookMain({ ...ctx, first: true });
+  const why = redWhy(db, 'o/r');
+  assert.match(why, /^main is red since \d{4}-\d\d-\d\d \d\d:\d\d UTC, the repair ticket is /);
+  assert.ok(why.includes(id));
+  h.main = result('c2', 'success', 300); await readMain(ctx, event('c2'));
+  assert.equal(redWhy(db, 'o/r'), null, 'main passes again');
+});
+
+test('a pull request that failed on the same test as main is brought up to date once main passes; one that failed on another test is not', async () => {
+  const { db, h, ctx } = rig();
+  const updated = [], fails = { 11: ['tests/a.test.mjs > adds'], 12: ['tests/a.test.mjs > adds', 'tests/z.test.mjs > other'], 13: [] };
+  Object.assign(h, { openPrs: async () => [11, 12, 13].map(number => ({ number, head: `of/T-${number}` })), failedTests: async n => fails[n].map(name => ({ name })), updateBranch: async n => updated.push(n) });
+  h.main = result('c1', 'failure'); await readMain(ctx, event('c1')); await readMain(ctx, event('c1', 2));
+  assert.deepEqual(updated, [], 'nothing while main is red');
+  h.main = result('c2', 'success', 300); await readMain(ctx, event('c2'));
+  assert.deepEqual(updated, [11], 'only the pull request that failed on main\'s test alone');
+  await readMain(ctx, event('c2'));
+  assert.deepEqual(updated, [11], 'once');
+});
+
+test('the controller looks at main once at its first tick: a main red before the engine started gets its repair ticket', async () => {
+  const db = open(':memory:'), tracker = local({ db }), h = hub();
+  const adapters = { tracker, agent: { run: async () => 'ok' }, github: h, githubs: [h], githubFor: () => h };
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 3 }], slots: 3, runbooks, adapters, rules: { repoInfo: { r: { github: 'o/r' } } } });
+  h.main = result('c1', 'failure');
+  await c.tick(); await c.settle();
+  assert.equal(repairs(db).length, 1);
+  await c.tick(); await c.settle();
+  assert.equal(repairs(db).length, 1, 'one look at start, no polling');
+});

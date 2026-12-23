@@ -153,6 +153,14 @@ under the same parent and Done-when line, its text naming its branch, pull reque
 the board copy with a note that names the new ticket. Closed ones stay as history. Until then the ticket starts no run;
 one the tracker refuses raises one alarm that names it and the reason, and is tried again after 15 minutes.
 
+## A repair of a red main you file by hand
+
+The engine files the repair of a red main by itself, but it files nothing for a main that was already red before it looked. At start
+and when a merge is refused because main is red, it reads the newest run of the required check on main once. With no open repair ticket
+it then files one. When you file the repair yourself, give its plan ticket `"role": "main-repair"`: the red main record then names your
+ticket and files no second one, and its pull request merges while main is red. A ticket without the role is held like any other.
+`why` of a held merge says that main is red, since when, and the repair ticket.
+
 ## Fix tickets the engine files
 
 The engine files some fix tickets by itself: an engine fault that stopped a step, a red proof whose proof check found work missing

@@ -59,7 +59,7 @@ const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and pr
 
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 import { ensureWatcher } from './job-watcher.mjs';
-import { readMain, isRepair } from './main-red.mjs';
+import { readMain, lookMain, isRepair } from './main-red.mjs';
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 // Virama writes its verdict about every 10 s; one older than three writes means Virama is down, and counts as no verdict.
 const VERDICT_FRESH = 30_000;
@@ -185,7 +185,7 @@ export function createController(db, cfg) {
     // A finished run of a repository's required check on its base branch: a red main is rerun, then repaired (src/main-red.mjs).
     if (ev.type === 'check.finished') {
       const hub = adapters.githubs?.find(h => String(h.slug).toLowerCase() === String(p.repo).toLowerCase());
-      if (hub && !p.prs?.length) return readMain({ db, hub, tracker: adapters.tracker, repoKey: Object.keys(rules.repoInfo ?? {}).find(k => String(rules.repoInfo[k].github).toLowerCase() === String(p.repo).toLowerCase()), into: rules.filing?.alarms, prefix: adapters.agent?.branchPrefix, disarm: slug => disarmArmed(OPEN_RUN, 'main is red', (r, t) => !isRepair(t) && (adapters.githubFor?.(t)?.slug ?? '').toLowerCase() === String(slug).toLowerCase()) }, ev);
+      if (hub && !p.prs?.length) return readMain(mainCtx(hub), ev);
     }
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own), and never when the
     // tracker sent it: a tracker comment answers and instructs nothing (owner, 2026-12-10), so one stored before is kept as it is. A read costs an agent call.
@@ -687,11 +687,20 @@ export function createController(db, cfg) {
     settleClosedAsks(db);
   }
 
+  // The context of a read of one repository's main (src/main-red.mjs): the event of a finished run, a look at start, a look after a refused merge.
+  const mainCtx = (hub, more = {}) => ({ db, hub, tracker: adapters.tracker, repoKey: Object.keys(rules.repoInfo ?? {}).find(k => String(rules.repoInfo[k].github).toLowerCase() === String(hub.slug).toLowerCase()), into: rules.filing?.alarms, prefix: adapters.agent?.branchPrefix,
+    disarm: slug => disarmArmed(OPEN_RUN, 'main is red', (r, t) => !isRepair(t) && (adapters.githubFor?.(t)?.slug ?? '').toLowerCase() === String(slug).toLowerCase()), ...more });
+  // A look at a repository's main the events never told about: once for each repository at start, then when a merge is refused for a red main.
+  const looked = new Set();
+  const look = async (hub, first = false) => { try { return await lookMain(mainCtx(hub, { first })); } catch (e) { log(`main of ${hub?.slug}: ${e.message ?? e}`); return null; } };
+  adapters.lookMain = hub => look(hub);
+
   async function tick() {
     if (!paused) disarmedHold.clear();
     sharedWatcher();
     if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
+    for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await look(h, true); }
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();
     holdAdopted();

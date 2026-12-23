@@ -8,6 +8,9 @@
 //  - The required checks are the repository's `requiredCheck` setting, else the ones GitHub names for the base branch (a day's answer, the
 //    hub's requiredChecks). Main is red when any failed and passes when all passed. A repository with none is named once in the status
 //    (offRepos): the hold and the repair are off for it.
+//  - A main that was red before the engine looked (a restart, or runs that ended before this code was live) is read once at start and
+//    when a merge is refused because main is red (lookMain, at most once in LOOK_GAP_MS): with no open repair ticket it files one at once.
+//    A ticket a person filed by hand with the role main-repair counts as that ticket: the record names it and no second one is filed.
 //  - While main is red the engine takes the automatic merge off its own open pull requests, except the repair's (the hold on a new
 //    merge is adapters/github.mjs merge, which lets the repair through); the merge waits arm them again once main passes.
 import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
@@ -16,6 +19,7 @@ import { ticketOf } from '../adapters/github.mjs';
 
 export const REPAIR_ROLE = 'main-repair';
 export const FLAKY = Object.freeze({ count: 3, days: 7 });
+export const LOOK_GAP_MS = 10 * 60_000;
 export const isRepair = t => (t?.roles ?? []).includes(REPAIR_ROLE);
 const PASSED = new Set(['success', 'neutral', 'skipped']);
 const LOG_CHARS = 3000;
@@ -69,6 +73,7 @@ export async function readMain(ctx, ev) {
     }
     if (s.red) {
       s.red = false;
+      s.since = null;
       // Main passes before the build starts: the repair has nothing left to do.
       const t = s.ticket && db.ticket(s.ticket);
       if (t && !ended(t) && !db.runsOf(t.id).length) {
@@ -76,6 +81,10 @@ export async function readMain(ctx, ev) {
         try { await ctx.tracker?.moveTo?.(t.id, 'Canceled'); } catch {}
         db.upsertTicket({ id: t.id, source: t.source, intent: 'cancelled' });
       }
+      // A pull request whose own check failed only on tests that failed on main too is brought up to date: its check runs again.
+      const tests = s.tests ?? [];
+      s.tests = [];
+      await bringUp(ctx, tests);
     }
     return save(db, hub.slug, s);
   }
@@ -83,7 +92,8 @@ export async function readMain(ctx, ev) {
   const reran = s.rerun?.sha === res.sha, again = reran && (p.attempt ?? 1) > s.rerun.attempt;
   if (reran && !again) return; // this run was already read: its rerun is on the way
   const seen = res.run ? await hub.runFailures(res.run) : { tests: [], log: '' };
-  if (!s.red) { s.red = true; await ctx.disarm?.(hub.slug); }
+  if (!s.red) { s.red = true; s.since = now; await ctx.disarm?.(hub.slug); }
+  if (seen.tests.length) s.tests = seen.tests;
   if (!reran && res.run) {
     await hub.rerunMain(res.run);
     s.rerun = { sha: res.sha, run: res.run, attempt: p.attempt ?? 1, url: res.url, tests: seen.tests };
@@ -92,6 +102,54 @@ export async function readMain(ctx, ev) {
   s.rerun = null;
   await fileRepair(ctx, s, { sha: res.sha, url: res.url, tests: seen.tests, log: seen.log, lead: 'The required check failed on main, and it failed again when its failed jobs ran again.' });
   save(db, hub.slug, s);
+}
+
+// The open repair ticket of the record, else one a person filed by hand with the role (of this repository): the record then names it.
+function openRepair(db, s, repoKey) {
+  if (s.ticket && !ended(db.ticket(s.ticket))) return s.ticket;
+  const hand = db.tickets().find(t => isRepair(t) && !ended(t) && (!repoKey || !t.repo || t.repo === repoKey));
+  if (hand) s.ticket = hand.id;
+  return hand?.id ?? null;
+}
+
+// One look at the newest run of the required check on main, for a red main no event told the engine about. Throttled: a look within
+// LOOK_GAP_MS of the last one is no look (ctx.first, at start, always looks). Red with no open repair ticket: the repair is filed at once.
+export async function lookMain(ctx) {
+  const { db, hub } = ctx, now = (ctx.now ?? Date.now)(), key = `mainred:look:${String(hub.slug).toLowerCase()}`;
+  if (!(await checksOf(hub)).length) return null;
+  if (!ctx.first && now - Number(db.kv(key) ?? 0) < LOOK_GAP_MS) return null;
+  db.kv(key, String(now));
+  const res = await hub.mainRun();
+  if (!res || PASSED.has(res.conclusion)) return null;
+  const s = load(db, hub.slug);
+  if (!s.red) { s.red = true; s.since = now; await ctx.disarm?.(hub.slug); }
+  if (!openRepair(db, s, ctx.repoKey)) {
+    const seen = res.run ? await hub.runFailures(res.run) : { tests: [], log: '' };
+    s.tests = seen.tests;
+    await fileRepair(ctx, s, { sha: res.sha, url: res.url, tests: seen.tests, log: seen.log, lead: 'The required check was already failing on main when the engine first looked.' });
+  }
+  save(db, hub.slug, s);
+  return s.ticket;
+}
+
+// Why a merge waits on a red main: since when, and the repair ticket. Null when main is not red.
+export function redWhy(db, slug) {
+  const s = load(db, slug);
+  if (!s.red) return null;
+  const t = s.ticket && db.ticket(s.ticket), open = t && !ended(t) ? t.id : null;
+  return `main is red${s.since ? ` since ${new Date(s.since).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''}, ${open ? `the repair ticket is ${open}` : 'there is no repair ticket yet'}`;
+}
+
+// After main passes: each open pull request of the engine whose failed tests are all among the ones main failed is brought up to date.
+export async function bringUp(ctx, tests) {
+  const { hub } = ctx, named = new Set(tests ?? []), done = [];
+  if (!named.size || !hub.openPrs) return done;
+  for (const pr of await hub.openPrs(ctx.prefix ?? 'of/').catch(() => [])) {
+    const mine = ((await hub.failedTests?.(pr.number).catch(() => [])) ?? []).map(t => t?.name ?? t).filter(Boolean);
+    if (!mine.length || !mine.every(t => named.has(t))) continue;
+    try { await hub.updateBranch(pr.number); done.push(pr.number); } catch { /* it is read again with its next event */ }
+  }
+  return done;
 }
 
 async function fileRepair(ctx, s, info) {
@@ -105,7 +163,7 @@ async function fileRepair(ctx, s, info) {
     info.log ? `The last lines of the log:\n${String(info.log).slice(-LOG_CHARS)}` : '',
     `Last commit that passed: ${pass ?? 'not found in the last 20 commits'}`,
     `Merges since then:\n${lines.length ? lines.join('\n') : '- none found'}`].filter(Boolean).join('\n\n');
-  const open = s.ticket && !ended(db.ticket(s.ticket)) ? s.ticket : null;
+  const open = openRepair(db, s, ctx.repoKey);
   if (open) { await tracker?.comment?.(open, `Main failed again.\n\n${text}`, `mainred:${open}:${info.sha}`); return; }
   if (!tracker?.create) return;
   const head = into?.under && db.ticket(into.under), under = head && !ended(head) ? into.under : null;

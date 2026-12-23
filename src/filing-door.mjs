@@ -6,6 +6,7 @@
 // is finished, with no copy, by the next run of the same plan. A plan with `into` (an open outcome's id) in place of `outcome` adds its
 // tickets to that outcome under the same rules: the outcome's Chat tab files through it (src/chat.mjs).
 import { createHash } from 'node:crypto';
+import { REPAIR_ROLE } from './main-red.mjs';
 import { checkFiling } from './filing-check.mjs';
 import { fileChild } from './child.mjs';
 import { crossingOf, crossingAdvice } from './ring.mjs';
@@ -45,7 +46,7 @@ export function shapePlan(plan) {
   const tickets = (Array.isArray(plan?.tickets) ? plan.tickets : []).map((t, i) => {
     const done = (Array.isArray(t?.done) ? t.done : []).map(text).filter(Boolean);
     return { key: text(t?.key) || `t${i + 1}`, title: text(t?.title), body: done.length ? `${text(t?.body)}\n\n${doneSection(done)}`.trim() : text(t?.body),
-      repo: text(t?.repo) || null, line: Number.isInteger(t?.line) ? t.line : null, blockers: (Array.isArray(t?.blockers) ? t.blockers : []).map(text).filter(Boolean) };
+      repo: text(t?.repo) || null, role: text(t?.role) || null, line: Number.isInteger(t?.line) ? t.line : null, blockers: (Array.isArray(t?.blockers) ? t.blockers : []).map(text).filter(Boolean) };
   });
   const repos = [...new Set(tickets.map(t => t.repo).filter(Boolean))];
   const proofs = Array.isArray(o.proofs) ? o.proofs : o.proofs === undefined ? [] : o.proofs; // not a list: named by the check
@@ -121,6 +122,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
     if (keys.has(t.key)) fault(planId(t.key), 'plan', `two tickets have the key ${t.key}`);
     keys.add(t.key);
     if (!t.title) fault(planId(t.key), 'plan', 'has no title');
+    if (t.role && t.role !== REPAIR_ROLE) fault(planId(t.key), 'plan', `has the role "${t.role}": a plan ticket may take only the role ${REPAIR_ROLE}`);
     for (const b of t.blockers) {
       const known = db.ticket(b);
       if (!keys.has(b) && !p.tickets.some(x => x.key === b) && !holdsAsBlocker(known))
@@ -135,7 +137,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   if (p.into && !isOpenOutcome(db, home, parentJob)) fault(p.into, 'plan', `${p.into} is no open outcome`);
   const outcome = home || planOutcome(p, parentJob);
   const tickets = p.tickets.map(t => ({ id: planId(t.key), title: t.title, body: t.body, job: defaultJob, parent: outcome.id, outcome: outcome.id,
-    repo: t.repo, labels: t.repo ? [`repo:${t.repo}`] : [], line: t.line, intent: 'open', blockers: t.blockers }));
+    repo: t.repo, ...(t.role ? { roles: [t.role] } : {}), labels: t.repo ? [`repo:${t.repo}`] : [], line: t.line, intent: 'open', blockers: t.blockers }));
   const streamOf = streamsFor(outcome, tickets);
   // A plan ticket that waits on an open ticket under another outcome is refused: the outcomes link instead (src/ring.mjs crossingOf).
   const every = [...db.tickets().filter(x => x.id !== outcome.id), outcome, ...tickets], crossing = (w, b) => crossingOf(every, w, b, x => x.id === outcome.id);
@@ -207,7 +209,7 @@ export async function fileFiling(db, adapters, plan, ctx = {}) {
     if (todo.length) writeProofs(db, got.outcome, todo, { machines: ctx.machines });
     for (const t of c.order) {
       const blockers = t.blockers.map(b => got.tickets.get(b) ?? b);
-      got.tickets.set(t.key, await fileChild(db, adapters, got.outcome, { key: `${K}:${t.key}`, title: t.title, body: t.body, repo: t.repo, line: t.line, blockers, job: tracker?.defaultJob ?? 'build', session: true }));
+      got.tickets.set(t.key, await fileChild(db, adapters, got.outcome, { key: `${K}:${t.key}`, title: t.title, body: t.body, repo: t.repo, ...(t.role ? { roles: [t.role] } : {}), line: t.line, blockers, job: tracker?.defaultJob ?? 'build', session: true }));
     }
     for (const f of p.fates) {
       if (f.fate === 'waits' && !db.ticket(f.outcome)?.blockers?.includes(got.outcome)) await tracker.block(got.outcome, f.outcome);

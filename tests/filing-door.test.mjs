@@ -262,3 +262,16 @@ test('a plan with outcome.parent keeps the parent\'s team, whatever team holds m
     assert.equal(db.ticket(r.receipt.outcome).parent, 'C-1');
   } finally { srv.close(); }
 });
+
+test('a plan ticket may take the role main-repair, so the engine reads it as the repair of a red main; another role is a fault', async () => {
+  const { db, send, srv } = await engine();
+  try {
+  const bad = await send(plan({ key: 'badrole', tickets: [{ ...plan().tickets[0], role: 'owner-review' }, plan().tickets[1]] }));
+  assert.equal(bad.status, 'refused');
+  assert.match(JSON.stringify(bad.faults), /may take only the role main-repair/);
+  const r = await send(plan({ key: 'repairrole', tickets: [{ ...plan().tickets[0], role: 'main-repair' }, plan().tickets[1]] }));
+  assert.equal(r.status, 'filed');
+  const t = db.tickets().find(x => x.title.includes('Add the filing route'));
+  assert.ok(t.roles.includes('main-repair'));
+  } finally { srv.close(); }
+});
