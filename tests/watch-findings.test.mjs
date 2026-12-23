@@ -134,3 +134,24 @@ test('a fix ticket that closes with no merged change hands its finding back to t
   assert.deepEqual([f.state, f.fix, f.fixedIn ?? null], ['new', null, null]);
   assert.match(again.get('slow-page'), /closed with no merged change/);
 });
+
+test('a fixed finding with no fixedIn is repaired when the database opens: a planted fault is dropped, any other is asked again', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-fixed-'));
+  try {
+    const file = join(dir, 'db.sqlite');
+    const db = open(file);
+    outcome(db);
+    const put = (fingerprint, state, fixedIn) => db.putFinding('G', { fingerprint, title: 't', detail: 'd', measure: 1, seen: null, state, fix: 'F-1', fixedIn, looks: 1, at: 1 });
+    put('app_fault:uncaught:web/app.js#plantedError', 'fixed', null);
+    put('slow-page', 'fixed', '');
+    put('kept', 'fixed', '1.2.0');
+    db.close?.();
+    const again = open(file);
+    const by = Object.fromEntries(again.findings('G').map(f => [f.fingerprint, f]));
+    assert.equal(by['app_fault:uncaught:web/app.js#plantedError'].state, 'dropped');
+    assert.equal(by['slow-page'].state, 'new');
+    assert.equal(by.kept.state, 'fixed');
+    assert.equal(again.findings('G').filter(f => f.state === 'fixed' && !f.fixedIn).length, 0);
+    again.close?.();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
