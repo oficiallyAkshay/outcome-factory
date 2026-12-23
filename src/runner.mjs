@@ -14,7 +14,7 @@ import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { stayHere, isAway, placeOf } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE } from '../adapters/agent/remote.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
-import { REBASE_TEXT, MERGE_TEXT } from './place.mjs';
+import { REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault, isTrackerLimit } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure, sameBrowser } from './failure.mjs';

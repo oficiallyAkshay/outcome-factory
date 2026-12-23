@@ -11,7 +11,7 @@ import { isRepoFault } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
 import { HERE, NOCELL, PLACE, STAYS } from '../adapters/agent/remote.mjs';
-import { rewriteDue, cells } from './place.mjs';
+import { rewriteDue } from './rewrite-due.mjs';
 import { isAway } from '../adapters/agent/cells.mjs';
 
 export { signOf };
@@ -499,7 +499,7 @@ function slotWhy(db, r, t) {
   const here = db.kv(`${HERE}${t.id}`);
   const why = rewrite ? 'its branch is rewritten, and the other machine cannot push that' : here ? `the other machine could not run its step: ${here}` : null;
   if (!why || isAway(db, r.id)) return 'waits for a free slot to go on';
-  const held = [...new Set(cells(db).local.map(x => x.ticket).filter(x => x !== t.id))];
+  const held = [...new Set(workingRuns(db).filter(x => !SIDE_JOBS.has(x.job) && !isAway(db, x.id)).map(x => x.ticket).filter(x => x !== t.id))];
   return `waits for a free slot on this machine: ${why}${held.length ? `. Its slots are held by ${held.join(', ')}` : ''}`;
 }
 
