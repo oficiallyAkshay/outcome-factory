@@ -18,7 +18,7 @@ async function held(error, { tracker } = {}) {
   let failing = true;
   const agent = { name: 'x', finish: async () => {}, async run(ctx) {
     seen.push(ctx.ticket.id);
-    if (ctx.ticket.id === 'A-1' && failing) throw Object.assign(new Error(error.message), error.code ? { code: error.code } : {}, error.retryAt ? { retryAt: error.retryAt(t), tracker: 'linear' } : {});
+    if (ctx.ticket.id === 'A-1' && failing) throw Object.assign(new Error(error.message), error.code ? { code: error.code } : {}, error.retryAt ? { retryAt: error.retryAt(t), ...(/^linear/.test(error.message) && { tracker: 'linear' }) } : {});
     await new Promise(() => {}); // the other runs keep working
   } };
   const runbooks = { build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] } };
@@ -53,6 +53,23 @@ test('an older step held by the words of a tracker limit alone holds no other bu
 
 test('a network fault of the whole machine still holds every new run', async () => {
   const h = await held({ message: 'fetch failed: getaddrinfo ENOTFOUND api.example.com', code: 'ENOTFOUND' });
+  h.file(); await h.settle();
+  assert.ok(!h.seen.includes('B-1') && !h.seen.includes('A-2'), 'no new run starts');
+  assert.match(h.db.guardReason() ?? '', /waits out a fault/);
+});
+
+test('a run that waits on a GitHub rate limit stops no other ready build, and the board names the limit and its end', async () => {
+  const h = await held({ message: 'GraphQL: API rate limit already exceeded for user ID 1. (mergePullRequest)', retryAt: t => t + HOUR });
+  h.file(); await h.settle();
+  assert.ok(h.seen.includes('B-1'), 'a build of another repository starts');
+  assert.ok(h.seen.includes('A-2'), 'a build of the same repository starts');
+  assert.equal(h.db.guardReason(), null, 'no machine-wide pause is named');
+  assert.equal(h.db.runsIn('waiting').length, 1, 'the limited step still waits');
+  assert.match(h.db.alarms().find(a => a.key === 'engine:github-limit')?.text ?? '', /^GitHub rate limit until \d\d:\d\d UTC: steps that need GitHub wait, new builds start\.$/);
+});
+
+test('a Claude plan limit still holds every new run', async () => {
+  const h = await held({ message: "You've hit your weekly limit" });
   h.file(); await h.settle();
   assert.ok(!h.seen.includes('B-1') && !h.seen.includes('A-2'), 'no new run starts');
   assert.match(h.db.guardReason() ?? '', /waits out a fault/);
