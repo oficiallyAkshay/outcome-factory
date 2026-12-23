@@ -374,7 +374,7 @@ export async function readFixes(db, watcher, adapters) {
     const t = db.ticket(f.fix);
     if (t?.stage === 'done') {
       // Done without the merge step marking it (fixMerged): the state that holds the merge, else its pull request.
-      const n = pullOf(db, f.fix), hub = adapters.githubFor?.(t) ?? adapters.github;
+      const n = pullOf(db, f.fix), hub = adapters.githubFor?.(t, db.runsOf(f.fix).findLast(x => db.pr(x.id))?.id) ?? adapters.github;
       let m = null;
       try { m = n ? await hub?.mergedIn?.(n) : null; } catch { m = null; }
       const fixedIn = m?.version ?? m?.commit ?? (n ? `pull request ${n}` : null);
