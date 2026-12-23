@@ -445,10 +445,23 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
   const ctx = holdContext(db, all);
-  // An open Urgent ticket's open blockers, and theirs, rank as Urgent too: the hold that keeps it waiting lifts first.
-  const urgent = new Set();
-  const lift = t => { if (!t || urgent.has(t.id) || settled(t)) return; urgent.add(t.id); for (const b of t.blockers ?? []) lift(ctx.byId.get(b)); lift(ctx.byId.get(t.parent)); };
-  for (const t of all) if (isUrgent(t)) lift(t);
+  // An open Urgent ticket's open blockers, and theirs, rank as Urgent too: the hold that keeps it waiting lifts first. So does its parent.
+  // An outcome that is Urgent because a person marked it, or because it holds back an Urgent ticket (`source`), also lifts its open
+  // work children and their blockers. One that is Urgent only because a child is Urgent does not lift its other children.
+  const urgent = new Set(), source = new Set();
+  const lift = (t, src = false) => {
+    if (!t || settled(t)) return;
+    urgent.add(t.id);
+    if (!src || source.has(t.id)) return;
+    source.add(t.id);
+    for (const b of t.blockers ?? []) lift(ctx.byId.get(b), true);
+    for (const k of ctx.kids.get(t.id) ?? []) if (!isGate(k)) lift(k, true);
+  };
+  const up = t => { if (!t || settled(t) || up.seen.has(t.id)) return; up.seen.add(t.id); urgent.add(t.id); for (const b of t.blockers ?? []) lift(ctx.byId.get(b), true); up(ctx.byId.get(t.parent)); };
+  up.seen = new Set();
+  for (const t of all) if (isUrgent(t)) lift(t, true);
+  for (const id of [...urgent]) up(ctx.byId.get(ctx.byId.get(id)?.parent));
+  for (const id of [...urgent]) up(ctx.byId.get(ctx.byId.get(id)?.parent)); // parents of tickets the first pass lifted
   const B = board(db, L, all);
   const cap = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.slots]));
   const used = usage(db, L, B, running);
