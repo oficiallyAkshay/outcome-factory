@@ -557,6 +557,29 @@ export function settleProofLineAsks(db) {
   return settled;
 }
 
+// A review held on its question only because a line gave an empty "waits" (src/watch.mjs withoutEmpty: an empty one reads as not given
+// now): no answer can be wrong, so the question closes with a note and the step runs again by itself. Safe at every start.
+const EMPTY_WAITS = /has "waits" (\[\]|null|"\s*"): give the numbers/;
+export function settleEmptyWaitsAsks(db) {
+  let settled = 0;
+  for (const ticket of db.openQuestionIds()) {
+    const q = db.openQuestion(ticket);
+    for (const r of db.runsOf(ticket).filter(r => r.state === 'waiting')) {
+      const held = db.waitingStep(r.id), out = held?.output ?? {};
+      if (out.asked !== q.round || out.joins || !EMPTY_WAITS.test(String(out.failure?.error ?? ''))) continue;
+      const { asked: _a, until: _u, ...rest } = out;
+      db.tx(() => {
+        db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: an empty "waits" in a review line reads as not given now, so the review goes on.` } });
+        db.setStep(r.id, held.id, 'waiting', { ...rest, until: time(db.now()) });
+        db.refreshStage(ticket);
+      });
+      settled++;
+      break;
+    }
+  }
+  return settled;
+}
+
 // The one reader of an answer that may stop work, for every kind of question. entry: the question entry; go: the choices that let the
 // work go on as asked. null: not answered. Any other answer is a no, and a no that carries words never stops or fails the work: the
 // caller sends it back with them (sendBack). stop: a no with no words. sent: this round's words already went back.
