@@ -1388,3 +1388,19 @@ test('an allowed login on the configured https address reads and writes, and a w
   assert.equal((await viaProxy(port, '/api/tickets', { ...h, host: 'other.example.net' })).status, 403);
   srv.close();
 });
+
+test('a live update to a stream window that already closed never stops the engine', async () => {
+  const { srv, base } = await serve(open());
+  const ac = new AbortController();
+  const r = await fetch(`${base}/api/stream`, { signal: ac.signal });
+  await r.body.getReader().read(); // the retry line: the window is registered
+  const errors = [];
+  const onFault = e => errors.push(e);
+  process.on('uncaughtException', onFault);
+  try {
+    srv.close(); // ends every window, whose close event has not fired yet
+    srv.changed();
+    await new Promise(res => setTimeout(res, 50));
+  } finally { process.off('uncaughtException', onFault); ac.abort(); }
+  assert.deepEqual(errors.map(e => e.code), []);
+});
