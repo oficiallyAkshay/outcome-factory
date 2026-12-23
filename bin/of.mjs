@@ -59,12 +59,13 @@ import { proofWaits } from '../src/proof-schedule.mjs';
 import { installFilingHooks } from '../src/filing-hook.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 import { noteRunnerFile } from '../src/caller.mjs';
+import * as phone from '../src/phone.mjs';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 // The one start guard for a controller (serve and tick): a probe of the claim, then the O_EXCL lock, which also catches an engine that is
@@ -165,7 +166,7 @@ const servingApi = async (method, path, body) => {
   return answer;
 };
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof scenarios | proof waits | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof scenarios | proof waits | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -418,12 +419,15 @@ const commands = {
       console.log(new Date().toISOString(), `proof canary: scheduled for ${target.canary.repo} a minute after start`);
       setTimeout(() => canaryAfterUpdate(b.db, target.canary, VERSION, { api: servingApi, repoName: target.name, log: m => console.log(new Date().toISOString(), m) }).catch(e => console.error(`proof canary: ${e.message}`)), Number(process.env.OF_CANARY_DELAY_MS) || 60_000).unref();
     }
+    // Tailscale Funnel on the engine's port makes the phone address public: an alarm that names it, every 5 minutes (src/phone.mjs).
+    const phoneOne = serial(e => console.error(`phone: ${e.message}`))(() => phone.watch(b.db, { run: phone.tailscale(), enginePort: b.cfg.port }));
     const due = periodic({
       update: { hours: () => updateHours(b.cfg.update), first: 60_000, run: work.track('update', check) },
       learn: { hours: () => (b.adapters.agent?.complete ? b.cfg.learn.everyHours ?? 0 : 0), run: work.track('learn', learnOne) },
       strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
       // screen.status on open pull requests the engine did not push: every 10 minutes, the first a minute after start.
       screens: { hours: () => (b.adapters.screenOpen ? 1 / 6 : 0), first: 60_000, run: work.track('screens', screensOne) },
+      phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
       releases: { hours: () => RELEASE_READ_MINUTES / 60, first: 60_000, run: work.track('releases', releasesOne) },
     }, { paused: () => b.cfg.paused, db: b.db });
@@ -698,6 +702,27 @@ const commands = {
     const r = await openStream({ name, stream: o.stream, github: o.github, dir: o.dir, config: o.config, tracker, slots: o.slots ? Number(o.slots) : 1, isPublic: !!o.public });
     console.log(openStreamText(r));
     if (!r.ok) process.exitCode = 1;
+  },
+  // The phone address (src/phone.mjs): the engine's page on the owner's private Tailscale network. Never Funnel.
+  async phone([sub]) {
+    if (!['on', 'off', 'status'].includes(sub)) return commands.help();
+    const cfg = loadConfig(o.config), args = { run: phone.tailscale(), file: o.config, enginePort: cfg.port };
+    const https = o.https == null ? undefined : Number(o.https);
+    if (https !== undefined && !Number.isInteger(https)) { console.error('--https takes a port number'); process.exitCode = 1; return; }
+    try {
+      if (sub === 'status') {
+        const s = await phone.status(args);
+        if (o.json) console.log(JSON.stringify(s)); else for (const l of s.say) console.log(l);
+        process.exitCode = s.fault || s.public ? 1 : 0;
+      } else if (sub === 'on') {
+        const r = await phone.on({ ...args, port: https });
+        if (o.json) console.log(JSON.stringify(r));
+        else console.log(`The phone address is on: ${r.address}\nAllowed: ${r.login}\nRestart the engine so it takes the setting.`);
+      } else {
+        const r = await phone.off(args);
+        if (o.json) console.log(JSON.stringify(r)); else console.log(r.say + (r.closed ? '\nRestart the engine so it takes the setting.' : ''));
+      }
+    } catch (e) { console.error(e.message); process.exitCode = 1; }
   },
   async lane([id, mode]) {
     if (!id || !mode) return console.log('usage: lane <id> <live|off>');

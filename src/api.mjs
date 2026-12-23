@@ -1,4 +1,5 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
+import * as phone from './phone.mjs';
 import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
@@ -206,7 +207,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   const tracker = trackerOpt ?? hookOpts?.tracker ?? null; // the tracker that owns the tickets: it writes the blocks the graph asks for
   const hooks = createHooks(db, hookOpts); // they carry their own signature, not the token
   const visibilities = new Map(); // a repository's visibility as GitHub gave it, kept an hour for the done reports (markPrivate)
@@ -240,6 +241,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     if (!c) return;
     noteRunnerChange(db, { what, by: `build session ${c.run}`, to, refused: true }, log);
     throw httpError(403, SESSION_REFUSAL, { code: 'build_session' });
+  };
+  const phoneCall = async fn => {
+    if (!configFile) throw httpError(409, 'no config file');
+    try { return await fn({ run: tailscaleRun ?? phone.tailscale(), file: configFile, enginePort: server.address()?.port }); }
+    catch (e) { throw e.status ? e : httpError(409, e.message); }
   };
   let order = laneOrder ?? []; // the saved list order of the work streams (PUT /api/lanes/order): reads only, never the scheduler
   const capacityUntil = () => { const t = db.capacityUntil(); return t > db.now() ? t : null; };
@@ -737,6 +743,20 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     // The owner's off switch for a burst (`outcome-factory burst stop`): the open burst closes and every Railway cell stops now, each
     // stop confirmed with Railway (adapters/agent/railway.mjs stopNow). Answers { closed, cells: [{ id, gone }] }. No burst opens
     // until POST /api/burst/start.
+    // The phone address (src/phone.mjs): Tailscale Serve on the owner's private network, never Funnel. A change writes the settings
+    // (the proxy key is read at boot, so the engine restarts to take it) and is refused from a build session.
+    { method: 'GET', path: '/api/phone', handler: async ({ res }) => { json(res, 200, await phoneCall(phone.status)); } },
+    { method: 'POST', path: '/api/phone/on', handler: async ({ req, res }) => {
+      const b = await body(req);
+      await fromApp(req, 'phone address', b);
+      const port = b.port ?? b.https;
+      if (port != null && !Number.isInteger(port)) throw httpError(400, 'port must be a whole number');
+      json(res, 200, await phoneCall(a => phone.on({ ...a, port: port ?? undefined })));
+    } },
+    { method: 'POST', path: '/api/phone/off', handler: async ({ req, res }) => {
+      await fromApp(req, 'phone address', null);
+      json(res, 200, await phoneCall(phone.off));
+    } },
     { method: 'POST', path: '/api/burst/stop', handler: async ({ res }) => {
       if (!agent?.burst) throw httpError(409, 'there is no burst block');
       json(res, 200, agent.cells?.stopNow ? await agent.cells.stopNow(db, 'by hand') : { closed: stopBurst(db, 'by hand'), cells: [] });
