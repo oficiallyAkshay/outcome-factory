@@ -2865,13 +2865,28 @@
                     },
                     "keptHere": {
                       "type": "object",
-                      "description": "The open tickets kept on the engine machine, counted by the kind of the reason: runner (the job runner refused the repository), data (the step needs the engine's data), mac (it needs a real Mac), limit (its job there hit the time limit) and other. A runner or data mark is tried again once after that part has a new version.",
+                      "description": "The open tickets kept on the engine machine, counted by the kind of the reason: runner, data, tool, signin, mac, limit and other.",
                       "properties": {
                         "runner": { "type": "integer" },
                         "data": { "type": "integer" },
+                        "tool": { "type": "integer" },
+                        "signin": { "type": "integer" },
                         "mac": { "type": "integer" },
                         "limit": { "type": "integer" },
                         "other": { "type": "integer" }
+                      }
+                    },
+                    "pinned": {
+                      "type": "object",
+                      "description": "The same tickets by kind, each with the thing it lacks, its step and the time.",
+                      "properties": {
+                        "runner": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
+                        "data": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
+                        "tool": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
+                        "signin": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
+                        "mac": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
+                        "limit": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
+                        "other": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } }
                       }
                     },
                     "remoteHeldFor": {
