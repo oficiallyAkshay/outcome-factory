@@ -1,5 +1,6 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
+import { markHere } from './here.mjs';
 import { PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS } from './remote.mjs';
 import { CELL, LIMIT, LOST, SLOT, JOB } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
@@ -80,7 +81,7 @@ export function farLost(db, runId, e, downSec, ticketId = null) {
   leaveFar(db, runId);
   db.kvDelete(`${LOST}${runId}`);
   // A call the command does not accept (exit 2) is refused again as it is: the ticket's later runs stay here.
-  if (e?.refused && lost === null) { if (ticketId) db.kv(`${HERE}${ticketId}`, `its job runner refused the step (${e.refused})`.slice(0, 500)); }
+  if (e?.refused && lost === null) { if (ticketId) markHere(db, ticketId, `its job runner refused the step (${e.refused})`.slice(0, 500), 'runner'); }
   else if (at.startsWith('burst:')) {
     const c = burstCells(db).find(x => x.id === at.slice('burst:'.length));
     if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why: 'it did not take the job' }));
