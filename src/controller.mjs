@@ -12,7 +12,7 @@ import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { schedule, hereFirst, workingRuns, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
-import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
+import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
 import { PLACE, HERE, STAYS, repoMarkOf, releaseRepoMarks } from '../adapters/agent/remote.mjs';
 import { noteVersions, runnerVersion } from '../adapters/agent/here.mjs';
@@ -119,6 +119,7 @@ export function createController(db, cfg) {
   const live = new Map(); // run id -> { done: Promise, child? }
   let repoRead = 0; // when the job service's repository list was last read for a kept mark
   let farWas = null; // the other machine's last hold, logged when it changes
+  const leftSaid = new Map(); // ticket -> the last 'leaves a free slot' state said for it, so the line comes once for each ticket and state
   let runnerAt = 0; // when the job runner's version was last read: every 10 minutes (adapters/agent/here.mjs)
   let trackerUp = 0; // when the tracker last answered with no limit in force (trackerTick)
   const chores = new Map(); // event key -> the note being read
@@ -826,7 +827,11 @@ export function createController(db, cfg) {
     // A run whose Railway cell is still its own goes on before one placed again, which could take that idle cell (placedAgain).
     // An Urgent run goes first of all (owner, 2026-12-23). A run that was ready and found no free cell is kept in `lacking`: the start
     // pass below leaves a slot that frees up after this walk to it, not to a new build (live, 2026-12-23: a new build took the slot).
+    // at: where the run may really go. 'local': it can run nowhere else (seats().only), so it holds no slot of the other machine or of
+    // Railway; 'any': it may take a cell of another kind. far: it may take a slot of the other machine now (seats().far).
     const lacking = [];
+    const seatNow = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps() });
+    const lack = (r, who, ms) => lacking.push({ r, at: seatNow.only(who, ms) ? 'local' : 'any', far: seatNow.far(who, ms) });
     const urgentRun = r => (db.ticket(r.ticket)?.priority === 1 ? 1 : 0);
     for (const r of db.runsIn('waiting').sort((a, b) => urgentRun(b) - urgentRun(a) || cellGone(db, a.id) - cellGone(db, b.id))) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
@@ -847,12 +852,12 @@ export function createController(db, cfg) {
       // Over the total, a run on no cell of its own asks for a Railway cell only; one placed on the other machine already counts in the total.
       if (full && again === 'kept' && db.kv(`${PLACE}${r.id}`) === null) again = placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld, caps: caps(), full });
       if (again === 'kept' && !full) again = await placedAway(r, held);
-      if (full && again !== 'burst') { if (burstOk(db, who, adapters.agent?.remoteSlots, longestOf(r))) wanted++; lacking.push({ r, at: 'any' }); continue; } // over the total: a Railway cell or wait
-      if (!again) { if (burstOk(db, who, adapters.agent?.remoteSlots, longestOf(r))) wanted++; lacking.push({ r, at: 'any' }); continue; }
+      if (full && again !== 'burst') { if (burstOk(db, who, adapters.agent?.remoteSlots, longestOf(r))) wanted++; lack(r, who, longestOf(r)); continue; } // over the total: a Railway cell or wait
+      if (!again) { if (burstOk(db, who, adapters.agent?.remoteSlots, longestOf(r))) wanted++; lack(r, who, longestOf(r)); continue; }
       if (again === 'kept' && !localCell(r, held)) { lacking.push({ r, at: 'local' }); continue; }
       // A run that re-checks a wait keeps its stage; one sent back to a step has none to keep, so its ticket runs from this move.
       const move = () => db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: !!held });
-      if (!(again === 'kept' ? goes(r, held, move) : goOn(db, r, cellsOf(r), move, again !== 'local'))) { lacking.push({ r, at: again === 'kept' ? 'local' : 'any' }); continue; }
+      if (!(again === 'kept' ? goes(r, held, move) : goOn(db, r, cellsOf(r), move, again !== 'local'))) { if (again === 'kept') lacking.push({ r, at: 'local', far: false }); else lack(r, who, longestOf(r)); continue; }
       if (again === 'remote') db.kv(`${PLACE}${r.id}`, 'remote');
       if (again === 'burst') takeCell(db, r.id);
       saidResume(r, 'waiting');
@@ -905,13 +910,19 @@ export function createController(db, cfg) {
       // With remote slots on, the run takes a cell: on the other machine, or here. The plan saw a free cell of its kind; when that
       // cell is gone by now, the run waits (src/place.mjs).
       const longestMs = longestFor(ticket);
-      const where = placeRun(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld, caps: caps(), full: !!over });
+      let where = placeRun(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld, caps: caps(), full: !!over });
       if (!where) { if (burstOk(db, ticket, adapters.agent?.remoteSlots, longestMs)) wanted++; continue; }
       // A cell that frees up after the walk goes to a run that waits for one, unless this ticket is Urgent and that run is not.
+      // A remote slot is kept only for a waiting run that may take one now: a run kept for this machine holds none of them.
       const ahead = lacking.filter(x => db.ticket(ticket.id)?.priority === 1 ? urgentRun(x.r) : true);
-      const keep = where === 'local' ? ahead.length : where === 'remote' ? ahead.filter(x => x.at === 'any').length : 0;
-      if (keep && where === 'local' && cells(db).local.length + keep >= Math.min(Math.max(0, layoutOf(lanes, slots, pools).total - (far?.slots ?? 0)), caps().local)) { log(`${ticket.id} leaves a free local slot to ${ahead.length} waiting run${ahead.length === 1 ? '' : 's'}`); continue; }
-      if (keep && where === 'remote' && seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps() }).free.remote <= keep) { log(`${ticket.id} leaves a free remote slot to ${keep} waiting run${keep === 1 ? '' : 's'}`); continue; }
+      const keep = where === 'local' ? ahead.length : where === 'remote' ? ahead.filter(x => x.at === 'any' && x.far).length : 0;
+      if (keep && where === 'local' && cells(db).local.length + keep >= Math.min(Math.max(0, layoutOf(lanes, slots, pools).total - (far?.slots ?? 0)), caps().local)) { saidLeft(ticket.id, `local:${ahead.length}`, `${ticket.id} leaves a free local slot to ${ahead.length} waiting run${ahead.length === 1 ? '' : 's'}`); continue; }
+      if (keep && where === 'remote' && seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps() }).free.remote <= keep) {
+        // The slot stays for the waiting run; a new build that may use a free Railway cell takes that cell.
+        if (!(freeCell(db) && burstOk(db, ticket, far, longestMs))) { saidLeft(ticket.id, `remote:${keep}`, `${ticket.id} leaves a free remote slot to ${keep} waiting run${keep === 1 ? '' : 's'}`); continue; }
+        where = 'burst';
+      }
+      leftSaid.delete(ticket.id);
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
         const start = () => db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job) });
@@ -1079,6 +1090,7 @@ export function createController(db, cfg) {
     const B = adapters.agent?.burst && adapters.agent?.cells && openBurst(db) ? adapters.agent.burst : null;
     return B ? Math.max(0, Math.min(B.maxCells, limitOf(db, 'burst', B.cells)) - cells(db).burst.length) : null;
   }
+  const saidLeft = (id, state, text) => { if (leftSaid.get(id) !== state) { leftSaid.set(id, state); log(text); } };
   function mayGo(r, held, dead) {
     if (r.job === FILING_JOB || r.job === REPORT_JOB || r.job === PROOF_JOB || !resumesIntoWork(db, r, held)) return true;
     const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
