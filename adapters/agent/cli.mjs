@@ -9,7 +9,7 @@ import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
-import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE } from './remote.mjs';
+import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
@@ -307,6 +307,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true } : null;
       // The answer of a remote step whose branch did not come back (a fetch or push that failed): the next try fetches it again and
       // does not redo the step.
+      const NO_ANSWERS = 2; // tries of one step with no answer there: after that many the step runs here
       const kept = `remote-answer:${runId}:${step.id ?? ''}`;
       // A step writes code when its runbook pushes the branch after it; one with no runbook counts as a build. A RESULT with a
       // findings list is an audit's, whatever its runbook: it changes nothing.
@@ -331,11 +332,20 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         const farStep = async (again = false) => {
           const was = (() => { try { return JSON.parse(db.kv(kept) ?? 'null'); } catch { return null; } })();
           let got = was ? { text: was.text, raw: was.text } : null, before = was?.before ?? null;
+          // The step's tries that got no answer (exit 5): their count, and the job the last one left there. A new request is one the
+          // job runner has not answered: its text names the run and, after a try with no answer, the next try.
+          const noAnswer = `remote-noanswer:${runId}:${step.id ?? ''}`;
+          const lost = (() => { try { return JSON.parse(db.kv(noAnswer) ?? 'null'); } catch { return null; } })();
           if (!got) {
             before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
+            // After no answer: is the old job still there? Then the step waits for it and sends nothing. If it is not, the step goes
+            // there again as a new request (the text names the try), in this run too.
+            if (lost?.job && await jobThere({ cmd: far.cmd, id: lost.job, cwd: dir ?? far.homeDir })) {
+              throw Object.assign(new Error(`the job ${lost.job} sent earlier still runs on the other machine, so the step waits for it and sends no second job`), { kind: 'transient', remote: true, waitsFor: lost.job, retryAt: db.now() + 30_000 });
+            }
             // A job on a burst cell is open there until the call ends with the job over (./cells.mjs cellJob).
             if (away.host) cellJob(db, runId, true);
-            try { got = await call(`${sent}${pack?.text ?? ''}${away.bare ? homeNote() : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin))}${again ? commitNote(away.branch) : ''}`, opts); farWorked(db, runId); if (away.host) cellJob(db, runId, false); else farUp(db); }
+            try { got = await call(`${sent}${pack?.text ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote() : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin))}${again ? commitNote(away.branch) : ''}`, opts); farWorked(db, runId); db.kvDelete(noAnswer); if (away.host) cellJob(db, runId, false); else farUp(db); }
             catch (e) {
               // Stopped here (a cancel, the step's limit): the job may still run on its cell, so the cell is not used again.
               const stopped = !!away.host && !!(e?.aborted || e?.timedOut);
@@ -385,9 +395,13 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               // was out (live, 2026-12-22). The next try runs on this machine, at once and with no try charged; the ticket's later
               // runs may go there again. The failure still counts in the row that holds the machine (farFailed).
               if (e?.settled && !stopped) {
-                stayHere(db, runId);
+                const n = (lost?.n ?? 0) + 1;
+                db.kv(noAnswer, JSON.stringify({ n, job: e.jobId ?? null }));
                 e.retryAt = db.now();
-                e.message = `the other machine gave no answer, and its job runner never sends the same job again, so the next try runs here: ${e.message}`;
+                if (n >= NO_ANSWERS) {
+                  stayHere(db, runId);
+                  e.message = `the other machine gave no answer ${n} times, so the next try runs here: ${e.message}`;
+                } else e.message = `the other machine gave no answer: the next try asks whether the job is still there and, if it is not, sends the step again as a new request: ${e.message}`;
               }
               if (stopped) cellStopped(db, runId, 'its job was stopped here and may still run there');
               throw e;
