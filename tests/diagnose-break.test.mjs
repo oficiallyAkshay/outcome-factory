@@ -247,7 +247,7 @@ test('a cause in the owner classes still posts the question, with the cause name
   assert.equal(fixesOf(db).length, 0, 'nothing filed');
 });
 
-test('a branch that cannot update for conflicts goes back to the build to rebase once, then files an engine fix', async () => {
+test('a branch that cannot update for conflicts goes back to the build to merge main once, then files an engine fix', async () => {
   const db = board();
   const run = start(db, 'C-1');
   const told = [];
@@ -259,7 +259,7 @@ test('a branch that cannot update for conflicts goes back to the build to rebase
   assert.equal(db.openQuestion('C-1'), null);
   again(db, run);
   await executeRun(db, run, engine);
-  assert.ok(told.at(-1).some(i => /Cause: The pull request branch cannot be brought up to date.*rebase this branch on origin\/main/s.test(i)), 'the build is told the cause and the rebase');
+  assert.ok(told.at(-1).some(i => /Cause: The pull request branch cannot be brought up to date.*merge origin\/main into this branch.*never a force push/s.test(i)), 'the build is told the cause and the merge');
   assert.equal(db.openQuestion('C-1'), null, 'no question');
   const [fix] = fixesUnder(db, 'O-1');
   assert.match(fix.body, /sent back once to rebase, and the branch still conflicts/);
