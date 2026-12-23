@@ -557,7 +557,7 @@ const commands = {
   async trial([sub, change]) {
     if (sub === 'run' && change === 'jobs') {
       const cfg = loadConfig(o.config), g = trialGuard({ file: trialFile(cfg.db), root });
-      const agent = cliAgent({ ...(cfg.adapters?.agent ?? {}), repo: undefined, worktrees: undefined }, { scratch: join(dirname(resolve(cfg.db)), 'trial-scratch') });
+      const agent = cliAgent({ ...(cfg.adapters?.agent ?? {}), repo: undefined, worktrees: undefined, denyOn: () => true }, { scratch: join(dirname(resolve(cfg.db)), 'trial-scratch') });
       const run = async kind => {
         const r = await agent.run({ index: undefined, ticket: { id: `TRIAL-${kind}`, title: `Trial job: ${kind}`, body: 'This is a trial of a lighter job. Reply with one RESULT line saying done. Change nothing.' }, outputs: {}, step: { maxTurns: 3 } });
         // agent.run returns the parsed RESULT line and the proof entry (which holds the servers the session started), never the raw stream.

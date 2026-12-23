@@ -108,7 +108,7 @@ export const FOLLOW_MODEL = 'default';
 // secretReader: how a step's 1Password items are read; tests pass a fake.
 // packRun: how the pack filler is run (./pack.mjs); tests pass a fake.
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree }), packRun, grant = [], repoName } = {}) {
-  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules } = cfg; // pushRules: set by the engine, no config key
+  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const folderOf = runId => (!wt && scratch && runId ? join(scratch, String(runId).replace(/[^\w.-]+/g, '-')) : null);
   // The index file lives in the install folder (home), outside the worktree the agent works in, so its text goes into
@@ -238,7 +238,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const text = await remoteCall({ cmd: far.cmd, cwd: away.cwd ?? dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: far.steps, signal, onNote: onAct, secrets: away.secrets });
       return { text, raw: text };
     }
-    const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model, resume, denyServers: set('denyServers') });
+    const deny = !denyOn || denyOn();
+    const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model, resume, denyServers: deny ? set('denyServers') : undefined });
     let raw;
     // Claude exits 1 on a stopped run (max turns, for one) and says why in its result line on stdout, not stderr.
     // An account may run the CLI through its own launcher (cswap run <n> --), which starts `claude` itself.
@@ -263,6 +264,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     catch (e) { if (e?.code === 'ENOENT' && spec.cmd === 'claude' && await relocate()) raw = await once(); else throw e; }
     if (spec.output !== 'stream-json') return { text: String(raw), raw: String(raw) };
     const s = parseStream(raw);
+    // A job started without its denied servers that says a tool is missing puts the old start back (the trial guard raises one alarm).
+    if (onDenyFault && deny && s.isError && denyArgs(spec, set('denyServers')).length && /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(String(s.result ?? ''))) onDenyFault(new Error(String(s.result).slice(0, 200)));
     return { text: s.result, stream: s, raw };
   }
 
