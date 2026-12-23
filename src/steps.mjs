@@ -342,7 +342,7 @@ export function builtins(adapters, rules = {}) {
         // The failing log goes too: a check that names no test (coverage, a lint) is fixed from its log alone (OSS-3372).
         let failedLog = '';
         try { failedLog = String((await hub(ticket).failedLog?.(n)) ?? ''); } catch { failedLog = ''; }
-        throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failedTests, failedLog });
+        throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failing: checks.failing, failedTests, failedLog });
       }
       // The run's own record says the merge is armed; GitHub's answer decides (OSS-4417: GitHub turned an armed merge off on a branch it
       // could not rebase, and the run waited 7 hours on its record). A merge held on purpose (a pause, a main that is red) reads
