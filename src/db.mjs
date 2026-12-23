@@ -935,14 +935,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     // verdicts: { line, state (met, wait or not met), value, evidence, method, settled (a met line the owner's answer waived or dropped), for a wait
     // its next look and wake events, and for a line not met its wait reason (the line numbers it waits on, or "owner") }.
-    // A method left out keeps the line's last one, so the next look counts the same way.
+    // A method left out keeps the line's last one, so the next look counts the same way. A verdict's `at` keeps the line's time (a proofed line's row).
     judgeLines(outcome, run, verdicts) {
       api.tx(() => {
         for (const v of verdicts) {
           const state = v.state, text = x => (x == null ? null : String(x));
           const r = st('UPDATE lines SET state=?, value=?, evidence=?, method=coalesce(?, method), next=?, wake=?, waits=?, settled=?, run=?, at=? WHERE outcome=? AND line=?')
             .run(state, text(v.value), text(v.evidence), text(v.method), state === 'wait' ? v.next : null, state === 'wait' ? v.wake ?? null : null,
-              state === 'not met' ? waitsText(v.waits) : null, state === 'met' ? waitsText(v.settled) : null, run, now(), outcome, v.line);
+              state === 'not met' ? waitsText(v.waits) : null, state === 'met' ? waitsText(v.settled) : null, run, 'at' in v ? v.at : now(), outcome, v.line);
           if (r.changes !== 1) throw new Error(`${outcome} has no Done-when line ${v.line}`);
         }
         changed('line');
@@ -961,6 +961,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const { mark, edits } = recount(l, proof, proofChanges(l.proof, proof), by, now());
         // A line its proof met, whose source or machine is now another, was met by a reading that no longer counts: it opens again.
         if (l.proof && l.state === 'met' && l.evidence?.startsWith('its proof met') && proofChanges(l.proof, proof).some(c => c.field === 'source' || c.field === 'readOn')) api.reopenLines(outcome, [line]);
+        // A first proof clears what was written before it existed: that value and evidence are no reading of the proof.
+        if (!l.proof) st('UPDATE lines SET value=NULL, evidence=NULL WHERE outcome=? AND line=?').run(outcome, line);
         st('UPDATE lines SET proof=?, mark=?, edits=?, next=NULL WHERE outcome=? AND line=?').run(JSON.stringify(same ? { ...proof, measure: l.proof.measure } : proof), waitsText(mark), waitsText(edits), outcome, line);
         changed('line');
       });
