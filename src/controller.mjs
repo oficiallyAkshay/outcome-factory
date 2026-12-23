@@ -65,6 +65,11 @@ const VERDICT_FRESH = 30_000;
 // verdict refilled all slots within a minute, the Mac heated again, and the next cut withdrew the new runs: live, 2026-12-19,
 // 18 runs withdrawn in three cuts within 7 minutes.
 export const HEAT_RISE_MS = 30_000;
+// Heat stops a running build only when the machine was hot without a break for this long (owner, 2026-12-23): live, one urgent build
+// was stopped 5 times in 12 minutes by hot spells of 2, 11 and 20 seconds. A hot verdict still holds back new starts at once.
+export const HEAT_STOP_MS = 120_000;
+// A ticket that heat stopped in the last 30 minutes is stopped again only after the others; 3 heat stops in an hour raise one alarm.
+const HEAT_RECENT_MS = 30 * 60_000, HEAT_ALARM_MS = 60 * 60_000, HEAT_ALARM_STOPS = 3;
 // The names a heat reason gives each machine: the other machine's meter may give the name the owner calls it.
 export const THIS_MACHINE = 'this machine', OTHER_MACHINE = 'the other machine';
 
@@ -98,7 +103,7 @@ export function freeBytes(path) {
 
 export function createController(db, cfg) {
   let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
-    minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir), heatFile = null, heatRiseMs = HEAT_RISE_MS, remoteMeter = null } = cfg;
+    minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir), heatFile = null, heatRiseMs = HEAT_RISE_MS, heatStopMs = HEAT_STOP_MS, remoteMeter = null } = cfg;
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
   const bound = p => withDeadline(() => p, pol('callTimeout'), 'call');
   const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); };
@@ -359,12 +364,14 @@ export function createController(db, cfg) {
   // whole total with remote slots off), and the other machine's meter (its `thermal`, src/meters.mjs readRemote) caps the remote
   // slots, beside its load guard. One cap for the whole factory let heat here hold back starts there and withdraw its builds (live,
   // 2026-12-22: the total went from 11 to 6, and four builds were withdrawn for heat). A Railway cell has no heat rule.
-  const stepper = () => ({ cap: null, stamp: null, moved: null, cut: null, hot: false });
+  // since and last: the first and the latest stamp of the hot verdicts in a row; a cool verdict or no verdict ends the row.
+  const stepper = () => ({ cap: null, stamp: null, moved: null, cut: null, hot: false, since: null, last: null });
   const here = stepper(), there = stepper();
   function step(h, v, settings) {
-    if (!v) { h.cap = null; h.moved = null; h.cut = null; }
+    if (!v) { h.cap = null; h.moved = null; h.cut = null; h.since = null; }
     else if (v.stamp !== h.stamp) {
       const was = h.cap;
+      if (v.verdict === 'hot') { h.since ??= v.stamp; h.last = v.stamp; } else h.since = null;
       if (v.verdict === 'hot') { if (h.cut == null || v.stamp - h.cut >= heatRiseMs) { h.cap = Math.max(1, (h.cap ?? settings) - 1); h.cut = v.stamp; } }
       else if (h.cap != null && (h.moved == null || v.stamp - h.moved >= heatRiseMs)) h.cap = h.cap + 1 >= settings ? null : h.cap + 1;
       if (h.cap !== was || v.verdict === 'hot') h.moved = v.stamp;
@@ -516,23 +523,32 @@ export function createController(db, cfg) {
       else if (hold?.code === 'blocked') recordStop(r, by, hold.open, hold.outcome);
       log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : by === 'sign' ? 'a stop sign holds it; its commits are kept' : hold?.code === 'blocked' ? hold.text : hold ? `held (${by})` : 'the order changed: it waits for its turn'}`);
     }
-    // Heat: each hot machine keeps the runs on it that rank highest, up to its cap; the lowest-ranked runs over it stop and keep their
-    // commits. A run on the other machine is never stopped for heat here, nor one here for heat there, nor one on a Railway cell.
-    const rank = new Map(order.map((id, i) => [id, i])), at = cells(db), m = machineSlots();
+    // Heat: a hot machine stops the runs on it over its cap only after it was hot without a break for heatStopMs; each stop starts that
+    // count again, so one run stops for each heatStopMs of heat. The run that started last stops first among runs of the same priority,
+    // a ticket heat stopped in the last 30 minutes after the others, an urgent ticket after all of them. A run on the other machine is
+    // never stopped for heat here, nor one here for heat there, nor one on a Railway cell.
+    const at = cells(db), m = machineSlots(), now = db.now();
+    const heatStops = id => db.entries(id, 'stopped').filter(e => e.body.reason === 'heat');
+    const lastIn = (id, ms) => heatStops(id).some(e => e.at >= now - ms);
+    const priorityOf = r => { const p = db.ticket(r.ticket)?.priority ?? 0; return p === 0 ? 5 : p; };
+    const sustained = h => h.since != null && h.last - h.since >= heatStopMs;
     for (const [h, runs, cap, name] of [[here, at.local, m.localCap, THIS_MACHINE], [there, far ? at.remote : [], m.remoteCap, farMeter?.name ?? OTHER_MACHINE]]) {
       let over = runs.length - cap;
-      if (h.cap == null || over <= 0) continue;
-      const low = runs.filter(r => r.state === 'running' && !stays(r, db.ticket(r.ticket) ?? {})).sort((a, b) => (rank.get(b.ticket) ?? Infinity) - (rank.get(a.ticket) ?? Infinity));
-      for (const r of low) {
-        if (over <= 0) break;
+      if (h.cap == null || over <= 0 || !sustained(h)) continue;
+      const first = runs.filter(r => r.state === 'running' && !stays(r, db.ticket(r.ticket) ?? {})).map(r => ({ r, urgent: priorityOf(r) === 1, recent: lastIn(r.ticket, HEAT_RECENT_MS), p: priorityOf(r) }))
+        .sort((a, b) => a.urgent - b.urgent || a.recent - b.recent || b.p - a.p || b.r.started - a.r.started || (a.r.id < b.r.id ? 1 : -1));
+      for (const { r } of first) {
+        if (over <= 0 || !sustained(h)) break;
         if (!db.moveRun(r.id, ['running'], 'cancelling', { reason: 'withdrawn', by: 'heat' })) continue;
         over--;
+        h.since = h.last;
         recordStop(r, 'heat', [name]);
         log(`${r.ticket} withdrawn: ${name} is hot; its commits are kept`);
+        const times = heatStops(r.ticket).filter(e => e.at >= now - HEAT_ALARM_MS).map(e => new Date(e.at).toISOString());
+        if (times.length >= HEAT_ALARM_STOPS && !db.alarmed(`heat:${r.ticket}`).count) db.alarm({ key: `heat:${r.ticket}`, ticket: r.ticket, text: `heat stopped ${r.ticket} ${times.length} times in an hour: ${times.join(', ')}` });
       }
     }
   }
-
   // Paused: every running session ends (its ticket is ready again once the pause lifts: a withdrawn run is no stop), and
   // every armed merge is disarmed so nothing lands, whatever state its run is in. The arm step then reads MERGE_LATER,
   // so the merged wait arms it again when the run resumes.
