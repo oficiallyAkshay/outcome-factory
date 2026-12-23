@@ -409,3 +409,20 @@ test('a build that names no kind opens its pull request as a fix, so the kind ch
   await code['github.pr.open']({ db, run, key: `${run}:build/pr`, ticket: db.ticket('S-1'), outputs: { make: results[2] }, step: {} });
   assert.equal(kindOf(pr.body), 'fix');
 });
+
+// Replay of a live run: a build's two fix rounds ended with the same red checks. The linter's rule and file sat far above the last
+// 40 lines of its job, and a test shard ended with a pass summary after its one failure, so each round read only the diff and the
+// summary and could not name the cause. The log now keeps the first error lines the tail leaves out.
+test('the failing log keeps the cause lines above the tail of a long job', () => {
+  const row = (job, text) => `${job}\tstep\t2026-12-23T07:40:00.0000000Z ${text}`;
+  const lint = [row('Quick Checks', 'src/server.mjs:1:1 assist/source/organizeImports ━━━━━━━━'), row('Quick Checks', '  × The imports and exports are not sorted.'), ...Array.from({ length: 80 }, (_, i) => row('Quick Checks', `     ${i} │ - import { a${i} } from "./a${i}.mjs";`)), row('Quick Checks', '##[error]Process completed with exit code 1.')];
+  const shard = [row('Shard (6)', 'FAIL  [splitwise] queued-expense-keeps-a-finalize-error'), ...Array.from({ length: 60 }, (_, i) => row('Shard (6)', `PASS  [text] case-${i}`)), row('Shard (6)', 'driver exit 1; instrumented suites exit 0')];
+  const tail = failedLogTail([...lint, ...shard].join('\n'));
+  assert.ok(tail.length <= MAX_LOG);
+  assert.ok(tail.includes('assist/source/organizeImports'), tail);
+  assert.ok(tail.includes('The imports and exports are not sorted'), tail);
+  assert.ok(tail.includes('FAIL  [splitwise] queued-expense-keeps-a-finalize-error'), tail);
+  assert.ok(tail.includes('driver exit 1'), 'the last lines stay');
+  // A short job is not changed: no lead, no marker.
+  assert.doesNotMatch(failedLogTail(row('note', 'Error: missing')), /\.\.\./);
+});

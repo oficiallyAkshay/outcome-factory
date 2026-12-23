@@ -890,7 +890,9 @@ export function failedTestsIn(log) {
 }
 // The tail of a failed-jobs log, per job: the host's "job<TAB>step<TAB>time " prefix, colours and group marks dropped, each
 // job's last lines under its own name, the whole bounded to the last MAX_LOG characters, so the failing line stays in.
-export const LOG_LINES = 40, MAX_LOG = 6000;
+export const LOG_LINES = 40, MAX_LOG = 6000, CAUSE_LINES = 8;
+const CAUSE_LINE = /(?:^\s*(?:FAIL\b|[✖✕×])|^not ok \d+|\b(?:assist|lint|format)\/[\w/]+|━━|AssertionError|\berror TS\d+|^Error:|##\[error\])/;
+const PLAIN_EXIT = /Process completed with exit code/;
 export function failedLogTail(log) {
   const jobs = new Map();
   for (const raw of String(log ?? '').split('\n')) {
@@ -905,9 +907,13 @@ export function failedLogTail(log) {
   const share = Math.floor(MAX_LOG / Math.max(jobs.size, 1));
   const text = [...jobs].map(([job, lines]) => {
     const head = job ? `== ${job}\n` : '';
+    // A long job's cause often sits above its last lines (a linter's rule and file, a test's name, with only a summary after
+    // them): the first error lines that the tail leaves out go first, so a fix round reads the cause and not only the summary.
+    const cause = lines.slice(0, -LOG_LINES).filter(l => CAUSE_LINE.test(l) && !PLAIN_EXIT.test(l)).slice(0, CAUSE_LINES).map(l => l.slice(0, 200));
+    const lead = cause.length ? `${cause.join('\n')}\n...\n` : '';
     let body = lines.slice(-LOG_LINES).join('\n');
-    if (head.length + body.length > share) body = body.slice(-Math.max(share - head.length, 0));
-    return head + body;
+    if (head.length + lead.length + body.length > share) body = body.slice(-Math.max(share - head.length - lead.length, 0));
+    return head + lead + body;
   }).join('\n');
   return text.length > MAX_LOG ? text.slice(-MAX_LOG) : text;
 }
