@@ -69,7 +69,7 @@ test('push sends the run branch, not the HEAD of the checkout it runs in', async
   const { github } = await import('../adapters/github.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'of-push-'));
   const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
-  git(dir, 'init', '-q', '--bare', 'remote.git');
+  git(dir, 'init', '-q', '--bare', '-b', 'main', 'remote.git');
   const repo = join(dir, 'repo');
   git(dir, 'clone', '-q', join(dir, 'remote.git'), 'repo');
   git(repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'base');
