@@ -2,6 +2,7 @@
 // token back off together.
 import { checkRoots, ownRoot } from '../src/roots.mjs';
 import { exec } from './exec.mjs';
+import { CLONOMETER_ACTION } from '../src/clonometer-check.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { logArgs, diffSplitter } from '../src/screen.mjs';
 import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, NO_REBASE_TEXT } from '../src/error-kind.mjs';
@@ -436,6 +437,25 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     async archived() {
       if (!repo) return false;
       return (await json('api', api))?.archived === true;
+    },
+    // What src/clonometer-check.mjs judges: the repository's visibility, fork and archive state, the workflows of the default branch
+    // that run the counter action with the result of the last finished run of each, and the README text. Only a public repository
+    // that is not a fork and not archived is read further.
+    async counterFacts() {
+      if (!repo) return null;
+      const info = await json('api', api);
+      const facts = { visibility: info?.private === true ? 'private' : 'public', fork: info?.fork === true, archived: info?.archived === true, workflows: [], readme: '' };
+      if (facts.visibility !== 'public' || facts.fork || facts.archived) return facts;
+      const ref = `ref=${encodeURIComponent(info.default_branch ?? 'main')}`, text = f => Buffer.from(f?.content ?? '', 'base64').toString('utf8');
+      const missing = e => { if (/\b404\b|not found/i.test(String(e?.message ?? e))) return null; throw e; };
+      const files = (await json('api', `${api}/contents/.github/workflows?${ref}`).catch(missing)) ?? [];
+      for (const f of files.filter(x => /\.ya?ml$/i.test(x.name))) {
+        if (!text(await json('api', `${api}/contents/${f.path}?${ref}`)).includes(CLONOMETER_ACTION)) continue;
+        const run = (await json('api', `${api}/actions/workflows/${encodeURIComponent(f.name)}/runs?status=completed&per_page=1`))?.workflow_runs?.[0];
+        facts.workflows.push({ path: f.path, conclusion: run?.conclusion ?? null });
+      }
+      facts.readme = text(await json('api', `${api}/readme?${ref}`).catch(missing));
+      return facts;
     },
     // Idempotent: read the remote branch, then push with that value as the lease, so a branch that moved since the read
     // is refused; a branch that is not there yet must still not be. Same tip: nothing to push.
