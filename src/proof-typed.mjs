@@ -199,6 +199,22 @@ export function readsLocked(proof) {
   return 'every' in t ? t.every * (MS[t.unit] ?? MS[`${t.unit}s`] ?? 0) >= MS.days : true;
 }
 
+// The check-ins of line l (its proof and mark) that count, of its stored ones (db.checkIns, each with `got`: when it was last read).
+// One counts when what it shows was made after the count restarted (mark.from). A proof with no window asks whether the claim is true
+// now, so a pass also counts when it was read after the count began (mark.since: the lock opened, or the line opened again), however
+// old the fact it shows: a repository made private last week is still private. Such a pass must be of the proof's own source as it
+// is now, and no miss may be newer than it, by what it shows or by when it was read: a yes from before a no never counts. Its run must
+// have begun after the count did (`began`), and none counts on the pass where the lock opens, whose mark still holds the old count.
+export function countedOf(l, checkIns) {
+  const from = l.mark?.from ?? null, since = l.mark?.lock ? null : l.mark?.since ?? null;
+  if (from == null) return checkIns;
+  const isNow = !windowMs(l.proof.window) && since != null, source = isNow ? sourceText(l.proof) : null;
+  const read = isNow ? checkIns.filter(x => !x.manual && x.source === source && checkInOf(x)?.kind === 'value') : [];
+  const hit = x => meets(l.proof.target, valueOf(l.proof.target, x.value)), misses = read.filter(x => !hit(x));
+  const fresh = new Set(read.filter(x => hit(x) && (x.began ?? x.got) > since && !misses.some(m => m.made >= x.made || m.got >= x.got)));
+  return checkIns.filter(x => x.made > from || fresh.has(x));
+}
+
 // The proof's state from its check-ins and the time now. Pure. Options: locked (the build tickets under the line are not done) and
 // due (ms, the line's due date). Returns { state, reason, at? }: at is the check-in that met it, or that started the run that holds.
 //   No window: met by one value that meets the target.
@@ -276,13 +292,13 @@ export function loosenings(was, now) {
 // null with no proof. l: the line with its live state (`live`, src/proof-watch.mjs stateOf, else its mark), its lock (locked,
 // waitsFor) and its stored check-ins (samples). The state is one of STATES: locked while a build ticket under the line is open, met
 // when its proof or a review met it, not met when its due date passed, else waiting. Each check-in is checkInOf of a stored row with its source, `got` (when the engine last stored it) and `counts`: false for one made at or
-// before the count restarted (a new source, or the lock opening), and for a manual one (`manual: true`, a check the owner asked for).
+// before the count restarted (a new source, or the lock opening) that no later read confirms (countedOf), and for a manual one (`manual: true`, a check the owner asked for).
 export function typedView(l, now) {
   if (!l.proof) return null;
-  const from = l.mark?.from ?? null, s = l.live ?? l.mark;
+  const counted = new Set(countedOf(l, l.samples ?? [])), s = l.live ?? l.mark;
   const state = l.locked && l.state !== 'met' ? 'locked' : l.state === 'met' || s?.state === 'met' ? 'met' : Number.isFinite(l.due) && now > l.due ? 'not met' : 'waiting';
   const checkIns = (l.samples ?? []).map(r => ({ row: r, c: checkInOf(r) })).filter(x => x.c)
     .map(({ row, c }) => ({ ...c, ...(row.source != null ? { source: row.source } : {}), ...(Number.isFinite(row.got) ? { got: row.got } : {}), ...(row.manual ? { manual: true } : {}),
-      counts: !row.manual && (from == null || c.made > from) }));
+      counts: !row.manual && counted.has(row) }));
   return { proof: l.proof, state, reason: s?.reason ?? null, lock: { locked: !!l.locked, waitsFor: l.waitsFor ?? 0 }, checkIns, edits: l.edits ?? [] };
 }

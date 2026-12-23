@@ -5,8 +5,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { proveLines } from '../src/proof-watch.mjs';
-import { scheduleProofs, nextCheckOf, checkEnded } from '../src/proof-schedule.mjs';
+import { proveLines, proofLooks } from '../src/proof-watch.mjs';
+import { scheduleProofs, nextCheckOf, checkEnded, dueProofs, checkFailed, RETRIES } from '../src/proof-schedule.mjs';
 import { countProofs } from '../src/proof-read.mjs';
 import { explainRed } from '../src/proof-why.mjs';
 import { readsLocked } from '../src/proof-typed.mjs';
@@ -136,4 +136,103 @@ test('a manual read of a line that locked while it was read stores one unread ma
   assert.deepEqual(got.map(c => [c.unread, c.manual, c.value ?? null]), [[true, true, null]]);
   assert.match(got[0].reason, /locked while it was being read/);
   assert.equal(db.kv('proofsched:pending:G'), null, 'the check ended');
+});
+
+// A fact older than the unlock: a repository made private last week. No window: the proof asks whether it is true now.
+const OLD = T0 - 24 * HOUR;
+const fact = (db, value, made = OLD) => countProofs(db, `G#${db.now()}`, db.ticket('G'), { due: { proofs: [{ line: 1 }] }, read: { checkIns: [{ line: 1, value, made: new Date(made).toISOString() }] } }, {});
+async function unlocked(proof) {
+  const w = world(proof);
+  build(w.db, 'B1');
+  await proveLines(w.db, 'G');
+  await fact(w.db, 80);
+  w.clock.now += MIN;
+  finish(w.db, 'B1');
+  await proveLines(w.db, 'G');
+  w.clock.now += MIN;
+  return w;
+}
+
+test('a yes read after the unlock counts, however old the fact it shows; the same yes read before the unlock does not', async () => {
+  const { db } = await unlocked();
+  await proveLines(db, 'G');
+  assert.equal(line1(db).mark.state, 'waiting', 'the reading from before the unlock counts for nothing');
+  assert.deepEqual((await fact(db, 80)).met, [1], 'the fresh reading of the same fact closes the line');
+  assert.equal(line1(db).state, 'met');
+});
+
+test('a yes about an old fact never counts past a newer no', async () => {
+  const { db, clock } = await unlocked();
+  await fact(db, 12, T0 + MIN);
+  clock.now += MIN;
+  assert.deepEqual((await fact(db, 80)).met, [], 'a miss made after the fact stands');
+  const w = await unlocked();
+  await fact(w.db, 12);
+  assert.equal(w.db.checkIns('G', 1).at(-1).value, 12, 'a second reading of one moment replaces the first');
+  assert.equal(line1(w.db).mark.state, 'waiting');
+});
+
+test('a yes about an old fact does not count for a proof with a window, for another source, or from a run that began before the unlock', async () => {
+  const windowed = await unlocked({ ...DISK, window: { length: 1, unit: 'days', reason: 'one busy day' } });
+  assert.deepEqual((await fact(windowed.db, 80)).met, []);
+  const other = await unlocked();
+  other.db.addCheckIns('G', 1, [{ value: 80, made: OLD, source: 'another source' }]);
+  await proveLines(other.db, 'G');
+  assert.equal(line1(other.db).mark.state, 'waiting');
+  const early = await unlocked();
+  early.db.addCheckIns('G', 1, [{ value: 80, made: OLD, began: T0 }]);
+  await proveLines(early.db, 'G');
+  assert.equal(line1(early.db).mark.state, 'waiting', 'what it read may be from before the work landed');
+});
+
+test('a proof read while locked is due at once when its lock opens, once', async () => {
+  const { db, clock } = world({ ...DISK, trigger: { type: 'clock', every: 6, unit: 'hours' } });
+  build(db, 'B1');
+  await proveLines(db, 'G');
+  scheduleProofs(db);
+  clock.now += 6 * HOUR;
+  assert.ok(await read(db, 12), 'read on its clock while locked');
+  clock.now += MIN;
+  finish(db, 'B1');
+  await proveLines(db, 'G');
+  assert.ok(await read(db, 12), 'due at the unlock, not 6 hours later');
+  clock.now += MIN;
+  assert.equal(await read(db, 12), null, 'then on its clock');
+});
+
+test('a line whose stored check-ins already meet its proof closes on the tick, with no check', async () => {
+  const { db, clock, adapters } = world();
+  await proveLines(db, 'G');
+  clock.now += MIN;
+  db.addCheckIns('G', 1, [{ value: 80, made: clock.now }]);
+  await proveLines(db, 'G');
+  assert.equal(line1(db).mark.state, 'met');
+  assert.notEqual(line1(db).state, 'met');
+  db.judgeLines('G', 'r0', [{ line: 1, state: 'wait', next: clock.now, value: '0', method: 'x' }]);
+  await proofLooks(db, adapters);
+  assert.equal(line1(db).state, 'met');
+  assert.equal(db.eventsOf(['G']).filter(e => e.type === 'proof.met').length, 1);
+  await proofLooks(db, adapters);
+  assert.equal(db.eventsOf(['G']).filter(e => e.type === 'proof.met').length, 1, 'once');
+});
+
+test('a check that ended with no count is due again at once, a bounded number of times, and a count clears the tries', async () => {
+  const { db, clock } = world({ ...DISK, trigger: { type: 'clock', every: 6, unit: 'hours' } });
+  scheduleProofs(db);
+  clock.now += 6 * HOUR;
+  assert.equal(scheduleProofs(db).length, 1);
+  for (let i = 0; i < RETRIES; i++) {
+    checkFailed(db, dueProofs(db)[0]);
+    clock.now += 1000;
+    assert.equal(scheduleProofs(db).length, 1, `try ${i + 1} is due at once`);
+  }
+  checkFailed(db, dueProofs(db)[0]);
+  clock.now += 1000;
+  assert.deepEqual(scheduleProofs(db), [], 'then it waits for its clock');
+  clock.now += 6 * HOUR;
+  assert.ok(await read(db, 12));
+  clock.now += 6 * HOUR;
+  scheduleProofs(db);
+  checkFailed(db, dueProofs(db)[0]);
+  assert.equal(scheduleProofs(db).length, 1, 'tried again after a count');
 });
