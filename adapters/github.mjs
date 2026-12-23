@@ -566,6 +566,14 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       // gate checks the body, not the branch. Kept as it was, the gate fails on the old note after every fix round.
       if (open && body != null && open.body != null && open.body !== body) await gh('pr', 'edit', String(open.number), '--body', body);
       if (open) return open.url;
+      // A branch that was squash merged and then took main into itself still has commits main lacks, so GitHub never says
+      // "No commits between". When the files its merged pull request changed read the same on the branch as on the base, the work is on main.
+      const files = ((await json('pr', 'list', '--head', branch, '--state', 'merged', '--json', 'files', '--limit', '1'))?.[0]?.files ?? []).map(f => f.path);
+      if (files.length) {
+        const b = bare(base ?? baseName ?? 'HEAD', cfgRemote);
+        const same = await fetchBase(b, cwd, cfgRemote).then(() => run('git', ['diff', '--quiet', `refs/remotes/${cfgRemote}/${b}`, `refs/heads/${branch}`, '--', ...files], cwd ? { cwd } : undefined)).then(() => true, () => false);
+        if (same) return NO_CHANGE;
+      }
       // A branch with no commits past the base: the work is already on main. Not a failure; there is nothing to merge.
       let out;
       try { out = await gh('pr', 'create', '--head', branch, '--title', title, '--body', body, ...((base ?? baseName) ? ['--base', base ?? baseName] : [])); }
