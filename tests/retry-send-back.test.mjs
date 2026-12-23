@@ -18,41 +18,27 @@ const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' 
 function board() {
   const db = open(':memory:');
   const dir = mkdtempSync(join(tmpdir(), 'of-retry-'));
-  db.upsertTicket({ id: 'ABC-1', source: 'local', title: 'Show the count', body: 'Make the board page show the count.', job: 'build', intent: 'open', repo: 'app' });
+  db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
+  db.upsertTicket({ id: 'O-1', source: 'local', title: 'An outcome', job: 'review', body: 'Goal\n\nDone when:\n- First' });
+  db.upsertTicket({ id: 'ABC-1', source: 'local', title: 'Show the count', body: 'Make the board page show the count.', job: 'build', parent: 'O-1', outcome: 'O-1', line: 1, intent: 'open', repo: 'app' });
   const run = 'ABC-1#1';
   assert.ok(db.startRun({ id: run, ticket: 'ABC-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
   const given = [];
   const hub = { changed: async () => true, changedFiles: async () => ['site/index.html'], push: async () => 'pushed', openPr: async () => 'https://github.com/o/r/pull/7' };
   const adapters = { tracker: local({ db }), githubFor: () => hub, agent: { run: async ({ instructions }) => { given.push(instructions); return { status: 'done', result: 'Built.' }; }, dir: async () => dir } };
-  const engine = { runbooks: { build }, rules: {}, adapters, code: builtins(adapters).code };
+  const engine = { runbooks: { build }, rules: { filing: { alarms: { under: 'FIXES', repo: 'engine' } } }, adapters, code: builtins(adapters).code };
   return { db, run, given, go: () => executeRun(db, run, engine) };
 }
 const again = (db, run) => assert.ok(db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }));
 
-test('the question about a build that ended without screenshots after its send-back names that fault', async () => {
+test('a build that ends without screenshots after every send-back ends as an engine fault and asks no question', async () => {
   const { db, go, given } = board();
   const res = await go();
-  assert.equal(res.state, 'waiting');
-  assert.equal(given.length, 2, 'sent back once');
-  const q = db.openQuestion('ABC-1').body;
-  assert.doesNotMatch(q.body, /found no cause/);
-  assert.match(q.body, /Cause: The agent was sent back once to fix this, and its answer still had the fault: the build changes something the owner sees and ended without images/);
-});
-
-test('after a Try again with no note, a build with no screenshots is sent back once with what its last try lacked before it stops', async () => {
-  const { db, run, go, given } = board();
-  await go();
-  const { round } = db.openQuestion('ABC-1');
-  assert.ok(answer(db, 'ABC-1', { round, choice: 'Try again' }));
-  again(db, run);
-  await go();
-  assert.equal(given.length, 4, 'the retried build is sent back once more before it stops');
-  const told = given[2].join('\n');
-  assert.match(told, /Your last try of this step ended with this fault: blocked: the build changes something the owner sees and ended without images/);
-  assert.match(told, /"images":\[\{"label"/, 'it says what the RESULT must hold');
-  assert.match(given[3].join('\n'), /no screenshots of the built app/, 'the fresh send-back');
-  const keys = db.entries('ABC-1', 'instruction').map(x => x.key).filter(k => k.startsWith('seen-build:'));
-  assert.deepEqual(keys, [`seen-build:${run}:build/make`, `seen-build:${run}:build/make~try1`]);
+  assert.equal(res.state, 'cancelled');
+  assert.equal(given.length, 4, 'sent back three times, the last a fresh try');
+  assert.equal(db.openQuestion('ABC-1'), null);
+  assert.ok(db.tickets().some(t => t.id !== 'FIXES' && t.id !== 'O-1' && t.id !== 'ABC-1'), 'an engine fix ticket is filed');
+  assert.ok(db.ticket('ABC-1').blockers.length, 'the ticket waits on it');
 });
 
 test('a Try again that sends the work back to an earlier agent step gives that step its once-only send-backs again', async () => {
