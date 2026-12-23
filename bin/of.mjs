@@ -22,7 +22,7 @@ import { railwayCells } from '../adapters/agent/railway.mjs';
 import { opReader } from '../src/secrets.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
-import { runCanary, runLiveCanary, canaryAfterUpdate, canaryLines, lastCanary } from '../src/proof-canary.mjs';
+import { runCanary, runLiveCanary, canaryWatch, canaryLines, lastCanary } from '../src/proof-canary.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
 import { runnerFallback } from '../src/runner-fallback.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
@@ -167,6 +167,19 @@ const servingApi = async (method, path, body) => {
   if (!r.ok) throw new Error(`${method} ${path}: ${answer?.error ?? r.status}`);
   return answer;
 };
+
+// The jobs trial: one real job of each runbook with the board's denied servers left out (`trial run jobs`, and the engine at start
+// when an update left the switch on with a stale record).
+async function jobsTrial(cfg, g, switchOn = true) {
+  const agent = cliAgent({ ...(cfg.adapters?.agent ?? {}), repo: undefined, worktrees: undefined, denyOn: () => true }, { scratch: join(dirname(resolve(cfg.db)), 'trial-scratch') });
+  const run = async kind => {
+    const r = await agent.run({ index: undefined, ticket: { id: `TRIAL-${kind}`, title: `Trial job: ${kind}`, body: 'This is a trial of a lighter job. Reply with one RESULT line saying done. Change nothing.' }, outputs: {}, step: { maxTurns: 3 } });
+    // agent.run returns the parsed RESULT line and the proof entry (which holds the servers the session started), never the raw stream.
+    const bad = /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(String(r.result ?? ''));
+    return { ok: r.status === 'done' && !r.proof?.isError, servers: r.proof?.servers ?? [], missingTool: bad };
+  };
+  return runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, switchOn, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
+}
 
 const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof scenarios | proof waits | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
@@ -336,6 +349,9 @@ const commands = {
     const one = serial(e => { console.error(e.message); fault(b.db, 'tick', e); }); // one tick at a time; a tick that throws leaves its reason as an alarm
     tickFinished(b.db); // the clock of the stalled-tick check starts with the engine
     const work = tracker(); // the periodic chains below: a stop or a restart waits for them (bounded) before the database closes
+    // An update that changed the jobs files leaves the switch on with a stale record: the old start runs while the trial runs again here, by itself.
+    { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
+      work.track('jobs-trial', () => g.decide('jobs', async () => (await jobsTrial(b.cfg, g, false)).record).then(r => console.log(new Date().toISOString(), `jobs trial after update: ${r} way`), e => console.error(`jobs trial: ${e.message}`)))(); }
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
     // reports, never sooner than 1 s so no condition can spin the loop; the --every beat is only the safety net (and the intake pull).
@@ -422,13 +438,11 @@ const commands = {
     if (pollEvery > 0) sched.interval(pollOne, pollEvery * 1000).unref();
     // The live proof canary runs once after each update, a minute after start: "proofCanary" names its repository, or a repository
     // of adapters.repos is marked "canary": true. With neither, the start log says it is off.
-    const target = canaryTarget(b.cfg);
-    if (!target) console.log(new Date().toISOString(), 'proof canary: off (no repository in adapters.repos is marked "canary": true, and the config has no proofCanary)');
-    else if (!target.name) console.error(`proof canary: ${target.canary.repo} is not in adapters.repos`);
-    else {
-      console.log(new Date().toISOString(), `proof canary: scheduled for ${target.canary.repo} a minute after start`);
-      setTimeout(() => canaryAfterUpdate(b.db, target.canary, VERSION, { api: servingApi, repoName: target.name, log: m => console.log(new Date().toISOString(), m) }).catch(e => console.error(`proof canary: ${e.message}`)), Number(process.env.OF_CANARY_DELAY_MS) || 60_000).unref();
-    }
+    const target = canaryTarget(b.cfg), stamp = m => console.log(new Date().toISOString(), m);
+    if (!target) stamp('proof canary: off (no repository in adapters.repos is marked "canary": true, and the config has no proofCanary); recorded as a skip');
+    else if (!target.name) console.error(`proof canary: ${target.canary.repo} is not in adapters.repos; recorded as a skip`);
+    else stamp(`proof canary: scheduled for ${target.canary.repo} a minute after start, and tried again every 5 minutes until it has run`);
+    canaryWatch(b.db, target, VERSION, { api: servingApi, log: stamp, delay: Number(process.env.OF_CANARY_DELAY_MS) || 60_000 });
     // Tailscale Funnel on the engine's port makes the phone address public: an alarm that names it, every 5 minutes (src/phone.mjs).
     const phoneOne = serial(e => console.error(`phone: ${e.message}`))(() => phone.watch(b.db, { run: phone.tailscale(), enginePort: b.cfg.port }));
     const due = periodic({
@@ -567,15 +581,8 @@ const commands = {
   async trial([sub, change]) {
     if (sub === 'run' && change === 'jobs') {
       const cfg = loadConfig(o.config), g = trialGuard({ file: trialFile(cfg.db), root });
-      const agent = cliAgent({ ...(cfg.adapters?.agent ?? {}), repo: undefined, worktrees: undefined, denyOn: () => true }, { scratch: join(dirname(resolve(cfg.db)), 'trial-scratch') });
-      const run = async kind => {
-        const r = await agent.run({ index: undefined, ticket: { id: `TRIAL-${kind}`, title: `Trial job: ${kind}`, body: 'This is a trial of a lighter job. Reply with one RESULT line saying done. Change nothing.' }, outputs: {}, step: { maxTurns: 3 } });
-        // agent.run returns the parsed RESULT line and the proof entry (which holds the servers the session started), never the raw stream.
-        const bad = /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(String(r.result ?? ''));
-        return { ok: r.status === 'done' && !r.proof?.isError, servers: r.proof?.servers ?? [], missingTool: bad };
-      };
       try {
-        const { record, on } = await runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
+        const { record, on } = await jobsTrial(cfg, g);
         console.log(`${record.result}: ${record.kinds.join(', ')}; servers answered: ${record.servers.join(', ') || 'none'}${on ? '; on' : ''}`);
         process.exitCode = record.result === 'passed' ? 0 : 1;
       } catch (e) { console.error(e.message); process.exit(1); }

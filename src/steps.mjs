@@ -9,6 +9,7 @@ import { refuseCut } from './runner.mjs';
 import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
+import { budgetHold, budgetOver } from './actions-budget.mjs';
 import { mergeTurn, releaseTurn, TURN_LOOK_MS } from './merge-turn.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { fileChild, repoFrom } from './child.mjs';
@@ -275,6 +276,8 @@ export function builtins(adapters, rules = {}) {
       const { db, run, ticket, outputs } = ctx;
       if (noPr(outputs)) return true;
       const n = pullOf(db, run);
+      // The checks of a ticket's pull request run again (the budget wait starts the waiting ones: src/actions-budget.mjs).
+      const rerunOf = (id, pr) => hub(db.ticket(id) ?? ticket).rerunFailed(pr);
       const { state, conflicting, behind, checks, branch, head, armed: armedOn, changed } = await hub(ticket).pr(n);
       ctx.said = { pr: n, on: checks.pending.length ? 'checks' : 'merge' };
       if (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length)) releaseTurn(db, run, ticket);
@@ -302,9 +305,18 @@ export function builtins(adapters, rules = {}) {
         again = true;
       }
       if (again) { ctx.said.on = 'checks'; return false; }
+      // Checks that are no budget refusal: when the probe's started, the waiting pull requests run again, the oldest first.
+      if (!(checks.failing.length && !checks.pending.length) && await budgetOver(db, { ticket, rerun: rerunOf })) ctx.said.on = 'checks';
       if (!checks.pending.length && !db.entrySeq(`ci:${run}:${head}`)) await noteCi(db, run, ticket, hub(ticket), n);
       if (checks.failing.length && !checks.pending.length) {
-        await hub(ticket).checks(n);
+        // A refusal for the Actions budget is no failed test: the run waits at its check (src/actions-budget.mjs).
+        try { await hub(ticket).checks(n); }
+        catch (e) {
+          if (!e?.budget) throw e;
+          const { soon } = await budgetHold(db, { ticket, pr: n, rerun: rerunOf, adapters, rules });
+          ctx.said = { pr: n, on: 'budget' }; ctx.soon = soon;
+          return false;
+        }
         // The failing tests go with the error, so the redo can name them. A log that cannot be read never fails the step:
         // the redo then goes without names (owner, 2026-12-10).
         let failedTests = [];
