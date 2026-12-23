@@ -117,6 +117,24 @@ async function notMerged(c) {
   return back(`not-merged:${c.at}`, `You ended "done", but ${text}. The ticket is done only once it is merged. Take it to merge; if it waits on a check, a review or the owner, end "waiting" or "blocked" with why, never "done".`, { otherwise: fatal(text) });
 }
 
+// A picture a build makes to show its work (a screenshot, a design option, a before and after) is kept by the engine on the ticket
+// and its question, never in the repository (owner ruling, OSS-4480). A build whose branch adds such a file goes back once to take it
+// off the branch and name it in its RESULT (`images` or `attachments`); the same file again fails the step. Release note pictures
+// (.github/notes/) and pictures a change ships as its own product files are no review pictures and stay.
+const SHOT_FILE = /\.(png|jpe?g|gif|webp|svg)$/i;
+const SHOT_PATH = /(^|\/)(\.?proof|\.?report|screenshots?|shots?|review|reviews|mocks?|options?|before-after)\/|(^|[\/_.-])(screenshots?|shots?|mock|option|before|after)([_.-]|\d|\.)/i;
+export const reviewPictures = added => (Array.isArray(added) ? added : []).filter(f => SHOT_FILE.test(f) && !f.startsWith('.github/notes/') && SHOT_PATH.test(f));
+export const PICTURES_BACK = files => `Your branch adds picture files that show your work: ${files.join(', ')}. A picture of a screen, a design option or a before and after lives on the ticket in the engine, never in the repository. Take them off the branch (git rm them and commit), keep the files in your folder uncommitted, and name each in "images" or "attachments" of your RESULT line. Then send the whole RESULT line again.`;
+async function noPictureFiles(c) {
+  const pushAt = doneAgent(c) && c.out.noChange !== true ? pushAfter(c) : null;
+  if (!pushAt) return GO;
+  const hub = hubOf(c), branch = pushAt.branch ?? c.out.branch ?? branchFor(c.ticket.id, c.adapters.agent?.branchPrefix);
+  const added = await Promise.resolve(hub?.addedFiles?.({ branch, base: pushAt.base, cwd: pushAt.cwd })).catch(() => null);
+  const files = reviewPictures(added);
+  if (!files.length) return GO;
+  return back(`picture-files:${c.at}`, PICTURES_BACK(files), { otherwise: fatal(`blocked: the branch holds picture files that belong on the ticket: ${files.join(', ')}`) });
+}
+
 // A build of something the owner sees ends with screenshots of the built app, and a mock comparison when the outcome has an
 // approved mock (src/seen-build.mjs): a done without them goes back once, then the run ends blocked. A redo in the same run
 // (a fix for a failed check) keeps the screenshots the step already gave: they are given once.
@@ -414,7 +432,7 @@ async function buildFindings(c) {
   return GO;
 }
 
-export const END_CHECKS = [news, proof, notMerged, noChangeCommits, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneFile,
   filePlan, capOut, pickedOnce, questionShape, pickPictures, askPick, buildFindings];
 
