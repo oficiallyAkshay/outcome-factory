@@ -17,7 +17,7 @@ function world({ lend = true, mergeAnswer, files = [], rollup = green, login = {
     calls.push({ token, line: `${cmd} ${args.join(' ')}` });
     envs.push({ cmd, args, env: opts?.env });
     if (cmd === 'pool') return args[0] === 'lend' ? (lend ? lease() : (() => { throw new Error('no app can lend'); })()) : '';
-    if (cmd === 'git') return args[0] === 'rev-parse' ? 'abc\n' : '';
+    if (cmd === 'git') return args[0] === 'rev-parse' || args[0] === 'rev-list' ? 'abc\n' : '';
     if (args.includes('rate_limit')) return token === 'merge' ? limits(5000, 5000) : limits(login.core, login.graphql);
     if (args[0] === 'pr' && args[1] === 'merge' && token === 'merge' && mergeAnswer) return mergeAnswer(args);
     if (args[0] === 'pr' && args[1] === 'view' && args.includes('mergeStateStatus')) return JSON.stringify({ mergeStateStatus: 'CLEAN' });
