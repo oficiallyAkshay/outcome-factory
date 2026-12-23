@@ -543,6 +543,7 @@ function waitWhy(db, t) {
       if (o.archived) return `held: ${ARCHIVED_REASON}`;
       const n = u.events.includes('pr.merged') && (o.said?.pr ?? db.pr(r.id));
       if (n && o.said?.on === 'turn') return `waits for pull request ${o.said.ahead} to merge first, then pull request ${n} is brought up to date`;
+      if (n && o.said?.why) return `waits for pull request ${n} to merge: ${o.said.why}`;
       if (n) return o.said?.on === 'checks' ? `waits for checks on pull request ${n}` : `waits for pull request ${n} to merge`;
       return u.events.length ? `waits for ${u.events.join(', ')}` : `waits at step ${step.id}`;
     }
