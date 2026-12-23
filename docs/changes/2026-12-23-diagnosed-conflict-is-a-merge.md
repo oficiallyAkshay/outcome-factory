@@ -1,0 +1,1 @@
+A conflict that the engine finds after a failed merge step is sent back as a merge of main, with no force push, so the build can run on any machine. Only a repository that takes no merge commits still gets the order to rewrite its branch. A run that waits with the old text is freed at the update.
