@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { railwayCells, copiedPaths } from '../adapters/agent/railway.mjs';
 import { runTree } from '../adapters/exec.mjs';
-import { burstCells } from '../src/place.mjs';
+import { burstCells, freeCell, cellView } from '../src/place.mjs';
 import { WANT } from '../src/burst.mjs';
 import { standIn, world, TOKEN, RAILWAY } from './fixtures/railway-stand-in.mjs';
 
@@ -27,6 +27,14 @@ function harness(r, s, extra = {}) {
   const run = async (cmd, args, o) => cmd === 'railway' ? (uploads.push(tree(o.cwd)), '') : runTree(cmd, args, o);
   const p = railwayCells({ settings: { ...RAILWAY, api: s.url, upload: { repo: r.dir, ref: 'main', paths: ['svc'] } }, vaults: ['Builds'], reader: async () => TOKEN, run, wait: 1, log: l => lines.push(l), ...extra });
   return { p, uploads, lines };
+}
+
+// The cell holds a running run (its place names it).
+function busy(db, cell, run = 'run-1') {
+  db.kv(`place:${run}`, `burst:${cell}`);
+  const was = db.runsIn.bind(db);
+  db.runsIn = state => state === 'running' ? [{ id: run }] : was(state);
+  return () => { db.runsIn = was; db.kvDelete(`place:${run}`); };
 }
 
 test('copiedPaths reads COPY and ADD lines, and skips what is not in the build context', () => {
@@ -105,9 +113,11 @@ test('a failed build on a new ref leaves new cells on the last image that starte
     await p.tick(db, burst);
     assert.deepEqual(burstCells(db).map(c => c.state), ['up'], 'the image of the first ref started');
     // A new ref whose build fails on Railway: the cell that used it is dropped, and the next cell is on the first ref.
+    // The first cell holds a run, so it stays (an idle cell on an older commit is replaced, see below).
+    const end = busy(db, burstCells(db)[0].id);
     r.commit({ 'svc/b.txt': 'b' });
     s.failed = true;
-    db.kv(WANT, 2);
+    db.kv(WANT, 1);
     await p.tick(db, burst);
     assert.deepEqual(uploads[1], ['Dockerfile', 'svc/a.txt', 'svc/b.txt'], 'the new ref goes first');
     tick(30_000);
@@ -117,10 +127,140 @@ test('a failed build on a new ref leaves new cells on the last image that starte
     // A new ref the image cannot be made from at all: the start goes on the last good ref at once.
     r.commit({ 'Dockerfile': 'FROM node\nCOPY svc /app\nCOPY gone /app/gone\n' });
     tick(60_000);
-    db.kv(WANT, 3);
+    db.kv(WANT, 2);
     await p.tick(db, burst);
     assert.deepEqual(uploads[3], ['Dockerfile', 'svc/a.txt'], 'the missing folder leaves the cell on the last good ref');
     assert.ok(lines.some(l => /uses the last image that started/.test(l)), lines.join('\n'));
     assert.equal(db.alarms().filter(a => a.key === 'burst:railway:failing').length, 0, 'two failures are not an alarm');
   } finally { await s.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+// A remote with its own commits and a clone of it: the clone's origin/main is behind until a fetch.
+function remoteRepo() {
+  const origin = repo(), clone = mkdtempSync(join(tmpdir(), 'of-clone-test-'));
+  origin.commit({ 'svc/a.txt': 'a', 'Dockerfile': 'FROM node\nCOPY svc /app\n' });
+  git(clone, 'clone', '-q', origin.dir, '.');
+  return { origin, clone, cleanup() { rmSync(origin.dir, { recursive: true, force: true }); rmSync(clone, { recursive: true, force: true }); } };
+}
+function remoteHarness(clone, s, extra = {}) { // extra.now: the test's clock, for the once a minute fetch
+  const uploads = [], lines = [];
+  const run = async (cmd, args, o) => cmd === 'railway' ? (uploads.push(tree(o.cwd)), '') : runTree(cmd, args, o);
+  const p = railwayCells({ settings: { ...RAILWAY, api: s.url, upload: { repo: clone, ref: 'origin/main', paths: ['svc'] } }, vaults: ['Builds'], reader: async () => TOKEN, run, wait: 1, log: l => lines.push(l), ...extra });
+  return { p, uploads, lines };
+}
+
+test('a commit that is only on the remote is in the next cell\'s upload', async () => {
+  const s = await standIn(), r = remoteRepo();
+  try {
+    r.origin.commit({ 'svc/new.txt': 'n' });
+    const { db, burst } = world();
+    const { p, uploads } = remoteHarness(r.clone, s);
+    db.kv(WANT, 1);
+    await p.tick(db, burst);
+    assert.deepEqual(uploads[0], ['Dockerfile', 'svc/a.txt', 'svc/new.txt']);
+  } finally { await s.close(); r.cleanup(); }
+});
+
+test('a failed fetch is said in the log and the cell starts on the commit that is there', async () => {
+  const s = await standIn(), r = remoteRepo();
+  try {
+    git(r.clone, 'remote', 'set-url', 'origin', '/made/up/missing');
+    const { db, burst } = world();
+    const { p, uploads, lines } = remoteHarness(r.clone, s);
+    db.kv(WANT, 1);
+    await p.tick(db, burst);
+    assert.deepEqual(uploads[0], ['Dockerfile', 'svc/a.txt']);
+    assert.ok(lines.some(l => /git fetch of origin failed/.test(l)), lines.join('\n'));
+  } finally { await s.close(); r.cleanup(); }
+});
+
+test('an idle cell on an older commit is replaced and a busy one is left until its job ends', async () => {
+  const s = await standIn(), r = remoteRepo();
+  try {
+    const w = world({ idleMinutes: 600 }), { db, burst, tick } = w;
+    const { p } = remoteHarness(r.clone, s, { now: w.now });
+    db.kv(WANT, 2);
+    await p.tick(db, burst);
+    tick(30_000);
+    await p.tick(db, burst);
+    const [a, b] = burstCells(db).map(c => c.id);
+    assert.equal(burstCells(db).length, 2);
+    assert.ok(burstCells(db).every(c => c.ref));
+    r.origin.commit({ 'svc/new.txt': 'n' });
+    // cell a holds a running run
+    db.kv(`place:run-1`, `burst:${a}`);
+    db.kvDelete('place:run-1');
+    const end = busy(db, a);
+    tick(120_000);
+    await p.tick(db, burst); // fetch within the minute: head reads the new commit
+    const states = () => Object.fromEntries(burstCells(db).map(c => [c.id, c.state]));
+    assert.equal(states()[a], 'up', 'the busy cell is left');
+    assert.notEqual(states()[b], 'up', 'the idle cell is stopped');
+    tick(30_000);
+    await p.tick(db, burst);
+    assert.equal(states()[a], 'up', 'the busy cell is still left');
+    end();
+    tick(30_000);
+    await p.tick(db, burst);
+    assert.equal(states()[a], undefined, 'its job ended: it is replaced');
+  } finally { await s.close(); r.cleanup(); }
+});
+
+test('a cell on an older commit takes no new run while a newer build is good, and /api/cells shows its commit', async () => {
+  const s = await standIn(), r = remoteRepo();
+  try {
+    const w = world({ idleMinutes: 600 }), { db, burst, tick } = w;
+    const { p } = remoteHarness(r.clone, s, { now: w.now });
+    db.kv(WANT, 1);
+    await p.tick(db, burst);
+    tick(30_000);
+    await p.tick(db, burst);
+    const old = burstCells(db)[0];
+    assert.equal(freeCell(db)?.id, old.id);
+    // the busy old cell: a newer image is good
+    const end = busy(db, old.id);
+    r.origin.commit({ 'svc/new.txt': 'n' });
+    db.kv(WANT, 1);
+    tick(120_000);
+    await p.tick(db, burst);
+    tick(30_000);
+    await p.tick(db, burst);
+    tick(30_000);
+    await p.tick(db, burst);
+    const cells = burstCells(db);
+    const fresh = cells.find(c => c.id !== old.id);
+    assert.ok(fresh && fresh.ref !== old.ref);
+    end();
+    assert.equal(freeCell(db)?.id, fresh.id, 'only the newer cell takes the run');
+    const view = cellView(db, { remote: null, total: 4, burst }).burstCells;
+    assert.deepEqual(view.map(v => [v.commit === cells.find(c => c.id === v.cell).ref, v.latest]).sort(), [[true, false], [true, true]]);
+  } finally { await s.close(); r.cleanup(); }
+});
+
+test('a failed build on the newer commit stops no cell of the last good one', async () => {
+  const s = await standIn(), r = remoteRepo();
+  try {
+    const w = world({ idleMinutes: 600 }), { db, burst, tick } = w;
+    const { p } = remoteHarness(r.clone, s, { now: w.now });
+    db.kv(WANT, 1);
+    await p.tick(db, burst);
+    tick(30_000);
+    await p.tick(db, burst);
+    const good = burstCells(db)[0];
+    const end = busy(db, good.id);
+    r.origin.commit({ 'svc/new.txt': 'n' });
+    s.failed = true;
+    db.kv(WANT, 2);
+    tick(120_000);
+    await p.tick(db, burst);
+    tick(30_000);
+    await p.tick(db, burst);
+    end();
+    tick(30_000);
+    await p.tick(db, burst);
+    const img = JSON.parse(db.kv('burst:image'));
+    assert.ok(img.bad && img.good === good.ref, 'the new commit is bad');
+    assert.equal(burstCells(db).find(c => c.id === good.id)?.state, 'up', 'the good cell is not stopped');
+    assert.equal(freeCell(db)?.id, good.id, 'and it still takes runs');
+  } finally { await s.close(); r.cleanup(); }
 });
