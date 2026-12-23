@@ -3,6 +3,7 @@
 ```bash
 outcome-factory proof audit
 outcome-factory proof scenarios
+outcome-factory proof canary --use <repo>
 outcome-factory proof canary --repo <owner/name> [--live [--stream <id>]]
 ```
 
@@ -38,7 +39,7 @@ CI runs it in `tests/proof-scenarios.test.mjs`.
 
 ## proof canary
 
-With `"proofCanary": { "repo": "owner/name", "stream": "OF-System" }` in the config, or with `"canary": true` on one repository of `adapters.repos` (the stream is then OF-System), the live canary also runs once after each engine update: it skips the restart, puts its test outcome in Backlog, and raises the alarm `proof-canary` when a line fails. A skip (the stream is off or not there, no canary repository, or one missing from `adapters.repos`) is written to `proofcanary:last` with its reason, never a pass. A stream that is off leaves `proofcanary:version` unset, so the canary is tried again every 5 minutes and runs once the stream is live. When the running version has no pass an hour after start, the alarm `proof-canary` is raised. Every run, a pass too, writes `proofcanary:last` (version, time, each wake type's result): `proof canary` with no `--repo` prints it and `GET /api/stats` shows it as `proof_canary`. With no canary set, the start log and `doctor` say it is off.
+With `"proofCanary": { "repo": "owner/name", "stream": "OF-System" }` in the config, or with `"canary": true` on one repository of `adapters.repos` (the stream is then OF-System), the live canary also runs once after each engine update: it skips the restart, puts its test outcome in Backlog, and raises the alarm `proof-canary` when a line fails. A skip (the stream is off or not there, no canary repository, or one missing from `adapters.repos`) is written to `proofcanary:last` with its reason, never a pass. A stream that is off leaves `proofcanary:version` unset, so the canary is tried again every 5 minutes and runs once the stream is live. When the running version has no pass an hour after start, the alarm `proof-canary` is raised. Every run, a pass too, writes `proofcanary:last` (version, time, each wake type's result): `proof canary` with no `--repo` prints it and `GET /api/stats` shows it as `proof_canary`. With no canary set, the start log and `doctor` say it is off. `proof canary --use <repo>` is the one writer of the setting: `<repo>` is an `adapters.repos` name or its `owner/name`; the command sets `"canary": true` on that entry, clears it on every other entry, removes a `proofCanary` key (it would outrank the mark) and refuses a repository that is not in `adapters.repos`. The engine reads it at its next start. `doctor` names the canary repository.
 
 Scenarios write their events into the store; the canary causes them. It runs a scratch engine with the real GitHub poll, then merges a pull request, lets a one-step CI run finish and publishes a release in the repository you name, which must be private and throwaway (the command adds its workflow file when missing). It also closes a ticket, ends a run, lands a report, meets a proof and lets a clock fall due, turns a work stream off and on across an engine restart, and reads the same events twice. Each line says `pass` or `fail`, the readings and the seconds; the last line is `yes` or `no`. It needs `gh` signed in.
 
