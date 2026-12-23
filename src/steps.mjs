@@ -13,6 +13,7 @@ import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs'
 import { budgetHold, budgetOver } from './actions-budget.mjs';
 import { mergeTurn, releaseTurn, TURN_LOOK_MS } from './merge-turn.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
+import { prLimitHold, prLimitSettle } from './pr-limit.mjs';
 import { fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mjs';
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
@@ -202,7 +203,13 @@ export function builtins(adapters, rules = {}) {
       if (shorter) fixed = fixed.replace(`Title: ${held0.title}`, `Title: ${shorter}`);
       if (fixed !== pr.body && !noteGap(fixed)) { pr.body = fixed; gap = null; }
       if (gap) throw Object.assign(new Error(gap), { sendBack: `The pull request was not opened or updated: the gate check would refuse its release note. ${gap} Give a note that passes in your result, with the same "prKind", "title", "note", "picture" and "steps" fields, and end again.` });
-      const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
+      // GitHub's limit on new pull requests holds this step alone, on one shared wait with one try at a time (src/pr-limit.mjs).
+      const limited = prLimitHold(db, run);
+      if (limited) throw limited;
+      let url;
+      try { url = await hub(ticket).openPr({ ...pr, ticket: ticket.id }); }
+      catch (e) { throw prLimitSettle(db, run, e) ?? e; }
+      prLimitSettle(db, run, null);
       // The run's one pull request fact: later steps and the controller read it, never an output.
       db.setPr(run, Number(/\/pull\/(\d+)/.exec(url)?.[1]));
       if (kind) db.meta(`kind:${run}`, kind);
