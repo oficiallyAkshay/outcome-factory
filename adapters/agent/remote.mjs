@@ -29,6 +29,7 @@ export const DOWN = 'remote:down'; // until this time (ms) no new run is placed 
 export const DOWN_WHY = 'remote:down:why'; // the reason line of that hold: what the command gave for that job, or the words of the failures (GET /api/cells remoteDownReason)
 export const FAILS = 'remote:fails'; // { words, n }: the jobs that failed there in a row with the same words (./cells.mjs farFailed)
 export const FAILS_IN_ROW = 3; // that many equal failures in a row: no new run is placed there for remoteSlots.downSec
+export const NOCELL = 'nocell:'; // nocell:<ticket id> = why a Railway cell could not run its step: the ticket's runs take no Railway cell until it is finished, and the other machine is still tried (src/place.mjs burstOk)
 export const HERE = 'here:'; // here:<ticket id> = why the other machine could not run its step: the ticket's runs stay on this machine until it is finished (src/place.mjs cells)
 export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a job that never started: a call it does not accept, no room, a refusal
 // The job service there answered the job itself with a refusal (a repository it does not hold, a prompt too large): the job never
