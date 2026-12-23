@@ -70,10 +70,14 @@ export function remoteHold(meter, guard, now) {
 
 // Does an instruction no agent has taken yet tell the ticket's build to rewrite its branch (src/runner.mjs redo: a rebase on main,
 // one commit on top of main, a commit the outbound screen refused that the branch already holds)? That step needs a force push, which the job service on the other machine refuses by design.
+// A conflict instruction from before the merge change (a rewrites mark and no rebase mark) is read the new way: a merge of main, on any machine.
+export const REBASE_TEXT = 'Fetch origin, rebase this branch on origin/main';
+export const MERGE_TEXT = 'Fetch origin, merge origin/main into this branch (git merge origin/main, never a rebase and never a force push)';
+export const oldConflict = b => !!b?.conflict && !!b.rewrites && !b.rebase;
 export function rewriteDue(db, id) {
   if (!id) return false;
   const all = db.entries(id, 'instruction'), given = new Set(all.map(e => e.body?.given).filter(Boolean));
-  return all.some(e => e.body?.rewrites && !given.has(e.key));
+  return all.some(e => e.body?.rewrites && !oldConflict(e.body) && !given.has(e.key));
 }
 
 // May this ticket run on the other machine's kind of cell at all: no side job, not held here, no agent step longer than the

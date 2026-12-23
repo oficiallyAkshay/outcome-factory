@@ -7,6 +7,7 @@ import { OPEN_RUN, stageFacts, stageOf, holdsNoWork } from './stage.mjs';
 import { choiceFaults, engineAct } from './choice-rules.mjs';
 import { time } from './until.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
+import { oldConflict, REBASE_TEXT, MERGE_TEXT } from './place.mjs';
 
 // The owner's classes: only a question of one of these reaches him ('other' is settled by the engine, settleChoice below).
 // 'owner' is a call that is his by its kind: a pick of findings, a plan or report approval, keep or stop a late watch, a hand step.
@@ -670,7 +671,7 @@ export function takeInstructions(db, ticket, run, step, taken = []) {
   for (const e of all) {
     if (e.body.given || given.has(e.key) || !mine(e)) continue;
     taken.push(e.key);
-    out.push(e.body.text + reportRead(db, ticket, e.key));
+    out.push((oldConflict(e.body) ? e.body.text.replace(REBASE_TEXT, MERGE_TEXT) : e.body.text) + reportRead(db, ticket, e.key));
   }
   return out;
 }

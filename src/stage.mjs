@@ -38,8 +38,9 @@ export function stageOf(ticket, { open = null, last = null, asked = false } = {}
   const intent = ticket.intent ?? 'open';
   if (intent === 'closed') return 'done';
   if (intent === 'cancelled') return 'stopped';
-  // A run that waits with no question and no step to wait on (a redo: its agent step starts again on its own) waits for no one; it must not read as waiting for the owner.
-  if (open) return open.state === 'waiting' && (asked || !open.redo) ? 'waiting' : 'running';
+  // A run that waits holds no slot, so its ticket waits, a run sent back to an earlier step (a redo) included: it goes on when a slot is
+  // free (src/router.mjs explainer says what for), and its stage is running again from that move (src/controller.mjs).
+  if (open) return open.state === 'waiting' ? 'waiting' : 'running';
   if (asked) return 'waiting';
   // A reopen (the tracker, or a restart) comes after the end it lifts, even within the same millisecond.
   const reopened = ticket.opened != null && ticket.opened >= (last?.ended ?? 0);
