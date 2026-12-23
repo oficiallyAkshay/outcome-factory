@@ -373,11 +373,28 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           return { state: 'waiting', step: sid, quiet: q };
         }
         if (e?.waiting && step.kind === 'agent') {
-          const on = [...new Set(e.waiting.on.filter(b => typeof b === 'string' && b.trim() && b !== ticket.id).map(b => b.trim()))];
+          let on = [...new Set(e.waiting.on.filter(b => typeof b === 'string' && b.trim() && b !== ticket.id).map(b => b.trim()))];
           if (!on.length) {
             if (refuse(`wait-on:${at}`, 'You ended with status waiting and named no ticket to wait for. Give "waitsOn": the ids of the tickets this one waits for, or end with another status. Send the whole RESULT line again.')) continue;
             return failStep(db, run, sid, Object.assign(new Error('the agent waits and names no ticket to wait for'), { kind: 'fatal', shape: true }), rules.classes);
           }
+          // A done or cancelled ticket holds nothing: a wait on it only puts the ticket back in line at once, again and again (live,
+          // 2026-12-23: 65 withdrawals of one ticket). The wait keeps the open tickets only; with none open the agent gets the state of
+          // each named ticket and where its result is, once, and then the step fails and asks (no new run).
+          const gone = [], still = [];
+          for (const b of on) {
+            const t = await adapters?.tracker?.read?.(b) ?? db.ticket(b);
+            (t && (['done', 'stopped'].includes(t.stage) || ['closed', 'cancelled'].includes(t.intent)) ? gone : still).push(b);
+          }
+          if (gone.length && !still.length) {
+            const state = gone.map(b => {
+              const prs = db.eventsOf([b]).filter(x => x.type === 'pr.merged').map(x => x.payload?.number).filter(Boolean);
+              return `${b} is already done or cancelled${prs.length ? `, its result is in merged pull request ${prs.join(', ')}` : ', find its result on the main branch'}`;
+            }).join('; ');
+            if (refuse(`wait-closed:${at}`, `You ended with status waiting, but every ticket you named is already done or cancelled, so a wait would end at once. ${state}. Nothing holds you: read that result and go on with the work, or end with the real fault. Send the whole RESULT line again.`)) continue;
+            return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${gone.join(', ')}, which are already done or cancelled`), { kind: 'fatal', shape: true }), rules.classes);
+          }
+          on = still;
           // A wait on a ticket in no work stream would never end (live, 2026-12-18: a run filed its prerequisite with no parent and
           // waited a day on it). It is refused here, where the wait is written; the tracker's read is newer than the board's row.
           const loose = [];
