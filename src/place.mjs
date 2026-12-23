@@ -127,7 +127,7 @@ export function onCells(db) {
 // caps: { local, remote }, the slots each machine may fill while heat cuts them (src/controller.mjs checkHeat); a cut on one machine
 // sends the tickets that may go to the other one there, and leaves that machine's slots as they are.
 export function seats(db, { remote, total, held = null, caps = {}, longestOf = () => 0 }) {
-  if (!remote) return Object.assign((ticket, full = false) => (full ? null : 'local'), { far: () => false, wanted: 0 });
+  if (!remote) return Object.assign((ticket, full = false) => (full ? null : 'local'), { far: () => false, only: () => true, wanted: 0 });
   const used = cells(db), open = !held && !(Number(db.kv(DOWN) ?? 0) > db.now());
   const free = { remote: Math.min(limitOf(db, 'remote', remote.slots), caps.remote ?? Infinity) - used.remote.length, burst: freeCells(db).length, local: Math.min(Math.max(0, total - remote.slots), caps.local ?? Infinity) - used.local.length };
   const far = (ticket, longestMs = longestOf(ticket)) => open && farOk(db, ticket, remote, longestMs) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && !!remote.home));
@@ -136,7 +136,9 @@ export function seats(db, { remote, total, held = null, caps = {}, longestOf = (
     if (where) free[where]--; else if (burstOk(db, ticket, remote, longestMs)) seat.wanted++;
     return where;
   };
-  return Object.assign(seat, { far, wanted: 0, localSlots: free.local });
+  // only(ticket): it can run nowhere but here, on no cell of the other machine and on no Railway cell.
+  const only = (ticket, longestMs = longestOf(ticket)) => !far(ticket, longestMs) && !(free.burst > 0 && burstOk(db, ticket, remote, longestMs));
+  return Object.assign(seat, { far, only, wanted: 0, localSlots: free.local, own: used.local.map(x => x.id) });
 }
 
 // The place of one run, asked alone: seats() for a single ticket.
@@ -149,9 +151,10 @@ export function placeRun(db, ticket, { remote, total, longestMs = 0, held = null
 // full local side while remote cells stood free (seen: 5 local cells of 3, 2026-12-22). Yes with remote slots off, for side work, and for a run placed on the other machine (it keeps its place); otherwise
 // only while the local cells in use are under the machine total less the remote slots. Over it (the setting was lowered) nothing
 // is stopped, and nothing more goes on here until the count is back under. localCap: the local slots heat leaves (src/controller.mjs).
-export function roomHere(db, run, { remote, total, localCap = Infinity }) {
+// reserved: the local slots kept for urgent tickets that run only here and stand ahead of this run (src/controller.mjs hereFirst).
+export function roomHere(db, run, { remote, total, localCap = Infinity, reserved = 0 }) {
   if (!remote || SIDE_JOBS.has(run.job) || isAway(db, run.id)) return true;
-  return cells(db).local.length < Math.min(Math.max(0, total - remote.slots), localCap);
+  return cells(db).local.length + reserved < Math.min(Math.max(0, total - remote.slots), localCap);
 }
 
 // The one way a run gets to work on a cell: a new pick placed here, a waiting run's resume, an interrupted run's restart, a run whose
