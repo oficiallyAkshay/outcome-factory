@@ -547,6 +547,29 @@ test('the engine push runs no hook the agent planted in the repository', async (
   assert.equal(existsSync(join(d, 'ran')), false);
 });
 
+test('files that came in with a merge of main never count as the build\'s own changes: its diff, file list and change check read from the merge base', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const d = mkdtempSync(join(tmpdir(), 'merged-'));
+  const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const commit = (repo, file, text) => { writeFileSync(join(repo, file), text); g(repo, 'add', '.'); g(repo, 'commit', '-qm', `add ${file}`); };
+  g(d, 'init', '-q', '--bare', '-b', 'main', 'remote.git'); g(d, 'clone', '-q', 'remote.git', 'repo');
+  const repo = join(d, 'repo');
+  g(repo, 'config', 'user.name', 'a'); g(repo, 'config', 'user.email', 'noreply@example.invalid');
+  commit(repo, 'a.txt', 'base\n'); g(join(d, 'remote.git'), 'fetch', '-q', repo, '+HEAD:refs/heads/main');
+  g(repo, 'checkout', '-q', '-b', 'of/m'); commit(repo, 'own.txt', 'work\n');
+  g(repo, 'checkout', '-q', '-b', 'trunk', 'HEAD~1'); commit(repo, 'from-main.txt', 'other pull request\n'); g(join(d, 'remote.git'), 'fetch', '-q', repo, '+HEAD:refs/heads/main');
+  g(repo, 'checkout', '-q', 'of/m'); g(repo, 'fetch', '-q', 'origin'); g(repo, 'merge', '-q', '--no-edit', 'origin/main');
+  const hub = github({ cwd: repo, base: 'main' });
+  assert.deepEqual(await hub.changedFiles({ branch: 'of/m' }), ['own.txt']);
+  const text = await hub.diff({ branch: 'of/m' });
+  assert.match(text, /add own\.txt/);
+  assert.doesNotMatch(text, /from-main/);
+  assert.equal(await hub.changed({ branch: 'of/m' }), true);
+});
+
 // A failed check's log names the failing tests; the redo text carries them (owner, 2026-12-10).
 const NODE_LOG = [
   'test (ubuntu-latest, 22)\tRun tests\t2026-12-10T10:00:00.0000000Z ✔ other test (1.2ms)',
