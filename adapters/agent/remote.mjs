@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { mask } from '../../src/secrets.mjs';
 import { watchRemote } from '../group-track.mjs';
-import { RUN_FOLDERS } from '../../src/documents.mjs';
+import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
@@ -166,17 +166,18 @@ export const commitNote = branch => `\nAn earlier job of this step ended done wi
 export const homeNote = () => `\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there. Your answer is the text you write, ending with the RESULT line.${needsHere}\n${NO_BROWSER_THERE}${NO_PICTURES}`;
 
 // ---- Pictures --------------------------------------------------------------------------------------------------------------
-// A picture the RESULT names (a build's screenshots, the picture of a choice or a finding) is a file the agent never commits with its
-// work. On the other machine it rides back as one last commit on the ticket branch, the one push a job runner takes, with the message
-// PICTURES_MARK and nothing but picture files in it. When the engine fetches the branch it lifts that commit off (liftPictures): the
+// A picture the RESULT names (a build's screenshots, the picture of a choice or a finding) and a report it names (a file of .report/)
+// is a file the agent never commits with its work. On the other machine it rides back as one last commit on the ticket branch, the
+// one push a job runner takes, with the message PICTURES_MARK and nothing but those files in it (COMES_HOME is the one list of kinds). When the engine fetches the branch it lifts that commit off (liftPictures): the
 // files go into the run's folder at the same paths, hidden from git there, and the branch on the remote goes back to the commit before
 // it. The pull request never holds them.
 export const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
+export const COMES_HOME = path => PICTURE.test(path) || String(path).startsWith(`${REPORT_FOLDER}/`);
 export const PICTURES_MARK = 'of: pictures';
 export const PICTURES_PUSH = branch => `git add -f -- <the paths> && git commit -q -m "${PICTURES_MARK}" && git push origin HEAD:${branch}`;
-export const picturesNote = branch => `Pictures: each picture your RESULT names (a screenshot, the picture of a choice or a finding) is a file in your checkout, its path relative to the checkout's top folder. Never commit it with your work. ` +
+export const picturesNote = branch => `Pictures and reports: each picture your RESULT names (a screenshot, the picture of a choice or a finding) and each report it names (a file of .report/) is a file in your checkout, its path relative to the checkout's top folder. Never commit it with your work. ` +
   `After your work is pushed and before you write the RESULT line, commit all of them at once and push them, from the top folder, with this command (<the paths> is the list of their paths): \`${PICTURES_PUSH(branch)}\`. ` +
-  `The engine takes that commit off the branch again. Your RESULT's "commit" is still the last commit of your work, before the pictures. A picture that is not pushed this way does not come back.\n`;
+  `The engine takes that commit off the branch again. Your RESULT's "commit" is still the last commit of your work, before the pictures. A picture or a report that is not pushed this way does not come back.\n`;
 
 // The pictures commit at `tip` of the fetched branch, or null when `tip` is no such commit: one parent, the message PICTURES_MARK,
 // and only added picture files. Returns { parent, paths }.
@@ -186,7 +187,7 @@ export async function picturesCommit(git, dir, tip) {
   if (subject !== PICTURES_MARK || parent.length !== 1 || !parent[0]) return null;
   const rows = String(await git(['-C', dir, 'diff-tree', '-r', '-z', '--no-renames', '--name-status', parent[0], tip])).split('\0').filter(Boolean);
   const paths = [];
-  for (let i = 0; i < rows.length; i += 2) { if (rows[i] !== 'A' || !PICTURE.test(rows[i + 1] ?? '')) return null; paths.push(rows[i + 1]); }
+  for (let i = 0; i < rows.length; i += 2) { if (rows[i] !== 'A' || !COMES_HOME(rows[i + 1] ?? '')) return null; paths.push(rows[i + 1]); }
   return paths.length ? { parent: parent[0], paths } : null;
 }
 
