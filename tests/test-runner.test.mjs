@@ -101,6 +101,29 @@ test('a test that never ends fails at the time limit and the run ends', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// A process is alive when signal 0 reaches it and, on Linux, its status file is there and is not a zombie.
+// A status file that is gone after the signal means the process was collected between the two reads: ended.
+// macOS has no /proc, so the signal alone decides there.
+const alive = (pid, procRoot = '/proc', platform = process.platform) => {
+  try { process.kill(pid, 0); } catch { return false; }
+  if (platform !== 'linux') return true;
+  try { return !/^State:\s+Z/m.test(readFileSync(`${procRoot}/${pid}/status`, 'utf8')); } catch { return false; }
+};
+
+test('a process whose status file is gone counts as ended on Linux, and a signal alone decides elsewhere', () => {
+  const root = mkdtempSync(join(tmpdir(), 'of-proc-'));
+  try {
+    assert.equal(alive(process.pid, root, 'linux'), false);
+    assert.equal(alive(process.pid, root, 'darwin'), true);
+    mkdirSync(join(root, String(process.pid)));
+    writeFileSync(join(root, String(process.pid), 'status'), 'Name:\tx\nState:\tZ (zombie)\n');
+    assert.equal(alive(process.pid, root, 'linux'), false);
+    writeFileSync(join(root, String(process.pid), 'status'), 'Name:\tx\nState:\tS (sleeping)\n');
+    assert.equal(alive(process.pid, root, 'linux'), true);
+    assert.equal(alive(2 ** 22 + 12345, root, 'linux'), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('a run that is stopped ends the processes its tests started', async () => {
   const { dir, repo, env } = sandbox({
     'kid.test.mjs': "import { spawn } from 'node:child_process';\nimport { writeFileSync } from 'node:fs';\n"
@@ -109,10 +132,6 @@ test('a run that is stopped ends the processes its tests started', async () => {
   });
   const pidFile = join(dir, 'kid-pid');
   writeFileSync(join(repo, 'tests', 'kid.test.mjs'), readFileSync(join(repo, 'tests', 'kid.test.mjs'), 'utf8').replace('"PIDFILE"', JSON.stringify(pidFile)).replace('PIDFILE', pidFile));
-  const alive = pid => {
-    try { process.kill(pid, 0); } catch { return false; }
-    try { return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8')); } catch { return true; } // a zombie is ended, only not yet collected
-  };
   const { spawn } = await import('node:child_process');
   const run = spawn(process.execPath, [runner, 'tests/kid.test.mjs'], { cwd: repo, env, stdio: 'ignore' });
   const closed = new Promise(r => run.on('close', r));
@@ -122,7 +141,8 @@ test('a run that is stopped ends the processes its tests started', async () => {
     assert.ok(alive(kid));
     run.kill('SIGTERM');
     await closed;
-    for (let i = 0; i < 100 && alive(kid); i++) await new Promise(r => setTimeout(r, 50));
-    assert.equal(alive(kid), false);
+    let up = true;
+    for (let i = 0; i < 100 && (up = alive(kid)); i++) await new Promise(r => setTimeout(r, 50));
+    assert.equal(up, false);
   } finally { run.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); }
 });
