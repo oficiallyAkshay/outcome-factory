@@ -490,7 +490,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   const off = L.off ?? new Set();
-  let room = shared ? L.total - Object.values(off.size ? usage(db, L, B, running.filter(r => !off.has(r.ticket))) : used).reduce((n, x) => n + x, 0) : Infinity;
+  let room = shared ? L.total + (L.spare ?? 0) - Object.values(off.size ? usage(db, L, B, running.filter(r => !off.has(r.ticket))) : used).reduce((n, x) => n + x, 0) : Infinity;
   let extra = shared ? L.extra ?? 0 : 0;
   const picks = [], taken = new Set(), passed = new Map();
   // An Urgent ticket takes a free slot of its lane in the first pass, before any lane's minimum.

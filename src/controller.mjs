@@ -416,7 +416,14 @@ export function createController(db, cfg) {
   // against no total, capped or not, so every plan gets those tickets as `off` (src/router.mjs planState). The start plan and the
   // withdraw plan then count the same slots.
   const cooled = L => ({ ...L, ...(adapters.agent?.burst && { off: onCells(db) }) });
-  const heated = L => { const m = machineSlots(), cut = m.local - m.localCap + m.remote - m.remoteCap; return { ...cooled(L), ...(cut > 0 && { total: Math.max(0, L.total - cut) }) }; };
+  // Each machine is counted against its own cap: a run over the cap of its machine (heat cut the slots under it) is `spare` and uses no
+// slot of the other machine's share of the total, so one hot machine never stops the other (live, 2026-12-23).
+  const heated = L => {
+    const m = machineSlots(), cut = m.local - m.localCap + m.remote - m.remoteCap;
+    if (!(cut > 0)) return cooled(L);
+    const c = cells(db), spare = Math.max(0, c.local.length - m.localCap) + Math.max(0, c.remote.length - m.remoteCap);
+    return { ...cooled(L), total: Math.max(0, L.total - cut), spare };
+  };
   const caps = () => { const m = machineSlots(); return { local: m.localCap, remote: m.remoteCap }; };
 
   function roomOnDisk() {
