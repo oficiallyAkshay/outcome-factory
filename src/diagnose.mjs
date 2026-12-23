@@ -16,6 +16,7 @@
 //    the cause named.
 // Any other fault (no cause found) runs its step again (limits.unknownTries in src/runner.mjs unknownFault), then files an engine fix like an engine cause.
 import { faultOf } from './stage.mjs';
+import { SEEN_ERROR, SEEN_TRIES } from './seen-build.mjs';
 import { isShapeFault } from '../adapters/agent/result.mjs';
 import { writeFix } from './fixes.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
@@ -88,6 +89,7 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
       return { where: 'engine', kind: `once-only:${first.kind}`, cause: `The ${first.kind} send-back is given once in a run. It was used in an earlier round of this run, and then a redo ran the build again ("${redo.text.slice(0, 120)}"). The same fault in the redo found the send-back used up, so the run stopped${screens ? `, though the build gave its screenshots ${screens} time${screens > 1 ? 's' : ''} earlier in this run` : ''}.` };
     }
   }
+  if (text.includes(SEEN_ERROR)) return { where: 'engine', kind: 'no-pictures', cause: `The build changes something the owner sees and gave no pictures after ${SEEN_TRIES} send-backs, the last a fresh try that only takes them: ${text.slice(0, 300)}. The runbook or the picture check does not get the build to its pictures.` };
   if (ARCHIVED_TEXT.test(text)) return { where: 'archived', kind: 'archived', cause: `${ARCHIVED_REASON} on GitHub, so it is read only: ${text.slice(0, 300)}` };
   if (isShapeFault(text)) return { where: 'engine', kind: 'result-shape', cause: `The agent's RESULT line had the wrong shape after every resend: ${text.slice(0, 300)}. The runbook or the result check does not get the agent to a valid line.` };
   if (kind === 'checks-failed' || CHECKS_FAILED.test(text)) {
