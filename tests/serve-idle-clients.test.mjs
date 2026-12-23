@@ -2,9 +2,9 @@
 // of the app, 18 connections, with one job and with three jobs running.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IDLE_MIN, WINDOW_MS, LIVE_OUTCOMES, replay, report, page } from './fixtures/serve-idle.mjs';
+import { BUSY_MAX, TICKS_MAX, WINDOW_MS, LIVE_OUTCOMES, replay, report, page } from './fixtures/serve-idle.mjs';
 
-for (const jobs of [1, 3]) test(`the live client load (18 connections, 3 change streams) with ${jobs} job${jobs > 1 ? 's' : ''} running leaves the engine idle at least ${IDLE_MIN * 100} percent of ${WINDOW_MS / 1000} s`, { timeout: 60_000 }, async () => {
+for (const jobs of [1, 3]) test(`the live client load (18 connections, 3 change streams) with ${jobs} job${jobs > 1 ? 's' : ''} running keeps the engine under ${BUSY_MAX} calibration loops of CPU in ${WINDOW_MS / 1000} s`, { timeout: 60_000 }, async () => {
   let pages = [];
   const r = await replay(base => { pages = [page(base), page(base), page(base)]; return () => { for (const p of pages) p.stop(); }; }, LIVE_OUTCOMES, jobs);
   const reads = pages.reduce((n, p) => n + p.reads(), 0);
@@ -17,5 +17,9 @@ for (const jobs of [1, 3]) test(`the live client load (18 connections, 3 change 
   // running step write, two builds a window and 10.6 percent busy with one job on the CI Mac).
   assert.ok(r.steps >= 1, 'a job wrote a step in the window');
   assert.ok(r.builds <= 1, `the ticket list was built ${r.builds} times for ${r.steps} step writes in the window: an act or a running step write built it again`);
-  assert.ok(r.idle >= IDLE_MIN, `the engine was busy ${(r.busy * 100).toFixed(1)} percent of the window (${r.ticks} ticks, ${reads} whole-board reads): idle under ${IDLE_MIN * 100} percent`);
+  // Work counts, fixed: the ticks of the window (the 10 s beat and the events) and the whole-board reads of three pages (3 to 4 each).
+  assert.ok(r.ticks <= TICKS_MAX, `the engine ticked ${r.ticks} times in the window, over ${TICKS_MAX}`);
+  assert.ok(reads <= 15, `the pages read the whole board ${reads} times in the window, over 15`);
+  // The time bar: the engine's CPU in the window against a loop the same process measured at the same moment.
+  assert.ok(r.units <= BUSY_MAX, `the engine used ${r.units.toFixed(1)} calibration loops of CPU (${(r.cpuMs / 1000).toFixed(2)} CPU s, loop ${r.calibMs.toFixed(1)} ms, ${r.ticks} ticks, ${reads} whole-board reads), over ${BUSY_MAX}`);
 });
