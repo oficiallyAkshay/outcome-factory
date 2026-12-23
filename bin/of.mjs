@@ -24,6 +24,7 @@ import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { runCanary, runLiveCanary, canaryAfterUpdate, canaryLines, lastCanary } from '../src/proof-canary.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
+import { runnerFallback } from '../src/runner-fallback.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
@@ -320,6 +321,7 @@ const commands = {
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...b.hooks }, limits: b.cfg.apiLimits,
       updates: { status: () => updateStatus(), run: () => updateNow(), setAuto: on => (autoSwitch = on), notes: () => notesNow(), picture: (tag, name) => notePicture(tag, name), restart: () => restartOnce(VERSION) } });
     b.gate = () => api.changed();
+    b.adapters.door = api.door;
     api.once('error', fatal); // a failed bind (EADDRINUSE) must not leave a headless engine ticking
     api.listen(port, '127.0.0.1', () => {
       try {
@@ -405,8 +407,11 @@ const commands = {
     const screensOne = serial(e => console.error(`screen status: ${e.message}`))(() => b.adapters.screenOpen?.());
     // Pull requests, CI runs and releases of repositories a proof waits on are read from GitHub (no webhook reaches this machine).
     const polled = githubPoll(b.db, { repos: () => b.cfg.adapters?.repos, prefix: b.cfg.adapters?.agent?.branchPrefix, log: m => console.log(new Date().toISOString(), m), ...(b.lend && { lend: b.lend }) });
+    // A CI job that waits more than 3 minutes for a Railway runner moves to GitHub (src/runner-fallback.mjs), read on the same timer.
+    const runners = runnerFallback(b.db, { repos: () => b.cfg.adapters?.repos, token: async () => (await exec('gh', ['auth', 'token'])).trim(), log: m => console.log(new Date().toISOString(), m) });
     const pollOne = serial(e => console.error(`github poll: ${e.message}`))(work.track('github-poll', async () => {
       try { await polled.pass(); healed(b.db, 'github-poll'); } catch (e) { fault(b.db, 'github-poll', e); }
+      try { await runners.pass(); healed(b.db, 'ci-runner'); } catch (e) { fault(b.db, 'ci-runner', e); }
     }));
     const pollEvery = b.cfg.githubPollSeconds ?? SCHEMAS.config.properties.githubPollSeconds.default;
     if (pollEvery > 0) sched.interval(pollOne, pollEvery * 1000).unref();
@@ -557,7 +562,7 @@ const commands = {
   async trial([sub, change]) {
     if (sub === 'run' && change === 'jobs') {
       const cfg = loadConfig(o.config), g = trialGuard({ file: trialFile(cfg.db), root });
-      const agent = cliAgent({ ...(cfg.adapters?.agent ?? {}), repo: undefined, worktrees: undefined }, { scratch: join(dirname(resolve(cfg.db)), 'trial-scratch') });
+      const agent = cliAgent({ ...(cfg.adapters?.agent ?? {}), repo: undefined, worktrees: undefined, denyOn: () => true }, { scratch: join(dirname(resolve(cfg.db)), 'trial-scratch') });
       const run = async kind => {
         const r = await agent.run({ index: undefined, ticket: { id: `TRIAL-${kind}`, title: `Trial job: ${kind}`, body: 'This is a trial of a lighter job. Reply with one RESULT line saying done. Change nothing.' }, outputs: {}, step: { maxTurns: 3 } });
         // agent.run returns the parsed RESULT line and the proof entry (which holds the servers the session started), never the raw stream.

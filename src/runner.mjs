@@ -764,10 +764,10 @@ function transientLeft(prior, policy = {}, e) {
 }
 
 // The step waits out a short fault: the controller resumes the run once retryAt has passed. `faults` grows the back-off
-// with every fault in a row; `tries` counts only the faults that are no outage.
+// with every fault in a row; `tries` counts only the faults that are no outage. A try that ends in "the other machine lacks" is no fault of the step.
 function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const was = prior?.state === 'waiting' ? prior.output ?? {} : {};
-  const faults = (was.faults ?? was.tries ?? 0) + 1, tries = (was.tries ?? 0) + (charged(e) ? 1 : 0);
+  const faults = (was.faults ?? was.tries ?? 0) + (e?.lacks ? 0 : 1), tries = (was.tries ?? 0) + (charged(e) ? 1 : 0);
   const retryAt = e?.retryAt ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
   if (e?.browserDown) fault(db, 'browser', e); // the signed-in browser did not start: an alarm and a retry, never a question to the owner
   db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), ...(e?.remote && { remote: true }), ...(isTrackerLimit(e) && { tracker: true }), until: time(retryAt) });
@@ -827,9 +827,12 @@ async function actOn(db, { ticket, run, sid, error, runbook, found }, adapters, 
   if (found.where === 'rebase') {
     const step = runbook.steps.find(s => `${runbook.id}/${s.id}` === sid);
     const to = step && (step.onConflict ?? runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent')?.id);
-    const back = to && redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, rewrites: true, owner: found.kind === 'no-rebase' ? (found.owner ?? noRebaseKey(run)) : `diagnosed:${run}:${sid}:${found.kind}`,
-      text: found.kind === 'no-rebase' ? `The step "${step.id}" broke. Cause: ${found.cause}. ${ONE_COMMIT} ${SCOPED_TESTS} Fix what fails before you push.`
-        : `The step "${step.id}" broke. Cause: ${found.cause}. Fetch origin, rebase this branch on origin/main and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.` });
+    // A conflict is settled by a merge of main on any machine, as the onConflict path does; only a repository that takes no merge commit rewrites the branch.
+    const noRebase = found.kind === 'no-rebase';
+    const rebaseOnly = !noRebase && !!(await Promise.resolve((() => { try { const t = db.ticket(ticket); return (adapters.githubFor?.(t) ?? adapters.github)?.rebaseOnly?.(); } catch { return false; } })()).catch(() => false));
+    const back = to && redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, conflict: !noRebase, rewrites: noRebase || rebaseOnly, owner: noRebase ? (found.owner ?? noRebaseKey(run)) : `diagnosed:${run}:${sid}:${found.kind}`,
+      text: noRebase ? `The step "${step.id}" broke. Cause: ${found.cause}. ${ONE_COMMIT} ${SCOPED_TESTS} Fix what fails before you push.`
+        : `The step "${step.id}" broke. Cause: ${found.cause}. ${rebaseOnly ? REBASE_TEXT : MERGE_TEXT} and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.` });
     if (back) return back;
     if (found.kind === 'no-rebase') return null; // no build to send it to: the owner is asked, with the cause
     found = { ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };

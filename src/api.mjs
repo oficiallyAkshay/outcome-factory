@@ -1207,6 +1207,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     }
   });
   server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
+  server.door = door; // the one ticket door for the engine's own runs: a build that gives a filing plan in its result (src/end-checks.mjs)
   server.changed = () => watcher.config(); // the controller's pause or guard reason changed (it is a meta write: no row sends a frame)
   server.configure = next => { L = layoutOf(next.lanes ?? [], next.machineSlots ?? next.slots, next.pools ?? []); order = next.laneOrder ?? []; machine.configure(next.meters, next.guard); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];

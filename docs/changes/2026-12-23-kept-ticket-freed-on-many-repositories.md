@@ -1,0 +1,1 @@
+A ticket kept on this Mac for a repository the job service did not know is now freed on a board with several repositories too, once the service lists that repository. The engine log says once when the list cannot be read.

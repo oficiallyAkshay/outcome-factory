@@ -1,0 +1,1 @@
+A pull request whose cancelled checks were run again no longer fails on the older run's red `gate`: when the runs of one workflow show their start times, the run that started last speaks for the workflow, so the build waits for it instead of going to fix rounds.

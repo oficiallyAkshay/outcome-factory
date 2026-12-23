@@ -6,6 +6,7 @@
 // is finished, with no copy, by the next run of the same plan. A plan with `into` (an open outcome's id) in place of `outcome` adds its
 // tickets to that outcome under the same rules: the outcome's Chat tab files through it (src/chat.mjs).
 import { createHash } from 'node:crypto';
+import { REPAIR_ROLE } from './main-red.mjs';
 import { checkFiling } from './filing-check.mjs';
 import { fileChild } from './child.mjs';
 import { crossingOf, crossingAdvice } from './ring.mjs';
@@ -20,6 +21,12 @@ export { isOpenOutcome };
 // outcome waits on it) or waits (it waits on the new outcome). The fix outcome (config filing.alarms.under) takes only keep: it never
 // takes an outcome link.
 export const FATES = ['keep', 'blocks', 'waits'];
+// A plan whose `outcome.parent` is a work ticket (its job is a build, and it sits under an outcome) is filed under that ticket's
+// outcome: an outcome under a build changes the build into an outcome in the tracker (2026-12-23). Returns that outcome's id, or null.
+export function roundOf(db, id, parentJob = 'review') {
+  const t = id ? db.ticket(id) : null, up = t?.parent ? db.ticket(t.parent) : null;
+  return t && !isGate(t) && !ended(t) && t.job && t.job !== parentJob && up && isOutcome(db, up, parentJob) ? up.id : null;
+}
 // The ids the check reads the plan under, before anything has a tracker id.
 export const PLAN_OUTCOME = 'plan:outcome';
 const planId = key => `plan:${key}`;
@@ -45,7 +52,7 @@ export function shapePlan(plan) {
   const tickets = (Array.isArray(plan?.tickets) ? plan.tickets : []).map((t, i) => {
     const done = (Array.isArray(t?.done) ? t.done : []).map(text).filter(Boolean);
     return { key: text(t?.key) || `t${i + 1}`, title: text(t?.title), body: done.length ? `${text(t?.body)}\n\n${doneSection(done)}`.trim() : text(t?.body),
-      repo: text(t?.repo) || null, line: Number.isInteger(t?.line) ? t.line : null, blockers: (Array.isArray(t?.blockers) ? t.blockers : []).map(text).filter(Boolean) };
+      repo: text(t?.repo) || null, role: text(t?.role) || null, line: Number.isInteger(t?.line) ? t.line : null, blockers: (Array.isArray(t?.blockers) ? t.blockers : []).map(text).filter(Boolean) };
   });
   const repos = [...new Set(tickets.map(t => t.repo).filter(Boolean))];
   const proofs = Array.isArray(o.proofs) ? o.proofs : o.proofs === undefined ? [] : o.proofs; // not a list: named by the check
@@ -65,7 +72,7 @@ export const teamOf = t => t?.team ?? /^([A-Za-z][A-Za-z0-9]*)-\d/.exec(String(t
 // the team that holds most of its work stream's outcomes (the first such team on a tie); a stream with no outcome yet gives
 // null, and the tracker then uses the first team of its settings. ctx: streamsFor, inStream and parentJob as checkPlan reads them.
 export function planTeam(db, plan, { streamsFor = () => () => null, inStream = () => [], parentJob = 'review' } = {}) {
-  const p = shapePlan(plan), held = p.into || p.parent;
+  const p = shapePlan(plan), held = p.into || roundOf(db, p.parent, parentJob) || p.parent;
   if (held) return teamOf(db.ticket(held));
   const o = planOutcome(p, parentJob), stream = streamsFor(o, [])(o)?.id;
   const count = new Map();
@@ -112,6 +119,8 @@ function order(tickets, fault) {
 export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines, home: fixHome = null } = {}) {
   const key = planKey(plan), p = shapePlan(plan), extra = [];
   const fault = (ticket, rule, text) => extra.push({ ticket, rule, text });
+  const round = roundOf(db, p.parent, parentJob), moved = round ? [{ ticket: PLAN_OUTCOME, rule: 'parent', text: `the parent ${p.parent} is a work ticket: the outcome is filed under its outcome ${round}` }] : [];
+  if (round) p.parent = round;
   // A proof is a typed record on its line (outcome.proofs: [{ line, proof }]), checked by the one proof writer's rule.
   for (const f of proofsFaults(p.proofs, p.lines.length, { machines })) fault(PLAN_OUTCOME, 'proof', f);
   if (p.into && p.proofs.length) fault(PLAN_OUTCOME, 'proof', 'a plan with into adds tickets only: give proofs on the outcome that holds the lines');
@@ -121,6 +130,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
     if (keys.has(t.key)) fault(planId(t.key), 'plan', `two tickets have the key ${t.key}`);
     keys.add(t.key);
     if (!t.title) fault(planId(t.key), 'plan', 'has no title');
+    if (t.role && t.role !== REPAIR_ROLE) fault(planId(t.key), 'plan', `has the role "${t.role}": a plan ticket may take only the role ${REPAIR_ROLE}`);
     for (const b of t.blockers) {
       const known = db.ticket(b);
       if (!keys.has(b) && !p.tickets.some(x => x.key === b) && !holdsAsBlocker(known))
@@ -135,7 +145,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   if (p.into && !isOpenOutcome(db, home, parentJob)) fault(p.into, 'plan', `${p.into} is no open outcome`);
   const outcome = home || planOutcome(p, parentJob);
   const tickets = p.tickets.map(t => ({ id: planId(t.key), title: t.title, body: t.body, job: defaultJob, parent: outcome.id, outcome: outcome.id,
-    repo: t.repo, labels: t.repo ? [`repo:${t.repo}`] : [], line: t.line, intent: 'open', blockers: t.blockers }));
+    repo: t.repo, ...(t.role ? { roles: [t.role] } : {}), labels: t.repo ? [`repo:${t.repo}`] : [], line: t.line, intent: 'open', blockers: t.blockers }));
   const streamOf = streamsFor(outcome, tickets);
   // A plan ticket that waits on an open ticket under another outcome is refused: the outcomes link instead (src/ring.mjs crossingOf).
   const every = [...db.tickets().filter(x => x.id !== outcome.id), outcome, ...tickets], crossing = (w, b) => crossingOf(every, w, b, x => x.id === outcome.id);
@@ -168,7 +178,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
     for (const h of hits.flatMap(s => s.lines)) fault(h.path === 'outcome' ? PLAN_OUTCOME : h.path, 'screen', 'holds a word of the private word list');
   }
   const faults = [...checked.faults, ...extra];
-  return { key, ok: !faults.length, faults, notes: [...checked.notes, ...seen], shaped: p, order: ordered };
+  return { key, ok: !faults.length, faults, notes: [...moved, ...checked.notes, ...seen], shaped: p, order: ordered };
 }
 
 // The receipt: each row of the plan as done or not done, each ticket's id, the outcome's team, and what the first ticket waits on.
@@ -207,7 +217,7 @@ export async function fileFiling(db, adapters, plan, ctx = {}) {
     if (todo.length) writeProofs(db, got.outcome, todo, { machines: ctx.machines });
     for (const t of c.order) {
       const blockers = t.blockers.map(b => got.tickets.get(b) ?? b);
-      got.tickets.set(t.key, await fileChild(db, adapters, got.outcome, { key: `${K}:${t.key}`, title: t.title, body: t.body, repo: t.repo, line: t.line, blockers, job: tracker?.defaultJob ?? 'build', session: true }));
+      got.tickets.set(t.key, await fileChild(db, adapters, got.outcome, { key: `${K}:${t.key}`, title: t.title, body: t.body, repo: t.repo, ...(t.role ? { roles: [t.role] } : {}), line: t.line, blockers, job: tracker?.defaultJob ?? 'build', session: true }));
     }
     for (const f of p.fates) {
       if (f.fate === 'waits' && !db.ticket(f.outcome)?.blockers?.includes(got.outcome)) await tracker.block(got.outcome, f.outcome);

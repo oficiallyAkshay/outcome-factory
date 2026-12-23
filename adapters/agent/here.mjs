@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { HERE } from './remote.mjs';
 
 export const HEREMETA = 'heremeta:'; // heremeta:<ticket id> = { kind, thing, step, at, engine, runner, repos, has, text, answers }
-export const HERETRY = 'heretry:'; // heretry:<ticket id> = { sig, n }: how often the same cause was marked at the same versions
+export const HERETRY = 'heretry:'; // heretry:<ticket id> = { sig, n }: how often the same cause (kind, thing lacked, step; no version) was marked since a change that can cure it
 export const VERSIONS = 'versions:'; // versions:engine, versions:runner, versions:repos, versions:has = what each part has now (noteVersions)
 export const KINDS = ['runner', 'data', 'tool', 'signin', 'mac', 'limit', 'other'];
 const DAY = 86_400_000;
@@ -23,6 +23,13 @@ const TRIGGERS = {
   other: ['engine', 'runner', 'step', 'text', 'answers', 'day'],
   mac: ['step'],
 };
+// The versions that can cure a kind itself: a runner refusal and a time limit are the runner's, so each new runner version is one more try.
+// For every other kind a new engine or runner version lifts the mark once for a cause; when the same cause is marked again only a change that can cure it does.
+const CURES = { runner: ['runner'], limit: ['runner'] };
+const VERSION_TRIGGERS = ['engine', 'runner'];
+const cures = (kind, trigger) => !VERSION_TRIGGERS.includes(trigger) || (CURES[kind] ?? []).includes(trigger);
+// The thing lacked, compared by name: the same sign-in, tool or file named in two different sentences is one thing.
+const lackedKey = thing => String(thing ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
 
 // The kind of a mark from its text: the one an old mark, which holds nothing else, gets.
 export function kindOfText(text) {
@@ -72,13 +79,13 @@ export function markHere(db, id, why, kind = kindOfText(why), { thing, step } = 
   const meta = { kind, thing: thing ?? thingOf(why, kind, t?.repo), step: step ?? stepOf(db, id), at: db.now(), ...v, text: ticketText(db, id), answers: answersOf(db, id) };
   db.kv(`${HERE}${id}`, why);
   db.kv(`${HEREMETA}${id}`, JSON.stringify(meta));
-  const sig = JSON.stringify([kind, meta.thing, meta.step, v.engine, v.runner, v.repos, v.has]);
+  const sig = JSON.stringify([kind, lackedKey(meta.thing), meta.step]);
   let prev = null; try { prev = JSON.parse(db.kv(`${HERETRY}${id}`) ?? 'null'); } catch {}
   db.kv(`${HERETRY}${id}`, JSON.stringify({ sig, n: prev?.sig === sig ? prev.n + 1 : 1 }));
 }
 
 // What took the mark of this ticket away, or null when nothing did. An old mark with only text has no baseline: only a new engine or runner ends it, and a day never does. Parts that have a
-// value now counts as changed once. A day passing counts only until the same cause was marked twice at the same versions.
+// value now counts as changed once. A day or a new engine or runner version (unless it cures the kind) counts only until the same cause was marked twice.
 export function liftReason(db, id) {
   const text = db.kv(`${HERE}${id}`);
   if (text === null) return null;
@@ -86,7 +93,9 @@ export function liftReason(db, id) {
   if (!meta && kind === 'mac') return null;
   const differs = (base, cur) => cur !== null && cur !== undefined && cur !== '[]' && base !== cur; // an empty list is nothing the cells have
   let try_ = null; try { try_ = JSON.parse(db.kv(`${HERETRY}${id}`) ?? 'null'); } catch {}
+  const repeated = (try_?.n ?? 1) >= 2;
   for (const trigger of TRIGGERS[kind] ?? TRIGGERS.other) {
+    if (repeated && !cures(kind, trigger) && trigger !== 'day') continue; // the same cause marked again: a new version alone cannot cure it
     if (trigger === 'day') { if (meta && (db.now() - meta.at >= DAY && (try_?.n ?? 1) < 2)) return 'day'; }
     else if (trigger === 'step') { if (meta && differs(meta.step, stepOf(db, id))) return 'step'; }
     else if (trigger === 'text') { if (meta && differs(meta.text, ticketText(db, id))) return 'text'; }
@@ -99,8 +108,9 @@ export function liftReason(db, id) {
 export function liftMark(db, id) {
   const why = liftReason(db, id);
   if (!why) return false;
+  const kind = metaOf(db, id)?.kind ?? kindOfText(db.kv(`${HERE}${id}`));
   db.kvDelete(`${HERE}${id}`); db.kvDelete(`${HEREMETA}${id}`);
-  if (why !== 'day') db.kvDelete(`${HERETRY}${id}`); // a change is a new start; a day alone keeps the count, so the same cause is not tried a third time
+  if (why !== 'day' && cures(kind, why)) db.kvDelete(`${HERETRY}${id}`); // a change that can cure it is a new start; a day or a version alone keeps the count, so the same cause is not tried a third time
   return true;
 }
 // The open tickets kept here (GET /api/cells keptHere): counted by kind. pinnedHere lists them by kind: each with the thing it lacks, its step and the time.

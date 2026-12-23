@@ -129,6 +129,8 @@ export async function visibilities(slugs, { run = exec, guard = shared, timeout 
 }
 
 const BILLING = /account payments have failed|spending limit/i;
+const TIME_LIMIT = /exceeded the maximum execution time/i;
+const HANG_HINT = 'The job was stopped at its time limit, so it has no log: a test or command in it never ends (an open timer, handle or child process, or a wait on a state that never comes). Find what your change added that can hang, make it end, and run each test file by path.';
 // The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).
 const checkRunId = url => /\/(?:job|runs)\/(\d+)\/?$/.exec(url ?? '')?.[1];
 const runIdOf = url => /\/actions\/runs\/(\d+)/.exec(url ?? '')?.[1];
@@ -139,12 +141,21 @@ const runUrlOf = url => String(url).replace(/(\/runs\/\d+)\/.*$/, '$1');
 // runs of one workflow on one commit (a push and a description edit seconds apart). The newer run cancels the older, or the
 // older checked a description that has changed since. Either way the older run's checks are no verdict on the pull request:
 // counted, each rerun of one run cancelled the other, with no end. A rerun keeps its run number, so it never makes an older
-// run the newest. A check with no run in its address is always kept.
+// run the newest by number. But the engine reruns a cancelled run, and the rerun may be the older number: its jobs start
+// last, and the newer-numbered run holds only the cancelled jobs and an aggregate that failed because of them (OSS-4178).
+// When every run of a workflow shows when its checks started, the run whose checks started last is the live one, and it
+// alone speaks for its workflow. Otherwise the highest run number does, per check name. A check with no run in its address is always kept.
+const startOf = c => { const t = Date.parse(c.startedAt ?? ''); return t > 0 ? t : 0; };
 function newest(rollup) {
   if (!Array.isArray(rollup)) return rollup;
-  const of = c => Number(/\/runs\/(\d+)/.exec(c.detailsUrl ?? '')?.[1]) || 0, key = c => `${c.workflowName ?? ''}\n${c.name ?? c.context}`, top = new Map();
+  const of = c => Number(/\/runs\/(\d+)/.exec(c.detailsUrl ?? '')?.[1]) || 0, flow = c => c.workflowName ?? '', key = c => `${flow(c)}\n${c.name ?? c.context}`, top = new Map();
   for (const c of rollup) top.set(key(c), Math.max(top.get(key(c)) ?? 0, of(c)));
-  return rollup.filter(c => !of(c) || of(c) === top.get(key(c)));
+  // The run of each workflow whose checks started last, when every one of its runs has a start time to compare.
+  const runs = new Map();
+  for (const c of rollup) if (of(c)) { const r = runs.get(flow(c)) ?? new Map(); r.set(of(c), Math.max(r.get(of(c)) ?? 0, startOf(c))); runs.set(flow(c), r); }
+  const live = new Map();
+  for (const [f, r] of runs) if (r.size > 1 && [...r.values()].every(Boolean)) live.set(f, [...r].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0][0]);
+  return rollup.filter(c => !of(c) || (live.has(flow(c)) ? of(c) === live.get(flow(c)) : of(c) === top.get(key(c))));
 }
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: classifyError(e) }) : e);
 
@@ -250,7 +261,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     return {
       url: p.html_url, title: p.title, state: p.merged ? 'MERGED' : p.state === 'closed' ? 'CLOSED' : 'OPEN',
       mergeable: p.mergeable === true ? 'MERGEABLE' : p.mergeable === false ? 'CONFLICTING' : 'UNKNOWN', mergeStateStatus: up(p.mergeable_state) ?? 'UNKNOWN',
-      files, headRefName: p.head?.ref, headRefOid: sha, baseRefName: p.base?.ref, changedFiles: p.changed_files,
+      files, headRefName: p.head?.ref, headRefOid: sha, baseRefName: p.base?.ref, changedFiles: p.changed_files, autoMergeRequest: p.auto_merge ?? null,
       isCrossRepository: !p.head?.repo || p.head.repo.full_name !== p.base?.repo?.full_name,
       mergeCommit: p.merged && p.merge_commit_sha ? { oid: p.merge_commit_sha } : null,
       statusCheckRollup: [
@@ -592,12 +603,14 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     },
     // The pull request in no host's words, so another host could fit; state is 'open', 'merged' or 'closed'.
     async pr(number) {
-      const p = await prView(number, 'state,mergeable,mergeStateStatus,statusCheckRollup,headRefName,headRefOid,baseRefName');
+      const p = await prView(number, 'state,mergeable,mergeStateStatus,statusCheckRollup,headRefName,headRefOid,baseRefName,autoMergeRequest,changedFiles');
       if (!p) return p;
       const rollup = await gated(p.statusCheckRollup, p.baseRefName);
       const { failing, pending } = summarizeChecks(rollup);
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND',
-        checks: { failing, pending, cancelled: [...new Set((rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => runUrlOf(c.detailsUrl)))] }, branch: p.headRefName, head: p.headRefOid };
+        checks: { failing, pending, cancelled: [...new Set((rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => runUrlOf(c.detailsUrl)))] }, branch: p.headRefName, head: p.headRefOid,
+        // Whether the host still holds an armed merge, and how many files differ from the base: undefined when the host did not say.
+        ...('autoMergeRequest' in p && { armed: !!p.autoMergeRequest }), ...(Number.isInteger(p.changedFiles) && { changed: p.changedFiles }) };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
     async view(number) { return prView(number, 'url,state,mergeStateStatus,statusCheckRollup'); },
@@ -719,7 +732,22 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       const ids = [...new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean))].slice(0, 3);
       const logs = [];
       for (const id of ids) { try { logs.push(await gh('run', 'view', id, '--log-failed')); } catch { /* the log is not there: the round goes without it */ } }
-      return failedLogTail(logs.join('\n'));
+      let text = failedLogTail(logs.join('\n'));
+      // A job the host stopped at its time limit leaves no failed-step log: its annotation is then the only cause, and the round
+      // is told that a command hangs, so it hunts the hang and never sends the same branch again.
+      if (!logs.some(l => String(l ?? '').trim())) {
+        const cut = [];
+        for (const c of rollup ?? []) {
+          const id = failing.includes(c.name ?? c.context) && checkRunId(c.detailsUrl);
+          if (!id) continue;
+          try {
+            const notes = ((await json('api', `${api}/check-runs/${id}/annotations`)) ?? []).map(a => String(a?.message ?? '')).filter(m => TIME_LIMIT.test(m));
+            if (notes.length) cut.push(`== ${c.name ?? c.context}\n${[...new Set(notes)].join('\n').slice(0, 300)}\n${HANG_HINT}`);
+          } catch { /* no annotations: the round goes without them */ }
+        }
+        text = cut.join('\n');
+      }
+      return text;
     },
     async rerunFailed(number) {
       const rollup = await rollupOf(number);
