@@ -44,7 +44,7 @@ test('merge, arm, disarm and branch update use the merge token; create, push, co
   assert.deepEqual(by(calls, 'pr merge 7 --squash'), ['merge']);
   assert.deepEqual(by(calls, 'pr merge 7 --auto'), ['merge']);
   assert.deepEqual(by(calls, '--disable-auto'), ['merge']);
-  assert.deepEqual(by(calls, 'pr update-branch'), ['merge']);
+  assert.deepEqual(by(calls, '/pulls/7/update-branch'), ['merge']);
   assert.deepEqual(by(calls, 'pr create'), ['login']);
   assert.deepEqual(by(calls, 'git push'), ['login']);
   assert.deepEqual(by(calls, 'statuses/abc'), ['login']);
@@ -83,7 +83,7 @@ test('a pull request that changes a workflow file is merged with the login, with
   await g.merge(7, { method: 'squash' });
   assert.deepEqual(by(calls, 'pr merge 7'), ['login']);
   await g.updateBranch(7);
-  assert.deepEqual(by(calls, 'pr update-branch'), ['login']);
+  assert.deepEqual(by(calls, '/pulls/7/update-branch'), ['login']);
 });
 
 test('red checks, a moved head and a conflict are the answer and the login never tries again', async () => {
