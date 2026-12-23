@@ -354,3 +354,17 @@ test('a failing check counts when main is green, still running or holds no run o
   }
   assert.deepEqual((await view([{ id: 2, name: 'lint', status: 'completed', conclusion: 'failure' }, { id: 1, name: 'lint', status: 'completed', conclusion: 'success' }]).checks(3)).failing, [], 'newest run on main red');
 });
+
+// The failing log of a run that holds several failed jobs keeps every job's own last lines: a long job never crowds the others out
+// (a pull request whose `gate` failed for its `note` job, behind a long test job, was sent its fix rounds without that job's line).
+test('the failing log gives each failed job its share, so a long job never crowds out the others', () => {
+  const row = (job, text) => `${job}\tstep\t2026-12-19T21:22:00.2062437Z ${text}`;
+  const long = Array.from({ length: 200 }, (_, i) => row('test (ubuntu-latest, 22)', `ℹ ${'x'.repeat(200)} line ${i}`));
+  const log = [row('note', 'Error: the note picture is missing from the branch'), ...long, row('gate', 'gate failed: note=failure')].join('\n');
+  const tail = failedLogTail(log);
+  assert.ok(tail.length <= MAX_LOG);
+  assert.match(tail, /^== note$/m);
+  assert.ok(tail.includes('the note picture is missing'), tail);
+  assert.ok(tail.includes('gate failed: note=failure'), tail);
+  assert.ok(tail.includes('line 199'), 'the long job keeps its last line');
+});
