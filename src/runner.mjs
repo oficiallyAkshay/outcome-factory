@@ -303,8 +303,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // An outcome review has no repository of its own: its run package then holds no recent merges.
           const hub = (() => { try { return adapters.githubFor?.(ticket) ?? adapters.github; } catch { return null; } })();
           const merges = await Promise.resolve(hub?.recentMerges?.(namedPaths(`${live.title ?? ''}\n${live.body ?? ''}`))).catch(() => []) ?? [];
-          const own = adapters.agent.limitMs?.(step);
-          const agentLimit = Number.isFinite(own) ? own : step.timeout ? step.timeout * 1000 : policy.stepTimeout;
+          const ownMs = adapters.agent.limitMs?.(step);
+          const agentLimit = Number.isFinite(ownMs) ? ownMs : step.timeout ? step.timeout * 1000 : policy.stepTimeout;
           // A run placed on the other machine waits past the limit as long as its remote call does, and a minute more: the job service
           // there stops the job at the same limit, saves its edits and pushes them, and only then does the step go on here from them.
           // Cut at the limit here, the job was cancelled first and the run went back there (live, 2026-12-22).
@@ -319,9 +319,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket: live, run, outputs, instructions, resume, follows, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) + farGrace : 0, `agent step ${step.id}`, () => stop.abort()); }
           catch (err) { threw = err; }
           const baseNow = baseAt ? await Promise.resolve(hub.baseHead()).catch(() => baseAt) : baseAt;
-          const stray = baseNow !== baseAt ? await Promise.resolve(hub.strayOnBase?.(baseAt, baseNow)).catch(() => []) ?? [] : [];
+          const own = baseNow !== baseAt && hub?.directPaths?.length ? await Promise.resolve(dirOf().then(d => d && hub.ownCommits?.(d, baseAt))).catch(() => []) ?? [] : [];
+          const stray = baseNow !== baseAt ? await Promise.resolve(hub.strayOnBase?.(baseAt, baseNow, { own })).catch(() => []) ?? [] : [];
           if (stray.length) {
-            const text = `the base branch moved during agent step ${step.id} without a merged pull request (${baseAt} to ${baseNow ?? 'deleted'}): ${stray.slice(0, 5).join(', ')}`;
+            const way = hub?.directPaths?.length ? ` (a commit only under ${hub.directPaths.join(', ')} is allowed: repository setting directPaths)` : ' (the repository setting directPaths names paths a job may push straight to the base)';
+            const text = `the base branch moved during agent step ${step.id} without a merged pull request (${baseAt} to ${baseNow ?? 'deleted'}): ${stray.slice(0, 5).join(', ')}${way}`;
             db.alarm({ key: `base-moved:${run}:${sid}`, ticket: ticket.id, text });
             return failStep(db, run, sid, Object.assign(new Error(text), { kind: 'fatal' }), rules.classes);
           }
