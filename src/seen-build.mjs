@@ -103,6 +103,10 @@ export const SEEN_BACK = (lacks, { files = [], refused, mayDecline } = {}) => `Y
   [lacks.includes('images') && '"images":[{"label":"<the screen>","image":"<path of the picture in the worktree>","shows":"screen"}]',
     lacks.includes('mock') && '"mock": one line for each difference from the approved mock, or ["matches"]'].filter(Boolean).join(' and ') + '.';
 
+// The last send-back for pictures: a fresh try of the step that does only this. Past it the run ends as an engine fault, never a question.
+export const SEEN_TRIES = 3, SEEN_ERROR = 'the build changes something the owner sees and ended without its pictures after every send-back';
+export const SEEN_LAST = (lacks, seen) => `This is a new try with one job. The built page is already in your worktree: open it, take the pictures, change no code. ${SEEN_BACK(lacks, seen)}`;
+
 // The lines a pull request body shows the screenshots with: each as a picture when the tracker gave it an address, else by name.
 export const screenLines = screens => screens.length ? ['Screens:', ...screens.map(s => (s.url ? `![${s.label}](${s.url})` : `- ${s.label}${s.name ? ` (${s.name})` : ''}`))] : [];
 export const mockLines = mock => (Array.isArray(mock) && mock.length ? ['Mock:', ...mock.map(l => `- ${String(l).replace(/\s+/g, ' ').trim()}`)] : []);
