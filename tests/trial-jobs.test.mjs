@@ -2,12 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { trialGuard } from '../src/trial.mjs';
 import { runJobsTrial } from '../src/trial-jobs.mjs';
 import { parseStream } from '../adapters/agent/stream.mjs';
 
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 function setup() { const dir = mkdtempSync(join(tmpdir(), 'trial-jobs-')); return { dir, g: trialGuard({ file: join(dir, 'trial.json'), root }) }; }
 let n = 0;
 const memory = () => ({ total: 1000 + ++n, agents: 100 });
