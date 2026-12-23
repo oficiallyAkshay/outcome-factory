@@ -83,3 +83,26 @@ test('a RESULT line the agent decorated or put after words is still read', () =>
   }
   assert.throws(() => parseResult('the RESULT was fine'), /no RESULT line/);
 });
+
+// AST-3469 (run AST-3469#1798063862116-37, step build/make) ended on "agent gave no RESULT line" after every resend.
+test('a final message that is the bare result object, or a RESULT line under a heading mark, is read', () => {
+  const body = '{"status":"done","result":"built"}';
+  assert.equal(parseResult(`Pushed.\n${body}\n`).result, 'built');
+  assert.equal(parseResult(`${body}`).status, 'done');
+  assert.equal(parseResult(`\`\`\`json\n${body}\n\`\`\``).result, 'built');
+  assert.equal(parseResult(`## RESULT: ${body}`).result, 'built');
+  assert.equal(parseResult(`### **RESULT:** ${body}`).result, 'built');
+  assert.throws(() => parseResult('{"note":"no status here"}'), /no RESULT line/);
+  assert.throws(() => parseResult('{"status":"maybe"}'), /no RESULT line/);
+});
+
+test('a resend after no RESULT line names the exact line to send, and the bare object ends the run without it', async () => {
+  const { a, calls } = agent(['Done. Everything is pushed.', GOOD]);
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(r.result, '19 drafts are ready');
+  assert.match(calls[1].input, /no line that starts with RESULT:/);
+  assert.match(calls[1].input, /RESULT: \{"status":"done","result":/);
+  const bare = agent(['{"status":"done","result":"ok"}']);
+  assert.equal((await bare.a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} })).result, 'ok');
+  assert.equal(bare.calls.length, 1, 'no resend');
+});
