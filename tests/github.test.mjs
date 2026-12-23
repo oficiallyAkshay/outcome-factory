@@ -875,3 +875,18 @@ test('a budget refusal after two fix rounds leaves the run waiting, never "check
   assert.deepEqual(c.said, { pr: 9, on: 'budget' });
   assert.equal(db.entries('T-1', 'instruction').length, 2, 'no third fix round');
 });
+
+// Replay of a run that stopped on "checks failed on pull request 56: ci" (live, 2026-12-23): six jobs (ci, example, four test jobs) all
+// refused for the Actions budget within seconds, after two fix rounds. The run waits: no fault, no third fix round, no question of its own.
+test('six budget-refused jobs after two fix rounds leave the run waiting, never "checks failed"', async () => {
+  const names = ['ci', 'example', 'test (20)', 'test (22)', 'test (24)', 'test (26)'];
+  const rows = names.map((name, i) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/o/r/actions/runs/11/job/${30 + i}` }));
+  const notes = Object.fromEntries(rows.map((_, i) => [`check-runs/${30 + i}/annotations`, [{ path: '.github', annotation_level: 'failure', message: BUDGET_NOTE }]]));
+  const live = gh([['pr view', { statusCheckRollup: rows }], ...Object.entries(notes)]);
+  const db = open(':memory:'), c = budgetCtx(db, 'T-1');
+  for (const n of [1, 2]) db.addEntry({ ticket: 'T-1', kind: 'instruction', key: `redo:T-1#1:build/merged:${n}`, body: { text: "The pull request's checks failed. Fix it." } });
+  const hub = fakeHub({ pr: async () => view({ checks: { failing: names, pending: [], cancelled: [] } }), checks: n => live.g.checks(n) });
+  assert.equal(await builtins({ github: hub }).waits['github.pr.merged'](c), false);
+  assert.deepEqual(c.said, { pr: 9, on: 'budget' });
+  assert.equal(db.entries('T-1', 'instruction').length, 2, 'no third fix round');
+});
