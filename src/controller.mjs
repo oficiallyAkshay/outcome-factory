@@ -1114,7 +1114,7 @@ export function createController(db, cfg) {
     return B ? Math.max(0, Math.min(B.maxCells, limitOf(db, 'burst', B.cells)) - cells(db).burst.length) : null;
   }
   const saidLeft = (id, state, text) => { if (leftSaid.get(id) !== state) { leftSaid.set(id, state); log(text); } };
-  // true: it may go on. 'cell': it is ready but has no free cell (the caller keeps it in `lacking`). false: any other reason.
+  // true: it may go on. 'cell': it keeps its place here and has no free local cell (the caller keeps it in `lacking`). false: any other reason.
   function mayGo(r, held, dead) {
     if (r.job === FILING_JOB || r.job === REPORT_JOB || r.job === PROOF_JOB || !resumesIntoWork(db, r, held)) return true;
     const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
@@ -1132,7 +1132,7 @@ export function createController(db, cfg) {
       // The machine total is full: a run that may take a Railway cell goes on through the cells the start pass may still take (extra),
       // and only onto one of them (overRuns): it never takes a slot over the total here or on the other machine.
       const extra = burstExtra(), t = db.ticket(r.ticket);
-      if (!(extra > 0) || !burstOk(db, t ?? { id: r.ticket }, adapters.agent?.remoteSlots, longestOf(r)) || !fits(db, { ...L, seat: seatNow(), extra }, r.ticket, { alone })) return 'cell';
+      if (!(extra > 0) || !burstOk(db, t ?? { id: r.ticket }, adapters.agent?.remoteSlots, longestOf(r)) || !fits(db, { ...L, seat: seatNow(), extra }, r.ticket, { alone })) return holds.get(r.ticket) === 'local' ? 'cell' : false;
       overRuns.add(r.id);
       return true;
     }
