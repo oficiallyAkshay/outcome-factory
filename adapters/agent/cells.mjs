@@ -80,6 +80,30 @@ export function cellStopped(db, runId, why) {
   if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why }));
   return true;
 }
+// The runs that wait for their own background work on a cell (the step's look says `background`, src/runner.mjs lookLater) and whose
+// look is not yet due: the cell holds that work, so it is not stopped by the idle rule, not given to another run, and counts as in
+// use. The wait is at most 2 hours (src/look-again.mjs BACKGROUND_MAX_MS). Each is { run, step, look, at }.
+export function backgroundOn(db, cellId) {
+  const out = [];
+  for (const key of db.kvKeys(PLACE)) {
+    if (db.kv(key) !== `burst:${cellId}`) continue;
+    const id = key.slice(PLACE.length);
+    if (db.run(id)?.state !== 'waiting') continue;
+    const s = db.runSteps(id).findLast(x => x.state === 'waiting' && x.output?.look?.background);
+    const at = s?.output?.until?.at;
+    if (s && !s.output.look.lost && Number(at) > db.now()) out.push({ run: id, step: s.id, look: s.output.look, at });
+  }
+  return out;
+}
+// The machine of a run that waits for its background work is lost: its work ended, so the run is resumed now, not at the look, and the
+// prompt says so (src/look-again.mjs lookCame). False for a run with no such wait.
+export function backgroundLost(db, runId) {
+  const s = db.runSteps(runId).findLast(x => x.state === 'waiting' && x.output?.look?.background && !x.output.look.lost);
+  if (!s || db.run(runId)?.state !== 'waiting') return false;
+  db.setStep(runId, s.id, 'waiting', { ...s.output, look: { ...s.output.look, lost: true }, until: { kind: 'time', at: db.now() } });
+  return true;
+}
+
 // Is the cell's job still open with no running run to wait for it? Then the cell is busy for good.
 export const jobLeft = (db, id, holder) => { const r = db.kv(`${JOB}${id}`); return r !== null && r !== holder; };
 
@@ -91,7 +115,8 @@ export function cellGone(db, runId) {
   const id = cellAt(db, runId);
   if (id === null) return false;
   const c = burstCells(db).find(x => x.id === id);
-  if (!c || c.state !== 'up' || !c.url) return true;
+  if (!c || c.state !== 'up' || !c.url) { backgroundLost(db, runId); return true; }
+  if (backgroundOn(db, id).some(b => b.run !== runId)) return true;
   if (c.run) return c.run !== runId;
   if (jobLeft(db, id, runId)) return true;
   return db.kvKeys(PLACE).some(k => k !== `${PLACE}${runId}` && db.kv(k) === `burst:${id}` && db.run(k.slice(PLACE.length))?.state === 'running');

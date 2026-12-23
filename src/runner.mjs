@@ -31,7 +31,7 @@ import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey,
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
-import { LOOK, stillRuns, lookMs, lookUntil, lookCame, LOOK_BACK } from './look-again.mjs';
+import { LOOK, stillRuns, lookMs, lookUntil, lookCame, LOOK_BACK, BACKGROUND_MAX_MS } from './look-again.mjs';
 import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs';
 import { walkEndChecks, mergeTargets, branchMoved, noteProof } from './end-checks.mjs';
 
@@ -231,9 +231,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     const look = prior?.state === 'waiting' && step.kind === 'agent' ? prior.output?.look : null;
     if (look) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `look:${run}:${sid}:${look.n}`, body: { text: lookCame(look) } });
     // The run waits for its next look and holds no slot: a waiting run is no working run (src/router.mjs workingRuns).
-    const lookLater = (minutes, reason) => {
-      const l = { n: (look?.n ?? 0) + 1, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300) }, ms = lookMs(minutes, l.n);
-      db.addEntry({ ticket: ticket.id, kind: 'note', key: `looks-again:${run}:${sid}:${l.n}`, body: { text: `Waits to look again in ${Math.round(ms / 60_000)} minutes${l.reason ? `: ${l.reason}` : ''}. It holds no slot while it waits, and nothing is filed.` } });
+    // background: the run waits for a command it started on its own machine; that machine is kept for the look, up to 2 hours
+    // (adapters/agent/cells.mjs backgroundOn).
+    const lookLater = (minutes, reason, background = false) => {
+      const l = { n: (look?.n ?? 0) + 1, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), ...(background && { background: true }) }, ms = Math.min(lookMs(minutes, l.n), background ? BACKGROUND_MAX_MS : Infinity);
+      db.addEntry({ ticket: ticket.id, kind: 'note', key: `looks-again:${run}:${sid}:${l.n}`, body: { text: `Waits to look again in ${Math.round(ms / 60_000)} minutes${l.reason ? `: ${l.reason}` : ''}. It holds no slot while it waits, and nothing is filed.${background ? ' Its background work keeps its machine up until then.' : ''}` } });
       db.setStep(run, sid, 'waiting', { look: l, until: lookUntil(db, ms) });
       return { state: 'waiting', step: sid, look: l };
     };
@@ -352,7 +354,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // The agent waits for a condition, not for tickets (src/quiet-wait.mjs): this run alone is held and looks again by itself.
         // The tickets it may also name get no link.
         if (e?.waiting?.condition === LOOK && step.kind === 'agent') {
-          if (!(await mergesFirst(e.waiting))) return lookLater(Number(e.waiting.lookIn), e.waiting.reason);
+          if (!(await mergesFirst(e.waiting))) return lookLater(Number(e.waiting.lookIn), e.waiting.reason, e.waiting.background === true);
           const o = { status: 'done', result: String(e.waiting.reason ?? ''), lookAfter: lookAfter(Number(e.waiting.lookIn), e.waiting.reason) };
           db.setStep(run, sid, 'done', o); outputs[step.id] = o;
           break;
