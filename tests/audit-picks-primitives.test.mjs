@@ -63,8 +63,14 @@ test('the audit-pick role and the owner-review role each make the ticket pick-ga
   }
 });
 
-test('the audit runbook is pick-gated without a role', async () => {
+test('the audit runbook with ordinary findings asks the owner nothing, with no role', async () => {
   const { db, go } = setup({ runbook: 'audit' });
+  assert.equal((await go()).state, 'done');
+  assert.equal(db.openQuestion('OSS-2'), null);
+});
+
+test('the audit runbook on a ticket with the audit-pick role is still pick-gated', async () => {
+  const { db, go } = setup({ runbook: 'audit', labels: ['role:audit-pick'] });
   assert.equal((await go()).state, 'waiting');
   assert.ok(db.openQuestion('OSS-2'));
 });
