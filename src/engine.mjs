@@ -321,6 +321,10 @@ export function routedAgent(repos, cfg) {
       if (!ctx.ticket?.repo || repoOf(repos, ctx.ticket.repo)) return forRepo(ctx.ticket?.repo).finish?.(ctx);
       for (const a of Object.values(made)) await a.finish?.(ctx);
     },
+    // The job service's repository list (src/controller.mjs): read through the no-repository agent, which holds the home folder.
+    repoList: () => forRepo('').repoList(),
+    // A run that moves to another machine: its own repository's agent commits and pushes its worktree.
+    handOff: async ctx => forRepo(ctx.ticket?.repo).handOff?.(ctx),
     limitMs: step => cliAgent(cfg).limitMs(step),
     secrets: list => cliAgent(cfg).secrets(list), // a code step's own vault read (the PostHog watcher's look)
     interpret: (...x) => cliAgent(cfg).interpret?.(...x),

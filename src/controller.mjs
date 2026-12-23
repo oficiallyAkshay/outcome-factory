@@ -117,6 +117,8 @@ export function createController(db, cfg) {
   // cfg.watcher: { dir, on() } (bin/of.mjs); none, or a fault reading the switch, keeps each job's own watcher.
   const sharedWatcher = () => { try { return proc && cfg.watcher?.on() ? ensureWatcher(cfg.watcher.dir) : null; } catch { return null; } };
   const live = new Map(); // run id -> { done: Promise, child? }
+  let listFaulted = false; // the log says once that the repository list cannot be read
+  const listFault = t => { if (!listFaulted) { listFaulted = true; log(`${t}: tickets kept here for an unknown repository stay`); } };
   let repoRead = 0; // when the job service's repository list was last read for a kept mark
   let farWas = null; // the other machine's last hold, logged when it changes
   const leftSaid = new Map(); // ticket -> the last 'leaves a free slot' state said for it, so the line comes once for each ticket and state
@@ -818,9 +820,10 @@ export function createController(db, cfg) {
     if (farHeld !== farWas) log(farHeld ? 'the other machine is over its guard: no new run goes there' : 'the other machine is under its guard again');
     farWas = farHeld;
     // A ticket kept here because the job service did not know its repository goes out again once the service lists it (read at most once a minute).
-    if (far && adapters.agent?.repoList && db.now() - repoRead >= 60_000 && db.kvKeys(HERE).some(k => repoMarkOf(db.kv(k)))) {
+    if (far && db.now() - repoRead >= 60_000 && db.kvKeys(HERE).some(k => repoMarkOf(db.kv(k)))) {
       repoRead = db.now();
-      for (const id of releaseRepoMarks(db, await adapters.agent.repoList().catch(() => null))) log(`${id} may go to the other machine again: the job service knows its repository now`);
+      const list = adapters.agent?.repoList ? await adapters.agent.repoList().catch(e => { listFault('the job service repository list could not be read: ' + (e.message ?? e)); return null; }) : (listFault('the agent has no reader for the job service repository list'), null);
+      for (const id of releaseRepoMarks(db, list)) log(`${id} may go to the other machine again: the job service knows its repository now`);
     }
     const heldRepos = new Set(); // a run held on a git fault in its own clone holds new starts in that repository only
     const dead = new Map(); // run id -> [ticket, why]: a run to go on that no plan will ever pick
