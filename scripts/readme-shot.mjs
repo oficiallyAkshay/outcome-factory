@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
+import { chromePath } from './chrome.mjs';
 const [,, out, waitMs] = process.argv;
-const ch = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['--headless=new','--remote-debugging-port=9333','--window-size=1440,900','--hide-scrollbars',`--user-data-dir=${process.cwd()}/prof`,'about:blank'], { stdio: 'ignore' });
+const ch = spawn(chromePath(), ['--headless=new','--remote-debugging-port=9333','--window-size=1440,900','--hide-scrollbars',`--user-data-dir=${process.cwd()}/prof`,'about:blank'], { stdio: 'ignore' });
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 await sleep(1500);
 const tabs = await (await fetch('http://127.0.0.1:9333/json')).json();

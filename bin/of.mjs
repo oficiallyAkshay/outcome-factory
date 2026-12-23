@@ -45,17 +45,22 @@ import { restartEngine, stopEngine } from '../src/restart.mjs';
 import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
 import { readMemory, formatMemory } from '../src/memory.mjs';
+import { reading, append as logMemory, mark as markMemory, readLog, logFile, windowMax, overheadMax, EVERY_MS as MEMORY_EVERY_MS } from '../src/memory-log.mjs';
+import { trialGuard, trialFile } from '../src/trial.mjs';
+import { runJobsTrial } from '../src/trial-jobs.mjs';
+import { cliAgent } from '../adapters/agent/cli.mjs';
 import { receiptText } from '../src/filing-door.mjs';
 import { auditProofs, auditLines, reachOf } from '../src/proof-check.mjs';
 import { runScenarios, scenarioLines } from '../src/proof-scenarios.mjs';
 import { installFilingHooks } from '../src/filing-hook.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
+import { noteRunnerFile } from '../src/caller.mjs';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
-  config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 // The one start guard for a controller (serve and tick): a probe of the claim, then the O_EXCL lock, which also catches an engine that is
@@ -85,6 +90,8 @@ async function bootOne(cfg) {
     guard: () => platform.busy(b.cfg.guard), // read on use: a reload changes the limits
     heatFile: () => (b.cfg.guard?.verdict === undefined ? verdictFiles() : b.cfg.guard.verdict), // the heat verdict; null turns the heat cap off
     mapStatus: (name, meaning) => adapters.tracker?.setStates?.(saveStatus(o.config, name, meaning)), // a status question's answer, saved as Settings > Statuses saves it
+    // The one shared job watcher, beside the database; it runs only while the trial switch `watcher` is on (ships off).
+    watcher: { dir: dirname(resolve(cfg.db)), on: () => trialGuard({ file: trialFile(cfg.db), root }).active('watcher') },
     remoteMeter: () => b.machine.remote(), // the other machine's meter, shared with GET /api/meters (remoteSlots.guard)
     awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
@@ -154,7 +161,7 @@ const servingApi = async (method, path, body) => {
   return answer;
 };
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof scenarios | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof scenarios | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -303,6 +310,7 @@ const commands = {
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const api = createApi(b.db, { token, meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
+      changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...b.hooks }, limits: b.cfg.apiLimits,
       updates: { status: () => updateStatus(), run: () => updateNow(), setAuto: on => (autoSwitch = on), notes: () => notesNow(), picture: (tag, name) => notePicture(tag, name), restart: () => restartOnce(VERSION) } });
@@ -416,10 +424,14 @@ const commands = {
     } } }, { db: b.db });
     copies();
     sched.interval(copies, 30_000).unref();
+    // The memory of each part with the number of running jobs, every 5 minutes (src/memory-log.mjs).
+    const memoryLog = () => { try { logMemory(logFile(b.cfg.db), reading(readMemory({ serve: process.pid }))); } catch (e) { console.error(`memory log: ${e.message}`); } };
+    sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
     sched.interval(() => watchTick(b.db, b.cfg.policy.recheck), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
     sched.interval(() => { try { faults.watch(b.db, b.cfg).catch(() => {}); } catch (e) { console.error(`fault watch: ${e.message}`); } }, 60_000).unref(); // loop, stuck run, idle engine
     sched.own(watchConfig(o.config, next => { // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
       const follow = !restartKeys(b.pinned, next, ['boot']).length;
+      noteRunnerFile(b.db, b.pinned?.adapters?.agent?.remoteSlots, next.adapters?.agent?.remoteSlots, m => console.log(new Date().toISOString(), m)); // a job runner setting the API did not write
       if (follow) { b.proc.config = pinConfig(o.config, next.text).path; b.pinned = next; if (b.setRepos?.(next.adapters?.repos)) filingHooks(next.adapters.repos); b.adapters.agent?.setRemote?.(next.adapters?.agent?.remoteSlots); b.adapters.tracker?.setStates?.(next.adapters?.tracker?.states); } // the repository list is live: the controller takes it with the pin
       const cfg = b.cfg = bootView(b.pinned, next);
       restartNeeded(b.db, restartKeys(b.booted, next)); // the board shows each key that waits for a restart
@@ -502,7 +514,7 @@ const commands = {
     }
     const left = r.cells.filter(c => !c.gone);
     console.log([r.closed ? 'the burst is closed; outcome-factory burst start starts it again' : 'no burst was open', `${r.cells.length - left.length} of ${r.cells.length} cell${r.cells.length === 1 ? '' : 's'} confirmed gone by Railway`,
-      ...left.map(c => `cell ${c.id} is NOT confirmed gone: it may still cost money; check the Railway project (the engine asks again on each tick)`)].join('\n'));
+      ...left.map(c => `cell ${c.id} is NOT confirmed gone: it may still cost money; check the Railway project (the engine asks again after a growing wait)`), ...(r.held ? [r.held] : [])].join('\n'));
     if (left.length) process.exitCode = 1;
   },
   schema([sub, ...files]) {
@@ -523,6 +535,29 @@ const commands = {
     if (!['start', 'stop', 'status', 'uninstall'].includes(action)) throw new Error(`unknown service action ${action}`);
     const r = await s[action]();
     console.log(action === 'status' ? JSON.stringify(r) : `service ${action}: done`);
+  },
+  // `trial check <change>` prints 1 or 0 alone; `trial check --unproved` prints how many changes are on without a valid record.
+  // `trial run jobs` runs one real job of each runbook with the board's denied servers left out, records the trial and lets the guard switch it on.
+  async trial([sub, change]) {
+    if (sub === 'run' && change === 'jobs') {
+      const cfg = loadConfig(o.config), g = trialGuard({ file: trialFile(cfg.db), root });
+      const agent = cliAgent({ ...(cfg.adapters?.agent ?? {}), repo: undefined, worktrees: undefined }, { scratch: join(dirname(resolve(cfg.db)), 'trial-scratch') });
+      const run = async kind => {
+        const r = await agent.run({ index: undefined, ticket: { id: `TRIAL-${kind}`, title: `Trial job: ${kind}`, body: 'This is a trial of a lighter job. Reply with one RESULT line saying done. Change nothing.' }, outputs: {}, step: { maxTurns: 3 } });
+        const bad = /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(r.text ?? '');
+        return { ok: !r.stream?.isError, servers: r.stream?.servers ?? [], missingTool: bad };
+      };
+      try {
+        const { record, on } = await runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
+        console.log(`${record.result}: ${record.kinds.join(', ')}; servers answered: ${record.servers.join(', ') || 'none'}${on ? '; on' : ''}`);
+        process.exitCode = record.result === 'passed' ? 0 : 1;
+      } catch (e) { console.error(e.message); process.exit(1); }
+      return;
+    }
+    if (sub !== 'check' || (!change && !o.unproved)) return commands.help();
+    const cfg = loadConfig(o.config);
+    const g = trialGuard({ file: trialFile(cfg.db), root });
+    try { console.log(String(o.unproved ? g.unproved() : g.check(change))); } catch (e) { console.error(e.message); process.exit(1); }
   },
   async runbook([sub]) {
     if (sub !== 'check') return commands.help();
@@ -564,6 +599,11 @@ const commands = {
     console.log(`the report of ${id} is queued`);
   },
   async memory() {
+    const file = logFile(loadConfig(o.config).db);
+    if (o.mark !== undefined) { markMemory(file, o.mark); return console.log('switch recorded'); }
+    if (o.window || o.overhead) {
+      try { return console.log(String((o.window ? windowMax : overheadMax)(readLog(file)))); } catch (e) { console.error(e.message); process.exitCode = 1; return; }
+    }
     const g = readMemory({ serve: (await running())?.pid });
     console.log(o.json ? JSON.stringify(g, null, 2) : formatMemory(g));
   },

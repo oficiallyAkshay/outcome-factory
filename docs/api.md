@@ -52,6 +52,13 @@ The engine adds the token to `index.html` as `<meta name="of-token">`. `EventSou
 Lists take `?limit=` (1 to 1000) and `?offset=` (0 or more). The body stays a plain array;
 the `x-total-count` header gives the count before paging. Without `limit`, tickets return at most 100 and runs 200.
 
+`GET /api/tickets?closed=short` gives each closed ticket (stage `done` or `stopped`) as a short row: `id`, `title`, `stage`, `intent`,
+`parent`, `line`, `created`, `opened`, `updated` and `short: true`. Every ticket stays in the list at the same place, so the count,
+the order and the pages do not change, and a reader still finds each blocker and counts each closed ticket. A short row has no text,
+lines, blockers, labels or reasons: `GET /api/tickets/:id` gives the whole ticket when it is opened. A closed ticket that a run works
+on now (its `now` is set) keeps its whole row. Use it for the first read of a large board: the text and lines of closed tickets are
+most of the list's bytes. Without `closed`, the list is the same as before; a value other than `short` answers `400`.
+
 ## Runs
 
 A run's `state` is `running`, `waiting`, `interrupted`, `cancelling`, `cancelled`, `superseded`, `done` or `failed`.
@@ -332,15 +339,15 @@ with, or null.
 A run carries `epoch`, which a takeover (a claim, or a move to running from another state) adds one to; a job renews its claim only at the epoch
 it started under, so a job that lost its run stops. A run that ends carries `end_reason`: `keep_open` (a review that wrote more work or asked, so
 its outcome stays open) or `withdrawn` (the run was taken back for other work), or null. A withdrawn run carries `withdrawn_by`, the rule
-that took it back: `heat` (the heat cap), `order` (work placed higher, or fewer slots), `pause`, `sign`, `blocker`, `outcome`, `waits` (its
+that took it back: `heat` (the heat cap of the machine it ran on), `order` (work placed higher, or fewer slots), `pause`, `sign`, `blocker`, `outcome`, `waits` (its
 agent waits on other tickets), `moved` (to another repository), `fix` (an engine fix it waits on), `parked`, `settled` (an old question
 closed), or the code of another hold; null on any other run and on a withdrawal from before the field. A step is written only while its run is open, and a done
 step is final (a trigger refuses any other write).
 
-When the engine takes a run back because the ticket now has an open blocker, the outcome above it is blocked, a stop sign holds it, or the
+When the engine takes a run back because the ticket now has an open blocker, the outcome above it is blocked, a stop sign holds it, its machine is hot, or the
 engine is paused, it writes a `stopped` entry on the ticket: `{ run, reason, on, outcome? }` with the time in `at`. `reason` is `blocker`
 (`on` lists the open blockers), `outcome` (`outcome` names the blocked outcome above it, `on` its blockers), `sign` (`on` holds the signed
-outcome's id) or `pause` (`on` is empty). Every ticket carries the latest one as `stopped` (`{ run, reason, on, outcome?, at }`) until its next
+outcome's id), `pause` (`on` is empty) or `heat` (`on` names the machine that is hot). Every ticket carries the latest one as `stopped` (`{ run, reason, on, outcome?, at }`) until its next
 run starts, else null, so the board shows it as stopped, not failed. A stop is no failure: the ticket is ready again, and nothing counts a
 retry or a failure. A run taken back only because other work ranks ahead, or that the tracker stopped, writes none.
 
@@ -480,7 +487,10 @@ an added credential, a private word; removed lines never stop it); before it wri
 request title or body, a comment or a ticket's text it screens that text for private words. A private word is never
 asked about: a pull request, a release, a comment and a new ticket for a public place get the generic phrase in its
 place, and a push or a branch name goes back to the build with each file, commit field and word, up to 3 times in a
-run; after the third the engine files a fix ticket in the ticket's outcome and the ticket waits on it. A stop with a
+run; after the third the engine files a fix ticket in the ticket's outcome and the ticket waits on it. A word only in the
+author or committer of the branch's own commits is cleared by the engine: it sets them to its own identity, with every file
+unchanged, and pushes with a lease; no build runs and no question opens. A send-back for a hit in a commit the branch holds
+runs on the engine machine, since only a rewrite of the branch clears it. A stop with a
 private word and another rule clears the word first and then asks about the other rule alone. An open question that
 only private words raised is closed at engine start, and its ticket runs again. The question names the rule. `Send them` lets those exact lines through, on this run and later
 ones; a changed line asks again. `Stop` ends the step as `refused` with the reason. Settings, in the config's
@@ -525,10 +535,12 @@ agent, and one with fewer than 2 described choices is sent back once. The agent 
 with it. An agent whose ticket says no repository change ends its RESULT with `"noChange": true`: no push and no pull
 request follow, and a branch that holds commits is never pushed.
 
-A build whose change can be seen (it says `"seen": true`, or its branch changes a page, view or style file) ends a done with
+A build whose change can be seen (it says `"seen": true`, or its branch changes a page or style file, a file in a folder of
+views, or a Swift file that holds a view or a window; a tool or a data reader in Swift draws nothing) ends a done with
 `"images"` (screenshots of the built app, the audit's picture check) and, when the ticket or an outcome above it has a `Mock:`
-line, `"mock"` (one line per difference, or `["matches"]`). A done without them is sent back once; then the run fails as
-blocked. The screenshots go on the ticket and in the pull request body, never into the repository.
+line, `"mock"` (one line per difference, or `["matches"]`). A done without them is sent back once, naming the files that made
+it ask; then the run fails as blocked. When no changed file draws, the build may answer `"seen": false` with `"seenWhy"` (one
+line of reason): the engine keeps the reason on the ticket. On a branch that changes a view it is refused. The screenshots go on the ticket and in the pull request body, never into the repository.
 
 An outcome review's line about something seen (a `Mock:` row under it, `"seen": true` on its entry, or a line that names a
 screen part when the outcome has a mock) gives `"screens"`: one reading for each state of the mock, `{state, image, card:
@@ -643,6 +655,13 @@ The explain, lane and order that the ticket list adds depend on other tickets, s
 followed by a `board` signal: reload the ticket list on it. So is an `entry` message of kind `question`, `answer` or `finding` (they set a ticket's explain and the hold of every ticket of a repository). A line that a re-read removed sends no message; the `board`
 signal covers it. A `step` message sends no `board` signal and no `ticket` message: a client that shows a ticket's `now`
 updates it from the `step` messages of `now.run` (each carries `label`), and reads `now` again on the next ticket list.
+With the `changes` memory change on (it ships off and turns on only with a passed trial: `outcome-factory trial check changes`), no
+change sends `board`. The engine holds the rows it last sent, as the full ticket list gives them, and after each change (a ticket, run,
+outcome, line or entry, a lane setting or a config reload) it sends a `ticket` message for each row that moved: the ticket the change
+touched and each other ticket whose lane, explain, order or lines it moved. The read of the stored marks every 10 seconds sends the
+rows a clock time moved (a capacity wait that ended, a look that fell due). A window that holds the full list and applies each `ticket`
+message holds the full list. A row the list no longer has sends `board`. A reconnect that missed a change, a number from before a
+restart, and the moment the change turns on send `reset`: read the whole list again.
 Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
 config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload
 `/api/config`, `/api/lanes` and `/api/stats` on `config`. It is not replayed after a gap; a client that reconnects reloads them.
@@ -670,6 +689,13 @@ writes the lane's config key; the scheduler and the `slots` of `/api/stats` use 
 the live lanes that add up to more than `cap` are not refused: higher-ranked work goes first. A lane with `0` slots starts
 nothing until it has a slot again.
 
+`GET /api/lanes` and `GET /api/cells` also give `heat`: `machines`, the machines that are hot now (`this machine`, or the other
+machine by the `name` its meter gives, else `the other machine`), and `slots`, `{ local, remote? }`, each `{ settings, total }`: the
+Settings slots of that machine and the slots it may fill now. A machine's hot or cool reading limits only its own slots: the
+engine machine's verdict file cuts the local slots, and the other machine's meter (its `thermal`) cuts the remote slots, beside
+its load guard; with no reading of it only the load guard applies. Each cut is 1 at a time, down to 1, and each rise 1 after a
+cool spell. A Railway cell has no heat rule. `heat.total` of `GET /api/stats` is the Settings total less what heat cut from each machine.
+
 `GET /api/cells` gives the cells that runs take as two lists, `local` and `remote`. A cell is `null` when it is free; else it
 holds its `run`, `ticket`, `title`, `repo`, `lane` and the `step` that runs now. Without remote slots (`adapters.agent.remoteSlots`)
 `remote` is empty and `local` has one cell for each slot. `remoteDownUntil` is set while no run is placed on the other machine,
@@ -680,9 +706,18 @@ none, however many runs it held. A finished step there closes it, and the stream
 `remoteHeldFor` is `"load"` while no new run is placed there because its last meter is past
 `adapters.agent.remoteSlots.guard`; runs already there go on. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
 `state`), or `null` when none is open, `burstCells` is the third row (each Railway cell that is `up` or `starting`, with its `run` or
-`null` when free), and `limits` gives the cell limit of each source now (`remote`, `burst`) and `maxCells`. `PUT /api/cells/limits` with
+`null` when free), `burstHeldUntil` and `burstHeldReason` are set while Railway limits the engine's calls (no Railway call goes before that time), and `limits` gives the cell limit of each source now (`remote`, `burst`) and `maxCells`. `PUT /api/cells/limits` with
 `{ "remote": 6, "burst": 2 }` (either alone, a whole number of 0 or more; `null` goes back to the settings) sets each limit on its own,
 with no restart, and answers with the cells; a burst limit over `maxCells` answers 400.
+
+A build session may not change the live limits: `PUT /api/cells/limits`, `PUT /api/config/slots`, `PUT /api/lanes` and the
+`slots` of `POST /api/lanes/:id` answer 403 (`build_session`) with the reason when the call comes from one, and write nothing. The
+engine gives each agent session it starts `OF_RUN=<run id>`; a call is a build session's when it sends the `x-of-run` header, or
+when the local process at the other end of its connection has `OF_RUN` in its environment (read with `lsof` and `ps`, or `/proc`
+on Linux; a machine that cannot tell accepts the call). An outage trial runs on a second engine with its own database, port and
+settings. `GET /api/config` lists the last 20 changes of the cell limits and the job runner setting (`adapters.agent.remoteSlots`)
+in `runnerChanges`, newest first: each `{ at, what, by, from, to }`, `by` being `the API`, `the settings file` or
+`build session <run>`, and a refused one with `refused: true`. Each change is also a line in the engine log.
 
 `POST /api/burst/stop` is the owner's off switch for a burst ([burst](reference/burst.md)): the open burst closes and every Railway cell
 stops now, a busy one too. It answers `{ closed, cells: [{ id, gone }] }`; `gone` is false for a cell Railway did not confirm gone.

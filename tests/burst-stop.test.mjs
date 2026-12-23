@@ -1,5 +1,5 @@
 // The stop rules of the burst cells (adapters/agent/railway.mjs), checked on each tick: idle cells, endsAt, the cost cap, a cell
-// Railway does not confirm gone, and a cell that dies with a run. Cells are on demand, and never more than maxCells at once.
+// Railway does not confirm gone (asked again after a growing wait), and a cell that dies with a run. Cells are on demand, and never more than maxCells at once.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { railwayCells } from '../adapters/agent/railway.mjs';
@@ -105,15 +105,17 @@ test('a cell Railway does not confirm gone raises one alarm', async () => {
     w.tick(6 * MIN);
     await p.tick(w.db, w.burst);
     await p.tick(w.db, w.burst);
-    await p.tick(w.db, w.burst);
+    assert.equal(s.ops('cellStop'), 1, 'not asked again on the next tick: it waits 1 minute first');
+    for (let i = 0; i < 4; i++) { w.tick(MIN); await p.tick(w.db, w.burst); }
+    assert.equal(s.ops('cellStop'), 3, 'asked again after 1, then 2 minutes: the wait grows');
     const alarms = w.db.alarms().filter(a => a.key.startsWith('burst:leak:'));
     assert.equal(alarms.length, 1);
     assert.equal(alarms[0].count, 1, 'one alarm, not one a tick');
     assert.match(alarms[0].text, /did not confirm that the burst cell svc-1 is gone/);
-    assert.ok(s.ops('cellStop') >= 3, 'the stop is asked again on each tick');
     // A leaked cell counts against maxCells and is never a slot.
     assert.equal(burstCells(w.db)[0].state, 'leaked');
     s.keep = false;
+    w.tick(4 * MIN);
     await p.tick(w.db, w.burst);
     assert.deepEqual(burstCells(w.db), []);
     assert.equal(w.db.alarms().filter(a => a.key.startsWith('burst:leak:')).length, 0, 'gone at last: the alarm clears');
@@ -128,6 +130,7 @@ test('a cell that dies with a run puts the run back in the queue', async () => {
     busy(w.db, 'B1#1', 'B1');
     const dead = w.db.kv(`${PLACE}B1#1`).slice('burst:'.length);
     s.services.get(dead).status = 'CRASHED';
+    w.tick(MIN); // an up cell's health is read once a minute
     await p.tick(w.db, w.burst);
     assert.equal(w.db.kv(`${PLACE}B1#1`), null, 'the run lost its place');
     assert.ok(!burstCells(w.db).some(c => c.id === dead), 'the dead cell is removed and never used again');

@@ -202,13 +202,14 @@ test('a run on a burst cell is not withdrawn when work of an earlier outcome ran
   db.upsertTicket({ id: 'K', source: 'local', title: 'Outcome K', job: 'review', intent: 'open', blockers: [], labels: ['stream:side'] });
   db.upsertTicket({ id: 'K1', source: 'local', title: 'K1', job: 'build', intent: 'open', parent: 'K', outcome: 'K', blockers: [], repo: 'priv' });
   const placed = () => db.runsIn('running').map(r => `${r.ticket} ${db.kv(`${PLACE}${r.id}`) ?? 'local'}`).sort();
+  writeFileSync(file, 'cool\n'); // cool first: both local slots fill (the hot verdict cuts this machine's own slots, 2 to 1)
   for (let i = 0; i < 5; i++) await c.tick();
   assert.deepEqual(placed(), ['K1 burst:svc-9', 'T1 local', 'T2 local']);
   assert.deepEqual(db.runsIn('cancelling', 'cancelled').map(r => `${r.ticket} ${r.withdrawn_by}`), [], 'none withdrawn');
   // The Mac gets hotter: the cap drops to 1, and a run here stops for it, never the run on the cell.
   say(file);
   await c.tick();
-  assert.equal(db.heat()?.total, 1);
+  assert.equal(db.heat()?.slots.local.total, 1);
   assert.deepEqual(placed(), ['K1 burst:svc-9', 'T1 local']);
   assert.deepEqual(db.runsIn('cancelling', 'cancelled').map(r => `${r.ticket} ${r.withdrawn_by}`), ['T2 heat']);
 });

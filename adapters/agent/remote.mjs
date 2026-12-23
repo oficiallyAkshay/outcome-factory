@@ -19,6 +19,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { mask } from '../../src/secrets.mjs';
+import { watchRemote } from '../group-track.mjs';
 import { REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 
@@ -39,6 +40,21 @@ const LIMIT_HIT = /(?:^|[:\]] ?)timed out(?:;|$)/i;
 // The job runner's report of the lane it picked ("[name] lane=remote account=service model=default cost=not reported"): no reason.
 // It comes first, so it took the card's whole reason line (live, 2026-12-22); it is left out of the reason when another line follows.
 const LANE_LINE = /^(?:\[[^\]\s]+\] )?lane=\S+ account=\S+ model=\S+ cost=/;
+// A warning of the Node runtime ("(node:123) [CODE] Warning: ...", and its "(Use `node --trace-warnings ...`" hint) is never the job
+// runner's reason: it came first and took the card's line and the alarm's (live, 2026-12-23).
+const NODE_WARNING = /^\(node:\d+\) |^\(Use `node --trace-warnings/;
+// A job runner with no lane names each lane it tried, the job service there last ("lane=none reason=credit: ...; pool: ...; remote
+// service: unavailable (the job service is unreachable (ECONNREFUSED))"): that part is why the other machine took no job, so it
+// comes first, inside the card's 120 characters (live, 2026-12-23: the card showed only the lanes before it).
+// A runner with no remote service part names the job service in its last lane ("...; pool: a --repo job runs only through the job
+// service, which this machine does not reach"): that lane comes first instead (a copy engine with a closed address, 2026-12-22).
+const SERVICE_PART = /(?:reason=|;\s*)remote service: (.+)$/, LAST_LANE = /;\s*([^;]+)$/;
+const serviceFirst = l => {
+  const m = SERVICE_PART.exec(l) ?? (/lane=none reason=/.test(l) ? LAST_LANE.exec(l) : null);
+  if (!m) return l;
+  const head = l.slice(0, m.index + (m[0].startsWith('reason=') ? 'reason='.length : 0)).replace(/[;\s]+$/, '');
+  return `${m[1].replace(/^unavailable \((.*)\)$/, '$1')}; ${head}`;
+};
 // Exit 5: no answer came after the request left, so the job may run there. The job runner keeps that answer for 24 hours and gives
 // it again, sending nothing, to the same request (live, 2026-12-22: "an identical request settled"), so the same step there cannot run.
 export const SETTLED = 5;
@@ -53,7 +69,7 @@ const finite = v => typeof v === 'number' && Number.isFinite(v);
 // The settings as the engine uses them, or null when remote slots are off (none, or 0 slots).
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots > 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard) };
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard) };
 }
 
 // The live step lines (--steps): on by default, as the load guard is, for every job runner but poolshark, which does not take the
@@ -140,6 +156,9 @@ export const PUSH_WORK = branch => `git fetch origin ${branch} && git rebase ori
 export const remoteNote = (branch, minutes = 0) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`${PUSH_WORK(branch)}\` before you write the RESULT line: work that is not pushed is lost. The branch may have moved while you worked: that command puts your commits on top of it. Never force a push and never drop a commit the branch holds. When the rebase conflicts, run \`git rebase --abort\` and end with status "failed" and "conflict": the conflicting files, the branch and both commits (yours and the branch's). A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${limitNote(branch, minutes)}${needsHere}\n${picturesNote(branch)}`;
 
 // The same for a run with no repository of its own: it works there in a checkout of the home repository and pushes nothing.
+// What a build reads when the engine sends its step there again: its earlier job ended done with no "commit" field and the branch
+// did not move, so the engine cannot tell a build with nothing to add from one whose work never left that machine (./cli.mjs farHeld).
+export const commitNote = branch => `\nAn earlier job of this step ended done with no "commit" field in its RESULT line, and the branch ${branch} holds no new commit. The checkout of that job is gone: what it did not push is lost. Look at the branch as it is now. Do only what the ticket still lacks there, then commit and push it. End with "commit" in your RESULT line: the full id of your last commit, or null when the branch already holds all the work and you made no commit.`;
 export const homeNote = () => `\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there. Your answer is the text you write, ending with the RESULT line.${needsHere}\n${NO_PICTURES}`;
 
 // ---- Pictures --------------------------------------------------------------------------------------------------------------
@@ -212,6 +231,22 @@ export function remoteCall(o) {
     return remoteCall(o);
   });
 }
+// Is the job still there? Asks the job service through the command (`status <id>`): queued or running is yes; any other answer, a
+// command that does not know `status` and one that does not answer in 30 seconds are no, so the step may go there again.
+export function jobThere({ cmd, id, cwd, env = process.env, spawner = spawn, waitMs = 30_000 }) {
+  return new Promise(resolve => {
+    let out = '', timer;
+    const end = v => { clearTimeout(timer); resolve(v); };
+    try {
+      const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
+      const c = spawner(cmd[0], [...cmd.slice(1), 'status', id], { ...(cwd && { cwd }), env: clean, stdio: ['ignore', 'pipe', 'ignore'] });
+      timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(false); }, waitMs);
+      c.stdout.on('data', d => { out += d; });
+      c.on('error', () => end(false));
+      c.on('close', code => end(code === 0 && /\b(?:queued|running)\b/i.test(out)));
+    } catch { end(false); }
+  });
+}
 const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller']]); // flag: the call's field that adds it
 const DROPPED = new Map(); // the command line: the OPTIONAL flags it refused
 const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\w-]*)/i;
@@ -227,8 +262,8 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
     // Not the job's tag: the job's end must not kill the command before the guard has cancelled the job there.
     const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
     const dir = mkdtempSync(join(tmpdir(), 'of-remote-')), idFile = join(dir, 'job');
-    let child, guard, out = '', err = '', id = null, settled = false, timer;
-    const tidy = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); try { guard?.kill('SIGKILL'); } catch {} rmSync(dir, { recursive: true, force: true }); };
+    let child, guard, unwatch, out = '', err = '', id = null, settled = false, timer;
+    const tidy = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); try { guard?.kill('SIGKILL'); } catch {} unwatch?.(); rmSync(dir, { recursive: true, force: true }); };
     const settle = (fn, v) => { if (settled) return; settled = true; tidy(); fn(v); };
     const cancel = () => {
       try { process.kill(-child.pid, 'SIGKILL'); } catch {}
@@ -240,12 +275,15 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
     try { child = spawner(cmd[0], args, { ...(cwd && { cwd }), env: clean, stdio: ['pipe', 'pipe', 'pipe'], detached: true }); }
     catch (e) { return settle(reject, Object.assign(new Error(`the remote command did not start: ${e.message ?? e}`), { remoteDown: true })); }
     child.on('error', e => settle(reject, Object.assign(new Error(`the remote command did not start: ${e.message ?? e}`), { remoteDown: true })));
-    if (child.pid) {
+    // The shared watcher, when the job reaches it, takes the guard's part; else, or once it is lost, the step starts its own guard.
+    const ownGuard = () => {
+      if (settled) return;
       try {
         guard = spawner(process.execPath, ['-e', GUARD, String(process.pid), String(child.pid), idFile, ...cmd], { env: clean, stdio: 'ignore', detached: true });
         guard.on('error', () => {}); guard.unref();
       } catch {}
-    }
+    };
+    if (child.pid) { unwatch = watchRemote(child.pid, idFile, cmd, ownGuard); if (!unwatch) ownGuard(); }
     signal?.addEventListener('abort', onAbort, { once: true });
     timer = setTimeout(() => stop(Object.assign(new Error(`${cmd[0]} gave no answer ${Math.round((minutes * 60_000 + grace) / 60_000)} minutes after the step began`), { timedOut: true, kind: 'transient', remote: true })), Math.min(minutes * 60_000 + grace, 2 ** 31 - 1));
     child.stdout.on('data', d => { out += d; if (out.length > 2 * KEEP) out = out.slice(-KEEP); });
@@ -264,7 +302,7 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
     });
     child.on('close', code => {
       // The reason is the command's first line (a call it does not accept) or its last (no room): both are kept.
-      const lines = err.trim().split('\n').map(l => l.trim()).filter(l => l && !JOB_LINE.test(l) && !(steps && STEP_LINE.test(l)));
+      const lines = err.trim().split('\n').map(l => l.trim()).filter(l => l && !NODE_WARNING.test(l) && !JOB_LINE.test(l) && !(steps && STEP_LINE.test(l))).map(serviceFirst);
       const told = lines.some(l => !LANE_LINE.test(l)) ? lines.filter(l => !LANE_LINE.test(l)) : lines;
       const said = [...new Set([told[0], told.at(-1)].filter(Boolean))].join(' | ').slice(0, 600);
       if (code === 0) return settle(resolve, out);
@@ -274,13 +312,13 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
       // first: the repository and where the step goes come before it.
       if (rejected) return settle(reject, Object.assign(new Error(`the other machine took no job for the repository ${repo}, so the step runs on this machine: ${rejected}`), { remoteDown: true, reason: rejected, refused: `${repo}: ${rejected}` }));
       // Exit 2: the command does not accept this call (a brief it refuses): the same call is refused again, so it is not tried again.
-      if (NOT_TAKEN.has(code)) return settle(reject, Object.assign(new Error(`the other machine took no job: ${said || 'no reason given'}`), { remoteDown: true, reason: said || 'no reason given', ...(code === 2 && { refused: said || 'the command does not accept the call' }) }));
+      if (NOT_TAKEN.has(code)) return settle(reject, Object.assign(new Error(`the other machine took no job, so it runs here: ${said || 'no reason given'}`), { remoteDown: true, reason: said || 'no reason given', ...(code === 2 && { refused: said || 'the command does not accept the call' }) }));
       // Every failure of a job there is marked remote, whatever its exit code or words: it holds this ticket alone, never every new
       // run as a fault of this machine would (src/controller.mjs). A refused push is told apart: its fault is the ticket's branch.
       const refused = PUSH_REFUSED.test(err) || PUSH_REFUSED.test(out.slice(-4000));
       // A job the service stopped at its limit is told apart too: the next try runs on this machine (./cli.mjs).
       const limitHit = code === 1 && !refused && told.some(l => LIMIT_HIT.test(l));
-      settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, out: out.slice(-2000), err: err.slice(-2000), kind: 'transient', remote: true, ...(refused && { pushRefused: true }), ...(limitHit && { limitHit: true, minutes }), ...(code === SETTLED && { settled: true }) }));
+      settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, reason: said || out.slice(-600), out: out.slice(-2000), err: err.slice(-2000), kind: 'transient', remote: true, ...(refused && { pushRefused: true }), ...(limitHit && { limitHit: true, minutes }), ...(code === SETTLED && { settled: true, ...(id && { jobId: id }) }) }));
     });
     child.stdin.on('error', () => {});
     child.stdin.end(prompt ?? '');

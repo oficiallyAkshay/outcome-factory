@@ -431,6 +431,11 @@ const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']);
 // L.off: the tickets whose run is on a burst cell (src/place.mjs onCells). Such a run is on Railway: it holds a slot of its lane and
 // none of the machine total, in the start plan and in the withdraw plan alike. L.extra: the burst cells a new run may still take.
 // A pick made once the total is full takes one of them and is marked `over`: it may start only on a burst cell.
+// L.seat: the free places of this pass (src/place.mjs seats). A ticket that waits to start is asked for a place before it takes
+// a slot; with none it is passed over (`passed`: true when it may go to the other machine, false when it runs only here), it uses
+// no slot, and the next ticket that has a place is picked. The order among the tickets that can start stays as it is. The
+// withdraw plan passes over the same tickets, so a build that started past one is not stopped for it: there only a ticket
+// that cannot go to the other machine is asked, and every other ready ticket competes for the total as before.
 function planState(db, L, { fresh = false, resuming = new Set(), alone = false, held = new Set() } = {}) {
   const working = workingRuns(db);
   // A withdrawn run holds its slot in the start plan until its job has ended (cancelling): its slot given at once ran two jobs in a
@@ -463,16 +468,18 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   const off = L.off ?? new Set();
   let room = shared ? L.total - Object.values(off.size ? usage(db, L, B, running.filter(r => !off.has(r.ticket))) : used).reduce((n, x) => n + x, 0) : Infinity;
   let extra = shared ? L.extra ?? 0 : 0;
-  const picks = [], taken = new Set();
+  const picks = [], taken = new Set(), passed = new Map(), seat = L.seat;
   // An Urgent ticket takes a free slot of its lane in the first pass, before any lane's minimum.
   for (const below of [(at, t) => used[at] < (urgent.has(t.id) ? cap[at] : Math.min(min[at], cap[at])), at => used[at] < cap[at]]) for (const t of ready) {
     const at = B.route(t);
     const away = off.has(t.id), over = !away && room <= 0;
-    if ((over && extra <= 0) || taken.has(t.id) || !below(at, t)) continue;
+    if ((over && extra <= 0) || taken.has(t.id) || passed.has(t.id) || !below(at, t)) continue;
+    const where = seat && !away && !inc.has(t.id) && !(fresh && seat.far(t)) ? seat(t, over) : 'any';
+    if (!where) { passed.set(t.id, !!seat.far(t)); continue; }
     picks.push({ ticket: t, lane: at, ...(over && { over }) }); used[at]++; taken.add(t.id);
-    if (over) extra--; else if (!away) room--;
+    if (over) extra--; else if (!away && where !== 'burst') room--; // a burst cell is on Railway: it takes no slot of the total
   }
-  return { picks, ready, B, cap };
+  return { picks, ready, B, cap, passed };
 }
 
 const nth = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
@@ -500,8 +507,10 @@ function waitWhy(db, t) {
     }
     if (u?.kind === 'time') {
       if (o.kind === 'retry') return `runs its step again after a fault with no cause found (try ${o.retry}): ${words}`;
-      if (o.kind === 'transient') return `waits out a fault, then tries again: ${words}`;
+      // A fault that sends the step on at once (its retry time has come) waits for a cell, not for the fault (live, 2026-12-22).
+      if (o.kind === 'transient') return u.at <= db.now() ? `tries again when a cell is free: ${words}` : `waits out a fault, then tries again: ${words}`;
       if (o.failure) return `runs its step again at ${clockOf(u.at)} after a failure: ${words}`;
+      if (o.look) return `looks again at ${clockOf(u.at)} at what still runs${o.look.reason ? `: ${o.look.reason.slice(0, 120)}` : ''}`;
       return `waits until ${clockOf(u.at)} at step ${step.id}`;
     }
     return `waits at step ${step.id}`;
@@ -536,12 +545,16 @@ function repoFaults(db) {
   return out;
 }
 
-export function explainer(db, L, { paused = false, all = null } = {}) {
+// The machines a heat cap names (src/controller.mjs checkHeat), with their verb: 'this machine is', 'this machine and box-2 are'.
+export const hotNames = heat => { const m = heat?.machines?.length ? heat.machines : ['this machine']; return `${m.join(' and ')} ${m.length > 1 ? 'are' : 'is'}`; };
+
+// seat: gives the free places of the start plan (src/place.mjs seats), asked once and only when a reason needs the plan.
+export function explainer(db, L, { paused = false, all = null, seat = null } = {}) {
   let s, byId, hc, queue, faults;
   // The heat cap lowers the machine total as the controller's start plan does (src/controller.mjs heated): the card counts the same slots.
   const heat = db.heat(), hot = heat && heat.total < (L.total ?? Infinity);
   if (hot) L = { ...L, total: heat.total };
-  const state = () => (s ??= planState(db, inMode(L, 'live')));
+  const state = () => (s ??= planState(db, { ...inMode(L, 'live'), ...(seat && { seat: seat() }) }));
   const holds = () => (hc ??= holdContext(db, all ?? db.tickets())); // one read of the board for every ticket this explainer explains
   // The start plan it explains by: what schedule() picks when starts are not paused.
   return Object.assign(t => {
@@ -574,10 +587,12 @@ export function explainer(db, L, { paused = false, all = null } = {}) {
     const fault = (faults ??= repoFaults(db)).get(t.repo ?? '');
     if (fault && fault !== t.id) return `waits: ${fault} met a git fault in the ${t.repo || 'default'} clone, so no new run starts in that repository until it clears`;
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}${note}`;
+    // Passed over for a place (planState, L.seat): its turn came and no cell of a kind it may take was free.
+    if (st.passed.has(t.id)) return `${st.passed.get(t.id) ? 'waits for a free slot on this machine or the other one' : 'waits for a free local slot: it cannot go to the other machine now'}${note}`;
     // Each ready ticket's place in its lane's line, counted once for every ticket this explainer explains.
     if (!queue) { queue = { at: new Map(), size: new Map() }; for (const x of st.ready) { const l = st.B.route(x); queue.size.set(l, (queue.size.get(l) ?? 0) + 1); queue.at.set(x.id, queue.size.get(l)); } }
     const slots = Math.min(st.cap[at], L.total ?? Infinity);
-    return `${nth(queue.at.get(t.id) ?? (queue.size.get(at) ?? 0) + 1)} in ${at}, ${plural(slots, 'slot')}${hot && slots < st.cap[at] ? ' while the Mac is hot' : ''}${note}`;
+    return `${nth(queue.at.get(t.id) ?? (queue.size.get(at) ?? 0) + 1)} in ${at}, ${plural(slots, 'slot')}${hot && slots < st.cap[at] ? ` while ${hotNames(heat)} hot` : ''}${note}`;
   }, { picks: () => state().picks });
 }
 

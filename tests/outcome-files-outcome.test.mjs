@@ -136,14 +136,14 @@ test('a "files" verdict with no files fails the review step', async () => {
 const RB = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
 const run = (db, out) => runJob(db, { run: 'C-2#1', runbook: RB, ticket: db.ticket('C-2'), adapters: { agent: { run: async () => out }, tracker: local({ db }) }, code: { report: () => 'ok' }, rules: {} });
 
-test('a fresh audit that lists findings in the "for the owner to pick:" text opens the pick question on its own, with no role record', async () => {
+test('findings listed in the words of a result open no pick question, with no role record', async () => {
   const { db } = world();
   db.upsertTicket({ id: 'C-2', source: 'test', labels: [] });
   assert.deepEqual(db.ticket('C-2').labels, []);
   db.startRun({ id: 'C-2#1', ticket: 'C-2', job: 'build' });
   const res = await run(db, { status: 'done', result: 'Audit. Two findings for the owner to pick: (1) a-leak: a key leaked. (2) b-port: a port is open.' });
-  assert.equal(res.state, 'waiting');
-  assert.deepEqual(db.openQuestion('C-2').body.choices.map(c => c.label), ['A key leaked', 'A port is open', 'None of these', 'Something else']);
+  assert.equal(res.state, 'done');
+  assert.equal(db.openQuestion('C-2'), null);
 });
 
 test('a fresh audit that returns a findings list on the audit runbook opens the pick question with no role', async () => {

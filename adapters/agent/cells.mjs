@@ -102,8 +102,10 @@ export function farUp(db) {
 // runs here, ./cli.mjs), and a burst cell is not that machine: none of them counts.
 // The hold is one of farHold's, with the same alarm: a machine that does not answer at all comes here (the job runner reads a
 // connection that timed out as a job that may have started, exit 5), not to farLost.
+export const REPLAYED = /an identical request settled/i;
 export function farFailed(db, runId, e, downSec, branch = null) {
-  if (!e?.remote || e.pushRefused || e.limitHit || String(placeOf(db, runId) ?? '').startsWith('burst:')) return;
+  // An answer the job runner gave again from its store (the same request, sent again) says nothing of the machine or the link.
+  if (!e?.remote || e.pushRefused || e.limitHit || REPLAYED.test(String(e.message ?? '')) || String(placeOf(db, runId) ?? '').startsWith('burst:')) return;
   const words = (branch ? String(e.message ?? e).split(branch).join('') : String(e.message ?? e)).replace(/\b[0-9a-f]{7,64}\b|\d+/gi, '#').slice(0, 300);
   const was = (() => { try { return JSON.parse(db.kv(FAILS) ?? 'null'); } catch { return null; } })();
   const n = was?.words === words ? was.n + 1 : 1;

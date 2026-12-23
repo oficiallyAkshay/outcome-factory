@@ -13,7 +13,8 @@ import { githubIssues } from '../adapters/tracker/github-issues.mjs';
 import { jira } from '../adapters/tracker/jira.mjs';
 import { github, visibilities, lender } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
-import { privateWords, screenText, screenDiff, refusal, generalize } from './screen.mjs';
+import { privateWords, screenText, screenDiff, refusal, generalize, identityHits } from './screen.mjs';
+import { BOARD_NAME, BOARD_EMAIL } from '../adapters/agent/worktree.mjs';
 import { mask, opReader } from './secrets.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { runTree } from '../adapters/exec.mjs';
@@ -81,7 +82,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     github: github({ ...(a.github ?? {}), ...where, limits: lim }),
     // adapters.agent.burst is checked here, at start: a bad value stops the start and names its field (src/burst.mjs).
     // With burst.railway, the burst's cells are Railway instances (adapters/agent/railway.mjs); the token is read from the vault.
-    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree }), log: t => console.log(t) }) }),
+    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree }), paceMs: 30_000, log: t => console.log(t) }) }),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow })) : null,
     githubFor: a.repos ? (t => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow }); }) : null,
@@ -222,6 +223,19 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
     async push(go, a) {
       let stops;
       ({ a, stops } = await stopsOf(g, a, () => g.tip?.(a)));
+      // A private word only in the author or committer of the branch's own commits (a build on another machine committed under
+      // that machine's identity) is the engine's to clear: it sets those to its own identity, every file unchanged, and the push
+      // below replaces the remote branch under its lease. No build and no question (live, 2026-12-22: three tickets were sent
+      // back to amend on a machine that refuses every force push, one of them seven times). Tried once a push: what still stops
+      // is gated as before.
+      const who = db && a.ticket && g.reauthor ? identityHits(stops) : null;
+      if (who) {
+        const from = a.commit, to = await g.reauthor({ ...a, fields: who, name: BOARD_NAME, email: BOARD_EMAIL });
+        if (to !== from) {
+          ({ a, stops } = await stopsOf(g, a, async () => to));
+          db.addEntry({ ticket: a.ticket, kind: 'note', key: `reauthored:${a.ticket}:${to}`, body: { text: `The engine set the private author or committer of ${Object.keys(who).length} commit(s) of ${a.branch} to its own identity, with every file unchanged: ${from} became ${to}.` } });
+        }
+      }
       gate(a.ticket, stops);
       const pushed = await go(a);
       // screen.status: a commit status posted on the pushed head once the screen passed it (a repository rule may require it, such as

@@ -136,6 +136,20 @@ export function refusalLines(stops = [], { tip, upstream } = {}) {
   return out;
 }
 
+// The commits of a stop whose only hits are a private word in a commit's author or committer: { <commit id>: Set of 'author' and
+// 'committer' }. Null when anything else stops too (a message, a file, the branch name, another rule): then the change itself must
+// change, which is the build's work. The engine clears these alone, with every file as it is (src/engine.mjs screened, push).
+export function identityHits(stops = []) {
+  const lines = stops.flatMap(s => s.lines.map(l => ({ ...l, rule: s.rule })));
+  if (!lines.length || !lines.every(l => l.rule === 'private-words' && l.commit && ['(commit author)', '(commit committer)'].includes(l.path))) return null;
+  const out = {};
+  for (const l of lines) (out[l.commit] ??= new Set()).add(FIELD[l.path]);
+  return out;
+}
+// Is a hit in a commit the branch already holds? A push sends every commit, so only a rewrite of the branch (an amend, a squash)
+// clears it, and that needs a force push: the build that does it runs on the engine machine (src/runner.mjs redo, rewrites).
+export const inCommit = (stops = []) => stops.some(s => s.lines.some(l => l.commit));
+
 // The words of the list that a text holds, as written in the text (the owner wants the question to name them, 2026-12-09).
 export const found = (words, s) => [...new Set(words.flatMap(w => { const g = new RegExp(w.source, w.flags.includes('g') ? w.flags : `${w.flags}g`); return [...String(s).matchAll(g)].map(m => m[0]); }))].slice(0, 5);
 

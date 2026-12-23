@@ -257,3 +257,31 @@ test('a proof that met once, or an event proof, is not red for misses in a row',
   db.addCheckIns('G', 1, [3, 1, 1, 1].map((value, i) => ({ value, made: T0 - (4 - i) * HOUR })));
   assert.deepEqual(redOf(db, 'G', new Map([[1, { value: 1 }]])), [], 'a proof that met once is red only when it broke');
 });
+
+const REPOS = ['api-core', 'web-app', 'docs-site'];
+const RED = [{ line: 1, state: 'unread', reason: 'the desk answered 503', source: 'desk GET /api/reads' }];
+const pick = repo => ({ why: [{ line: 1, pick: 'work', reason: 'gone', ticket: { title: 'Bring back the reads route', body: 'api-core, web-app and docs-site all mention it.\n\nDone when:\n- GET /api/reads answers', ...(repo ? { repo } : {}) } }] });
+
+test('work: a ticket whose text names three repositories is filed with the repository the answer gives, and nothing is asked', async () => {
+  const w = world({ read1: down, why: () => [] });
+  await w.pass();
+  const r = await explainRed(w.db, 'G#repo', w.db.ticket('G'), { count: { red: RED, repos: REPOS }, why: pick('web-app') }, w.adapters, { repos: REPOS }, 2);
+  assert.ok(r.explained[0].filed, 'one ticket is filed');
+  assert.equal(w.db.ticket(r.explained[0].filed).repo, 'web-app');
+  assert.equal(w.db.entries('G', 'question').length, 0, 'the owner is asked nothing');
+});
+
+test('an answer with no "repo" goes back once with the list of repositories; after the sends it is filed with none', async () => {
+  const w = world({ read1: down, why: () => [] });
+  await w.pass();
+  const out = { count: { red: RED, repos: REPOS }, why: pick(null) };
+  await assert.rejects(() => explainRed(w.db, 'G#r1', w.db.ticket('G'), out, w.adapters, {}, 2), e => /api-core, web-app, docs-site/.test(e.reask) && /no "repo"/.test(e.reask));
+  const r = await explainRed(w.db, 'G#r2', w.db.ticket('G'), out, w.adapters, {}, 0);
+  assert.ok(r.explained[0].filed, 'still filed after the sends are used');
+});
+
+test('an unknown repository is refused with a reason that lists the known ones', () => {
+  const red = [{ line: 1 }];
+  assert.throws(() => readWhy(pick('elsewhere'), red, { repos: REPOS }), /"elsewhere", which is not a known repository.*api-core, web-app, docs-site/);
+  assert.equal(readWhy(pick('docs-site'), red, { repos: REPOS }).get(1).ticket.repo, 'docs-site');
+});

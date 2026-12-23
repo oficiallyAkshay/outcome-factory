@@ -1,0 +1,1 @@
+A ticket that a proof check files now names its repository: the answer of the check gives "repo", one repository from the board list, and an answer with none, or with one that is not on the list, goes back once with the list, so the owner is no longer asked which repository the ticket is for.

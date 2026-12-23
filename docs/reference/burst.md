@@ -5,7 +5,7 @@ outcome-factory burst stop [--config <file>]
 outcome-factory burst start [--config <file>]
 ```
 
-`burst stop` is the owner's off switch. It closes the open burst and stops every Railway cell at once, a busy one too. It asks Railway to remove each cell, then reads the project to confirm the cell is gone. It prints one line for the burst and one count of the cells confirmed gone. A cell that Railway did not confirm gone gets its own line and an alarm, and the command exits 1; the engine asks again on each tick. A run that a stopped cell held goes back to the queue.
+`burst stop` is the owner's off switch. It closes the open burst and stops every Railway cell at once, a busy one too. It asks Railway to remove each cell, then reads the project to confirm the cell is gone. It prints one line for the burst and one count of the cells confirmed gone. A cell that Railway did not confirm gone gets its own line and an alarm, and the command exits 1; the engine asks again after a growing wait. A run that a stopped cell held goes back to the queue.
 
 The serving engine does the stop (`POST /api/burst/stop`). With no engine serving, the command does it itself and reads the Railway token from the vault as the engine does.
 
@@ -27,6 +27,14 @@ A cell is a copy of one Railway service, the cell service (`burst.railway.servic
 | `upMinutes` | A cell not up in this time stops (default 10). |
 
 A copy that gets no address or no code is removed. The engine never deletes the cell service itself: a cell record that names it is dropped on the next tick, and no run takes it.
+
+## When Railway limits the calls
+
+Railway limits the calls of one token: 1000 calls an hour on the Hobby plan ([Railway's API page](https://docs.railway.com/integrations/api)). When Railway answers 429 Too Many Requests, the engine holds every Railway call, of the tick and of `burst stop`, until the time Railway names. When Railway names no time, the hold is 1 minute, then 2, 4 and up to 60 minutes while the next call gets 429 too. The hold outlives a restart of the engine. It has one log line, and `GET /api/cells` gives `burstHeldUntil` and `burstHeldReason` while it lasts. When the hold ends, the stops go first, then the starts.
+
+The engine keeps its calls low: it calls Railway on at most one tick every 30 seconds (it ticks about every 2 seconds), it reads the health of a cell that is up once a minute, and of a starting cell every 30 seconds, however often it ticks. It confirms all the cells it stopped with one read of the project. It asks a cell that is not confirmed gone again after 1, 2, 4 ... minutes, at most one hour. One busy hour with 4 cells and one cell that is never confirmed gone takes about 250 calls, under half of the Hobby limit. A start that a 429 or a restart cut off after Railway made its copy is found on the next read: the one new service in the project that no cell names is stopped.
+
+When a ticket has waited 2 minutes for a cell, there is room for one, and no cell is starting or free, the board shows one alarm with the reason: the hold, the fault of the last start, or the cells not confirmed gone. The alarm clears when a cell serves the wait.
 
 A cell runs one job at a time, and the job runner's cancel does not reach a cell. So when the engine stops a step on a cell (a cancelled run, a step past its limit), or the run ends while its job still runs there, the cell takes no new run and stops on the next tick. Railway's removal ends the job, and a new cell starts when a ticket waits for one.
 
@@ -55,7 +63,7 @@ Railway bills what an instance uses, each minute: $0.000463 for one vCPU and $0.
 
 `burst stop` acts at once. The other rules run on each tick, in this order:
 
-1. A cell that was told to stop and is not gone is asked again.
+1. A cell that was told to stop and is not gone is asked again, once its wait is over.
 2. When the burst is closed or stopped, every cell stops.
 3. At `endsAt`, every cell stops and the burst closes.
 4. When the cost of this hour passes `maxDollarsPerHour`, every cell stops and the burst stops, with one alarm, until `burst start`.

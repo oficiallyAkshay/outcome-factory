@@ -1,18 +1,73 @@
 // A build that changes something the owner sees shows it: a done carries screenshots of the built app in `images`, and, when the
 // outcome has an approved mock, a `mock` line for each difference from it (or "matches"). The build says so with "seen": true, or
-// its diff touches the repository's web, site or app files (SCREEN below). A done without them goes back once with the
-// reason; then the run ends blocked. The images go on the pull request and the ticket, never into the repository.
+// its diff touches the repository's web, site or app files that draw (seenFiles below). A done without them goes back once with
+// the reason and the files that made it ask; then the run ends blocked. The images go on the pull request and the ticket, never into the repository.
 import { pictured, unpictured } from './pictures.mjs';
 
 // A screen is a page, a view or a style of the web site, the web app or the Mac app. A markup or style file is always one. In the
-// app, a test, a doc, a model and a logic file named below draw nothing.
+// app, a test, a doc, a model and a logic file named below draw nothing. A Swift file draws only when it holds a view or a window
+// (DRAWS), or sits in a folder of views: a tool or a data reader written in Swift draws nothing (OSS-3991 was asked for pictures
+// of a comparison of two data readers, 2026-12-22).
 const MARKUP = /\.(html?|css|scss|jsx|tsx|vue|svelte|xib|storyboard)$/i;
 const APP = /(^|\/)(site|web|mac|app|ui|pages|components|views|screens)\/|\.swift$/i;
 const DRAWS_NOTHING = /(^|\/)(tests?|docs|model|models)\/|\.test\.[cm]?[jt]s$|\.md$|(^|\/)(core|logic|runtime|monitor|update|updater|permissions|metrics|usage|telemetry)\.(swift|[cm]?[jt]s)$/i;
+const VIEWS = /(^|\/)(ui|pages|components|views?|screens|windows?)\//i;
+const DRAWS = /:\s*(?:[\w.]+\s*,\s*)*(?:some\s+)?View\b|\bsome\s+(?:View|Scene)\b|\b(?:NS|UI)(?:View|Window|Panel|ViewController|WindowController|HostingView|HostingController|StatusItem|Menu)\b|\b(?:MenuBarExtra|WindowGroup)\b/;
 export const SCREEN = { test: path => MARKUP.test(path) || (APP.test(path) && !DRAWS_NOTHING.test(path)) };
 
-// Is the build's change one the owner sees? `files`: the paths its branch changes (null when they cannot be read).
-export const seenChange = (out, files) => out?.seen === true || (Array.isArray(files) && files.some(f => SCREEN.test(f)));
+// The declaration headers around each line of a Swift text: a stack of the lines that opened a brace, read with comments and
+// strings left out. A line inside a view is in a header that holds one (DRAWS); a line outside any view is not.
+function headersAt(text, wanted) {
+  const stack = [], found = new Map();
+  String(text).split('\n').forEach((raw, i) => {
+    const code = raw.replace(/\/\/.*$/, '').replace(/"(?:[^"\\]|\\.)*"/g, '""');
+    const at = [...stack];
+    if (wanted.has(i + 1)) found.set(i + 1, [...at, code]);
+    for (const ch of code) { if (ch === '{') stack.push(code); else if (ch === '}') stack.pop(); }
+  });
+  return found;
+}
+// Does a changed line of the Swift text sit in a view, a window or a menu (or is such a declaration itself)?
+const linesDraw = (text, lines) => { const w = new Set(lines); for (const hs of headersAt(text, w).values()) if (hs.some(h => DRAWS.test(h))) return true; return false; };
+
+// The changed files that make the build show its screens. `draws`: a markup or style file, a file in a folder of views, and a
+// Swift file whose changed lines are in a view or a window (its whole text when the changed lines are not known). `maybe`: another
+// app file, a Swift file that holds a view but whose changed lines are outside every view, and a Swift file whose text cannot be
+// read; the build may answer for those that nothing seen changes. `read(path)`: the file's text on the branch, or null.
+// `lines(path)`: the new line numbers the branch changes in it, or null.
+export function seenFiles(files, read = () => null, lines = () => null) {
+  const draws = [], maybe = [];
+  for (const f of Array.isArray(files) ? files : []) {
+    if (!SCREEN.test(f)) continue;
+    if (MARKUP.test(f) || VIEWS.test(f)) draws.push(f);
+    else if (!/\.swift$/i.test(f)) maybe.push(f);
+    else {
+      const text = read(f), at = lines(f);
+      if (text == null) maybe.push(f);
+      else if (!DRAWS.test(text)) continue;
+      else if (!Array.isArray(at) || linesDraw(text, at)) draws.push(f);
+      else maybe.push(f);
+    }
+  }
+  return { draws, maybe };
+}
+
+// A line of a ticket that asks for a picture of the Mac app: the Mac app (or its window, menu or screen) and a seen word together.
+export const macSeen = text => String(text ?? '').split('\n').some(l => /\bmac\b/i.test(l) && /\b(app|window|menu|menu bar|screen|view|popover)\b/i.test(l) && /\b(see|seen|shows?|screenshots?|pictures?|looks?|appears?|sees)\b/i.test(l));
+
+// Does the build show its screens, and which files make it ask? `files`: the paths its branch changes (null when they cannot be
+// read). A build that says "seen": true always shows them. "seen": false with a line of reason in "seenWhy" is taken when no
+// changed file draws, and the reason is kept on the ticket (`why`); it is refused when one draws.
+// A decline taken names the files it answers for (`files`).
+const whyOf = out => (out?.seen === false ? String(out.seenWhy ?? '').replace(/\s+/g, ' ').trim() : '');
+export function seenAsk(out, files, read, lines) {
+  const { draws, maybe } = seenFiles(files, read, lines), why = whyOf(out);
+  if (out?.seen === true) return { ask: true, files: [...draws, ...maybe] };
+  if (draws.length) return { ask: true, files: draws, refused: out?.seen === false };
+  if (maybe.length && !why) return { ask: true, files: maybe, mayDecline: true };
+  return { ask: false, why: maybe.length ? why : '', ...(maybe.length && why ? { files: maybe } : {}) };
+}
+export const seenChange = (out, files, read, lines) => seenAsk(out, files, read, lines).ask;
 
 // The outcome has an approved mock when the ticket, or an outcome above it, has a line "Mock: <where it is>".
 const MOCK = /^\s*(?:[-*]\s*)?\**Mock\**:\s*\S/im;
@@ -31,8 +86,11 @@ export function seenFaults(db, dir, out, mock) {
   return { lacks, screens };
 }
 
-export const SEEN_BACK = lacks => `Your build changes something the owner can see, and your RESULT has no ${lacks.map(l => (l === 'images' ? 'screenshots of the built app ("images")' : 'comparison with the approved mock ("mock")')).join(' and no ')}. ` +
+export const SEEN_BACK = (lacks, { files = [], refused, mayDecline } = {}) => `Your build changes something the owner can see, and your RESULT has no ${lacks.map(l => (l === 'images' ? 'screenshots of the built app ("images")' : 'comparison with the approved mock ("mock")')).join(' and no ')}. ` +
+  (files.length ? `These changed files made the engine ask: ${files.join(', ')}. ` : '') +
+  (refused ? '"seen": false is refused: these files draw a view or a window. ' : '') +
   'Change no code. ' +
+  (mayDecline ? 'If none of these files changes anything the owner sees, send the whole RESULT line again with "seen": false and "seenWhy": one line on why, in place of the screenshots. ' : '') +
   (lacks.includes('images') ? 'Run the built app, take a screenshot of each screen your change touches with a headless browser, save each in your worktree and do not commit it to your branch. ' : '') +
   'Send the whole RESULT line again with ' +
   [lacks.includes('images') && '"images":[{"label":"<the screen>","image":"<path of the picture in the worktree>","shows":"screen"}]',
@@ -41,3 +99,9 @@ export const SEEN_BACK = lacks => `Your build changes something the owner can se
 // The lines a pull request body shows the screenshots with: each as a picture when the tracker gave it an address, else by name.
 export const screenLines = screens => screens.length ? ['Screens:', ...screens.map(s => (s.url ? `![${s.label}](${s.url})` : `- ${s.label}${s.name ? ` (${s.name})` : ''}`))] : [];
 export const mockLines = mock => (Array.isArray(mock) && mock.length ? ['Mock:', ...mock.map(l => `- ${String(l).replace(/\s+/g, ' ').trim()}`)] : []);
+
+// A build on a Linux cell cannot build or open a Mac app: its step runs again on a Mac, from the commits on its branch.
+export const MAC_BACK = (lacks, files = []) => `Your build changes something the owner sees in the Mac app, and your RESULT has no ${lacks.includes('images') ? 'screenshots of the built app ("images")' : 'comparison with the approved mock ("mock")'}. ` +
+  'The step ran on a Linux cell, which cannot build or open a Mac app, so it now runs again on a Mac, in a worktree that holds the commits of your branch. ' +
+  (files.length ? `These changed files made the engine ask: ${files.join(', ')}. ` : '') +
+  'Change no code unless the app does not build. Build and open the Mac app offscreen, take a screenshot of each screen your change touches, and send the whole RESULT line again with "images" (and "mock" when the ticket has an approved mock).';

@@ -13,12 +13,15 @@ import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { github, rateGuard } from '../adapters/github.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
-import { seenChange, hasMock } from '../src/seen-build.mjs';
+import { PLACE } from '../adapters/agent/remote.mjs';
+import { placeOf } from '../adapters/agent/cells.mjs';
+import { burstOk } from '../src/place.mjs';
+import { seenChange, seenFiles, hasMock, macSeen } from '../src/seen-build.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'open', kind: 'code', run: 'github.pr.open' }] };
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000280000001e0', 'hex'); // 640 x 480
 
-function build(outs, { files = ['site/index.html'], body = 'Make the board page show the count.', parent, attach } = {}) {
+function build(outs, { files = ['site/index.html'], texts = {}, lines, burst, body = 'Make the board page show the count.', parent, attach } = {}) {
   const db = open(':memory:');
   const dir = mkdtempSync(join(tmpdir(), 'of-seen-'));
   writeFileSync(join(dir, 'board.png'), PNG);
@@ -26,8 +29,9 @@ function build(outs, { files = ['site/index.html'], body = 'Make the board page 
   if (parent) db.upsertTicket({ id: 'ABC-0', source, title: 'The board', body: parent, intent: 'open' });
   db.upsertTicket({ id: 'ABC-1', source, title: 'Show the count', body, job: 'build', intent: 'open', repo: 'app', ...(parent ? { parent: 'ABC-0' } : {}) });
   db.startRun({ id: 'ABC-1#1', ticket: 'ABC-1', job: 'build' });
+  if (burst) db.kv(`${PLACE}ABC-1#1`, `burst:${burst}`);
   const asked = [], bodies = [], uploads = [];
-  const hub = { changed: async () => true, changedFiles: async () => files, push: async () => 'pushed', openPr: async ({ body: b }) => { bodies.push(b); return 'https://github.com/o/r/pull/7'; } };
+  const hub = { changed: async () => true, changedFiles: async () => files, ...(lines ? { changedLines: async () => lines } : {}), fileAt: async ({ path }) => texts[path] ?? null, push: async () => 'pushed', openPr: async ({ body: b }) => { bodies.push(b); return 'https://github.com/o/r/pull/7'; } };
   const tracker = { ...local({ db }), ...(attach ? { name: 'linear', attach: async (id, f) => { uploads.push([id, f.name, f.data.length]); return `https://uploads.example/${f.name}`; } } : {}) };
   let n = 0;
   const adapters = { agent: { run: async ({ instructions }) => { asked.push(instructions); return outs[Math.min(n++, outs.length - 1)]; }, dir: async () => dir }, tracker, githubFor: () => hub };
@@ -146,4 +150,160 @@ test('a redo of a seen build that gave its images earlier in the run goes on to 
   assert.equal(calls(), 2, 'the redo is not sent back for images');
   assert.equal(db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('seen-build:')).length, 0);
   assert.match(bodies.at(-1), /Screens:\n- Board \(board\.png\)/);
+});
+
+const READER = 'struct LedgerReader {\n  func rows(at url: URL) throws -> [Row] { try JSONDecoder().decode([Row].self, from: Data(contentsOf: url)) }\n}\n';
+const VIEW = 'import SwiftUI\nstruct CountView: View {\n  var body: some View { Text("count") }\n}\n';
+
+test('a branch that adds a Swift data reader and its comparison ends done with no pictures and no question', async () => {
+  const files = ['mac/Sources/LedgerReader.swift', 'mac/Sources/ReaderComparison.swift', 'mac/Tests/ReaderComparisonTests.swift'];
+  const texts = { [files[0]]: READER, [files[1]]: 'enum ReaderComparison {\n  static func same(_ a: [Row], _ b: [Row]) -> Bool { a == b }\n}\n' };
+  const { go, calls, db } = build([{ status: 'done', result: 'Built.' }], { files, texts });
+  const res = await go();
+  assert.equal(res.state, 'done', res.error);
+  assert.equal(calls(), 1, 'nothing sent back');
+  assert.equal(db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('seen-build:')).length, 0);
+});
+
+test('a branch that changes a Swift view with no pictures goes back once, naming the file, then ends blocked', async () => {
+  const files = ['mac/Sources/CountView.swift', 'mac/Sources/LedgerReader.swift'];
+  const { go, calls, db } = build([{ status: 'done', result: 'Built.' }], { files, texts: { [files[0]]: VIEW, [files[1]]: READER } });
+  const res = await go();
+  assert.equal(calls(), 2, 'sent back once');
+  const back = db.entries('ABC-1', 'instruction').find(x => x.key.startsWith('seen-build:')).body.text;
+  assert.match(back, /These changed files made the engine ask: mac\/Sources\/CountView\.swift\. /);
+  assert.doesNotMatch(back, /LedgerReader|"seen": false/, 'a file that draws nothing is not named, and no way out is offered');
+  assert.equal(res.state, 'failed');
+  assert.match(res.error, /^blocked: the build changes something the owner sees/);
+});
+
+test('"seen": false on a branch that changes a view is refused', async () => {
+  const files = ['mac/Sources/CountView.swift'];
+  const { go, calls, db } = build([{ status: 'done', result: 'Built.', seen: false, seenWhy: 'Only a data reader changes.' }], { files, texts: { [files[0]]: VIEW } });
+  const res = await go();
+  assert.equal(calls(), 2);
+  assert.match(db.entries('ABC-1', 'instruction').find(x => x.key.startsWith('seen-build:')).body.text, /"seen": false is refused: these files draw a view or a window/);
+  assert.equal(res.state, 'failed');
+  assert.equal(db.entries('ABC-1', 'note').filter(x => x.key.startsWith('seen-why:')).length, 0);
+});
+
+test('an app file that may be seen offers "seen": false, and a reason given for it is kept on the ticket', async () => {
+  const { go, calls, db } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', seen: false, seenWhy: 'The file only loads saved rows.' }], { files: ['web/load.js'] });
+  const res = await go();
+  assert.equal(res.state, 'done', res.error);
+  assert.equal(calls(), 2);
+  assert.match(db.entries('ABC-1', 'instruction').find(x => x.key.startsWith('seen-build:')).body.text, /"seen": false and "seenWhy": one line on why/);
+  assert.match(db.entries('ABC-1', 'note').find(x => x.key.startsWith('seen-why:')).body.text, /Nothing the owner sees changes: The file only loads saved rows\./);
+});
+
+test('a Swift file draws when it holds a view or a window, or sits in a folder of views', () => {
+  const texts = { 'a/Reader.swift': READER, 'a/CountView.swift': VIEW, 'a/Shell.swift': 'final class Shell: NSObject, NSWindowDelegate { let w = NSWindow() }',
+    'a/Bar.swift': 'struct Bar: App { var body: some Scene { MenuBarExtra("b") { } } }', 'a/Panel.swift': 'let p = NSPanel()' };
+  const { draws, maybe } = seenFiles([...Object.keys(texts), 'a/views/Row.swift', 'a/Gone.swift', 'src/x.mjs'], f => texts[f] ?? null);
+  assert.deepEqual(draws, ['a/CountView.swift', 'a/Shell.swift', 'a/Bar.swift', 'a/Panel.swift', 'a/views/Row.swift']);
+  assert.deepEqual(maybe, ['a/Gone.swift'], 'a Swift file that cannot be read may be seen');
+  assert.equal(parseResult('RESULT: {"status":"done","seen":false,"seenWhy":"Only a reader."}').seenWhy, 'Only a reader.');
+});
+
+test('a file\'s text is read on the branch, and a file the branch lacks reads as null', async () => {
+  const ID = ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid'];
+  const work = mkdtempSync(join(tmpdir(), 'of-seen-at-'));
+  const git = (...a) => execFileSync('git', [...ID, ...a], { cwd: work, encoding: 'utf8' });
+  git('init', '-q', '-b', 'of/T-2');
+  writeFileSync(join(work, 'Reader.swift'), READER); git('add', 'Reader.swift'); git('commit', '-q', '-m', 'reader');
+  const run = async (cmd, args, o) => execFileSync(cmd, args, { ...o, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const g = github({ repo: 'o/r', run, guard: rateGuard(), cwd: work, base: 'main' });
+  assert.equal(await g.fileAt({ branch: 'of/T-2', path: 'Reader.swift' }), READER);
+  assert.equal(await g.fileAt({ branch: 'of/T-2', path: 'Gone.swift' }), null);
+});
+
+// The run record of a stopped build: sent back for pictures, it answered that nothing seen changes; then its checks failed, and the
+// fix round ended done without that answer again. The send-back was used up, so the run stopped blocked.
+test('a redo of a build that said nothing seen changes keeps that answer and goes on to push', async () => {
+  const runbook = { id: 'build', steps: [...BUILD.steps, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'make' }] };
+  let ci = 0;
+  const waits = { c: () => { if (++ci === 1) throw Object.assign(new Error('checks failed on pull request 7: stored keys'), { checksFailed: true, kind: 'checks-failed', pr: 7 }); return true; } };
+  const { db, adapters, calls, bodies } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', seen: false, seenWhy: 'The file only loads saved rows.' }, { status: 'done', result: 'Fixed the stored keys test.' }], { files: ['web/load.js'] });
+  const go = () => runJob(db, { run: 'ABC-1#1', runbook, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code, waits });
+  assert.equal((await go()).redo, 'make', 'CI fails and the build gets a fix round');
+  const res = await go();
+  assert.equal(res.state, 'done', res.error);
+  assert.equal(calls(), 3, 'the redo is not sent back again');
+  assert.equal(db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('seen-build:')).length, 1);
+  assert.equal(db.openQuestion('ABC-1'), null, 'no question for the owner');
+  assert.equal(bodies.length, 2);
+});
+
+test('a redo that changes a new app file after the earlier answer is asked about it', async () => {
+  const runbook = { id: 'build', steps: [...BUILD.steps, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'make' }] };
+  let ci = 0, files = ['web/load.js'];
+  const waits = { c: () => { if (++ci === 1) { files = ['web/load.js', 'web/count.js']; throw Object.assign(new Error('checks failed on pull request 7: x'), { checksFailed: true, kind: 'checks-failed', pr: 7 }); } return true; } };
+  const { db, adapters, calls } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', seen: false, seenWhy: 'The file only loads saved rows.' }, { status: 'done', result: 'Fixed.' }]);
+  adapters.githubFor = () => ({ changed: async () => true, changedFiles: async () => files, push: async () => 'pushed', openPr: async () => 'https://github.com/o/r/pull/7' });
+  const go = () => runJob(db, { run: 'ABC-1#1', runbook, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code, waits });
+  assert.equal((await go()).redo, 'make');
+  const res = await go();
+  assert.equal(res.state, 'failed');
+  assert.match(res.error, /^blocked: the build changes something the owner sees/);
+  assert.equal(calls(), 3);
+});
+
+const SETTINGS = 'import SwiftUI\nstruct Settings {\n  var loud = false\n  var quiet = false\n}\nstruct CountView: View {\n  var body: some View { Text("count") }\n}\n';
+
+test('a new default in a Swift file that also holds a view asks for no picture once the build says "seen": false with a reason', async () => {
+  const files = ['mac/Sources/Settings.swift'], texts = { [files[0]]: SETTINGS }, lines = { [files[0]]: [4] };
+  const { go, calls, db } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', seen: false, seenWhy: 'A new setting that is off by default.' }], { files, texts, lines });
+  const res = await go();
+  assert.equal(res.state, 'done', res.error);
+  assert.equal(calls(), 2, 'it may answer, so it is asked once');
+  assert.match(db.entries('ABC-1', 'instruction').find(x => x.key.startsWith('seen-build:')).body.text, /"seen": false and "seenWhy"/);
+  assert.match(db.entries('ABC-1', 'note').find(x => x.key.startsWith('seen-why:')).body.text, /off by default/);
+});
+
+test('a changed line inside a view in the same file still asks, and "seen": false is refused', async () => {
+  const files = ['mac/Sources/Settings.swift'], texts = { [files[0]]: SETTINGS }, lines = { [files[0]]: [4, 7] };
+  const { go, calls, db } = build([{ status: 'done', result: 'Built.', seen: false, seenWhy: 'Only a setting.' }], { files, texts, lines });
+  const res = await go();
+  assert.equal(calls(), 2);
+  assert.match(db.entries('ABC-1', 'instruction').find(x => x.key.startsWith('seen-build:')).body.text, /"seen": false is refused/);
+  assert.equal(res.state, 'failed');
+  assert.deepEqual(seenFiles(files, f => texts[f], () => [3]), { draws: [], maybe: files });
+  assert.deepEqual(seenFiles(files, f => texts[f], () => [6]), { draws: files, maybe: [] }, 'a view declaration line counts');
+});
+
+test('a build on a Linux cell that owes a Mac picture runs its next try on a Mac', async () => {
+  const files = ['mac/Sources/CountView.swift'];
+  const { go, calls, db, asked } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', images: SHOT }], { files, texts: { [files[0]]: VIEW }, burst: 'c1' });
+  const res = await go();
+  assert.equal(res.state, 'done', res.error);
+  assert.equal(calls(), 2);
+  assert.equal(db.kv(`${PLACE}ABC-1#1`), 'here', 'the run stays on this machine from now on');
+  assert.match(String(asked[1]), /ran on a Linux cell.*runs again on a Mac/);
+  assert.equal(db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('seen-build:')).length, 0, 'it is not the plain send-back');
+});
+
+test('a ticket with a line about something seen in the Mac app is not placed on a Linux cell', () => {
+  const remote = { repos: ['app'], timeoutMin: 60 };
+  const db = open(':memory:');
+  const t = body => ({ id: 'T-1', repo: 'app', job: 'build', body });
+  assert.equal(burstOk(db, t('Add a setting.'), remote), true);
+  assert.equal(burstOk(db, t('Add a setting.\nThe Mac app window shows the new toggle.'), remote), false);
+  assert.equal(macSeen('Done when: a screenshot of the Mac menu bar shows the count'), true);
+  assert.equal(macSeen('Fix the Mac build script.'), false);
+});
+
+test('the changed lines of a Swift file are read against the base, a deletion included', async () => {
+  const ID = ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid'];
+  const root = mkdtempSync(join(tmpdir(), 'of-seen-lines-')), origin = join(root, 'o.git'), work = join(root, 'w');
+  const git = (...a) => execFileSync('git', [...ID, ...a], { cwd: work, encoding: 'utf8' });
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+  execFileSync('git', ['clone', '-q', origin, work]);
+  git('checkout', '-q', '-b', 'main');
+  writeFileSync(join(work, 'S.swift'), 'a\nb\nc\nd\n'); git('add', 'S.swift'); git('commit', '-q', '-m', 'first');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git('checkout', '-q', '-b', 'of/T-3');
+  writeFileSync(join(work, 'S.swift'), 'a\nB\nc\nx\ny\n'); git('add', 'S.swift'); git('commit', '-q', '-m', 'edit');
+  const run = async (cmd, args, o) => (args[0] === 'fetch' ? '' : execFileSync(cmd, cmd === 'git' ? [...ID, ...args] : args, { ...o, encoding: 'utf8' }));
+  const g = github({ repo: 'o/r', run, guard: rateGuard(), cwd: work, base: 'main' });
+  assert.deepEqual(await g.changedLines({ branch: 'of/T-3', base: 'main' }), { 'S.swift': [2, 4, 5] });
 });

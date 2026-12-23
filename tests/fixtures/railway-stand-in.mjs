@@ -2,13 +2,16 @@
 // Each started instance is a service with a deployment status. It has Railway's live shape (read 2026-12-22): serviceDuplicate
 // answers with the template's own id, the copy shows in the project's list only after `lag` more list calls, it has no address until
 // a domain is made, and the project lists the template too. Knobs: `slow` (new instances stay DEPLOYING), `keep` (a delete
-// removes nothing), `echo` (every answer is an error that quotes the Authorization header back), `lag` (list calls before a copy shows).
+// removes nothing), `echo` (every answer is an error that quotes the Authorization header back), `lag` (list calls before a copy shows),
+// `limit` (every answer is a 429 with this Retry-After, in seconds, as Railway answers past its hourly limit),
+// `stuck` (the ids a delete never removes), `limited` (every call answers 429 Too Many Requests, with `{ after }` seconds in its
+// Retry-After header, or none when `after` is not set).
 import { createServer } from 'node:http';
 import { open } from '../../src/db.mjs';
 import { openBurst, burstOf, burstTick } from '../../src/burst.mjs';
 
 export async function standIn() {
-  const s = { services: new Map(), calls: [], auth: new Set(), slow: false, keep: false, echo: false, lag: 0, n: 0, pending: [] };
+  const s = { services: new Map(), calls: [], auth: new Set(), slow: false, keep: false, echo: false, lag: 0, n: 0, pending: [], stuck: new Set(), limited: null };
   const server = createServer((req, res) => {
     let raw = '';
     req.on('data', d => { raw += d; });
@@ -17,7 +20,9 @@ export async function standIn() {
       const op = /(?:mutation|query) (\w+)/.exec(query)[1];
       s.calls.push({ op, v });
       s.auth.add(req.headers.authorization);
-      const send = (body, code = 200) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+      const send = (body, code = 200, head = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...head }); res.end(JSON.stringify(body)); };
+      if (s.limit) { res.writeHead(429, { 'content-type': 'application/json', 'retry-after': String(s.limit) }); return res.end('{}'); }
+      if (s.limited) return send({ errors: [{ message: 'Too Many Requests', extensions: { code: 'RATE_LIMITED' } }] }, 429, s.limited.after == null ? {} : { 'retry-after': String(s.limited.after) });
       if (s.echo) return send({ errors: [{ message: `bad header ${req.headers.authorization}` }] }, 401);
       if (op === 'cellStart') {
         s.pending.push({ id: `svc-${++s.n}`, n: s.n, after: s.lag });
@@ -33,7 +38,7 @@ export async function standIn() {
         const x = s.services.get(v.id);
         return send({ data: { deployments: { edges: x?.url ? [{ node: { status: x.status, staticUrl: x.url } }] : [] } } });
       }
-      if (op === 'cellStop') { if (v.id === 'svc-template') s.templateGone = true; if (!s.keep) s.services.delete(v.id); return send({ data: { serviceDelete: true } }); }
+      if (op === 'cellStop') { if (v.id === 'svc-template') s.templateGone = true; if (!s.keep && !s.stuck.has(v.id)) s.services.delete(v.id); return send({ data: { serviceDelete: true } }); }
       if (op === 'cellList') {
         for (const p of s.pending) if (p.after-- <= 0) s.services.set(p.id, { status: s.slow ? 'DEPLOYING' : 'SUCCESS', url: null, n: p.n });
         s.pending = s.pending.filter(p => !s.services.has(p.id));

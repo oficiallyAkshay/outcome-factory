@@ -1,0 +1,1 @@
+The repository's scripts drive the Chrome that `CHROME` names, else Chrome for Testing or a Chrome or Chromium on the PATH, and never the Google Chrome app in `/Applications`: macOS takes a headless copy of it for your own Chrome, so opening Chrome could land in the copy.

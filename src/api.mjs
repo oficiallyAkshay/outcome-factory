@@ -4,7 +4,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf } from './router.mjs';
-import { cellView, remoteHold } from './place.mjs';
+import { cellView, remoteHold, seats, limitOf } from './place.mjs';
 import { LIMIT, stopBurst, startBurst } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
@@ -38,8 +38,10 @@ import { nextCheckOf, listReads } from './proof-schedule.mjs';
 import { lockOn } from './proof-look.mjs';
 import { checkNow } from './proof-read.mjs';
 import { checkFiling } from './filing-check.mjs';
+import { callerOf, noteRunnerChange, runnerChanges, SESSION_REFUSAL } from './caller.mjs';
 import { fileFiling, planTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
+import { heldRows } from './held-rows.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -90,7 +92,10 @@ function nowOf(db, label) {
 // number read and pushed oldest first. A message's id: is its row's change number, so a client that reconnects with Last-Event-ID (or
 // ?since=) gets what it missed. A `board` signal follows a change that moves other tickets' explain, lane or order. A reconnect further
 // behind than maxReplay gets a `reset`, so one client cannot make the engine read the whole database.
-function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {} } = {}) {
+// With the `changes` memory change on (`changes.on()`, src/held-rows.mjs), the `board` signal after a change is replaced by a `ticket`
+// message for each row of the full list that moved (`changes.rows()`), and the catch-up read sends the rows a clock time moved. A
+// reconnect that missed a change, and the moment the change turns on, get a `reset`: the moved rows of a gap are not kept.
+function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000 } = {}) {
   const src = (table, shape, batch = null) => ({ table, shape, batch });
   const sources = {
     ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
@@ -105,9 +110,13 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
   const moves = (k, d) => BOARD.has(k) || (k === 'entry' && (d.kind === 'question' || d.kind === 'answer' || d.kind === 'finding'));
   const clients = new Set();
   const frame = (id, event, data) => `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  function replay(kinds, from, to = {}) {
+  const held = changes && heldRows(changes);
+  const isOn = () => { try { return !!changes?.on(); } catch { return false; } };
+  const movedText = change => { const m = held.moved(); return m.rows.map(t => frame(change, 'ticket', t)).join('') + (m.gone ? frame(change, 'board', { change }) : ''); };
+  function replay(kinds, from, to = {}, on = false) {
     const out = [];
     for (const k of kinds) {
+      if (on && k === 'ticket') continue; // the moved rows carry each changed ticket, as the full list gives it
       const rows = db.changesAfter(sources[k].table, from[k] ?? 0).filter(r => r.change <= (to[k] ?? Infinity));
       const shaped = sources[k].shape ? rows.map(sources[k].shape) : rows;
       const views = sources[k].batch ? sources[k].batch(shaped) : shaped;
@@ -115,7 +124,7 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
     }
     out.sort((x, y) => x[0] - y[0]);
     const text = out.map(([c, k, d]) => frame(c, k, d));
-    if (out.some(([, k, d]) => moves(k, d))) text.push(frame(out.at(-1)[0], 'board', { change: out.at(-1)[0] }));
+    if (!on && out.some(([, k, d]) => moves(k, d))) text.push(frame(out.at(-1)[0], 'board', { change: out.at(-1)[0] }));
     return text;
   }
   let mark = {};
@@ -127,7 +136,11 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
     const from = mark, now = top();
     // Only the kinds replayed move their marks, and only once the replay worked: a kind whose notification has not
     // arrived yet keeps its old mark, and a read that throws leaves its kinds dirty to be tried again.
-    const texts = replay(kinds, from, now);
+    const on = isOn();
+    if (held && !on) held.stop();
+    const texts = replay(kinds, from, now, on);
+    if (on && !held.holding) { held.reset(); const c = Math.max(0, ...Object.values(now)); texts.push(frame(c, 'reset', { change: c })); }
+    else if (on) { const t = movedText(Math.max(0, ...Object.values(now))); if (t) texts.push(t); }
     for (const text of texts) for (const c of clients) send(c, text);
     mark = { ...mark, ...Object.fromEntries(kinds.map(k => [k, now[k]])) };
     for (const k of kinds) dirty.delete(k);
@@ -136,7 +149,7 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
   const schedule = () => {
     if (scheduled) return;
     scheduled = true;
-    setImmediate(() => { scheduled = false; try { read(); } catch (e) { log(`stream read failed: ${e?.message ?? e}`); /* a busy database; the kinds stay dirty and the next change or catchup reads again */ } });
+    setImmediate(() => { scheduled = false; try { read(); } catch (e) { log(`stream read failed: ${e?.message ?? e}`); if (isOn()) changes.fault?.(e); /* a busy database; the kinds stay dirty and the next change or catchup reads again */ } });
   };
   const onChange = kind => {
     for (const k of kind === undefined ? Object.keys(sources) : sources[kind] ? [kind] : []) dirty.add(k);
@@ -153,19 +166,20 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
   return {
     // State that is no row (pause, lane layout or mode, a config reload) changed: send `config` with a new number from the one
     // counter, then `board`, so a client reloads the views that depend on it. Rows already waiting go first, so the ids stay in order.
-    config() { signal(change => frame(change, 'config', { change }) + frame(change, 'board', { change })); },
+    config() { signal(change => frame(change, 'config', { change }) + (held?.holding && isOn() ? movedText(change) : frame(change, 'board', { change }))); },
     // A work stream's layout was written: send `layout` naming the stream, so a client reloads that stream's layout.
     layout(stream) { signal(change => frame(change, 'layout', { change, stream })); },
     add(res, from = null) {
       if (!clients.size) {
         mark = top(); db.on('change', onChange);
-        catchup = setInterval(() => onChange(), 10_000); catchup.unref();
+        catchup = setInterval(() => onChange(), catchupMs); catchup.unref();
+        if (held) { held.stop(); if (isOn()) held.reset(); }
       }
       const latest = Math.max(...Object.values(mark), Number(db.meta('change') ?? 0)); // a config frame's number is no row mark, but a client may hold it
       if (from !== null) {
         const kinds = Object.keys(sources);
         const behind = () => kinds.reduce((n, k) => n + db.countAfter(sources[k].table, from), 0);
-        if (from > latest || behind() > maxReplay) send(res, frame(latest, 'reset', { change: latest }));
+        if (from > latest || behind() > maxReplay || (held?.holding && isOn() && from < latest)) send(res, frame(latest, 'reset', { change: latest }));
         else for (const text of replay(kinds, Object.fromEntries(kinds.map(k => [k, from])), mark)) send(res, text);
       }
       clients.add(res);
@@ -184,7 +198,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   const tracker = trackerOpt ?? hookOpts?.tracker ?? null; // the tracker that owns the tickets: it writes the blocks the graph asks for
   const hooks = createHooks(db, hookOpts); // they carry their own signature, not the token
   const visibilities = new Map(); // a repository's visibility as GitHub gave it, kept an hour for the done reports (markPrivate)
@@ -206,16 +220,32 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   };
   const labelOf = labeler(db); // a step's runbook label
   const record = id => { const r = db.runRecord(id); return r && { ...r, steps: r.steps.map(x => ({ ...x, label: labelOf(x.run, x.id) })) }; };
-  const watcher = createWatcher(db, { ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)) });
+  // `changes`: { on, fault } of the `changes` memory change (bin/of.mjs passes its trial guard); off by default, as it ships.
+  const watcher = createWatcher(db, { ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)), changes: changes && { ...changes, rows: () => placedAll() } });
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   let L = layoutOf(lanes, slots, pools);
+  // The free places a reason line counts with (src/place.mjs seats): a ticket passed over for a place says so, not "starts next".
+  const seat = () => seats(db, { remote: agent?.remoteSlots ?? null, total: L.total });
+  // A write to the live limits from a build session is refused, and the refusal is kept beside the changes (src/caller.mjs).
+  const fromApp = async (req, what, to) => {
+    const c = await caller(req);
+    if (!c) return;
+    noteRunnerChange(db, { what, by: `build session ${c.run}`, to, refused: true }, log);
+    throw httpError(403, SESSION_REFUSAL, { code: 'build_session' });
+  };
   let order = laneOrder ?? []; // the saved list order of the work streams (PUT /api/lanes/order): reads only, never the scheduler
   const capacityUntil = () => { const t = db.capacityUntil(); return t > db.now() ? t : null; };
   // The one pause is the controller's: the engine passes `paused`, a function that asks it. A file the watcher has not accepted is no pause.
   const isPaused = () => paused() || (capacityUntil() ? `starts wait until ${new Date(capacityUntil()).toISOString()}, capacity` : db.guardReason() || false);
+  // The heat of each machine (src/controller.mjs checkHeat): the machines that are hot, by the name a reason gives them, and the
+  // Settings slots and the slots each machine may fill now, `local` for this machine and `remote` for the other one (with remote slots on).
+  const heatView = () => {
+    const h = db.heat(), far = agent?.remoteSlots ?? null, local = far ? Math.max(0, L.total - far.slots) : L.total, remote = far ? limitOf(db, 'remote', far.slots) : 0;
+    return { machines: h?.machines ?? [], slots: h?.slots ?? { local: { settings: local, total: local }, ...(far && { remote: { settings: remote, total: remote } }) } };
+  };
   const laneView = () => {
     const used = usage(db, L, placeCtx().B);
-    return { key: L.key, total: L.total, cap: L.cap, lanes: listed(L.lanes, order).map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
+    return { key: L.key, total: L.total, cap: L.cap, heat: heatView(), lanes: listed(L.lanes, order).map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
       pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0, mode: modeOf(p) })) };
   };
   const headTest = () => {
@@ -263,7 +293,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       }
     }
     const all = db.tickets();
-    const ctx = { all, byId: new Map(all.map(t => [t.id, t])), B: board(db, L, all), isHead: headTest(), why: explainer(db, L, { paused, all }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
+    const ctx = { all, byId: new Map(all.map(t => [t.id, t])), B: board(db, L, all), isHead: headTest(), why: explainer(db, L, { paused, all, seat }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
     placeMemo = { change, paused, L, at, ctx, runs: new Map(db.openRuns().map(r => [r.id, runSig(r)])), steps: stepSig() };
     return ctx;
   };
@@ -282,10 +312,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   // A page of the list as sent, kept with the memo: the pages and the windows that read the board after one change send the same
   // bytes, so the list is written to JSON once per change and page, not once per read (live 2026-12-20: three app pages each read
   // the whole board, seven pages of 500, after each agent step).
-  const listPage = (offset, limit) => {
-    const ctx = placeCtx(), list = placedAll(), key = `${offset}:${limit}`;
+  // With `short` (?closed=short), a closed ticket (done or stopped) is sent as a short row: the board draws a closed card, counts it and
+  // reads it as a blocker from these fields alone, and its text, lines and reasons are most of the list's bytes (a board of 3,200
+  // tickets, most of them closed, is about 12.5 MB whole). Every ticket stays in the list at its place, so the total and the pages
+  // are the same; GET /api/tickets/:id gives the whole ticket. A closed ticket a run works on now keeps its whole row.
+  const closedRow = t => (!['done', 'stopped'].includes(t.stage) || t.now ? t
+    : { id: t.id, title: t.title, stage: t.stage, intent: t.intent, parent: t.parent, line: t.line, created: t.created, opened: t.opened, updated: t.updated, short: true });
+  const listPage = (offset, limit, short = false) => {
+    const ctx = placeCtx(), list = placedAll(), key = `${offset}:${limit}${short ? ':short' : ''}`;
     const pages = (ctx.pages ??= new Map());
-    if (!pages.has(key)) pages.set(key, Buffer.from(JSON.stringify(list.slice(offset, offset + limit)))); // bytes, so a send encodes nothing
+    if (!pages.has(key)) { const rows = list.slice(offset, offset + limit); pages.set(key, Buffer.from(JSON.stringify(short ? rows.map(closedRow) : rows))); } // bytes, so a send encodes nothing
     return { total: list.length, body: pages.get(key) };
   };
   // A sign holds work when nothing before it is still open: no card that links into the signed outcome (a blocker of it or of a
@@ -421,8 +457,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       setTimeout(() => u.restart(), 200);
     } },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
-      const { limit, offset } = page(url, 100);
-      const { total, body } = listPage(offset, limit);
+      const { limit, offset } = page(url, 100), closed = url.searchParams.get('closed');
+      if (closed !== null && closed !== 'short') throw httpError(400, 'closed must be short');
+      const { total, body } = listPage(offset, limit, closed === 'short');
       res.writeHead(200, { 'content-type': 'application/json', 'x-total-count': total });
       res.end(body);
     } },
@@ -466,7 +503,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
-      const why = explainer(db, L, { paused: isPaused() })(db.ticket(params.id));
+      const why = explainer(db, L, { paused: isPaused(), seat })(db.ticket(params.id));
       json(res, 200, { ticket: params.id, why, explain: why });
     } },
     { method: 'POST', path: '/api/tickets/:id/notes', handler: async ({ params, req, res }) => {
@@ -666,7 +703,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     { method: 'GET', path: '/api/cells', handler: async ({ res }) => {
       const remote = agent?.remoteSlots ?? null;
       const held = remote?.guard ? remoteHold(await machine.remote?.().catch(() => null), remote.guard, db.now()) : null;
-      json(res, 200, cellView(db, { remote, total: L.total, burst: agent?.burst, held }));
+      json(res, 200, { ...cellView(db, { remote, total: L.total, burst: agent?.burst, held }), heat: heatView() });
     } },
     // The owner's cell limit for each remote source, set on its own: { remote, burst }, each a whole number of 0 or more, or null to
     // go back to the settings (remoteSlots.slots, burst.cells). It applies on the next tick, with no restart; a lower limit lets
@@ -674,15 +711,20 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     { method: 'PUT', path: '/api/cells/limits', handler: async ({ req, res }) => {
       if (!agent?.remoteSlots) throw httpError(409, 'remote slots are off');
       const b = await body(req);
+      await fromApp(req, 'cell limits', b);
       for (const [k, v] of Object.entries(b ?? {})) {
         if (!['remote', 'burst'].includes(k)) throw httpError(400, `unknown limit: ${k}`);
         if (k === 'burst' && !agent.burst) throw httpError(409, 'there is no burst block');
         if (v !== null && !(Number.isInteger(v) && v >= 0)) throw httpError(400, `${k} must be a whole number of 0 or more, or null`);
         if (k === 'burst' && v > agent.burst.maxCells) throw httpError(400, `burst is over maxCells (${agent.burst.maxCells})`);
       }
-      for (const [k, v] of Object.entries(b ?? {})) { if (v === null) db.kvDelete(`${LIMIT}${k}`); else db.kv(`${LIMIT}${k}`, v); }
+      for (const [k, v] of Object.entries(b ?? {})) {
+        const was = db.kv(`${LIMIT}${k}`);
+        if (v === null) db.kvDelete(`${LIMIT}${k}`); else db.kv(`${LIMIT}${k}`, v);
+        noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was === null ? null : Number(was), to: v }, log);
+      }
       const held = agent.remoteSlots.guard ? remoteHold(await machine.remote?.().catch(() => null), agent.remoteSlots.guard, db.now()) : null;
-      json(res, 200, cellView(db, { remote: agent.remoteSlots, total: L.total, burst: agent.burst, held }));
+      json(res, 200, { ...cellView(db, { remote: agent.remoteSlots, total: L.total, burst: agent.burst, held }), heat: heatView() });
     } },
     // The owner's off switch for a burst (`outcome-factory burst stop`): the open burst closes and every Railway cell stops now, each
     // stop confirmed with Railway (adapters/agent/railway.mjs stopNow). Answers { closed, cells: [{ id, gone }] }. No burst opens
@@ -725,7 +767,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     } },
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
-      L = saveLanes(configFile, await body(req));
+      const b = await body(req);
+      await fromApp(req, 'lanes', null);
+      L = saveLanes(configFile, b);
       watcher.config();
       json(res, 200, laneView());
     } },
@@ -740,6 +784,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const { mode, slots } = await body(req);
       if (mode === undefined && slots === undefined) throw httpError(400, 'send mode, slots or both');
       if (mode !== undefined && !MODES.includes(mode)) throw httpError(400, `mode must be one of ${MODES.join(', ')}`);
+      if (slots !== undefined) await fromApp(req, `lane slots of ${params.id}`, slots);
       const lane = [...L.lanes, ...L.pools].find(l => l.id === params.id);
       if (!lane) throw httpError(404, 'no lane or pool');
       if (!configFile) throw httpError(409, 'no config file');
@@ -878,7 +923,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     } },
     { method: 'GET', path: '/api/config', handler: ({ res }) => {
       if (!configFile) throw httpError(409, 'no config file');
-      json(res, 200, settings(configFile));
+      json(res, 200, { ...settings(configFile), runnerChanges: runnerChanges(db) });
     } },
     { method: 'POST', path: '/api/config', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
@@ -891,8 +936,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     // A lower remote count stops no run there: its cells empty as runs end.
     { method: 'PUT', path: '/api/config/slots', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
-      const r = setSlotCounts(configFile, await body(req));
+      const b = await body(req);
+      await fromApp(req, 'machine total and remote slots', b);
+      const was = JSON.parse(await readFile(configFile, 'utf8')).adapters?.agent?.remoteSlots ?? null;
+      const r = setSlotCounts(configFile, b);
       L = r.layout;
+      if (JSON.stringify(was) !== JSON.stringify(r.remoteSlots)) noteRunnerChange(db, { what: 'remoteSlots', by: 'the API', from: was, to: r.remoteSlots }, log);
       agent?.setRemote?.(r.remoteSlots);
       placeMemo = null;
       watcher.config();

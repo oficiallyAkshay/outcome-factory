@@ -19,6 +19,7 @@ One page per command of the `outcome-factory` CLI.
 | [workflow](workflow.md) | A dry run of a workflow: prints its tree and the tickets it would file, with the parameters filled in. |
 | [lanes](lanes.md) | Lists the lanes with their mode, slots and what each one takes. |
 | [memory](memory.md) | Prints the resident memory of serve, the app, its web view and each job's wrapper, agent and tool servers, by part. |
+| [trial](trial.md) | Prints `1` when a memory change is on with a valid trial record and clean live readings, else `0`; `--unproved` counts the changes on without a valid record. |
 | [lane](lane.md) | Sets one lane's mode in the config. |
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
 | [report](report.md) | Writes the done report of one closed outcome again; lists and backfills the closed outcomes with no report. |

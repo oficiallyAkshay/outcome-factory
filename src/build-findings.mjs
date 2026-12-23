@@ -6,15 +6,19 @@ import { fileChild } from './child.mjs';
 import { raise, ruling, titleBody } from './questions.mjs';
 import { findingsOf, labelOf, plainOf } from './picks.mjs';
 import { isRef } from './pictures.mjs';
+import { doneWhenDetail } from './stage.mjs';
 
 export const FIX_IT = 'Fix it', KEEP = 'Keep it as it is';
 const ASKED = 'build-finding:', MADE = 'finding-of:'; // the owner's question record; the filed ticket's (entry keys are unique)
-// A report that says its gate failed ("Gate: FAIL", "Gate FAIL").
-export const GATE_BACK = 'Your result says the gate failed and gives no "findings" list. Give "findings": one entry for each item that is still open, with "needsOwner": true on each one that is the owner\'s call. Leave out what this run finished: an item that is built, fixed or added is no finding. With no open item, give "findings": []. Send the whole RESULT line again.';
-export const gateFailed = out => /\bgate:?\s*fail\b/i.test(typeof out?.result === 'string' ? out.result : '');
-// A finding the build left to the owner: it says so (`needsOwner`), or its words name it his call, rule, pick or look.
-const HIS = /\b(?:your|the owner'?s?|his) (?:call|rule|pick|choice|decision|look)\b|\bneeds? (?:your|the owner)\b/i;
-export const needsOwner = f => f?.needsOwner === true || (f?.needsOwner !== false && HIS.test([f?.title, f?.text, f?.detail].filter(Boolean).join(' ')));
+// A result gives the state of its gate in one field: "gate": "pass" or "gate": "fail". The engine reads that field and nothing in the
+// prose. A result with no "gate" field is a run that started before the field existed: it ends as it is.
+export const GATE_BACK = 'Your result has "gate": "fail" and gives no "findings" list. Give "findings": one entry for each item that is still open, with "needsOwner": true on each one that is the owner\'s call. Leave out what this run finished: an item that is built, fixed or added is no finding. Send the whole RESULT line again with "gate" and "findings" as fields.';
+export const GATE_AGREE = 'Your result has "gate": "fail" and an empty "findings" list. Give one entry in "findings" for each item that fails the gate, or give "gate": "pass" when nothing is open. Send the whole RESULT line again.';
+export const FINDINGS_BACK = 'Your result has no "findings" field. Give "findings": one entry for each finding, or "findings": [] when there is none. Send the whole RESULT line again.';
+export const gateFailed = out => /^fail(?:ed)?$/i.test(String(out?.gate ?? '').trim());
+// A finding the build left to the owner says so in its `needsOwner` field. Its words decide nothing.
+export const needsOwner = f => f?.needsOwner === true;
+export const NEEDS_BACK = names => `Your result has "gate": "fail" and these findings have no "needsOwner" field: ${names.map(n => `"${n}"`).join('; ')}. Give "needsOwner": true on each finding that is the owner's call and "needsOwner": false on each other one. Send the whole RESULT line again.`;
 
 const holderOf = (db, ticket) => (ticket.parent && db.ticket(ticket.parent) ? ticket.parent : ticket.id);
 const lineOf = ticket => [ticket.line].flat().find(x => Number.isInteger(x) && x >= 1) ?? null;
@@ -92,51 +96,46 @@ export async function askChildFindings(db, adapters, rules, outcome) {
   return n;
 }
 
-// A build that closes Done while its own report says part of its Done when is not built leaves that part on no open ticket (live,
-// 2026-12-20: "Not done in this run: the findings page, ..." and "Not built: ... exporter progress, Export now and preview badges"
-// both closed Done). The parts a report names as undone: each "Not done:", "Not built:", "Left out:" or "Still open:" sentence of its
-// result (an "in this run" or "yet" between is read too), and each entry of its `leftOut` list. A sentence that names a filed ticket
-// for it ("filed as X-12"), or says nothing is left, is no undone part. A sentence that only points to the `leftOut` list ("so they
-// are in leftOut") is no part of its own when the list has entries: the entries are the parts (live, 2026-12-22: such a sentence was
-// filed as a ticket whose Done when named no work that can be built).
-// A label a report only quotes (a "Not built:" sentence) names no part: the closing quote follows its colon (live, 2026-12-22: a
-// report that said how such a sentence is read was sent back to build that sentence).
-const UNDONE = /\b(?:not (?:yet )?(?:done|built|met|finished|covered|made)(?: (?:in|during) this run| here| yet)?|left (?:out|undone|open)|still open)\s*:(?!["'`])\s*/gi;
-const NONE = /^(?:nothing|none|n\/a|-)\b/i, FILED = /\bfiled (?:as|in|on|under)\s+[A-Z][A-Z0-9]*-\d+\b/;
-const POINTS = /\b(?:in|see|under|on) (?:the |its )?["'`]?left\s?out["'`]?(?: list)?(?=[\s.,;)]|$)/i;
-const sentenceOf = s => (/^([\s\S]*?\.)(?=\s+[A-Z(]|$)/.exec(s)?.[1] ?? s).replace(/\.$/, '').replace(/\s+/g, ' ').trim();
+// A build that closes Done while it leaves part of its Done when open puts that part in its `leftOut` list, one entry each (live,
+// 2026-12-20: a build closed Done with "not built" parts on no ticket). The engine reads that list and nothing in the prose of
+// `result`: the words of a report are for people. An entry is a text, or { part, ticket, plan }: `ticket` names an open ticket that
+// already holds the part, `plan` the number (from 1) of the ticket of a review's plan that holds it. A part that is held is no undone part.
+const entryOf = x => (typeof x === 'object' && x ? { part: String(x.part ?? x.title ?? x.text ?? ''), ticket: x.ticket, plan: x.plan } : { part: String(x ?? '') });
+const listed = out => (Array.isArray(out?.leftOut) ? out.leftOut : out?.leftOut ? [out.leftOut] : []).map(entryOf).map(e => ({ ...e, part: e.part.replace(/\s+/g, ' ').trim() })).filter(e => e.part);
 export function undoneParts(out) {
   if (out?.status !== 'done') return [];
-  const text = typeof out.result === 'string' ? out.result : '', said = [];
-  for (const m of text.matchAll(UNDONE)) said.push(sentenceOf(text.slice(m.index + m[0].length)));
-  const left = out.leftOut, real = p => p && !NONE.test(p) && !FILED.test(p);
-  const listed = (Array.isArray(left) ? left : left ? [left] : []).map(x => String(typeof x === 'object' ? x?.title ?? x?.text ?? '' : x).trim()).filter(real);
-  return [...new Set([...said.filter(p => real(p) && !(listed.length && POINTS.test(p))), ...listed])];
+  return [...new Set(listed(out).filter(e => !e.ticket && !e.plan).map(e => e.part))];
 }
 
 // A review's plan is the one place that files its findings: the engine files nothing from a review's summary (live, 2026-12-22: a
 // review's "what is left open" was filed as a build's part left undone, with no repository, before its plan filed the same work).
-// The open parts a review names (as undoneParts reads them) that no ticket of its plan holds: a ticket holds a part when it names a
+// The open parts a review lists in `leftOut` (as undoneParts reads them) that no ticket of its plan holds: a ticket holds a part when it names a
 // ticket the part names, or shares two of its words (every one, when the part has fewer). A review that asks or waits files nothing.
-const SMALL = new Set('this that with from have been will were when each both into them they their there which what also only more still open done left part parts ticket tickets line lines'.split(' '));
-const stems = s => new Set((String(s ?? '').toLowerCase().match(/[a-z][a-z0-9]{3,}/g) ?? []).filter(w => !SMALL.has(w)).map(w => w.slice(0, 4)));
-const idsIn = s => String(s ?? '').match(/\b[A-Z][A-Z0-9]*-\d+\b/g) ?? [];
 const leavesOf = node => (node?.children?.length ? node.children.flatMap(leavesOf) : [node]);
-const wordsOf = t => [t?.title, t?.body, t?.goal, t?.done, t?.lines].flat().filter(x => typeof x === 'string').join(' ');
 export function leftOutParts(r) {
   if (!r || ['ask', 'wait'].includes(r.verdict)) return [];
-  const plan = [...(r.verdict === 'more' ? r.tickets ?? [] : []), ...(r.verdict === 'files' ? (r.files ?? []).flatMap(leavesOf) : [])].map(wordsOf);
-  const holds = (text, part) => {
-    if (idsIn(part).some(id => idsIn(text).includes(id))) return true;
-    const want = [...stems(part)], have = stems(text);
-    return want.length > 0 && want.filter(w => have.has(w)).length >= Math.min(2, want.length);
-  };
-  return undoneParts({ ...r, status: 'done' }).filter(part => !plan.some(text => holds(text, part)));
+  const plan = [...(r.verdict === 'more' ? r.tickets ?? [] : []), ...(r.verdict === 'files' ? (r.files ?? []).flatMap(leavesOf) : [])];
+  return listed(r).filter(e => !e.ticket && !(Number.isInteger(e.plan) && e.plan >= 1 && e.plan <= plan.length)).map(e => e.part);
 }
-export const OPEN_BACK = parts => `Your summary names these parts as open, and your plan has no ticket for them: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. The engine files nothing from a review's summary: your plan is the one place that files its findings. Add a ticket for each part to "tickets" with verdict more, each with its "line" and its "repo" (the repository it changes). A part that is no missing work (it waits on a date, on the owner or on another line, or an open ticket already holds it) is no open part: say so in plain words, or name the ticket that holds it ("filed as X-12"). Send the whole RESULT line again.`;
+export const OPEN_BACK = parts => `Your "leftOut" list names these parts as open, and your plan has no ticket for them: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. The engine files nothing from a review's summary text: your plan is the one place that files its findings. Add a ticket for each part to "tickets" with verdict more, each with its "line" and its "repo" (the repository it changes). A part that is no missing work (it waits on a date, on the owner or on another line, or an open ticket already holds it) is no open part: leave it out of "leftOut", or give it as {"part", "ticket": "<the open ticket that holds it>"}. A part that a ticket of your plan holds is {"part", "plan": <that ticket's number in your plan, from 1>}. Send the whole RESULT line again.`;
+
+// A part left undone that says the same as the ticket's own Done when (or its title) is no new ticket: filed, it is a copy of the
+// ticket, and a ticket filed from a part left undone has that part as its Done when, so it would file itself again at each end
+// (live, 2026-12-22: three tickets in a row for one long job). It says the same when it shares 60% of its words with one line, and
+// two of them (every one, when it has fewer).
+// The words of a line, cut to four letters, without the small ones: what ownPart compares.
+const SMALL = new Set('this that with from have been will were when each both into them they their there which what also only more still open done left part parts ticket tickets line lines'.split(' '));
+const stems = s => new Set((String(s ?? '').toLowerCase().match(/[a-z][a-z0-9]{3,}/g) ?? []).filter(w => !SMALL.has(w)).map(w => w.slice(0, 4)));
+const FILED_TITLE = /^Build what \S+ left undone(?: \([^)]*\))?: /;
+export function ownPart(ticket, part) {
+  const want = [...stems(part)];
+  if (!want.length) return false;
+  const lines = [String(ticket?.title ?? '').replace(FILED_TITLE, ''), ...doneWhenDetail(ticket?.body).map(l => l.text)];
+  return lines.some(l => { const have = stems(l), n = want.filter(w => have.has(w)).length; return n >= Math.min(2, want.length) && n >= 0.6 * want.length; });
+}
 
 const slugOf = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
-export const UNDONE_BACK = parts => `Your result says these parts of the Done when are not done: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Carry on and build them now. If a part cannot be built in this ticket, end done again and keep that part in your result or in "leftOut" (one entry each): the engine files each one as a ticket under the same parent, links it, and then closes this one.`;
+export const UNDONE_BACK = parts => `Your "leftOut" list names these parts of the Done when as open: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Carry on and build them now. If a part cannot be built in this ticket, end done again and keep that part in "leftOut" (one entry each): the engine files each one as a ticket under the same parent, links it, and then closes this one.`;
 
 // Files each undone part of `ticket`'s build as a ticket under its parent, on its line, that names the build; the build's result then
 // names each filed ticket, so its done comment links them. Once per part (the key). A filing that fails throws: the build does not close.
