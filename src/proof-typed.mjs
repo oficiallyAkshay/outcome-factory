@@ -13,7 +13,23 @@
 //   check-in: { value: true | false | <number>, made } | { skipped: <reason>, made } | { unread: <reason>, made }
 //   state:    locked, waiting, met or not met                          (STATES)
 //   lock:     { locked, waitsFor }: locked while any build ticket under the proof's line is open (lockOf); a proof holds no tickets
-import { selectFault } from './proof-select.mjs';
+
+export const SELECT_HELP = 'give "select", a selector code can run: number (a command that prints one number), field:<path> (a JSON field; field:<path>=<text> is 1 when it equals the text), count:<path> (the length of a JSON list) or match:<regex> (the number of lines that match)';
+export const NO_SELECT = new Set(['judged-text']);
+
+// The fault of a selector for a source type, or null when code can run it.
+export function selectFault(type, select) {
+  if (NO_SELECT.has(type)) return null;
+  if (typeof select !== 'string' || select.trim() === '') return `missing: ${SELECT_HELP}`;
+  const [, kind, arg] = /^(number|field|count|match)(?::([\s\S]*))?$/.exec(select) ?? [];
+  if (!kind) return `"${select}" is not a selector code can run: ${SELECT_HELP}`;
+  if (kind === 'number' && arg !== undefined) return '"number" takes no argument';
+  if (kind === 'number' && type !== 'command') return 'number reads a command that prints one number; give field, count or match';
+  if (kind !== 'number' && arg === undefined) return `"${kind}" needs its argument, as ${kind}:<${kind === 'match' ? 'regex' : 'path'}>`;
+  if (kind === 'field' && !arg.split('=')[0].trim()) return 'field names no path';
+  if (kind === 'match') { try { new RegExp(arg); } catch { return `"${arg}" is not a regular expression`; } if (!arg) return 'match gives no pattern'; }
+  return null;
+}
 
 export const COMPARISONS = ['=', '!=', '<', '<=', '>', '>='];
 export const UNITS = ['count', 'percent', 'seconds', 'minutes', 'hours', 'days', 'bytes', 'dollars'];

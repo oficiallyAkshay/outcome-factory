@@ -5,24 +5,9 @@
 //                    itself, a yes or no is 1 or 0; `field:<path>=<text>` is 1 when the value is that text, else 0
 //   count:<path>     the length of the array at the path ("" or `count:` is the whole text)
 //   match:<regex>    the number of lines of the text the pattern matches
-// Pure: a leaf like proof-typed.mjs. The readers of each source type are in src/proof-code-read.mjs.
+// Pure. The selector's fault check lives in proof-typed.mjs (a leaf, which the database loads) and is re-exported here. The readers of each source type are in src/proof-code-read.mjs.
 
-export const SELECT_HELP = 'give "select", a selector code can run: number (a command that prints one number), field:<path> (a JSON field; field:<path>=<text> is 1 when it equals the text), count:<path> (the length of a JSON list) or match:<regex> (the number of lines that match)';
-export const NO_SELECT = new Set(['judged-text']);
-
-// The fault of a selector for a source type, or null when code can run it.
-export function selectFault(type, select) {
-  if (NO_SELECT.has(type)) return null;
-  if (typeof select !== 'string' || select.trim() === '') return `missing: ${SELECT_HELP}`;
-  const [, kind, arg] = /^(number|field|count|match)(?::([\s\S]*))?$/.exec(select) ?? [];
-  if (!kind) return `"${select}" is not a selector code can run: ${SELECT_HELP}`;
-  if (kind === 'number' && arg !== undefined) return '"number" takes no argument';
-  if (kind === 'number' && type !== 'command') return 'number reads a command that prints one number; give field, count or match';
-  if (kind !== 'number' && arg === undefined) return `"${kind}" needs its argument, as ${kind}:<${kind === 'match' ? 'regex' : 'path'}>`;
-  if (kind === 'field' && !arg.split('=')[0].trim()) return 'field names no path';
-  if (kind === 'match') { try { new RegExp(arg); } catch { return `"${arg}" is not a regular expression`; } if (!arg) return 'match gives no pattern'; }
-  return null;
-}
+export { SELECT_HELP, NO_SELECT, selectFault } from './proof-typed.mjs';
 
 const pathOf = (json, path) => path.split('.').filter(Boolean).reduce((v, k) => (v == null ? undefined : v[k]), json);
 const toNumber = v => (typeof v === 'boolean' ? Number(v) : typeof v === 'number' && Number.isFinite(v) ? v
