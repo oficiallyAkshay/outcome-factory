@@ -171,7 +171,9 @@ const ALREADY_RUNNING = /already running|cannot be rerun[^\n]*\b(?:in progress|r
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
-export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, readToken, mergeToken } = {}) {
+export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, readToken, mergeToken, onNote } = {}) {
+  // onNote(text): told once, for this adapter, when the merge token is refused for access and the login goes on in its place.
+  let noted = false;
   // readToken: a lender (one for the process, src/engine.mjs) or the config's { lend, report }.
   const lend = typeof readToken === 'function' ? readToken : readToken ? lender({ ...readToken, run: runWith }) : null;
   // mergeToken: the same, for the merge, the auto-merge and the branch update only (config adapters.github.mergeToken).
@@ -225,6 +227,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
         if (e?.rateLimited) lent.low();
         else if (isRateFault(e)) lent.spent();
         else if (!NOT_THIS_TOKEN.test(String(e?.message ?? e))) throw withKind(e);
+        else if (!noted && onNote) { noted = true; try { onNote(`The merge app has no access to ${repo ?? 'the repository'}: the login merges instead.`); } catch {} }
       }
     }
     return gh(...args);
