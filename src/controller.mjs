@@ -181,7 +181,7 @@ export function createController(db, cfg) {
     if (ev.type === 'goal') addGoal(db, p, { id: ev.ticket, job: adapters.tracker?.parentJob, machines: withEngine(rules.filing?.machines) });
     // A finished run of a repository's required check on its base branch: a red main is rerun, then repaired (src/main-red.mjs).
     if (ev.type === 'check.finished') {
-      const hub = adapters.githubs?.find(h => h.requiredCheck && String(h.slug).toLowerCase() === String(p.repo).toLowerCase());
+      const hub = adapters.githubs?.find(h => String(h.slug).toLowerCase() === String(p.repo).toLowerCase());
       if (hub && !p.prs?.length) return readMain({ db, hub, tracker: adapters.tracker, repoKey: Object.keys(rules.repoInfo ?? {}).find(k => String(rules.repoInfo[k].github).toLowerCase() === String(p.repo).toLowerCase()), into: rules.filing?.alarms, prefix: adapters.agent?.branchPrefix, disarm: slug => disarmArmed(OPEN_RUN, 'main is red', (r, t) => !isRepair(t) && (adapters.githubFor?.(t)?.slug ?? '').toLowerCase() === String(slug).toLowerCase()) }, ev);
     }
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own), and never when the
