@@ -40,6 +40,21 @@ const LIMIT_HIT = /(?:^|[:\]] ?)timed out(?:;|$)/i;
 // The job runner's report of the lane it picked ("[name] lane=remote account=service model=default cost=not reported"): no reason.
 // It comes first, so it took the card's whole reason line (live, 2026-12-22); it is left out of the reason when another line follows.
 const LANE_LINE = /^(?:\[[^\]\s]+\] )?lane=\S+ account=\S+ model=\S+ cost=/;
+// A warning of the Node runtime ("(node:123) [CODE] Warning: ...", and its "(Use `node --trace-warnings ...`" hint) is never the job
+// runner's reason: it came first and took the card's line and the alarm's (live, 2026-12-23).
+const NODE_WARNING = /^\(node:\d+\) |^\(Use `node --trace-warnings/;
+// A job runner with no lane names each lane it tried, the job service there last ("lane=none reason=credit: ...; pool: ...; remote
+// service: unavailable (the job service is unreachable (ECONNREFUSED))"): that part is why the other machine took no job, so it
+// comes first, inside the card's 120 characters (live, 2026-12-23: the card showed only the lanes before it).
+// A runner with no remote service part names the job service in its last lane ("...; pool: a --repo job runs only through the job
+// service, which this machine does not reach"): that lane comes first instead (a copy engine with a closed address, 2026-12-22).
+const SERVICE_PART = /(?:reason=|;\s*)remote service: (.+)$/, LAST_LANE = /;\s*([^;]+)$/;
+const serviceFirst = l => {
+  const m = SERVICE_PART.exec(l) ?? (/lane=none reason=/.test(l) ? LAST_LANE.exec(l) : null);
+  if (!m) return l;
+  const head = l.slice(0, m.index + (m[0].startsWith('reason=') ? 'reason='.length : 0)).replace(/[;\s]+$/, '');
+  return `${m[1].replace(/^unavailable \((.*)\)$/, '$1')}; ${head}`;
+};
 // Exit 5: no answer came after the request left, so the job may run there. The job runner keeps that answer for 24 hours and gives
 // it again, sending nothing, to the same request (live, 2026-12-22: "an identical request settled"), so the same step there cannot run.
 export const SETTLED = 5;
@@ -287,7 +302,7 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
     });
     child.on('close', code => {
       // The reason is the command's first line (a call it does not accept) or its last (no room): both are kept.
-      const lines = err.trim().split('\n').map(l => l.trim()).filter(l => l && !JOB_LINE.test(l) && !(steps && STEP_LINE.test(l)));
+      const lines = err.trim().split('\n').map(l => l.trim()).filter(l => l && !NODE_WARNING.test(l) && !JOB_LINE.test(l) && !(steps && STEP_LINE.test(l))).map(serviceFirst);
       const told = lines.some(l => !LANE_LINE.test(l)) ? lines.filter(l => !LANE_LINE.test(l)) : lines;
       const said = [...new Set([told[0], told.at(-1)].filter(Boolean))].join(' | ').slice(0, 600);
       if (code === 0) return settle(resolve, out);
@@ -297,13 +312,13 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
       // first: the repository and where the step goes come before it.
       if (rejected) return settle(reject, Object.assign(new Error(`the other machine took no job for the repository ${repo}, so the step runs on this machine: ${rejected}`), { remoteDown: true, reason: rejected, refused: `${repo}: ${rejected}` }));
       // Exit 2: the command does not accept this call (a brief it refuses): the same call is refused again, so it is not tried again.
-      if (NOT_TAKEN.has(code)) return settle(reject, Object.assign(new Error(`the other machine took no job: ${said || 'no reason given'}`), { remoteDown: true, reason: said || 'no reason given', ...(code === 2 && { refused: said || 'the command does not accept the call' }) }));
+      if (NOT_TAKEN.has(code)) return settle(reject, Object.assign(new Error(`the other machine took no job, so it runs here: ${said || 'no reason given'}`), { remoteDown: true, reason: said || 'no reason given', ...(code === 2 && { refused: said || 'the command does not accept the call' }) }));
       // Every failure of a job there is marked remote, whatever its exit code or words: it holds this ticket alone, never every new
       // run as a fault of this machine would (src/controller.mjs). A refused push is told apart: its fault is the ticket's branch.
       const refused = PUSH_REFUSED.test(err) || PUSH_REFUSED.test(out.slice(-4000));
       // A job the service stopped at its limit is told apart too: the next try runs on this machine (./cli.mjs).
       const limitHit = code === 1 && !refused && told.some(l => LIMIT_HIT.test(l));
-      settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, out: out.slice(-2000), err: err.slice(-2000), kind: 'transient', remote: true, ...(refused && { pushRefused: true }), ...(limitHit && { limitHit: true, minutes }), ...(code === SETTLED && { settled: true, ...(id && { jobId: id }) }) }));
+      settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, reason: said || out.slice(-600), out: out.slice(-2000), err: err.slice(-2000), kind: 'transient', remote: true, ...(refused && { pushRefused: true }), ...(limitHit && { limitHit: true, minutes }), ...(code === SETTLED && { settled: true, ...(id && { jobId: id }) }) }));
     });
     child.stdin.on('error', () => {});
     child.stdin.end(prompt ?? '');
