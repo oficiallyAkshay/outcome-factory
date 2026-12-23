@@ -173,7 +173,8 @@ function seenMac(c) {
   return back(`seen-mac:${c.at}`, MAC_BACK(c.seen.lacks, c.seen.ask.files), { sent: () => stayHere(c.db, c.run) });
 }
 
-// A build that lacks its pictures is sent back until SEEN_TRIES are used (the last is a fresh try that does only this), then the run
+// A build that lacks its pictures is sent back until SEEN_TRIES are used (the last is a fresh try that does only this, and on this
+// machine when the run was placed away: a remote or burst cell may lack the browser that takes them), then the run
 // ends as an engine fault (src/diagnose.mjs), never a question. Each send-back has its own key: a text change or any other
 // send-back in between never uses one up.
 const seenKeys = c => c.db.entries(c.ticket.id, 'instruction').filter(x => x.key === `seen-build:${c.at}` || x.key.startsWith(`seen-build:${c.at}:`));
@@ -182,7 +183,7 @@ function seenBuild(c) {
   const n = seenKeys(c).length, last = n + 1 >= SEEN_TRIES, error = fatal(`blocked: ${SEEN_ERROR} (${c.seen.lacks.join(' and ')})`);
   if (n >= SEEN_TRIES) return fail(error);
   return back(n ? `seen-build:${c.at}:${n + 1}` : `seen-build:${c.at}`, (last ? SEEN_LAST : SEEN_BACK)(c.seen.lacks, c.seen.ask),
-    { extra: last ? { session: '' } : undefined, otherwise: error });
+    { extra: last ? { session: '' } : undefined, otherwise: error, ...(last ? { sent: () => stayHere(c.db, c.run) } : {}) });
 }
 
 // The findings are read before the output is cut to its cap: the question holds their full text. The run's pictures are kept as

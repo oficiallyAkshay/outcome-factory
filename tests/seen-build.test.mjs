@@ -56,6 +56,16 @@ test('a seen build with no images is sent back until its tries are used, then th
   assert.equal(bodies.length, 0, 'no pull request opens');
 });
 
+test('a run placed away that forgets its pictures three times takes its fresh try on this machine and ends done with no question', async () => {
+  const none = { status: 'done', result: 'Built.' };
+  const { go, calls, db } = build([none, none, none, { ...none, images: SHOT }], { burst: 'c1' });
+  const res = await go();
+  assert.equal(res.state, 'done', res.error);
+  assert.equal(calls(), 4);
+  assert.equal(db.kv(`${PLACE}ABC-1#1`), 'here', 'the fresh try stays on this machine');
+  assert.equal(db.openQuestion('ABC-1'), null);
+});
+
 test('a build that forgets its pictures twice and then gives them ends done with no question', async () => {
   const { go, calls, db, bodies } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', images: SHOT }]);
   const res = await go();
