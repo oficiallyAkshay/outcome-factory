@@ -4,8 +4,8 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf } from './router.mjs';
-import { cellView, remoteHold, seats, limitOf } from './place.mjs';
-import { LIMIT, stopBurst, startBurst } from './burst.mjs';
+import { cellView, remoteHold, seats, limitOf, cells, burstCells } from './place.mjs';
+import { LIMIT, stopBurst, startBurst, openBurst } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
 import { layoutOf, listed, modeOf, MODES } from './lanes.mjs';
@@ -1033,6 +1033,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   };
   const compiled = routes.map(r => ({ ...r, re: new RegExp(`^${r.path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`) }));
 
+  // Railway's total is its limit while a burst is open, and never fewer than the cells that exist (src/place.mjs cellView).
+  function slotsView() {
+    const used = cells(db), b = agent?.burst && openBurst(db), alive = burstCells(db).filter(c => c.state === 'up' || c.state === 'starting').length;
+    return { used: used.local.length + used.remote.length, total: L.total, burst: { used: used.burst.length, total: Math.max(alive, b ? Math.min(agent.burst.maxCells, limitOf(db, 'burst', agent.burst.cells)) : 0) } };
+  }
   function stats() {
     const stages = db.stageCounts();
     const running = workingRuns(db);
@@ -1042,7 +1047,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     return {
       stages,
       lanes: [...listed(L.lanes, order), ...L.pools].map(l => ({ id: l.id, used: used[l.id] ?? 0, slots: l.slots })),
-      slots: { used: running.length, total: L.total },
+      // The slots of this Mac and the other machine, and Railway's as `burst`: the busy cells GET /api/cells shows, side jobs aside.
+      slots: slotsView(),
       capacity_until: capacityUntil(),
       guard: db.guardReason(),
       // The heat cap: the Settings total, the total new starts may fill now, and why it is lower ('hot', or null).

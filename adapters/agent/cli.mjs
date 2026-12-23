@@ -17,7 +17,7 @@ import { homedir } from 'node:os';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
-import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, leaveFar, cellJob, cellStopped } from './cells.mjs';
+import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
 import { browserEnv } from '../../src/signed-in-browser.mjs';
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
 import { buildPack, namesPins } from './pack.mjs';
@@ -306,6 +306,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const placed = canGo && !pack?.reason;
       // A burst cell (adapters/agent/railway.mjs): the same job runner sends the job to that cell's address (--host).
       const host = placed && at.startsWith('burst:') ? burstCells(db).find(c => c.id === at.slice('burst:'.length))?.url ?? null : null;
+      // A step for a burst cell that is gone or held by another run is sent nowhere: with no address the job runner would send it to
+      // the other machine, over its limit and in no cell (live, 2026-12-22). The run loses its place and is placed again.
+      if (placed && at.startsWith('burst:') && (!host || cellGone(db, runId))) {
+        leaveFar(db, runId);
+        throw Object.assign(new Error(`the burst cell ${at.slice('burst:'.length)} is gone or held by another run, so the step is placed again`), { kind: 'transient', remote: true, retryAt: db.now() });
+      }
       const homeBranch = placed && !dir && !wt && far.homeDir ? await farGit(far.homeDir, 'rev-parse', '--abbrev-ref', `${remote ?? 'origin'}/HEAD`).then(b => String(b).trim().split('/').slice(1).join('/') || null, () => null) : null;
       // A repository archived on GitHub is read only: its branch can never go out, so the step runs here, and so does every later
       // run of the ticket (live, 2026-12-22: an outcome review broke 4 times alike on the refused push).

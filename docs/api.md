@@ -577,7 +577,7 @@ choice the question does not offer or for neither a choice nor text. A free note
 {
   "stages": { "done": 2, "new": 1 },
   "lanes": [{ "id": "main", "used": 1, "slots": 2 }],
-  "slots": { "used": 1, "total": 3 },
+  "slots": { "used": 1, "total": 3, "burst": { "used": 0, "total": 0 } },
   "claim_to_done": {
     "last5": { "ms": [100, 90, 80, 70, 60], "avg_ms": 80 },
     "prev5": { "ms": [50, 40, 30, 20, 10], "avg_ms": 30 }
@@ -585,7 +585,7 @@ choice the question does not offer or for neither a choice nor text. A free note
 }
 ```
 
-`used` counts the runs that do work, the same count the planner and `/api/lanes` use: a run that only re-checks a wait holds no slot.
+`used` counts the runs that do work, the same count the planner and `/api/lanes` use: a run that only re-checks a wait holds no slot. `slots.used` and `slots.total` are this Mac and the other machine: the busy local and remote cells of `GET /api/cells`, side jobs aside. `slots.burst` is Railway: `used` counts the runs on a Railway cell, and `total` is the Railway limit while a burst is open, never fewer than the cells that exist.
 
 Claim-to-done is `ended - started` of runs that ended `done`, newest first: the last 5, then the 5 before.
 

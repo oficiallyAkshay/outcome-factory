@@ -3655,6 +3655,18 @@
                         },
                         "total": {
                           "type": "integer"
+                        },
+                        "burst": {
+                          "type": "object",
+                          "description": "Railway: used counts the runs on a Railway cell; total is the Railway limit while a burst is open, never fewer than the cells that exist.",
+                          "properties": {
+                            "used": {
+                              "type": "integer"
+                            },
+                            "total": {
+                              "type": "integer"
+                            }
+                          }
                         }
                       }
                     },
