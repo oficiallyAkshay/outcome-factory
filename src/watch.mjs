@@ -3,7 +3,7 @@
 // no agent). The look at the date that still finds a line at wait asks the owner once: watch 30 more days, or stop watching.
 import { DEFAULT_POLICY } from './policy.mjs';
 import { ruling, raise, titleBody } from './questions.mjs';
-import { dueOf as dateOf } from './due.mjs';
+import { dueOf as dateOf, heldUntil } from './due.mjs';
 import { fileChild } from './child.mjs';
 import { writeFix, rawBelow } from './fixes.mjs';
 import { afterFault } from './after.mjs';
@@ -547,10 +547,13 @@ export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new 
       const { ticket, round } = l.answer;
       return { line: l.line, state: 'met', value: l.result, evidence: `${l.result === 'waived' ? 'Waived' : 'Dropped'} by the owner's answer on ${ticket}, round ${round}${l.evidence ? `: ${l.evidence}` : ''}`, method: null, waits: null, settled: { kind: l.result, ticket, round } };
     }
-    const state = l.result;
+    // A line that runs until a date is never met before it: a met answer is a wait.
+    const held = l.result === 'met' && stored && heldUntil(stored.text, now) !== null;
+    const state = held ? 'wait' : l.result;
     const row = { line: l.line, state, value: l.value, evidence: l.evidence, method: typeof l.method === 'string' ? l.method : null, waits: l.waits ?? null };
     if (state !== 'wait') return row;
     if (stored?.due == null) return { ...row, state: 'not met' };
+    if (held) return { ...row, next: Math.min(from + policy.watchCeiling, stored.due), wake: null };
     const minutes = Math.min(Math.max(l.next * 60_000, policy.watchFloor), policy.watchCeiling);
     return { ...row, next: Math.min(from + minutes, stored.due), wake: l.wakeOn ? JSON.stringify(l.wakeOn) : null };
   });
