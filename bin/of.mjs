@@ -168,6 +168,19 @@ const servingApi = async (method, path, body) => {
   return answer;
 };
 
+// The jobs trial: one real job of each runbook with the board's denied servers left out (`trial run jobs`, and the engine at start
+// when an update left the switch on with a stale record).
+async function jobsTrial(cfg, g, switchOn = true) {
+  const agent = cliAgent({ ...(cfg.adapters?.agent ?? {}), repo: undefined, worktrees: undefined, denyOn: () => true }, { scratch: join(dirname(resolve(cfg.db)), 'trial-scratch') });
+  const run = async kind => {
+    const r = await agent.run({ index: undefined, ticket: { id: `TRIAL-${kind}`, title: `Trial job: ${kind}`, body: 'This is a trial of a lighter job. Reply with one RESULT line saying done. Change nothing.' }, outputs: {}, step: { maxTurns: 3 } });
+    // agent.run returns the parsed RESULT line and the proof entry (which holds the servers the session started), never the raw stream.
+    const bad = /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(String(r.result ?? ''));
+    return { ok: r.status === 'done' && !r.proof?.isError, servers: r.proof?.servers ?? [], missingTool: bad };
+  };
+  return runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, switchOn, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
+}
+
 const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof scenarios | proof waits | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
@@ -336,6 +349,9 @@ const commands = {
     const one = serial(e => { console.error(e.message); fault(b.db, 'tick', e); }); // one tick at a time; a tick that throws leaves its reason as an alarm
     tickFinished(b.db); // the clock of the stalled-tick check starts with the engine
     const work = tracker(); // the periodic chains below: a stop or a restart waits for them (bounded) before the database closes
+    // An update that changed the jobs files leaves the switch on with a stale record: the old start runs while the trial runs again here, by itself.
+    { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
+      work.track('jobs-trial', () => g.decide('jobs', async () => (await jobsTrial(b.cfg, g, false)).record).then(r => console.log(new Date().toISOString(), `jobs trial after update: ${r} way`), e => console.error(`jobs trial: ${e.message}`)))(); }
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
     // reports, never sooner than 1 s so no condition can spin the loop; the --every beat is only the safety net (and the intake pull).
@@ -565,15 +581,8 @@ const commands = {
   async trial([sub, change]) {
     if (sub === 'run' && change === 'jobs') {
       const cfg = loadConfig(o.config), g = trialGuard({ file: trialFile(cfg.db), root });
-      const agent = cliAgent({ ...(cfg.adapters?.agent ?? {}), repo: undefined, worktrees: undefined, denyOn: () => true }, { scratch: join(dirname(resolve(cfg.db)), 'trial-scratch') });
-      const run = async kind => {
-        const r = await agent.run({ index: undefined, ticket: { id: `TRIAL-${kind}`, title: `Trial job: ${kind}`, body: 'This is a trial of a lighter job. Reply with one RESULT line saying done. Change nothing.' }, outputs: {}, step: { maxTurns: 3 } });
-        // agent.run returns the parsed RESULT line and the proof entry (which holds the servers the session started), never the raw stream.
-        const bad = /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(String(r.result ?? ''));
-        return { ok: r.status === 'done' && !r.proof?.isError, servers: r.proof?.servers ?? [], missingTool: bad };
-      };
       try {
-        const { record, on } = await runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
+        const { record, on } = await jobsTrial(cfg, g);
         console.log(`${record.result}: ${record.kinds.join(', ')}; servers answered: ${record.servers.join(', ') || 'none'}${on ? '; on' : ''}`);
         process.exitCode = record.result === 'passed' ? 0 : 1;
       } catch (e) { console.error(e.message); process.exit(1); }

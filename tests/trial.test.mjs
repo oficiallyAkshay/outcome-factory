@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { trialGuard, CHANGES, READERS, DAY_MS } from '../src/trial.mjs';
+import { trialGuard, versionOf, CHANGES, READERS, DAY_MS } from '../src/trial.mjs';
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'trial-test-'));
@@ -140,4 +140,13 @@ test('the jobs record stays valid when the rest of the agent adapter changes', a
   } finally { rmSync(dir, { recursive: true, force: true }); }
   assert.deepEqual(denyArgs({ settings: '--settings' }, ['drive', ' ']), ['--settings', '{"deniedMcpServers":[{"serverName":"drive"}]}']);
   assert.deepEqual(denyArgs({}, ['drive']), []);
+});
+
+test('a version is the same from any root path that holds the same files', () => {
+  const a = mkdtempSync(join(tmpdir(), 'of-ver-a-')), b = mkdtempSync(join(tmpdir(), 'of-ver-b-'));
+  for (const d of [a, b]) { mkdirSync(join(d, 'src'), { recursive: true }); mkdirSync(join(d, 'adapters/agent'), { recursive: true }); writeFileSync(join(d, 'src/trial-jobs.mjs'), 'x'); writeFileSync(join(d, 'adapters/agent/deny.mjs'), 'y'); }
+  assert.equal(versionOf('jobs', a), versionOf('jobs', b));
+  assert.equal(versionOf('jobs', a), versionOf('jobs', relative(process.cwd(), a)));
+  writeFileSync(join(b, 'src/trial-jobs.mjs'), 'z');
+  assert.notEqual(versionOf('jobs', a), versionOf('jobs', b));
 });
