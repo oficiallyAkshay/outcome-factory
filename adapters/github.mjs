@@ -1,7 +1,8 @@
 // The GitHub adapter, through git and the gh CLI. Every gh call passes a shared rate guard first, so many jobs on one
 // token back off together.
 import { exec } from './exec.mjs';
-import { logArgs } from '../src/screen.mjs';
+import { StringDecoder } from 'node:string_decoder';
+import { logArgs, diffSplitter } from '../src/screen.mjs';
 import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, NO_REBASE_TEXT } from '../src/error-kind.mjs';
 
 export class RateLimited extends Error {
@@ -505,6 +506,17 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       base = bare(base, remote);
       await fetchBase(base, dir, remote);
       return String(await run('git', [...logArgs(), '--reverse', '-M', `refs/remotes/${remote}/${base}..${commit ?? `refs/heads/${branch}`}`], { ...(dir && { cwd: dir }), whole: true }));
+    },
+    // The same text as diff, in pieces of at most about `limit` characters cut at line boundaries (src/screen.mjs diffSplitter), for a
+    // diff too long to read whole: the whole of it is read, never a tail. Each piece reads as a diff of its own.
+    async diffChunks({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote, limit = 4 * 2 ** 20 }) {
+      base = bare(base, remote);
+      await fetchBase(base, dir, remote);
+      const pieces = [], split = diffSplitter(limit, p => pieces.push(p)), text = new StringDecoder('utf8');
+      await run('git', [...logArgs(), '--reverse', '-M', `refs/remotes/${remote}/${base}..${commit ?? `refs/heads/${branch}`}`], { ...(dir && { cwd: dir }), onStdout: d => split.write(text.write(d)) });
+      split.write(text.end());
+      split.end();
+      return pieces;
     },
     // Whether merging the branch would change the base: false when its tree adds nothing past the merge base (what the
     // pull request's file list shows) or already equals the base's tip (main already holds the work).

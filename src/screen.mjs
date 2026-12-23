@@ -121,6 +121,30 @@ export async function screenDiff(diff, { protected: protect = [], words = [], he
   return stops;
 }
 
+// A diff too long to read as one string, cut into pieces at line boundaries so each piece can be screened as a diff of its own. A piece
+// that starts inside a commit or a file repeats the commit's id and the file's header (with a stand-in for the commit's message), so
+// the screen still knows which commit and which path each line belongs to. write(text) takes the output as it arrives, end() the rest.
+// A commit message is never cut. Every changed line of the input is in exactly one piece.
+export function diffSplitter(limit, emit) {
+  let buf = '', rest = '', id = null, file = [], msg = false, hunk = false;
+  const head = () => `${id ? `\0${id}\n-\n-\n-\n\0\0\n` : ''}${file.join('\n')}${file.length ? '\n' : ''}${hunk ? '@@ -0,0 +0,0 @@\n' : ''}`;
+  const take = line => {
+    if (line.startsWith('\0\0')) msg = false;
+    else if (line.startsWith('\0')) { id = line.slice(1); file = []; hunk = false; msg = true; }
+    else if (!msg) {
+      if (line.startsWith('diff ')) { file = [line]; hunk = false; }
+      else if (line.startsWith('@@')) hunk = true;
+      else if (!hunk && file.length && /^(--- |\+\+\+ )/.test(line)) file.push(line);
+    }
+    buf += `${line}\n`;
+    if (buf.length >= limit && !msg) { emit(buf); buf = head(); }
+  };
+  return {
+    write(text) { const parts = (rest + text).split('\n'); rest = parts.pop(); for (const l of parts) take(l); },
+    end() { if (rest) { buf += rest; rest = ''; } if (buf.trim()) emit(buf); buf = ''; },
+  };
+}
+
 // texts: { name: text }; one private-words stop names the texts that hit.
 export function screenText(texts, words = []) {
   const hit = Object.entries(texts).filter(([, t]) => t && words.some(w => w.test(String(t)))).map(([name, t]) => ({ path: name, sign: 'text', text: String(t), found: found(words, String(t)) }));
