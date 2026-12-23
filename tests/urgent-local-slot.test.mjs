@@ -25,10 +25,10 @@ function rig(db) {
     db.setStep(`${id}#1`, 'build/make', 'done', { status: 'done' });
     db.setStep(`${id}#1`, 'build/push', 'waiting', { until: { kind: 'time', at: db.now() + 5 } });
     assert.ok(db.moveRun(`${id}#1`, ['running'], 'waiting'));
-    db.kv(`${HERE}${id}`, 'its step rewrites its branch'); // a run that stays here: it needs a local slot
+    db.kv(`${HERE}${id}`, 'its step needs the Mac screen'); // a run that stays here: it needs a local slot
     return `${id}#1`;
   };
-  const hereOnly = (id, more = {}) => { db.upsertTicket(T(id, more)); db.kv(`${HERE}${id}`, 'a step the other machine cannot run'); };
+  const hereOnly = (id, more = {}) => { db.upsertTicket(T(id, more)); db.kv(`${HERE}${id}`, 'a step needs the Mac screen'); };
   return { ctl, waiting, hereOnly };
 }
 const age = db => { for (let i = 0; i < 20; i++) db.now(); };
