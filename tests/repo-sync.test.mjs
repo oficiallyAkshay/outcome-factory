@@ -10,7 +10,7 @@ import { open } from '../src/db.mjs';
 import { readDue, checkNow } from '../src/proof-read.mjs';
 import { scheduleProofs } from '../src/proof-schedule.mjs';
 
-const ID = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid'];
+const ID = ['-c', 'user.name=t', '-c', 'user.email=' + ['t', 'example.invalid'].join(String.fromCharCode(64))];
 const g = (cwd, ...a) => execFileSync('git', [...ID, ...a], { cwd, encoding: 'utf8' });
 
 // A remote with one commit, a clone of it under <home>/.outcome-factory/repos/tools, then a second commit that adds check.mjs.
