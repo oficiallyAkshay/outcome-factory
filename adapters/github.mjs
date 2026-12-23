@@ -571,6 +571,15 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // Start the release workflow on the base branch now (releaseWorkflow, else release.yml): a watch's merged fix that no release
     // holds yet (src/watch.mjs).
     async startRelease({ workflow = releaseWorkflow ?? 'release.yml' } = {}) { await gh('workflow', 'run', workflow, ...(baseName ? ['--ref', baseName] : [])); },
+    // What decides whether a leftover branch may go (src/leftover-branches.mjs): its tip on the remote and every pull request that had it as head.
+    async branchFacts(branch) {
+      let tip = null;
+      try { tip = (await json('api', `${api}/git/ref/heads/${branch}`))?.object?.sha ?? null; }
+      catch (e) { if (!/HTTP 404|Not Found/i.test(String(e.message))) throw e; }
+      const prs = ((await json('pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,state,headRefOid', '--limit', '30')) ?? [])
+        .map(p => ({ number: p.number, state: p.state, head: p.headRefOid }));
+      return { tip, prs };
+    },
     async deleteBranch(branch) {
       try { await gh('api', '-X', 'DELETE', `${api}/git/refs/heads/${branch}`); }
       catch (e) { if (!/reference does not exist|HTTP 422|HTTP 404/i.test(String(e.message))) throw e; }
