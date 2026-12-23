@@ -262,10 +262,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     const memo = { choices: null };
     const choicesHeld = () => memo.choices ?? (e => (e?.body?.note ? JSON.parse(e.body.note).choices ?? null : null))(db.entries(ticket.id, 'instruction').findLast(x => x.key === `ask-split:${at}` || x.key?.startsWith(`ask-pictures:${at}:`)));
     const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...sessionOf(db, ticket.id, run, step.id), ...extra } });
-    // A start (the first and each retry) counts one attempt; a send-back resumes the same start: the cut-off limit and the board's
-    // loop watch read attempts, and two send-backs once read as a loop.
-    db.setStep(run, sid, 'running');
     for (;;) {
+      db.setStep(run, sid, 'running');
       try {
         let out, live = null, since = null;
         if (step.kind === 'code') {
@@ -457,7 +455,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A fault that already names its cause (a private word the build kept after its send-backs) is diagnosed at once: no retry, no redo.
         // So is a branch GitHub cannot rebase: no retry clears it, and its one send-back is the diagnosed one.
         if (e?.final || e?.noRebase) return failStep(db, run, sid, e, rules.classes);
-        if (tries++ < (step.retries ?? 0)) { db.setStep(run, sid, 'running'); continue; }
+        if (tries++ < (step.retries ?? 0)) continue;
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail, fault: e?.reask ? faultKey(e.message) : null,
             text: e?.reask ?? `The ${step.id} step failed. Fix the cause in this branch, run only the test files of the files you changed, by path, and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
