@@ -4,6 +4,7 @@
 // carries the reason nothing of it runs (`lines`), and a failing outcome says "Not fully filed" with the lines at fault.
 import { doneWhenDetail } from './stage.mjs';
 import { crossingAdvice, ringOf } from './ring.mjs';
+import { sourceText } from './proof-typed.mjs';
 
 // The ticket the engine files itself for a Done-when line its review found not met (src/steps.mjs): it serves no line of the filing.
 export const ENGINE_LINE_TICKET = /^Make this true: /;
@@ -39,11 +40,24 @@ export function engineLine(db, outcome) {
 // ticket and a gate serve no line.
 const sessionTickets = tickets => tickets.filter(c => c.intent !== 'cancelled' && c.kind !== 'gate' && !isEngineTicket(c));
 
-// The numbers of the Done-when lines no session ticket serves. lines: [{ line, state? }]; a line already met needs no ticket.
-// The router holds an outcome with any (src/router.mjs holdReason): the engine never writes an outcome's first tickets.
+// A watched line needs no session ticket: the engine already reads its proof, which has a source, and either every other line is met
+// or the filing marks the proof watchOnly (no work of ours can make it true). lines: the outcome's lines [{ line, state?, proof? }].
+export function watchedLine(l, lines) {
+  if (l.state === 'met' || !l.proof?.source) return false;
+  return l.proof.watchOnly === true || lines.every(o => o.line === l.line || o.state === 'met');
+}
+// What a watched line reads on the card and in the API: what it waits for, and its next look (src/proof-schedule.mjs nextCheckOf).
+export function watchingText(l, next = null) {
+  const at = next?.at != null ? `${new Date(next.at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : null;
+  const when = at ?? (next?.event ? `when ${next.event} comes` : 'not set yet');
+  return `Watching: ${l.proof.measure ?? sourceText(l.proof)}, next look ${when}`;
+}
+
+// The numbers of the Done-when lines no session ticket serves. lines: [{ line, state?, proof? }]; a line already met, or watched, needs
+// no ticket. The router holds an outcome with any (src/router.mjs holdReason): the engine never writes an outcome's first tickets.
 export function unservedLines(lines, tickets) {
   const served = new Set(sessionTickets(tickets).flatMap(linesOf));
-  return lines.filter(l => l.state !== 'met' && !served.has(l.line)).map(l => l.line);
+  return lines.filter(l => l.state !== 'met' && !served.has(l.line) && !watchedLine(l, lines)).map(l => l.line);
 }
 
 // The rules of one ticket under an outcome, read from the ticket alone: it serves one of the outcome's lines, has one repository with a
@@ -72,7 +86,8 @@ export function ticketFaults(c, { repos = null, lines = 0, stated = false } = {}
 //  - crossing(waiter, blocker): the outcome link to use in place of a link between tickets of two outcomes, or null (src/ring.mjs crossingOf).
 //  - home: the fix outcome (config filing.alarms.under), which never takes an outcome link: a fault with it at an end says so.
 //  - board: every ticket of the board ({ id, parent, blockers, stage }), for the waits of the outcome on work outside it.
-export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null, beside = [], childrenOf = () => [], crossing = () => null, home: fixHome = null, board = [] } = {}) {
+//  - rows: the outcome's stored lines ({ line, state, proof }), so a watched line (watchedLine) needs no session ticket.
+export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null, beside = [], childrenOf = () => [], crossing = () => null, home: fixHome = null, board = [], rows = [] } = {}) {
   const faults = [], notes = [];
   const fault = (ticket, rule, text, line) => faults.push({ ticket, rule, text, ...(line ? { line } : {}) });
   const off = new Set();
@@ -104,7 +119,8 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
     if (s?.mode === 'off' && o !== outcome.id && !offWaits.has(o)) { offWaits.add(o); notes.push({ ticket: c.id, rule: 'wait-off', stream: s.id, waitsOn: o, text: `waits on ${o}, in work stream ${s.id}, which is off: the wait ends only when that work stream is live again` }); }
   }
   const session = sessionTickets(tickets);
-  for (const n of unservedLines(lines.map((l, i) => ({ line: i + 1 })), tickets)) fault(outcome.id, 'line-ticket', `line ${n} "${lines[n - 1].text}" has no session ticket`, n);
+  const watched = new Set(rows.filter(r => watchedLine(r, rows)).map(r => r.line));
+  for (const n of unservedLines(lines.map((l, i) => ({ line: i + 1 })), tickets).filter(n => !watched.has(n))) fault(outcome.id, 'line-ticket', `line ${n} "${lines[n - 1].text}" has no session ticket`, n);
   for (const c of session.filter(c => ['open', 'held'].includes(c.intent ?? 'open') && !HEAD.test(c.title ?? ''))) {
     const own = ticketFaults(c, { repos, lines: lines.length }), repo = repoLabels(c);
     faults.push(...own.filter(f => f.rule !== 'done-when'));
@@ -116,7 +132,7 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
   }
   fateFaults(outcome, tickets, beside, childrenOf, fault);
   const ok = !faults.length;
-  return { outcome: outcome.id, ok, ...(ok ? {} : { text: NOT_FILED, atFault: faultLines(faults, session) }), faults, notes, lines: lineReasons(lines, faults, session, home, streamOf) };
+  return { outcome: outcome.id, ok, ...(ok ? {} : { text: NOT_FILED, atFault: faultLines(faults, session) }), faults, notes, lines: lineReasons(lines, faults, session, home, streamOf, rows.filter(r => watched.has(r.line))) };
 }
 
 export const NOT_FILED = 'Not fully filed';
@@ -132,11 +148,13 @@ function faultLines(faults, session) {
   return [...at].sort((a, b) => a - b);
 }
 
-// Why nothing of a line runs, or null: `not-filed` (no session ticket serves it), else `stream-off` with the work stream's id (the
-// outcome's work stream is off, or every open ticket of the line sits in one that is off).
-function lineReasons(lines, faults, session, home, streamOf) {
+// Why nothing of a line runs, or null: `not-filed` (no session ticket serves it), `watching` (a watched line: its proof is read on
+// schedule), else `stream-off` with the work stream's id (the outcome's work stream is off, or every open ticket of the line sits in
+// one that is off).
+function lineReasons(lines, faults, session, home, streamOf, watched) {
   return lines.map((l, i) => {
-    const line = i + 1;
+    const line = i + 1, w = watched.find(r => r.line === line);
+    if (w) return { line, reason: { code: 'watching', text: watchingText(w) } };
     if (faults.some(f => f.rule === 'line-ticket' && f.line === line)) return { line, reason: { code: 'not-filed', text: 'no session ticket serves this line' } };
     const off = home?.mode === 'off' ? home : (() => {
       const ss = session.filter(c => (c.intent ?? 'open') === 'open' && linesOf(c).includes(line)).map(c => streamOf(c));
