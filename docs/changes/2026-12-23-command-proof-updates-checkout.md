@@ -1,0 +1,1 @@
+Before the engine runs a command proof whose command points into a repo checkout under `~/.outcome-factory/repos`, it now fetches that checkout and fast-forwards it. A checkout with uncommitted changes, or one that cannot fast-forward, is left alone and the proof's check-in is unread with the reason, so a stale checkout no longer fails every read with a missing file.
