@@ -26,6 +26,16 @@ export const dueOf = (text, stored, days = DEFAULT_POLICY.watchDays) => dateOf(t
 const wakeOk = w => !!w && typeof w === 'object' && !Array.isArray(w) && Array.isArray(w.events) && w.events.length > 0
   && w.events.every(e => typeof e === 'string' && e) && (w.ticket === undefined || (typeof w.ticket === 'string' && !!w.ticket));
 
+// An optional field of a line entry that is empty (null, empty text or an empty list) reads as not given, and nothing is refused for it
+// (live, 2026-12-23: two lines that waited on a date and a ticket gave "waits": [] and the owner was asked after the tries ran out).
+const blank = v => v == null || (typeof v === 'string' && !v.trim()) || (Array.isArray(v) && !v.length);
+export const withoutEmpty = l => {
+  if (!l || typeof l !== 'object') return l;
+  const out = { ...l };
+  for (const k of ['waits', 'afterRow', 'addProof', 'wakeOn']) if (k in out && blank(out[k])) delete out[k];
+  return out;
+};
+
 // The faults of a review's answer shape, one plain sentence each; empty when it holds. A line answers with `result` (met, wait or
 // not met); a wait also gives the minutes to its next look, the value now and the method.
 // A line not met may give "waits": the other lines of the outcome it waits on (count: how many it has), or "owner". A review judges
@@ -35,7 +45,8 @@ const wakeOk = w => !!w && typeof w === 'object' && !Array.isArray(w) && Array.i
 // one on a line that already has an After row is left out, never sent back.
 export function shapeFaults(r, count = Infinity, lines = [], { machines } = {}) {
   const out = [];
-  for (const [i, l] of (r.lines ?? []).entries()) {
+  for (const [i, given] of (r.lines ?? []).entries()) {
+    const l = withoutEmpty(given);
     const at = `line entry ${i + 1}${Number.isInteger(l?.line) ? ` (line ${l.line})` : ''}`;
     const other = n => Number.isInteger(n) && n >= 1 && n <= count && n !== l?.line;
     if (l?.waits !== undefined && l.waits !== 'owner' && !(Array.isArray(l.waits) && l.waits.length && l.waits.every(other)))

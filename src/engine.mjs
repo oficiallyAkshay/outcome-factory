@@ -20,7 +20,7 @@ import { mask, opReader, grantOf } from './secrets.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { runTree } from '../adapters/exec.mjs';
 import { restoreLookClocks } from './watch.mjs';
-import { cleared, settleMergeAsks, settleRepicks, settleClosedAsks, settleScreenAsks, settleProofLineAsks } from './questions.mjs';
+import { cleared, settleMergeAsks, settleRepicks, settleClosedAsks, settleScreenAsks, settleProofLineAsks, settleEmptyWaitsAsks } from './questions.mjs';
 import { backfillPickLabels, mendCutPicks, reaskForPairs, backfillBodies } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
@@ -42,6 +42,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   if (db?.raw) settleRepicks(db); // a pick he already made in the same review is not asked again
   if (db?.raw) reaskForPairs(db); // once: an open pick asked before Before and After pictures goes back to its agent for them
   if (db?.raw) settleClosedAsks(db); // a question left open on a ticket he closed, cancelled or parked closes once
+  if (db?.raw) settleEmptyWaitsAsks(db); // a review held only for an empty "waits" closes its question and goes on
   if (db?.raw) settleProofLineAsks(db); // a line review held only for a line with a proof closes its question and goes on
   if (db?.raw) restoreLookClocks(db); // once: a proof line whose review looked on a clock before its proof gets one look, which keeps or ends the clock
   if (db?.raw) settleScreenAsks(db); // a screen question with the old labels: a removed-lines stop runs again, any other shows the current labels

@@ -37,7 +37,7 @@ import { readAfterRow } from './after.mjs';
 import { meets, valueOf, checkInOf, withEngine } from './proof-typed.mjs';
 import { writeProofs } from './proof-write.mjs';
 import { asksOwner, noPick } from './roles.mjs';
-import { shapeFaults, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -444,7 +444,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // Only its `look` is kept: the minutes to the review's next look, for standing work the outcome gives it on a clock (src/watch.mjs judgedRows).
   const proven = new Set(db.lines(ticket.id).filter(l => l.proof).map(l => l.line));
   const looks = new Map((Array.isArray(r.lines) ? r.lines : []).filter(l => proven.has(l?.line) && Number.isFinite(l.look) && l.look >= 0).map(l => [l.line, l.look]));
-  if (!only && Array.isArray(r.lines)) r = { ...r, lines: r.lines.filter(l => !proven.has(l?.line)) };
+  if (!only && Array.isArray(r.lines)) r = { ...r, lines: r.lines.filter(l => !proven.has(l?.line)).map(withoutEmpty) };
   // Lines the completion audit adds (`newLines`), for a finding that fits none: only a whole review that wants more work.
   const newLines = !only && !lineReviewOf(outputs) && r.verdict === 'more' && Array.isArray(r.newLines) ? r.newLines.filter(said) : [];
   if (newLines.length && Array.isArray(r.lines)) { const have = db.lines(ticket.id).length; r = { ...r, lines: r.lines.filter(l => !(l?.line > have)) }; }
