@@ -2,9 +2,9 @@
 // described): the board at its live size, one app window reading every 5 s, one job running.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IDLE_MIN, WINDOW_MS, LIVE_OUTCOMES, CARDS, replay, report, poller } from './fixtures/serve-idle.mjs';
+import { BUSY_MAX, TICKS_MAX, WINDOW_MS, LIVE_OUTCOMES, CARDS, replay, report, poller } from './fixtures/serve-idle.mjs';
 
-test(`the live board and app of 2026-12-20 with one job running leave the engine idle at least ${IDLE_MIN * 100} percent of ${WINDOW_MS / 1000} s`, { timeout: 120_000 }, async () => {
+test(`the live board and app of 2026-12-20 with one job running keep the engine under ${BUSY_MAX} calibration loops of CPU in ${WINDOW_MS / 1000} s`, { timeout: 120_000 }, async () => {
   let app;
   const cards = Array.from({ length: CARDS }, (_, i) => `K-${i * 5}-0`);
   const r = await replay(base => { app = poller(base, cards); return app.stop; }, LIVE_OUTCOMES, 1, true);
@@ -14,5 +14,7 @@ test(`the live board and app of 2026-12-20 with one job running leave the engine
   // The budget that does not depend on the machine: the outcome its producer pass filled once is not written again.
   assert.equal(r.writes, 0, `the engine wrote tickets ${r.writes} times in the window with nothing new to write`);
   assert.ok(r.builds <= 1, `the ticket list was built ${r.builds} times in the window`);
-  assert.ok(r.idle >= IDLE_MIN, `the engine was busy ${(r.busy * 100).toFixed(1)} percent of the window (${r.ticks} ticks): idle under ${IDLE_MIN * 100} percent`);
+  assert.ok(r.ticks <= TICKS_MAX, `the engine ticked ${r.ticks} times in the window, over ${TICKS_MAX}`);
+  assert.ok(app.reads() <= 5, `the app read the board ${app.reads()} times in the window, over 5 (one read every 5 s)`);
+  assert.ok(r.units <= BUSY_MAX, `the engine used ${r.units.toFixed(1)} calibration loops of CPU (${(r.cpuMs / 1000).toFixed(2)} CPU s, loop ${r.calibMs.toFixed(1)} ms, ${r.ticks} ticks), over ${BUSY_MAX}`);
 });
