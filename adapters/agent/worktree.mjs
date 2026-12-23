@@ -111,6 +111,8 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       return String(await run('git', ['-C', path, 'branch', '--show-current'])).trim() || branch(id, ticket);
     },
     head: async id => String(await run('git', ['-C', join(root, name(id)), 'rev-parse', 'HEAD'])).trim(),
+    // The run's uncommitted edits become one commit on its branch (a run that moves to another machine takes only commits).
+    async save(id) { const path = join(root, name(id)); if (existsSync(path)) await commitWip(path); },
     async open(id, ticket) {
       const path = join(root, name(id));
       const b = branch(id, ticket);
