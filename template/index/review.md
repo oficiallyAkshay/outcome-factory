@@ -70,6 +70,8 @@ A line at wait is looked at again later, by a new review run, until it holds or 
 
 ## Audit rounds
 
+Audit shape: find faults, rank them, and file the fixes grouped by root cause, with a typed proof on every Done-when line. The owner gets no pick of findings. Ask the owner only about money, client data or secrets, a new name or look, a release, or a step only he can do.
+
 An audit round has one Done-when line for each audit it runs, never one "Audits ran" line for them all: a short title "<Audit> findings fixed", then "Every fix the <Audit> audit filed is done and its proof is met, or it filed none." Each audit ticket and its fix tickets serve their audit's line. An audit line holds when its audit finished and either filed nothing or every fix it filed is done with its proof met. The audit files its fixes with a typed proof on each line, so the line itself gets no `addProof`. Only a finding with `needsOwner` asks the owner. When a series' round plan still has one line for all its audits, file the round with one line for each audit and say so in your summary.
 
 ## Lines about something seen
