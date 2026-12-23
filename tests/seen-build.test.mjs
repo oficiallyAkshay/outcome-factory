@@ -16,7 +16,7 @@ import { parseResult } from '../adapters/agent/result.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { placeOf } from '../adapters/agent/cells.mjs';
 import { burstOk } from '../src/place.mjs';
-import { seenChange, seenFiles, hasMock, macSeen } from '../src/seen-build.mjs';
+import { seenChange, seenAsk, seenFiles, hasMock, macSeen } from '../src/seen-build.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'open', kind: 'code', run: 'github.pr.open' }] };
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000280000001e0', 'hex'); // 640 x 480
@@ -306,4 +306,13 @@ test('the changed lines of a Swift file are read against the base, a deletion in
   const run = async (cmd, args, o) => (args[0] === 'fetch' ? '' : execFileSync(cmd, cmd === 'git' ? [...ID, ...args] : args, { ...o, encoding: 'utf8' }));
   const g = github({ repo: 'o/r', run, guard: rateGuard(), cwd: work, base: 'main' });
   assert.deepEqual(await g.changedLines({ branch: 'of/T-3', base: 'main' }), { 'S.swift': [2, 4, 5] });
+});
+
+test('a change that only deletes or adds files under .proof or .report never asks for screenshots, and a real screen file still does', () => {
+  const own = ['.proof/dom.html', '.proof/card.png', '.report/page.html', './.proof/x.css'];
+  assert.equal(seenChange({}, own), false);
+  assert.deepEqual(seenFiles(own), { draws: [], maybe: [] });
+  assert.deepEqual(seenAsk({}, own), { ask: false, why: '' });
+  assert.equal(seenChange({}, [...own, 'web/app.css']), true);
+  assert.deepEqual(seenFiles([...own, 'site/index.html']).draws, ['site/index.html']);
 });

@@ -3,6 +3,7 @@
 // its diff touches the repository's web, site or app files that draw (seenFiles below). A done without them goes back once with
 // the reason and the files that made it ask; then the run ends blocked. The images go on the pull request and the ticket, never into the repository.
 import { pictured, unpictured } from './pictures.mjs';
+import { inRunFolder } from './documents.mjs';
 
 // A screen is a page, a view or a style of the web site, the web app or the Mac app. A markup or style file is always one. In the
 // app, a test, a doc, a model and a logic file named below draw nothing. A Swift file draws only when it holds a view or a window
@@ -38,7 +39,7 @@ const linesDraw = (text, lines) => { const w = new Set(lines); for (const hs of 
 export function seenFiles(files, read = () => null, lines = () => null) {
   const draws = [], maybe = [];
   for (const f of Array.isArray(files) ? files : []) {
-    if (!SCREEN.test(f)) continue;
+    if (inRunFolder(f) || !SCREEN.test(f)) continue; // a run's own notes are no screen, added, changed or deleted
     if (MARKUP.test(f) || VIEWS.test(f)) draws.push(f);
     else if (!/\.swift$/i.test(f)) maybe.push(f);
     else {
