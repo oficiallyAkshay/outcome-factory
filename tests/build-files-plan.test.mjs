@@ -11,7 +11,7 @@ import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
 const lanes = [{ id: 'of', key: 'repo', values: ['r'], slots: 1, mode: 'live' }, { id: 'rest', catchAll: true, slots: 1 }];
 const filePlan = END_CHECKS.find(f => f.name === 'filePlan');
 const plan = (o = {}) => ({
-  outcome: { title: 'Parent: a cell files its plan', goal: 'A build on a cell files its plan.', lines: [{ title: 'First part', detail: 'The first part is filed.' }, { title: 'Second part', detail: 'The second part is filed.' }] },
+  outcome: { title: 'Parent: a cell files its plan', goal: 'A build on a cell files its plan.', lines: [{ title: 'First part', detail: 'The first part is filed.' }, { title: 'Second part', detail: 'The second part is filed.' }], reasons: [{ line: 1, reason: 'A test shows it.' }, { line: 2, reason: 'A test shows it too.' }] },
   tickets: [
     { key: 'one', title: 'Build the first part', body: 'Build it.', done: ['The first part works, with a test.'], repo: 'r', line: 1 },
     { key: 'two', title: 'Build the second part', body: 'Build it.', done: ['The second part works, with a test.'], repo: 'r', line: 2 },

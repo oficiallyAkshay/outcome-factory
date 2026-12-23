@@ -18,6 +18,8 @@ It finds these faults:
 - An event the engine does not hear, or a chained proof (`proof-met`) that names no line of the outcome, its own line, or a line with no proof.
 - The lock on the line's record does not agree with the open build tickets under the line.
 
+It also lists each open line of an open outcome that has neither a typed proof nor a reason (see [filing](../filing.md)), one row each that starts with `open`, then the outcome, the line, its title, the fault and its fix, split by tabs. These rows come after the faults and are not counted as faults, so outcomes filed before the rule show here and the count does not jump. The engine adds no proof to an old outcome.
+
 Each fault line has four parts, split by tabs: the outcome, the line, the fault and its fix. The last line is the count of faults alone, so a proof can read it: `0` when every proof is clean. The exit code is 0 when the check ran, whatever the count.
 
 The proof check run (`proof-check`, `index/proof-check.md`) is the only reader of a proof. Its first step runs a command proof with a number target that is read on `engine Mac` itself: when the command prints one number (`42` or `42%`), that number is the check-in and no model reads it. So a live limit (free disk, memory, CPU) can be read every few minutes at no model cost. Its why step (`index/proof-why.md`) is the only one that files for a red proof: see the outcome section of the template README.

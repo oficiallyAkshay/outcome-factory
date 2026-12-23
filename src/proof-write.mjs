@@ -34,6 +34,52 @@ export function proofsFaults(proofs, lines, { machines, repos } = {}) {
   return out;
 }
 
+// A line's other way to be covered (owner, 2026-12-23): a short reason why merged code alone shows it, given in `reasons`
+// ([{ line, reason }], line the 1-based number or the key of a line). Every line of a new outcome has a typed proof or a reason; the
+// engine never guesses from a line's words which one it needs.
+export const REASON_MAX = 200;
+const haveOf = lines => (typeof lines === 'number' ? Array.from({ length: lines }, (_, i) => ({ line: i + 1 })) : lines ?? []);
+const lineOf = (have, ref) => have.find(x => x.line === ref || (x.key && x.key === ref));
+export function reasonsFaults(reasons, lines) {
+  if (reasons === undefined) return [];
+  if (!Array.isArray(reasons)) return ['reasons is not a list of { line, reason }'];
+  const have = haveOf(lines), out = [], seen = new Set();
+  reasons.forEach((r, i) => {
+    const at = `reasons[${i}]`, l = lineOf(have, r?.line), why = typeof r?.reason === 'string' ? r.reason.trim() : '';
+    if (!l) return out.push(`${at}: line ${JSON.stringify(r?.line)} is not a Done-when line of the outcome`);
+    if (seen.has(l.line)) return out.push(`${at}: line ${l.line} has a reason already in this list`);
+    seen.add(l.line);
+    if (!why) out.push(`${at}: line ${l.line} has an empty reason`);
+    else if (why.length > REASON_MAX) out.push(`${at}: line ${l.line} reason is longer than ${REASON_MAX} characters; say in one short sentence why merged code alone shows it`);
+  });
+  return out;
+}
+
+// Each line of `lines` that has neither a proof in `proofs` nor a reason in `reasons`: one fault each, naming the line and both fixes.
+// A proof or a reason that is itself refused still covers its line: its own fault says what is wrong.
+export function uncoveredFaults(proofs, reasons, lines) {
+  const have = haveOf(lines), covered = new Set();
+  for (const p of Array.isArray(proofs) ? proofs : []) covered.add(lineOf(have, p?.line)?.line);
+  for (const r of Array.isArray(reasons) ? reasons : []) covered.add(lineOf(have, r?.line)?.line);
+  return have.filter(l => !covered.has(l.line)).map(l => `line ${l.line}${l.text ? ` ("${String(l.text).split('\n')[0].slice(0, 60)}")` : ''} has no proof and no reason: give a typed proof for it in outcome.proofs, or a short reason in outcome.reasons why merged code alone shows it`);
+}
+
+// The reasons kept by the engine, by the outcome and the line's title (a line's number moves when lines are added, its title does not):
+// writeReasons stores each { line (the 1-based number in `titles`), reason }; reasonsOf reads them back as a Map of title to reason.
+const titleKey = t => String(t ?? '').split('\n')[0].replace(/\s*\\?\[[a-z0-9][a-z0-9-]*\\?\]\s*$/, '').trim().toLowerCase();
+export function writeReasons(db, outcome, reasons, titles) {
+  const have = reasonsOf(db, outcome), next = {};
+  for (const r of Array.isArray(reasons) ? reasons : []) if (Number.isInteger(r?.line) && titles[r.line - 1] !== undefined && String(r.reason ?? '').trim()) next[titleKey(titles[r.line - 1])] = String(r.reason).trim();
+  if (Object.keys(next).length) db.kv(`lineReasons:${outcome}`, JSON.stringify({ ...Object.fromEntries(have), ...next }));
+}
+export const reasonsOf = (db, outcome) => new Map(Object.entries(JSON.parse(db.kv(`lineReasons:${outcome}`) ?? '{}')));
+export const reasonKey = titleKey;
+
+// The faults of a new outcome's lines: its proofs, its reasons, and each line with neither.
+export function coverFaults(proofs, reasons, lines, opts = {}) {
+  return [...proofsFaults(proofs, lines, opts), ...reasonsFaults(reasons, lines), ...uncoveredFaults(proofs, reasons, lines)];
+}
+
 // Writes each proof on its line of `outcome`, all or none: a list with a fault throws, naming each, and writes nothing. by: who writes
 // ('owner', or an agent's name). An edit that loosens a line's proof (src/proof-typed.mjs loosenings) is the owner's only: from anyone
 // else it throws with code 'owner_only'. Each edit of a proof is recorded on its line (src/db.mjs setTypedProof).

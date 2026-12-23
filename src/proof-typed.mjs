@@ -239,8 +239,8 @@ const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 
 // How a prompt asks an agent for a proof (the planner, the review): one text, so each writes what proofFaults reads. It sets no
 // window in its example: one check-in is the default, and a window is given only with its reason.
-export const PROOF_ASK = 'A line needs a proof when merged code alone cannot prove it: a count that grows, a value read from a live system, '
-  + 'a thing a person or time must do, or a state that must keep holding after the merge. A line a merged change shows by itself (a test, a file, a screen it adds) needs none. '
+export const PROOF_ASK = 'Every line has a proof or a reason. A line needs a proof when merged code alone cannot prove it: a count that grows, a value read from a live system, '
+  + 'a thing a person or time must do, or a state that must keep holding after the merge. A line a merged change shows by itself (a test, a file, a screen it adds) gets a short reason instead, one sentence on why merged code alone shows it; a line with neither is refused. '
   + 'A proof is a JSON record, never text in a line: '
   + '{"target":"yes" or {"comparison":"=|!=|<|<=|>|>=","number":<n>,"unit":"<count|percent|seconds|minutes|hours|days|bytes|dollars>"},'
   + '"window":null,"trigger":{...},"source":{"type":"<type>",...its fields},"readOn":"anywhere" or "<machine>"}. '

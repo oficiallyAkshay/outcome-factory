@@ -54,7 +54,7 @@ export function chatPrompt(ctx, history = [], repos = []) {
     'or:',
     '{"reply":"<short>","tool":"fileTicket","input":{"title":"","body":"<what to do and why>","done":["<checkable line>"],"line":1,"repo":""}}',
     'or:',
-    '{"reply":"<short>","tool":"fileOutcome","input":{"title":"Parent: ","why":"<the goal>","lines":[{"title":"","detail":""}],"children":[{"title":"","body":"","done":[""],"line":1,"repo":""}],"fates":[{"outcome":"","fate":"keep"}]}}',
+    '{"reply":"<short>","tool":"fileOutcome","input":{"title":"Parent: ","why":"<the goal>","lines":[{"title":"","detail":""}],"children":[{"title":"","body":"","done":[""],"line":1,"repo":""}],"reasons":[{"line":1,"reason":"<why merged code alone shows this line>"}],"fates":[{"outcome":"","fate":"keep"}]}}',
   ].join('\n');
 }
 
@@ -73,14 +73,14 @@ export function cleanChat(raw) {
   if (raw.tool === 'fileTicket') out.call = { tool: 'fileTicket', input: ticketOf(i) };
   else if (raw.tool === 'fileOutcome')
     out.call = { tool: 'fileOutcome', input: { title: text(i.title, MAX.title), why: text(i.why, MAX.body), lines: list(i.lines, MAX.lines).map(lineOf),
-      children: list(i.children, MAX.children).map(ticketOf), fates: list(i.fates, MAX.items).map(f => ({ outcome: text(f?.outcome, MAX.title), fate: text(f?.fate, MAX.title), why: text(f?.why, MAX.line) })) } };
+      children: list(i.children, MAX.children).map(ticketOf), proofs: list(i.proofs, MAX.lines), reasons: list(i.reasons, MAX.lines).map(r => ({ line: r?.line, reason: text(r?.reason, MAX.line) })), fates: list(i.fates, MAX.items).map(f => ({ outcome: text(f?.outcome, MAX.title), fate: text(f?.fate, MAX.title), why: text(f?.why, MAX.line) })) } };
   return out;
 }
 
 // A filing call as a plan of the one ticket door: a ticket goes into this outcome, a new outcome goes under it.
 export function chatPlan(outcome, { tool, input }, key) {
   if (tool === 'fileTicket') return { key, into: outcome, tickets: [input] };
-  return { key, outcome: { title: input.title, goal: input.why, lines: input.lines, parent: outcome }, tickets: input.children, fates: input.fates };
+  return { key, outcome: { title: input.title, goal: input.why, lines: input.lines, proofs: input.proofs, reasons: input.reasons, parent: outcome }, tickets: input.children, fates: input.fates };
 }
 
 // Carry out a filing call through the door (filing.file). key makes a repeat of the same request file nothing more. A refused or
