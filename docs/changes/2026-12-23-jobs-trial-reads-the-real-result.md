@@ -1,0 +1,1 @@
+`outcome-factory trial run jobs` read the wrong fields of a job's answer, so every job counted as done and no tool server counted as answered. It now reads the job's own result line and the servers its session started, so the trial passes only when the jobs did their work and a server that was not left out answered.

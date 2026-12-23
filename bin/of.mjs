@@ -544,8 +544,9 @@ const commands = {
       const agent = cliAgent({ ...(cfg.adapters?.agent ?? {}), repo: undefined, worktrees: undefined }, { scratch: join(dirname(resolve(cfg.db)), 'trial-scratch') });
       const run = async kind => {
         const r = await agent.run({ index: undefined, ticket: { id: `TRIAL-${kind}`, title: `Trial job: ${kind}`, body: 'This is a trial of a lighter job. Reply with one RESULT line saying done. Change nothing.' }, outputs: {}, step: { maxTurns: 3 } });
-        const bad = /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(r.text ?? '');
-        return { ok: !r.stream?.isError, servers: r.stream?.servers ?? [], missingTool: bad };
+        // agent.run returns the parsed RESULT line and the proof entry (which holds the servers the session started), never the raw stream.
+        const bad = /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(String(r.result ?? ''));
+        return { ok: r.status === 'done' && !r.proof?.isError, servers: r.proof?.servers ?? [], missingTool: bad };
       };
       try {
         const { record, on } = await runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
