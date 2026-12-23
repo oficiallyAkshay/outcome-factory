@@ -134,6 +134,3 @@ export const MAC_BACK = (lacks, files = []) => `Your build changes something the
   'The step ran on a Linux cell, which cannot build or open a Mac app, so it now runs again on a Mac, in a worktree that holds the commits of your branch. ' +
   (files.length ? `These changed files made the engine ask: ${files.join(', ')}. ` : '') +
   'Change no code unless the app does not build. Build and open the Mac app offscreen, take a screenshot of each screen your change touches, and send the whole RESULT line again with "images" (and "mock" when the ticket has an approved mock).';
-
-// A step that came back from a Linux cell saying it lacks a Mac (to build or open the Mac app): the other Mac may still have it.
-export const macLack = text => /\b(?:mac(?:os)?|xcode|xcodebuild|swift)\b/i.test(wordsOf(text));

@@ -178,3 +178,6 @@ export function reapBrowser(browser, { force = false, idle = idleMs, home = home
   rmSync(file, { force: true });
   return true;
 }
+
+// A step that came back from a Linux cell saying it lacks a Mac (to build or open the Mac app): the other Mac may still have it.
+export const macLack = text => /\b(?:mac(?:os)?|xcode|xcodebuild|swift)\b/i.test(String(text ?? '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<?\bhttps?:\/\/[^\s>)]+>?/gi, ' '));
