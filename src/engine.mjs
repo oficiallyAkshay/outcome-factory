@@ -16,7 +16,7 @@ import { githubIssues } from '../adapters/tracker/github-issues.mjs';
 import { jira } from '../adapters/tracker/jira.mjs';
 import { github, visibilities, lender } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
-import { privateWords, screenText, screenDiff, refusal, generalize, identityHits } from './screen.mjs';
+import { privateWords, screenText, screenDiff, refusal, generalize, identityHits, pictureFolders, refusalLines } from './screen.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from '../adapters/agent/worktree.mjs';
 import { mask, opReader, grantOf } from './secrets.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
@@ -192,6 +192,9 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
     // A value read from 1Password is never approved out: the push is refused, its lines masked.
     const held = stops.find(s => s.rule === 'secret-value');
     if (held) throw Object.assign(refusal(`a secret value read for a run is in ${held.lines.map(l => `${l.path}: ${l.text.trim()}`).join('; ').slice(0, 500)}`), { stops });
+    // A new picture or video outside the repository's allowed folders is refused, never asked about.
+    const pics = stops.find(s => s.rule === 'pictures');
+    if (pics) throw Object.assign(refusal(`a new picture or video outside the allowed folders; put it in one of them or take it out:\n${refusalLines([pics]).join('\n')}`), { stops });
     if (!db || !ticket) throw Object.assign(refusal(`${stops.map(s => s.rule).join(', ')}; there is no ticket to ask`), { stops });
     cleared(db, ticket, stops);
   };
@@ -206,7 +209,7 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
       let diff;
       try { a = { ...a, commit: await commit() }; diff = await g.diff(a); }
       catch (e) { throw refusal(`the diff cannot be read: ${e.message}`); }
-      stops.push(...await screenDiff(diff, { ...screen, words, held: t => mask(t) !== t }));
+      stops.push(...await screenDiff(diff, { ...screen, words, held: t => mask(t) !== t, pictures: pictureFolders(screen, g.slug) }));
     }
     return { a, stops };
   };
@@ -263,6 +266,14 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
       const w = await listed(), clean = { ...a, title: generalize(a.title, w), body: generalize(a.body, w) };
       await say(a.ticket, { branch: a.branch, title: clean.title, body: clean.body });
       return go(clean);
+    },
+    // A comment on a pull request is public text: written again with a generic phrase, then read like the pull request's own.
+    async closePr(go, number, comment, ticket) {
+      comment = mask(comment);
+      if (comment == null || await closed(g)) return go(number, comment);
+      const w = await listed(), clean = generalize(comment, w);
+      await say(ticket, { comment: clean });
+      return go(number, clean);
     },
     async release(go, a) {
       a = { ...a, title: mask(a.title), ...(a.notes != null && { notes: mask(a.notes) }) };
