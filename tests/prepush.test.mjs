@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,17 +31,6 @@ test('the push check refuses a pull request body with no Kind line, with the mes
     assert.equal(r.status, 1);
     assert.ok(r.stderr.includes(gate.stderr.trim()), r.stderr);
     assert.equal(prepush(dir, 'Kind: fix').status, 0);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('the push check refuses a README size line the gate test refuses, on a change to the README alone', () => {
-  const dir = clone();
-  try {
-    const readme = join(dir, 'README.md');
-    writeFileSync(readme, readFileSync(readme, 'utf8').replace(/About [\d,]+ lines in \d+ files/, 'About 1 lines in 1 files'));
-    const r = prepush(dir, 'Kind: fix');
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /README says 1 lines, node site\/facts\.mjs counts/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

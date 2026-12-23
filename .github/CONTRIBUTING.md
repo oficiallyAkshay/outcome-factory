@@ -51,7 +51,7 @@ Each one has a guide under [docs/guides](../docs/guides/).
 
 ## The website
 
-`site/` is the public website: static files, no build step. Serve the folder with any static server to preview it. `node site/facts.mjs` recounts the engine's lines into `site/facts.json`. No page reads that file: the README's size line is kept within 5 percent of its count, and `tests/doc-facts.test.mjs` checks it.
+`site/` is the public website: static files, no build step. Serve the folder with any static server to preview it. `node site/facts.mjs` recounts the engine's lines into `site/facts.json`. No page reads that file.
 
 ## The README picture
 
