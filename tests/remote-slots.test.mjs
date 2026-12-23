@@ -158,10 +158,11 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
     writeFileSync(join(work, 'c', 'shots', 'home.png'), Buffer.from(e.FAKE_PNG, 'hex'));
     writeFileSync(join(work, 'c', 'shots', 'menu.png'), Buffer.from(e.FAKE_PNG + '00', 'hex'));
     const told = /with this command \\(<the paths> is the list of their paths\\): \`([^\`]+)\`/.exec(prompt)[1];
-    writeFileSync(join(work, 'c', '.gitignore'), 'shots/\\n'); // a folder git ignores, as .proof is in a run's worktree
+    mkdirSync(join(work, 'c', '.report')); writeFileSync(join(work, 'c', '.report', 'plan.md'), '# The plan\\n\\nTwo steps.\\n');
+    writeFileSync(join(work, 'c', '.gitignore'), 'shots/\\n.report/\\n'); // a folder git ignores, as .proof is in a run's worktree
     g(join(work, 'c'), 'add', '.gitignore'); g(join(work, 'c'), 'commit', '-q', '-m', 'ignore the shots'); g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
     const last = g(join(work, 'c'), 'rev-parse', 'HEAD').trim();
-    execFileSync('bash', ['-c', told.replace('<the paths>', 'shots/home.png shots/menu.png')], { cwd: join(work, 'c'), env: { ...e, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' } });
+    execFileSync('bash', ['-c', told.replace('<the paths>', 'shots/home.png shots/menu.png .report/plan.md')], { cwd: join(work, 'c'), env: { ...e, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' } });
     process.stdout.write('RESULT: ' + JSON.stringify({ status: 'done', result: 'built the home screen', commit: e.FAKE_NAME_SHOTS ? g(join(work, 'c'), 'rev-parse', 'HEAD').trim() : last, images: [{ label: 'Home', image: 'shots/home.png', shows: 'screen' }], findings: [{ key: 'f1', title: 'The menu overlaps the footer', problem: 'p', detail: 'd', image: './shots/menu.png' }] }) + '\\n');
   }
 }
@@ -953,6 +954,8 @@ test('a remote step whose RESULT names screenshots ends with those pictures kept
       assert.match(pictured(rig.db, dir, out.findings[0]).image, /^[0-9a-f]{64}$/, 'a finding picture is kept too');
       // Neither the ticket branch nor anything the engine adds in the worktree holds a picture; the pictures commit left the branch.
       assert.equal(sh(w.origin, 'ls-tree', '-r', '--name-only', out.branch).split('\n').filter(f => /\.png$/.test(f)).length, 0);
+      assert.equal(readFileSync(join(dir, '.report', 'plan.md'), 'utf8'), '# The plan\n\nTwo steps.\n', 'the report the step wrote is in the run folder, where the question reads it');
+      assert.equal(sh(w.origin, 'ls-tree', '-r', '--name-only', out.branch).split('\n').filter(f => f.startsWith('.report/')).length, 0, 'the branch holds no report');
       assert.equal(sh(w.origin, 'log', '-1', '--format=%s', out.branch).trim(), 'ignore the shots');
       assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', out.branch).trim());
       sh(dir, 'add', '-A');
