@@ -45,7 +45,11 @@ export function canaryRepo(repo, { run = exec, now = () => Date.now(), sleep = p
       await gh(`${at}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${head}`);
       await put(`canary/${stamp}.txt`, `${stamp}\n`, branch);
       const pr = await gh(`${at}/pulls`, '-f', `title=canary ${stamp}`, '-f', `head=${branch}`, '-f', `base=${base}`);
-      await gh('-X', 'PUT', `${at}/pulls/${pr.number}/merge`);
+      // GitHub answers 405 or 409 ("Base branch was modified") when the base moved just before: try the merge again.
+      for (let n = 1; ; n++) {
+        try { await gh('-X', 'PUT', `${at}/pulls/${pr.number}/merge`); break; }
+        catch (e) { if (n >= 5 || !/\b(405|409)\b/.test(String(e.message))) throw e; await sleep(2_000); }
+      }
       return pr.number;
     },
     release: () => gh(`${at}/releases`, '-f', `tag_name=canary-${now()}`),
