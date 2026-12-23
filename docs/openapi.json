@@ -2336,6 +2336,25 @@
                       "round": {
                         "type": "integer"
                       },
+                      "cause": {
+                        "type": "object",
+                        "description": "What the question is about, when code can read it: kind (break, hand step, browser, blocker or billing) and key. Tickets that stop for the same cause join one question.",
+                        "properties": {
+                          "kind": {
+                            "type": "string"
+                          },
+                          "key": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "holds": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "The ids of every ticket the question holds: the one that carries it and each ticket that joined it. An open question lists the ones still open."
+                      },
                       "text": {
                         "type": "string",
                         "description": "The title: one whole question of at most 120 characters, on one line. Never cut."
