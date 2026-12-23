@@ -187,7 +187,7 @@ const PASSED_RUN = new Set(['success', 'neutral', 'skipped']);
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
-export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, readToken, mergeToken, onNote } = {}) {
+export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, directPaths, readToken, mergeToken, onNote } = {}) {
   // onNote(text): told once, for this adapter, when the merge token is refused for access and the login goes on in its place.
   let noted = false;
   // readToken: a lender (one for the process, src/engine.mjs) or the config's { lend, report }.
@@ -931,6 +931,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       try { const m = await allowed(); return m.length === 1 && m[0] === 'rebase'; } catch { return false; }
     },
     // The base branch tip on the remote, as git ls-remote reads it; null when the branch is not there (deleted).
+    directPaths: directPaths?.length ? directPaths : null,
     async baseHead() {
       const b = bare(baseName ?? 'HEAD', cfgRemote);
       const out = String(await run('git', ['ls-remote', cfgRemote, b === 'HEAD' ? 'HEAD' : `refs/heads/${b}`], cwd ? { cwd } : undefined)).trim();
@@ -940,12 +941,18 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // fast-forward (a force-push) or a deleted base is stray as a whole. GitHub links a merge commit to its pull request some
     // seconds after the merge (live, 2026-12-19: a pull request merged at 09:18:26, its commit read with none at 09:18:28), so a
     // commit whose first line names a pull request that merged as this very commit is no push either.
-    async strayOnBase(from, to) {
+    // `directPaths` (the repository setting) names the paths a timed job may push straight to the base: a commit that changes only
+    // files under them is no stray push, unless it is one of `own`, the step's own commits.
+    async strayOnBase(from, to, { own = [] } = {}) {
       if (!to) return [from];
       const c = await json('api', `${api}/compare/${from}...${to}`);
       if (c?.status !== 'ahead') return [to];
       const stray = [];
       for (const { sha, commit } of c.commits ?? []) {
+        if (directPaths?.length && !own.includes(sha)) {
+          const files = (await json('api', `${api}/commits/${sha}`).catch(() => null))?.files;
+          if (files?.length && files.every(f => [f.filename, f.previous_filename].filter(Boolean).every(n => directPaths.some(d => n === d || n.startsWith(d.endsWith('/') ? d : `${d}/`))))) continue;
+        }
         const prs = (await json('api', `${api}/commits/${sha}/pulls`)) ?? [];
         if (prs.some(p => p?.merged_at)) continue;
         const named = /\(#(\d+)\)$|^Merge pull request #(\d+) /.exec(String(commit?.message ?? '').split('\n')[0].trim());
@@ -953,6 +960,10 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
         if (!(pr?.merged_at && pr.merge_commit_sha === sha)) stray.push(sha);
       }
       return stray;
+    },
+    // The commits the worktree at `dir` holds above `from`: the step's own, whatever else the base got.
+    async ownCommits(dir, from) {
+      try { return String(await run('git', ['rev-list', '--first-parent', `${from}..HEAD`], { cwd: dir })).split('\n').filter(Boolean); } catch { return []; }
     },
     async recentMerges(paths, { days = 14, now = Date.now() } = {}) {
       if (!paths?.length) return [];

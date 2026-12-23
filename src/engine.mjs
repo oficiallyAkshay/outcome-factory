@@ -98,8 +98,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     // With burst.railway, the burst's cells are Railway instances (adapters/agent/railway.mjs); the token is read from the vault.
     agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree }), paceMs: 30_000, log: t => console.log(t) }) }),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
-    githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow })) : null,
-    githubFor: a.repos ? (t => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow }); }) : null,
+    githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths })) : null,
+    githubFor: a.repos ? (t => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths }); }) : null,
     chat: chat({ policy: pol, ...(a.chat ?? {}) }),
     // The fix outcome, which never takes an outcome link (src/wait-link.mjs): every ticket filed through src/child.mjs reads it here.
     ...(cfg.filing?.alarms?.under && { home: cfg.filing.alarms.under }),
@@ -128,7 +128,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     Object.assign(repoMap, next);
     names.splice(0, Infinity, ...Object.keys(next));
     guard.repos.splice(0, Infinity, ...Object.values(next).map(r => r.github).filter(Boolean));
-    adapters.githubs.splice(0, Infinity, ...Object.values(next).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow })));
+    adapters.githubs.splice(0, Infinity, ...Object.values(next).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths })));
     adapters.agent.forget?.(changed);
     if (['linear', 'github-issues', 'jira'].includes(adapters.tracker?.name)) db?.kvDelete?.(`${adapters.tracker.name}:since`);
     return true;

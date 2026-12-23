@@ -315,3 +315,46 @@ test('base-guard: where only rebase merges are allowed, a pull request behind ma
   assert.ok(merge?.includes(`--rebase --match-head-commit ${updated}`), merge);
   assert.equal(await wait(ctx), true);
 });
+
+// A timed job pushes notes straight to the base. `directPaths` names where; the guard stays for every other path and for the step's own push.
+const direct = (cwd, files) => {
+  const g = github({ repo: 'o/r', cwd, base: 'main', directPaths: ['notes'], guard: rateGuard(), run: async (cmd, args, o) => {
+    if (cmd === 'git') return execFileSync('git', [...ID, ...args], { ...o, encoding: 'utf8' });
+    const line = [cmd, ...args].join(' ');
+    if (line.includes('api rate_limit')) return JSON.stringify(plenty);
+    if (line.includes('/compare/')) return JSON.stringify({ status: 'ahead', commits: [{ sha: 'j1' }] });
+    if (/\/commits\/j1$/.test(line)) return JSON.stringify({ files: files.map(filename => ({ filename })) });
+    if (line.includes('/pulls')) return '[]';
+    return '';
+  } });
+  return g;
+};
+test('base-guard: a commit only under a directPaths path is no fault; another path or the step\'s own commit is', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  assert.deepEqual(await direct(cwd, ['notes/a.md', 'notes/b/c.md']).strayOnBase('a', 'b'), []);
+  assert.deepEqual(await direct(cwd, ['notes/a.md', 'src/x.mjs']).strayOnBase('a', 'b'), ['j1']);
+  assert.deepEqual(await direct(cwd, ['notes-x/a.md']).strayOnBase('a', 'b'), ['j1']);
+  assert.deepEqual(await direct(cwd, ['notes/a.md']).strayOnBase('a', 'b', { own: ['j1'] }), ['j1']);
+});
+
+test('base-guard: with no directPaths the same commit is a fault that names the setting; with it the step goes on', async () => {
+  for (const [paths, state] of [[['notes'], 'done'], [undefined, 'failed']]) {
+    let tip = 'aaa';
+    const g = github({ repo: 'o/r', base: 'main', directPaths: paths, guard: rateGuard(), run: async (cmd, args) => {
+      const line = [cmd, ...args].join(' ');
+      if (cmd === 'git') return `${tip}\trefs/heads/main\n`;
+      if (line.includes('api rate_limit')) return JSON.stringify(plenty);
+      if (line.includes('/compare/')) return JSON.stringify({ status: 'ahead', commits: [{ sha: 'j1' }] });
+      if (/\/commits\/j1$/.test(line)) return JSON.stringify({ files: [{ filename: 'notes/a.md' }] });
+      return '[]';
+    } });
+    const db = open(':memory:');
+    db.upsertTicket({ id: 'T-1', source: 'test', title: 'Do it', job: 'build' });
+    db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+    const agent = { run: async () => { tip = 'bbb'; return { status: 'done' }; } };
+    const runbook = { id: 'build', steps: [{ id: 'code', kind: 'agent', index: 'build.md' }] };
+    const res = await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent, github: g } });
+    assert.equal(res.state, state);
+    if (state === 'failed') assert.match(res.error, /directPaths/);
+  }
+});
