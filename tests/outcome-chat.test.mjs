@@ -85,7 +85,7 @@ test('a fileTicket call files one ticket on the board under that outcome, and th
 
 test('a fileOutcome call files an outcome head with its child under that outcome', async () => {
   const db = world();
-  const raw = { reply: 'Filed.', tool: 'fileOutcome', input: { title: 'Parent: Refunds in local currency', why: 'Refunds match the invoice.', lines: [{ title: 'Refunds use invoice currency', detail: 'Every refund uses the invoice currency.' }], children: [{ title: 'Use the invoice currency for refunds', body: 'Refunds are in dollars.', done: ['A refund test passes'], line: 1, repo: 'web' }], fates: [] } };
+  const raw = { reply: 'Filed.', tool: 'fileOutcome', input: { title: 'Parent: Refunds in local currency', why: 'Refunds match the invoice.', lines: [{ title: 'Refunds use invoice currency', detail: 'Every refund uses the invoice currency.' }], children: [{ title: 'Use the invoice currency for refunds', body: 'Refunds are in dollars.', done: ['A refund test passes'], line: 1, repo: 'web' }], reasons: [{ line: 1, reason: 'A refund test shows it.' }], fates: [] } };
   const { srv, base } = await serve(db, { agent: agentSaying(raw) });
   try {
     const c = await chunks(await say(base, 'O-1', { messages: [user('File an outcome for refunds')] }));
