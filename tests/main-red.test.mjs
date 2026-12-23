@@ -122,9 +122,9 @@ test('the controller reads a finished check on main: only the repair keeps its a
   db.startRun({ id: 'T-3#1', ticket: 'T-3', job: 'build' });
   db.setPr('T-3#1', 8);
   db.setStep('T-3#1', 'build/arm', 'done', 'armed');
-  const adapters = { tracker, agent: { run: async () => 'ok' }, github: h, githubs: [h], githubFor: () => h, repoKeyOf: () => 'r' };
+  const adapters = { tracker, agent: { run: async () => 'ok' }, github: h, githubs: [h], githubFor: () => h };
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
-  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 3 }], slots: 3, runbooks, adapters });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 3 }], slots: 3, runbooks, adapters, rules: { repoInfo: { r: { github: 'o/r' } } } });
   h.main = result('c1', 'failure');
   db.addEvent({ key: 'github:o/r:run:100:1', source: 'github', type: 'check.finished', payload: { repo: 'o/r', sha: 'c1', attempt: 1, branch: 'main', prs: [] } });
   await c.tick(); await c.settle();
