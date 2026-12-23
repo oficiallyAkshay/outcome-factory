@@ -55,6 +55,10 @@ A private-network proxy such as Tailscale Serve may forward to the engine. Set `
 
 `GET /api/phone` answers `{ open, address, port, logins, public, publicPorts, say }`: whether the Tailscale Serve address is open, who is allowed, and whether Funnel reaches the engine. `POST /api/phone/on` (optional `{ "port": 8443 }`) opens it on a port of its own, writes `proxy.origin`, `proxy.logins` and `proxy.phone`, and answers `{ address, port, login, restart: true }`; `POST /api/phone/off` removes only what that made and answers `{ closed, say }`. A step that is missing, a port that Funnel has open and a port that holds another entry answer `409` with the reason. A build session gets `403`. See [phone](reference/phone.md).
 
+## Phone alerts
+
+`GET /api/push` answers `{ key, subscriptions }`: the engine's public push key (made on this machine at first use; the private key never leaves it) and how many phones are saved. `POST /api/push/subscriptions` saves one phone with `{ endpoint, keys: { p256dh, auth } }` as the browser's `PushSubscription` gives it, and `DELETE /api/push/subscriptions` with `{ endpoint }` removes it; a malformed subscription, or an endpoint that is not an https address of a push service, answers `400`. `POST /api/push/test` sends one test alert to each saved phone and answers `{ sent, gone, failed }`. Through the phone address these routes are open only to the logins in `proxy.logins`: any other login gets `403`. The engine sends one alert when a new question waits for you (several that arrive together are one alert), when the factory has no work left for 5 minutes, and when it stops. An answered question sends none. An alert holds only its kind, a count and the page to open, such as `2 questions wait`: it passes through the phone maker's push service, so it never holds a ticket title, question text or name. A subscription the push service reports gone is removed, and a failed send never holds up a run. See [phone](reference/phone.md#alerts).
+
 ## Paging
 
 Lists take `?limit=` (1 to 1000) and `?offset=` (0 or more). The body stays a plain array;

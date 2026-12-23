@@ -1,5 +1,6 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
 import * as phone from './phone.mjs';
+import * as push from './push.mjs';
 import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
@@ -58,7 +59,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.14.0';
+const API_VERSION = '0.15.0';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -207,7 +208,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   const tracker = trackerOpt ?? hookOpts?.tracker ?? null; // the tracker that owns the tickets: it writes the blocks the graph asks for
   const hooks = createHooks(db, hookOpts); // they carry their own signature, not the token
   const visibilities = new Map(); // a repository's visibility as GitHub gave it, kept an hour for the done reports (markPrivate)
@@ -757,6 +758,15 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       await fromApp(req, 'phone address', null);
       json(res, 200, await phoneCall(phone.off));
     } },
+    // Alerts to the phone (src/push.mjs): web push with the engine's own keys. Only the people the phone address lets through reach these
+    // (proxiedRefusal above). The private key never leaves the database; the page needs the public key to subscribe.
+    { method: 'GET', path: '/api/push', handler: ({ res }) => json(res, 200, { key: push.keys(db).publicKey, subscriptions: push.subscriptions(db).length }) },
+    { method: 'POST', path: '/api/push/subscriptions', handler: async ({ req, res }) => json(res, 200, { subscribed: true, subscriptions: push.subscribe(db, await body(req)) }) },
+    { method: 'DELETE', path: '/api/push/subscriptions', handler: async ({ req, res }) => {
+      const removed = push.unsubscribe(db, (await body(req)).endpoint);
+      json(res, 200, { removed, subscriptions: push.subscriptions(db).length });
+    } },
+    { method: 'POST', path: '/api/push/test', handler: async ({ res }) => json(res, 200, await push.send(db, push.alertOf('test'), { fetch: pushFetch, subject: proxyOrigin ?? undefined })) },
     { method: 'POST', path: '/api/burst/stop', handler: async ({ res }) => {
       if (!agent?.burst) throw httpError(409, 'there is no burst block');
       json(res, 200, agent.cells?.stopNow ? await agent.cells.stopNow(db, 'by hand') : { closed: stopBurst(db, 'by hand'), cells: [] });

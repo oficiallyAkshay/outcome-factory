@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.14.0",
+    "version": "0.15.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -2969,6 +2969,217 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/push": {
+      "get": {
+        "summary": "The engine's public push key for a phone to subscribe with (made on this machine at first use; the private key never leaves it) and how many phones are saved. Reached through the phone address only by the logins it allows.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The key and the count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "key",
+                    "subscriptions"
+                  ],
+                  "properties": {
+                    "key": {
+                      "type": "string",
+                      "description": "The public key, base64url, for applicationServerKey."
+                    },
+                    "subscriptions": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request came through the phone address from a login that is not allowed."
+          }
+        }
+      }
+    },
+    "/api/push/subscriptions": {
+      "post": {
+        "summary": "Saves one phone's web push subscription. A second call with the same endpoint replaces the first. Answers 400 for an address that is not https or that names a local or numeric host.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "endpoint",
+                  "keys"
+                ],
+                "properties": {
+                  "endpoint": {
+                    "type": "string",
+                    "description": "The https address of the phone's push service, as the browser's PushSubscription gives it."
+                  },
+                  "keys": {
+                    "type": "object",
+                    "required": [
+                      "p256dh",
+                      "auth"
+                    ],
+                    "properties": {
+                      "p256dh": {
+                        "type": "string",
+                        "description": "The phone's public key, base64url, 65 bytes."
+                      },
+                      "auth": {
+                        "type": "string",
+                        "description": "The phone's secret, base64url, 16 bytes."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "subscribed",
+                    "subscriptions"
+                  ],
+                  "properties": {
+                    "subscribed": {
+                      "type": "boolean"
+                    },
+                    "subscriptions": {
+                      "type": "integer",
+                      "description": "Phones saved now."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The subscription is malformed."
+          },
+          "403": {
+            "description": "The request came through the phone address from a login that is not allowed."
+          }
+        }
+      },
+      "delete": {
+        "summary": "Removes one phone's subscription. The engine also removes a subscription the push service reports gone.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "endpoint"
+                ],
+                "properties": {
+                  "endpoint": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Removed, or it was not saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "removed",
+                    "subscriptions"
+                  ],
+                  "properties": {
+                    "removed": {
+                      "type": "boolean"
+                    },
+                    "subscriptions": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request came through the phone address from a login that is not allowed."
+          }
+        }
+      }
+    },
+    "/api/push/test": {
+      "post": {
+        "summary": "Sends one test alert to each saved phone. An alert holds only its kind, a count and the page to open: never a ticket title, question text or name.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What the push services answered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "sent",
+                    "gone",
+                    "failed"
+                  ],
+                  "properties": {
+                    "sent": {
+                      "type": "integer"
+                    },
+                    "gone": {
+                      "type": "integer",
+                      "description": "Subscriptions the push service reported gone; they are removed."
+                    },
+                    "failed": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request came through the phone address from a login that is not allowed."
           }
         }
       }
