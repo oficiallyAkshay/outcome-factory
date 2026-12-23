@@ -68,6 +68,14 @@ test('a run that waits on a GitHub rate limit stops no other ready build, and th
   assert.match(h.db.alarms().find(a => a.key === 'engine:github-limit')?.text ?? '', /^GitHub rate limit until \d\d:\d\d UTC: steps that need GitHub wait, new builds start\.$/);
 });
 
+test('GitHub\'s limit on new pull requests (its own words) holds only that step: another ready build starts', async () => {
+  const h = await held({ message: 'GraphQL: was submitted too quickly (createPullRequest)', retryAt: t => t + 5 * 60_000 });
+  h.file(); await h.settle();
+  assert.ok(h.seen.includes('B-1') && h.seen.includes('A-2'), 'other builds start');
+  assert.equal(h.db.guardReason(), null, 'no machine-wide pause is named');
+  assert.equal(h.db.runsIn('waiting').length, 1, 'the limited step still waits');
+});
+
 test('a Claude plan limit still holds every new run', async () => {
   const h = await held({ message: "You've hit your weekly limit" });
   h.file(); await h.settle();
