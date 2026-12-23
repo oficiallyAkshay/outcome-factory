@@ -263,6 +263,19 @@ test('a plan with outcome.parent keeps the parent\'s team, whatever team holds m
   } finally { srv.close(); }
 });
 
+test('a plan whose outcome.parent is a build ticket is filed under that ticket\'s outcome, and the receipt says so', async () => {
+  const calls = [];
+  const { db, srv, send } = await engine({ create: teamed(calls), seed: db => { db.upsertTicket(head('B-1', 'B')); db.upsertTicket({ ...head('B-2', 'B'), job: 'build', parent: 'B-1', body: '', line: 1 }); } });
+  try {
+    const r = await send(plan({ outcome: { ...plan().outcome, parent: 'B-2' } }));
+    assert.equal(r.http, 200, JSON.stringify(r.faults));
+    assert.equal(db.ticket(r.receipt.outcome).parent, 'B-1', 'the outcome sits under the round, not under the build');
+    assert.equal(calls[0].parent, 'B-1');
+    assert.equal(db.children('B-2').length, 0, 'the build gains no sub-ticket');
+    assert.deepEqual(r.notes.filter(n => n.rule === 'parent').map(n => n.text), ['the parent B-2 is a work ticket: the outcome is filed under its outcome B-1']);
+  } finally { srv.close(); }
+});
+
 test('a plan ticket may take the role main-repair, so the engine reads it as the repair of a red main; another role is a fault', async () => {
   const { db, send, srv } = await engine();
   try {
