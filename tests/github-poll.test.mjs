@@ -119,6 +119,22 @@ test('an event proof nothing wakes for 3 days raises one alarm', async () => {
   w.db.close();
 });
 
+test('a proof read every day still alarms after 4 hourly passes of days, and one an event woke does not', async () => {
+  const w = scratch({ lines: ['A releases [a]', 'B releases [b]'], proofs: { 1: on('release-published', 'o/a'), 2: on('release-published', 'o/b') }, read: () => ({ value: 0 }) });
+  await w.pass();
+  for (const r of ['o/a', 'o/b']) w.db.kv(`ghpoll:${r} release-published`, JSON.stringify({ seen: [] })); // each repository has no release
+  for (let h = 0; h < 96; h++) {
+    w.clock.now += HOUR;
+    if (h === 80) w.db.addEvent({ key: 'rb', source: 'github', type: 'release.published', ticket: null, payload: { repo: 'o/b', at: w.clock.now } });
+    await w.pass();
+  }
+  tellStuckProofs(w.db);
+  const text = w.db.alarms().find(a => a.key === 'proofs-stuck')?.text ?? '';
+  assert.match(text, /G line 1 \(release-published/);
+  assert.doesNotMatch(text, /line 2/);
+  w.db.close();
+});
+
 test('the canary passes against a fake GitHub', { timeout: 120_000 }, async () => {
   const gh = github();
   let id = 0;
