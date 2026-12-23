@@ -144,7 +144,7 @@ export function seats(db, { remote, total, held = null, caps = {}, longestOf = (
   const only = (ticket, longestMs = longestOf(ticket)) => !far(ticket, longestMs) && !(free.burst > 0 && burstOk(db, ticket, remote, longestMs));
   // hold(kind): the run already has a place (the other machine, or here) and needs a free cell of that kind: 'remote', 'local' or null.
   const hold = (kind, full = false) => (kind === 'local' && full) || free[kind] <= 0 ? null : (free[kind]--, kind);
-  return Object.assign(seat, { far, only, hold, wanted: 0, localSlots: free.local, own: used.local.map(x => x.id) });
+  return Object.assign(seat, { far, only, hold, wanted: 0, free, localSlots: free.local, own: used.local.map(x => x.id) });
 }
 
 // The place of one run, asked alone: seats() for a single ticket.
