@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
+import { NOCELL } from '../adapters/agent/remote.mjs';
 import { placeRun, cellView, longestAgentMs, seats, burstOk } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { remoteCall, remoteOf, remoteNote, homeNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, HERE, FAILS, FAILS_IN_ROW, STAYS, DOWN_WHY } from '../adapters/agent/remote.mjs';
@@ -137,6 +138,8 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
   else if (e.FAKE_MODE === 'unnamed') process.stdout.write('NOT PUSHED.\\nRESULT: {"status":"done","result":"added made-there.txt"}\\n');
   // review: a step that reads only: no commit, no push, and no commit field. forgot: the same from a build, which names "commit": null
   // once the engine sends the step there again for it.
+  // headtyped: nothing pushed, the branch did not move, and the commit named has the start of the branch head and a made-up rest.
+  else if (e.FAKE_MODE === 'headtyped') process.stdout.write('RESULT: {"status":"done","result":"took the pictures","commit":"' + g(join(work, 'c'), 'rev-parse', 'HEAD~1').trim().slice(0, 7) + '0'.repeat(33) + '"}\\n');
   else if (e.FAKE_MODE === 'review' || (e.FAKE_MODE === 'forgot' && !again)) process.stdout.write('RESULT: {"status":"done","result":"every line is met"}\\n');
   else if (e.FAKE_MODE === 'forgot') process.stdout.write('RESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
   else if (e.FAKE_MODE === 'none') process.stdout.write('Main already holds it.\\nRESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
@@ -152,10 +155,11 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
     writeFileSync(join(work, 'c', 'shots', 'home.png'), Buffer.from(e.FAKE_PNG, 'hex'));
     writeFileSync(join(work, 'c', 'shots', 'menu.png'), Buffer.from(e.FAKE_PNG + '00', 'hex'));
     const told = /with this command \\(<the paths> is the list of their paths\\): \`([^\`]+)\`/.exec(prompt)[1];
-    writeFileSync(join(work, 'c', '.gitignore'), 'shots/\\n'); // a folder git ignores, as .proof is in a run's worktree
+    mkdirSync(join(work, 'c', '.report')); writeFileSync(join(work, 'c', '.report', 'plan.md'), '# The plan\\n\\nTwo steps.\\n');
+    writeFileSync(join(work, 'c', '.gitignore'), 'shots/\\n.report/\\n'); // a folder git ignores, as .proof is in a run's worktree
     g(join(work, 'c'), 'add', '.gitignore'); g(join(work, 'c'), 'commit', '-q', '-m', 'ignore the shots'); g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
     const last = g(join(work, 'c'), 'rev-parse', 'HEAD').trim();
-    execFileSync('bash', ['-c', told.replace('<the paths>', 'shots/home.png shots/menu.png')], { cwd: join(work, 'c'), env: { ...e, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' } });
+    execFileSync('bash', ['-c', told.replace('<the paths>', 'shots/home.png shots/menu.png .report/plan.md')], { cwd: join(work, 'c'), env: { ...e, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' } });
     process.stdout.write('RESULT: ' + JSON.stringify({ status: 'done', result: 'built the home screen', commit: e.FAKE_NAME_SHOTS ? g(join(work, 'c'), 'rev-parse', 'HEAD').trim() : last, images: [{ label: 'Home', image: 'shots/home.png', shows: 'screen' }], findings: [{ key: 'f1', title: 'The menu overlaps the footer', problem: 'p', detail: 'd', image: './shots/menu.png' }] }) + '\\n');
   }
 }
@@ -508,6 +512,17 @@ test('a build whose branch moved and whose typed commit id has a right start and
     const out = await rig.agent.run({ db: rig.db, run: 'T-1#1', runbook: BUILD, step: BUILD.steps[0], ticket: rig.db.ticket('T-1'), outputs: {} });
     assert.equal(out.status, 'done');
     assert.equal(out.commit, sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim(), 'the head of the fetched branch is the commit');
+  } finally { rig.done(); }
+});
+
+test('a step that left the branch where it was and named an id with the head\'s first 7 characters and a wrong rest passes, with the head as its commit', async () => {
+  const w = world(), rig = agentRig(w, 'headtyped');
+  try {
+    const out = await rig.agent.run({ db: rig.db, run: 'T-1#1', runbook: REVIEW, step: REVIEW.steps[0], ticket: rig.db.ticket('T-1'), outputs: {} });
+    assert.equal(out.status, 'done');
+    const head = sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim();
+    assert.equal(head, sh(w.origin, 'rev-parse', 'refs/heads/main').trim(), 'the branch did not move');
+    assert.equal(out.commit, head, 'the head of the branch is the commit');
   } finally { rig.done(); }
 });
 
@@ -936,6 +951,8 @@ test('a remote step whose RESULT names screenshots ends with those pictures kept
       assert.match(pictured(rig.db, dir, out.findings[0]).image, /^[0-9a-f]{64}$/, 'a finding picture is kept too');
       // Neither the ticket branch nor anything the engine adds in the worktree holds a picture; the pictures commit left the branch.
       assert.equal(sh(w.origin, 'ls-tree', '-r', '--name-only', out.branch).split('\n').filter(f => /\.png$/.test(f)).length, 0);
+      assert.equal(readFileSync(join(dir, '.report', 'plan.md'), 'utf8'), '# The plan\n\nTwo steps.\n', 'the report the step wrote is in the run folder, where the question reads it');
+      assert.equal(sh(w.origin, 'ls-tree', '-r', '--name-only', out.branch).split('\n').filter(f => f.startsWith('.report/')).length, 0, 'the branch holds no report');
       assert.equal(sh(w.origin, 'log', '-1', '--format=%s', out.branch).trim(), 'ignore the shots');
       assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', out.branch).trim());
       sh(dir, 'add', '-A');
@@ -1316,4 +1333,34 @@ test('commits that conflict with the moved branch send the run back to its build
     assert.deepEqual(rig.here, ['claude'], 'the build ran on this machine');
     assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the same job did not run there again');
   } finally { rig.done(); }
+});
+
+// Live, 2026-12-22: a Railway cell lacked a browser, and the ticket then waited for the engine machine although the other machine had one.
+test('a step a Railway cell lacks something for runs next on the other machine; one that machine lacks, or that names the engine, stays here', async () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
+  const w = world(), rig = agentRig(w, 'needs');
+  try {
+    rig.db.kv(`${CELL}cell-1`, JSON.stringify({ id: 'cell-1', state: 'up', url: 'https://cell-1.example.invalid', startedAt: 1, upAt: 1, idleSince: null, run: 'T-1#1' }));
+    rig.db.kv(`${PLACE}T-1#1`, 'burst:cell-1');
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient', e.message);
+    assert.equal(e.blocked, undefined);
+    assert.equal(rig.db.kv(`${HERE}T-1`), 'it needs the 1Password sign-in', 'the engine named itself: the ticket stays here');
+  } finally { rig.done(); }
+  // A lack a cell found without naming the engine (no browser there) marks the cell only.
+  const w2 = world(), cellRig = agentRig(w2, 'browser');
+  try {
+    cellRig.db.kv(`${CELL}cell-1`, JSON.stringify({ id: 'cell-1', state: 'up', url: 'https://cell-1.example.invalid', startedAt: 1, upAt: 1, idleSince: null, run: 'T-1#1' }));
+    cellRig.db.kv(`${PLACE}T-1#1`, 'burst:cell-1');
+    const e = await cellRig.go().catch(x => x);
+    assert.equal(e.kind, 'transient', e.message);
+    assert.equal(cellRig.db.kv(`${HERE}T-1`), null, 'the other machine is still tried');
+    assert.match(cellRig.db.kv(`${NOCELL}T-1`), /sign-in/);
+  } finally { cellRig.done(); }
+  const db = cellRig.db;
+  const t = db.ticket('T-1');
+  assert.equal(burstOk(db, t, remote), false, 'no Railway cell again');
+  assert.equal(placeRun(db, t, { remote, total: 3 }), 'remote', 'the other machine has room');
+  db.kv(`${HERE}T-1`, 'the other machine lacks it');
+  assert.equal(placeRun(db, t, { remote, total: 3 }), 'local', 'a lack there keeps it here');
 });
