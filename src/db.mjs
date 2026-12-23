@@ -491,12 +491,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (!e || e.sig !== sigOf(deps)) view.memo.set(name, e = { deps, sig: sigOf(deps), value: build() });
     return e.value;
   };
-  // The events a proof can wait for (src/proof-schedule.mjs typedEvent), without the ticket copies most events carry. Events are append
+  // The events a proof can wait for (src/proof-schedule.mjs typedEvent), without the ticket copies most events carry and without the
+  // engine's own copy of a merge (the merge wait stores it beside GitHub's, so one merge would wake a proof twice). Events are append
   // only, so each read adds the new rows to the list: a read of all of them parsed 147 MB on a live board and emptied the view of
   // every other read (2026-12-22), which held up every other answer of the engine.
   const newestEvent = db.prepare('SELECT MAX(rowid) AS id FROM events');
   const eventsPast = db.prepare(`SELECT type, ticket, at, CASE type WHEN 'ticket.upsert' THEN '{"intent":"closed"}' ELSE payload END AS payload FROM events
-    WHERE rowid > ? AND rowid <= ? AND (type IN ('pr.merged','check.finished','release.published','proof.met','report.landed','note')
+    WHERE rowid > ? AND rowid <= ? AND NOT (type='pr.merged' AND source='engine') AND (type IN ('pr.merged','check.finished','release.published','proof.met','report.landed','note')
       OR (type='ticket.upsert' AND json_extract(payload,'$.intent')='closed')) ORDER BY rowid`);
   const proofEventList = () => {
     const to = newestEvent.get().id ?? 0;
