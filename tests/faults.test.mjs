@@ -173,3 +173,14 @@ test('a stuck report names the kind of step that was running, a job step by its 
     'an agent step is named by its kind only (its id is the user\'s own); a job step by the engine function it runs');
   for (const p of got) assert.doesNotThrow(() => buildEvent('engine_fault', Object.fromEntries(Object.entries(p).filter(([k]) => k in ALLOWLIST.events.engine_fault.fields)), { installId: ID, version: '0.3.0', os: '22.13.0' }));
 });
+
+test('an uncaught report names the class and the Node code of the error from fixed lists, never its message', async () => {
+  const { faults, events } = launch();
+  const e = Object.assign(ours('src/api.mjs', 135, 'send'), { name: 'Error', code: 'ERR_STREAM_WRITE_AFTER_END' });
+  await faults.uncaught(e);
+  await faults.uncaught(Object.assign(ours('src/api.mjs', 136, 'send'), { name: 'WeirdError', code: 'E_PRIVATE' }));
+  await faults.uncaught(ours('src/api.mjs', 137, 'send'));
+  const got = events().map(x => [x.properties.error_name, x.properties.error_code]);
+  assert.deepEqual(got, [['error', 'err_stream_write_after_end'], ['other', 'other'], ['error', undefined]]);
+  assert.ok(!JSON.stringify(events()).includes(MESSAGE));
+});

@@ -34,7 +34,7 @@ const fatal = m => Object.assign(new Error(m), { kind: 'fatal' });
 export const queries = (days = PLAN.days) => ({
   faults: `SELECT event, toString(timestamp) AS at, distinct_id AS install, properties.is_test AS is_test, properties.kind AS kind,
   properties.file AS file, properties.function AS function, properties.connector AS connector, properties.step AS step,
-  properties.step_kind AS step_kind, properties.idle_minutes AS idle_minutes, properties.mac_version AS mac_version, properties.app_version AS app_version
+  properties.step_kind AS step_kind, properties.idle_minutes AS idle_minutes, properties.error_name AS error_name, properties.error_code AS error_code, properties.mac_version AS mac_version, properties.app_version AS app_version
 FROM events WHERE timestamp > now() - INTERVAL ${days} DAY AND event IN ('engine_fault', 'app_fault')
 ORDER BY timestamp LIMIT 50000`,
   usage: `SELECT event, toString(timestamp) AS at, distinct_id AS install, properties.is_test AS is_test, properties.step AS step,
@@ -99,7 +99,7 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
     const fp = place ? `${r.event}:${r.kind}:${place}${extra}` : `${r.event}:${r.kind}${stuckOn ? extra : ''}`;
     sight(fp, () => ({ kind: r.kind, side: r.event === 'app_fault' ? 'app' : 'engine', title: `${sender} ${r.kind}${place ? ` in ${r.function}` : ''}${extra ? ` (${extra.slice(1)})` : ''}`,
       cause: place ? { file: r.file, function: r.function, connector: r.kind === 'connect' ? r.connector : undefined } : null,
-      what: `${sender} reported the fault kind ${r.kind}${place ? ` at ${r.file}, function ${r.function}` : r.file ? ` from ${r.file}${r.function ? ` (${r.function})` : ''}, a place that only detects it` : ''}${stuckOn ? `, on ${r.step ? `the job step ${r.step}` : `a step of kind ${r.step_kind}`}${num(r.idle_minutes) != null ? ` with no progress for ${num(r.idle_minutes)} minutes` : ''}` : ''}.` }),
+      what: `${sender} reported the fault kind ${r.kind}${place ? ` at ${r.file}, function ${r.function}` : r.file ? ` from ${r.file}${r.function ? ` (${r.function})` : ''}, a place that only detects it` : ''}${stuckOn ? `, on ${r.step ? `the job step ${r.step}` : `a step of kind ${r.step_kind}`}${num(r.idle_minutes) != null ? ` with no progress for ${num(r.idle_minutes)} minutes` : ''}` : ''}${r.error_name ? `, error ${r.error_name}${r.error_code ? ` ${r.error_code}` : ''}` : ''}.` }),
     r, PER_DAY.has(r.kind) ? `day:${r.install}:${dayOf(r.t)}` : undefined);
   }
 
