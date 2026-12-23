@@ -9,7 +9,7 @@ import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
-import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE } from './remote.mjs';
+import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
@@ -494,7 +494,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // that answers the same is a question to the owner like any other blocked answer.
         if (away && r.status === 'blocked' && (r.needs === 'engine' || needsEngineBrowser(r))) {
           leaveFar(db, runId);
-          db.kv(`${HERE}${ticket.id}`, String(r.result ?? '').trim().slice(0, 500) || 'it needs the engine machine');
+          // A lack found on a Railway cell keeps the ticket off Railway cells only: the other machine may have it. A lack found on the other machine, or an answer naming the engine, keeps it here.
+          const why = String(r.result ?? '').trim().slice(0, 500) || 'it needs the engine machine';
+          db.kv(`${away.host && r.needs !== 'engine' ? NOCELL : HERE}${ticket.id}`, why);
           throw Object.assign(new Error(`the other machine lacks what this step needs: ${r.result ?? ''}`), { kind: 'transient', remote: true, retryAt: db.now(), proof });
         }
         // Its commits conflict with the branch, which moved while it ran: the run goes back to its build here, in the worktree that

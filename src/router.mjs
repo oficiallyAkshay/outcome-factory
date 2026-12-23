@@ -10,7 +10,7 @@ import { isGate } from './board-facts.mjs';
 import { isRepoFault } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
-import { HERE } from '../adapters/agent/remote.mjs';
+import { HERE, NOCELL } from '../adapters/agent/remote.mjs';
 
 export { signOf };
 
@@ -570,6 +570,7 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
     }
     if (holdsWork(db, t.id)) return 'Waits for your answer';
     if (t.stage === 'waiting') return waitWhy(db, t);
+    const noCell = x => { const w = db.kv(`${NOCELL}${x.id}`); return w ? `; no Railway cell: ${w}` : ''; };
     const hold = holdReason(db, t, holds());
     // The owner's own hold (a stop sign) names itself; past that, no line comes first: the ticket never runs even once the rest clears.
     if (hold?.code !== 'signed' && untiedNow(state().B, t)) return state().B.unplaced(t) ? UNPLACED_WHY : NO_LANE_WHY;
@@ -588,7 +589,7 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
     if (fault && fault !== t.id) return `waits: ${fault} met a git fault in the ${t.repo || 'default'} clone, so no new run starts in that repository until it clears`;
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}${note}`;
     // Passed over for a place (planState, L.seat): its turn came and no cell of a kind it may take was free.
-    if (st.passed.has(t.id)) return `${st.passed.get(t.id) ? 'waits for a free slot on this machine or the other one' : 'waits for a free local slot: it cannot go to the other machine now'}${note}`;
+    if (st.passed.has(t.id)) return `${st.passed.get(t.id) ? 'waits for a free slot on this machine or the other one' : 'waits for a free local slot: it cannot go to the other machine now'}${noCell(t)}${note}`;
     // Each ready ticket's place in its lane's line, counted once for every ticket this explainer explains.
     if (!queue) { queue = { at: new Map(), size: new Map() }; for (const x of st.ready) { const l = st.B.route(x); queue.size.set(l, (queue.size.get(l) ?? 0) + 1); queue.at.set(x.id, queue.size.get(l)); } }
     const slots = Math.min(st.cap[at], L.total ?? Infinity);
