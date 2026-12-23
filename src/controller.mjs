@@ -62,6 +62,8 @@ const VERDICT_FRESH = 30_000;
 // verdict refilled all slots within a minute, the Mac heated again, and the next cut withdrew the new runs: live, 2026-12-19,
 // 18 runs withdrawn in three cuts within 7 minutes.
 export const HEAT_RISE_MS = 30_000;
+// The names a heat reason gives each machine: the other machine's meter may give the name the owner calls it.
+export const THIS_MACHINE = 'this machine', OTHER_MACHINE = 'the other machine';
 
 // Where the heat verdict is read, in order: SwarmJanitor's file, then Virama's until the swap.
 export const verdictFiles = (home = homedir()) => [join(home, '.swarmjanitor', 'verdict'), join(home, '.virama', 'verdict')];
@@ -336,34 +338,60 @@ export function createController(db, cfg) {
 
   const inMode = m => modeLayout(layoutOf(lanes, slots, pools), m);
 
-  // The heat cap (owner, 2026-12-12): while Virama's fresh verdict says hot, the whole factory's total drops by 1 for each new
-  // verdict at least heatRiseMs after the last cut, down to 1; while it says cool, the total rises by 1 once cool has held heatRiseMs since the cap last moved (a hot
-  // verdict restarts that wait), back to the Settings total. No verdict, or a
-  // stale one, applies no cap. A step is taken once per verdict write, not per tick: an event-driven tick can come many times a
-  // second, and would cut the total to 1 on one hot reading. The cap only holds back starts and resumes into a slot, and the withdraw plan
-  // stops the lowest-ranked runs over the cap, keeping their commits (owner, 2026-12-19). A run with a pull request still finishes. Lanes and pools share what is left as they do under the Settings total.
+  // The heat cap (owner, 2026-12-12): while a machine's fresh verdict says hot, its own slots drop by 1 for each new verdict at
+  // least heatRiseMs after the last cut, down to 1; while it says cool, they rise by 1 once cool has held heatRiseMs since the cap last
+  // moved (a hot verdict restarts that wait), back to its Settings slots. No verdict, or a stale one, applies no cap. A step is taken
+  // once per verdict write, not per tick: an event-driven tick can come many times a second, and would cut the slots to 1 on one hot
+  // reading. The cap only holds back starts and resumes into a slot of that machine, and the withdraw plan stops the lowest-ranked runs
+  // there over its cap, keeping their commits (owner, 2026-12-19). A run with a pull request still finishes.
   // A cut also waits heatRiseMs after the last cut: the verdict holds hot for its own hold time, so the writes that follow a cut
   // cannot show what it freed, and a cut on each 10 s write withdrew 3 to 7 builds in one short memory spike, each started again
   // a minute or two later (live, 2026-12-21: about 150 builds in a day).
-  let heatCap = null, heatStamp = null, heatMoved = null, heatCut = null;
-  function checkHeat() {
-    const settings = layoutOf(lanes, slots, pools).total;
-    const v = readVerdict(typeof heatFile === 'function' ? heatFile() : heatFile);
-    if (!v) { heatCap = null; heatMoved = null; heatCut = null; }
-    else if (v.stamp !== heatStamp) {
-      const was = heatCap;
-      if (v.verdict === 'hot') { if (heatCut == null || v.stamp - heatCut >= heatRiseMs) { heatCap = Math.max(1, (heatCap ?? settings) - 1); heatCut = v.stamp; } }
-      else if (heatCap != null && (heatMoved == null || v.stamp - heatMoved >= heatRiseMs)) heatCap = heatCap + 1 >= settings ? null : heatCap + 1;
-      if (heatCap !== was || v.verdict === 'hot') heatMoved = v.stamp;
+  // Each machine's reading limits only its own slots (owner, 2026-12-22): the engine machine's verdict file caps its local slots (the
+  // whole total with remote slots off), and the other machine's meter (its `thermal`, src/meters.mjs readRemote) caps the remote
+  // slots, beside its load guard. One cap for the whole factory let heat here hold back starts there and withdraw its builds (live,
+  // 2026-12-22: the total went from 11 to 6, and four builds were withdrawn for heat). A Railway cell has no heat rule.
+  const stepper = () => ({ cap: null, stamp: null, moved: null, cut: null, hot: false });
+  const here = stepper(), there = stepper();
+  function step(h, v, settings) {
+    if (!v) { h.cap = null; h.moved = null; h.cut = null; }
+    else if (v.stamp !== h.stamp) {
+      const was = h.cap;
+      if (v.verdict === 'hot') { if (h.cut == null || v.stamp - h.cut >= heatRiseMs) { h.cap = Math.max(1, (h.cap ?? settings) - 1); h.cut = v.stamp; } }
+      else if (h.cap != null && (h.moved == null || v.stamp - h.moved >= heatRiseMs)) h.cap = h.cap + 1 >= settings ? null : h.cap + 1;
+      if (h.cap !== was || v.verdict === 'hot') h.moved = v.stamp;
     }
-    if (heatCap != null && heatCap > settings) heatCap = null; // Settings lowered below the cap: Settings rules
-    heatStamp = v?.stamp ?? null;
-    const reason = v?.verdict === 'hot' || heatCap != null ? 'hot' : null;
-    db.setHeat(reason ? { total: heatCap ?? settings, reason } : null);
+    if (h.cap != null && h.cap > settings) h.cap = null; // Settings lowered below the cap: Settings rules
+    h.stamp = v?.stamp ?? null;
+    h.hot = v?.verdict === 'hot' || h.cap != null;
   }
-  // A run on a burst cell is on Railway: it counts against no total, capped or not, so every plan gets those tickets as `off`
-  // (src/router.mjs planState). The start plan and the withdraw plan then count the same slots.
-  const heated = L => ({ ...L, ...(heatCap != null && { total: Math.min(L.total, heatCap) }), ...(adapters.agent?.burst && { off: onCells(db) }) });
+  let farMeter = null; // the other machine's last meter, read once a tick (readFar)
+  async function readFar() {
+    farMeter = adapters.agent?.remoteSlots && remoteMeter ? await bound(Promise.resolve().then(remoteMeter)).catch(e => { log(`remote meter not read, nothing held: ${e.message ?? e}`); return null; }) : null;
+  }
+  // The other machine's hot or cool verdict from its meter, or null when it gives none or the meter is older than three of its periods.
+  const farVerdict = (m, now) => (m?.thermal && now - m.asOf <= 3 * (m.everySec ?? 15) * 1000 ? { verdict: m.thermal.state, stamp: m.asOf } : null);
+  // The Settings slots of each machine and the slots each may fill now: { local, remote, localCap, remoteCap }.
+  function machineSlots() {
+    const total = layoutOf(lanes, slots, pools).total, far = adapters.agent?.remoteSlots ?? null;
+    const local = far ? Math.max(0, total - far.slots) : total, remote = far ? limitOf(db, 'remote', far.slots) : 0;
+    return { local, remote, localCap: here.cap ?? local, remoteCap: there.cap ?? remote };
+  }
+  function checkHeat() {
+    const far = adapters.agent?.remoteSlots ?? null;
+    step(here, readVerdict(typeof heatFile === 'function' ? heatFile() : heatFile), machineSlots().local);
+    step(there, far ? farVerdict(farMeter, db.now()) : null, machineSlots().remote);
+    const m = machineSlots(), total = layoutOf(lanes, slots, pools).total;
+    const machines = [...(here.hot ? [THIS_MACHINE] : []), ...(there.hot ? [farMeter?.name ?? OTHER_MACHINE] : [])];
+    db.setHeat(machines.length ? { total: Math.max(0, total - (m.local - m.localCap) - (m.remote - m.remoteCap)), reason: 'hot', machines,
+      slots: { local: { settings: m.local, total: m.localCap }, ...(far && { remote: { settings: m.remote, total: m.remoteCap } }) } } : null);
+  }
+  // The total the plans fill: the Settings total less what heat cut from each machine. A run on a burst cell is on Railway: it counts
+  // against no total, capped or not, so every plan gets those tickets as `off` (src/router.mjs planState). The start plan and the
+  // withdraw plan then count the same slots.
+  const cooled = L => ({ ...L, ...(adapters.agent?.burst && { off: onCells(db) }) });
+  const heated = L => { const m = machineSlots(), cut = m.local - m.localCap + m.remote - m.remoteCap; return { ...cooled(L), ...(cut > 0 && { total: Math.max(0, L.total - cut) }) }; };
+  const caps = () => { const m = machineSlots(); return { local: m.localCap, remote: m.remoteCap }; };
 
   function roomOnDisk() {
     let free;
@@ -374,12 +402,12 @@ export function createController(db, cfg) {
   // With remote slots on, a run that goes on here back into work takes a local cell only while one is free (src/place.mjs roomHere);
   // otherwise it keeps its state and goes on before any new pick, since resumes come first in a tick. `step` is the step it goes on
   // at: a run that only re-checks a wait holds no cell. The wait is logged once, and each resume says where it went.
-  const cellsOf = () => ({ remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total });
+  const cellsOf = () => ({ remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total, localCap: caps().local });
   const noCell = new Set();
   function localCell(r, step) {
     const at = cellsOf();
     if (!at.remote || !resumesIntoWork(db, r, step) || roomHere(db, r, at)) { noCell.delete(r.id); return true; }
-    if (!noCell.has(r.id)) { noCell.add(r.id); log(`${r.id} waits for a free local cell: ${cells(db).local.length} of ${Math.max(0, at.total - at.remote.slots)} in use`); }
+    if (!noCell.has(r.id)) { noCell.add(r.id); log(`${r.id} waits for a free local cell: ${cells(db).local.length} of ${Math.min(at.localCap, Math.max(0, at.total - at.remote.slots))} in use`); }
     return false;
   }
   // The move of a run that goes on. One that goes back into work asks goOn (src/place.mjs): it takes its cell with the move, so the
@@ -419,27 +447,42 @@ export function createController(db, cfg) {
   const recordStop = (r, reason, on, outcome) => db.addEntry({ ticket: r.ticket, kind: 'stopped', key: `stopped:${r.id}`, body: { run: r.id, reason, on, ...(outcome && { outcome }) } });
   function withdraw() {
     // A ready ticket that runs only here and has no free local cell takes no slot of this plan, as in the start plan (src/router.mjs
-    // planState, L.seat): it stops no build that was started past it.
+    // planState, L.seat): it stops no build that was started past it. The order is the plan at the Settings slots: heat stops a run
+    // only on its own machine, below.
     const far = adapters.agent?.remoteSlots ?? null;
-    const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farWas, longestOf: t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs) });
-    const keep = new Set(ideal(db, { ...heated(inMode('live')), seat }).map(p => p.ticket.id));
+    const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farWas, caps: caps(), longestOf: t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs) });
+    const order = ideal(db, { ...cooled(inMode('live')), seat }).map(p => p.ticket.id), keep = new Set(order);
     const checking = checkingRuns(db);
     const moves = mover();
-    let cool; // the plan at the Settings total, read once and only while the heat cap holds: a run it keeps is withdrawn by heat
+    // A run that no plan stops: one with a pull request that finishes, an outcome's side work, or one whose agent work is over.
+    const stays = (r, t) => checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null)
+      || (moves(r) && (db.pr(r.id) !== null || r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || r.job === PROOF_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids') || agentDone(db, r)));
     for (const r of db.runsIn('running', 'interrupted')) {
       const t = db.ticket(r.ticket);
-      if (!t || checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null) || keep.has(t.id)) continue;
-      const own = r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || r.job === PROOF_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
-      if (moves(r) && (db.pr(r.id) !== null || own || agentDone(db, r))) continue;
+      if (!t || keep.has(t.id) || stays(r, t)) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       const hold = byTracker ? null : holdReason(db, { ...t, stage: 'ready' });
-      const by = byTracker ? null : hold?.code === 'signed' ? 'sign' : hold?.code === 'blocked' ? (hold.outcome ? 'outcome' : 'blocker') : hold ? hold.code
-        : heatCap != null && (cool ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(t.id) ? 'heat' : 'order';
+      const by = byTracker ? null : hold?.code === 'signed' ? 'sign' : hold?.code === 'blocked' ? (hold.outcome ? 'outcome' : 'blocker') : hold ? hold.code : 'order';
       // The reason and its cause are fields of the run, written with the move, so a crash cannot leave one without the other.
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn', by })) continue;
       if (by === 'sign') recordStop(r, 'sign', [hold.sign]);
       else if (hold?.code === 'blocked') recordStop(r, by, hold.open, hold.outcome);
-      log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : by === 'sign' ? 'a stop sign holds it; its commits are kept' : hold?.code === 'blocked' ? hold.text : by === 'heat' ? 'the Mac is hot; its commits are kept' : hold ? `held (${by})` : 'the order changed: it waits for its turn'}`);
+      log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : by === 'sign' ? 'a stop sign holds it; its commits are kept' : hold?.code === 'blocked' ? hold.text : hold ? `held (${by})` : 'the order changed: it waits for its turn'}`);
+    }
+    // Heat: each hot machine keeps the runs on it that rank highest, up to its cap; the lowest-ranked runs over it stop and keep their
+    // commits. A run on the other machine is never stopped for heat here, nor one here for heat there, nor one on a Railway cell.
+    const rank = new Map(order.map((id, i) => [id, i])), at = cells(db), m = machineSlots();
+    for (const [h, runs, cap, name] of [[here, at.local, m.localCap, THIS_MACHINE], [there, far ? at.remote : [], m.remoteCap, farMeter?.name ?? OTHER_MACHINE]]) {
+      let over = runs.length - cap;
+      if (h.cap == null || over <= 0) continue;
+      const low = runs.filter(r => r.state === 'running' && !stays(r, db.ticket(r.ticket) ?? {})).sort((a, b) => (rank.get(b.ticket) ?? Infinity) - (rank.get(a.ticket) ?? Infinity));
+      for (const r of low) {
+        if (over <= 0) break;
+        if (!db.moveRun(r.id, ['running'], 'cancelling', { reason: 'withdrawn', by: 'heat' })) continue;
+        over--;
+        recordStop(r, 'heat', [name]);
+        log(`${r.ticket} withdrawn: ${name} is hot; its commits are kept`);
+      }
     }
   }
 
@@ -552,6 +595,7 @@ export function createController(db, cfg) {
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();
     holdAdopted();
+    await readFar(); // the other machine's meter: its hot or cool verdict (checkHeat) and its load guard (farHeld)
     checkHeat(); // before the withdraw plan: a hot reading stops the runs over the cap on this same tick
     withdraw();
     // A run left waiting on a ticket the tracker stopped is cancelled: no job holds it, so it ends now. A closed ticket is not:
@@ -658,7 +702,7 @@ export function createController(db, cfg) {
     // The other machine over its guard (remoteSlots.guard) takes no new run this tick; its running runs go on (src/place.mjs). A meter
     // that hangs or fails holds nothing.
     const far = adapters.agent?.remoteSlots ?? null;
-    const farHeld = far?.guard && remoteMeter ? remoteHold(await bound(Promise.resolve().then(remoteMeter)).catch(e => { log(`remote meter not read, nothing held: ${e.message ?? e}`); return null; }), far.guard, db.now()) : null;
+    const farHeld = far?.guard && farMeter ? remoteHold(farMeter, far.guard, db.now()) : null; // read at the start of the tick (readFar)
     if (farHeld !== farWas) log(farHeld ? 'the other machine is over its guard: no new run goes there' : 'the other machine is under its guard again');
     farWas = farHeld;
     const heldRepos = new Set(); // a run held on a git fault in its own clone holds new starts in that repository only
@@ -676,7 +720,7 @@ export function createController(db, cfg) {
       // A run whose job the other machine did not take has no place (adapters/agent/cli.mjs): it is placed again, there or in a
       // free local cell, and waits while neither has room.
       const who = db.ticket(r.ticket) ?? { id: r.ticket };
-      const again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld }) : 'kept';
+      const again = held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld, caps: caps() }) : 'kept';
       if (!again) { if (burstOk(db, who, adapters.agent?.remoteSlots, longestOf(r))) wanted++; continue; }
       if (again === 'kept' && !localCell(r, held)) continue;
       const move = () => db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true });
@@ -726,14 +770,14 @@ export function createController(db, cfg) {
     // The plan asks each ticket for a place before it gives it a slot (src/place.mjs seats): one with no free cell of its kind is
     // passed over and the next ticket that has one is picked, so a ticket that runs only here never keeps a free remote cell empty.
     const longestFor = t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs);
-    const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, longestOf: longestFor });
+    const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps(), longestOf: longestFor });
     const picks = schedule(db, { ...hot, seat, ...(B && { extra: Math.max(0, Math.min(B.maxCells, limitOf(db, 'burst', B.cells)) - cells(db).burst.length) }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
     wanted += seat.wanted;
     for (const { ticket, lane, over } of picks) {
       // With remote slots on, the run takes a cell: on the other machine, or here. The plan saw a free cell of its kind; when that
       // cell is gone by now, the run waits (src/place.mjs).
       const longestMs = longestFor(ticket);
-      const where = placeRun(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld, full: !!over });
+      const where = placeRun(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld, caps: caps(), full: !!over });
       if (!where) { if (burstOk(db, ticket, adapters.agent?.remoteSlots, longestMs)) wanted++; continue; }
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {

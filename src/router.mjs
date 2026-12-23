@@ -544,6 +544,9 @@ function repoFaults(db) {
   return out;
 }
 
+// The machines a heat cap names (src/controller.mjs checkHeat), with their verb: 'this machine is', 'this machine and box-2 are'.
+export const hotNames = heat => { const m = heat?.machines?.length ? heat.machines : ['this machine']; return `${m.join(' and ')} ${m.length > 1 ? 'are' : 'is'}`; };
+
 // seat: gives the free places of the start plan (src/place.mjs seats), asked once and only when a reason needs the plan.
 export function explainer(db, L, { paused = false, all = null, seat = null } = {}) {
   let s, byId, hc, queue, faults;
@@ -588,7 +591,7 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
     // Each ready ticket's place in its lane's line, counted once for every ticket this explainer explains.
     if (!queue) { queue = { at: new Map(), size: new Map() }; for (const x of st.ready) { const l = st.B.route(x); queue.size.set(l, (queue.size.get(l) ?? 0) + 1); queue.at.set(x.id, queue.size.get(l)); } }
     const slots = Math.min(st.cap[at], L.total ?? Infinity);
-    return `${nth(queue.at.get(t.id) ?? (queue.size.get(at) ?? 0) + 1)} in ${at}, ${plural(slots, 'slot')}${hot && slots < st.cap[at] ? ' while the Mac is hot' : ''}${note}`;
+    return `${nth(queue.at.get(t.id) ?? (queue.size.get(at) ?? 0) + 1)} in ${at}, ${plural(slots, 'slot')}${hot && slots < st.cap[at] ? ` while ${hotNames(heat)} hot` : ''}${note}`;
   }, { picks: () => state().picks });
 }
 
