@@ -15,6 +15,7 @@ import { schedule, inMode as modeLayout, ideal, board, usage, mayMove, holdReaso
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
 import { PLACE, HERE } from '../adapters/agent/remote.mjs';
+import { noteVersions, runnerVersion } from '../adapters/agent/here.mjs';
 import { macSeen, signedInSeen } from './seen-build.mjs';
 import { cellGone, leaveFar, isAway } from '../adapters/agent/cells.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
@@ -116,6 +117,7 @@ export function createController(db, cfg) {
   const sharedWatcher = () => { try { return proc && cfg.watcher?.on() ? ensureWatcher(cfg.watcher.dir) : null; } catch { return null; } };
   const live = new Map(); // run id -> { done: Promise, child? }
   let farWas = null; // the other machine's last hold, logged when it changes
+  let runnerAt = 0; // when the job runner's version was last read: every 10 minutes (adapters/agent/here.mjs)
   let trackerUp = 0; // when the tracker last answered with no limit in force (trackerTick)
   const chores = new Map(); // event key -> the note being read
   const owner = cfg.owner ?? `controller:${process.pid}:${randomUUID().slice(0, 8)}`;
@@ -781,6 +783,10 @@ export function createController(db, cfg) {
     // The other machine over its guard (remoteSlots.guard) takes no new run this tick; its running runs go on (src/place.mjs). A meter
     // that hangs or fails holds nothing.
     const far = adapters.agent?.remoteSlots ?? null;
+    if (far) { // a ticket kept on this machine for the runner or the engine's data is tried once more after a new version of that part
+      if (db.now() - runnerAt > 600_000) { runnerAt = db.now(); noteVersions(db, { runner: await runnerVersion(far.cmd) }); }
+      noteVersions(db, { engine: VERSION });
+    }
     const farHeld = far?.guard && farMeter ? remoteHold(farMeter, far.guard, db.now()) : null; // read at the start of the tick (readFar)
     if (farHeld !== farWas) log(farHeld ? 'the other machine is over its guard: no new run goes there' : 'the other machine is under its guard again');
     farWas = farHeld;

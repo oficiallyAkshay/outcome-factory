@@ -711,6 +711,7 @@ because its last job was not taken or 3 jobs in a row failed there with the same
 (or the words of those failures). A hold that comes once the other machine has taken no job for longer than `downSec` (no
 finished step there since the first hold) raises one engine alarm (`engine:remote-down`) with that reason; a shorter outage raises
 none, however many runs it held. A finished step there closes it, and the stream sends the cleared alarm (`recovered`).
+`keptHere` counts the open tickets kept on the engine machine, by the kind of the reason: `runner` (the job runner refused the repository), `data` (the step needs the engine's data), `mac` (it needs a real Mac), `limit` (its job there hit the time limit) and `other`, so an empty cell has a visible reason. A `runner` or `data` mark is tried again once after the runner or the engine has a new version; a `mac` mark stays.
 `remoteHeldFor` is `"load"` while no new run is placed there because its last meter is past
 `adapters.agent.remoteSlots.guard`; runs already there go on. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
 `state`), or `null` when none is open, `burstCells` is the third row (each Railway cell that is `up` or `starting`, with its `run` or

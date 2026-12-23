@@ -10,6 +10,7 @@ import { openBurst, railwayHeld, SIDE_JOBS, CELL, SLOT } from './burst.mjs';
 import { macSeen, signedInSeen } from './seen-build.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
+import { liftMark, keptHere, HEREMETA } from '../adapters/agent/here.mjs';
 
 export { rewriteDue, SIDE_JOBS, burstCells, limitOf, farLost };
 const GOES = 'cell:goes:'; // cell:goes:<run id>: the run went on into work and its job has not marked its step yet (goOn)
@@ -22,7 +23,9 @@ function dropMarks(db) {
   for (const key of db.kvKeys(HERE)) {
     const t = db.ticket(key.slice(HERE.length));
     if (!t || t.stage === 'done' || cancelled(t) || optionalFlagIn(db.kv(key))) db.kvDelete(key);
+    else liftMark(db, key.slice(HERE.length)); // the runner or the engine has a new version since the mark: the ticket is tried once more (adapters/agent/here.mjs)
   }
+  for (const key of db.kvKeys(HEREMETA)) if (db.kv(`${HERE}${key.slice(HEREMETA.length)}`) === null) db.kvDelete(key);
   for (const key of db.kvKeys(NOCELL)) {
     const t = db.ticket(key.slice(NOCELL.length));
     if (!t || t.stage === 'done' || cancelled(t)) db.kvDelete(key);
@@ -173,7 +176,7 @@ export function cellView(db, { remote, total, burst = null, held = null }) {
   const slots = remote ? limitOf(db, 'remote', remote.slots) : 0;
   const byId = new Map(used.burst.map(r => [String(placeOf(db, r.id)).slice('burst:'.length), r]));
   const third = () => burstCells(db).filter(c => c.state === 'up' || c.state === 'starting').map(c => ({ cell: c.id, state: c.state, run: byId.has(c.id) ? one(byId.get(c.id)) : null }));
-  return { local: row(used.local, remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil, remoteDownReason: db.kv(DOWN_WHY) } : {}), ...(remote && held && { remoteHeldFor: held }),
+  return { keptHere: keptHere(db), local: row(used.local, remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil, remoteDownReason: db.kv(DOWN_WHY) } : {}), ...(remote && held && { remoteHeldFor: held }),
     ...(burst && { burst: openBurst(db), burstCells: third(), limits: { remote: slots, burst: Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells)), maxCells: burst.maxCells } }),
     ...(hold && { burstHeldUntil: hold.until, burstHeldReason: hold.why }) };
 }
