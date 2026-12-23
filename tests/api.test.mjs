@@ -1337,3 +1337,54 @@ test('a ticket lists the new outcomes it filed, not the one it only extended', a
   assert.deepEqual((await (await fetch(`${base}/api/tickets/TOP-1`)).json()).filed, []);
   srv.close();
 });
+
+const PROXY = { logins: ['Ann@corp'], origin: 'https://engine.example.net' };
+const viaProxy = (port, path, headers, method = 'GET', body) => new Promise(ok => {
+  const q = httpRequest({ port, host: '127.0.0.1', path, method, headers }, res => { let d = ''; res.on('data', c => { d += c; }); res.on('end', () => ok({ status: res.statusCode, body: d })); });
+  q.end(body);
+});
+
+test('a proxied request with no login, or a login not on the list, gets 403 for the page and every API path, and no token', async () => {
+  const web = mkdtempSync(join(tmpdir(), 'of-web-'));
+  writeFileSync(join(web, 'index.html'), '<html><head></head><body>x</body></html>');
+  const { srv } = await serve(open(), { token: 'secret-token', web, proxy: PROXY });
+  const port = srv.address().port, host = 'engine.example.net';
+  const bad = [{ host }, { host, 'tailscale-user-login': 'bob@corp' }, { host: `localhost:${port}`, 'x-forwarded-for': '1.2.3.4' },
+    { host, 'tailscale-user-login': 'bob@corp', authorization: 'Bearer secret-token' }];
+  for (const headers of bad) for (const path of ['/', '/api/version', '/api/tickets']) {
+    const r = await viaProxy(port, path, headers);
+    assert.equal(r.status, 403, `${path} ${JSON.stringify(headers)}`);
+    assert.ok(!r.body.includes('secret-token'));
+  }
+  const none = await serve(open(), { token: 'secret-token', web });
+  const r = await viaProxy(none.srv.address().port, '/', { host, 'tailscale-user-login': 'ann@corp' });
+  assert.equal(r.status, 403, 'an empty list allows nobody');
+  assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 200, 'this machine is served as before');
+  none.srv.close(); srv.close();
+});
+
+test('a request Funnel marks as public gets 403 even with an allowed login', async () => {
+  const { srv } = await serve(open(), { token: 's', proxy: PROXY });
+  const port = srv.address().port;
+  const h = { host: 'engine.example.net', 'tailscale-user-login': 'ann@corp', authorization: 'Bearer s' };
+  assert.equal((await viaProxy(port, '/api/tickets', h)).status, 200);
+  assert.equal((await viaProxy(port, '/api/tickets', { ...h, 'tailscale-funnel-request': '?1' })).status, 403);
+  srv.close();
+});
+
+test('an allowed login on the configured https address reads and writes, and a write from any other origin is refused', async () => {
+  const db = open();
+  const { srv } = await serve(db, { token: 's', proxy: PROXY });
+  const port = srv.address().port;
+  const h = { host: 'engine.example.net', 'tailscale-user-login': 'ANN@corp', authorization: 'Bearer s', 'content-type': 'application/json' };
+  const read = await viaProxy(port, '/api/tickets', { ...h, origin: 'https://engine.example.net' });
+  assert.equal(read.status, 200);
+  const ev = key => JSON.stringify({ key, source: 'ui', type: 'note', ticket: 'X', payload: { text: 'hi' } });
+  db.upsertTicket({ id: 'X', source: 't', job: 'build' });
+  const write = (origin, key) => viaProxy(port, '/api/events', { ...h, origin }, 'POST', ev(key));
+  assert.equal((await write('https://engine.example.net', 'w1')).status, 201);
+  assert.equal((await write('http://engine.example.net', 'w2')).status, 403);
+  assert.equal((await write('https://other.example.net', 'w3')).status, 403);
+  assert.equal((await viaProxy(port, '/api/tickets', { ...h, host: 'other.example.net' })).status, 403);
+  srv.close();
+});

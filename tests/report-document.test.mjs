@@ -222,3 +222,17 @@ test('"Build everything" is one way to apply a report, and stays a bundle in a p
   assert.throws(() => ask(db, 'B', q), /bundles several things/);
   assert.throws(() => ask(db, 'C', { ...q, attachments, multi: true }), /bundles several things/);
 });
+
+test('an unfinished run with files in .proof saves its work, and the saved commit holds none of them, even where git ignores nothing', async () => {
+  const repo = folder();
+  const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', ...a]).toString();
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'a.txt'), 'a'); git('add', '-A'); git('commit', '-q', '-m', 'a');
+  const wt = worktrees({ repo, dir: join(folder(), 'wt') });
+  const dir = await wt.open('P#1', 'P');
+  execFileSync('git', ['-C', dir, 'config', '--worktree', '--unset', 'core.excludesFile']); // a checkout that does not hide the run's folders
+  for (const f of ['card.png', 'dom.html']) { mkdirSync(join(dir, '.proof'), { recursive: true }); writeFileSync(join(dir, '.proof', f), 'x'); }
+  report(dir); writeFileSync(join(dir, 'b.txt'), 'b');
+  await wt.close('P#1', { done: false, ticket: 'P' });
+  assert.equal(git('diff', '--name-only', 'main..of/P').trim(), 'b.txt');
+});
