@@ -247,6 +247,22 @@ test('a cause in the owner classes still posts the question, with the cause name
   assert.equal(fixesOf(db).length, 0, 'nothing filed');
 });
 
+test('a push refused because the branch does not build on main goes back to the build to merge main once, with no question', async () => {
+  const db = board();
+  const run = start(db, 'B-1');
+  const told = [];
+  const agent = { run: async ({ instructions }) => { told.push(instructions); return { status: 'done', result: 'ok' }; } };
+  const waits = { merged: () => { throw Object.assign(new Error('push of of/B-1 refused: it does not build on origin/main, so nothing was pushed; make the branch again from the current origin/main'), { kind: 'refused' }); } };
+  const engine = { runbooks: { build }, rules, waits, adapters: { tracker: local({ db }), agent } };
+  const first = await executeRun(db, run, engine);
+  assert.equal(first.redo, 'make', JSON.stringify(first));
+  assert.equal(db.openQuestion('B-1'), null, 'no question');
+  again(db, run);
+  await executeRun(db, run, engine);
+  assert.ok(told.at(-1).some(i => /Cause: The branch does not build on the newest main.*merge origin\/main into this branch/s.test(i)), 'the build is told the cause and the merge');
+  assert.equal(db.openQuestion('B-1'), null, 'no question');
+});
+
 test('a branch that cannot update for conflicts goes back to the build to merge main once, then files an engine fix', async () => {
   const db = board();
   const run = start(db, 'C-1');
