@@ -33,7 +33,7 @@ function setup({ serve = OTHER, backend = 'Running', proxy, port = 7420 } = {}) 
   const dir = mkdtempSync(join(tmpdir(), 'of-phone-'));
   const bin = join(dir, 'tailscale'), state = join(dir, 'state.json'), file = join(dir, 'outcome-factory.json');
   writeFileSync(bin, FAKE); chmodSync(bin, 0o755);
-  writeFileSync(state, JSON.stringify({ backend, host: HOST, login: 'me@example.test', serve: structuredClone(serve) }));
+  writeFileSync(state, JSON.stringify({ backend, host: HOST, login: 'me@github', serve: structuredClone(serve) }));
   writeFileSync(file, JSON.stringify({ port, ...(proxy && { proxy }) }));
   process.env.OF_FAKE_TS = state; process.env.OF_TAILSCALE = bin;
   const args = { run: phone.tailscale(), file, enginePort: port };
@@ -42,34 +42,34 @@ function setup({ serve = OTHER, backend = 'Running', proxy, port = 7420 } = {}) 
 const without = (serve, port) => { const s = structuredClone(serve); delete s.TCP?.[port]; delete s.Web?.[`${HOST}:${port}`]; delete s.AllowFunnel?.[`${HOST}:${port}`]; return s; };
 
 test('phone on, status and off leave every other Serve and Funnel entry as it was', async () => {
-  const t = setup({ proxy: { logins: ['other@example.test'] } });
+  const t = setup({ proxy: { logins: ['other@github'] } });
   const r = await phone.on(t.args);
   assert.equal(r.port, 10000, 'ports 443 and 8443 hold other entries, so the next free one is ours');
   assert.equal(r.address, `https://${HOST}:10000`);
   assert.deepEqual(without(t.serve(), 10000), OTHER, 'the other entries are unchanged after on');
-  assert.deepEqual(t.proxy().logins, ['other@example.test', 'me@example.test']);
+  assert.deepEqual(t.proxy().logins, ['other@github', 'me@github']);
   assert.equal(t.proxy().origin, `https://${HOST}:10000`);
 
   const s = await phone.status(t.args);
   assert.equal(s.open, true); assert.equal(s.public, false);
   assert.equal(s.address, `https://${HOST}:10000`);
-  assert.ok(s.say.some(l => l.includes('me@example.test')));
+  assert.ok(s.say.some(l => l.includes('me@github')));
 
   const off = await phone.off(t.args);
   assert.equal(off.closed, true);
   assert.deepEqual(t.serve(), OTHER, 'the other entries are unchanged after off, and ours is gone');
-  assert.deepEqual(t.proxy(), { logins: ['other@example.test'] }, 'only the login that on added is removed');
+  assert.deepEqual(t.proxy(), { logins: ['other@github'] }, 'only the login that on added is removed');
   assert.equal((await phone.status(t.args)).open, false);
   assert.equal((await phone.off(t.args)).closed, false, 'a second off has nothing to do');
 });
 
 test('phone on twice keeps one entry on the same port, and a login that was already allowed stays after off', async () => {
-  const t = setup({ serve: {}, proxy: { logins: ['Me@Example.test'] } });
+  const t = setup({ serve: {}, proxy: { logins: ['Me@GitHub'] } });
   assert.equal((await phone.on(t.args)).port, 8443);
   assert.equal((await phone.on(t.args)).port, 8443);
   assert.equal(Object.keys(t.serve().Web).length, 1);
   await phone.off(t.args);
-  assert.deepEqual(t.proxy(), { logins: ['Me@Example.test'] });
+  assert.deepEqual(t.proxy(), { logins: ['Me@GitHub'] });
   assert.deepEqual(t.serve().Web ?? {}, {});
 });
 
