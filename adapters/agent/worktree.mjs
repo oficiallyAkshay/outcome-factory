@@ -185,7 +185,9 @@ export async function commitOnMain({ cwd, branch, head, title, remote = 'origin'
   const tree = await out('rev-parse', 'HEAD^{tree}'), same = tree === await out('rev-parse', `${head}^{tree}`);
   const who = (await out('log', '-1', '--format=%an%n%ae', head)).split('\n');
   const subject = String(title ?? '').trim() || await out('log', '-1', '--format=%s', head);
-  const made = await out('-c', `user.name=${who[0]}`, '-c', `user.email=${who[1]}`, 'commit-tree', tree, '-p', main, '-m', subject);
+  // The identity goes by the environment, which outranks the config and any stray GIT_AUTHOR_* or GIT_COMMITTER_* value of the process.
+  const env = { GIT_AUTHOR_NAME: who[0], GIT_AUTHOR_EMAIL: who[1], GIT_COMMITTER_NAME: who[0], GIT_COMMITTER_EMAIL: who[1] };
+  const made = String(await run('git', ['commit-tree', tree, '-p', main, '-m', subject], { cwd, timeout, env })).trim();
   await git('reset', '--hard', '--quiet', made);
   try { await (push ? push({ lease: head }) : git('push', `--force-with-lease=refs/heads/${branch}:${head}`, remote, `HEAD:refs/heads/${branch}`)); }
   catch (e) { await sure(git('reset', '--hard', '--quiet', head)); throw e; } // the branch stays as it was checked
