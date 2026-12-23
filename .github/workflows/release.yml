@@ -5,52 +5,47 @@ name: release
 # request's kind here as a ref under refs/app-kinds/), raises the minor; otherwise the patch goes up. The notes of the features
 # merged since that tag go at the top of the release, and the notes feed (notes.json, newest first) is carried to the new
 # release with them on top (scripts/release-notes.mjs). Publishing to npm stays a hand step.
+# It starts when the gate finished green on main for the same commit: the gate's macOS legs already ran the whole suite there,
+# so this workflow runs no suite itself.
 on:
-  push:
-    branches: [main]
-    paths: ['src/**', 'bin/**', 'adapters/**', 'template/**', 'schemas/**', 'package.json', 'scripts/next-version.mjs', 'scripts/pr-kind.mjs', 'scripts/release-notes.mjs', 'scripts/plain-note.mjs', 'scripts/leak-scan.mjs', 'scripts/note-rewrites.json', 'docs/design/illustrations/**', '.github/workflows/release.yml']
+  workflow_run: { workflows: [gate], types: [completed], branches: [main] }
   workflow_dispatch:
 concurrency: { group: release, cancel-in-progress: false }
 permissions:
   contents: write
   pull-requests: read # the kind of each merged pull request
+env:
+  RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+  RELEASE_PATHS: 'src/** bin/** adapters/** template/** schemas/** package.json scripts/next-version.mjs scripts/pr-kind.mjs scripts/release-notes.mjs scripts/plain-note.mjs scripts/leak-scan.mjs scripts/note-rewrites.json docs/design/illustrations/** .github/workflows/release.yml' # a merge that changes none of these is not released
 jobs:
-  # The engine runs on Macs, and a test can fail only there: no version goes out before the whole suite passed on macOS
-  # at this commit. The release job below runs it on Linux.
-  mac:
-    runs-on: macos-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix: { shard: ['1/3', '2/3', '3/3'] }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 24 }
-      - run: node scripts/test.mjs --shard=${{ matrix.shard }}
-        env: { OF_TEST_AGAIN: 1 }
   release:
-    needs: mac # a failed or cancelled leg skips the release
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' # a red or cancelled gate skips the release
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with: { ref: '${{ env.RELEASE_SHA }}', fetch-depth: 2 }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      - name: Stop when the commit changes nothing the release ships
+        id: scope
+        run: |
+          set -f
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || ! git diff --quiet HEAD^ HEAD -- $RELEASE_PATHS; then echo run=1 >> "$GITHUB_OUTPUT"; else echo "nothing to release"; fi
       - name: Tag and release the next version
+        if: steps.scope.outputs.run == '1'
         env:
           GH_TOKEN: ${{ github.token }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }} # read only: whether a held note's outcome is done (scripts/release-notes.mjs)
         run: |
           refs="$(git ls-remote --tags --refs origin 'refs/tags/v*')"
-          if printf '%s\n' "$refs" | grep -q "^$GITHUB_SHA"; then echo "this commit is already released"; exit 0; fi # a re-run
+          if printf '%s\n' "$refs" | grep -q "^$RELEASE_SHA"; then echo "this commit is already released"; exit 0; fi # a re-run
           tags="$(printf '%s\n' "$refs" | sed 's#.*refs/tags/##')"
           mapfile -t tagv <<< "$tags"
           ver="$(node scripts/next-version.mjs --repo "$GITHUB_REPOSITORY" "${tagv[@]}")"
           v="v$ver"
           if git ls-remote --exit-code --tags origin "refs/tags/$v" >/dev/null; then echo "$v already tagged; nothing to release"; exit 0; fi
           npm version "$ver" --no-git-tag-version --allow-same-version >/dev/null # the package carries its release version
-          npm test
           printf '{"repo":"%s"}\n' "$GITHUB_REPOSITORY" > release.json # tells the installed engine where its updates come from
           npm pack
           node scripts/release-notes.mjs --repo "$GITHUB_REPOSITORY" --version "$ver" "${tagv[@]}" # release-notes.md, notes.json, held.json, notes-assets/
@@ -60,7 +55,7 @@ jobs:
           gh release download app --pattern 'OutcomeFactory.*' --dir mac 2>/dev/null || {
             prev="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
             if [ -n "$prev" ]; then gh release download "$prev" --pattern 'OutcomeFactory.*' --dir mac || true; fi; }
-          gh release create "$v" ./*.tgz mac/* notes.json notes-assets/* held.json --target "$GITHUB_SHA" --title "$v" --notes-file release-notes.md --generate-notes --latest # the notes first, the generated list below
+          gh release create "$v" ./*.tgz mac/* notes.json notes-assets/* held.json --target "$RELEASE_SHA" --title "$v" --notes-file release-notes.md --generate-notes --latest # the notes first, the generated list below
           # The app workflow may have put a newer app on "app" while this ran (it uploads to the latest release it sees, which
           # was the one before this): carry the newer files over, so releases/latest/download never serves an older app.
           app="$(gh release view app --json assets -q '.assets[] | select(.name=="OutcomeFactory.dmg") | .digest' 2>/dev/null || true)"
