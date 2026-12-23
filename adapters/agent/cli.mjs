@@ -11,7 +11,7 @@ import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
 import { markHere } from './here.mjs';
-import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL } from './remote.mjs';
+import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
@@ -21,7 +21,7 @@ import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, grantedEnv, opReader, mask } from '../../src/secrets.mjs';
 import { healed } from '../../src/engine-alarm.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
-import { needsEngineBrowser, startedEnv, markUsed } from '../../src/signed-in-browser.mjs';
+import { needsEngineBrowser, startedEnv, markUsed, macLack } from '../../src/signed-in-browser.mjs';
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
 import { buildPack, namesPins } from './pack.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
@@ -270,6 +270,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     branchPrefix,
     limitMs,
     get remoteSlots() { return far; },
+    // The repositories the job service holds now (null: not read), for a mark kept because it did not know one (src/controller.mjs).
+    repoList: () => (far ? jobRepos({ cmd: far.cmd, cwd: far.homeDir ?? cwd }) : Promise.resolve(null)),
     setRemote: r => { far = remoteOf(r); },
     // A config reload (and PUT /api/config/models) sets the models again: the next call names the new one. A call already made keeps its own.
     setModels: ({ model, models } = {}) => { cfg = { ...cfg, model, models }; },
@@ -507,7 +509,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           leaveFar(db, runId);
           // A lack found on a Railway cell keeps the ticket off Railway cells only: the other machine may have it. A lack found on the other machine, or an answer naming the engine, keeps it here.
           const why = String(r.result ?? '').trim().slice(0, 500) || 'it needs the engine machine';
-          if (away.host && r.needs !== 'engine') db.kv(`${NOCELL}${ticket.id}`, why); else markHere(db, ticket.id, why);
+          if (away.host && (r.needs !== 'engine' || macLack(why))) db.kv(`${NOCELL}${ticket.id}`, why); else markHere(db, ticket.id, why);
           throw Object.assign(new Error(`the other machine lacks what this step needs: ${r.result ?? ''}`), { kind: 'transient', remote: true, retryAt: db.now(), proof });
         }
         // Its commits conflict with the branch, which moved while it ran: the run goes back to its build here, in the worktree that
