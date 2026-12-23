@@ -139,12 +139,21 @@ const runUrlOf = url => String(url).replace(/(\/runs\/\d+)\/.*$/, '$1');
 // runs of one workflow on one commit (a push and a description edit seconds apart). The newer run cancels the older, or the
 // older checked a description that has changed since. Either way the older run's checks are no verdict on the pull request:
 // counted, each rerun of one run cancelled the other, with no end. A rerun keeps its run number, so it never makes an older
-// run the newest. A check with no run in its address is always kept.
+// run the newest by number. But the engine reruns a cancelled run, and the rerun may be the older number: its jobs start
+// last, and the newer-numbered run holds only the cancelled jobs and an aggregate that failed because of them (OSS-4178).
+// When every run of a workflow shows when its checks started, the run whose checks started last is the live one, and it
+// alone speaks for its workflow. Otherwise the highest run number does, per check name. A check with no run in its address is always kept.
+const startOf = c => { const t = Date.parse(c.startedAt ?? ''); return t > 0 ? t : 0; };
 function newest(rollup) {
   if (!Array.isArray(rollup)) return rollup;
-  const of = c => Number(/\/runs\/(\d+)/.exec(c.detailsUrl ?? '')?.[1]) || 0, key = c => `${c.workflowName ?? ''}\n${c.name ?? c.context}`, top = new Map();
+  const of = c => Number(/\/runs\/(\d+)/.exec(c.detailsUrl ?? '')?.[1]) || 0, flow = c => c.workflowName ?? '', key = c => `${flow(c)}\n${c.name ?? c.context}`, top = new Map();
   for (const c of rollup) top.set(key(c), Math.max(top.get(key(c)) ?? 0, of(c)));
-  return rollup.filter(c => !of(c) || of(c) === top.get(key(c)));
+  // The run of each workflow whose checks started last, when every one of its runs has a start time to compare.
+  const runs = new Map();
+  for (const c of rollup) if (of(c)) { const r = runs.get(flow(c)) ?? new Map(); r.set(of(c), Math.max(r.get(of(c)) ?? 0, startOf(c))); runs.set(flow(c), r); }
+  const live = new Map();
+  for (const [f, r] of runs) if (r.size > 1 && [...r.values()].every(Boolean)) live.set(f, [...r].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0][0]);
+  return rollup.filter(c => !of(c) || (live.has(flow(c)) ? of(c) === live.get(flow(c)) : of(c) === top.get(key(c))));
 }
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: classifyError(e) }) : e);
 
