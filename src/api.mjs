@@ -132,7 +132,11 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
   let mark = {};
   const top = () => Object.fromEntries(Object.entries(sources).map(([k, s]) => [k, db.topChange(s.table)]));
   const dirty = new Set();
-  const send = (c, text) => !c.destroyed && (c.write(text), true);
+  // A window that ended or closed takes no write; one that fails anyway is dropped, so a closed window never stops the engine.
+  const send = (c, text) => {
+    if (c.destroyed || c.writableEnded) return false;
+    try { c.write(text); return true; } catch { clients.delete(c); return false; }
+  };
   function read() {
     const kinds = [...dirty];
     const from = mark, now = top();
