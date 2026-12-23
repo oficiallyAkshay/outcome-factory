@@ -83,7 +83,7 @@ process.stdout.write('RESULT: {"status":"done","result":"every line is met","com
   db.kv(`${CELL}cell-1`, JSON.stringify({ id: 'cell-1', state: 'up', url: 'https://cell-1.example.invalid', startedAt: 1, upAt: 1, idleSince: null, run: 'T-1#1' }));
   db.kv(`${PLACE}T-1#1`, 'burst:cell-1');
   const local = async (c, args, o) => { if (c !== 'git') throw new Error(`ran here: ${c}`); return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' }); };
-  const agent = cliAgent({ repo, worktrees: join(root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: [process.execPath, cmd], slots: 1, repos: ['r'] }, burst: { cells: 2, maxCells: 4 } });
+  const agent = cliAgent({ factsText, repo, worktrees: join(root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: [process.execPath, cmd], slots: 1, repos: ['r'] }, burst: { cells: 2, maxCells: 4 } });
   const saved = process.env.FAKE_PROMPT; process.env.FAKE_PROMPT = seen;
   const go = () => agent.run({ db, run: 'T-1#1', step: { id: 's1', facts }, ticket: db.ticket('T-1'), outputs: {} });
   return { go, seen: () => (existsSync(seen) ? readFileSync(seen, 'utf8') : null), done: () => { if (saved === undefined) delete process.env.FAKE_PROMPT; else process.env.FAKE_PROMPT = saved; } };
