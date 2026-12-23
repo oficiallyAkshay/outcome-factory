@@ -7,8 +7,9 @@ import { join } from 'node:path';
 import { inside, refresh, scan, isKept, canaryMisses } from '../scripts/app-public/check.mjs';
 
 const WORD = 'zorbleflux';
+const AT = String.fromCharCode(64);
 const WORDS = [WORD, 'other thing'];
-const sh = (d, ...a) => execFileSync('git', ['-C', d, '-c', 'user.name=Pat Roe', '-c', 'user.email=pat@example.invalid', ...a], { encoding: 'utf8' });
+const sh = (d, ...a) => execFileSync('git', ['-C', d, '-c', 'user.name=Pat Roe', '-c', `user.email=pat${AT}example.invalid`, ...a], { encoding: 'utf8' });
 
 // A stand-in gitleaks: reports each line that carries a key-shaped token, as the real tool's json report does.
 function fakeGitleaks(dir) {

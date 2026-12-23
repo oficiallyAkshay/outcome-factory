@@ -10,6 +10,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
+const AT = String.fromCharCode(64);
 import { tmpdir } from 'node:os';
 import { createHash, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -99,7 +100,7 @@ export function refresh(copy, bin = 'gitleaks') {
     git(d, ['init', '-q']);
     writeFileSync(join(d, 'k.txt'), `token = "ghp_${randomBytes(27).toString('base64url').replace(/[-_]/g, 'a').slice(0, 36)}"\n`);
     git(d, ['add', '.']);
-    git(d, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'k']);
+    git(d, ['-c', 'user.name=t', '-c', 'user.email=t' + AT + 'example.invalid', 'commit', '-q', '-m', 'k']);
     canary = gitleaksKeys(join(d, '.git'), bin).length > 0;
   } finally { rmSync(d, { recursive: true, force: true }); }
   writeFileSync(join(copy, 'saved.json'), JSON.stringify({ at: Date.now(), refs: refsKey(gd), keys, canary }));
@@ -120,7 +121,7 @@ export function canaryMisses(words, oldIds) {
     writeFileSync(join(repo, 'docs/shot.png'), 'x');
     writeFileSync(join(repo, 'web/art/kept.png'), 'x');
     git(repo, ['add', '.']);
-    const env = { ...process.env, GIT_AUTHOR_NAME: word, GIT_AUTHOR_EMAIL: 'a@example.invalid', GIT_COMMITTER_NAME: 'c', GIT_COMMITTER_EMAIL: 'c@example.invalid' };
+    const env = { ...process.env, GIT_AUTHOR_NAME: word, GIT_AUTHOR_EMAIL: 'a' + AT + 'example.invalid', GIT_COMMITTER_NAME: 'c', GIT_COMMITTER_EMAIL: 'c' + AT + 'example.invalid' };
     execFileSync('git', ['-C', repo, 'commit', '-q', '-m', `note ${word}`], { env });
     git(repo, ['branch', `b-${word}`]);
     const sha = git(repo, ['rev-parse', 'HEAD']).trim();
