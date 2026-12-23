@@ -1,0 +1,1 @@
+A report written on another machine reaches the owner with its question: the commit that brings a run's pictures home now brings the `.report/` files too, and the engine lifts it off the branch, so no report stays in the repository.
