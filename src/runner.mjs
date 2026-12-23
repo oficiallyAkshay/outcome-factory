@@ -261,7 +261,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // does not withdraw, is asked as first given. A question with a choice the held set lacks is a new question: nothing is added.
     const memo = { choices: null };
     const choicesHeld = () => memo.choices ?? (e => (e?.body?.note ? JSON.parse(e.body.note).choices ?? null : null))(db.entries(ticket.id, 'instruction').findLast(x => x.key === `ask-split:${at}` || x.key?.startsWith(`ask-pictures:${at}:`)));
-    const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...extra, ...sessionOf(db, ticket.id, run, step.id) } });
+    const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...sessionOf(db, ticket.id, run, step.id), ...extra } });
     // A start (the first and each retry) counts one attempt; a send-back resumes the same start: the cut-off limit and the board's
     // loop watch read attempts, and two send-backs once read as a loop.
     db.setStep(run, sid, 'running');
