@@ -69,7 +69,7 @@ A line at wait is looked at again later, by a new review run, until it holds or 
 
 ## Audit rounds
 
-An audit round has one Done-when line for each audit it runs, never one "Audits ran" line for them all: a short title "<Audit> findings fixed", then "The findings you picked from the <Audit> audit are fixed, or the audit found none." Each audit ticket and its fix tickets serve their audit's line. An audit line holds when its audit finished and either found nothing or every picked finding is fixed. It never gets a proof or an `addProof`, and never counts picks: an audit that finds nothing asks no pick. When a series' round plan still has one line for all its audits, file the round with one line for each audit and say so in your summary.
+An audit round has one Done-when line for each audit it runs, never one "Audits ran" line for them all: a short title "<Audit> findings fixed", then "Every fix the <Audit> audit filed is done and its proof is met, or it filed none." Each audit ticket and its fix tickets serve their audit's line. An audit line holds when its audit finished and either filed nothing or every fix it filed is done with its proof met. The audit files its fixes with a typed proof on each line, so the line itself gets no `addProof`. Only a finding with `needsOwner` asks the owner. When a series' round plan still has one line for all its audits, file the round with one line for each audit and say so in your summary.
 
 ## Lines about something seen
 
