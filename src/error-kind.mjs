@@ -64,6 +64,11 @@ export const isRepoFault = e => GIT_LOCK_TEXT.test(msg(e));
 const TRACKER_LIMIT_TEXT = /^(linear|jira|github-issues): rate limit\b/i;
 export const isTrackerLimit = e => !!e?.tracker || TRACKER_LIMIT_TEXT.test(msg(e));
 
+// GitHub's rate limit (primary or secondary): like a tracker's, it holds the steps that wait on GitHub, never the machine
+// (live, 2026-12-22: one run's "GraphQL: API rate limit already exceeded" held 22 ready tickets). Claude's own plan limit is no part of it.
+const GITHUB_LIMIT_TEXT = /API rate limit|secondary rate limit/i;
+export const isGithubLimit = e => !e?.claudeAuth && !e?.claudeCredit && GITHUB_LIMIT_TEXT.test(msg(e));
+
 export const isRateFault = e => RATE_TEXT.test(msg(e)) || LIMIT_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
 export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
 
