@@ -136,6 +136,31 @@ test('a read pages back only to the last full read, and the short-read alarm cle
   w.db.close();
 });
 
+test('a list that stopped at the page cap goes on from where it stopped until it reaches since, then clears the alarm', async () => {
+  const gh = github(), said = [];
+  gh.pageSize.set('o/a', 2);
+  const w = scratch({ lines: ['CI is green [a]'], proofs: { 1: on('ci-finished', 'o/a') }, clock: { get now() { return Date.now(); } } });
+  await w.pass();
+  const p = githubPoll(w.db, { fetch: gh.fetch, token: async () => 't', log: t => said.push(t) });
+  // 24 runs newer than since, the newest first: the first cycle reads 5 pages of 2 and stops short.
+  for (let id = 1; id <= 24; id++) gh.run('o/a', id, 'main');
+  gh.of('o/a').runs.forEach((r, i) => { r.updated_at = new Date(Date.now() + (24 - i) * 5 * MIN).toISOString(); });
+  assert.equal(await p.pass(), 10);
+  const kept = () => JSON.parse(w.db.kv('ghpoll:o/a ci-finished'));
+  assert.ok(kept().resume && !('newest' in kept()), 'the stop is saved, no newest yet');
+  assert.equal(w.db.alarms().length, 1);
+  // The next cycle does not read the same five pages again: the head, then the next five pages.
+  gh.asked.length = 0;
+  assert.equal(await p.pass(), 10);
+  assert.deepEqual(gh.asked.map(a => a.page), [1, 6, 7, 8, 9, 10]);
+  assert.equal(w.db.alarms().length, 1, 'still one alarm while it catches up');
+  gh.asked.length = 0;
+  assert.equal(await p.pass(), 4);
+  assert.equal(w.db.alarms().length, 0, 'the alarm clears once the older part is read');
+  assert.ok(Number.isFinite(kept().newest) && !kept().resume, 'one whole read sets newest');
+  w.db.close();
+});
+
 test('a run that arrived by the webhook is not stored again by the poll', async () => {
   const gh = github();
   const w = scratch({ lines: ['CI is green [a]'], proofs: { 1: on('ci-finished', 'o/a') }, read: () => ({ value: 1 }), clock: { get now() { return Date.now(); } } });
