@@ -12,7 +12,7 @@ import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
 import { HERE, NOCELL, PLACE, STAYS } from '../adapters/agent/remote.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
-import { isAway } from '../adapters/agent/cells.mjs';
+import { isAway, cellGone } from '../adapters/agent/cells.mjs';
 
 export { signOf };
 
@@ -486,7 +486,10 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   for (const t of all) if (!settled(t) && B.route(t)) lend(t, rank[B.route(t)]);
   const rankOf = t => Math.max(rank[B.route(t)], lent.get(t.id) ?? -Infinity);
   const seat = L.seat;
-  const ready = all.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || (seat ? seat.only(b) - seat.only(a) : 0) || turn(a, b));
+  // Two tickets that each hold a waiting run take their slot in the order of the walk over waiting runs (slotOrder), so the plan that
+  // asks for the slot (fits) and the walk agree: finished work does not stand behind a younger build.
+  const waitRun = new Map(db.runsIn('waiting').map(r => [r.ticket, r])), bySlot = slotOrder(db);
+  const ready = all.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || (seat ? seat.only(b) - seat.only(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   const off = L.off ?? new Set();
@@ -519,13 +522,37 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const clockOf = ms => new Date(ms).toISOString().slice(11, 16) + ' UTC';
 // What a run that goes back into work waits for: a free slot. One that must run on this machine (a step that rewrites its branch,
 // a step the other machine could not run) says so, why, and which tickets hold the local slots now.
+// The time a run first found no free slot is kept with it (`slotwait:<run>`), so an engine restart keeps its place in line. A new run
+// of a withdrawn ticket has a new id and starts its own wait.
+export const SLOT_WAIT = 'slotwait:';
+export const markSlotWait = (db, id) => { if (db.kv(`${SLOT_WAIT}${id}`) === null) db.kv(`${SLOT_WAIT}${id}`, db.now()); };
+const waitedSince = (db, r) => { const v = db.kv(`${SLOT_WAIT}${r.id}`); return v === null ? Infinity : Number(v); };
+
+// The order in which waiting runs take a slot (owner, 2026-12-23): Urgent first, a run that keeps its cell before one placed again,
+// then a run whose change is already built (agent work done) before one that must still build, then the run that waited longest for
+// a slot (a run not yet found without one counts as waiting from now), then the older run.
+export const slotOrder = db => (a, b) =>
+  (db.ticket(b.ticket)?.priority === 1) - (db.ticket(a.ticket)?.priority === 1)
+  || cellGone(db, a.id) - cellGone(db, b.id)
+  || agentDone(db, b) - agentDone(db, a)
+  || waitedSince(db, a) - waitedSince(db, b) || a.started - b.started || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+// "2nd of 3 runs that wait for this machine, 12 min", for a run that found no free slot; '' for one that has not.
+function slotPlace(db, r) {
+  if (db.kv(`${SLOT_WAIT}${r.id}`) === null) return '';
+  const line = db.runsIn('waiting').filter(x => db.kv(`${SLOT_WAIT}${x.id}`) !== null).sort(slotOrder(db));
+  const minutes = Math.max(0, Math.round((db.now() - waitedSince(db, r)) / 60_000));
+  return ` (${nth(line.findIndex(x => x.id === r.id) + 1)} of ${plural(line.length, 'run')} waiting for this machine, waited ${plural(minutes, 'minute')})`;
+}
+
 function slotWhy(db, r, t) {
   const rewrite = db.kv(`${PLACE}${r.id}`) === STAYS || rewriteDue(db, t.id);
   const here = db.kv(`${HERE}${t.id}`);
   const why = rewrite ? 'its branch is rewritten, and the other machine cannot push that' : here ? `the other machine could not run its step: ${here}` : null;
-  if (!why || isAway(db, r.id)) return 'waits for a free slot to go on';
+  const place = slotPlace(db, r);
+  if (!why || isAway(db, r.id)) return `waits for a free slot to go on${place}`;
   const held = [...new Set(workingRuns(db).filter(x => !SIDE_JOBS.has(x.job) && !isAway(db, x.id)).map(x => x.ticket).filter(x => x !== t.id))];
-  return `waits for a free slot on this machine: ${why}${held.length ? `. Its slots are held by ${held.join(', ')}` : ''}`;
+  return `waits for a free slot on this machine: ${why}${held.length ? `. Its slots are held by ${held.join(', ')}` : ''}${place}`;
 }
 
 function waitWhy(db, t) {
