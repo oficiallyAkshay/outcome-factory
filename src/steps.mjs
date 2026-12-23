@@ -10,6 +10,7 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { mergeTurn, releaseTurn, TURN_LOOK_MS } from './merge-turn.mjs';
+import { groupTurn, GROUP_HOLD_MS } from './merge-group.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mjs';
@@ -270,8 +271,11 @@ export function builtins(adapters, rules = {}) {
       const n = pullOf(db, run);
       const { state, conflicting, behind, checks, branch, head } = await hub(ticket).pr(n);
       ctx.said = { pr: n, on: checks.pending.length ? 'checks' : 'merge' };
-      if (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length)) releaseTurn(db, run, ticket);
-      if (state === 'merged') {
+      // Green pull requests of the repository merge as a group after one check of all of them together (src/merge-group.mjs).
+      const group = state === 'open' && !conflicting && !checks.pending.length && !checks.failing.length ? await groupTurn(db, hub(ticket), run, ticket, { behind }) : db.meta(`landed:${run}`) ? { landed: db.meta(`landed:${run}`) } : null;
+      if (group?.bad) throw Object.assign(new Error(`checks failed on pull request ${n} in the group check on pull request ${group.bad.check}: ${group.bad.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failedTests: [], failedLog: group.bad.log });
+      if (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length) || group?.landed) releaseTurn(db, run, ticket);
+      if (state === 'merged' || group?.landed) {
         db.clearAlarm(`merge-stuck:${ticket.id}`);
         // The merge as an event on the ticket: it wakes the merge waits of the other tickets of its repository (src/controller.mjs).
         db.addEvent({ key: `engine:merged:${run}:${n}`, source: 'engine', type: 'pr.merged', ticket: ticket.id, payload: { number: n } }, { handled: true });
@@ -306,6 +310,8 @@ export function builtins(adapters, rules = {}) {
         try { failedLog = String((await hub(ticket).failedLog?.(n)) ?? ''); } catch { failedLog = ''; }
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failedTests, failedLog });
       }
+      if (group?.hold) { ctx.soon = GROUP_HOLD_MS; return false; }
+      if (group?.on) { ctx.said = { pr: n, on: 'group', check: group.check, size: group.size }; ctx.soon = TURN_LOOK_MS; return false; }
       // A repository that wants branches up to date never merges one that is behind main: bring it up to date, every time.
       // Falling behind is no fault of the run (other pull requests merged first, and each update starts the checks again):
       // no rebuild cures it, so it never fails the step. Past limits.transientTries updates in a run it is said as an alarm

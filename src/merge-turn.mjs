@@ -12,7 +12,7 @@ const urgentTicket = (db, t) => {
 };
 
 // The pull requests of the ticket's repository whose run waits at its merge now, as { run, ticket, pr, since, urgent }.
-function waiting(db, ticket) {
+export function waiting(db, ticket) {
   const out = [];
   for (const s of db.activeSteps()) {
     if (s.state !== 'waiting') continue;
