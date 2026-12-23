@@ -17,7 +17,7 @@ const finding = more => ({ key: 'footer-gap', title: 'The footer overlaps the te
 
 function setup(...turns) {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'A', source: 's', title: 'Look at the page', job: 'audit', intent: 'open' });
+  db.upsertTicket({ id: 'A', source: 's', title: 'Look at the page', labels: ['role:audit-pick'], job: 'audit', intent: 'open' });
   db.startRun({ id: 'A#1', ticket: 'A', job: 'audit' });
   const dir = mkdtempSync(join(tmpdir(), 'pics-'));
   writeFileSync(join(dir, 'gap.png'), 'png bytes');
