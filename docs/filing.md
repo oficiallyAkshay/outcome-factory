@@ -16,6 +16,10 @@ for each part ([file](reference/file.md)).
     "lines": [
       { "title": "Waits are visible", "detail": "A ticket held by a blocker shows what it waits on." },
       { "title": "Questions are named", "detail": "A ticket waiting on you shows its question." }
+    ],
+    "reasons": [
+      { "line": 1, "reason": "A test of the wire shows a blocked ticket names its blocker." },
+      { "line": 2, "reason": "A test of the card shows the open question." }
     ]
   },
   "tickets": [
@@ -58,6 +62,12 @@ for each part ([file](reference/file.md)).
 - **Where it goes.** `into` names an open outcome (not a question, a work ticket, or a closed, cancelled or failed outcome).
   `outcome.parent` names an open ticket. A blocker is an open ticket, or one that failed and still holds. Each rule is checked
   before any write, and the fault says which rule failed.
+- **Every line has a proof or a reason.** A new outcome gives each line a typed proof in `outcome.proofs`, or a short reason in
+  `outcome.reasons` (one `{ "line": <its number>, "reason": "<one sentence, at most 200 characters>" }` each) that says why merged
+  code alone shows it. The plan check, the filing door, a goal, the planner and the draft check (a fenced ` ```reasons ` block)
+  refuse a line with neither, and the fault names the line and both ways to fix it. The engine does not guess from a line's words
+  which one it needs, and it adds no proof to an outcome filed before this rule. The receipt lists each line filed with a reason
+  in place of a proof. `outcome-factory proof audit` lists each open line of an open outcome that has neither.
 - **Proofs.** A line that merged code alone cannot prove gets a typed proof in `outcome.proofs`: one `{ "line": <its number>,
   "proof": {...} }` each; nothing in the line's text is read as a proof. The engine writes it on the line
   through its one proof writer, the same one the planner and a review use. A proof is `{ target, window, trigger, source, readOn }`:
@@ -76,7 +86,7 @@ fault of the typed proofs in a fenced ` ```proofs ` block (the JSON list the pla
 and, for each `repo:` label the text names, a label the team lacks or a repository the engine does not run.
 
 <!-- example:outcome -->
-```markdown
+````markdown
 You see why a ticket is not running without opening it.
 
 ## Done when
@@ -85,7 +95,12 @@ You see why a ticket is not running without opening it.
       A ticket held by a blocker shows what it waits on.
 - [ ] Questions are named
       A ticket waiting on you shows its question.
+
+```reasons
+[{ "line": 1, "reason": "A test of the wire shows a blocked ticket names its blocker." },
+ { "line": 2, "reason": "A test of the card shows the open question." }]
 ```
+````
 
 ## 2. Run the command
 
@@ -105,6 +120,8 @@ same plan sent again files nothing twice, so a run that a tracker error stopped 
 done  outcome OSS-40  team OSS  Parent: you see why a ticket is not running
 done  ticket OSS-41  line 1  app  Draw the wait wire
 done  ticket OSS-42  line 2  app  Show the open question  (waits on OSS-41)
+reason  line 1  Waits are visible  filed with a reason, no proof: A test of the wire shows a blocked ticket names its blocker.
+reason  line 2  Questions are named  filed with a reason, no proof: A test of the card shows the open question.
 done  fate OSS-12 keep
 done  fate OSS-15 keep (by default: the plan names no fate)
 first ticket OSS-41 waits on nothing

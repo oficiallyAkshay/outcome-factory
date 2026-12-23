@@ -2,14 +2,20 @@
 // here; nothing from it is trusted as it comes.
 import { AFTER_FORM } from './after.mjs';
 import { PROOF_ASK } from './proof-typed.mjs';
-import { proofsFaults } from './proof-write.mjs';
+import { proofsFaults, reasonsFaults, uncoveredFaults } from './proof-write.mjs';
 
 const MAX = { reply: 1200, suggestion: 200, line: 600, step: 300, lesson: 300, title: 120, est: 40, suggestions: 3, lines: 5, plan: 8, lessons: 3, history: 20 };
 
 const text = (v, n) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
 const list = (v, n, each) => [...new Set((Array.isArray(v) ? v : []).map(x => text(typeof x === 'object' && x ? x.text : x, each)).filter(Boolean))].slice(0, n);
 
-const PROOF_RULE = `- ${PROOF_ASK} Give each proof in "proofs", one {"line":<its 1-based number in "lines">,"proof":{...}} each.`;
+const PROOF_RULE = `- ${PROOF_ASK} Give each proof in "proofs", one {"line":<its 1-based number in "lines">,"proof":{...}} each. Give each line that has no proof its reason in "reasons", one {"line":<its 1-based number in "lines">,"reason":"<one short sentence>"} each.`;
+// The reasons of a reply, kept the same way as its proofs: a refused one is dropped and named in `refused`.
+function cleanReasons(raw, to, count) {
+  const reasons = (Array.isArray(raw) ? raw : []).map(r => ({ line: to(r?.line), reason: text(r?.reason, 200) })).filter(r => r.line);
+  const ok = reasons.filter((r, i) => !reasonsFaults([r], count).length);
+  return { reasons: ok, refused: reasons.map((r, i) => reasonsFaults([r], count).map(f => f.replace('reasons[0]', `reasons[${i}]`))).flat() };
+}
 // The proofs of a reply: each { line, proof } whose line is one of the lines kept (renumbered by `to`, the 1-based number in the
 // reply's lines to the number in the kept ones) and that the one writer would take (src/proof-write.mjs); a refused one is dropped
 // and named in `refused`, so the person sees why.
@@ -41,7 +47,7 @@ function plannerPrompt({ outcome = {}, message = '', history = [] }, jobs = []) 
     '- Add a lesson only when the person states a rule for how work should always be done.',
     '- Use plain English: short sentences, active voice.',
     'Reply with JSON only, no other text:',
-    '{"reply":"<what you say to the person>","suggestions":["<short follow-up question>"],"title":"<better title, optional>","lines":["<new done-when line>"],"proofs":[{"line":1,"proof":{}}],"plan":[{"text":"","after":[],"job":"","est":""}],"lessons":["<rule>"]}',
+    '{"reply":"<what you say to the person>","suggestions":["<short follow-up question>"],"title":"<better title, optional>","lines":["<new done-when line>"],"proofs":[{"line":1,"proof":{}}],"reasons":[{"line":2,"reason":""}],"plan":[{"text":"","after":[],"job":"","est":""}],"lessons":["<rule>"]}',
   ].join('\n');
 }
 
@@ -65,6 +71,11 @@ export function cleanPlan(raw, { outcome = {}, jobs = [] } = {}) {
   const sent = (Array.isArray(raw.lines) ? raw.lines : []).slice(0, MAX.lines).map(l => text(typeof l === 'object' && l ? l.text : l, MAX.line));
   const lines = [...new Set(sent.filter(Boolean))].filter(l => !have.has(l.toLowerCase()));
   const { proofs, refused } = cleanProofs(raw.proofs, n => (Number.isInteger(n) && sent[n - 1] ? lines.indexOf(sent[n - 1]) + 1 : 0), lines.length);
+  const to = n => (Number.isInteger(n) && sent[n - 1] ? lines.indexOf(sent[n - 1]) + 1 : 0);
+  const why = cleanReasons(raw.reasons, to, lines.length);
+  // A new line with neither a proof nor a reason is named, so the person sees it will be refused at filing.
+  const bare = lines.length ? uncoveredFaults(proofs, why.reasons, lines.map((t, i) => ({ line: i + 1, text: t }))) : [];
+  refused.push(...why.refused, ...bare);
   const out = {
     reply,
     suggestions: list(raw.suggestions, MAX.suggestions, MAX.suggestion),
@@ -72,6 +83,7 @@ export function cleanPlan(raw, { outcome = {}, jobs = [] } = {}) {
     plan,
     lessons: list(raw.lessons, MAX.lessons, MAX.lesson),
     ...(proofs.length ? { proofs } : {}),
+    ...(why.reasons.length ? { reasons: why.reasons } : {}),
     ...(refused.length ? { refused } : {}),
   };
   const title = text(raw.title, MAX.title);
@@ -130,7 +142,7 @@ function intakePrompt({ outcome = {}, history = [] }, jobs = []) {
     'Reply with JSON only, no other text. Either:',
     '{"reply":"<short>","ask":{"question":"<one question>","choices":["<choice>"]}}',
     'or:',
-    '{"reply":"<short>","propose":{"title":"","lines":[""],"proofs":[{"line":1,"proof":{}}],"plan":[{"text":"","after":[],"job":""}]}}',
+    '{"reply":"<short>","propose":{"title":"","lines":[""],"proofs":[{"line":1,"proof":{}}],"reasons":[{"line":2,"reason":""}],"plan":[{"text":"","after":[],"job":""}]}}',
   ].join('\n');
 }
 
@@ -142,9 +154,9 @@ export function cleanIntake(raw, { jobs = [] } = {}) {
   const q = text(raw.ask?.question, IMAX.question);
   if (q) out.ask = { question: q, choices: list(raw.ask.choices, IMAX.choices, IMAX.choice) };
   else if (raw.propose && typeof raw.propose === 'object') {
-    const p = cleanPlan({ reply, plan: raw.propose.plan, lines: raw.propose.lines, proofs: raw.propose.proofs }, { jobs });
+    const p = cleanPlan({ reply, plan: raw.propose.plan, lines: raw.propose.lines, proofs: raw.propose.proofs, reasons: raw.propose.reasons }, { jobs });
     const title = text(raw.propose.title, MAX.title);
-    if (title || p.lines.length || p.plan.length) out.propose = { title, lines: p.lines, ...(p.proofs ? { proofs: p.proofs } : {}), ...(p.refused ? { refused: p.refused } : {}), plan: p.plan.map(({ text, after, job }) => ({ text, after, job })) };
+    if (title || p.lines.length || p.plan.length) out.propose = { title, lines: p.lines, ...(p.proofs ? { proofs: p.proofs } : {}), ...(p.reasons ? { reasons: p.reasons } : {}), ...(p.refused ? { refused: p.refused } : {}), plan: p.plan.map(({ text, after, job }) => ({ text, after, job })) };
   }
   return out;
 }

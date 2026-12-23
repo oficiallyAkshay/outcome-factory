@@ -30,7 +30,7 @@ async function serve(db, opts) {
 
 test('a proof the planner gives lands on its line as a typed record, and the description holds no proof text', async () => {
   const agent = { complete: async () => JSON.stringify({ reply: 'Here.', title: 'Dark mode ships',
-    lines: ['Dark mode is merged', 'The toggle is shown'], proofs: [{ line: 1, proof: MERGED }] }) };
+    lines: ['Dark mode is merged', 'The toggle is shown'], proofs: [{ line: 1, proof: MERGED }], reasons: [{ line: 2, reason: 'A test of the toggle shows it.' }] }) };
   const r = await plan(agent, { message: 'Ship dark mode' }, { jobs: ['build'] });
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.lines, ['Dark mode is merged', 'The toggle is shown']);
@@ -40,7 +40,7 @@ test('a proof the planner gives lands on its line as a typed record, and the des
   const { srv, base } = await serve(db, { rules: { filing: { machines } } });
   try {
     const text = `${r.body.title}\n\n${doneSection(r.body.lines)}`;
-    const res = await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text, proofs: r.body.proofs }) });
+    const res = await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text, proofs: r.body.proofs, reasons: r.body.reasons }) });
     assert.equal(res.status, 201);
     const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }], slots: 1, paused: true });
     await c.tick(); await c.settle();
@@ -49,7 +49,7 @@ test('a proof the planner gives lands on its line as a typed record, and the des
     assert.deepEqual(one.proof, MERGED);
     assert.equal(two.proof ?? null, null);
     // A bad proof is refused before anything is written.
-    const bad = await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text, proofs: [{ line: 1, proof: { ...MERGED, trigger: undefined } }] }) });
+    const bad = await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text, proofs: [{ line: 1, proof: { ...MERGED, trigger: undefined } }], reasons: r.body.reasons }) });
     assert.equal(bad.status, 400);
   } finally { srv.close(); }
 });

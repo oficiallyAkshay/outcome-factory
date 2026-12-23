@@ -194,6 +194,8 @@ prove gives that line `addProof`, a typed proof (src/proof-typed.mjs); the engin
 a filing plan (`proofs` on a head) write through the same writer, and each refuses a proof with a missing field, a source whose fields
 are not filled, a `readOn` machine that is not `engine Mac` and not in `filing.machines`, or a window with no reason, naming the fault.
 
+The planner (`reasons`), a goal (`reasons`) and the ticket door (`outcome.reasons`, `{ line, reason }`, a sentence of at most 200 characters) also take, for a line that has no proof, a short reason why merged code alone shows it. A new outcome's line with neither a proof nor a reason is refused, and the fault names the line and both ways to fix it. The door's receipt lists each line filed with a reason (`receipt.reasons`).
+
 `GET /api/tickets/:id` gives each line its proof in one shape (`LineProof` in docs/openapi.json): `proof` (the typed proof, or null),
 `typedProof` (the view below, or null with no proof), `nextCheck` (ms: the time of the proof's next check, `typedProof.next.at`; a
 line with no proof gives the next look of a line at wait; null for a met or locked line, an event proof, which is checked when its

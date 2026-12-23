@@ -11,7 +11,7 @@ import { checkFiling } from './filing-check.mjs';
 import { fileChild } from './child.mjs';
 import { crossingOf, crossingAdvice } from './ring.mjs';
 import { headBody, doneSection } from './outcome-file.mjs';
-import { proofsFaults, writeProofs } from './proof-write.mjs';
+import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { privateWords, screenText } from './screen.mjs';
 import { ended, isGate, isOutcome, isOpenOutcome, holdsAsBlocker } from './board-facts.mjs';
 
@@ -56,7 +56,8 @@ export function shapePlan(plan) {
   });
   const repos = [...new Set(tickets.map(t => t.repo).filter(Boolean))];
   const proofs = Array.isArray(o.proofs) ? o.proofs : o.proofs === undefined ? [] : o.proofs; // not a list: named by the check
-  return { into, title: text(o.title), body: headBody(o.goal, lines), lines, proofs, stream: text(o.stream) || null, parent: text(o.parent) || null,
+  const reasons = Array.isArray(o.reasons) ? o.reasons : o.reasons === undefined ? [] : o.reasons; // not a list: named by the check
+  return { into, title: text(o.title), body: headBody(o.goal, lines), lines, proofs, reasons, stream: text(o.stream) || null, parent: text(o.parent) || null,
     repo: repos.length === 1 ? repos[0] : null, noRepo: repos.length > 1, tickets,
     fates: (into || !Array.isArray(plan?.fates) ? [] : plan.fates).map(f => ({ outcome: text(f?.outcome), fate: text(f?.fate), why: text(f?.why) })) };
 }
@@ -122,8 +123,10 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   const round = roundOf(db, p.parent, parentJob), moved = round ? [{ ticket: PLAN_OUTCOME, rule: 'parent', text: `the parent ${p.parent} is a work ticket: the outcome is filed under its outcome ${round}` }] : [];
   if (round) p.parent = round;
   // A proof is a typed record on its line (outcome.proofs: [{ line, proof }]), checked by the one proof writer's rule.
-  for (const f of proofsFaults(p.proofs, p.lines.length, { machines })) fault(PLAN_OUTCOME, 'proof', f);
-  if (p.into && p.proofs.length) fault(PLAN_OUTCOME, 'proof', 'a plan with into adds tickets only: give proofs on the outcome that holds the lines');
+  // Each line of a new outcome gives a proof or a reason (src/proof-write.mjs coverFaults); a plan with `into` adds tickets to lines already filed.
+  const lineRows = p.lines.map((text, i) => ({ line: i + 1, text }));
+  for (const f of p.into ? [] : coverFaults(p.proofs, p.reasons, lineRows, { machines })) fault(PLAN_OUTCOME, 'proof', f);
+  if (p.into && (p.proofs.length || p.reasons.length)) fault(PLAN_OUTCOME, 'proof', 'a plan with into adds tickets only: give proofs and reasons on the outcome that holds the lines');
   if (!p.tickets.length) fault(PLAN_OUTCOME, 'plan', 'the plan has no ticket');
   const keys = new Set();
   for (const t of p.tickets) {
@@ -193,7 +196,8 @@ function receipt(key, p, got, error = null, db = null) {
     ...p.fates.map(f => ({ row: 'fate', outcome: f.outcome, fate: f.fate, done: got.fates.has(f.outcome), ...(f.defaulted ? { defaulted: true } : {}) })),
   ];
   const first = p.tickets[0];
-  return { key, outcome: got.outcome, ok: !error && rows.every(r => r.done), rows,
+  const reasons = (Array.isArray(p.reasons) ? p.reasons : []).filter(r => Number.isInteger(r?.line)).map(r => ({ line: r.line, title: String(p.lines[r.line - 1] ?? '').split('\n')[0], reason: String(r.reason ?? '').trim() }));
+  return { key, outcome: got.outcome, ok: !error && rows.every(r => r.done), rows, ...(reasons.length ? { reasons } : {}),
     first: first ? { key: first.key, id: id(first.key), waitsOn: waitsOn(first) } : null, ...(error ? { error } : {}) };
 }
 
@@ -215,6 +219,7 @@ export async function fileFiling(db, adapters, plan, ctx = {}) {
     // Its typed proofs, through the one proof writer: a line that holds a proof already (an earlier send) keeps it.
     const lines = db.lines(got.outcome), todo = p.proofs.filter(x => !lines.find(l => l.line === x.line)?.proof);
     if (todo.length) writeProofs(db, got.outcome, todo, { machines: ctx.machines });
+    if (!p.into) writeReasons(db, got.outcome, p.reasons, p.lines);
     for (const t of c.order) {
       const blockers = t.blockers.map(b => got.tickets.get(b) ?? b);
       got.tickets.set(t.key, await fileChild(db, adapters, got.outcome, { key: `${K}:${t.key}`, title: t.title, body: t.body, repo: t.repo, ...(t.role ? { roles: [t.role] } : {}), line: t.line, blockers, job: tracker?.defaultJob ?? 'build', session: true }));
@@ -240,6 +245,7 @@ export function receiptText({ faults = [], notes = [], receipt: r }) {
     else if (row.row === 'ticket') out.push(`${mark}  ticket ${row.id ?? '-'}  line ${row.line ?? '-'}  ${row.repo ?? '-'}  ${row.title}${row.waitsOn.length ? `  (waits on ${row.waitsOn.join(', ')})` : ''}`);
     else out.push(`${mark}  fate ${row.outcome} ${row.fate}${row.defaulted ? ' (by default: the plan names no fate)' : ''}`);
   }
+  for (const x of r.reasons ?? []) out.push(`reason  line ${x.line}  ${x.title}  filed with a reason, no proof: ${x.reason}`);
   if (r.first) out.push(`first ticket ${r.first.id ?? r.first.key} waits on ${r.first.waitsOn.length ? r.first.waitsOn.join(', ') : 'nothing'}`);
   if (r.error) out.push(`stopped: ${r.error}. Send the same plan again to finish it.`);
   return out.join('\n');

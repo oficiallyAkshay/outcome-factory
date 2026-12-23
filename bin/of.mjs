@@ -54,7 +54,7 @@ import { cliAgent } from '../adapters/agent/cli.mjs';
 import { receiptText } from '../src/filing-door.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { openStream, openStreamText } from '../src/open-stream.mjs';
-import { auditProofs, auditLines, reachOf } from '../src/proof-check.mjs';
+import { auditProofs, auditLines, bareLines, reachOf } from '../src/proof-check.mjs';
 import { runScenarios, scenarioLines } from '../src/proof-scenarios.mjs';
 import { proofWaits } from '../src/proof-schedule.mjs';
 import { installFilingHooks } from '../src/filing-hook.mjs';
@@ -715,9 +715,9 @@ const commands = {
     }
     if (sub !== 'audit') return console.log('usage: proof audit | proof scenarios | proof canary | proof waits');
     const cfg = loadConfig(o.config), db = open(cfg.db);
-    let faults;
-    try { faults = await auditProofs(db, { machines: cfg.filing?.machines, repos: Object.keys(cfg.adapters?.repos ?? {}), reach: reachOf({ repos: cfg.adapters?.repos ?? {} }), parentJob: cfg.adapters?.tracker?.parentJob }); } finally { db.close(); }
-    console.log(auditLines(faults).join('\n'));
+    let faults, bare;
+    try { bare = bareLines(db, { parentJob: cfg.adapters?.tracker?.parentJob }); faults = await auditProofs(db, { machines: cfg.filing?.machines, repos: Object.keys(cfg.adapters?.repos ?? {}), reach: reachOf({ repos: cfg.adapters?.repos ?? {} }), parentJob: cfg.adapters?.tracker?.parentJob }); } finally { db.close(); }
+    console.log(auditLines(faults, bare).join('\n'));
   },
   async 'open-stream'([name]) {
     if (!name) return console.log('usage: open-stream <repository name> [--stream <id>] [--github <owner[/name]>] [--dir <folder>] [--slots <n>] [--public]');

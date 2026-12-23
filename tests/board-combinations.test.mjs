@@ -60,7 +60,7 @@ async function world(state, mode) {
   const send = async p => { const r = await fetch(`${base}/api/filing`, { method: 'POST', headers: auth, body: JSON.stringify(p) }); return { ...(await r.json()), http: r.status }; };
   return { db, tracker, lanes, srv, send };
 }
-const plan = (key, o = {}) => ({ key, outcome: { title: `Parent: plan ${key}`, goal: 'A goal.', lines: ['Line one\nIt is one.', 'Line two\nIt is two.'], ...o.outcome },
+const plan = (key, o = {}) => ({ key, outcome: { title: `Parent: plan ${key}`, goal: 'A goal.', lines: ['Line one\nIt is one.', 'Line two\nIt is two.'], reasons: [{ line: 1, reason: 'A test shows it.' }, { line: 2, reason: 'A test shows it too.' }], ...o.outcome },
   tickets: [{ key: 'a', title: 'Do a', body: 'Do a.', done: ['a is done'], repo: 'r', line: 1, ...o.a }, { key: 'b', title: 'Do b', body: 'Do b.', done: ['b is done'], repo: 'r', line: 2 }],
   ...(o.fates ? { fates: o.fates } : {}), ...(o.into ? { into: o.into } : {}) });
 const names = (faults, id) => faults.filter(f => f.ticket === id || String(f.text).includes(id));

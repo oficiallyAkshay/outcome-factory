@@ -26,7 +26,7 @@ import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
 import { tracked, doneWhenDetail } from './stage.mjs';
-import { proofsFaults, writeProofs } from './proof-write.mjs';
+import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { typedView, withEngine } from './proof-typed.mjs';
 import { proveLines, stateOf } from './proof-watch.mjs';
 import { isDocument, DOCUMENT_TYPE, withReplaced } from './documents.mjs';
@@ -902,7 +902,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const evKey = ck ? `goal:key:${ck}` : null;
       const g = planGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos });
       // A goal's proofs are typed records on its lines (src/proof-write.mjs), checked here so a bad one is refused with its fault.
-      const faults = proofsFaults(b.proofs, doneWhenDetail(g.body).length, { machines: withEngine(rules.filing?.machines), repos: Object.keys(repos ?? {}) });
+      // Each of its lines also gives a proof or a short reason (b.reasons: [{ line, reason }]), the same rule as the filing door.
+      const faults = coverFaults(b.proofs, b.reasons, doneWhenDetail(g.body).map((l, i) => ({ line: i + 1, text: l.text })), { machines: withEngine(rules.filing?.machines), repos: Object.keys(repos ?? {}) });
       if (faults.length) throw httpError(400, faults.join('; '));
       const stream = typeof b.stream === 'string' && b.stream ? b.stream : null;
       if (stream && !L.lanes.some(l => l.id === stream)) throw httpError(400, `no work stream ${stream}`);
@@ -913,9 +914,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       if (db.tracker()) {
         const job = tracker?.parentJob ?? outcomeJob;
         const t = await fileGoal(db, tracker, g, { key: ck, job, stream, proofs: b.proofs?.length ? b.proofs : null, machines: withEngine(rules.filing?.machines) });
+        writeReasons(db, t.id, b.reasons, doneWhenDetail(g.body).map(l => l.text));
         if (evKey) db.addEvent({ key: evKey, source: 'ui', type: 'goal', ticket: t.id, payload: { text: g.body, repo: g.repo } }, { handled: true });
         return json(res, 201, view(t.id));
       }
+      writeReasons(db, g.id, b.reasons, doneWhenDetail(g.body).map(l => l.text));
       db.addEvent({ key: evKey ?? `goal:${g.id}`, source: 'ui', type: 'goal', ticket: g.id, payload: { text: g.body, repo: g.repo, ...(b.proofs?.length ? { proofs: b.proofs } : {}) } });
       json(res, 201, view(g.id));
     } },

@@ -110,7 +110,7 @@ test('a second run changes nothing and writes nothing', async () => {
 test('a one-ticket filing plan into the new stream passes the filing check, and was refused before', async () => {
   const { root, file } = setup(), gh = fakeGithub(root), lin = fakeLinear();
   const plan = { key: 'first', outcome: { title: 'Parent: the new app answers one question', goal: 'The new app answers one question.',
-    lines: [{ title: 'One answer', detail: 'The app answers one question.' }] },
+    lines: [{ title: 'One answer', detail: 'The app answers one question.' }], reasons: [{ line: 1, reason: 'A test shows it.' }] },
     tickets: [{ key: 'answer', title: 'Answer the question', body: 'The app answers nothing yet.', done: ['The app answers, with a test that fails without the change.'], repo: NAME, line: 1 }], fates: [] };
   const send = async () => {
     const raw = JSON.parse(readFileSync(file, 'utf8')), db = open(), board = local({ db });
