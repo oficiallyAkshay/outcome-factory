@@ -173,3 +173,10 @@ test('a stuck report names the kind of step that was running, a job step by its 
     'an agent step is named by its kind only (its id is the user\'s own); a job step by the engine function it runs');
   for (const p of got) assert.doesNotThrow(() => buildEvent('engine_fault', Object.fromEntries(Object.entries(p).filter(([k]) => k in ALLOWLIST.events.engine_fault.fields)), { installId: ID, version: '0.3.0', os: '22.13.0' }));
 });
+
+test('a tracker rate-limit wait is no connect fault, however many calls in a row it holds', () => {
+  const { faults, events } = launch({ now: () => 10 ** 9 });
+  const e = Object.assign(ours('adapters/tracker/core.mjs', 133, 'limited'), { retryAt: 10 ** 9 + 60_000, tracker: 'linear', message: 'linear: rate limit, retry at 2026-12-22T00:00:00.000Z' });
+  assert.equal(faults.connect('linear', 99, e), null);
+  assert.equal(events().length, 0);
+});
