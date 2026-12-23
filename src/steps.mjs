@@ -313,8 +313,8 @@ export function builtins(adapters, rules = {}) {
         try { await hub(ticket).checks(n); }
         catch (e) {
           if (!e?.budget) throw e;
-          const { soon } = await budgetHold(db, { ticket, pr: n, rerun: rerunOf, adapters, rules });
-          ctx.said = { pr: n, on: 'budget' }; ctx.soon = soon;
+          const { soon, until } = await budgetHold(db, { ticket, pr: n, rerun: rerunOf, adapters, rules });
+          ctx.said = { pr: n, on: 'budget' }; ctx.soon = soon; ctx.until = until;
           return false;
         }
         // The failing tests go with the error, so the redo can name them. A log that cannot be read never fails the step:

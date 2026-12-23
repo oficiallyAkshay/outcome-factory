@@ -11,6 +11,7 @@ import { statfsSync, existsSync, statSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { budgetPass } from './actions-budget.mjs';
 import { slotOrder, markSlotWait, SLOT_WAIT, schedule, hereFirst, workingRuns, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
@@ -821,6 +822,7 @@ export function createController(db, cfg) {
     // answers, each such step goes on at once, before its retry time (ended). The board names the limit and the top caller.
     trackerUp = await trackerTick();
     githubTick();
+    await budgetTick();
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it (its words are the pause reason)
     let wanted = 0; // the runs and tickets that wait for a cell and may take a burst cell: the cells to start (adapters/agent/railway.mjs)
     // The other machine over its guard (remoteSlots.guard) takes no new run this tick; its running runs go on (src/place.mjs). A meter
@@ -1170,6 +1172,17 @@ export function createController(db, cfg) {
   // A step held by GitHub's rate limit holds no start either (src/error-kind.mjs isGithubLimit). It has no probe: it goes on at its retry
   // time. The board line names the limit and its end (the latest retry time of the steps held on it) and goes with the last of them.
   const onGithub = o => o?.kind === 'transient' && !o.remote && isGithubLimit({ message: String(o.error ?? '') });
+  // The Actions budget hold (src/actions-budget.mjs): its own pass, so the ticket that carries the question needs no look.
+  async function budgetTick() {
+    const hubOf = id => adapters.githubFor?.(db.ticket(id)) ?? adapters.github;
+    if (!adapters.github && !adapters.githubFor) return;
+    const view = async (id, pr) => {
+      const v = await hubOf(id).pr(pr);
+      if (v.checks.pending.length || !v.checks.failing.length) return 'started';
+      try { await hubOf(id).checks(pr); return 'started'; } catch (e) { return e?.budget ? 'refused' : 'started'; }
+    };
+    await bound(budgetPass(db, { rerun: (id, pr) => hubOf(id).rerunFailed(pr), view })).catch(() => {});
+  }
   function githubTick() {
     const key = 'engine:github-limit', said = db.alarms().find(a => a.key === key);
     const ends = db.runsIn('waiting').map(r => db.waitingStep(r.id)).filter(h => onGithub(h?.output) && h.output.retryAt > db.now()).map(h => h.output.retryAt);
