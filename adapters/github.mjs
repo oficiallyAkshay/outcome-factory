@@ -525,6 +525,12 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       await fetchBase(base, dir, remote);
       return String(await run('git', ['diff', '--name-only', `refs/remotes/${remote}/${base}...${commit ?? `refs/heads/${branch}`}`], dir ? { cwd: dir } : undefined)).split('\n').filter(Boolean);
     },
+    // The paths the branch adds against the base (no changed or removed file): the build check that keeps review pictures out of the repository.
+    async addedFiles({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
+      base = bare(base, remote);
+      await fetchBase(base, dir, remote);
+      return String(await run('git', ['diff', '--name-only', '--diff-filter=A', `refs/remotes/${remote}/${base}...${commit ?? `refs/heads/${branch}`}`], dir ? { cwd: dir } : undefined)).split('\n').filter(Boolean);
+    },
     // The new line numbers the branch changes in each Swift file ({ path: [n] }), for the build check that reads whether they are in a view.
     async changedLines({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
       base = bare(base, remote);
