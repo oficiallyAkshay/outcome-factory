@@ -1,0 +1,1 @@
+A build that forgets its pictures is sent back up to three times, the last a fresh try that only opens the built page and takes the pictures, and a text change in between carries the request along; if the pictures still never come, the engine files its own fix ticket and never asks the owner.
