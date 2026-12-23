@@ -1,0 +1,1 @@
+A run that comes back from a wait or an interruption on the other machine takes a remote cell only while one is free and that machine is under its load limit, the same check a new run has, so the remote cells never hold more runs than their limit.

@@ -453,7 +453,7 @@ export function createController(db, cfg) {
   // An urgent ticket that runs only here goes before a run that goes on and is not urgent (src/router.mjs hereFirst): `first` is read
   // once at the start of each tick, and the run it keeps out leaves the local slots it needs. An equal run goes on first.
   let hereAhead = { urgent: new Set(), count: 0 };
-  const cellsOf = (r = null) => ({ remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total, localCap: caps().local, reserved: r && !hereAhead.urgent.has(r.ticket) ? hereAhead.count : 0 });
+  const cellsOf = (r = null) => ({ remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total, localCap: caps().local, remoteCap: caps().remote, held: farWas, reserved: r && !hereAhead.urgent.has(r.ticket) ? hereAhead.count : 0 });
   const noCell = new Set();
   function localCell(r, step) {
     const at = cellsOf(r);
