@@ -17,7 +17,7 @@
 #features .fcards, #chains .fcards { max-width: none; width: 100%; }
 #chains.v3feat { padding-top: 0; }
 /* brand mark */
-.brand .inf { width: 26px; height: 15px; margin-right: 9px; color: #8fd08e; vertical-align: -2px; }
+.brand .inf { width: 22px; height: 23px; margin-right: 9px; color: var(--of-paper, #f2efe9); vertical-align: -2px; }
 /* button icons */
 .btn .bi { width: 1.05em; height: 1.05em; margin-right: .5em; vertical-align: -.16em; flex: none; }
 .closer .btn.ghost.big { background: #141516; border-color: #3a3c44; }
