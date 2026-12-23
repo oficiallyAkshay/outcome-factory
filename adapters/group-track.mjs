@@ -6,7 +6,10 @@
 // background lives on in that group. A process that leaves its group (a test browser starts a session of its own)
 // still carries the job's tag in its environment, so the watcher also ends every process with that tag. Only the process that
 // made the tag sweeps it: a command that inherited it (an engine test an agent runs) ending must never end the job's agent.
+// With OF_WATCHER set (the engine sets it while the shared watcher is on, src/job-watcher.mjs), the job tells that one watcher
+// instead of starting its own. A job that cannot reach it, or loses it, starts its own watcher as before, with every group it holds.
 import { spawn, execFileSync } from 'node:child_process';
+import { createConnection } from 'node:net';
 import { readdirSync, readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 
@@ -60,16 +63,50 @@ setInterval(() => {
   if (!alive(job)) { killAll(); sweep(process.argv[3]); process.exit(); }
 }, 300);`;
 
+// The shared watcher's link: null before the first message, false once it could not be reached or was lost.
+let link = null;
+const fallbacks = new Set(); // the remote steps' own guards, started if the link is lost
+function shared() {
+  if (link === false || !process.env.OF_WATCHER) return false;
+  if (link) return link;
+  const down = () => {
+    if (link === false) return;
+    link = false;
+    tell(null);
+    for (const f of fallbacks) { try { f(); } catch {} }
+    fallbacks.clear();
+  };
+  try {
+    link = createConnection(process.env.OF_WATCHER);
+    link.on('error', down); link.on('close', down);
+    link.unref();
+    link.write(`${JSON.stringify({ op: 'job', job: process.pid, tag: made })}\n`);
+  } catch { link = false; return false; }
+  return link;
+}
+const send = msg => { const l = shared(); if (!l) return false; try { l.write(`${JSON.stringify({ job: process.pid, ...msg })}\n`); return true; } catch { return false; } };
+
 let watcher;
 const tell = line => {
+  if (line !== null && send({ op: line[0] === '+' ? 'group' : 'ungroup', pid: Number(line.slice(1)) })) return;
+  if (line === null && !groups.size) return; // the link was lost with nothing to hand over
   if (!watcher || watcher.exitCode !== null || !watcher.stdin.writable) {
     watcher = spawn(process.execPath, ['-e', WATCHER, String(process.pid), import.meta.url, ...(made ? [made] : [])], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
     watcher.on('error', () => {}); watcher.stdin.on('error', () => {});
     watcher.unref(); watcher.stdin.unref?.();
     for (const g of groups) watcher.stdin.write(`+${g}\n`);
   }
-  try { watcher.stdin.write(line); } catch {}
+  if (line !== null) { try { watcher.stdin.write(line); } catch {} }
 };
+
+// A remote step's command: the shared watcher cancels the job on the other machine first, then ends the command, once this job is
+// gone. Returns a stop for the step's own end, or null when no shared watcher takes it (the caller starts its own guard).
+// fallback: the step's own guard, started if the link is lost later.
+export function watchRemote(client, idFile, cmd, fallback) {
+  if (!send({ op: 'remote', pid: client, idFile, cmd })) return null;
+  fallbacks.add(fallback);
+  return () => { fallbacks.delete(fallback); send({ op: 'unremote', pid: client }); };
+}
 
 export function trackGroup(p) {
   if (!p.pid) return; // the spawn failed
