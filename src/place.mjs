@@ -118,10 +118,12 @@ export function onCells(db) {
 // that machine, so the guard does not hold it. full: the machine total has no slot left for this run (the planner's `over` pick),
 // so only a burst cell takes it. longestOf: the longest agent step of a ticket's job, in ms.
 // seat.far(ticket): may it go to the other machine now. seat.wanted: the tickets it gave no place that may take a burst cell.
-export function seats(db, { remote, total, held = null, longestOf = () => 0 }) {
+// caps: { local, remote }, the slots each machine may fill while heat cuts them (src/controller.mjs checkHeat); a cut on one machine
+// sends the tickets that may go to the other one there, and leaves that machine's slots as they are.
+export function seats(db, { remote, total, held = null, caps = {}, longestOf = () => 0 }) {
   if (!remote) return Object.assign((ticket, full = false) => (full ? null : 'local'), { far: () => false, wanted: 0 });
   const used = cells(db), open = !held && !(Number(db.kv(DOWN) ?? 0) > db.now());
-  const free = { remote: limitOf(db, 'remote', remote.slots) - used.remote.length, burst: freeCells(db).length, local: Math.max(0, total - remote.slots) - used.local.length };
+  const free = { remote: Math.min(limitOf(db, 'remote', remote.slots), caps.remote ?? Infinity) - used.remote.length, burst: freeCells(db).length, local: Math.min(Math.max(0, total - remote.slots), caps.local ?? Infinity) - used.local.length };
   const far = (ticket, longestMs = longestOf(ticket)) => open && farOk(db, ticket, remote, longestMs) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && !!remote.home));
   const seat = (ticket, full = false, longestMs = longestOf(ticket)) => {
     const where = !full && free.remote > 0 && far(ticket, longestMs) ? 'remote' : free.burst > 0 && burstOk(db, ticket, remote, longestMs) ? 'burst' : !full && free.local > 0 ? 'local' : null;
@@ -132,18 +134,18 @@ export function seats(db, { remote, total, held = null, longestOf = () => 0 }) {
 }
 
 // The place of one run, asked alone: seats() for a single ticket.
-export function placeRun(db, ticket, { remote, total, longestMs = 0, held = null, full = false }) {
-  return seats(db, { remote, total, held })(ticket, full, longestMs);
+export function placeRun(db, ticket, { remote, total, longestMs = 0, held = null, caps = {}, full = false }) {
+  return seats(db, { remote, total, held, caps })(ticket, full, longestMs);
 }
 
 // May a run that goes on (a waiting run's resume, an interrupted run's restart) take a local cell now? A new pick asks placeRun; a
 // resume asked only the lane plan, which counts the whole total, remote runs and local runs alike: a waiting run came back into a
 // full local side while remote cells stood free (seen: 5 local cells of 3, 2026-12-22). Yes with remote slots off, for side work, and for a run placed on the other machine (it keeps its place); otherwise
 // only while the local cells in use are under the machine total less the remote slots. Over it (the setting was lowered) nothing
-// is stopped, and nothing more goes on here until the count is back under.
-export function roomHere(db, run, { remote, total }) {
+// is stopped, and nothing more goes on here until the count is back under. localCap: the local slots heat leaves (src/controller.mjs).
+export function roomHere(db, run, { remote, total, localCap = Infinity }) {
   if (!remote || SIDE_JOBS.has(run.job) || isAway(db, run.id)) return true;
-  return cells(db).local.length < Math.max(0, total - remote.slots);
+  return cells(db).local.length < Math.min(Math.max(0, total - remote.slots), localCap);
 }
 
 // The one way a run gets to work on a cell: a new pick placed here, a waiting run's resume, an interrupted run's restart, a run whose
