@@ -200,23 +200,28 @@ async function cutFinding(c) {
 }
 
 // An agent whose ticket says no repository change says `noChange`: nothing is pushed and no pull request opens. A branch
-// that holds commits of its own is a finished build (see below).
+// that holds commits of its own is a finished build: "this run added nothing" while commits of an earlier try wait on it. The
+// answer drops noChange and the newest commit of the branch is its commit. It runs early, so every check after it judges the
+// whole branch.
+async function noChangeCommits(c) {
+  const later = pushAfter(c);
+  if (!(doneAgent(c) && c.out.noChange === true && !!later)) return GO;
+  const ticket = nowTicket(c);
+  if (await branchMoved(c.adapters, ticket, c.out, later) !== true) return GO;
+  const hub = c.adapters.githubFor?.(ticket) ?? c.adapters.github;
+  const branch = later.branch ?? c.out.branch ?? branchFor(c.ticket.id, c.adapters.agent?.branchPrefix);
+  const tip = await Promise.resolve(hub?.tip?.({ branch, cwd: later.cwd })).catch(() => null);
+  const { noChange: _n, ...kept } = c.out;
+  c.out = typeof tip === 'string' && tip ? { ...kept, commit: tip } : kept;
+  return GO;
+}
+
+// A noChange answer on a branch with no commit of its own: no pull request, as before.
 async function noChange(c) {
   const later = pushAfter(c);
   c.untouched = false;
   if (!(doneAgent(c) && c.out.noChange === true && !!later)) return GO;
-  const moved = await branchMoved(c.adapters, nowTicket(c), c.out, later);
-  if (moved === true) {
-    // "This run added nothing" while the branch holds finished commits of an earlier try: a normal finished build. The newest
-    // commit of the branch is its commit, and the checks after this one judge the whole branch.
-    const ticket = nowTicket(c), hub = c.adapters.githubFor?.(ticket) ?? c.adapters.github;
-    const branch = later.branch ?? c.out.branch ?? branchFor(c.ticket.id, c.adapters.agent?.branchPrefix);
-    const tip = await Promise.resolve(hub?.tip?.({ branch, cwd: later.cwd })).catch(() => null);
-    const { noChange: _n, ...kept } = c.out;
-    c.out = typeof tip === 'string' && tip ? { ...kept, commit: tip } : kept;
-    return GO;
-  }
-  c.untouched = moved === false;
+  c.untouched = (await branchMoved(c.adapters, nowTicket(c), c.out, later)) === false;
   const { noChange: _, ...rest } = c.out;
   c.out = rest; // set again after the output is cut to its cap
   return GO;
@@ -369,7 +374,7 @@ async function buildFindings(c) {
   return GO;
 }
 
-export const END_CHECKS = [news, proof, notMerged, noChange, seenRead, seenMac, seenBuild, readFindings, cutFinding, heldList,
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneFile,
   capOut, pickedOnce, pickPictures, askPick, buildFindings];
 

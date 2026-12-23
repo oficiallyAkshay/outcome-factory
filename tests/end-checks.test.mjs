@@ -27,7 +27,7 @@ function mk(over = {}) {
 }
 
 test('the list holds each end check once, in its order', () => {
-  assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChange', 'seenRead', 'seenMac', 'seenBuild', 'readFindings', 'cutFinding', 'heldList',
+  assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'seenRead', 'seenMac', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
     'gateFailBack', 'gateAgree', 'gateOwner', 'requiredAsk', 'requiredEnd', 'gateNoFindings', 'noFindingsNote', 'undoneBack', 'undoneFile',
     'capOut', 'pickedOnce', 'pickPictures', 'askPick', 'buildFindings']);
 });
@@ -128,7 +128,7 @@ test('cutFinding: a finding cut mid sentence goes back', async () => {
 test('noChange: an answer of no change on a branch with its own commits goes on to the push with the newest commit', async () => {
   const github = { changed: async () => true, tip: async ({ branch }) => (branch ? 'abc1234def' : null) };
   const { c } = mk({ out: { status: 'done', noChange: true, result: 'r' }, adapters: { github } });
-  assert.deepEqual(await entry('noChange')(c), GO);
+  assert.deepEqual(await entry('noChangeCommits')(c), GO);
   assert.equal('noChange' in c.out, false);
   assert.equal(c.out.commit, 'abc1234def');
   assert.equal(c.untouched, false);
@@ -146,7 +146,7 @@ test('noChange: an answer of no change on a branch with no commit of its own end
 test('noChange: the checks after it judge the commits of the earlier try (a drawn file asks for its pictures)', async () => {
   const github = { changed: async () => true, tip: async () => 'abc1234def', changedFiles: async () => ['page.html'] };
   const { c } = mk({ out: { status: 'done', noChange: true, result: 'r' }, adapters: { github } });
-  await entry('noChange')(c);
+  await entry('noChangeCommits')(c);
   await entry('seenRead')(c);
   assert.deepEqual(c.seen.ask.files, ['page.html']);
 });
