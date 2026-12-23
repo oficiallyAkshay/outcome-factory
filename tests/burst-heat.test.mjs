@@ -14,6 +14,8 @@ import { world } from './fixtures/railway-stand-in.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+// The total and the reason of the heat cap; db.heat() also names the hot machines and the slots of each (src/controller.mjs checkHeat).
+const capOf = db => db.heat() && { total: db.heat().total, reason: db.heat().reason };
 
 const remote = remoteOf({ cmd: ['runner'], slots: 1, repos: ['priv'] }), total = 3; // one remote slot, two local
 const lanes = [{ id: 'side', slots: 9 }, { id: 'rest', catchAll: true, slots: 0 }]; // a stream by label shares the machine total
@@ -45,7 +47,7 @@ test('with the burst open and the heat cap below the Settings total, 10 passes s
     assert.deepEqual(stopped(db), [], `pass ${pass} withdrew a run`);
     assert.deepEqual(places(), ['local', 'remote'], `pass ${pass}: two runs, the heat-capped total`);
   }
-  assert.deepEqual(db.heat(), { total: 2, reason: 'hot' });
+  assert.deepEqual(capOf(db), { total: 2, reason: 'hot' });
   assert.equal(started.size, 2, 'the two runs of the first pass are the only starts');
   assert.equal(db.kv(WANT), '4', 'the tickets over the cap wait for a burst cell, so a cell starts for each');
 });
@@ -70,12 +72,13 @@ test('with the burst open and the heat cap below the Settings total, a run on a 
   assert.deepEqual(places(), ['burst:svc-1', 'local', 'local', 'remote']);
   const onCell = db.runsIn('running').find(r => db.kv(`${PLACE}${r.id}`) === 'burst:svc-1');
   assert.deepEqual([...onCells(db)], [onCell.ticket]);
-  for (const cap of [2, 1, 1]) {
+  // The hot verdict is this machine's: its two local slots go to 1, and the remote slot and the cell keep their runs.
+  for (const cap of [1, 1, 1]) {
     say('hot');
     await ctl.tick();
-    assert.equal(db.heat().total, cap);
+    assert.equal(db.heat().slots.local.total, cap);
     assert.equal(db.run(onCell.id).state, 'running', `at a cap of ${cap} the run on the cell goes on`);
-    assert.equal(db.runsIn('running').length, cap + 1, `${cap} under the cap, and the one on the cell`);
+    assert.deepEqual(places(), ['burst:svc-1', 'local', 'remote'], `${cap} local under the cap, the remote slot, and the one on the cell`);
   }
   for (let pass = 0; pass < 5; pass++) await ctl.tick();
   assert.equal(db.run(onCell.id).state, 'running');
