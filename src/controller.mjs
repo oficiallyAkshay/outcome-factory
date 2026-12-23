@@ -11,7 +11,7 @@ import { statfsSync, existsSync, statSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { schedule, workingRuns, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
+import { schedule, hereFirst, workingRuns, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
 import { PLACE, HERE } from '../adapters/agent/remote.mjs';
@@ -428,10 +428,13 @@ export function createController(db, cfg) {
   // With remote slots on, a run that goes on here back into work takes a local cell only while one is free (src/place.mjs roomHere);
   // otherwise it keeps its state and goes on before any new pick, since resumes come first in a tick. `step` is the step it goes on
   // at: a run that only re-checks a wait holds no cell. The wait is logged once, and each resume says where it went.
-  const cellsOf = () => ({ remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total, localCap: caps().local });
+  // An urgent ticket that runs only here goes before a run that goes on and is not urgent (src/router.mjs hereFirst): `first` is read
+  // once at the start of each tick, and the run it keeps out leaves the local slots it needs. An equal run goes on first.
+  let hereAhead = { urgent: new Set(), count: 0 };
+  const cellsOf = (r = null) => ({ remote: adapters.agent?.remoteSlots ?? null, total: layoutOf(lanes, slots, pools).total, localCap: caps().local, reserved: r && !hereAhead.urgent.has(r.ticket) ? hereAhead.count : 0 });
   const noCell = new Set();
   function localCell(r, step) {
-    const at = cellsOf();
+    const at = cellsOf(r);
     if (!at.remote || !resumesIntoWork(db, r, step) || roomHere(db, r, at)) { noCell.delete(r.id); if (db.alarms().some(a => a.key === `nolocal:${r.id}`)) db.clearAlarm(`nolocal:${r.id}`); return true; }
     const limit = Math.min(at.localCap, Math.max(0, at.total - at.remote.slots)), used = cells(db).local.length;
     if (!noCell.has(r.id)) { noCell.add(r.id); log(`${r.id} waits for a free local cell: ${used} of ${limit} in use`); }
@@ -445,7 +448,7 @@ export function createController(db, cfg) {
   }
   // The move of a run that goes on. One that goes back into work asks goOn (src/place.mjs): it takes its cell with the move, so the
   // next run of the same pass reads it as counted.
-  const goes = (r, step, move) => (resumesIntoWork(db, r, step) ? goOn(db, r, cellsOf(), move) : move());
+  const goes = (r, step, move) => (resumesIntoWork(db, r, step) ? goOn(db, r, cellsOf(r), move) : move());
   // A run that goes back into work on a Railway cell that is gone or held by another run (adapters/agent/cells.mjs cellGone) is placed
   // again: 'remote', 'burst', 'local', or null while no place is free, and it waits. It leaves the cell only once it has a new place.
   // Any other run keeps its place: 'kept'. Seen live, 2026-12-22: two running builds placed on one removed cell, one cell with two.
@@ -735,6 +738,12 @@ export function createController(db, cfg) {
     lastWall = wall; lastMono = m;
     const grace = wall < graceUntil;
     let started = 0;
+    // Read once for the whole tick, before any resume: the urgent tickets that run only here and would take a free local slot.
+    try {
+      const L = layoutOf(lanes, slots, pools), far0 = adapters.agent?.remoteSlots ?? null;
+      const held0 = far0?.guard && farMeter ? remoteHold(farMeter, far0.guard, db.now()) : null;
+      hereAhead = hereFirst(db, { ...heated(L), seat: seats(db, { remote: far0, total: L.total, held: held0, caps: caps(), longestOf: t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs) }) }, { held: new Set() });
+    } catch (e) { hereAhead = { urgent: new Set(), count: 0 }; log(`urgent local tickets not read: ${e.message ?? e}`); }
     // No resume while the disk is short: a job that died on a full disk would only die again.
     const resumeRoom = roomOnDisk();
     if (resumeRoom) log(`${resumeRoom}, no resumes`);
@@ -821,7 +830,7 @@ export function createController(db, cfg) {
       if (again === 'kept' && !localCell(r, held)) continue;
       // A run that re-checks a wait keeps its stage; one sent back to a step has none to keep, so its ticket runs from this move.
       const move = () => db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: !!held });
-      if (!(again === 'kept' ? goes(r, held, move) : goOn(db, r, cellsOf(), move, again !== 'local'))) continue;
+      if (!(again === 'kept' ? goes(r, held, move) : goOn(db, r, cellsOf(r), move, again !== 'local'))) continue;
       if (again === 'remote') db.kv(`${PLACE}${r.id}`, 'remote');
       if (again === 'burst') takeCell(db, r.id);
       saidResume(r, 'waiting');
