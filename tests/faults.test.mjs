@@ -185,3 +185,14 @@ test('a step that started the limit many times and is done is no loop: the run m
   await faults.watch(view('running'), { lanes: LANES, slots: 0, paused: true });
   assert.deepEqual(events().map(e => e.properties.kind), ['loop'], 'the same count on an open step is a loop');
 });
+
+test('an uncaught report names the class and the Node code of the error from fixed lists, never its message', async () => {
+  const { faults, events } = launch();
+  const e = Object.assign(ours('src/api.mjs', 135, 'send'), { name: 'Error', code: 'ERR_STREAM_WRITE_AFTER_END' });
+  await faults.uncaught(e);
+  await faults.uncaught(Object.assign(ours('src/api.mjs', 136, 'send'), { name: 'WeirdError', code: 'E_PRIVATE' }));
+  await faults.uncaught(ours('src/api.mjs', 137, 'send'));
+  const got = events().map(x => [x.properties.error_name, x.properties.error_code]);
+  assert.deepEqual(got, [['error', 'err_stream_write_after_end'], ['other', 'other'], ['error', undefined]]);
+  assert.ok(!JSON.stringify(events()).includes(MESSAGE));
+});
