@@ -1,0 +1,1 @@
+The config alarm now waits before it rises. A reload that is refused, for example because a writer has saved only half of the file, raises `engine:config` only when the refusal lasts 30 seconds. A file mended inside that time leaves no alarm, so the alarm no longer rises and clears again by itself.
