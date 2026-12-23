@@ -212,3 +212,34 @@ test('a file\'s text is read on the branch, and a file the branch lacks reads as
   assert.equal(await g.fileAt({ branch: 'of/T-2', path: 'Reader.swift' }), READER);
   assert.equal(await g.fileAt({ branch: 'of/T-2', path: 'Gone.swift' }), null);
 });
+
+// The run record of a stopped build: sent back for pictures, it answered that nothing seen changes; then its checks failed, and the
+// fix round ended done without that answer again. The send-back was used up, so the run stopped blocked.
+test('a redo of a build that said nothing seen changes keeps that answer and goes on to push', async () => {
+  const runbook = { id: 'build', steps: [...BUILD.steps, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'make' }] };
+  let ci = 0;
+  const waits = { c: () => { if (++ci === 1) throw Object.assign(new Error('checks failed on pull request 7: stored keys'), { checksFailed: true, kind: 'checks-failed', pr: 7 }); return true; } };
+  const { db, adapters, calls, bodies } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', seen: false, seenWhy: 'The file only loads saved rows.' }, { status: 'done', result: 'Fixed the stored keys test.' }], { files: ['web/load.js'] });
+  const go = () => runJob(db, { run: 'ABC-1#1', runbook, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code, waits });
+  assert.equal((await go()).redo, 'make', 'CI fails and the build gets a fix round');
+  const res = await go();
+  assert.equal(res.state, 'done', res.error);
+  assert.equal(calls(), 3, 'the redo is not sent back again');
+  assert.equal(db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('seen-build:')).length, 1);
+  assert.equal(db.openQuestion('ABC-1'), null, 'no question for the owner');
+  assert.equal(bodies.length, 2);
+});
+
+test('a redo that changes a new app file after the earlier answer is asked about it', async () => {
+  const runbook = { id: 'build', steps: [...BUILD.steps, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'make' }] };
+  let ci = 0, files = ['web/load.js'];
+  const waits = { c: () => { if (++ci === 1) { files = ['web/load.js', 'web/count.js']; throw Object.assign(new Error('checks failed on pull request 7: x'), { checksFailed: true, kind: 'checks-failed', pr: 7 }); } return true; } };
+  const { db, adapters, calls } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', seen: false, seenWhy: 'The file only loads saved rows.' }, { status: 'done', result: 'Fixed.' }]);
+  adapters.githubFor = () => ({ changed: async () => true, changedFiles: async () => files, push: async () => 'pushed', openPr: async () => 'https://github.com/o/r/pull/7' });
+  const go = () => runJob(db, { run: 'ABC-1#1', runbook, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code, waits });
+  assert.equal((await go()).redo, 'make');
+  const res = await go();
+  assert.equal(res.state, 'failed');
+  assert.match(res.error, /^blocked: the build changes something the owner sees/);
+  assert.equal(calls(), 3);
+});

@@ -32,13 +32,14 @@ export function seenFiles(files, read = () => null) {
 // Does the build show its screens, and which files make it ask? `files`: the paths its branch changes (null when they cannot be
 // read). A build that says "seen": true always shows them. "seen": false with a line of reason in "seenWhy" is taken when no
 // changed file draws, and the reason is kept on the ticket (`why`); it is refused when one draws.
+// A decline taken names the files it answers for (`files`).
 const whyOf = out => (out?.seen === false ? String(out.seenWhy ?? '').replace(/\s+/g, ' ').trim() : '');
 export function seenAsk(out, files, read) {
   const { draws, maybe } = seenFiles(files, read), why = whyOf(out);
   if (out?.seen === true) return { ask: true, files: [...draws, ...maybe] };
   if (draws.length) return { ask: true, files: draws, refused: out?.seen === false };
   if (maybe.length && !why) return { ask: true, files: maybe, mayDecline: true };
-  return { ask: false, why: maybe.length ? why : '' };
+  return { ask: false, why: maybe.length ? why : '', ...(maybe.length && why ? { files: maybe } : {}) };
 }
 export const seenChange = (out, files, read) => seenAsk(out, files, read).ask;
 
