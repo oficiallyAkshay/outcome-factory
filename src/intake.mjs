@@ -68,7 +68,7 @@ export function serial(onError = () => {}) {
 }
 
 // The engine alarm pair and its recovery count live in a leaf, so an adapter can raise one (src/engine-alarm.mjs).
-export { fault, healed, RECUR } from './engine-alarm.mjs';
+export { fault, faultSoon, healed, RECUR } from './engine-alarm.mjs';
 import { fault, healed, RECUR, RECOVER, recoveries } from './engine-alarm.mjs';
 
 // Run once per tick, where the tracker is at hand. Returns the ids of the fix tickets it filed.
