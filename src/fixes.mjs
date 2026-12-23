@@ -46,6 +46,7 @@ export const FIXES = {
     line: f => f.l.line,
     causes: f => [`proofwhy:open:${f.outcome}:${lineId(f.l)}`],
     key: f => `proofwhy:${f.outcome}:${lineId(f.l)}:${f.run}`,
+    repo: f => f.repo ?? null,
     title: f => f.title,
     body: f => f.body,
   },
