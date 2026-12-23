@@ -507,7 +507,8 @@ function waitWhy(db, t) {
     }
     if (u?.kind === 'time') {
       if (o.kind === 'retry') return `runs its step again after a fault with no cause found (try ${o.retry}): ${words}`;
-      if (o.kind === 'transient') return `waits out a fault, then tries again: ${words}`;
+      // A fault that sends the step on at once (its retry time has come) waits for a cell, not for the fault (live, 2026-12-22).
+      if (o.kind === 'transient') return u.at <= db.now() ? `tries again when a cell is free: ${words}` : `waits out a fault, then tries again: ${words}`;
       if (o.failure) return `runs its step again at ${clockOf(u.at)} after a failure: ${words}`;
       if (o.look) return `looks again at ${clockOf(u.at)} at what still runs${o.look.reason ? `: ${o.look.reason.slice(0, 120)}` : ''}`;
       return `waits until ${clockOf(u.at)} at step ${step.id}`;

@@ -395,14 +395,17 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               // job for 24 hours, so every later try there failed alike and the step failed with its tries used up while the machine
               // was out (live, 2026-12-22). The next try runs on this machine, at once and with no try charged; the ticket's later
               // runs may go there again. The failure still counts in the row that holds the machine (farFailed).
+              // The card shows the first 120 characters: the job runner's own reason comes right after where the step goes (live,
+              // 2026-12-22: the engine's words alone filled them, and no card said what the job runner gave).
               if (e?.settled && !stopped) {
                 const n = (lost?.n ?? 0) + 1;
                 db.kv(noAnswer, JSON.stringify({ n, job: e.jobId ?? null }));
                 e.retryAt = db.now();
+                const why = e.reason ?? e.message;
                 if (n >= NO_ANSWERS) {
                   stayHere(db, runId);
-                  e.message = `the other machine gave no answer ${n} times, so the next try runs here: ${e.message}`;
-                } else e.message = `the other machine gave no answer: the next try asks whether the job is still there and, if it is not, sends the step again as a new request: ${e.message}`;
+                  e.message = `the other machine gave no answer ${n} times, so the next try runs here: ${why}`;
+                } else e.message = `the other machine gave no answer, so the next try asks if its job is still there: ${why}`;
               }
               if (stopped) cellStopped(db, runId, 'its job was stopped here and may still run there');
               throw e;
