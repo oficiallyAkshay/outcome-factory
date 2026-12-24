@@ -90,8 +90,9 @@ export function createFaults({ send = sendEvent, sendOpts = {}, home = engineHom
         if (looped) { recordWatched(db, 'loop', { run: r, step: looped, why: looped.why }); out.push(report('loop', codePlace(new Error().stack), { step: { ...openStep(db, r, [looped]), why: looped.why } })); }
         const last = Math.max(r.started ?? 0, r.act_at ?? 0, ...steps.map(s => s.at ?? 0));
         if (r.state === 'running' && t - last > thresholds.stuck.minutes * 60_000) {
-          const open = openStep(db, r, steps);
-          recordWatched(db, 'stuck', { run: r, step: { ...open, attempts: steps.find(s => s.id === open.id)?.attempts } });
+          // A run with no open step is stuck on the step it last touched: the record names a step, never none.
+          const open = openStep(db, r, steps), at = open.id ? open : { id: [...steps].sort((a, b) => (a.at ?? 0) - (b.at ?? 0)).at(-1)?.id };
+          recordWatched(db, 'stuck', { run: r, step: { ...at, attempts: steps.find(s => s.id === at.id)?.attempts } });
           out.push(report('stuck', codePlace(new Error().stack), { step: { ...open, idleMinutes: (t - last) / 60_000 } }));
         }
       }

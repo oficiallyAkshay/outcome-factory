@@ -138,7 +138,13 @@ export async function fileFix(db, { ticket, run, sid, error, found, failed }, ad
   const at = db.ticket(home), fallback = at && !ended(at) ? home : null, under = own ?? fallback;
   if (!under) return null;
   const rec = recordOf(db, run, sid);
-  const { id: fix } = await writeFix(db, adapters, found.kind === 'unfinished' ? 'unfinished' : 'engine', { ticket, run, sid, error, found, failed, into, under, line: own && own !== ticket ? broke.line ?? null : null, fault: faultOf(error), record: rec?.body ?? null });
+  let fix;
+  try { ({ id: fix } = await writeFix(db, adapters, found.kind === 'unfinished' ? 'unfinished' : 'engine', { ticket, run, sid, error, found, failed, into, under, line: own && own !== ticket ? broke.line ?? null : null, fault: faultOf(error), record: rec?.body ?? null })); } catch (err) {
+    if (!err?.noRecord) throw err;
+    // A record that is missing or untyped is refused, never filed: one alarm says so, and the step asks the owner as it did before any fix.
+    db.alarm({ key: 'fault-record', ticket, text: `no fix ticket filed for ${ticket} step ${sid}: ${String(err?.message ?? err).slice(0, 300)}` });
+    return null;
+  }
   if (rec && fix) db.patchEntry(rec.key, { fix }); // the record keeps the id of the fix it filed or joined
   if (inNoStream(db, rules.lanes, db.ticket(fix))) {
     db.addEntry({ ticket, kind: 'finding', key: `fix-no-stream:${ticket}:${fix}`, body: { error: `${fix} is filed under ${under}, which no work stream runs, so ${ticket} would wait for it for ever` } });

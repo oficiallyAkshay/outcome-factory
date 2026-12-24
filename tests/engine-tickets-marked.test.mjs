@@ -59,7 +59,7 @@ test('each fix kind, a revert, a workflow filing and an alarm fix carry the mark
   // A proof fix names its line; the engine-fault fix names none and takes the outcome's first line not met.
   const proof = await writeFix(db, adapters, 'proof', { outcome: 'G', l: { line: 2, text: 'Second thing holds' }, run: 'G#proof-1', title: 'Fix: Second thing holds', body: 'The check is red.\n\nDone when:\n- It holds' });
   assert.equal(marked(db, proof.id).line, 2);
-  const eng = await writeFix(db, adapters, 'engine', { ticket: 'X-1', run: 'X-1#1', sid: 'build', error: 'boom', found: { kind: 'loop', cause: 'a loop' }, into: { under: 'G', repo: 'r' }, under: 'G', fault: 'loop' });
+  const eng = await writeFix(db, adapters, 'engine', { ticket: 'X-1', run: 'X-1#1', sid: 'build', error: 'boom', found: { kind: 'loop', cause: 'a loop' }, into: { under: 'G', repo: 'r' }, under: 'G', fault: 'loop', record: { code: 'loop', step: 'build', lastRun: { run: 'X-1#1', try: 1 }, noPlace: 'send-back' } });
   assert.equal(marked(db, eng.id).line, 1);
   // A revert of a fix keeps the fix's line.
   db.startRun({ id: `${proof.id}#1`, ticket: proof.id, job: 'build', lane: 'l', owner: 'test' });

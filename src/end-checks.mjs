@@ -291,7 +291,7 @@ function requiredEnd(c) {
     c.required = false;
   }
   if (c.required && !c.found.length && !declaresNoFindings(c.out))
-    return fail(fatal(`the audit ended with no question for the owner: its result has no "findings" field (a list, empty when nothing is found). Start of the result: ${String(c.out?.result ?? '').slice(0, 300)}`, { faultCause: 'audit-no-findings' }));
+    return fail(fatal(`the audit ended with no question for the owner: its result has no "findings" field (a list, empty when nothing is found). Start of the result: ${String(c.out?.result ?? '').slice(0, 300)}`, { faultCause: 'audit-no-findings', notThrown: true }));
   return GO;
 }
 
@@ -347,7 +347,7 @@ async function filePlan(c) {
   if (!doneAgent(c) || c.out.filing === undefined) return GO;
   const { filing: plan, ...rest } = c.out, self = nowTicket(c);
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return back(`filing-shape:${c.at}`, FILING_FAULT('"filing" is not a plan object'), { otherwise: fatal('the filing plan is not an object', { shape: true }) });
-  if (typeof c.adapters.door !== 'function') return fail(fatal('the build gave a filing plan, and this engine has no ticket door to file it', { faultCause: 'no-filing-door' }));
+  if (typeof c.adapters.door !== 'function') return fail(fatal('the build gave a filing plan, and this engine has no ticket door to file it', { faultCause: 'no-filing-door', notThrown: true }));
   const own = { ...plan, key: `${self.id}:${c.run}:${planKey(plan)}` };
   if (!plan.into && plan.outcome && typeof plan.outcome === 'object' && !plan.outcome.parent && roundOf(c.db, self.id)) own.outcome = { ...plan.outcome, parent: self.id };
   const kept = `build-filing:${own.key}`, before = c.db.kv(kept);

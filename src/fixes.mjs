@@ -10,7 +10,7 @@ import { fileChild, repoKeyOf } from './child.mjs';
 import { OWED_INTENT, withKey } from './stage.mjs';
 import { ended as done } from './board-facts.mjs';
 import { lockOf } from './proof-typed.mjs';
-import { sameFault, evidenceLines } from './fault-record.mjs';
+import { sameFault, evidenceLines, untypedRecord } from './fault-record.mjs';
 import { scrub } from './secrets.mjs';
 
 const lineId = l => l.key ?? `#${l.line}`;
@@ -26,8 +26,13 @@ export const rawBelow = (text, reports) => [text, '', 'Raw reports:', ...reports
 // The line a fix filed with the cause unknown adds to its Done when: the error gets its own code (src/fault-codes.json).
 export const UNKNOWN_DONE = 'The error behind this ticket has its own cause code in src/fault-codes.json, with a test that raises it.';
 
-// The record of a fault the engine could not write (or has not yet): what the facts of the fix hold.
-const synthetic = f => ({ code: f.found?.kind, step: f.sid, ...(f.run && f.sid ? { lastRun: { run: f.run, try: 0 } } : {}) });
+// The typed record a fault fix ticket is built from: refused, never filed, when it is missing or lacks a cause code, step and last
+// run, place or reason for none, or (a failed check) the check name and log lines.
+export function faultRecord(f) {
+  if (!f.record) throw Object.assign(new Error(`no fault record for ${f.ticket} step ${f.sid}: a fix ticket is never filed without one`), { noRecord: true });
+  if (untypedRecord(f.record)) throw Object.assign(new Error(`the fault record for ${f.ticket} step ${f.sid} lacks a cause code, step, last run, place or reason for none, or check name and log lines: a fix ticket is never filed from it`), { noRecord: true });
+  return f.record;
+}
 const DAY = 24 * 3_600_000;
 // The engine's own repository: the config's `filing.alarms.repo`, else the one repository whose GitHub name is `outcome-factory`.
 export const engineRepo = (adapters, into) => into?.repo ?? repoKeyOf('outcome-factory', adapters?.repoInfo) ?? null;
@@ -39,7 +44,7 @@ function lineRepo(db, outcome, line) {
 
 // The open fix of the same fault under this outcome, or null. A fix found gets the new evidence as one comment, at most once a day.
 async function joinFault(db, adapters, f) {
-  const now = f.record ?? synthetic(f);
+  const now = faultRecord(f);
   let id = null;
   for (const r of db.keyed('fault:')) {
     const fix = r.kind === 'fault' && r.body?.fix;
@@ -51,7 +56,7 @@ async function joinFault(db, adapters, f) {
   const last = Number(db.kv(`faultnote:${id}`) ?? 0);
   if (adapters.tracker?.comment && db.now() - last >= DAY) {
     db.kv(`faultnote:${id}`, String(db.now()));
-    try { await adapters.tracker.comment(id, scrub(['The same fault again.', evidenceLines(f.record ?? synthetic(f)).join('\n'), `Error: ${String(f.error ?? '').slice(0, 1000)}`].join('\n\n')), `faultjoin:${id}:${Math.floor(db.now() / DAY)}`); } catch { /* the join stands without the comment */ }
+    try { await adapters.tracker.comment(id, scrub(['The same fault again.', evidenceLines(now).join('\n'), `Error: ${String(f.error ?? '').slice(0, 1000)}`].join('\n\n')), `faultjoin:${id}:${Math.floor(db.now() / DAY)}`); } catch { /* the join stands without the comment */ }
   }
   return id;
 }
@@ -71,7 +76,7 @@ export const FIXES = {
     repo: f => f.into?.repo ?? null,
     title: f => `Fix the engine fault that stopped ${f.ticket}: ${f.found.kind}`,
     body: f => scrub([`The engine diagnosed a breaking step of ${f.ticket} (run ${f.run}, step ${f.sid}) from its run record.`,
-      `Cause: ${f.found.cause}`, evidenceLines(f.record ?? synthetic(f)).join('\n'), `Error: ${String(f.error ?? '').slice(0, 1000)}`,
+      `Cause: ${f.found.cause}`, evidenceLines(faultRecord(f)).join('\n'), `Error: ${String(f.error ?? '').slice(0, 1000)}`,
       `${f.ticket} waits on this ticket and runs again once it is done.`,
       `Done when:\n- A test replays this run record, and the run ends without this fault and without a question to the owner.${f.found.kind === 'unknown' ? `\n- ${UNKNOWN_DONE}` : ''}`].join('\n\n')),
   },
@@ -86,6 +91,7 @@ export const FIXES = {
     repo: f => f.into?.repo ?? null,
     title: f => `Unblock ${f.ticket}: its step could not finish`,
     body: f => [`The agent could not finish a step of ${f.ticket} (run ${f.run}, step ${f.sid}) on any of its tries.`,
+      evidenceLines(faultRecord(f)).join('\n'),
       `Reason: ${String(f.failed?.reason ?? f.error ?? 'none given').slice(0, 1000)}`, `What it tried: ${String(f.failed?.tried ?? 'it did not say').slice(0, 1000)}`, `What it suggested: ${String(f.failed?.suggestion ?? 'nothing').slice(0, 1000)}`,
       `${f.ticket} waits on this ticket and runs again once it is done.`,
       'Done when:\n- The step of the ticket above can finish, and a test shows the cause is gone.'].join('\n\n'),
