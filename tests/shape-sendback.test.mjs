@@ -53,7 +53,7 @@ test('a send-back mixed with other news (an owner answer, a changed ticket) star
   assert.equal(calls[0].resume, undefined);
 });
 
-test('a repeat of a refused answer asks on its own ticket, never joins another ticket\'s question', async () => {
+test('a repeat of a refused answer holds on its own ticket, never joins another ticket\'s question', async () => {
   const db = open(':memory:');
   const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/r.md' }] };
   const agent = { run: async () => { throw bare('s1'); } };
@@ -65,7 +65,8 @@ test('a repeat of a refused answer asks on its own ticket, never joins another t
   }
   assert.equal(res[1].state, 'waiting');
   assert.equal(res[1].joins, undefined, JSON.stringify(res[1]));
-  assert.ok(db.openQuestion('B'), 'B has its own question');
+  assert.equal(db.openQuestion('B'), null, 'a failure of no owner class asks no one');
+  assert.ok(db.alarms().some(a => a.key.startsWith('engine:stuck:B:')), 'B holds on its own alarm');
 });
 
 test('the CLI resumes the named session with only the send-back, and starts fresh when that session is gone', async () => {

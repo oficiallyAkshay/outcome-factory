@@ -17,9 +17,9 @@ import { checkPlan } from '../src/filing-door.mjs';
 import { draftProblems } from '../scripts/check-filing.mjs';
 import { shapeFaults } from '../src/watch.mjs';
 
-const MERGED = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 12 }, readOn: 'anywhere' };
+const MERGED = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 12, select: 'field:count' }, readOn: 'anywhere' };
 const FREE = { target: { comparison: '>=', number: 10, unit: 'percent' }, window: { count: 1, unit: 'days', reason: 'a nightly job fills the disk' },
-  trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'command', command: 'df -h /', read: 'free percent' }, readOn: 'dev Mac' };
+  trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'command', command: 'df -h /', read: 'free percent', select: 'number' }, readOn: 'dev Mac' };
 const machines = ['dev Mac'];
 
 async function serve(db, opts) {
@@ -66,7 +66,7 @@ test('each refusal names its fault: a missing field, an unfilled source, an unkn
   const { trigger: _t, ...noTrigger } = MERGED;
   const cases = [
     [noTrigger, /trigger: missing/],
-    [{ ...MERGED, source: { type: 'pull-request', repo: 'web' } }, /source\.number: missing/],
+    [{ ...MERGED, source: { type: 'pull-request', repo: 'web', select: 'field:count' } }, /source\.number: missing/],
     [{ ...FREE, readOn: 'production Mac' }, /readOn: "production Mac" is not a machine of the engine's settings: dev Mac/],
     [{ ...FREE, window: { count: 1, unit: 'days' } }, /window\.reason: missing: a window always gives its reason/],
   ];
@@ -116,7 +116,7 @@ test('the one prompt text asks for a live limit as a command proof read every 10
   const clock = JSON.parse(/(\{"type":"clock"[^}]*\})/.exec(rule)[1]);
   assert.ok(clock.unit === 'minutes' && clock.every <= 10, 'its clock is every 10 minutes or faster');
   const proof = { target: { comparison: '>=', number: 10, unit: 'percent' }, window: { count: 1, unit: 'days', reason: 'free disk must keep holding' }, trigger: clock,
-    source: { type: 'command', command: 'free-disk-percent', read: 'the number' }, readOn: 'engine Mac' };
+    source: { type: 'command', command: 'free-disk-percent', read: 'the number', select: 'number' }, readOn: 'engine Mac' };
   assert.deepEqual(proofFaults(proof, { machines: ['engine Mac', ...machines] }), [], 'such a proof is valid');
   assert.ok(byCode(proof), 'and the proof check reads it by code, with no model');
 });
@@ -131,7 +131,7 @@ test('an outcome a review files gets its typed proofs on its lines through the o
 
 test('a proof may say in words what it counts: at most 120 characters, and no edit of its bar', () => {
   const p = { target: { comparison: '=', number: 0, unit: 'count' }, window: null, trigger: { type: 'clock', every: 6, unit: 'hours' },
-    source: { type: 'board-query', query: 'sent' }, readOn: 'anywhere' };
+    source: { type: 'board-query', query: 'sent', select: 'field:count' }, readOn: 'anywhere' };
   assert.deepEqual(proofFaults({ ...p, measure: 'messages sent without your approval' }), []);
   for (const measure of ['', 'x'.repeat(121), 3]) assert.deepEqual(proofFaults({ ...p, measure }).map(f => f.field), ['measure']);
   assert.deepEqual(proofChanges(p, { ...p, measure: 'messages' }), []);
