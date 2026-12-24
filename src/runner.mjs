@@ -117,6 +117,8 @@ export function bundleOf(runbooks, job) {
 
 // A call that never settles must not hold its lane slot for ever (the heartbeat keeps its claim alive): past `limit` ms
 // it fails with an error of `kind` (transient: the step waits and tries again). No limit (0 or none) leaves the call as it is.
+// A step's time limit cuts the run's work: one `stopped` entry (db.cutRun). Never throws: it runs in a timer.
+const cutByLimit = (db, run) => { try { db.cutRun(run, 'step-limit'); } catch { /* the entry is a count, never a reason to fail */ } };
 export async function withDeadline(call, limit, what, onLate, kind = 'transient') {
   if (!(limit > 0)) return call();
   limit = Math.min(limit, 2 ** 31 - 1); // a larger timer delay fires after 1 ms
@@ -285,7 +287,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // fails after its own `timeout` or the policy's step timeout. A step with a command has its own kill at
           // that time, so this runs a little later.
           const limit = step.timeout ? step.timeout * 1000 : policy.stepTimeout;
-          out = await withDeadline(() => fn(ctx), limit > 0 ? limit + (step.command ? Math.min(limit, 10_000) : 0) : 0, `step ${step.id}`, undefined, 'fatal');
+          out = await withDeadline(() => fn(ctx), limit > 0 ? limit + (step.command ? Math.min(limit, 10_000) : 0) : 0, `step ${step.id}`, () => cutByLimit(db, run), 'fatal');
         } else if (step.kind === 'agent') {
           if (!adapters.agent) throw new Error('no agent adapter');
           // Ticket text that changed since the run's last agent step is read again: this step gets the new text and a
@@ -319,7 +321,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const baseAt = await Promise.resolve(hub?.baseHead?.()).catch(() => null);
           let threw = null;
           since = db.entrySeq();
-          try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket: live, run, outputs, instructions, resume, follows, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) + farGrace : 0, `agent step ${step.id}`, () => stop.abort()); }
+          try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket: live, run, outputs, instructions, resume, follows, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) + farGrace : 0, `agent step ${step.id}`, () => { cutByLimit(db, run); stop.abort(); }); }
           catch (err) { threw = err; }
           const baseNow = baseAt ? await Promise.resolve(hub.baseHead()).catch(() => baseAt) : baseAt;
           const own = baseNow !== baseAt && hub?.directPaths?.length ? await Promise.resolve(dirOf().then(d => d && hub.ownCommits?.(d, baseAt))).catch(() => []) ?? [] : [];
