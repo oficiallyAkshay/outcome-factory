@@ -3038,6 +3038,14 @@
                       "type": "string",
                       "description": "Set with burstHeldUntil: why no Railway call goes, and when the next one goes."
                     },
+                    "burstNoRoomUntil": {
+                      "type": "integer",
+                      "description": "With a burst block, set only while every Claude login of the Railway cells is near its limit: the time (ms) when the hold ends. No cell starts and no job goes to Railway before it."
+                    },
+                    "burstNoRoomReason": {
+                      "type": "string",
+                      "description": "Set with burstNoRoomUntil: why the Railway cells are on hold, and when the hold ends."
+                    },
                     "burstCells": {
                       "type": "array",
                       "description": "With a burst block only: the burst cells (Railway instances) that are up or starting, each with its run, or null when it is free.",
