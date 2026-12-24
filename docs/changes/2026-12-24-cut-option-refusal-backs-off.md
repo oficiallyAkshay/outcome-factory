@@ -1,0 +1,1 @@
+A proof command that an older engine copy refuses for an unknown option now backs off as a machine cause even when the refusal text is cut at its start. Before, such a proof was counted as an unknown fault and filed twice as a fix ticket; now it waits for the engine update and is read again at once when the cause clears.
