@@ -85,12 +85,15 @@ export async function readMain(ctx, ev) {
   // A finished run of the culprit workflow reads no main: it brings the answer for the failed commit the record holds.
   if (p.name === 'culprit') {
     const s = load(db, hub.slug);
-    if (await writeAnswer(ctx, s).catch(() => false)) save(db, hub.slug, s);
+    if (await clearIfNoRepeat(ctx, s).catch(() => false) || await writeAnswer(ctx, s).catch(() => false)) save(db, hub.slug, s);
     return;
   }
+  const s = load(db, hub.slug), now = (ctx.now ?? Date.now)();
+  hub.setCleared?.(s.cleared);
   const res = await hub.mainRun();
   if (!res || (p.sha && p.sha !== res.sha)) return;
-  const s = load(db, hub.slug), now = (ctx.now ?? Date.now)();
+  // A failed run of a cleared commit that is newer than the one cleared removes the mark: main is read as failed again.
+  if (s.cleared && !PASSED.has(res.conclusion) && res.sha === s.cleared.sha) { s.cleared = null; hub.setCleared?.(null); }
   if (PASSED.has(res.conclusion)) {
     const reran = s.rerun?.sha === res.sha;
     if (reran) {
@@ -130,6 +133,7 @@ export async function readMain(ctx, ev) {
   const seen = res.run ? await hub.runFailures(res.run) : { tests: [], log: '' };
   if (!s.red) { s.red = true; s.since = now; await ctx.disarm?.(hub.slug); }
   s.sha = res.sha;
+  s.failId = res.id ?? null;
   s.last = key;
   if (seen.tests.length) s.tests = seen.tests;
   if (!second && res.run) {
@@ -157,16 +161,19 @@ export async function lookMain(ctx) {
   if (!(await checksOf(hub)).length) return null;
   if (!ctx.first && now - Number(db.kv(key) ?? 0) < LOOK_GAP_MS) return null;
   db.kv(key, String(now));
+  const s = load(db, hub.slug);
+  hub.setCleared?.(s.cleared);
   const res = await hub.mainRun();
   if (!res || PASSED.has(res.conclusion)) return null;
-  const s = load(db, hub.slug);
+  if (s.cleared && res.sha === s.cleared.sha) { s.cleared = null; hub.setCleared?.(null); }
   if (!s.red) { s.red = true; s.since = now; await ctx.disarm?.(hub.slug); }
   s.sha = res.sha;
+  s.failId = res.id ?? null;
   if (!openRepair(db, s, ctx.repoKey)) {
     const seen = res.run ? await hub.runFailures(res.run) : { tests: [], log: '' };
     s.tests = seen.tests;
     await fileRepair(ctx, s, { sha: res.sha, url: res.url, tests: seen.tests, log: seen.log, lead: 'The required check was already failing on main when the engine first looked.' });
-  } else await writeAnswer(ctx, s).catch(() => false); // a look also brings an answer no event told about
+  } else if (!(await clearIfNoRepeat(ctx, s).catch(() => false))) await writeAnswer(ctx, s).catch(() => false); // a look also brings an answer no event told about
   save(db, hub.slug, s);
   return s.ticket;
 }
@@ -225,6 +232,36 @@ async function fileRepairText(ctx, s, info) {
 }
 
 // ---- the culprit answer ----
+// The answer "did not repeat" for the commit main is held on ends the hold as a pass does: the commit is recorded as cleared (the hub then
+// reads its failed runs up to the one seen as passed), merges arm again, its failing tests count as flaky, the pull requests that failed only
+// on them are brought up, and the repair ticket closes with the link to the culprit run (a started build keeps it only with an open pull
+// request). An answer for another commit, or one read twice, changes nothing. A release still needs a passed gate. True when it cleared.
+async function clearIfNoRepeat(ctx, s) {
+  const { db, hub } = ctx;
+  if (!s.red || !s.sha || s.cleared?.sha === s.sha || !hub.culpritAnswer) return false;
+  const a = await hub.culpritAnswer(s.sha);
+  if (!a || a.none || a.failed !== s.sha || a.culprit !== 'did not repeat') return false;
+  const now = (ctx.now ?? Date.now)();
+  s.cleared = { sha: s.sha, id: s.failId ?? null, url: a.url };
+  hub.setCleared?.(s.cleared);
+  const url = s.rerun?.url ?? a.url;
+  for (const test of (s.tests ?? []).length ? s.tests : ['(no test named)']) s.flaky.push({ test, at: now, url: a.url ?? url });
+  s.flaky = s.flaky.filter(f => now - f.at <= FLAKY.days * 86_400_000);
+  const counts = {};
+  for (const f of s.flaky) counts[f.test] = (counts[f.test] ?? 0) + 1;
+  const often = Object.keys(counts).filter(t => counts[t] >= FLAKY.count);
+  const tests = s.tests ?? [], sha = s.sha;
+  s.red = false; s.since = null; s.sha = null; s.rerun = null; s.last = null; s.tests = [];
+  if (often.length) {
+    const links = s.flaky.filter(f => often.includes(f.test)).map(f => `- ${f.test}: ${f.url}`);
+    await fileRepair(ctx, s, { sha, url: a.url, tests: often, log: '', lead: `These tests failed on main and passed on a rerun ${FLAKY.count} times in ${FLAKY.days} days:\n${links.join('\n')}` }).catch(() => {});
+    s.flaky = s.flaky.filter(f => !often.includes(f.test));
+  }
+  await closeRepair(ctx, s, { sha }, `The failure did not repeat: the failed check passed when run again on the failed commit. Culprit run: ${a.url}`, { builtStays: false });
+  await bringUp(ctx, tests);
+  return true;
+}
+
 const ANSWER_LEAD = /^(Broken by:|The failure did not repeat:|The culprit run gave no answer:)/;
 
 // The first paragraph an answer gives, and the key that tells one answer from another (the same key is written once).

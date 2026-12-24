@@ -69,3 +69,12 @@ export function clearStuckAlarms(db) {
     if (!t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage) || lastPass(db, a.ticket, sid) > (a.first ?? 0)) db.clearAlarm(a.key);
   }
 }
+
+// A merge-stuck alarm belongs to a ticket whose pull request waits. When the ticket ends (Done, closed or cancelled, by any path,
+// not only the merge wait seeing the merge), the alarm is out of date and goes by itself.
+export function clearEndedMergeAlarms(db) {
+  for (const a of db.alarms().filter(x => x.key.startsWith('merge-stuck:'))) {
+    const id = a.ticket ?? a.key.slice('merge-stuck:'.length), t = db.ticket(id);
+    if (!t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage)) db.clearAlarm(a.key);
+  }
+}
