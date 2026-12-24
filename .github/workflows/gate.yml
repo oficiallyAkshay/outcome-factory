@@ -10,7 +10,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # Which test legs run (scripts/gate-legs.mjs): Linux in five shards on each Node version; macOS, in three, on a pull request only when it
-  # changes a file that reads the platform, the gate or the package, and on every push to main.
+  # changes a file that reads the platform, the gate or the package, and on every push to main. A pull request that changes tests and gets
+  # no macOS legs gets one that runs only those test files.
   scope:
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -30,7 +31,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.scope.outputs.legs) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.limit || 15 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -38,8 +39,9 @@ jobs:
       # npm test, in this leg's shard: the files share one Node process, except tests/isolated.txt. The run leaves one core free
       # of test files: with a file on every core a tick budget measured in wall time failed (92 ms on a 60 ms budget,
       # tests/tick-live-board-budget.test.mjs).
-      - run: node scripts/test.mjs --shard=${{ matrix.shard }}
-        env: { OF_TEST_AGAIN: 1 }
+      # matrix.files: the changed test files of a pull request's one macOS leg (scripts/gate-legs.mjs), names matched by a fixed pattern.
+      - run: node scripts/test.mjs --shard=${{ matrix.shard }} $TEST_FILES
+        env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}' }
   pack:
     runs-on: ubuntu-latest
     timeout-minutes: 5
