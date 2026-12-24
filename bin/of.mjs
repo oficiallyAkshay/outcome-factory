@@ -28,7 +28,7 @@ import { runCanary, runLiveCanary, canaryWatch, canaryLines, lastCanary } from '
 import { githubPoll } from '../src/github-poll.mjs';
 import { github } from '../adapters/github.mjs';
 import { runnerFallback } from '../src/runner-fallback.mjs';
-import { serial, periodic, pullAndTick, trackerHealth, fault, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
+import { serial, periodic, pullAndTick, trackerHealth, fault, faultSoon, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
@@ -60,6 +60,8 @@ import { openStream, openStreamText } from '../src/open-stream.mjs';
 import { auditProofs, auditLines, bareLines, reachOf } from '../src/proof-check.mjs';
 import { runScenarios, scenarioLines } from '../src/proof-scenarios.mjs';
 import { proofWaits } from '../src/proof-schedule.mjs';
+import { duplicatesCount } from '../src/question-counts.mjs';
+import { typedCount, unchangedCount, unreadRepeatsCount } from '../src/proof-reads.mjs';
 import { installFilingHooks } from '../src/filing-hook.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 import { noteRunnerFile } from '../src/caller.mjs';
@@ -70,7 +72,7 @@ const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, hours: { type: 'string' }, typed: { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 // The one start guard for a controller (serve and tick): a probe of the claim, then the O_EXCL lock, which also catches an engine that is
@@ -184,7 +186,7 @@ async function jobsTrial(cfg, g, switchOn = true) {
   return runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, switchOn, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
 }
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | proof audit | proof shape [--fix] | proof scenarios | proof waits | proof canary --use <repo> | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions count --duplicates [--hours n] | proof audit | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | proof canary --use <repo> | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -436,7 +438,7 @@ const commands = {
     // A CI job that waits more than 3 minutes for a Railway runner moves to GitHub (src/runner-fallback.mjs), read on the same timer.
     const runners = runnerFallback(b.db, { repos: () => b.cfg.adapters?.repos, token: async () => (await exec('gh', ['auth', 'token'])).trim(), log: m => console.log(new Date().toISOString(), m), ...(b.lend && { lend: b.lend }) });
     const pollOne = serial(e => console.error(`github poll: ${e.message}`))(work.track('github-poll', async () => {
-      try { await polled.pass(); healed(b.db, 'github-poll'); } catch (e) { fault(b.db, 'github-poll', e); }
+      try { await polled.pass(); healed(b.db, 'github-poll'); } catch (e) { faultSoon(b.db, 'github-poll', e); }
       try { await runners.pass(); healed(b.db, 'ci-runner'); } catch (e) { fault(b.db, 'ci-runner', e); }
     }));
     const pollEvery = b.cfg.githubPollSeconds ?? SCHEMAS.config.properties.githubPollSeconds.default;
@@ -678,6 +680,13 @@ const commands = {
   },
   // Every proof of every open outcome, checked read only: one line per fault, the fault count last (src/proof-check.mjs).
   // `proof scenarios`: every proof case on a scratch engine (src/proof-scenarios.mjs), one line each, then yes or no (exit 1 on no).
+  // One number: how often one cause raised more than one question (docs/reference/questions.md). Read only.
+  async questions([sub]) {
+    const hours = o.hours === undefined ? 24 : Number(o.hours);
+    if (sub !== 'count' || !o.duplicates || !(hours > 0)) return console.log('usage: questions count --duplicates [--hours <n>]');
+    const db = open(loadConfig(o.config).db);
+    try { console.log(duplicatesCount(db, hours)); } finally { db.close(); }
+  },
   async proof([sub]) {
     if (sub === 'scenarios') {
       const lines = scenarioLines(await runScenarios());
@@ -717,6 +726,13 @@ const commands = {
       let w;
       try { w = proofWaits(db, 20); } finally { db.close(); }
       console.log(w.length ? w.map(x => `${new Date(x.started).toISOString()}\t${x.outcome}\twaited ${Math.round(x.waited_ms / 1000)} s${x.held ? ` (${x.held})` : ''}${x.manual ? ' manual' : ''}`).join('\n') : 'no proof check has started since waits were recorded');
+      return;
+    }
+    if (sub === 'agent-reads') {
+      const hours = Number(o.hours), flag = [['typed', typedCount], ['unchanged', unchangedCount], ['unread-repeats', unreadRepeatsCount]].find(([k]) => o[k]);
+      if (!flag || !(hours > 0)) return console.log('usage: proof agent-reads --hours <n> --typed | --unchanged | --unread-repeats');
+      const db = open(loadConfig(o.config).db);
+      try { console.log(flag[1](db, hours)); } finally { db.close(); }
       return;
     }
     if (sub === 'shape') {

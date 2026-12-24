@@ -11,8 +11,8 @@ import { builtins } from '../src/steps.mjs';
 import { filed } from './fixtures/filed.mjs';
 
 const DAY = 86_400_000, T0 = Date.UTC(2026, 11, 1, 9);
-const CLEAN = { target: { comparison: '=', number: 0, unit: 'count' }, window: { count: 3, unit: 'days', reason: 'the cache must stay clean' }, trigger: { type: 'clock', at: '09:00' }, source: { type: 'web-page', url: 'https://example.com/report', read: 'errors' }, readOn: 'anywhere' };
-const MERGED = { target: { comparison: '>=', number: 15, unit: 'count' }, window: null, trigger: { type: 'clock', at: '09:00' }, source: { type: 'github-query', repo: 'readme', query: 'merged pull requests' }, readOn: 'anywhere' };
+const CLEAN = { target: { comparison: '=', number: 0, unit: 'count' }, window: { count: 3, unit: 'days', reason: 'the cache must stay clean' }, trigger: { type: 'clock', at: '09:00' }, source: { type: 'web-page', url: 'https://example.com/report', read: 'errors', select: 'field:count' }, readOn: 'anywhere' };
+const MERGED = { target: { comparison: '>=', number: 15, unit: 'count' }, window: null, trigger: { type: 'clock', at: '09:00' }, source: { type: 'github-query', repo: 'readme', query: 'merged pull requests', select: 'field:count' }, readOn: 'anywhere' };
 
 test('a review that says met on a proof line whose readings miss its rule leaves the line not met', () => {
   const db = open(':memory:', { now: () => T0 + 2 * DAY });

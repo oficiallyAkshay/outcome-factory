@@ -27,7 +27,7 @@ export function proofsFaults(proofs, lines, { machines, repos } = {}) {
     if (!l) return out.push(`${at}: line ${JSON.stringify(p?.line)} is not a Done-when line of the outcome`);
     if (seen.has(l.line)) return out.push(`${at}: line ${l.line} has a proof already in this list`);
     seen.add(l.line);
-    const f = proofFaults(p.proof, { machines: machines?.length ? machines : undefined, repos }); // no list set: any named machine
+    const f = proofFaults(p.proof, { machines: machines?.length ? machines : undefined, repos, select: true }); // no list set: any named machine
     if (f.length) out.push(`${at}: line ${l.line} proof is refused: ${faultText(f)}`);
     else if (judgedTargetFault(p.proof) && (!l.proof || proofChanges(l.proof, p.proof).length)) out.push(`${at}: line ${l.line} proof is refused: ${judgedTargetFault(p.proof)}`); // an unchanged old proof passes
     else if (p.proof?.source?.type === 'judged-text' && titleOnlyQuestion(p.proof.source.question, l.text)) out.push(`${at}: line ${l.line} proof is refused: the question only repeats the line title; ask for what the line's detail names, with a source that reaches it`);

@@ -16,9 +16,9 @@ import { parseResult } from '../adapters/agent/result.mjs';
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15);
 const LINES = '## Done when\n- Posts have 3 reads [reads]\n- Errors stay at 0 [errors]';
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
-const SRC = { type: 'metric', provider: 'posthog', name: 'desk reads' };
+const SRC = { type: 'judged-text', text: 'the desk reads', question: 'How many reads?' };
 const typed = number => ({ target: { comparison: '>=', number, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'hours' }, source: SRC, readOn: 'anywhere' });
-const ERRORS = { target: { comparison: '<=', number: 0, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'hours' }, source: { type: 'metric', provider: 'posthog', name: 'desk errors' }, readOn: 'anywhere' };
+const ERRORS = { target: { comparison: '<=', number: 0, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'hours' }, source: { type: 'metric', provider: 'posthog', name: 'desk errors', select: 'field:count' }, readOn: 'anywhere' };
 
 // One open outcome; the read step reads line 1 as `read1` gives it (line 2 meets its target), and the why step answers `why`.
 function world({ read1, why }) {
@@ -117,12 +117,12 @@ test('cannot read: an unread check-in with the reason; a ticket only when the sa
 });
 
 test('proof is wrong: a tighter source and target are saved through the edit route; a looser target is one question to the owner', async () => {
-  const better = { ...typed(4), source: { type: 'metric', provider: 'posthog', name: 'desk reads v2' } };
+  const better = { ...typed(4), source: { type: 'judged-text', text: 'the desk reads', question: 'How many reads, counted the new way?' } };
   const w = world({ read1: down, why: (a, n) => [{ line: 1, pick: 'wrong', reason: n < 4 ? 'the metric was renamed' : 'the target is too high for a day', proof: n < 4 ? better : typed(1) }] });
   await w.pass();
   await w.hour();
   const l = w.db.lines('G')[0];
-  assert.equal(l.proof.source.name, 'desk reads v2', 'the source is fixed');
+  assert.equal(l.proof.source.question, 'How many reads, counted the new way?', 'the source is fixed');
   assert.equal(l.proof.target.number, 4, 'a tighter target is saved');
   assert.equal(l.edits.at(-1).by, 'proof-check', 'the edit names the proof check');
   assert.equal(w.db.entries('G', 'question').length, 0, 'a tighter proof asks nothing');
