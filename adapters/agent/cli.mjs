@@ -14,8 +14,8 @@ import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
 import { keepFolder, dropKept } from './save-work.mjs';
 import { privateWords } from '../../src/screen.mjs';
 import { markHere } from './here.mjs';
-import { nonFastForward, pushCheckFaults, PUSHFAULTS } from './cells.mjs';
-import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT } from './remote.mjs';
+import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
+import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { ghEnv } from './job-gh.mjs';
 import { tmpdir } from 'node:os';
@@ -239,6 +239,77 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     return true;
   }
 
+  // ---- A step stopped on another machine ------------------------------------------------------------------------------------
+  // stopped:<run id> = the stop of a run's job (job, branch, the commit it started from, its cell, the time of its limit): the entry
+  // saved:<run>:<n> is written from it, also by an engine that starts after the one that sent the cancel died. stopheld:<ticket id> = the job
+  // that may still run: the ticket's next agent step does not start while `status <id>` says queued or running, or, with no answer,
+  // until the job's limit and REMOTE_GRACE have passed (the saver has pushed by then and the service has removed the checkout).
+  const STOPPED = 'stopped:', STOPHELD = 'stopheld:', cancels = new Map(), seen = new Map();
+  const jsonOf = (db, key) => { try { return JSON.parse(db?.kv?.(key) ?? 'null'); } catch { return null; } };
+  function remoteStopped(db, { run, ticket, e, minutes, startedAt, branch, before, bare, cell }) {
+    const limitAt = startedAt + minutes * 60_000;
+    db.kv(`${STOPPED}${run}`, JSON.stringify({ job: e.jobId, ticket, branch, before, bare, cell, limitAt }));
+    if (!bare) db.kv(`${STOPHELD}${ticket}`, JSON.stringify({ job: e.jobId, until: limitAt + REMOTE_GRACE, branch, before }));
+    if (cell) db.kv(`${CELLSAVE}${cell}`, JSON.stringify({ until: limitAt + REMOTE_GRACE }));
+    cancels.set(run, e.stopping);
+    // The cancel answered that the job ended: its edits are saved, so the hold and the cell's wait are over.
+    e.stopping.then(a => {
+      if (a.state !== 'ended') return;
+      try { if (jsonOf(db, `${STOPHELD}${ticket}`)?.job === e.jobId) db.kvDelete(`${STOPHELD}${ticket}`); if (cell) db.kvDelete(`${CELLSAVE}${cell}`); } catch {}
+    });
+  }
+  // The hold of a ticket's next step: throws while the stopped job may run, else the hold's record (the branch is fetched again).
+  async function stopHold(db, ticketId) {
+    const h = jsonOf(db, `${STOPHELD}${ticketId}`);
+    if (!h) return null;
+    const state = far ? jobState(await jobAsk({ cmd: far.cmd, verb: 'status', id: h.job, cwd: far.homeDir ?? cwd })) : 'ended';
+    if (state === 'running' || (state === null && db.now() < h.until)) {
+      throw Object.assign(new Error(`the job ${h.job} of an earlier step that was stopped here may still run on the other machine, so the step waits for it (${state === 'running' ? 'it says it runs' : 'it gave no answer'}) and starts from the branch after it`), { kind: 'transient', remote: true, waitsFor: h.job, retryAt: db.now() + 30_000 });
+    }
+    db.kvDelete(`${STOPHELD}${ticketId}`);
+    return h;
+  }
+  // What a stop of a step on another machine kept, for the entry of the stop: the cancel is answered (with a time limit) and the
+  // branch is fetched into the worktree; both sides that hold work are kept (farSync). whole only when the answer says the job ended and
+  // its saved commit is on the branch or it had changed nothing; else the entry says what may be missing and the job's limit time.
+  async function remoteSaved(db, runId, ticket, final) {
+    const rec = jsonOf(db, `${STOPPED}${runId}`);
+    if (!rec) return null;
+    if (seen.has(runId)) return seen.get(runId);
+    const machine = rec.cell ? `railway cell ${rec.cell}` : 'the other machine';
+    const base = { head: null, files: [], leftOut: [], kept: null, commits: [], record: true, machine };
+    let out;
+    if (rec.bare) out = { ...base, whole: true, remote: { bare: true, notes: 'bare: no branch of its own, nothing to save' } };
+    else try {
+      const ans = await (cancels.get(runId) ?? (far ? stopJob({ cmd: far.cmd, id: rec.job, cwd: far.homeDir ?? cwd, waitMs: far.stopWaitMs }) : { answered: false, state: null, saved: null }));
+      const dir = wt && existsSync(wt.path(runId)) ? wt.path(runId) : null;
+      let files = [], head = null, took = null, kept = false, fault = null;
+      if (dir) {
+        try {
+          await farSync(dir, rec.branch);
+          took = await dropUnfinished(farRun, dir, rec.before, { remote: remote ?? 'origin', branch: rec.branch, limiter }).catch(() => null);
+          head = String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
+          files = String(await farGit(dir, 'diff', '--name-only', '-z', rec.before, 'HEAD').catch(() => '')).split('\0').filter(Boolean);
+          const c = ans.saved?.commit && String(await farGit(dir, 'rev-parse', '--verify', '-q', `${ans.saved.commit}^{commit}`).catch(() => '')).trim();
+          kept = !!c && (!!took || await farGit(dir, 'merge-base', '--is-ancestor', took?.now?.(c) ?? c, 'HEAD').then(() => true, () => false));
+        } catch (e) { fault = `the branch could not be fetched: ${String(e?.message ?? e).slice(0, 200)}`; }
+      } else fault = 'the run has no worktree to fetch the branch into';
+      const ended = ans.state === 'ended', whole = ended && !fault && (kept || !!ans.saved?.nothing);
+      // A job service that ended the job and cannot say whether it saved: one alarm through the engine's failure route, never a guess.
+      if (ended && !ans.saved && db?.alarm) db.alarm({ key: `saved:unsaid:${runId}`, ticket: rec.ticket, text: `${rec.ticket}: the job service ended job ${rec.job} but its answer to cancel and status does not say whether it saved the edits (${String(ans.text ?? '').slice(0, 120) || 'no words'}), so the stop is not marked whole.` });
+      out = { ...base, head, files: files.map(path => ({ path, where: 'commit' })), whole,
+        remote: { job: rec.job, limit: new Date(rec.limitAt).toISOString(), answered: !!ans.answered, state: ans.state, notes: 'none (other machine)',
+          ...(!whole && { missing: `edits the job made after its last push may be missing${fault ? `; ${fault}` : ended ? '; the job service did not say that it saved them' : '; the stop is not confirmed'}` }) } };
+    } catch (e) {
+      out = { ...base, whole: false, remote: { job: rec.job, limit: new Date(rec.limitAt).toISOString(), answered: false, notes: 'none (other machine)', missing: `edits the job made after its last push may be missing; ${String(e?.message ?? e).slice(0, 200)}` } };
+    }
+    seen.set(runId, out);
+    if (final) { db.kvDelete(`${STOPPED}${runId}`); cancels.delete(runId); }
+    return out;
+  }
+  const withRemote = (local, there) => !there ? local : { ...(local ?? {}), ...there, head: local?.head ?? there.head, commits: local?.commits ?? [], leftOut: local?.leftOut ?? [], kept: local?.kept ?? null,
+    files: [...(local?.files ?? []), ...there.files.filter(f => !local?.files?.some(x => x.path === f.path))], whole: (local?.whole ?? true) && there.whole };
+
   function argv({ maxTurns, permissionMode, model, resume, denyServers }) {
     const a = [...spec.args];
     if (resume && spec.resume) a.push(spec.resume, String(resume));
@@ -257,7 +328,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     if (away) {
       // The other machine's own login and model defaults serve the step; a model the step names goes with it.
       const model = step.model ?? cfg.models?.[purpose] ?? cfg.model;
-      const text = await remoteCall({ cmd: far.cmd, cwd: away.cwd ?? dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: far.steps, signal, onNote: onAct, secrets: away.secrets });
+      const text = await remoteCall({ cmd: far.cmd, cwd: away.cwd ?? dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: far.steps, signal, onNote: onAct, secrets: away.secrets });
       return { text, raw: text };
     }
     const deny = !denyOn || denyOn();
@@ -309,7 +380,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       if ((runbook?.id ?? runbook) === 'review' && cfg.models?.review) step = { ...step, model: cfg.models.review };
       if (step.purpose === 'check') step = { ...step, model: step.model ?? (outputs?.due?.stronger ? cfg.models?.judge : cfg.models?.check ?? (spec.cmd === 'claude' ? CHECK_MODEL : undefined)) };
       else if (follows || step.session) step = { ...step, model: step.model ?? cfg.models?.build ?? cfg.model ?? (spec.cmd === 'claude' ? FOLLOW_MODEL : undefined) };
+      const held = ticket?.id && db?.kv ? await stopHold(db, ticket.id) : null; // throws while a stopped job may still run
       const dir = wt && runId ? await wt.open(runId, ticket?.id, async moved => { const text = oldHistoryLine(moved), key = `old-history:${runId}`; db?.addEntry?.({ ticket: ticket.id, kind: 'note', key, body: { text } }); }) : undefined;
+      // The branch again, after the stopped job's limit: its saver's commit leaves the branch, its edits stay in the worktree.
+      if (held && dir && !held.bare) { const b = wt.branch(runId, ticket?.id); await farSync(dir, b).then(() => dropUnfinished(farRun, dir, held.before, { remote: remote ?? 'origin', branch: b, limiter })).catch(() => {}); }
       const words = repo && cfg.words ? await cfg.words(pushRules?.repo) : [];
       // The agent may push; the guard screens what it sends and keeps it to its ticket's branches, and reads each commit for the same
       // words as it is made. Only this session's git sees it.
@@ -416,8 +490,11 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             }
             // A job on a burst cell is open there until the call ends with the job over (./cells.mjs cellJob).
             if (away.host) cellJob(db, runId, true);
+            const startedAt = db.now();
             try { got = await call(`${sent}${pack?.text ?? ''}${cfg.factsText?.(step.facts, { db, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote() : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin))}${again ? commitNote(away.branch) : ''}`, opts); farWorked(db, runId); db.kvDelete(`${LEFT}${runId}`); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else farUp(db); }
             catch (e) {
+              // The stop is recorded first: the entry of the stop, the hold of the ticket's next step and the cell's wait read it.
+              if (e?.stopping && ticket?.id && db?.kv) remoteStopped(db, { run: runId, ticket: ticket.id, e, minutes: jobMinutes(limitMs(step), far.timeoutMin), startedAt, branch: away.branch, before, bare: !!away.bare, cell: away.host ? at.slice('burst:'.length) : null });
               // Stopped here (a cancel, the step's limit): the job may still run on its cell, so the cell is not used again.
               const stopped = !!away.host && !!(e?.aborted || e?.timedOut);
               if (away.host && !stopped) cellJob(db, runId, false);
@@ -600,7 +677,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     },
     // The end of a run: a run short of done is saved whole first (worktree.mjs close, save-work.mjs), and the result goes back for the
     // controller's entry. A run with no repository has its whole folder copied to the kept folder. The kept folder goes when the ticket is over.
-    async finish({ run: runId, done = false, ticket }) {
+    async finish(ctx) {
+      const there = !ctx.done ? await remoteSaved(ctx.db, ctx.run, ctx.ticket, true) : null;
+      return withRemote(await this.finishLocal(ctx), there);
+    },
+    async save(ctx) { return withRemote(await this.saveLocal(ctx), await remoteSaved(ctx.db, ctx.run, ctx.ticket, false)); },
+    async finishLocal({ run: runId, done = false, ticket }) {
       const over = ticket?.intent === 'closed' || ticket?.intent === 'cancelled';
       if (wt) {
         const saved = await wt.close(runId, { done, ticket: ticket?.id });
@@ -620,7 +702,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     },
     // A run that goes on under the same id (a shutdown, a restart or a crash marks it interrupted) keeps its worktree: the same save,
     // with no removal. Returns the save's result, or null when it has no worktree or folder.
-    async save({ run: runId, ticket }) {
+    async saveLocal({ run: runId, ticket }) {
       if (wt) return wt.save(runId, ticket?.id);
       const own = folderOf(runId), kept = keptOf(ticket?.id, runId);
       return own && kept && existsSync(own) ? keepFolder(own, kept, cfg.copy ? { copy: cfg.copy } : {}) : null;

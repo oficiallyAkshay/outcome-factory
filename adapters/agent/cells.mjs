@@ -71,6 +71,10 @@ export function cellJob(db, runId, open) {
   const id = cellAt(db, runId);
   if (id !== null) db.kv(`${JOB}${id}`, runId);
 }
+// cellsave:<cell id> = { until }: the job of a stopped step may still hold edits no commit holds on that cell. The cell is not removed
+// until its cancel is answered (the job service saves the edits then) or the job's limit and REMOTE_GRACE have passed (railway.mjs sweep).
+export const CELLSAVE = 'cellsave:';
+export const cellSaving = (db, cellId) => { try { return Number(JSON.parse(db.kv(`${CELLSAVE}${cellId}`) ?? 'null')?.until) > db.now(); } catch { return false; } };
 // The step's job was stopped here while it ran on its cell: the cell is not used again, and the run is placed again.
 export function cellStopped(db, runId, why) {
   const id = cellAt(db, runId);

@@ -72,7 +72,7 @@ const finite = v => typeof v === 'number' && Number.isFinite(v);
 // The settings as the engine uses them, or null when remote slots are off (none, or 0 slots).
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots > 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), ...(r.has && typeof r.has === 'object' && { has: Object.fromEntries(['tools', 'skills', 'signins'].map(k => [k, Array.isArray(r.has[k]) ? r.has[k].map(String) : []])) }) };
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), ...(r.has && typeof r.has === 'object' && { has: Object.fromEntries(['tools', 'skills', 'signins'].map(k => [k, Array.isArray(r.has[k]) ? r.has[k].map(String) : []])) }) };
 }
 
 // The live step lines (--steps): on by default, as the load guard is, for every job runner but poolshark, which does not take the
@@ -238,21 +238,45 @@ export function remoteCall(o) {
     return remoteCall(o);
   });
 }
-// Is the job still there? Asks the job service through the command (`status <id>`): queued or running is yes; any other answer, a
-// command that does not know `status` and one that does not answer in 30 seconds are no, so the step may go there again.
-export function jobThere({ cmd, id, cwd, env = process.env, spawner = spawn, waitMs = 30_000 }) {
+// One question to the job service through the command (`<verb> <id>`): { code, out }, or null for no answer in time or a command
+// that did not start.
+export function jobAsk({ cmd, verb, id, cwd, env = process.env, spawner = spawn, waitMs = 30_000 }) {
   return new Promise(resolve => {
     let out = '', timer;
     const end = v => { clearTimeout(timer); resolve(v); };
     try {
       const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
-      const c = spawner(cmd[0], [...cmd.slice(1), 'status', id], { ...(cwd && { cwd }), env: clean, stdio: ['ignore', 'pipe', 'ignore'] });
-      timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(false); }, waitMs);
+      const c = spawner(cmd[0], [...cmd.slice(1), verb, id], { ...(cwd && { cwd }), env: clean, stdio: ['ignore', 'pipe', 'ignore'] });
+      timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(null); }, waitMs);
       c.stdout.on('data', d => { out += d; });
-      c.on('error', () => end(false));
-      c.on('close', code => end(code === 0 && /\b(?:queued|running)\b/i.test(out)));
-    } catch { end(false); }
+      c.on('error', () => end(null));
+      c.on('close', code => end({ code, out }));
+    } catch { end(null); }
   });
+}
+// Is the job still there? Asks the job service through the command (`status <id>`): queued or running is yes; any other answer, a
+// command that does not know `status` and one that does not answer in 30 seconds are no, so the step may go there again.
+export const jobThere = async o => { const a = await jobAsk({ ...o, verb: 'status' }); return !!a && a.code === 0 && /\b(?:queued|running)\b/i.test(a.out); };
+// What an answer of the job service says of the job: 'running' (queued or running), 'ended', or null (no answer, or words that say neither).
+const RUNNING_WORDS = /\b(?:queued|running)\b/i, ENDED_WORDS = /\b(?:done|finished|ended|stopped|cancell?ed|failed|exited|completed|timed out)\b/i;
+export const jobState = a => !a || a.code !== 0 ? null : RUNNING_WORDS.test(a.out) ? 'running' : ENDED_WORDS.test(a.out) ? 'ended' : null;
+// What the job service says it kept when it ended the job: { commit } for "saved <commit>", { nothing: true } for "nothing to save",
+// else null: the engine never takes an answer that says neither as a save.
+export const jobSaved = text => {
+  const t = String(text ?? ''), c = /\bsaved\b[^\n]*?\b([0-9a-f]{7,40})\b/i.exec(t)?.[1];
+  return c ? { commit: c } : /\b(?:nothing (?:to save|changed|to commit)|no (?:changes|edits)|had changed nothing)\b/i.test(t) ? { nothing: true } : null;
+};
+// A stop: `cancel <id>`, then `status <id>`, each with a time limit; never rejects. { answered, state, saved, text }: state is
+// 'ended' only when an answer says so; asking again of an ended job changes nothing (a second cancel is a repeat).
+export async function stopJob({ cmd, id, cwd, env, spawner, waitMs = 60_000 }) {
+  waitMs ??= 60_000;
+  const o = { cmd, id, cwd, env, spawner, waitMs };
+  const c = await jobAsk({ ...o, verb: 'cancel' });
+  if (!c) return { answered: false, state: null, saved: null, text: '' };
+  const s = await jobAsk({ ...o, verb: 'status' });
+  const state = jobState(s) ?? (c.code === 0 && ENDED_WORDS.test(c.out) && !RUNNING_WORDS.test(c.out) ? 'ended' : jobState(c));
+  const text = `${c.out}\n${s?.out ?? ''}`;
+  return { answered: true, state, saved: jobSaved(text), text: text.trim().slice(0, 400) };
 }
 // A mark kept because the job service did not know the repository ("repo must be one of ...", adapters/agent/cells.mjs farLost): the
 // repository it names, or null for any other mark. The service may learn the repository later, so such a mark is not for good.
@@ -292,7 +316,7 @@ const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
-function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = REMOTE_GRACE, spawner = spawn, secrets }) {
+function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = REMOTE_GRACE, spawner = spawn, secrets }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = jobMinutes(timeoutMs, timeoutMin);
@@ -307,12 +331,13 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
     let child, guard, unwatch, out = '', err = '', id = null, settled = false, timer;
     const tidy = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); try { guard?.kill('SIGKILL'); } catch {} unwatch?.(); rmSync(dir, { recursive: true, force: true }); };
     const settle = (fn, v) => { if (settled) return; settled = true; tidy(); fn(v); };
+    // The cancel is sent and its answer waited for with a time limit, off the stop: the error leaves at once and carries the promise
+    // (`stopping`, ./remote.mjs stopJob) for the one who saves the step's work.
     const cancel = () => {
       try { process.kill(-child.pid, 'SIGKILL'); } catch {}
-      if (!id) return;
-      try { spawner(cmd[0], [...cmd.slice(1), 'cancel', id], { ...(cwd && { cwd }), env: clean, stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch {}
+      return id ? stopJob({ cmd, id, cwd, env: clean, spawner, waitMs: stopWaitMs }) : null;
     };
-    const stop = e => { cancel(); settle(reject, Object.assign(e, { out: out.slice(-2000), err: err.slice(-2000) })); };
+    const stop = e => { const stopping = cancel(); settle(reject, Object.assign(e, { out: out.slice(-2000), err: err.slice(-2000), ...(stopping && { jobId: id, stopping }) })); };
     const onAbort = () => stop(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     try { child = spawner(cmd[0], args, { ...(cwd && { cwd }), env: clean, stdio: ['pipe', 'pipe', 'pipe'], detached: true }); }
     catch (e) { return settle(reject, Object.assign(new Error(`the remote command did not start: ${e.message ?? e}`), { remoteDown: true })); }
