@@ -1,0 +1,1 @@
+An Urgent mark now counts only on a ticket that is not held in Backlog and whose work stream is on. A parked ticket never starts, and its open blockers and parents no longer rank as Urgent because of it. The throughput forecast uses the same rule. A run that already goes on keeps its rank until it ends, and turning the stream on again makes the mark count with no other step.

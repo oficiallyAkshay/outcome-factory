@@ -4,18 +4,23 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, edited] # edited: a description that gains its kind is checked again
 permissions: { contents: read }
-# A newer push cancels an older pull request run; a run on main always finishes.
+# A newer push cancels an older pull request run; a run on main always finishes. A description edit runs in its own group: it
+# never cuts off the run of a push, and a push never cuts off the run of an edit (each cut left a failed gate beside cancelled jobs).
+# Each push to main has its own group: in one shared group a queued run is replaced by the next merge and ends cancelled, which
+# failed the required check on main (2026-12-24).
 concurrency:
-  group: gate-${{ github.ref }}
+  group: gate-${{ github.event_name == 'push' && github.sha || github.ref }}-${{ github.event.action == 'edited' && 'edit' || 'code' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # Which test legs run (scripts/gate-legs.mjs): Linux in five shards on each Node version; macOS, in three, on a pull request only when it
-  # changes a file that reads the platform, the gate or the package, and on every push to main.
+  # changes a file that reads the platform, the gate or the package, and on every push to main. A pull request that changes tests and gets
+  # no macOS legs gets one that runs only those test files.
   scope:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
       legs: ${{ steps.legs.outputs.legs }}
+      mac: ${{ steps.legs.outputs.mac }}
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 2 }
@@ -30,7 +35,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.scope.outputs.legs) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.limit || 15 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -38,20 +43,42 @@ jobs:
       # npm test, in this leg's shard: the files share one Node process, except tests/isolated.txt. The run leaves one core free
       # of test files: with a file on every core a tick budget measured in wall time failed (92 ms on a 60 ms budget,
       # tests/tick-live-board-budget.test.mjs).
-      - run: node scripts/test.mjs --shard=${{ matrix.shard }}
-        env: { OF_TEST_AGAIN: 1 }
+      # matrix.files: the changed test files of a pull request's one macOS leg (scripts/gate-legs.mjs), names matched by a fixed pattern.
+      - run: node scripts/test.mjs --shard=${{ matrix.shard }} $TEST_FILES
+        env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}' }
+  # A pull request's macOS legs start only after every Linux leg passed: one that fails on Linux takes no macOS runner. The legs
+  # are the same as before; this job only waits. It is skipped when a Linux leg failed or the pull request gets no macOS leg.
+  test-mac:
+    needs: [scope, test]
+    if: needs.test.result == 'success' && needs.scope.outputs.mac != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.scope.outputs.mac) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.limit || 15 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ matrix.node }}' }
+      - run: node scripts/test.mjs --shard=${{ matrix.shard }} $TEST_FILES
+        env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}' }
   pack:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # Full history: Spillproof tells the commits a pull request adds from the base's by walking back to it, and a shallow
+      # checkout makes the head look like a root commit, so it would screen every file in the tree as new.
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      # The private word list is the repository secret OF_LEAK_WORDS (comma-separated), so the scan names nothing private.
+      # CI runs the general rules only (key shapes, addresses). The private words are checked before the push, by the guard on each machine.
       - run: node scripts/leak-scan.mjs
-        env:
-          OF_LEAK_WORDS: ${{ secrets.OF_LEAK_WORDS }}
       - run: npm pack --dry-run
+      # Spillproof, the leak guard of every public repository: one step in this required job, never a job of its own. It screens
+      # only the commits a pull request or push adds, by its general rules, and takes no private list, hash or secret.
+      - uses: oficiallyAkshay/spillproof@f111f517e6447d79d2fe1494180a2c7cb52fae0e # v0.2.0
   # Each pull request says its kind, "Kind: feature" or "Kind: fix" (scripts/pr-kind.mjs); the release sets the version from it.
   # The check is the base's: a pull request cannot weaken the rule it is judged by (and the one that adds it is not judged).
   kind:
@@ -88,10 +115,10 @@ jobs:
   # One stable check name for branch rules and auto-merge, whatever the matrix holds.
   gate:
     if: always()
-    needs: [scope, test, pack, kind, note]
+    needs: [scope, test, test-mac, pack, kind, note]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - run: |
-          if [ "${{ needs.scope.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || { [ "${{ needs.kind.result }}" = success ] && [ "${{ needs.note.result }}" = success ]; }; }; then exit 0; fi
-          echo "gate failed: scope=${{ needs.scope.result }} test=${{ needs.test.result }} pack=${{ needs.pack.result }} kind=${{ needs.kind.result }} note=${{ needs.note.result }}"; exit 1
+          if [ "${{ needs.scope.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && { [ "${{ needs.test-mac.result }}" = success ] || [ "${{ needs.test-mac.result }}" = skipped ]; } && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || { [ "${{ needs.kind.result }}" = success ] && [ "${{ needs.note.result }}" = success ]; }; }; then exit 0; fi
+          echo "gate failed: scope=${{ needs.scope.result }} test=${{ needs.test.result }} test-mac=${{ needs.test-mac.result }} pack=${{ needs.pack.result }} kind=${{ needs.kind.result }} note=${{ needs.note.result }}"; exit 1

@@ -1,0 +1,1 @@
+A proof that reads a CI check now asks GitHub for the workflow by its file name. A bare name such as `canary` had no file, so GitHub answered "Not Found" and the proof could not be read on any machine; it now reads `canary.yml`, and the proof canary names its file.

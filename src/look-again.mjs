@@ -12,10 +12,6 @@ export const LOOK_MIN_MS = 60_000, LOOK_MAX_MS = 24 * 3600_000, LOOK_BASE_MS = 3
 // A look at work the run started in the background on its own machine keeps that machine for at most this long.
 export const BACKGROUND_MAX_MS = 2 * 3600_000;
 
-// A part that says only that something still runs, or has not ended yet.
-const RUNS = /\bstill (?:runs?|running|in progress|going|working|building|deploying|processing|under ?way)\b|\b(?:is|are) (?:still )?(?:running|in progress)\b|\b(?:has|have)(?:n't| not) (?:yet )?(?:finished|ended|completed)\b|\bnot (?:yet )?(?:finished|ended|completed) (?:yet|running)\b/i;
-export const stillRuns = part => RUNS.test(String(part ?? ''));
-
 // The time to the next look: the build's own minutes, kept between a minute and a day; without them, 30 minutes at the first look
 // and twice that at each next one, up to a day.
 export const lookMs = (minutes, n) => (Number.isFinite(minutes) && minutes > 0
@@ -24,11 +20,11 @@ export const lookUntil = (db, ms) => time(db.now() + ms);
 
 // The instruction the resumed agent reads at the look.
 // A look after the merge (src/runner.mjs lookAfterMerge) says the change is merged, and how a fault found then goes out.
-export const lookCame = l => l.lost ? `The machine that held your background work was lost before look ${l.n}, so that work ended and its output is gone${l.reason ? ` (${l.reason})` : ''}. Only the files committed on your branch came along: run git status and git log to see which. Start the work again where it needs to be, run it in the foreground when it fits in the step, and end done when it is finished.` : `${l.merged ? 'Your change is merged. ' : ''}It is time for look ${l.n}: you waited for what still ran${l.reason ? ` (${l.reason})` : ''}. Look at it now. When it has ended, finish the work and end done.${l.merged ? ' When what you see is wrong, start from the newest main (git fetch origin, then git reset --hard origin/main: your commits are on main), commit the fix and end done: it goes out as a second change on this ticket.' : ''} When it still runs, end with "status":"waiting", "waitsFor":"${LOOK}" and "lookIn": the minutes until the next look.`;
+export const lookCame = l => l.lost ? `The machine that held your background work was lost before look ${l.n}, so that work ended and its output is gone${l.reason ? ` (${l.reason})` : ''}. Only the files committed on your branch came along: run git status and git log to see which. Start the work again where it needs to be, run it in the foreground when it fits in the step, and end done when it is finished.` : `${l.merged ? 'Your change is merged. ' : ''}It is time for look ${l.n}: you waited for what still ran${l.reason ? ` (${l.reason})` : ''}. Look at it now. When it has ended, finish the work and end done.${l.merged ? ' When what you see is wrong, start from the newest main (git fetch origin, then git reset --hard origin/main: your commits are on main), commit the fix and end done: it goes out as a second change on this ticket.' : ''} When it still runs, end with "status":"waiting", "waitsFor":"${LOOK}", "lookIn": the minutes until the next look and "watches": what it watches, as {"type":"ticket","id":".."}, {"type":"pull-request","repo":"..","number":..}, {"type":"release","tool":".."} or {"type":"process","pid":..}; when only time must pass and none of those ends the wait, {"type":"time","at":<the end time, within 24 hours, as a date or milliseconds>} with the reason in "result".`;
 
-// The send-back of a result that names such a part as left undone. `own`: the parts that say the same as the ticket's own Done when.
+// The send-back of a result whose `leftOut` has a part in state running or own (or a new part that copies the ticket).
 export const LOOK_BACK = (runs, own) => [
   runs.length && `Your result names as open only that something still runs: ${runs.map(p => `"${p.slice(0, 300)}"`).join('; ')}. That is no part to file as a new ticket: this ticket waits for it.`,
   own.length && `These open parts say the same as this ticket's own Done when: ${own.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Filed, each would be a copy of this ticket, so the engine files none of them and this ticket stays open.`,
-  `Build what can be built now. When the rest needs time, end with "status":"waiting", "waitsFor":"${LOOK}" and "lookIn": the minutes until it is worth a look again. The engine holds no slot while it waits and starts this ticket again then. Send the whole RESULT line again.`,
+  `Build what can be built now. When the rest needs time, end with "status":"waiting", "waitsFor":"${LOOK}", "lookIn": the minutes until it is worth a look again and "watches": what it watches, as {"type":"ticket","id":".."}, {"type":"pull-request","repo":"..","number":..}, {"type":"release","tool":".."} or {"type":"process","pid":..}; when only time must pass and none of those ends the wait, {"type":"time","at":<the end time, within 24 hours, as a date or milliseconds>} with the reason in "result". The engine holds no slot while it waits and starts this ticket again then. Send the whole RESULT line again.`,
 ].filter(Boolean).join(' ');

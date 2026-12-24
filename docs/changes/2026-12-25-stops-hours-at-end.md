@@ -1,0 +1,1 @@
+The command `stops --repeats --hours` with the number left off the end also takes the 24 hour default, so the proof of the restart rule reads its source whatever the order of the flags. The engine already runs its own copy of the command for every proof source, so a read that failed on an older installed copy clears on its own.

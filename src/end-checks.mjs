@@ -19,8 +19,8 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, needsOwner, undoneParts, notDoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
-import { stillRuns, LOOK_BACK } from './look-again.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, needsOwner, undoneEntries, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
+import { LOOK_BACK } from './look-again.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 
 export const GO = Object.freeze({ go: true });
@@ -173,7 +173,8 @@ function seenMac(c) {
   return back(`seen-mac:${c.at}`, MAC_BACK(c.seen.lacks, c.seen.ask.files), { sent: () => stayHere(c.db, c.run) });
 }
 
-// A build that lacks its pictures is sent back until SEEN_TRIES are used (the last is a fresh try that does only this), then the run
+// A build that lacks its pictures is sent back until SEEN_TRIES are used (the last is a fresh try that does only this, and on this
+// machine when the run was placed away: a remote or burst cell may lack the browser that takes them), then the run
 // ends as an engine fault (src/diagnose.mjs), never a question. Each send-back has its own key: a text change or any other
 // send-back in between never uses one up.
 const seenKeys = c => c.db.entries(c.ticket.id, 'instruction').filter(x => x.key === `seen-build:${c.at}` || x.key.startsWith(`seen-build:${c.at}:`));
@@ -182,7 +183,7 @@ function seenBuild(c) {
   const n = seenKeys(c).length, last = n + 1 >= SEEN_TRIES, error = fatal(`blocked: ${SEEN_ERROR} (${c.seen.lacks.join(' and ')})`);
   if (n >= SEEN_TRIES) return fail(error);
   return back(n ? `seen-build:${c.at}:${n + 1}` : `seen-build:${c.at}`, (last ? SEEN_LAST : SEEN_BACK)(c.seen.lacks, c.seen.ask),
-    { extra: last ? { session: '' } : undefined, otherwise: error });
+    { extra: last ? { session: '' } : undefined, otherwise: error, ...(last ? { sent: () => stayHere(c.db, c.run) } : {}) });
 }
 
 // The findings are read before the output is cut to its cap: the question holds their full text. The run's pictures are kept as
@@ -290,7 +291,7 @@ function requiredEnd(c) {
     c.required = false;
   }
   if (c.required && !c.found.length && !declaresNoFindings(c.out))
-    return fail(fatal(`the audit ended with no question for the owner: its result has no "findings" field (a list, empty when nothing is found). Start of the result: ${String(c.out?.result ?? '').slice(0, 300)}`));
+    return fail(fatal(`the audit ended with no question for the owner: its result has no "findings" field (a list, empty when nothing is found). Start of the result: ${String(c.out?.result ?? '').slice(0, 300)}`, { faultCause: 'audit-no-findings', notThrown: true }));
   return GO;
 }
 
@@ -313,16 +314,18 @@ function noFindingsNote(c) {
 // waits and looks again later (src/look-again.mjs), so a ticket filed from a part left undone never files that part again.
 async function undoneBack(c) {
   const reviews = laterSteps(c).some(x => x.run === 'outcome.apply');
-  const all = c.step.kind === 'agent' && !c.required && !reviews ? undoneParts(c.out) : [];
-  const self = nowTicket(c), runs = all.filter(stillRuns), own = all.filter(p => !stillRuns(p) && ownPart(self, p));
-  c.undone = { self, runs, own, parts: all.filter(p => !runs.includes(p) && !own.includes(p)) };
-  // A sentence of the result that says a part of the ticket's own Done when is not done waits for the merge and then carries on.
-  const said = c.step.kind === 'agent' && !c.required && !reviews ? notDoneParts(c.out).filter(p => !all.includes(p) && ownPart(self, p)) : [];
-  c.undone.own.push(...said);
-  if (!all.length && !said.length) return GO;
+  const all = c.step.kind === 'agent' && !c.required && !reviews ? undoneEntries(c.out) : [];
+  const self = nowTicket(c), copy = e => e.state === 'new' && sameLine(self, e.part);
+  // The state field decides: running waits, own waits, new is filed in its repo. A new part that equals the ticket's title or a Done-when line is the ticket itself.
+  const runs = all.filter(e => e.state === 'running').map(e => e.part), own = all.filter(e => e.state === 'own' || copy(e)).map(e => e.part);
+  c.undone = { self, runs, own, parts: all.filter(e => e.state === 'new' && !copy(e)) };
+  if (!all.length) return GO;
   const held = await hold(c);
-  const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts), (runs.length || own.length) && LOOK_BACK(runs, own)].filter(Boolean).join(' ');
-  return back(`undone:${c.at}`, `${text}${held?.word ?? ''}`, { extra: held?.extra });
+  const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts.map(e => e.part)), (runs.length || own.length) && LOOK_BACK(runs, own)].filter(Boolean).join(' ');
+  // Each redo of this run (a conflict or failed checks sends the build again) opens the send-back once more: it was used up by an
+  // earlier round, and the redo's own undone part is a new fault. Redos are bounded, so the send-backs are too.
+  const redos = c.db.entries(c.ticket.id, 'instruction').filter(x => x.key?.startsWith(`redo:${c.run}:`)).length;
+  return back(`undone:${c.at}${redos ? `:redo${redos}` : ''}`, `${text}${held?.word ?? ''}`, { extra: held?.extra });
 }
 
 async function undoneFile(c) {
@@ -344,7 +347,7 @@ async function filePlan(c) {
   if (!doneAgent(c) || c.out.filing === undefined) return GO;
   const { filing: plan, ...rest } = c.out, self = nowTicket(c);
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return back(`filing-shape:${c.at}`, FILING_FAULT('"filing" is not a plan object'), { otherwise: fatal('the filing plan is not an object', { shape: true }) });
-  if (typeof c.adapters.door !== 'function') return fail(fatal('the build gave a filing plan, and this engine has no ticket door to file it'));
+  if (typeof c.adapters.door !== 'function') return fail(fatal('the build gave a filing plan, and this engine has no ticket door to file it', { faultCause: 'no-filing-door', notThrown: true }));
   const own = { ...plan, key: `${self.id}:${c.run}:${planKey(plan)}` };
   if (!plan.into && plan.outcome && typeof plan.outcome === 'object' && !plan.outcome.parent && roundOf(c.db, self.id)) own.outcome = { ...plan.outcome, parent: self.id };
   const kept = `build-filing:${own.key}`, before = c.db.kv(kept);

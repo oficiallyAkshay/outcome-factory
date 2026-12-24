@@ -1,8 +1,11 @@
 // Build what a job needs from an install's config: runbooks, adapters, code steps and wait checks.
 // The controller and every job process build it the same way, so a job runs the same in either.
+import { VERSION } from './update.mjs';
+import { clearUnread } from './proof-unread.mjs';
+import { guarded, SKIPPED } from './refused-call.mjs';
 import { factsText } from './facts.mjs';
 import { trialGuard, trialFile } from './trial.mjs';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { open } from './db.mjs';
@@ -15,16 +18,22 @@ import { local } from '../adapters/tracker/local.mjs';
 import { githubIssues } from '../adapters/tracker/github-issues.mjs';
 import { jira } from '../adapters/tracker/jira.mjs';
 import { github, visibilities, lender } from '../adapters/github.mjs';
+import { writeLimiter } from './pr-limit.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize, identityHits, pictureFolders, refusalLines } from './screen.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from '../adapters/agent/worktree.mjs';
-import { mask, opReader, grantOf } from './secrets.mjs';
+import { recordFolded } from '../adapters/agent/fold-saved.mjs';
+import { mask, scrub, opReader, grantOf } from './secrets.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { runTree } from '../adapters/exec.mjs';
 import { restoreLookClocks } from './watch.mjs';
-import { cleared, settleMergeAsks, settleRepicks, settleClosedAsks, settleScreenAsks, settleProofLineAsks, settleEmptyWaitsAsks } from './questions.mjs';
+import { mergeCauses } from './cause.mjs';
+import { markSince, markStatusSince } from './stops-count.mjs';
+import { closeFailureAsks } from './retry-close.mjs';
+import { cleared, settleRepicks, settleUnneeded, settleScreenAsks } from './questions.mjs';
 import { backfillPickLabels, mendCutPicks, reaskForPairs, backfillBodies } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
+import { remoteDoor } from './remote-door.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { dropWrongStays } from '../adapters/agent/cells.mjs';
 import { remoteOf } from '../adapters/agent/remote.mjs';
@@ -46,12 +55,13 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   if (db?.raw) dropWrongStays(db); // once: a run kept here for a push check's refusal, read as a rewritten branch, goes back to its place rule
   if (db?.raw) backfillPickLabels(db);
   if (db?.raw) mendCutPicks(db); // an open pick question's cut findings take their full text from the run's report
-  if (db?.raw) settleMergeAsks(db); // a merge question his earlier pick already answered closes, and its run goes on
+  if (db?.raw) { markSince(db); markStatusSince(db); } // when the stop causes were first stored: `stops --no-cause` reads only from then
+  if (db?.raw && db.kv('engine:version') !== VERSION) { clearUnread(db, 'option-unreleased'); db.kv('engine:version', VERSION); } // a new engine copy may know the option an older one refused
+  if (db?.raw) mergeCauses(db); // open questions with one cause merge into the oldest, once; a repeat changes nothing
+  if (db?.raw) closeFailureAsks(db, cfg.policy); // an open question on a failed step of no owner class closes and its step retries by rule, once
   if (db?.raw) settleRepicks(db); // a pick he already made in the same review is not asked again
   if (db?.raw) reaskForPairs(db); // once: an open pick asked before Before and After pictures goes back to its agent for them
-  if (db?.raw) settleClosedAsks(db); // a question left open on a ticket he closed, cancelled or parked closes once
-  if (db?.raw) settleEmptyWaitsAsks(db); // a review held only for an empty "waits" closes its question and goes on
-  if (db?.raw) settleProofLineAsks(db); // a line review held only for a line with a proof closes its question and goes on
+  if (db?.raw) settleUnneeded(db); // each open question whose need is over closes with its reason; the first start gives every one a need
   if (db?.raw) restoreLookClocks(db); // once: a proof line whose review looked on a clock before its proof gets one look, which keeps or ends the clock
   if (db?.raw) settleScreenAsks(db); // a screen question with the old labels: a removed-lines stop runs again, any other shows the current labels
   if (db?.raw) backfillBodies(db); // an open question asked with no body gets one, and a raw error leaves its title
@@ -75,22 +85,22 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   // What an agent run's own push is screened with (adapters/agent/push-guard.mjs).
   // adapters.repos is live (setRepos below): every reader holds these same objects, which a reload changes in place.
   const repoMap = a.repos ? { ...a.repos } : null, names = Object.keys(repoMap ?? {});
-  const guard = { screen: cfg.screen ?? {}, repo: a.github?.repo, repos: Object.values(a.repos ?? {}).map(r => r.github).filter(Boolean) };
+  const guard = { screen: cfg.screen ?? {}, repo: a.github?.repo, ownRootBranches: a.github?.ownRootBranches, repos: Object.values(a.repos ?? {}).map(r => r.github).filter(Boolean) };
   // The public repository names, read in one GraphQL call and kept an hour in the database for every process (publicWords below).
   const openNames = { batch: slugs => visibilities(slugs), ...(db?.kv && { store: { get: () => db.kv('github:public-names'), set: v => db.kv('github:public-names', v) } }) };
   // Whether a repository (by its repos name; none: the one repository) allows only rebase merges: its worktrees then take in fresh
   // main by a rebase (adapters/agent/worktree.mjs). Read when a worktree opens, after the adapters below exist.
   const linearFor = async name => !!(await (name && adapters.githubFor ? adapters.githubFor({ repo: name }) : adapters.github)?.rebaseOnly?.());
-  const agentCfg = { factsText, guard, policy: pol, linearFor, linear: () => linearFor(), words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])], openNames), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), ...(cfg.db && jobsSwitch(cfg.db, db)), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
+  const agentCfg = { ...(db && { limiter: writeLimiter(db) }), factsText, guard, policy: pol, linearFor, linear: () => linearFor(), words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])], openNames), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), ...(cfg.db && jobsSwitch(cfg.db, db)), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
   // adapters.github.readToken: a pool lends the token the REST reads go with (adapters/github.mjs lender); one for this process.
   const lend = a.github?.readToken ? lender(a.github.readToken) : null;
   // adapters.github.mergeToken: the same, for the merge, the auto-merge and the branch update only (never read, never written to a job).
   const lendMerge = a.github?.mergeToken ? lender(a.github.mergeToken) : null;
-  const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }), ...(lendMerge && { mergeToken: lendMerge }) };
+  const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }), ...(lendMerge && { mergeToken: lendMerge }), ...(db && { limiter: writeLimiter(db) }) }; // every GitHub write takes a turn from the kernel limiter
   const burst = burstOf(a.agent?.burst);
   const adapters = {
     tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: names }), ...a.tracker })
-      : a.tracker?.kind === 'github-issues' ? githubIssues({ ...(a.repos && { repos: names }), ...a.tracker })
+      : a.tracker?.kind === 'github-issues' ? githubIssues({ ...(a.repos && { repos: names }), ...(db && { limiter: writeLimiter(db) }), ...a.tracker })
       : a.tracker?.kind === 'jira' ? jira({ ...(a.repos && { repos: names }), ...a.tracker })
       : (!a.tracker || a.tracker.kind === 'local') && db ? local({ db, gateTitles: a.tracker?.gateTitles ?? [], ...(a.tracker?.parentJob && { parentJob: a.tracker.parentJob }), ...(a.tracker?.defaultJob && { defaultJob: a.tracker.defaultJob }) }) : null,
     github: github({ ...(a.github ?? {}), ...where, limits: lim }),
@@ -98,8 +108,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     // With burst.railway, the burst's cells are Railway instances (adapters/agent/railway.mjs); the token is read from the vault.
     agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree }), paceMs: 30_000, log: t => console.log(t) }) }),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
-    githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths })) : null,
-    githubFor: a.repos ? (t => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths }); }) : null,
+    githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches })) : null,
+    githubFor: a.repos ? ((t, run) => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(run && db ? pullHome(r, db.prOpened(run)) : r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches }); }) : null,
     chat: chat({ policy: pol, ...(a.chat ?? {}) }),
     // The fix outcome, which never takes an outcome link (src/wait-link.mjs): every ticket filed through src/child.mjs reads it here.
     ...(cfg.filing?.alarms?.under && { home: cfg.filing.alarms.under }),
@@ -128,7 +138,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     Object.assign(repoMap, next);
     names.splice(0, Infinity, ...Object.keys(next));
     guard.repos.splice(0, Infinity, ...Object.values(next).map(r => r.github).filter(Boolean));
-    adapters.githubs.splice(0, Infinity, ...Object.values(next).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths })));
+    adapters.githubs.splice(0, Infinity, ...Object.values(next).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches })));
     adapters.agent.forget?.(changed);
     if (['linear', 'github-issues', 'jira'].includes(adapters.tracker?.name)) db?.kvDelete?.(`${adapters.tracker.name}:since`);
     return true;
@@ -211,9 +221,9 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
       try { a = { ...a, commit: await commit() }; diff = await g.diff(a); }
       catch (e) {
         // A diff past the read limit is read in pieces (each its own diff), never refused for its size and never read in part.
-        if (!g.diffChunks || !/printed more than/.test(e.message)) throw refusal(`the diff cannot be read: ${e.message}`);
+        if (!g.diffChunks || !/printed more than/.test(e.message)) throw Object.assign(refusal(`the diff cannot be read: ${e.message}`), { faultCause: 'diff-unreadable' });
         try { diff = await g.diffChunks(a); }
-        catch (e2) { throw refusal(`the diff cannot be read: ${e2.message}`); }
+        catch (e2) { throw Object.assign(refusal(`the diff cannot be read: ${e2.message}`), { faultCause: 'diff-unreadable' }); }
       }
       if (Array.isArray(diff)) {
         // "whole" (every changed line stopped) is true only of the whole diff, which no piece shows: it is dropped.
@@ -228,7 +238,10 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
   const screenOpen = async () => {
     const done = [];
     for (const g of (adapters.githubs ?? [adapters.github]).filter(x => x?.prHeads && x.status)) {
-      for (const pr of await g.prHeads()) {
+      // A repository whose list is refused is read once, then skipped while the settings and the engine start stay the same (src/refused-call.mjs).
+      const heads = db ? await guarded(db, { name: 'screen-status', target: g.slug ?? 'repository', settings: screen, named: true }, () => g.prHeads()) : await g.prHeads();
+      if (heads === SKIPPED) continue;
+      for (const pr of heads) {
         if (pr.contexts.includes(screen.status)) continue;
         try {
           await g.fetchPr?.(pr.number);
@@ -248,6 +261,11 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
     // A public one is: its pull request and release text is written again with a generic phrase before the screen reads it.
     async push(go, a) {
       let stops;
+      // The saved commits of a stopped run are folded into the commit after each before the first push (adapters/agent/fold-saved.mjs).
+      // A fold that fails changes nothing: the push goes on as it did, and the screen reads what it sends.
+      if (g.fold && db && a.ticket && !a.commit) {
+        try { const f = await g.fold({ ...a, title: db.ticket(a.ticket)?.title }); if (f) recordFolded(db, a.ticket, f.stands); } catch { /* the branch is as it was */ }
+      }
       ({ a, stops } = await stopsOf(g, a, () => g.tip?.(a)));
       // A private word only in the author or committer of the branch's own commits (a build on another machine committed under
       // that machine's identity) is the engine's to clear: it sets those to its own identity, every file unchanged, and the push
@@ -297,8 +315,8 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
   // A comment and a chat post carry a secret value masked (src/secrets.mjs). A copy of the tracker over another database is wrapped too.
   const general = async t => (screen.tracker === false || t == null ? t : generalize(t, await listed()));
   const tracked = t => wrap(t, {
-    async comment(go, ticket, text, key) { return go(ticket, await general(mask(text)), key); },
-    async create(go, spec) { return go({ ...spec, title: await general(spec.title), ...(spec.body != null && { body: await general(spec.body) }) }); },
+    async comment(go, ticket, text, key) { return go(ticket, await general(scrub(text)), key); },
+    async create(go, spec) { return go({ ...spec, title: await general(scrub(spec.title)), ...(spec.body != null && { body: await general(scrub(spec.body)) }) }); },
     forDb: (go, h) => tracked(go(h)),
   });
   return {
@@ -306,12 +324,13 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
     tracker: tracked(adapters.tracker),
     chat: wrap(adapters.chat, { async post(go, text, o) { text = mask(text); await say(null, { post: text }); return go(text, o); } }),
     github: code(adapters.github),
-    githubFor: adapters.githubFor && (t => code(adapters.githubFor(t))),
+    githubFor: adapters.githubFor && ((t, run) => code(adapters.githubFor(t, run))),
     ...(screen.status && { screenOpen }),
   };
 }
 
 // A repository by name: only a name the config lists (a ticket's `constructor` is no repository).
+import { pullHome } from './pr-home.mjs';
 const repoOf = (repos, name) => (Object.hasOwn(repos, name) ? repos[name] : undefined);
 export function routedAgent(repos, cfg) {
   const made = {};
@@ -320,7 +339,7 @@ export function routedAgent(repos, cfg) {
     if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, ...(cfg.remoteSlots?.home && { remoteSlots: { ...cfg.remoteSlots, homeDir: repoOf(repos, cfg.remoteSlots.home)?.path } }) }, cfg.cwd ? {} : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo') }));
     const r = repoOf(repos, name);
     if (!r) throw new Error(`no repo ${name ?? '(none)'} in adapters.repos`);
-    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { grant: grantOf(cfg.repoSecrets, name), repoName: name }));
+    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github, ownRootBranches: r.ownRootBranches } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { grant: grantOf(cfg.repoSecrets, name), repoName: name }));
   };
   let far = remoteOf(cfg.remoteSlots);
   return {
@@ -348,14 +367,20 @@ export function routedAgent(repos, cfg) {
     // The ticket's repository when it is known (a controller that never ran the job made no agent for it).
     finish: async ctx => {
       if (!ctx.ticket?.repo || repoOf(repos, ctx.ticket.repo)) return forRepo(ctx.ticket?.repo).finish?.(ctx);
-      for (const a of Object.values(made)) await a.finish?.(ctx);
+      let saved = null;
+      for (const a of Object.values(made)) saved = (await a.finish?.(ctx)) ?? saved;
+      return saved;
     },
     // The job service's repository list (src/controller.mjs): read through the no-repository agent, which holds the home folder.
     repoList: () => forRepo('').repoList(),
     // A run that moves to another machine: its own repository's agent commits and pushes its worktree.
     handOff: async ctx => forRepo(ctx.ticket?.repo).handOff?.(ctx),
+    // A run that goes on under its own id (a shutdown, a crash): its work saved, its worktree kept.
+    save: async ctx => forRepo(ctx.ticket?.repo).save?.(ctx),
     // A run that comes back from the other machine: its own repository's agent brings in what the other machine pushed.
     handBack: async ctx => forRepo(ctx.ticket?.repo).handBack?.(ctx),
+    // A push refused for old history: its own repository's agent moves the old branches out and drops the run's worktree.
+    restartFromMain: async ctx => forRepo(ctx.ticket?.repo).restartFromMain?.(ctx),
     limitMs: step => cliAgent(cfg).limitMs(step),
     secrets: list => cliAgent(cfg).secrets(list), // a code step's own vault read (the PostHog watcher's look)
     interpret: (...x) => cliAgent(cfg).interpret?.(...x),
@@ -374,5 +399,8 @@ export async function allSteps(cfg, adapters, rules = {}) {
 }
 
 export default async function engine({ config, db }) {
-  return buildEngine(loadConfig(config, { job: true }), { db });
+  process.env.OF_CONFIG ??= resolve(config);
+  const built = await buildEngine(loadConfig(config, { job: true }), { db });
+  built.adapters.door ??= remoteDoor(); // a job holds no API server: its plans go to the serving engine's door (src/remote-door.mjs)
+  return built;
 }

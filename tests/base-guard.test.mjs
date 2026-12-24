@@ -65,6 +65,7 @@ test('base-guard: an agent step that pushes to the base with --no-verify stops t
   assert.equal(res.state, 'failed');
   assert.equal(res.kind, 'fatal');
   assert.match(res.error, /base branch moved during agent step code without a merged pull request/);
+  assert.equal(res.cause, 'base-moved', 'the cause code, not unknown');
   assert.ok(db.alarms('T-1').some(a => /without a merged pull request/.test(a.text)), 'a fault is raised on the ticket');
 });
 
@@ -97,6 +98,16 @@ test('base-guard: a merge commit GitHub has not linked to its pull request yet i
     return null;
   });
   assert.deepEqual(await g.strayOnBase('aaa', 'm3'), ['m2', 'm3']);
+});
+
+test('base-guard: a commit that is the merge commit of a merged pull request is no fault, though its link and message do not say so', async () => {
+  const { g } = adapter(mkdtempSync(join(tmpdir(), 'of-base-guard-')), line => {
+    if (line.includes('/compare/')) return { status: 'ahead', commits: [{ sha: 'r1', commit: { message: 'Rebased, no number' } }, { sha: 'r2', commit: { message: 'straight to main' } }] };
+    if (/\/commits\/\w+\/pulls/.test(line)) return []; // not linked yet
+    if (line.includes('/pulls?state=closed')) return [{ number: 7, merged_at: '2026-12-24T01:00:00Z', merge_commit_sha: 'r1' }, { number: 8, merged_at: null, merge_commit_sha: 'r2' }];
+    return null;
+  });
+  assert.deepEqual(await g.strayOnBase('aaa', 'r2'), ['r2']);
 });
 
 test('base-guard: a force-push or a deleted base is stray as a whole', async () => {
@@ -223,7 +234,7 @@ test('base-guard: a changed merge under a clean update of the branch is still re
   const head = tip('refs/heads/of/T-1');
   const { g } = adapter(engine, line => (line.includes('title,state,headRefName')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
-  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
+  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
 });
 
 // Anywhere on the way from the head down to the engine's push: under the updates, between them or on top of them.
@@ -251,7 +262,7 @@ for (const way of [
   const head = tip('refs/heads/of/T-1');
   const { g, calls } = adapter(engine, line => (line.includes('title,state,headRefName')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
-  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
+  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
   assert.equal(calls.some(c => c.includes('pr merge')), false, 'no merge was asked for');
 });
 
@@ -272,7 +283,7 @@ test('base-guard: a head that is no clean update of the engine\'s push is still 
   const head = tip('refs/heads/of/T-1');
   const { g } = adapter(engine, line => (line.includes('title,state,headRefName')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
-  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
+  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
 });
 
 test('base-guard: where only rebase merges are allowed, a pull request behind main is rebased, never merged, and that head merges', async () => {
@@ -314,6 +325,33 @@ test('base-guard: where only rebase merges are allowed, a pull request behind ma
   const merge = calls.find(c => c.includes('pr merge'));
   assert.ok(merge?.includes(`--rebase --match-head-commit ${updated}`), merge);
   assert.equal(await wait(ctx), true);
+});
+
+// The run record of the fault of 2026-12-24: the step build/arm broke 4 times with "its head ... is not the commit the engine
+// pushed". The branch was brought up to date by a rebase and then by a merge of main on top of it: neither check alone knew that head.
+test('base-guard: a branch rebased onto main, then brought up to date by a merge of main, is the engine\'s and merges with no fault', async () => {
+  const { clone, commit, tip } = repos();
+  const engine = clone('engine'), other = clone('other'), host = clone('host');
+  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  commit(engine, 'b.txt', '2\n', 'the work');
+  git(engine, 'push', '-q', 'origin', 'of/T-1');
+  const moveMain = n => { git(other, 'pull', '-q', 'origin', 'main'); commit(other, `m${n}.txt`, `${n}\n`, `another merge ${n}`); git(other, 'push', '-q', 'origin', 'HEAD:main'); };
+  moveMain(1);
+  git(host, 'fetch', '-q', 'origin');
+  git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+  git(host, 'rebase', '-q', 'origin/main');
+  moveMain(2);
+  git(host, 'fetch', '-q', 'origin');
+  git(host, 'merge', '-q', '--no-edit', 'origin/main');
+  git(host, 'push', '-q', '-f', 'origin', 'of/T-1');
+  const head = tip('refs/heads/of/T-1');
+  const { g, calls } = adapter(engine, line => {
+    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] };
+    if (line.includes('check-runs')) return { check_runs: [] };
+    return null;
+  });
+  await g.merge(9, { method: 'squash' });
+  assert.ok(calls.find(c => c.includes('pr merge'))?.includes(`--match-head-commit ${head}`));
 });
 
 // A timed job pushes notes straight to the base. `directPaths` names where; the guard stays for every other path and for the step's own push.

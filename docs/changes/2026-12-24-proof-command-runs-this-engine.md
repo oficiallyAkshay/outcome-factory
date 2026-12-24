@@ -1,0 +1,1 @@
+A proof whose source is a command that names outcome-factory now runs the engine that reads the proof, not an older copy found first on the shell's path. An older copy did not know a newer option and ended with a parse error, so the proof stayed unread.

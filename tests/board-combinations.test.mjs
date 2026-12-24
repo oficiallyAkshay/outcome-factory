@@ -156,7 +156,7 @@ test('a plan sent twice files once, in every work stream mode', async () => {
   for (const mode of STREAMS) {
     const { db, send, srv } = await world('open work', mode);
     try {
-      const p = plan('twice', { outcome: { stream: mode === 'missing' ? 'other' : 's' }, fates: [{ outcome: 'O', fate: 'keep' }] });
+      const p = { ...plan('twice', { outcome: { stream: mode === 'missing' ? 'other' : 's' }, fates: [{ outcome: 'O', fate: 'keep' }] }), ...(mode === 'off' ? { allowOff: true } : {}) };
       const a = await send(p);
       assert.equal(a.status, 'filed', `${mode}: ${JSON.stringify(a.faults)}`);
       const n = db.tickets().length, b = await send(p);

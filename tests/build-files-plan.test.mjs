@@ -82,3 +82,46 @@ test('the words every build gets and the result schema name the plan', () => {
   const got = parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'x', filing: plan() })}`);
   assert.equal(got.filing.tickets.length, 2);
 });
+
+test('a filing plan on an engine with no ticket door fails with its own cause code', async () => {
+  const { mk } = setup();
+  const c = mk({ filing: plan() });
+  c.adapters = {};
+  const r = await filePlan(c);
+  assert.equal(r.fail.faultCause, 'no-filing-door');
+});
+
+test('a job process has a ticket door that files through the serving engine, so a build plan ends done and files both tickets', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { claim } = await import('../src/claim.mjs');
+  const { remoteDoor } = await import('../src/remote-door.mjs');
+  const { db, mk } = setup();
+  const server = createApi(db, { tracker: local({ db }), lanes, repos: { r: {} }, token: 'made-up', log: () => {} });
+  await new Promise(ok => server.listen(0, '127.0.0.1', ok));
+  const home = mkdtempSync(join(tmpdir(), 'of-door-'));
+  try {
+    claim({ home, port: server.address().port, version: '1.0.0', token: 'made-up' });
+    const c = mk({ filing: plan() });
+    c.adapters = {}; // the run record's shape: the job's own adapters, with no door of its own
+    c.adapters.door ??= remoteDoor({ home, wait: 1000, poll: 20 });
+    assert.deepEqual(await filePlan(c), GO);
+    assert.equal(heads(db).length, 1);
+    assert.equal(c.out.status, 'done');
+    assert.match(c.out.result, /Filed the plan:/);
+    assert.equal(c.out.filingReceipt.length, 3);
+  } finally { server.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('the job engine gives its adapters a door; with no engine serving the door fails after its wait', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { remoteDoor } = await import('../src/remote-door.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'of-door-'));
+  try {
+    await assert.rejects(remoteDoor({ home, wait: 50, poll: 10 })(plan()), /no engine serves here/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+  assert.match((await import('node:fs')).readFileSync(new URL('../src/engine.mjs', import.meta.url), 'utf8'), /built\.adapters\.door \?\?= remoteDoor\(\)/);
+});

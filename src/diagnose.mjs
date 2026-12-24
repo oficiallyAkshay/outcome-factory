@@ -6,7 +6,7 @@
 //  - rebase: the pull request branch cannot be brought up to date, or still conflicts after its resolve rounds. The fix is known: the build is sent back
 //    once with the rebase and the cause named. A repeat is an engine cause.
 //  - rebase, too: GitHub cannot rebase-merge the branch (it holds a merge commit) and the repository allows no squash merge. The build
-//    is sent back once to make the branch one commit on top of main. A repeat asks the owner, with the cause named.
+//    is sent back once to make the branch one commit on top of main. A repeat is an engine cause (a fix ticket).
 //  - engine, too: a pull request's checks that still fail after the build's fix rounds, each sent with the failing log (OSS-3372:
 //    the answer to a failed check is always to retry, never "Try again or drop it").
 //  - engine, too: a private word the build kept after its send-backs (src/questions.mjs cleared): a private word never goes out.
@@ -19,14 +19,18 @@ import { faultOf } from './stage.mjs';
 import { SEEN_ERROR, SEEN_TRIES } from './seen-build.mjs';
 import { isShapeFault } from '../adapters/agent/result.mjs';
 import { writeFix } from './fixes.mjs';
+import { recordOf, RAISED } from './fault-record.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
 import { inNoStream } from './router.mjs';
 import { WORD_TRIES, WORDS_KEPT } from './questions.mjs';
 import { ended, isOpenOutcome } from './board-facts.mjs';
 import { NO_REBASE_TEXT, ARCHIVED_TEXT } from './error-kind.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
+import { handledSince, recordHandled } from './step-fails.mjs';
 
 // A branch the host cannot bring up to date, or a pull request that still conflicts after its resolve rounds (src/runner.mjs CONFLICT_ROUNDS).
+// A push the adapter refused because the branch was cut from other history than the remote's default branch (adapters/github.mjs push).
+const NOT_ON_MAIN = /^push of \S+ refused: it does not build on \S+/;
 const UPDATE_CONFLICT = /cannot update (?:the )?(?:pr|pull request) branch due to conflicts|^merge conflict on pull request \d+/i;
 const SENT_BACK = /^([a-z][\w-]*):(.+)$/;
 // The key of the one send-back a run gets for a branch GitHub cannot rebase, whichever merge step (arm or wait) met the refusal.
@@ -76,10 +80,11 @@ export function retryInstruction(db, { ticket, run, sid, failure, where }) {
 }
 
 // The cause of a failed step, read from the run's record: { where, kind, cause } or null when none is found.
-export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed, shape }) {
+export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed, shape, cause: raised }) {
   if (failed) return null; // the agent said why itself: its own question carries that
   const text = String(error ?? '');
   if (cls && cls !== 'other') return { where: 'owner', kind: cls, cause: `This is in the ${cls} class, which only you decide. ${text.slice(0, 300)}` };
+  if (RAISED[raised]) return { where: 'engine', kind: raised, cause: `${RAISED[raised]}: ${text.slice(0, 300)}` };
   if (shape) {
     const { once, redos } = record(db, ticket, run, sid);
     const first = once.find(x => x.exact), redo = first && redos.find(r => r.at > first.at);
@@ -91,6 +96,7 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
   }
   if (text.includes(SEEN_ERROR)) return { where: 'engine', kind: 'no-pictures', cause: `The build changes something the owner sees and gave no pictures after ${SEEN_TRIES} send-backs, the last a fresh try that only takes them: ${text.slice(0, 300)}. The runbook or the picture check does not get the build to its pictures.` };
   if (ARCHIVED_TEXT.test(text)) return { where: 'archived', kind: 'archived', cause: `${ARCHIVED_REASON} on GitHub, so it is read only: ${text.slice(0, 300)}` };
+  if (/^invalid result: \$\.leftOut/.test(text)) return { where: 'engine', kind: 'result-field', cause: `The build's RESULT line left out a field the engine decides from, or gave it the wrong type, after every resend: ${text.slice(0, 300)}. The runbook or the result check does not get the build to give its leftOut list in the shape (part, state, repo).` };
   if (isShapeFault(text)) return { where: 'engine', kind: 'result-shape', cause: `The agent's RESULT line had the wrong shape after every resend: ${text.slice(0, 300)}. The runbook or the result check does not get the agent to a valid line.` };
   if (kind === 'checks-failed' || CHECKS_FAILED.test(text)) {
     const rounds = record(db, ticket, run, sid).redos.filter(r => r.text.startsWith("The pull request's checks failed")).length;
@@ -105,8 +111,9 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
     const ours = db.keyed(settledMergeKey(run)).find(x => db.entrySeq(x.key) > sent);
     return ours
       ? { where: 'rebase', kind: 'no-rebase', owner: `${noRebaseKey(run)}:engine:${ours.key.slice(settledMergeKey(run).length)}`, cause: `${refused}. The merge commit ${String(ours.body?.commit ?? '').slice(0, 12)} is the engine's own: it merged main into the branch after the build's send-back` }
-      : { where: 'owner', kind: 'no-rebase', cause: `${refused}. The build was sent back once to make the branch one commit on top of main, and GitHub still refuses the merge.` };
+      : { where: 'engine', kind: 'no-rebase', cause: `${refused}. The build was sent back once to make the branch one commit on top of main, and GitHub still refuses the merge.` }; // a second refusal is the engine's: a fix ticket, never a question
   }
+  if (NOT_ON_MAIN.test(text)) return { where: 'rebase', kind: 'not-on-main', cause: `The branch does not build on the newest main, so nothing was pushed: ${text.slice(0, 300)}` };
   if (UPDATE_CONFLICT.test(text)) return { where: 'rebase', kind: 'update-conflict', cause: `The pull request branch cannot be brought up to date with main because it conflicts: ${text.slice(0, 300)}` };
   return null;
 }
@@ -118,9 +125,11 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
 // An engine with no `filing.alarms` outcome files no engine fix: its board holds the user's own project, not the engine's work.
 // Returns the fix ticket's id, or null when nothing can be filed (no tracker, no `filing.alarms`, no open outcome to file under, a fix that no work stream
 // runs, a ticket that is itself an engine fix) or the wait would close a loop between outcomes: the caller asks.
-export async function fileFix(db, { ticket, run, sid, error, found }, adapters = {}, rules = {}) {
+export async function fileFix(db, { ticket, run, sid, error, found, failed }, adapters = {}, rules = {}) {
   const tracker = adapters.tracker, into = rules.filing?.alarms, home = into?.under ?? null, parentJob = tracker?.parentJob ?? 'review';
   if (!tracker?.create || !home) return null;
+  // One fix ticket for a ticket and its step since the step last passed: a second failure is held, never filed again.
+  if (sid && handledSince(db, ticket, sid, 'fix').length) return null;
   // An engine fix that breaks never files a fix for itself, so it never waits on itself: it asks.
   if (db.keyed('diagnose:').some(e => e.kind === 'made' && e.body?.id === ticket)) return null;
   const broke = db.ticket(ticket);
@@ -128,7 +137,15 @@ export async function fileFix(db, { ticket, run, sid, error, found }, adapters =
   for (let x = broke, n = 0; x && !own && n < 50; x = x.parent ? db.ticket(x.parent) : null, n++) if (isOpenOutcome(db, x, parentJob)) own = x.id;
   const at = db.ticket(home), fallback = at && !ended(at) ? home : null, under = own ?? fallback;
   if (!under) return null;
-  const { id: fix } = await writeFix(db, adapters, 'engine', { ticket, run, sid, error, found, into, under, line: own && own !== ticket ? broke.line ?? null : null, fault: faultOf(error) });
+  const rec = recordOf(db, run, sid);
+  let fix;
+  try { ({ id: fix } = await writeFix(db, adapters, found.kind === 'unfinished' ? 'unfinished' : 'engine', { ticket, run, sid, error, found, failed, into, under, line: own && own !== ticket ? broke.line ?? null : null, fault: faultOf(error), record: rec?.body ?? null })); } catch (err) {
+    if (!err?.noRecord) throw err;
+    // A record that is missing or untyped is refused, never filed: one alarm says so, and the step asks the owner as it did before any fix.
+    db.alarm({ key: 'fault-record', ticket, text: `no fix ticket filed for ${ticket} step ${sid}: ${String(err?.message ?? err).slice(0, 300)}` });
+    return null;
+  }
+  if (rec && fix) db.patchEntry(rec.key, { fix }); // the record keeps the id of the fix it filed or joined
   if (inNoStream(db, rules.lanes, db.ticket(fix))) {
     db.addEntry({ ticket, kind: 'finding', key: `fix-no-stream:${ticket}:${fix}`, body: { error: `${fix} is filed under ${under}, which no work stream runs, so ${ticket} would wait for it for ever` } });
     return null;
@@ -141,8 +158,9 @@ export async function fileFix(db, { ticket, run, sid, error, found }, adapters =
     }
     if (p.move) await applyMove(db, tracker, p.move, `the fix ${fix} waits for it`);
     await tracker.block?.(l.blocker, l.waiter);
-    db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] });
+    db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] }, { by: 'engine' });
   }
-  db.addEntry({ ticket, kind: 'note', key: `waits-fix:${run}:${sid}:${fix}`, body: { text: `Waits for ${fix}. The step broke on a fault in the engine, not in this work. Cause: ${found.cause}` } });
+  db.addEntry({ ticket, kind: 'note', key: `waits-fix:${run}:${sid}:${fix}`, body: { text: found.kind === 'unfinished' ? `Waits for ${fix}. The agent could not finish the step. Cause: ${found.cause}` : `Waits for ${fix}. The step broke on a fault in the engine, not in this work. Cause: ${found.cause}` } });
+  if (sid) recordHandled(db, { ticket, sid }, 'fix', { fix });
   return fix;
 }

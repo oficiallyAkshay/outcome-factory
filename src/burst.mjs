@@ -14,6 +14,12 @@ export const JOB = 'burst:job:'; // burst:job:<cell id> = the run whose job was 
 export const SLOT = 'burst:slot:'; // burst:slot:<run id>: the run took a burst cell (src/place.mjs takeCell); read once at its end
 export const COST = 'burst:cost'; // the alarm of a burst the cost cap stopped
 export const HELD = 'burst:railway:held'; // { until, n, why }: Railway answered 429, and no Railway call goes before `until` (adapters/agent/railway.mjs)
+export const NOROOM = 'burst:noroom'; // { until, why }: every Claude login of the Railway cells is near its limit, so no cell starts and no job goes to Railway (adapters/agent/cells.mjs farLost)
+export const NOROOM_RECHECK_MS = 15 * 60_000; // a hold with no known reset time ends after this wait; the next job there is a recheck with one cell
+// The hold while it lasts ({ until, why }), else null.
+export const noRoomHold = db => { try { const h = JSON.parse(db.kv(NOROOM) ?? 'null'); return h && h.until > db.now() ? h : null; } catch { return null; } };
+// The hold is over but no job has worked on a cell since: the recheck, with one cell and one job, until a job there answers.
+export const noRoomRecheck = db => db.kv(NOROOM) !== null && !noRoomHold(db);
 // The hold of every Railway call while it lasts (GET /api/cells burstHeldUntil, burstHeldReason), else null.
 export const railwayHeld = db => { try { const h = JSON.parse(db.kv(HELD) ?? 'null'); return h && h.until > db.now() ? h : null; } catch { return null; } };
 const NO_CELL = 'burst:no-cell'; // the alarm an earlier version raised when a burst closed with no cell; the next cell start clears it

@@ -1,0 +1,1 @@
+A pull request whose gate fails again on a head that is behind main is brought up to date once more, even when an earlier head already used the update: a test that main fixed meanwhile no longer ends the build with a fault after the fix rounds.

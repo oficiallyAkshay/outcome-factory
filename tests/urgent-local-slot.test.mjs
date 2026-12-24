@@ -79,3 +79,27 @@ test('a ticket a Railway cell can take leaves the local slot to the one that run
   assert.equal(db.runsOf('h1').length, 1, 'the ticket that runs only here took the local slot');
   assert.equal(db.runsOf('a1').length, 0);
 });
+
+// Live, 2026-12-24: 2 of 3 local cells in use, a waiting run left the third to an urgent ticket that runs only here, and that ticket
+// left it to the waiting run: the cell stayed empty for 20 minutes. The urgent ticket here is urgent only because it holds back an
+// Urgent one (src/router.mjs lift), so the waiting run was not behind it by priority.
+test('a free local cell is filled within two passes when an urgent ticket and a waiting run each leave it to the other', async () => {
+  const db = open(':memory:', { now: clock() });
+  const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: 5 }], slots: 5, runbooks: { build }, code: { make: () => ({ ok: true }), push: () => ({ ok: true }) }, adapters: { agent: { remoteSlots: remote } }, log: () => {} });
+  for (const id of ['f1', 'f2']) { db.upsertTicket(T(id)); assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: build })); } // 2 of 3 local cells
+  db.upsertTicket(T('w1'));
+  assert.ok(db.startRun({ id: 'w1#1', ticket: 'w1', job: 'build', lane: 'x', ttl: 60_000, runbook: build }));
+  db.setStep('w1#1', 'build/make', 'done', { status: 'done' });
+  db.setStep('w1#1', 'build/push', 'waiting', { until: { kind: 'time', at: db.now() + 5 } });
+  assert.ok(db.moveRun('w1#1', ['running'], 'waiting'));
+  db.kv(`${HERE}w1`, 'its step needs the Mac screen');
+  db.upsertTicket(T('u1')); db.kv(`${HERE}u1`, 'a step needs the Mac screen');
+  db.upsertTicket(T('p1', { priority: 1, blockers: ['u1'] })); // u1 is urgent because it holds back p1
+  age(db);
+  await ctl.tick();
+  age(db);
+  await ctl.tick();
+  const filled = db.run('w1#1').state === 'running' || db.runsOf('u1').length === 1;
+  assert.ok(filled, 'the third local cell is not left empty');
+  await ctl.settle();
+});

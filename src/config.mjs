@@ -78,21 +78,21 @@ export function loadConfig(file, { job = false } = {}) {
   const cfg = assertValid('config', parsed);
   const runbooks = readDir(join(base, cfg.runbooks ?? 'runbooks'), 'runbook', job);
   if (!runbooks[FILING_RUNBOOK.id]) runbooks[FILING_RUNBOOK.id] = structuredClone(FILING_RUNBOOK); // the filing-only run of an outcome with picks waiting (src/filing.mjs)
-  // The PostHog watcher's look (src/posthog-watch.mjs); its group step reads the config's index/group.md, else the engine's own copy.
-  if (!runbooks[POSTHOG_RUNBOOK.id]) {
-    const rb = runbooks[POSTHOG_RUNBOOK.id] = structuredClone(POSTHOG_RUNBOOK), own = join(base, GROUP_INDEX);
-    rb.steps.find(s => s.kind === 'agent').index = existsSync(own) ? own : fileURLToPath(new URL(`../template/${GROUP_INDEX}`, import.meta.url));
+  // The PostHog watcher's look (src/posthog-watch.mjs); its group step reads index/group.md: the engine's shipped file and the config's own lines (src/instructions.mjs).
+  if (!runbooks[POSTHOG_RUNBOOK['id']]) {
+    const rb = runbooks[POSTHOG_RUNBOOK['id']] = structuredClone(POSTHOG_RUNBOOK);
+    rb.steps.find(s => s.kind === 'agent').index = join(base, GROUP_INDEX);
   }
-  // The done report of a closed outcome (src/report.mjs): the config's index/report.md, else the engine's own copy.
-  if (!runbooks[REPORT_RUNBOOK.id]) {
-    const rb = runbooks[REPORT_RUNBOOK.id] = structuredClone(REPORT_RUNBOOK), own = join(base, REPORT_INDEX);
-    rb.steps.find(s => s.kind === 'agent').index = existsSync(own) ? own : fileURLToPath(new URL(`../template/${REPORT_INDEX}`, import.meta.url));
+  // The done report of a closed outcome (src/report.mjs): index/report.md, the same way.
+  if (!runbooks[REPORT_RUNBOOK['id']]) {
+    const rb = runbooks[REPORT_RUNBOOK['id']] = structuredClone(REPORT_RUNBOOK);
+    rb.steps.find(s => s.kind === 'agent').index = join(base, REPORT_INDEX);
   }
-  // The proof check of an outcome's due proofs (src/proof-read.mjs): each agent step reads the config's index file
-  // (index/proof-check.md, index/proof-why.md), else the engine's own copy.
+  // The proof check of an outcome's due proofs (src/proof-read.mjs): each agent step reads its index file
+  // (index/proof-check.md, index/proof-why.md), the same way.
   if (!runbooks[PROOF_RUNBOOK.id]) {
     const rb = runbooks[PROOF_RUNBOOK.id] = structuredClone(PROOF_RUNBOOK);
-    for (const s of rb.steps.filter(x => x.kind === 'agent')) { const own = join(base, s.index); s.index = existsSync(own) ? own : fileURLToPath(new URL(`../template/${s.index}`, import.meta.url)); }
+    for (const s of rb.steps.filter(x => x.kind === 'agent')) s.index = join(base, s.index);
   }
   for (const rb of Object.values(runbooks)) for (const s of rb.steps) if (s.kind === 'agent' && s.index) s.index = resolve(base, s.index);
   const workflows = readDir(join(base, cfg.workflows ?? 'workflows'), 'workflow', job, runbooks);
@@ -370,10 +370,10 @@ function signature(path) {
   return parts.join('|');
 }
 
-export function watchConfig(file, onChange, log = () => {}, { interval = 1000, debounce = 200, validate, settled = () => {} } = {}) {
+export function watchConfig(file, onChange, log = () => {}, { interval = 1000, debounce = 200, grace = 30_000, validate, settled = () => {} } = {}) {
   const path = resolve(file);
-  let timer = null;
-  let last = null;
+  let timer = null, graceTimer = null; // a refusal is a fault only once it has lasted the grace: a writer's half-finished file mends itself inside it
+  let last = null, failure = null;
   try { last = loadConfig(path); } catch {}
   let seen = signature(path);
   const reload = async () => {
@@ -385,10 +385,15 @@ export function watchConfig(file, onChange, log = () => {}, { interval = 1000, d
       const keys = last ? restartKeys(last, next) : [];
       last = next;
       onChange(next);
+      clearTimeout(graceTimer); graceTimer = null;
       settled(null);
       log(`config reloaded from ${path}${keys.map(k => `; restart needed: ${k}`).join('')}`); // one line a reload, kept or refused
     }
-    catch (e) { log(`config not reloaded, old config kept: ${String(e.message).replace(/\s*\n\s*/g, ' ')}`); settled(e); }
+    catch (e) { log(`config not reloaded, old config kept: ${String(e.message).replace(/\s*\n\s*/g, ' ')}`);
+      if (grace <= 0) settled(e);
+      else if (!graceTimer) { graceTimer = setTimeout(() => { graceTimer = null; settled(failure); }, grace); graceTimer.unref?.(); }
+      failure = e;
+    }
   };
   const poll = setInterval(() => {
     const cur = signature(path);
@@ -397,7 +402,7 @@ export function watchConfig(file, onChange, log = () => {}, { interval = 1000, d
     clearTimeout(timer);
     timer = setTimeout(reload, debounce);
   }, interval);
-  return { close() { clearTimeout(timer); clearInterval(poll); } };
+  return { close() { clearTimeout(timer); clearTimeout(graceTimer); clearInterval(poll); } };
 }
 
 // `proof canary --use <repository>`: marks one adapters.repos entry (by its name or its github owner/name) as the canary and clears the mark

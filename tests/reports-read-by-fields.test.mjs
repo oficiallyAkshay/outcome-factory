@@ -61,7 +61,7 @@ test('a gate field that says pass files nothing, whatever the words say', async 
 test('a build files its leftOut entries and nothing from its words', async () => {
   const seen = [];
   for (const result of WORDINGS) {
-    const { go, made } = world(() => ({ status: 'done', result, finished: ['the list'], leftOut: ['the export of the board to a file', { part: 'the date column', ticket: 'T-9' }] }));
+    const { go, made } = world(() => ({ status: 'done', result, finished: ['the list'], leftOut: [{ part: 'the export of the board to a file', state: 'new', repo: 'desk' }, { part: 'the date column', ticket: 'T-9' }] }));
     assert.equal((await go()).state, 'done');
     seen.push(made());
   }

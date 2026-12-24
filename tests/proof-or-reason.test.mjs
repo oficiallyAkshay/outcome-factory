@@ -10,7 +10,7 @@ import { auditProofs, auditLines, bareLines } from '../src/proof-check.mjs';
 import { draftProblems } from '../scripts/check-filing.mjs';
 import { cleanPlan } from '../src/planner.mjs';
 
-const PAGE = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'web-page', url: 'https://example.test/', read: 'the title' }, readOn: 'anywhere' };
+const PAGE = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'web-page', url: 'https://example.test/', read: 'the title', select: 'field:count' }, readOn: 'anywhere' };
 const rows = ['One', 'Two', 'Three'].map((text, i) => ({ line: i + 1, text }));
 
 test('a line with neither a proof nor a reason is named with both ways to fix it; a proof or a reason covers it', () => {

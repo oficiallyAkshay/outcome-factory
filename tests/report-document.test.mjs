@@ -217,11 +217,11 @@ test('"Build everything" is one way to apply a report, and stays a bundle in a p
   const db = open(':memory:');
   for (const id of ['A', 'B', 'C']) db.upsertTicket({ id, source: 's', title: id, intent: 'open' });
   const ways = [{ label: 'Build everything', description: '6 days; all of it ships.' }, WAYS[1]];
-  const q = { text: 'What should happen with the report?', choices: ways, suggestion: ways[1].label, evidence: ['e'] };
+  const q = { need: { kind: 'ticket' }, text: 'What should happen with the report?', choices: ways, suggestion: ways[1].label, evidence: ['e'] };
   const attachments = [{ hash: db.putBlob(Buffer.from(REPORT), 'text/markdown'), name: 'install.md', type: 'text/markdown' }];
-  assert.equal(ask(db, 'A', { ...q, attachments }), 1);
+  assert.equal(ask(db, 'A', { need: { kind: 'ticket' }, ...q, attachments }), 1);
   assert.throws(() => ask(db, 'B', q), /bundles several things/);
-  assert.throws(() => ask(db, 'C', { ...q, attachments, multi: true }), /bundles several things/);
+  assert.throws(() => ask(db, 'C', { need: { kind: 'ticket' }, ...q, attachments, multi: true }), /bundles several things/);
 });
 
 test('an unfinished run with files in .proof saves its work, and the saved commit holds none of them, even where git ignores nothing', async () => {

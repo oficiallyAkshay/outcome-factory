@@ -1,0 +1,42 @@
+// The code reader of a typed proof source (owner, 2026-12-23: zero agent reads of a line code can read). A typed source carries a
+// `select`: a selector code runs on what the source gives, never prose to interpret. Three forms, and `number` for a command:
+//   number           the whole text is one number ("42", "-1.5", "87%")
+//   field:<path>     the value at a dotted path of the JSON text (an array index is a number: workflow_runs.0.conclusion); a number is
+//                    itself, a yes or no is 1 or 0; `field:<path>=<text>` is 1 when the value is that text, else 0
+//   count:<path>     the length of the array at the path ("" or `count:` is the whole text)
+//   match:<regex>    the number of lines of the text the pattern matches
+// Pure. The selector's fault check lives in proof-typed.mjs (a leaf, which the database loads) and is re-exported here. The readers of each source type are in src/proof-code-read.mjs.
+
+export { SELECT_HELP, NO_SELECT, selectFault } from './proof-typed.mjs';
+
+const pathOf = (json, path) => path.split('.').filter(Boolean).reduce((v, k) => (v == null ? undefined : v[k]), json);
+const toNumber = v => (typeof v === 'boolean' ? Number(v) : typeof v === 'number' && Number.isFinite(v) ? v
+  : typeof v === 'string' && /^-?\d+(?:\.\d+)?%?$/.test(v.trim()) ? Number(v.trim().replace('%', '')) : null);
+
+// What a command printed, for the reason: its first line (cut), or that it printed nothing.
+const shown = body => { const first = body.split('\n').map(l => l.trim()).find(Boolean); return first ? `"${first.slice(0, 80)}"${body.trim().includes('\n') ? ' and more lines' : ''}` : 'nothing'; };
+
+// The number a selector gives from a source's text; throws with the reason when the text does not hold it.
+export function selectValue(select, text) {
+  const [, kind, arg = ''] = /^(number|field|count|match)(?::([\s\S]*))?$/.exec(select ?? '') ?? [];
+  const body = String(text ?? '');
+  if (kind === 'number') { const n = toNumber(body.trim()); if (n === null) throw new Error(`the command printed anything but one number: ${shown(body)}`); return n; }
+  if (kind === 'match') { const re = new RegExp(arg); return body.split('\n').filter(l => re.test(l)).length; }
+  let json;
+  try { json = JSON.parse(body); } catch { throw new Error(`the source did not give JSON, so ${select} cannot be read`); }
+  if (kind === 'count') {
+    const v = arg.trim() ? pathOf(json, arg.trim()) : json;
+    if (!Array.isArray(v)) throw new Error(`${select}: ${arg.trim() || 'the text'} is not a list`);
+    return v.length;
+  }
+  if (kind === 'field') {
+    const eq = arg.indexOf('='), path = (eq < 0 ? arg : arg.slice(0, eq)).trim(), v = pathOf(json, path);
+    if (v === undefined || v === null) throw new Error(`${select}: the source has no value at ${path}`);
+    if (eq >= 0) return String(v) === arg.slice(eq + 1) ? 1 : 0;
+    const n = toNumber(v);
+    if (n === null) throw new Error(`${select}: the value at ${path} is not a number: use field:${path}=<text> for a yes or no`);
+    return n;
+  }
+  throw new Error(`"${select}" is not a selector code can run`);
+}
+

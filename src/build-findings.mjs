@@ -65,7 +65,7 @@ export async function askBuildFindings(db, adapters, rules, ticket, found) {
       const stay = { label: KEEP, description: sure ? f.ifKeep : 'Nothing is filed. It stays as it is now.' };
       const asked = sure ? titleBody(f.question, 'Fix this finding, or keep it as it is?', `Impact: ${impactOf(f)}\nYou decide: ${f.decides}`)
         : titleBody(`${label}: fix it, or keep it as it is?`, 'Fix this finding of the build, or keep it as it is?', plain);
-      await raise(db, gate, { ...asked, quoted: true, class: 'owner',
+      await raise(db, gate, { need: { kind: 'ticket' }, ...asked, quoted: true, class: 'owner',
         suggestion: f.suggestion && [FIX_IT, KEEP].includes(f.suggestion) ? f.suggestion : FIX_IT, evidence: [`${ticket.id}: ${f.text}`],
         ...(f.picture ? { attachments: [f.picture] } : {}),
         choices: keep ? [stay, fix] : [fix, stay] }, adapters, rules);
@@ -124,19 +124,17 @@ export async function askChildFindings(db, adapters, rules, outcome) {
 
 // A build that closes Done while it leaves part of its Done when open puts that part in its `leftOut` list, one entry each (live,
 // 2026-12-20: a build closed Done with "not built" parts on no ticket). The engine reads that list and nothing in the prose of
-// `result`: the words of a report are for people. An entry is a text, or { part, ticket, plan }: `ticket` names an open ticket that
-// already holds the part, `plan` the number (from 1) of the ticket of a review's plan that holds it. A part that is held is no undone part.
-const entryOf = x => (typeof x === 'object' && x ? { part: String(x.part ?? x.title ?? x.text ?? ''), ticket: x.ticket, plan: x.plan } : { part: String(x ?? '') });
+// `result`: the words of a report are for people. An entry of a build is { part, state, repo }: `state` is running (something still
+// runs), own (the ticket's own Done when) or new (separate work, filed in `repo`). `ticket` names an open ticket that already holds the
+// part, `plan` the number (from 1) of the ticket of a review's plan that holds it. A part that is held is no undone part.
+const entryOf = x => (typeof x === 'object' && x ? { part: String(x.part ?? x.title ?? x.text ?? ''), state: x.state, repo: x.repo, ticket: x.ticket, plan: x.plan } : { part: String(x ?? '') });
 const listed = out => (Array.isArray(out?.leftOut) ? out.leftOut : out?.leftOut ? [out.leftOut] : []).map(entryOf).map(e => ({ ...e, part: e.part.replace(/\s+/g, ' ').trim() })).filter(e => e.part);
-export function undoneParts(out) {
+export const STATES = ['running', 'own', 'new'];
+export function undoneEntries(out) {
   if (out?.status !== 'done') return [];
-  return [...new Set(listed(out).filter(e => !e.ticket && !e.plan).map(e => e.part))];
+  const seen = new Set();
+  return listed(out).filter(e => !e.ticket && !e.plan && !seen.has(e.part) && seen.add(e.part));
 }
-
-// A result that says in its text that a part of the ticket's own Done when is not done (live, 2026-12-23: "the live load ... is not done;
-// a merge never loads a job"; the ticket closed at the merge and the work was lost). The sentences of the result that say so.
-const NOT_DONE = /\b(?:is|are|was|were|has|have)(?: not|n't)(?: yet)?(?: been)? (?:done|built|made|loaded|switched|run|finished|completed|checked|confirmed)\b|\bnot (?:yet )?(?:done|built|loaded)\b/i;
-export const notDoneParts = out => (out?.status !== 'done' ? [] : [...new Set(String(out?.result ?? '').split(/(?<=[.;!?])\s+/).map(x => x.replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').replace(/[.;]$/, '').trim()).filter(x => NOT_DONE.test(x)))]);
 
 // A review's plan is the one place that files its findings: the engine files nothing from a review's summary (live, 2026-12-22: a
 // review's "what is left open" was filed as a build's part left undone, with no repository, before its plan filed the same work).
@@ -150,45 +148,26 @@ export function leftOutParts(r) {
 }
 export const OPEN_BACK = parts => `Your "leftOut" list names these parts as open, and your plan has no ticket for them: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. The engine files nothing from a review's summary text: your plan is the one place that files its findings. Add a ticket for each part to "tickets" with verdict more, each with its "line" and its "repo" (the repository it changes). A part that is no missing work (it waits on a date, on the owner or on another line, or an open ticket already holds it) is no open part: leave it out of "leftOut", or give it as {"part", "ticket": "<the open ticket that holds it>"}. A part that a ticket of your plan holds is {"part", "plan": <that ticket's number in your plan, from 1>}. Send the whole RESULT line again.`;
 
-// A part left undone that says the same as the ticket's own Done when (or its title) is no new ticket: filed, it is a copy of the
-// ticket, and a ticket filed from a part left undone has that part as its Done when, so it would file itself again at each end
-// (live, 2026-12-22: three tickets in a row for one long job). It says the same when it shares 60% of its words with one line, and
-// two of them (every one, when it has fewer).
-// The words of a line, cut to four letters, without the small ones: what ownPart compares.
-const SMALL = new Set('this that with from have been will were when each both into them they their there which what also only more still open done left part parts ticket tickets line lines'.split(' '));
-const stems = s => new Set((String(s ?? '').toLowerCase().match(/[a-z][a-z0-9]{3,}/g) ?? []).filter(w => !SMALL.has(w)).map(w => w.slice(0, 4)));
+// A new part whose text equals the ticket's title or one of its Done-when lines exactly is a copy of the ticket: filed, it would file
+// itself again at each end (live, 2026-12-22: three tickets in a row for one long job). The state decides the rest, never the words.
 const FILED_TITLE = /^Build what \S+ left undone(?: \([^)]*\))?: /;
-export function ownPart(ticket, part) {
-  const want = [...stems(part)];
-  if (!want.length) return false;
-  const lines = [String(ticket?.title ?? '').replace(FILED_TITLE, ''), ...doneWhenDetail(ticket?.body).map(l => l.text)];
-  return lines.some(l => { const have = stems(l), n = want.filter(w => have.has(w)).length; return n >= Math.min(2, want.length) && n >= 0.6 * want.length; });
-}
+const flat = s => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').replace(/[.;]+$/, '').trim();
+export const sameLine = (ticket, part) => [String(ticket?.title ?? '').replace(FILED_TITLE, ''), ...doneWhenDetail(ticket?.body).map(l => l.text)].some(l => flat(l) && flat(l) === flat(part));
 
 const slugOf = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
 export const UNDONE_BACK = parts => `Your "leftOut" list names these parts of the Done when as open: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Carry on and build them now. If a part cannot be built in this ticket, end done again and keep that part in "leftOut" (one entry each): the engine files each one as a ticket under the same parent, links it, and then closes this one.`;
 
 // Files each undone part of `ticket`'s build as a ticket under its parent, on its line, that names the build; the build's result then
 // names each filed ticket, so its done comment links them. Once per part (the key). A filing that fails throws: the build does not close.
-// A build with no repository of its own (an outcome's) files each part in the repositories of the tickets the part names, one ticket
-// for each; a part that names none is left to src/child.mjs repoFrom (the tickets on its Done-when line, if they share one), and only
-// with no answer there is the owner asked (live, 2026-12-22: two parts filed with no repository, each asked).
-const namedRepos = (db, adapters, ticket, part) => {
-  const known = Array.isArray(adapters.repos) ? adapters.repos : null;
-  const ids = [...new Set(part.match(/\b[A-Z][A-Z0-9]*-\d+\b/g) ?? [])].filter(id => id !== ticket.id);
-  return [...new Set(ids.map(id => db.ticket(id)?.repo).filter(r => r && (!known || known.includes(r))))];
-};
-export async function fileUndone(db, adapters, ticket, parts) {
+// Each new part is filed in the repository its entry names (`repo`): no other field and no word of it chooses one.
+export async function fileUndone(db, adapters, ticket, entries) {
   const holder = holderOf(db, ticket), line = lineOf(ticket), filed = [];
-  for (const part of parts) {
-    const repos = ticket.repo ? [ticket.repo] : namedRepos(db, adapters, ticket, part);
-    for (const repo of repos.length ? repos : [null]) {
-      const key = `undone:${ticket.id}:${slugOf(part)}${repos.length > 1 ? `:${repo}` : ''}`, where = repos.length > 1 ? ` (${repo})` : '';
-      const id = await fileChild(db, adapters, holder, { key, title: `Build what ${ticket.id} left undone${where}: ${part}`.slice(0, 200), line, repo,
-        body: `${ticket.id} closed with this part of its Done when not built: ${part}.\n\nLeft undone by ${ticket.id} (${ticket.title ?? ''}).\n\n## Done when\n- ${part}` });
-      db.addEntry({ ticket: ticket.id, kind: 'note', key: `undone-filed:${ticket.id}:${id}`, body: { text: `Filed ${id} for the part left undone: ${part}` } });
-      filed.push({ id, part });
-    }
+  for (const { part, repo } of entries) {
+    const key = `undone:${ticket.id}:${slugOf(part)}`;
+    const id = await fileChild(db, adapters, holder, { key, title: `Build what ${ticket.id} left undone: ${part}`.slice(0, 200), line, repo: repo ?? null,
+      body: `${ticket.id} closed with this part of its Done when not built: ${part}.\n\nLeft undone by ${ticket.id} (${ticket.title ?? ''}).\n\n## Done when\n- ${part}` });
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: `undone-filed:${ticket.id}:${id}`, body: { text: `Filed ${id} for the part left undone: ${part}` } });
+    filed.push({ id, part });
   }
   return filed;
 }

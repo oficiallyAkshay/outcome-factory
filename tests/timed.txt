@@ -3,5 +3,5 @@
 # 2026-12-22, each of these failed under load, and never alone.
 tests/serve-idle-clients.test.mjs # the live client load keeps the engine under 60 calibration loops of CPU in 10 s
 tests/serve-idle-live.test.mjs # the live board and app keep the engine under 60 calibration loops of CPU in 10 s
-tests/tick-live-board-budget.test.mjs # one tick on 3,200 tickets takes under 14 calibration loops
+tests/tick-live-board-budget.test.mjs # one tick on 3,200 tickets reads under 19,500 rows and runs under 19,500 statements (counted)
 tests/stop-update.test.mjs # a stop while the timed update runs

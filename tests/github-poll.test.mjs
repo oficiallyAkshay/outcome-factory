@@ -7,8 +7,8 @@ import { githubHook } from '../adapters/github.mjs';
 import { runCanary, runLiveCanary, canaryAfterUpdate, canaryLines } from '../src/proof-canary.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
-const on = (event, repo) => ({ target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'event', event },
-  source: { type: 'web-page', url: `https://github.com/${repo}`, read: 'releases' }, readOn: 'anywhere' });
+const on = (event, repo) => ({ target: 'yes', window: null, trigger: { type: 'event', event },
+  source: { type: 'judged-text', text: `https://github.com/${repo}`, question: 'How many releases are published?', evidence: [{ type: 'board-query', query: 'reads', select: 'count:' }] }, readOn: 'anywhere' });
 
 // A fake GitHub: each repository's lists, answering 304 while a list is unchanged.
 function github() {
@@ -236,6 +236,37 @@ test('a proof read every day still alarms after 4 hourly passes of days, and one
   w.db.close();
 });
 
+test('a report-landed proof no report woke for 3 days is read once a day', async () => {
+  const w = scratch({ proofs: { 1: on('report-landed', 'o/a') }, read: () => ({ value: 0 }) });
+  await w.pass();
+  w.clock.now += 2 * DAY;
+  await w.pass();
+  const before = w.reads().length;
+  w.clock.now += 2 * DAY;
+  await w.pass();
+  assert.ok(w.reads().length > before, 'read after 3 quiet days');
+  const mid = w.reads().length;
+  w.clock.now += DAY + HOUR;
+  await w.pass();
+  assert.ok(w.reads().length > mid, 'read again a day later');
+  w.db.close();
+});
+
+test('a stuck-proof alarm whose text changes updates in place and records no recovery', async () => {
+  const w = scratch({ proofs: { 1: on('report-landed', 'o/a') }, read: () => ({ value: 0 }) });
+  await w.pass();
+  w.clock.now += 3 * DAY;
+  tellStuckProofs(w.db);
+  const first = w.db.alarms().find(a => a.key === 'proofs-stuck').text;
+  await w.pass(); // the daily read sets its last check, so the text gains "nothing can emit it"
+  tellStuckProofs(w.db);
+  const row = w.db.alarms().find(a => a.key === 'proofs-stuck');
+  assert.notEqual(row.text, first);
+  assert.ok(row.count > 0 && row.text !== 'recovered');
+  assert.deepEqual(JSON.parse(row.recovered_at ?? '[]'), []);
+  w.db.close();
+});
+
 test('the canary passes against a fake GitHub', { timeout: 120_000 }, async () => {
   const gh = github();
   let id = 0;
@@ -316,5 +347,93 @@ test('the runs of a push are read for each repository with a required check, wit
   gh.pageSize.set('o/a', 1); gh.asked.length = 0;
   await p.pass();
   assert.equal(gh.asked.length, 1, 'one page only');
+  w.db.close();
+});
+
+test('with no webhook, the poll of a red repository lists the culprit workflow runs, and a green one does not', async () => {
+  const w = scratch({ lines: ['A line [a]'], proofs: {}, read: () => ({ value: 1 }), clock: { get now() { return Date.now(); } } });
+  const urls = [], iso = new Date().toISOString();
+  const fetch = async url => {
+    urls.push(url);
+    const culprit = url.includes('event=workflow_run');
+    const runs = culprit ? [{ id: 9, name: 'culprit', display_title: 'culprit of c1', head_branch: 'main', updated_at: iso, conclusion: 'success' }, { id: 8, name: 'other', updated_at: iso, conclusion: 'success' }] : [];
+    return new Response(JSON.stringify({ workflow_runs: runs }), { headers: { 'x-ratelimit-remaining': '4000' } });
+  };
+  const p = githubPoll(w.db, { fetch, token: async () => 't', repos: () => ({ a: { github: 'o/a', requiredCheck: 'gate' }, b: { github: 'o/b', requiredCheck: 'gate' } }) });
+  const listed = repo => urls.filter(u => u.includes(`repos/${repo}/`) && u.includes('event=workflow_run'));
+  w.db.kv('mainred:o/a', JSON.stringify({ red: true, sha: 'c1' }));
+  await p.pass();
+  assert.equal(listed('o/a').length, 1, 'a red repository lists the runs of the event workflow_run');
+  assert.equal(listed('o/b').length, 0, 'a green one does not');
+  assert.equal(urls.filter(u => u.includes('event=push')).length, 2, 'the runs of a push are still read for both');
+  const events = w.db.pendingEvents().filter(e => e.payload.name === 'culprit');
+  assert.deepEqual(events.map(e => e.payload.run), [9], 'only the culprit workflow\'s run becomes an event');
+  // An open repair with no answer keeps the list read though main passes; an answered one stops it.
+  w.db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open', roles: ['main-repair'] });
+  w.db.kv('mainred:o/b', JSON.stringify({ red: false, ticket: 'T-1' }));
+  urls.length = 0; await p.pass();
+  assert.equal(listed('o/b').length, 1, 'a repair with no answer yet');
+  w.db.kv('mainred:o/b', JSON.stringify({ red: false, ticket: 'T-1', answer: { sha: 'c1', key: 'k' } }));
+  urls.length = 0; await p.pass();
+  assert.equal(listed('o/b').length, 0, 'an answered repair');
+  w.db.close();
+});
+
+// A fake GitHub that answers each token with its own allowance; `hang` makes a token's request never answer.
+function byToken(left, hang = new Set()) {
+  const used = [];
+  const fetch = async (url, { headers }) => {
+    const token = headers.authorization.replace('Bearer ', '');
+    used.push(token);
+    if (hang.has(token)) return new Promise(() => {});
+    return new Response(JSON.stringify([]), { headers: { etag: `"${token}"`, 'x-ratelimit-remaining': String(left[token] ?? 4000), 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 3600) } });
+  };
+  return { fetch, used };
+}
+const waiting = (repo, event) => scratch({ lines: ['A [a]'], proofs: { 1: on(event, repo) }, read: () => ({ value: 1 }), clock: { get now() { return Date.now(); } } });
+
+test('a lent sign-in with 100 calls left does not stop the lists, and the next read uses another sign-in', async () => {
+  const w = waiting('o/a', 'release-published'), w2 = waiting('o/b', 'release-published');
+  await w.pass();
+  w.db.upsertTicket({ id: 'B1', source: 's', parent: 'G', job: 'build', intent: 'open', title: 'Build', line: 1 });
+  const g = byToken({ lentA: 100 }), spent = [];
+  const queue = ['lentA', 'lentB'];
+  const lend = async () => { const token = queue[0]; return { token, spent: () => { spent.push(token); queue.shift(); }, low: () => {} }; };
+  const p = githubPoll(w.db, { fetch: g.fetch, token: async () => 'login', lend, repos: () => ({ a: { github: 'o/a' }, b: { github: 'o/b' } }) });
+  await p.pass();
+  await p.pass();
+  assert.deepEqual(spent, ['lentA'], 'the pool is told the sign-in is spent');
+  assert.ok(g.used.includes('lentB'), 'the next read used another sign-in');
+  assert.ok(!g.used.includes('login'), 'the login was never needed');
+  assert.ok(g.used.length >= 2, 'the lists were not stopped');
+  w.db.close(); w2.db.close();
+});
+
+test('a request that never answers ends at its time limit and the next pass runs', async () => {
+  const w = waiting('o/a', 'release-published');
+  await w.pass();
+  const hang = new Set(['login']), g = byToken({}, hang);
+  const p = githubPoll(w.db, { fetch: g.fetch, token: async () => 'login', requestMs: 20 });
+  await assert.rejects(p.pass(), e => e.timedOut && /no answer/.test(e.message));
+  hang.clear();
+  await p.pass();
+  assert.equal(g.used.length, 2, 'the second pass made its request');
+  w.db.close();
+});
+
+test('a poll with no answer for 5 minutes raises an alarm that names the cause and starts again by itself', async () => {
+  const w = waiting('o/a', 'release-published');
+  await w.pass();
+  let t = Date.now();
+  const g = byToken({ login: 100 });
+  const p = githubPoll(w.db, { fetch: g.fetch, token: async () => 'login', now: () => t });
+  await p.pass(); // answered: the login has 100 left and holds its own reads
+  t += 6 * MIN;
+  await p.pass();
+  const alarm = w.db.alarms().find(a => a.key === 'ghpoll:silent');
+  assert.ok(alarm, 'an alarm is raised');
+  assert.match(alarm.text, /no answer for \d+ minutes: the login sign-in held by its allowance; it starts again/);
+  await p.pass();
+  assert.equal(g.used.length, 2, 'the poll read again after the restart');
   w.db.close();
 });

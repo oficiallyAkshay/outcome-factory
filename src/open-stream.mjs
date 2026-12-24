@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validate } from './schema.mjs';
 import { exec } from '../adapters/exec.mjs';
+import { write, writeKind, refuseSkipped } from './github-write.mjs';
 
 export const SEED = join(dirname(fileURLToPath(import.meta.url)), '..', 'seed');
 export const GATE = 'gate';
@@ -37,7 +38,7 @@ export function addToConfig(raw, { name, id, slug, path, slots, isPublic }) {
   return { raw: out, notes };
 }
 
-export async function openStream({ name, stream, github, dir, config, tracker = null, run = exec, slots = 1, isPublic = false } = {}) {
+export async function openStream({ name, stream, github, dir, config, tracker = null, run = exec, slots = 1, isPublic = false, limiter = null } = {}) {
   if (!NAME.test(name ?? '')) throw new Error('give the repository name, for example: outcome-factory open-stream my-app');
   const id = stream ?? name, file = resolve(config), base = dirname(file), raw = JSON.parse(readFileSync(file, 'utf8')), repos = raw.adapters?.repos ?? {};
   const first = Object.values(repos)[0];
@@ -47,8 +48,10 @@ export async function openStream({ name, stream, github, dir, config, tracker = 
   const clones = resolve(dir ?? (first?.path ? dirname(resolve(base, first.path)) : join(base, 'repos')));
   const path = repos[name]?.path ? resolve(base, repos[name].path) : join(clones, name), rows = [], todo = [];
   const row = (step, status, text) => rows.push({ step, status, text });
-  const gh = (args, o = {}) => run('gh', args, { timeout: 120_000, ...o });
-  const git = (...args) => run('git', ['-C', path, ...args], { timeout: 120_000, env: who });
+  // Every write to GitHub takes its turn from the limiter through write() (src/github-write.mjs); a write that goes round it is refused.
+  const guarded = refuseSkipped(run);
+  const gh = (args, o = {}) => { const kind = writeKind('gh', args); const go = () => guarded('gh', args, { timeout: 120_000, ...o }); return kind ? write(limiter, kind, `open-stream:${slug}:${args.join(' ')}`, go) : go(); };
+  const git = (...args) => { const kind = writeKind('git', args); const go = () => guarded('git', ['-C', path, ...args], { timeout: 120_000, env: who }); return kind ? write(limiter, kind, `open-stream:${slug}:${args.join(' ')}`, go) : go(); };
   const step = async (label, fn) => { try { await fn(); } catch (e) { row(label, 'not done', String(e.message ?? e).split('\n')[0].slice(0, 200)); } };
 
   let branch = 'main';

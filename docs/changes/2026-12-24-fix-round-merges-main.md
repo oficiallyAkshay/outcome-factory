@@ -1,0 +1,1 @@
+A fix round for failed checks now starts by merging the newest main into the branch, because CI tests the branch together with main and a build that fixes only its own stale tree sees green and pushes the same fault again.

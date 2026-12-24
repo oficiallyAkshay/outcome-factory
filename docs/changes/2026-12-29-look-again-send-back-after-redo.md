@@ -1,0 +1,1 @@
+A look-again, moved or failed answer of the wrong shape is sent back once for each round of a run: when a redo runs the build again, the send-back is given again, so a run no longer stops with the send-back used up.

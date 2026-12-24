@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { screened } from './engine.mjs';
 import { github } from '../adapters/github.mjs';
 import { refusalLines } from './screen.mjs';
+import { checkRoots, ownRoot } from './roots.mjs';
 
 const [file, remote, url] = process.argv.slice(2);
 let tip = null, upstream = null;
@@ -32,6 +33,12 @@ try {
     const branch = ref.replace(/^refs\/heads\//, '');
     if (!ref.startsWith('refs/heads/') || !s.branches.includes(branch)) say(`a run pushes only ${s.branches.join(', ')}, not ${ref}. The default branch and merges are the engine's`);
     if (/^0+$/.test(sha)) say(`a run deletes no branch (${branch})`);
+    // The roots of the branch against the remote main's, read fresh: a branch of old history is never pushed, and an unreadable main stops it.
+    const at = (s.base ?? 'HEAD').replace(/^refs\/heads\//, '').replace(new RegExp(`^${s.remote}/`), '');
+    const git = (...a) => Promise.resolve(execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    try { await git('fetch', '--quiet', s.remote, `+${at === 'HEAD' ? 'HEAD' : `refs/heads/${at}`}:refs/remotes/${s.remote}/${at}`); }
+    catch (e) { if (!ownRoot(branch, s.ownRootBranches)) say(`the remote main cannot be read (${String(e.stderr ?? e.message).trim().slice(0, 200)}), so nothing was pushed`); }
+    await checkRoots(git, { branch, commit: sha, main: `refs/remotes/${s.remote}/${at}`, own: s.ownRootBranches });
     await screen.push({ branch, sha });
   }
 } catch (e) {

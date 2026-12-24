@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 // The fields ask() stores on a question. A field that says how a question is shown is no kind; any other field marks a kind.
-const SHOWN = ['multi', 'asked', 'follows', 'body', 'commands'];
+const SHOWN = ['multi', 'asked', 'follows', 'body', 'commands', 'cause'];
 export const stored = () => {
   const src = readFileSync(new URL('../../src/questions.mjs', import.meta.url), 'utf8');
   const line = src.split('\n').find(l => l.includes("kind: 'question', round, body: {"));

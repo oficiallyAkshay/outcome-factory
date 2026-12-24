@@ -54,7 +54,7 @@ test('a call whose tracker post fails is written by the next repost, once', asyn
   const f = fakes();
   let down = true;
   const tracker = { comment: async (id, body) => { if (down) throw new Error('down'); f.comments.push({ id, body }); return { success: true }; } };
-  await raise(db, 'a', { text: 'Rename the command?', suggestion: 'Rename it', evidence: 'a test', class: 'other', choices: CHOICES }, { tracker, chat: f.chat });
+  await raise(db, 'a', { need: { kind: 'ticket' }, text: 'Rename the command?', suggestion: 'Rename it', evidence: 'a test', class: 'other', choices: CHOICES }, { tracker, chat: f.chat });
   assert.equal(f.comments.length, 0);
   assert.equal(f.posts.length, 0);
   down = false;
@@ -80,7 +80,7 @@ for (const cls of ['money', 'client data', 'brand', 'security', 'accounts', 'del
     const db = fresh();
     db.upsertTicket({ id: 'a', source: 'tracker', job: 'build', outcome: 'o' });
     const f = fakes();
-    await raise(db, 'a', { text: 'Rename the command?', suggestion: 'Rename it', evidence: 'a test', class: cls, choices: CHOICES }, f);
+    await raise(db, 'a', { need: { kind: 'ticket' }, text: 'Rename the command?', suggestion: 'Rename it', evidence: 'a test', class: cls, choices: CHOICES }, f);
     assert.equal(f.comments.length, 1);
     assert.equal(db.openQuestion('a').body.class, cls);
     assert.equal(db.entries('a', 'decision').length, 0);

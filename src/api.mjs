@@ -1,17 +1,24 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
+import { pageOf, rangeOf, typeOfPage } from './pages.mjs';
 import * as phone from './phone.mjs';
 import * as push from './push.mjs';
+import { ownerAlarms } from './owner-alerts.mjs';
+import { todoOf } from './alarm-classes.mjs';
 import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { writeLimiter } from './pr-limit.mjs';
+import { jobToken } from '../adapters/agent/job-gh.mjs';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
-import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf } from './router.mjs';
+import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, urgentCounts, turnWait } from './router.mjs';
+const turnField = (db, t) => { const wait = turnWait(db, t); return wait ? { wait } : {}; };
 import { cellView, remoteHold, seats, limitOf, cells, burstCells } from './place.mjs';
 import { LIMIT, stopBurst, startBurst, openBurst } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
 import { layoutOf, listed, modeOf, MODES } from './lanes.mjs';
 import { readLayout, writeItem } from './layout.mjs';
+import { retryRefused } from './refused-call.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
 import { attach as attachFile, MAX_BYTES as ATTACH_BYTES } from './attachments.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
@@ -24,8 +31,8 @@ import { VERSION, notesSince } from './update.mjs';
 import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setSlotCounts, setModelChoices, modelsOf, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
-import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
-import { tracked, doneWhenDetail } from './stage.mjs';
+import { rewriteQuestion, settleUnneeded } from './questions.mjs';
+import { tracked, doneWhenDetail, CANCEL_CAUSES } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { typedView, withEngine } from './proof-typed.mjs';
 import { proveLines, stateOf } from './proof-watch.mjs';
@@ -45,10 +52,13 @@ import { callerOf, noteRunnerChange, runnerChanges, SESSION_REFUSAL } from './ca
 import { fileFiling, planTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
 import { heldRows } from './held-rows.mjs';
+import { holdsOf } from './holds.mjs';
+import { writeStatus } from './status-write.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
 // served by the engine itself, or listed in "cors", may call it from a browser.
+const PAGE_HOST = /^([0-9a-f]{64})\.page\.localhost(?::\d+)?$/;
 const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 // A header only a proxy adds: a request that carries one, or names another Host, came through a proxy.
 const PROXY_HEADER = /^(forwarded|via|x-real-ip|x-forwarded-.+|tailscale-.+)$/;
@@ -350,16 +360,25 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   };
   const placed = (tickets, { B, isHead, why, now, filed, stops, lines = null, byId = null } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));
-    const out = { ...t, heldBy: holdersOf(db, t, B, byId), roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
+    const out = { ...t, heldBy: holdersOf(db, t, B, byId), roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), ...turnField(db, t), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
     return p && isHead(t) ? { ...out, order: p.pos, holdsWork: holdsWork(t, B) } : out;
   });
+  // The open outcomes ("Parent:" heads) of each work stream, for a draft's fates (scripts/check-filing.mjs --draft).
+  const openHeads = () => {
+    const { B, all, isHead } = placeCtx(), byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l]));
+    return all.filter(x => ['open', 'held'].includes(x.intent) && isHead(x) && /^\s*parent:/i.test(x.title ?? '') && !B.unplaced(x) && byId.get(B.route(x)) && !byId.get(B.route(x)).catchAll)
+      .map(x => ({ id: x.id, title: x.title, stream: B.route(x) }));
+  };
   // The filing check of an outcome on the board as the scheduler places it now (labels: the tracker's read, none for no label rule).
   const filingOf = (t, read = { team: t.team ?? null, labels: null }) => {
     const { B, all, isHead } = placeCtx(), byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l]));
     const streamOf = x => { const l = !B.unplaced(x) && byId.get(B.route(x)); return l ? { id: l.id, mode: modeOf(l) } : null; };
     // The other open outcomes ("Parent:" heads, not loose work) in its work stream: the filing states a fate for each.
-    const own = streamOf(t)?.id;
-    const beside = own ? all.filter(x => x.id !== t.id && ['open', 'held'].includes(x.intent) && isHead(x) && /^\s*parent:/i.test(x.title ?? '') && streamOf(x)?.id === own).map(x => ({ id: x.id, title: x.title })) : [];
+    // Only the outcomes that were open when this one was filed need a fate: an outcome filed after it never makes it fail (a tie in
+    // time keeps the board's order).
+    const own = streamOf(t)?.id, at = new Map(all.map((x, i) => [x.id, i]));
+    const before = x => x.created == null || t.created == null || x.created < t.created || (x.created === t.created && at.get(x.id) < at.get(t.id));
+    const beside = own ? all.filter(x => x.id !== t.id && before(x) && ['open', 'held'].includes(x.intent) && isHead(x) && /^\s*parent:/i.test(x.title ?? '') && streamOf(x)?.id === own).map(x => ({ id: x.id, title: x.title })) : [];
     const every = db.tickets(), crossing = (w, b) => crossingOf(every, w, b);
     return checkFiling(t, db.children(t.id), { streamOf, repos: Object.keys(repos ?? {}), labels: read.labels, team: read.team, beside, childrenOf: db.children, crossing, home: rules.filing?.alarms?.under ?? null, board: every, rows: db.lines(t.id) });
   };
@@ -399,7 +418,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     let read = { team: team ?? null, labels: null };
     try { if (tracker.labels) read = await tracker.labels(team); }
     catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
-    return fileFiling(db, { tracker, repos: keys, home: rules.filing?.alarms?.under ?? null }, plan, { streamsFor, inStream, parentJob, home: rules.filing?.alarms?.under ?? null, repos: keys, labels: read.labels, team: read.team, teamFrom: team, screen: rules.screen, machines: withEngine(rules.filing?.machines) });
+    return fileFiling(db, { tracker, repos: keys, home: rules.filing?.alarms?.under ?? null }, plan, { streamsFor, inStream, parentJob, streams: [...L.lanes, ...L.pools].filter(l => !l.catchAll).map(l => ({ id: l.id, mode: modeOf(l) })), home: rules.filing?.alarms?.under ?? null, repos: keys, labels: read.labels, team: read.team, teamFrom: team, screen: rules.screen, machines: withEngine(rules.filing?.machines) });
   };
   // The ticket and Done-when line a proof route names (its number or key); 404 when either is missing.
   const lineOf = ({ id, line }) => {
@@ -505,7 +524,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     // proof view's), 202 when the line is queued for a proof check run; 409 for no proof, met, locked, held, busy, a closed outcome, or a run read while the
     // engine starts nothing (isPaused: the owner's pause, the capacity wait or the guard).
     { method: 'POST', path: '/api/tickets/:id/lines/:line/check', handler: async ({ params, res }) => {
-      const { l } = lineOf(params), r = await checkNow(db, params.id, l, { paused: isPaused() });
+      const { l } = lineOf(params), r = await checkNow(db, params.id, l, { paused: isPaused(), ctx: { slug: n => repos?.[n]?.github } });
       json(res, r.read === 'code' ? 200 : 202, { read: r.read, proof: proofLine(params) });
     } },
     // An outcome's done report, its repositories marked private or not from GitHub (an hour's cache), its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache),
@@ -522,7 +541,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       const why = explainer(db, L, { paused: isPaused(), seat })(db.ticket(params.id));
-      json(res, 200, { ticket: params.id, why, explain: why });
+      const wait = turnWait(db, db.ticket(params.id));
+      json(res, 200, { ticket: params.id, why, explain: why, ...(wait && { wait }) });
     } },
     { method: 'POST', path: '/api/tickets/:id/notes', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
@@ -568,12 +588,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const [state, intent] = b.signed ? ['Backlog', 'held'] : [started ? 'In Progress' : 'Todo', 'open'];
       if (tracker?.moveTo && tracked(t, tracker.name)) {
         let took;
-        try { took = await tracker.moveTo(t.id, state); }
+        try { took = await writeStatus({ db, tracker, id: t.id, status: state, cause: 'sign' }); }
         catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
         if (!took) throw httpError(502, `the tracker has no ${state} state for ${t.id}`);
       }
       db.upsertTicket({ id: t.id, source: t.source, intent, signed: b.signed });
-      settleClosedAsk(db, t.id);
+      settleUnneeded(db, [t.id]);
       db.wake();
       json(res, 200, placed([db.ticket(t.id)])[0]);
     } },
@@ -629,14 +649,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
       if (!githubFor) throw httpError(501, 'this engine has no GitHub access');
-      let n = null;
+      let n = null, from = null;
       for (const row of db.runsOf(t.id).slice(-5).reverse()) {
         n = db.pr(row.id);
-        if (n) break;
+        if (n) { from = row.id; break; }
       }
       if (!n) return json(res, 200, { pr: null });
       let p;
-      try { p = await githubFor(t).view(n); } catch (e) { throw httpError(502, `GitHub did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
+      try { p = await githubFor(t, from).view(n); } catch (e) { throw httpError(502, `GitHub did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
       const roll = p?.statusCheckRollup ?? [];
       const checks = roll.map(c => ({ name: c.name ?? c.context ?? 'check', status: String(c.status ?? (c.state ? 'COMPLETED' : '')).toLowerCase(), conclusion: String(c.conclusion ?? c.state ?? '').toLowerCase() || null, url: c.detailsUrl ?? c.targetUrl ?? null }));
       const failed = checks.some(c => ['failure', 'cancelled', 'timed_out', 'error', 'action_required'].includes(c.conclusion));
@@ -655,7 +675,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         WHERE q.kind='question'${state === 'open' ? ` AND a.key IS NULL AND q.ticket IN (${openIds.map(() => '?').join(',') || "''"}) AND q.round = (SELECT max(round) FROM entries WHERE ticket=q.ticket AND kind='question')` : state === 'answered' ? ' AND a.key IS NOT NULL' : ''}${ticket ? ' AND q.ticket=?' : ''}`;
       const args = [...(state === 'open' ? openIds : []), ...(ticket ? [ticket] : [])];
       const rows = db.raw.prepare(`SELECT q.ticket, q.round, q.body, q.at, a.body abody, a.at aat ${from} ORDER BY q.at, q.rowid LIMIT ? OFFSET ?`).all(...args, limit, offset)
-        .map(r => ({ ticket: r.ticket, round: r.round, ...(b => (b.attachments ? { ...b, attachments: withReplaced(db, r.ticket, b.attachments) } : b))(JSON.parse(r.body)), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
+        .map(r => ({ ticket: r.ticket, round: r.round, ...(b => (b.attachments ? { ...b, attachments: withReplaced(db, r.ticket, b.attachments) } : b))(JSON.parse(r.body)), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, holds: holdsOf(db, r.ticket, r.round, { live: r.abody == null }), answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
       json(res, 200, rows, { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n });
     } },
     // Write an open, unanswered question again in plain words, in place: { round, text, choices: [{ label, description? }] }, the same count
@@ -696,6 +716,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       res.writeHead(200, { 'content-type': type, 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff', 'content-security-policy': 'sandbox', ...(inline ? {} : { 'content-disposition': `attachment${file}` }) });
       res.end(b.data);
     } },
+    // The address a question's page opens at, for someone who may open the engine (the token or the proxy's login passes before this runs).
+    { method: 'GET', path: '/api/questions/:ticket/:round/page', handler: ({ params, req, res }) => {
+      const q = db.entries(params.ticket, 'question').find(e => String(e.round) === params.round)?.body;
+      if (!q?.page?.id) throw httpError(404, 'no page');
+      const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
+      json(res, 200, { title: q.page.title, entry: q.page.entry, files: q.page.count, bytes: q.page.bytes, url: `http://${q.page.id}.page.localhost${port ? `:${port}` : ''}/${q.page.entry.split('/').map(encodeURIComponent).join('/')}` });
+    } },
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 200);
       const { rows, total } = db.page('runs', { limit, offset });
@@ -706,16 +733,35 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       if (!r) throw httpError(404, 'no run');
       json(res, 200, r);
     } },
-    { method: 'POST', path: '/api/runs/:id/cancel', handler: ({ params, res }) => {
+    // Body { "cause": "pause" | "restart" | "order" | "heat" } (optional): the run ends withdrawn under it, with no stop. A caller that is a build
+    // session must give one (400 otherwise); any other caller with none is a person, and `person` is stored with the action as an entry.
+    { method: 'POST', path: '/api/runs/:id/cancel', handler: async ({ req, params, res }) => {
       const run = db.run(params.id);
       if (!run) throw httpError(404, 'no run');
+      const sent = await body(req), cause = sent.cause ?? null;
+      if (cause !== null && !CANCEL_CAUSES.includes(cause)) throw httpError(400, `cause must be one of ${CANCEL_CAUSES.join(', ')}`);
+      const session = await caller(req).catch(() => null);
+      if (session && cause === null) throw httpError(400, `a build session's cancel names its cause: one of ${CANCEL_CAUSES.join(', ')}`);
       if (!['running', 'waiting', 'interrupted', 'cancelling', 'cancelled'].includes(run.state)) throw httpError(409, `run is ${run.state}`, { details: { state: run.state } });
-      db.addEvent({ key: `cancel:${run.id}`, source: 'ui', type: 'cancel', ticket: run.ticket, payload: { run: run.id } });
+      db.addEvent({ key: `cancel:${run.id}`, source: 'ui', type: 'cancel', ticket: run.ticket, payload: { run: run.id, cause, person: cause === null } });
       json(res, 200, record(run.id));
     } },
     // Settings > Statuses: each status of the connected tracker with what it means, the status each write moves a ticket to,
     // the saved overrides (`own`), and an ask for each write that two or more statuses fit (none picked: the push writes nothing
     // there until one is). PUT saves only the overrides and the tracker uses them at once, with no restart.
+    // A job's GitHub write takes its turn here (adapters/agent/gh-shim.mjs): the same limiter as the engine's own writes (src/pr-limit.mjs).
+    { method: 'POST', path: '/api/limiter/turn', handler: async ({ req, res }) => {
+      const { kind, key } = await body(req);
+      if (!/^[\w.]+$/.test(String(kind)) || !key) throw httpError(400, 'kind and key are required');
+      const held = writeLimiter(db).hold(String(kind), String(key), { paced: true });
+      json(res, 200, held ? { go: false, at: held.retryAt, error: held.message } : { go: true });
+    } },
+    { method: 'POST', path: '/api/limiter/settle', handler: async ({ req, res }) => {
+      const { kind, key, error } = await body(req);
+      if (!/^[\w.]+$/.test(String(kind)) || !key) throw httpError(400, 'kind and key are required');
+      const held = writeLimiter(db).settle(String(kind), String(key), error ? new Error(String(error)) : null);
+      json(res, 200, { ok: true, ...(held && { at: held.retryAt }) });
+    } },
     { method: 'GET', path: '/api/statuses', handler: async ({ res }) => json(res, 200, await statusesNow()) },
     { method: 'PUT', path: '/api/statuses', handler: async ({ req, res }) => {
       if (!tracker?.statuses) throw httpError(501, 'this tracker has no statuses to map');
@@ -796,7 +842,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       let read = { team: team ?? null, labels: null };
       try { if (tracker?.labels) read = await tracker.labels(team); }
       catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
-      json(res, 200, { ...read, repos: Object.keys(repos ?? {}), key: L.key, streams: listed(L.lanes, order).filter(l => !l.catchAll).map(l => ({ id: l.id, values: [...(l.values ?? [])] })), machines: withEngine(rules.filing?.machines) });
+      json(res, 200, { ...read, repos: Object.keys(repos ?? {}), key: L.key, streams: listed(L.lanes, order).filter(l => !l.catchAll).map(l => ({ id: l.id, values: [...(l.values ?? [])] })), machines: withEngine(rules.filing?.machines),
+        open: openHeads() });
     } },
     // Is the outcome fully filed (src/filing-check.mjs)? Its faults and notes, judged on the board as the scheduler places it now.
     { method: 'GET', path: '/api/filing/check/:outcome', handler: async ({ params, res }) => {
@@ -887,6 +934,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
     } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
+    // Try again on a refused call (src/refused-call.mjs guarded): the refusal is forgotten, so the next pass calls once.
+    { method: 'POST', path: '/api/alarms/:key/retry', handler: ({ params, res }) => {
+      if (!retryRefused(db, params.key)) throw httpError(404, 'no refused alarm with that key');
+      json(res, 200, { key: params.key, retry: true });
+    } },
     // Every throughput figure the Home page shows, in one small read (src/throughput.mjs). The plan is kept with the board memo; the
     // units and credit ahead are read each time from the meters' own cache. The stream's `throughput` message says when it changed.
     { method: 'GET', path: '/api/throughput', handler: async ({ res }) => json(res, 200, await throughputNow()) },
@@ -1109,7 +1161,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const route = t => B.route(t), streamOf = t => B.place.get(outcomeKey(t))?.lane ?? null, byId = ctx.byId;
       // Urgent (priority 1) goes first, with its open blockers and parents; then the lane's rank and the outcome's turn (src/router.mjs).
       const urgent = new Set(), lift = t => { if (!t || urgent.has(t.id) || ['done', 'stopped'].includes(t.stage)) return; urgent.add(t.id); for (const b of t.blockers ?? []) lift(byId.get(b)); lift(byId.get(t.parent)); };
-      for (const t of all) if (t.priority === 1) lift(t);
+      const going = new Set(db.openRuns().map(r => r.ticket));
+      for (const t of all) if (urgentCounts(B, L, t, going.has(t.id))) lift(t);
       const turn = (a, b) => { const pa = B.place.get(outcomeKey(a)), pb = B.place.get(outcomeKey(b)); return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || a.id.localeCompare(b.id); };
       const before = (a, b) => urgent.has(b.id) - urgent.has(a.id) || (rank[route(b)] ?? 0) - (rank[route(a)] ?? 0) || turn(a, b);
       const lanes = listed(L.lanes, order).map(l => ({ id: l.id, slots: l.slots, off: modeOf(l) === 'off' }));
@@ -1119,7 +1172,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     }
     const { p, rates, pace } = ctx.throughput, { spans, streams, ...rest } = p;
     const m = await machine.read().catch(() => ({})), perHour = rates.unitsPerHour ?? UNITS_PER_HOUR;
-    return { at, paused: isPaused() || false, rates, streams, factory: { ...rest, pace, units: unitsAhead(m.units, spans, perHour, at), credit: creditAhead(m.credit, at) } };
+    return { at, paused: isPaused() || false, rates, streams, factory: { ...rest, turns: ctx.all.map(t => ({ ticket: t.id, wait: turnWait(db, t) })).filter(x => x.wait).map(({ ticket, wait }) => ({ ticket, ...wait })), pace, units: unitsAhead(m.units, spans, perHour, at), credit: creditAhead(m.credit, at) } };
   }
   function stats() {
     const stages = db.stageCounts();
@@ -1137,7 +1190,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       // The heat cap: the Settings total, the total new starts may fill now, and why it is lower ('hot', or null).
       heat: (h => ({ settings: L.total, total: h ? Math.min(h.total, L.total) : L.total, reason: h?.reason ?? null }))(db.heat()),
       // What the engine says needs a person (a lost Claude login, an outage): the Mac app shows these with their fix.
-      alarms: db.alarms().filter(a => a.key.startsWith('engine:')).map(a => ({ key: a.key, text: a.text })),
+      alarms: [...db.alarms().filter(a => a.key.startsWith('engine:')).map(a => ({ key: a.key, text: a.text, ...(a.class === 'owner' && { todo: todoOf(a.key) }), ...(a.key.startsWith('engine:refused:') && { retry: true }) })), ...ownerAlarms(db)],
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
       totals: totals(db, L.lanes.filter(l => !l.catchAll).length),
       stopped: db.stoppedIds().map(id => {
@@ -1169,12 +1222,43 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     if (!origin) return null;
     return (!proxied && origin === `http://${host}`) || origin === proxyOrigin || cors.includes(origin) || cors.includes('*') ? origin : null;
   }
+  // The page at `id` answers GET and HEAD for the files of its manifest, with byte ranges (a video does not play in WebKit without them).
+  function servePage(req, res, p, id) {
+    const plain = (code, text) => { res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8' }); res.end(text); };
+    const here = /^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(req.socket.remoteAddress ?? '');
+    if (!here || Object.keys(req.headers).some(k => PROXY_HEADER.test(k))) return plain(403, 'a page opens only on the engine machine');
+    if (req.method !== 'GET' && req.method !== 'HEAD') return plain(405, 'method not allowed');
+    const page = pageOf(db, id);
+    if (!page) return plain(404, 'no page');
+    let rel;
+    try { rel = decodeURIComponent(p).replace(/^\/+/, '') || page.entry; } catch { return plain(400, 'bad path'); }
+    const hash = Object.hasOwn(page.files, rel) ? page.files[rel] : null;
+    const b = hash && db.blob(hash);
+    if (!b) return plain(404, 'no such file');
+    const data = Buffer.from(b.data), size = data.length;
+    const head = { 'content-type': typeOfPage(rel), 'accept-ranges': 'bytes', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
+      // The page's own files only: nothing it runs can call the engine or send anything out.
+      'content-security-policy': "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src 'self'; form-action 'none'; base-uri 'self'" };
+    const range = rangeOf(req.headers.range, size);
+    if (range === 'bad') { res.writeHead(416, { ...head, 'content-range': `bytes */${size}` }); return res.end(); }
+    if (range) {
+      res.writeHead(206, { ...head, 'content-range': `bytes ${range.start}-${range.end}/${size}`, 'content-length': range.end - range.start + 1 });
+      return res.end(req.method === 'HEAD' ? undefined : data.subarray(range.start, range.end + 1));
+    }
+    res.writeHead(200, { ...head, 'content-length': size });
+    res.end(req.method === 'HEAD' ? undefined : data);
+  }
   const server = createServer(async (req, res) => {
     let p = '';
     try {
       const url = parseUrl(req.url);
       p = url.pathname;
       if (p.startsWith('/hooks/') && req.method === 'POST') return await hooks(req, res, p.slice(7));
+      // A page the owner judges is served from its own origin, a host name of its own (<id>.page.localhost: browsers send *.localhost to
+      // this machine): its script is another origin than the engine's, so it can read neither the token nor the API. Only a request
+      // from this machine, with no proxy header, reaches it, and it holds no secret in its address.
+      const pageHost = PAGE_HOST.exec(req.headers.host ?? '');
+      if (pageHost) return servePage(req, res, p, pageHost[1]);
       const blob = req.method === 'GET' && /^\/api\/blobs\/[^/]+$/.test(p); // its SHA-256 is the capability: a link in a comment or an <img> works, on the public address too
       const picture = req.method === 'GET' && /^\/api\/notes\/pictures\/[^/]+\/[^/]+$/.test(p); // a public release file: an <img> on the What's new page needs no token
       const host = req.headers.host ?? '';
@@ -1208,7 +1292,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         // With a token set, every /api/ route needs it, reads included; only the version probe, a blob and a note's picture are open.
         const sent = Buffer.from(String(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : '')));
         const want = Buffer.from(`Bearer ${token}`);
-        if (token && !(blob || picture || (req.method === 'GET' && p === '/api/version')) && !(sent.length === want.length && timingSafeEqual(sent, want))) return fail(res, httpError(401, 'token missing or wrong'));
+        // A job's own token (src/api.mjs, jobToken) opens only the two limiter routes: a job's gh write asks for a turn there.
+        const job = token && req.method === 'POST' && /^\/api\/limiter\/(turn|settle)$/.test(p) && (jobWant => sent.length === jobWant.length && timingSafeEqual(sent, jobWant))(Buffer.from(`Bearer ${jobToken(token)}`));
+        if (token && !job && !(blob || picture || (req.method === 'GET' && p === '/api/version')) && !(sent.length === want.length && timingSafeEqual(sent, want))) return fail(res, httpError(401, 'token missing or wrong'));
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
         const guard = guards.get(`${hit.r.method} ${hit.r.path}`);
         return await (guard ? guarded(guard, hit.r.handler, { req, res, url, params }) : hit.r.handler({ req, res, url, params }));

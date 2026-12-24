@@ -234,7 +234,7 @@ test('an outcome review runs for an outcome with no repository of its own, thoug
 test('the routed agent runs a ticket with no repository in a plain folder, and a named repository still needs its entry', async () => {
   const { routedAgent } = await import('../src/engine.mjs');
   let cwd;
-  const run = async (cmd, args, opts) => { cwd = opts.cwd; return 'RESULT: done'; };
+  const run = async (cmd, args, opts) => { cwd = opts.cwd; return 'RESULT: {"status":"done","result":"done"}'; };
   const agent = routedAgent({}, { run, output: 'text', cwd: '/tmp' });
   const out = await agent.run({ index: 'i.md', ticket: { id: 'G' }, outputs: {} });
   assert.equal(out.result, 'done');

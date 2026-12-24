@@ -16,7 +16,7 @@ const typedTrigger = t => {
   const [event, line] = w[0].split(':');
   return { type: 'event', event, ...(line ? { line } : {}) };
 };
-const proofOf = trigger => ({ target: 'yes', window: null, trigger: typedTrigger(trigger), source: { type: 'file', path: '/tmp/build.log', read: 'the build ran' }, readOn: 'dev Mac' });
+const proofOf = trigger => ({ target: 'yes', window: null, trigger: typedTrigger(trigger), source: { type: 'file', path: '/tmp/build.log', read: 'the build ran', select: 'field:count' }, readOn: 'dev Mac' });
 
 // An open outcome G whose lines carry proofs with these triggers, each line served by a build ticket G-<line> (closed unless `locked` names it).
 function install(triggers, { locked = [] } = {}) {

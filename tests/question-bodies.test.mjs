@@ -19,7 +19,7 @@ test('a repeat-failure question has a whole plain title and a body; the raw erro
   const db = open(':memory:');
   db.upsertTicket({ id: 'K-17', source: 's', job: 'build', intent: 'open' });
   db.startRun({ id: 'r1', ticket: 'K-17', job: 'build' });
-  await askFailure(db, { ticket: 'K-17', run: 'r1', sid: 'merge', error: RAW, kind: 'fatal' });
+  await askFailure(db, { ticket: 'K-17', run: 'r1', sid: 'merge', error: RAW, kind: 'fatal', class: 'owner' });
   const q = db.openQuestion('K-17').body;
   plain(q, 'repeat failure');
   assert.equal(q.text, 'A step of K-17 keeps failing: what next?');
@@ -45,10 +45,10 @@ test('an open question asked with no body gets one in its view, and its raw erro
   const db = open(':memory:');
   for (const id of ['P', 'F', 'B', 'G']) db.upsertTicket({ id, source: 's', job: 'build', intent: 'open' });
   const pick = pickQuestion([{ key: 'a', title: 'Slow start', text: 'The app takes 9 seconds to start.' }]);
-  ask(db, 'P', { ...pick, body: null });
-  ask(db, 'F', { text: `This keeps breaking: ${RAW}`, choices: [{ label: 'Try again' }, { label: 'Drop it' }], suggestion: 'Try again', evidence: [RAW], quoted: true });
-  ask(db, 'B', { text: 'Keep it?', body: 'It is kept.', choices: [{ label: 'Yes' }, { label: 'No' }], suggestion: 'Yes', evidence: ['e'], quoted: true });
-  ask(db, 'G', { text: 'Keep the old name?', choices: [{ label: 'Yes' }, { label: 'No' }], suggestion: 'Yes', evidence: ['e'], quoted: true });
+  ask(db, 'P', { need: { kind: 'ticket' }, ...pick, body: null });
+  ask(db, 'F', { need: { kind: 'ticket' }, text: `This keeps breaking: ${RAW}`, choices: [{ label: 'Try again' }, { label: 'Drop it' }], suggestion: 'Try again', evidence: [RAW], quoted: true });
+  ask(db, 'B', { need: { kind: 'ticket' }, text: 'Keep it?', body: 'It is kept.', choices: [{ label: 'Yes' }, { label: 'No' }], suggestion: 'Yes', evidence: ['e'], quoted: true });
+  ask(db, 'G', { need: { kind: 'ticket' }, text: 'Keep the old name?', choices: [{ label: 'Yes' }, { label: 'No' }], suggestion: 'Yes', evidence: ['e'], quoted: true });
   assert.equal(db.openQuestion('P').body.body, undefined);
   assert.equal(picks.backfillBodies(db), 3);
   plain(db.openQuestion('P').body, 'old pick');

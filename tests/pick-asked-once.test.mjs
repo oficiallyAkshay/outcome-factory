@@ -9,7 +9,7 @@ import { pickQuestion } from '../src/picks.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] };
-const WHICH = { text: 'Which of the 3 site fixes do you want merged?', multi: true, class: 'brand', suggestion: 'One', evidence: ['e'],
+const WHICH = { need: { kind: 'ticket' }, text: 'Which of the 3 site fixes do you want merged?', multi: true, class: 'brand', suggestion: 'One', evidence: ['e'],
   choices: ['One', 'Two', 'Three'].map(label => ({ label, description: `${label} is better.` })) };
 const FOUND = [{ key: 'one', title: 'One', problem: 'It wraps.', visible: false }, { key: 'two', title: 'Two', problem: 'It hides.', visible: false }];
 

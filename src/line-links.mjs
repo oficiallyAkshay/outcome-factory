@@ -99,7 +99,7 @@ export async function blockerLinks(db, tracker, id, raw, { done = false } = {}) 
     try { await tracker.block(b, w); }
     catch (e) { drop(`the tracker refused it: ${String(e.message ?? e).slice(0, 200)}`); continue; }
     const now = db.ticket(w);
-    if (!(now.blockers ?? []).includes(b)) db.upsertTicket({ id: w, source: now.source, blockers: [...(now.blockers ?? []), b] });
+    if (!(now.blockers ?? []).includes(b)) db.upsertTicket({ id: w, source: now.source, blockers: [...(now.blockers ?? []), b] }, { by: 'engine' });
     added.push({ ticket: w, waitsOn: b, why: text(x.why, 300) });
   }
   return { added, kept, dropped };

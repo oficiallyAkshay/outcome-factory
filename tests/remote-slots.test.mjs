@@ -1,6 +1,7 @@
 // Remote slots (adapters.agent.remoteSlots): a run placed on another machine sends its agent steps through one plugged-in command,
 // and its work comes back over the ticket branch. A job that was not taken, a stop and a dead job process lose no work.
-import { test } from 'node:test';
+import { test, before, after } from 'node:test';
+import { diagnose } from '../src/diagnose.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from 'node:fs';
@@ -21,11 +22,12 @@ import { layoutOf } from '../src/lanes.mjs';
 import { pictured } from '../src/pictures.mjs';
 import { runJob } from '../src/runner.mjs';
 import { remember, forget, MASK } from '../src/secrets.mjs';
+import { noHooks } from './fixtures/no-hooks.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-remote-test-'));
 // The fixture's repositories are throwaway ones in a temp folder. A push hook the machine sets for real work (it refuses every
 // branch but the one a job owns) must not judge them: git there reads no hooks folder but an empty one, and nothing else changes.
-Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: mkdtempSync(join(tmpdir(), 'of-no-hooks-')) });
+noHooks({ before, after });
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex'); // a picture's first bytes: enough to keep
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
 // A job runner's own brief check: a job may push only its own branch, so a `git push` command in the brief to any other branch
@@ -68,6 +70,7 @@ if (e.FAKE_MODE === 'laneOnly') { process.stderr.write('[runner] lane=remote acc
 if (e.FAKE_MODE === 'rejected') { process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: the job service rejected the job: repo must be one of alpha, beta, gamma\\n'); process.exit(1); }
 process.stderr.write('[runner] job abc12345 is queued on the job service\\n[runner] job abc12345 is running on the job service\\n');
 if (rest.includes('--steps')) process.stderr.write('[runner] step Reading src/app.mjs\\n[runner] step ' + (e.FAKE_STEP_TEXT ?? 'Running the tests') + '\\n');
+if (e.FAKE_NO_NEWLINE) process.stderr.write('[runner] step Last words');
 if (e.FAKE_MODE === 'fail') { process.stderr.write('the model call failed\\n'); process.exit(1); }
 if (e.FAKE_MODE === 'hang') setInterval(() => {}, 1000);
 else if (e.FAKE_MODE === 'browser') process.stdout.write('RESULT: {"status":"blocked","result":"The app opens a Google sign-in page. Can you sign the browser in?","class":"accounts","suggestion":"Sign in once","evidence":"The page showed a sign-in page and neither OF_BROWSER_CDP nor OF_BROWSER_ERROR is set"}\\n');
@@ -102,7 +105,7 @@ else {
       const c = join(work, 'c');
       if (e.FAKE_MODE === 'late') { g(c, 'add', 'too-late.txt'); g(c, 'commit', '-q', '-m', 'finished after the saver'); }
       execFileSync('bash', ['-c', /Commit your work and push it with \`([^\`]+)\`/.exec(prompt)[1]], { cwd: c, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-      process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
+      process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
       process.exit(0);
     }
     process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: timed out\\n'); process.exit(1);
@@ -123,7 +126,7 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
     g(m, 'add', '.'); g(m, 'commit', '-q', '-m', 'a push while the job ran'); g(m, 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
     const c = join(work, 'c');
     if (e.FAKE_MODE === 'refused') {
-      try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n'); process.exit(1); }
+      try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + made + '"}\\n'); process.exit(1); }
     }
     const push = /Commit your work and push it with \`([^\`]+)\`/.exec(prompt)[1];
     try { execFileSync('bash', ['-c', push], { cwd: c, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
@@ -134,7 +137,7 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
       process.stdout.write('RESULT: ' + JSON.stringify({ status: 'failed', result: 'my commits conflict with the branch', conflict: 'made-there.txt, branch ' + arg('--branch') + ', mine ' + made + ', the branch ' + theirs }) + '\\n');
       process.exit(0);
     }
-    process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
+    process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
   } else if (e.FAKE_MODE === 'prepush' || e.FAKE_MODE === 'prepush13') {
     // The repository's push check refuses the push (the branch did not move). The next try, told the faults, pushes.
     if (prompt.includes('Fix these faults first')) { writeFileSync(join(work, 'c', 'fixed.txt'), prompt); g(join(work, 'c'), 'add', '.'); g(join(work, 'c'), 'commit', '-q', '-m', 'fix the faults'); g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch')); process.stdout.write('RESULT: {"status":"done","result":"fixed","commit":"' + g(join(work, 'c'), 'rev-parse', 'HEAD').trim() + '"}\\n'); process.exit(0); }
@@ -145,21 +148,21 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
     // remote refuses it, and the job ends with exit 1.
     const c = join(work, 'c');
     g(c, 'checkout', '-q', '--orphan', 'rewritten'); g(c, 'commit', '-q', '-m', 'the same work on a new base');
-    try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"rebased","commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n'); process.exit(1); }
-  } else if (e.FAKE_MODE === 'unpushed') process.stdout.write('NOT PUSHED: the push hook refused the branch.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n');
-  else if (e.FAKE_MODE === 'unnamed') process.stdout.write('NOT PUSHED.\\nRESULT: {"status":"done","result":"added made-there.txt"}\\n');
+    try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"rebased","leftOut":[],"commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n'); process.exit(1); }
+  } else if (e.FAKE_MODE === 'unpushed') process.stdout.write('NOT PUSHED: the push hook refused the branch.\\nRESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + made + '"}\\n');
+  else if (e.FAKE_MODE === 'unnamed') process.stdout.write('NOT PUSHED.\\nRESULT: {"status":"done","result":"added made-there.txt","leftOut":[]}\\n');
   // review: a step that reads only: no commit, no push, and no commit field. forgot: the same from a build, which names "commit": null
   // once the engine sends the step there again for it.
   // headtyped: nothing pushed, the branch did not move, and the commit named has the start of the branch head and a made-up rest.
   else if (e.FAKE_MODE === 'headtyped') process.stdout.write('RESULT: {"status":"done","result":"took the pictures","commit":"' + g(join(work, 'c'), 'rev-parse', 'HEAD~1').trim().slice(0, 7) + '0'.repeat(33) + '"}\\n');
   else if (e.FAKE_MODE === 'review' || (e.FAKE_MODE === 'forgot' && !again)) process.stdout.write('RESULT: {"status":"done","result":"every line is met"}\\n');
-  else if (e.FAKE_MODE === 'forgot') process.stdout.write('RESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
-  else if (e.FAKE_MODE === 'none') process.stdout.write('Main already holds it.\\nRESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
+  else if (e.FAKE_MODE === 'forgot') process.stdout.write('RESULT: {"status":"done","result":"nothing to add","leftOut":[],"commit":null}\\n');
+  else if (e.FAKE_MODE === 'none') process.stdout.write('Main already holds it.\\nRESULT: {"status":"done","result":"nothing to add","leftOut":[],"commit":null}\\n');
   else if (e.FAKE_MODE !== 'shots') {
     g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
     // mistyped: the push worked, and the commit named has the right start and a made-up rest.
     const typed = e.FAKE_MODE === 'mistyped' ? made.slice(0, 7) + (made[7] === 'a' ? 'b' : 'a').repeat(33) : made;
-    process.stdout.write('I added the file.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + typed + '"}\\n');
+    process.stdout.write('I added the file.\\nRESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + typed + '"}\\n');
   } else {
     g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
     // A build of a screen: two pictures in the checkout, not committed with the work, pushed with the command the note gives.
@@ -298,6 +301,27 @@ test('a runner that refuses --steps as an unknown argument gets the same job wit
   await remoteCall(call);
   assert.equal(w.said().length, 3, 'the next job goes without --steps at once');
   assert.equal(JSON.parse(w.said()[2].slice(4)).steps, false);
+});
+
+test('a refusal of --steps lasts ten minutes: the next job after that asks for the live steps again', async () => {
+  const w = world();
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+  const t0 = Date.now() + 86_400_000, notes = [];
+  const call = { cmd: [...w.cmd, 'expiry'], cwd: w.repo, repo: 'r', branch: 'of/T-1', prompt: 'p', timeoutMs: 600_000, steps: true, onNote: n => notes.push(n) };
+  await remoteCall({ ...call, now: () => t0, env: { ...w.env('ok'), FAKE_UNKNOWN: '--steps' } });
+  await remoteCall({ ...call, now: () => t0 + 60_000, env: w.env('ok') });
+  assert.equal(JSON.parse(w.said().filter(l => l.startsWith('run ')).at(-1).slice(4)).steps, false, 'still dropped a minute later');
+  await remoteCall({ ...call, now: () => t0 + 11 * 60_000, env: w.env('ok') });
+  assert.equal(JSON.parse(w.said().filter(l => l.startsWith('run ')).at(-1).slice(4)).steps, true, 'asked again after ten minutes');
+  assert.ok(notes.includes('Running the tests'), 'its step lines reach the card');
+});
+
+test('a last step line with no newline, written as the job ends, still reaches the card', async () => {
+  const w = world();
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+  const notes = [];
+  await remoteCall({ cmd: [...w.cmd, 'nonl'], cwd: w.repo, repo: 'r', branch: 'of/T-1', prompt: 'p', timeoutMs: 600_000, steps: true, env: { ...w.env('ok'), FAKE_NO_NEWLINE: '1' }, onNote: n => notes.push(n) });
+  assert.equal(notes.at(-1), 'Last words');
 });
 
 test('a runner that refuses --caller gets the job without it; any other unknown argument is still a refusal', async () => {
@@ -690,7 +714,7 @@ test('holds for a short outage raise no alarm, however many: a hold once it has 
     rig.db.kv(`${PLACE}T-1#1`, 'remote');
     assert.equal((await rig.go()).result, 'added made-there.txt');
     assert.equal(downAlarms(rig.db).length, 0, 'a finished step there closes the alarm');
-    assert.equal(JSON.parse(rig.db.kv("recover:engine:remote-down")).at.length, 1, "one recovery is kept: the line that says it is back");
+    assert.equal(JSON.parse(rig.db.alarmRows().find(a => a.key === "engine:remote-down").recovered_at).length, 1, "one recovery is kept: the line that says it is back");
     assert.equal(rig.db.kv(OUT), null);
   } finally { rig.done(); }
 });
@@ -1152,6 +1176,17 @@ test('a push the remote refused because the branch moved is a fault of that tick
     assert.match(e.message, /its commit [0-9a-f]{12} is not on it/);
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the run keeps its place');
   } finally { rig.done(); }
+});
+
+test('a push refused because the branch moved carries the cause branch-parted, and a rewrite does not', async () => {
+  for (const [mode, cause] of [['refused', 'branch-parted'], ['rewrote', undefined]]) {
+    const rig = agentRig(world(), mode);
+    try {
+      const e = await rig.go().catch(x => x);
+      assert.equal(e.faultCause, cause, mode);
+      if (cause) assert.equal(diagnose(rig.db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error: e.message, kind: e.kind, cause: e.faultCause }).kind, cause);
+    } finally { rig.done(); }
+  }
 });
 
 test('a refused push to a branch that did not move says the job rewrote the branch, and the next try runs here', async () => {

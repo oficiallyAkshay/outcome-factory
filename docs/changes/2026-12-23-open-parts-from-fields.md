@@ -1,0 +1,1 @@
+The engine now decides what a build left open from the fields of its result, never from its words. Each open part gives a state and a repository, and a missing field goes back to the build and then fails the step with the code result-field.

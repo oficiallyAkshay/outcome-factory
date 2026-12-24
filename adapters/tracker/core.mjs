@@ -6,6 +6,8 @@ import { intentOf as intentOfStage, OWED_INTENT, STAGE_OF_INTENT } from '../../s
 import { PUSH_TRIES } from '../../src/policy.mjs';
 import { signOf } from '../../src/sign.mjs';
 import { exec } from '../exec.mjs';
+import { writeStatus, stopNote, PARKED, STOP_WHY, STOP_CAUSES } from '../../src/status-write.mjs';
+import { http } from '../outbound.mjs';
 
 export const ADAPTER_STAGES = ['alpha', 'stable'];
 export const MAX_ADAPTER_LINES = 250; // an adapter longer than this has tracker-neutral code that belongs here
@@ -125,7 +127,7 @@ export async function putFile(fetchImpl, url, { type, data, headers = [] }) {
 // `reserve`: while fewer calls than that are left before the reset, only writes (`isWrite`) go out, so answers and status moves
 // still land. Each call that goes out is counted by its kind (`kindOf`) for an hour; `state()` gives the limit, the last answer's
 // time (`okAt`) and those counts, most first. `onAnswer(remaining, reset)` sees each answer's budget headers.
-export function limitedClient({ name, url, headers = {}, fetchImpl = fetch, now = Date.now, minRemaining = 5, waitMs = 60_000, timeoutMs = 30_000,
+export function limitedClient({ name, url, headers = {}, fetchImpl = (u, i) => http({ call: `tracker:${name}`, target: 'api', signIn: 'key' }, u, i), now = Date.now, minRemaining = 5, waitMs = 60_000, timeoutMs = 30_000,
   remainingHeader, resetHeader, resetScale = 1, resetOf = v => Number(v) * resetScale, isLimited = r => r.status === 429, errorsOf = () => null,
   probe = null, probeMs = 60_000, reserve = 0, isWrite = (body, o) => (o.method ?? 'POST') !== 'GET', kindOf = (body, o) => `${o.method ?? 'POST'} ${o.path || '/'}`.replace(/\d+/g, '#').split('?')[0],
   counter = callCounter(now), onAnswer = () => {} }) {
@@ -355,12 +357,15 @@ export const isBacklog = s => !/triage/i.test(s?.name ?? '') && (s?.type === 'ba
 export async function unpark({ db, name, issue, map, moveTo, moved }) {
   const from = db?.kv(`${name}:unpark-from`), ready = map.out.ready ?? 'Todo';
   if (!from || !issue.parent || !(issue.createdAt >= from) || !isBacklog(issue.state) || map.intentOf(map.stageOf(issue.state)) !== 'held') return issue;
-  if (await moved() || !await moveTo(issue.identifier, ready)) return issue;
+  if (await moved() || !await writeStatus({ db, moveTo, id: issue.identifier, status: ready, cause: 'unpark' })) return issue;
   return { ...issue, state: { name: ready, type: 'unstarted' } };
 }
 
-// Sends the engine's stage changes since the last push back to the tracker: a move to `out[stage]`, and for a stop
-// (which no status shows) a comment with its reason, one per ticket and stop kind. The push position is `<name>:pushed`.
+// Sends the engine's stage changes since the last push back to the tracker: a move to `out[stage]`. A stopped stage names its cause
+// (the stage entry's `cause`, src/db.mjs stopCause). A person's cancel (Drop it) and a listed close (duplicate, superseded, nothing left)
+// write Canceled, the close with its comment first; a stop because a run failed keeps the tracker's status and gets one comment with the
+// step and the error, recorded with its kind. Every status goes through writeStatus (src/status-write.mjs), which stores its cause first.
+// The push position is `<name>:pushed`.
 // `moveTo(id, status)` returns false when the tracker has no such status; `statusOf(id)` reads the status now.
 // `read(id)` reads one ticket now, as a pull does (null when there is none). Each status write reads the ticket first and
 // again after; each read is stored as a ticket event, the only way a tracker ticket's intent changes. A first read whose
@@ -397,7 +402,7 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
     return true;
   };
   // Returns false when the write waits behind a stop sign or an open ask (it stays owed).
-  const move = async (id, status, owned = false) => {
+  const move = async (id, status, owned = false, why = {}) => {
     if (await asked(id, status)) { if (!owned) owe(id); return false; }
     const now = read ? await read(id) : null;
     if (now && held(id) && now.intent !== held(id)) {
@@ -406,18 +411,26 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
       return true;
     }
     if (statusKey(status) !== statusKey(out.done) && ((db.ticket(id) && signOf(db.ticket(id), x => db.ticket(x), x => db.children(x))) || (!owned && await inBacklog?.(id)))) { if (!owned) owe(id); return false; }
-    if (!await moveTo(id, status)) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${scopeOf(id)}:${status}`, body: { error: `${name}: team ${scopeOf(id)} has no workflow state "${status}": map it in states.out` } });
+    const wrote = await writeStatus({ db, moveTo, comment, id, status, cause: why.cause ?? 'stage', by: why.by, text: why.text, ref: why.ref, current: now, stopped: out.stopped });
+    if (wrote === 'kept' || wrote === 'refused') return true; // the tracker already reads it as closed, or the write was not sent (one alarm)
+    if (!wrote) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${scopeOf(id)}:${status}`, body: { error: `${name}: team ${scopeOf(id)} has no workflow state "${status}": map it in states.out` } });
     else if (read) apply(id, await read(id));
     return true;
+  };
+  // A stop whose run failed keeps the tracker's status and gets one comment, recorded with its kind (its key makes a repeat the same comment).
+  const stopComment = async id => {
+    const n = stopNote(db, id);
+    db.addEntry({ ticket: id, kind: 'stopcomment', key: `stopcomment:${id}:${n.kind}`, body: { kind: n.kind, finding: n.finding, step: n.step } });
+    await comment(id, n.text, `stop:${id}:${n.kind}`);
   };
   const list = db.entriesAfter(pushed, { kind: 'stage', source: name });
   for (const e of list) {
     try {
       if (e.body.stage === 'stopped') {
-        const { error: why, kind = 'fatal', class: cls } = db.entries(e.ticket, 'finding').at(-1)?.body ?? {};
-        await comment(e.ticket, `The engine stopped work on this ticket (${kind}${cls ? `, ${cls}` : ''})${why ? `: ${String(why).slice(0, 500)}` : '.'}`, `stop:${e.ticket}:${kind}`);
-      }
-      if (out[e.body.stage]) await move(e.ticket, out[e.body.stage]);
+        const { cause = 'failed', by, text } = e.body;
+        if (STOP_CAUSES.includes(cause) && cause !== 'failed') { if (out.stopped) await move(e.ticket, out.stopped, false, { cause, by, text, ref: e.seq }); } // a person's cancel or a listed close
+        else await stopComment(e.ticket); // a failed run (or a cancelled run no rule names): the status stays
+      } else if (out[e.body.stage]) await move(e.ticket, out[e.body.stage]);
     } catch (err) {
       // An entry that keeps failing (a status the team lacks, a deleted item) must not block every later one: each try
       // is counted on an alarm row, so a restart keeps the count; after a few it is skipped and recorded on its ticket.
@@ -449,13 +462,15 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
     const id = k.slice(OWED_INTENT.length), want = db.kv(k), t = db.ticket(id);
     if (t && t.source !== name) continue;
     try {
-      const status = out[STAGE_OF_INTENT[want]] ?? intentOut[STAGE_OF_INTENT[want]];
+      const status = want === 'held' ? PARKED : out[STAGE_OF_INTENT[want]] ?? intentOut[STAGE_OF_INTENT[want]];
       if (t && held(id) !== want) {
         if (!status) throw new Error('no tracker status is mapped for it');
-        if (!await move(id, status, true)) continue; // owed until the sign is off
+        let why = {};
+        try { why = JSON.parse(db.kv(`${STOP_WHY}${id}`) ?? '{}'); } catch {}
+        if (!await move(id, status, true, want === 'cancelled' ? why : { cause: 'intent' })) continue; // owed until the sign is off
       }
       db.kvDelete(k); db.clearAlarm(`owed:${id}`);
-    } catch (err) { db.alarm({ key: `owed:${id}`, ticket: id, text: `${name}: could not write the ${want} status: ${err.message ?? err}` }); }
+    } catch (err) { db.alarm({ key: `owed:${id}`, ticket: id, text: `${name}: could not write the ${want} status: ${err.message ?? err}`, error: err }); }
   }
   return list.length;
 }

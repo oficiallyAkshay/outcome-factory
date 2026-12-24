@@ -1,0 +1,1 @@
+A question can name an HTML page. The engine keeps the page with every local picture, video, style, script and linked page it uses, even after the worktree is removed, and serves it from its own local address that cannot reach the engine's token or API. A missing file, a path outside the worktree, or a page over 100 MB goes back to the agent once, by name.

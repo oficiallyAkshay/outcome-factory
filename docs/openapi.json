@@ -19,6 +19,21 @@
       }
     },
     "schemas": {
+      "WaitForTurn": {
+        "type": "object",
+        "description": "A wait for a turn to open a pull request, as fields, beside the words of `explain`. A wait, never a fault or blocked work. Left out when the ticket waits for no turn.",
+        "required": ["turn", "service", "kind", "since", "until", "ms", "problem", "cause"],
+        "properties": {
+          "turn": { "type": "boolean", "description": "Always true: the wait is for a turn." },
+          "service": { "type": "string", "description": "The service whose pace holds the step, such as `github`." },
+          "kind": { "type": "string", "description": "The kind of write that waits, such as `pr.new`." },
+          "since": { "type": "integer", "description": "When the wait began, in ms." },
+          "until": { "type": "integer", "description": "When the next try is, in ms." },
+          "ms": { "type": "integer", "description": "The length of the wait, until minus since." },
+          "problem": { "type": "boolean", "description": "True when the wait is over 30 minutes." },
+          "cause": { "type": ["string", "null"], "enum": ["queue", "refusal", null], "description": "Set only on a problem: `queue` (the engine's own pace) or `refusal` (the service's limit)." }
+        }
+      },
       "MachineSlots": {
         "type": "object",
         "required": ["settings", "total"],
@@ -311,6 +326,7 @@
             "type": "string",
             "description": "In lists: one plain line on why the ticket is not starting, or that it starts next."
           },
+          "wait": { "$ref": "#/components/schemas/WaitForTurn" },
           "heldBy": {
             "type": "array",
             "description": "In lists: the tickets that hold this one, each with the work stream it sits in, so a graph draws a holder from another stream: its open blockers (by blocker) and the ticket whose question a waiting run of it joined (by question).",
@@ -406,6 +422,9 @@
             ],
             "description": "Why the run ended, when the state alone does not say: withdrawn (cancelled because other work ranks ahead, not stopped) or keep_open (a review that wrote more work or asked)."
           },
+          "inputs": { "type": ["string", "null"], "description": "The record of what the run was started on, taken when it ended (the restart rule: a ticket starts the same job again only when something changed). Null before the rule." },
+          "inputs_until": { "type": ["integer", "null"], "description": "The time after which a person's words were left out of the record." },
+          "allowed": { "type": ["string", "null"], "description": "The rule that let the run start: first, new job, or a to f. Null before the rule." },
           "withdrawn_by": { "type": ["string", "null"], "description": "Which rule withdrew the run: heat, order, pause, sign, blocker, outcome, waits, moved, fix, parked, settled, or the code of another hold. Null when the run was not withdrawn." },
           "claim_until": {
             "type": [
@@ -1135,6 +1154,16 @@
   },
   "security": [{ "bearer": [] }],
   "paths": {
+    "/api/alarms/{key}/retry": {
+      "post": {
+        "summary": "Try again on a refused call: forgets the refusal, so the next timed pass calls once. The key is the whole alarm key (engine:refused:<name>:<target>), URL-encoded.",
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "The refusal is forgotten.", "content": { "application/json": { "schema": { "type": "object", "required": ["key", "retry"], "properties": { "key": { "type": "string" }, "retry": { "type": "boolean" } } } } } },
+          "404": { "description": "No refused alarm with that key stands.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/update": {
       "get": {
         "summary": "Whether a newer engine is out, and whether the engine installs updates on its own. A good check is kept 5 minutes.",
@@ -1408,7 +1437,8 @@
                     "explain": {
                       "type": "string",
                       "description": "The same line as why."
-                    }
+                    },
+                    "wait": { "$ref": "#/components/schemas/WaitForTurn" }
                   }
                 }
               }
@@ -2336,6 +2366,25 @@
                       "round": {
                         "type": "integer"
                       },
+                      "cause": {
+                        "type": "object",
+                        "description": "What the question is about, when code can read it: kind (break, hand step, browser, blocker or billing) and key. Tickets that stop for the same cause join one question.",
+                        "properties": {
+                          "kind": {
+                            "type": "string"
+                          },
+                          "key": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "holds": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "The ids of every ticket the question holds: the one that carries it and each ticket that joined it. An open question lists the ones still open."
+                      },
                       "text": {
                         "type": "string",
                         "description": "The title: one whole question of at most 120 characters, on one line. Never cut."
@@ -2360,6 +2409,7 @@
                         ]
                       },
                       "evidence": {},
+                      "page": { "type": "object", "description": "A page to judge: its title, entry file, file count and bytes, and `files` (path to blob hash) of every local file it uses. See GET /api/questions/{ticket}/{round}/page." },
                       "attachments": {
                         "type": "array",
                         "items": {
@@ -2452,6 +2502,16 @@
         "responses": {
           "200": { "description": "The file's bytes with its content type. The bytes never change, so it may be cached.", "content": { "*/*": { "schema": { "type": "string", "format": "binary" } } } },
           "404": { "description": "No such blob.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/questions/{ticket}/{round}/page": {
+      "get": {
+        "summary": "The address a question's page opens at, on the engine machine only. It is another origin than the engine's, so the page's script cannot reach the token or the API.",
+        "parameters": [{ "name": "ticket", "in": "path", "required": true, "schema": { "type": "string" } }, { "name": "round", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "responses": {
+          "200": { "description": "The page: title, entry file, file count, bytes and the url. The url holds no secret; it answers only a request from the engine machine, with byte ranges for videos.", "content": { "application/json": { "schema": { "type": "object", "properties": { "title": { "type": "string" }, "entry": { "type": "string" }, "files": { "type": "integer" }, "bytes": { "type": "integer" }, "url": { "type": "string" } } } } } },
+          "404": { "description": "The question has no page.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
@@ -2555,7 +2615,8 @@
     },
     "/api/runs/{id}/cancel": {
       "post": {
-        "summary": "Cancel a run. A running job is stopped and the run ends 'cancelled'; a waiting or interrupted run ends now. A repeat on a cancelling or cancelled run answers 200 with its state.",
+        "summary": "Cancel a run. A running job is stopped and the run ends 'cancelled'; a waiting or interrupted run ends now. With a body cause the run ends withdrawn under that cause and its ticket is ready again, with no stop. With none, a person's cancel stores the cause 'person' and its action as an entry. A repeat on a cancelling or cancelled run answers 200 with its state and keeps the first cause.",
+        "requestBody": { "required": false, "content": { "application/json": { "schema": { "type": "object", "properties": { "cause": { "type": "string", "enum": ["pause", "restart", "order", "heat"], "description": "Why the run is cancelled. A caller that is a build session must give one." } } } } } },
         "parameters": [
           {
             "name": "id",
@@ -2582,6 +2643,10 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "The cause is not pause, restart, order or heat, or a build session gave none.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           },
           "401": {
             "description": "Missing or wrong token.",
@@ -2612,6 +2677,68 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/limiter/turn": {
+      "post": {
+        "summary": "A job's GitHub write asks for its turn from the one limiter. Answers { go: true }, or { go: false, at, error } with the time of the next try. A job's own token, derived from the API token, opens only this route and /api/limiter/settle.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["kind", "key"],
+                "properties": {
+                  "kind": { "type": "string" },
+                  "key": { "type": "string" },
+                  "error": { "type": ["string", "null"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Answered.",
+            "content": { "application/json": { "schema": { "type": "object" } } }
+          },
+          "401": {
+            "description": "No token or a wrong one.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/limiter/settle": {
+      "post": {
+        "summary": "A job tells the limiter how its GitHub write ended: error null for a pass, else the error text (a refusal by GitHub sets the shared wait).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["kind", "key"],
+                "properties": {
+                  "kind": { "type": "string" },
+                  "key": { "type": "string" },
+                  "error": { "type": ["string", "null"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Answered.",
+            "content": { "application/json": { "schema": { "type": "object" } } }
+          },
+          "401": {
+            "description": "No token or a wrong one.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           }
         }
       }
@@ -2910,6 +3037,14 @@
                     "burstHeldReason": {
                       "type": "string",
                       "description": "Set with burstHeldUntil: why no Railway call goes, and when the next one goes."
+                    },
+                    "burstNoRoomUntil": {
+                      "type": "integer",
+                      "description": "With a burst block, set only while every Claude login of the Railway cells is near its limit: the time (ms) when the hold ends. No cell starts and no job goes to Railway before it."
+                    },
+                    "burstNoRoomReason": {
+                      "type": "string",
+                      "description": "Set with burstNoRoomUntil: why the Railway cells are on hold, and when the hold ends."
                     },
                     "burstCells": {
                       "type": "array",
@@ -3551,7 +3686,8 @@
             "repos": { "type": "array", "items": { "type": "string" } },
             "key": { "type": "string", "enum": ["repo", "team"] },
             "streams": { "type": "array", "items": { "type": "object", "required": ["id", "values"], "properties": { "id": { "type": "string" }, "values": { "type": "array", "items": { "type": "string" } } } } },
-            "machines": { "type": "array", "items": { "type": "string" }, "description": "The machines the engine reads a proof source on (filing.machines); a file or command read on another machine is refused. Empty: every named machine." }
+            "machines": { "type": "array", "items": { "type": "string" }, "description": "The machines the engine reads a proof source on (filing.machines); a file or command read on another machine is refused. Empty: every named machine." },
+            "open": { "type": "array", "items": { "type": "object", "required": ["id", "stream"], "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "stream": { "type": "string" } } }, "description": "Each open outcome and its work stream: the draft check asks a fate for each one in the draft's work streams." }
           } } } } },
           "401": { "description": "No token or a wrong one.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "502": { "description": "The tracker did not answer.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
@@ -3947,6 +4083,9 @@
                     },
                     "factory": {
                       "type": "object",
+                      "properties": {
+                        "turns": { "type": "array", "description": "Each ticket that waits for a turn: its `ticket` id and the fields of a ticket's `wait`.", "items": { "type": "object", "required": ["ticket"], "properties": { "ticket": { "type": "string" } }, "additionalProperties": true } }
+                      },
                       "description": "hours (without the owner), add (the hours his answers add), work, freed, n, open, held, queued (agent-hours), parked { n, hours }, heldBy (agent-hours by reason), pace { added, done, addedN, doneN, hours, ratio }, units and credit (each null with no meter source): points, refills, expires (credit; each with told), uses, out."
                     }
                   }
@@ -3981,7 +4120,7 @@
                     "alarms": {
                       "type": "array",
                       "description": "Engine-wide alarms that need a person, newest first: key (engine:claude-login, engine:outage ...) and text in plain words.",
-                      "items": { "type": "object", "properties": { "key": { "type": "string" }, "text": { "type": "string" } } }
+                      "items": { "type": "object", "properties": { "key": { "type": "string" }, "text": { "type": "string" }, "retry": { "type": "boolean", "description": "True on a refused call (engine:refused:*): POST /api/alarms/{key}/retry makes the next pass call once." } } }
                     },
                     "stopped": {
                       "type": "array",

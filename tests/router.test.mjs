@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { plan, ideal, billingHold, board, outcomeKey, workingRuns, UNPLACED_WHY, NO_LANE_WHY } from '../src/router.mjs';
+import { plan, ideal, billingHold, holdContext, board, outcomeKey, workingRuns, UNPLACED_WHY, NO_LANE_WHY } from '../src/router.mjs';
 import { layoutOf, checkLanes } from '../src/lanes.mjs';
 import { isReady, explain } from './fixtures/router-view.mjs';
 import { ask } from '../src/questions.mjs';
@@ -112,7 +112,7 @@ test('a ticket on a blocker or a question holds no slot; blockers cross lanes', 
   const db = fresh();
   goal(db, 'XYZ-1', { repo: 'api-svc' }); kid(db, 'XYZ-2', 'XYZ-1');
   goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1', { blockers: ['XYZ-2'] }); kid(db, 'ABC-3', 'ABC-1'); kid(db, 'ABC-4', 'ABC-1'); kid(db, 'ABC-5', 'ABC-1');
-  ask(db, 'ABC-3', { suggestion: 'yes', evidence: 'a test', text: 'which?' });
+  ask(db, 'ABC-3', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'which?' });
   // ABC-2's link to a ticket of another outcome is read as an outcome link: the rest of ABC-1 waits on XYZ-2 too.
   assert.deepEqual(ids(plan(db, L())), ['XYZ-2@api']);
   assert.equal(explain(db, 'ABC-2', L()), 'Blocked by XYZ-2');
@@ -194,9 +194,9 @@ test('explain names the open blocker', () => {
 test('explain says when the ticket waits for an answer', () => {
   const db = fresh();
   db.upsertTicket(T('a'));
-  ask(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'which?' });
+  ask(db, 'a', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'which?' });
   db.addEntry({ ticket: 'a', kind: 'answer', round: 1, body: { text: 'this' } });
-  ask(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'and?' });
+  ask(db, 'a', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'and?' });
   db.setIntent('a', 'open');
   assert.equal(explain(db, 'a', ALL(1)), 'Waits for your answer');
 });
@@ -416,4 +416,23 @@ test('a build whose pull request wakes to re-check its wait holds no slot, so th
   // Checks failed: the agent step goes again, and that is work that holds a slot.
   db.setStep('ahead#1', 'build/make', 'redo');
   assert.deepEqual(workingRuns(db).map(r => r.id).sort(), ['ahead#1', 'behind#1']);
+});
+
+test('the hold context is read once for each change of the board and a write gives the next caller a fresh one', () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  let reads = 0;
+  const keyed = db.keyed;
+  db.keyed = p => { reads++; return keyed(p); };
+  const first = holdContext(db), second = holdContext(db);
+  const once = reads;
+  assert.ok(once > 0, 'the first caller reads');
+  assert.equal(reads, once, 'the second caller reads nothing');
+  assert.notEqual(first, second, 'each caller owns its copy');
+  second.gate = 'plan';
+  assert.equal(holdContext(db).gate, undefined, 'a copy never leaks into the next caller');
+  db.upsertTicket(T('b', { blockers: ['a'] }));
+  assert.ok(holdContext(db).byId.has('b'), 'a write drops the shared pass');
+  assert.ok(reads > once);
+  db.keyed = keyed;
 });

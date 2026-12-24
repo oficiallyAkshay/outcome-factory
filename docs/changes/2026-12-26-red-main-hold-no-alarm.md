@@ -1,0 +1,1 @@
+A pull request held by a red main no longer raises the alarm `merge-stuck` once the repair ticket is open: the wait shows on the card, and the repair ticket carries the work. With no repair ticket the alarm still comes after 60 minutes.

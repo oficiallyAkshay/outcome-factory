@@ -50,7 +50,7 @@ test('a Try again that sends the work back to an earlier agent step gives that s
   // The first try used the build's gate-fail send-back, then the check broke and the owner was asked.
   db.addEntry({ ticket: 'ABC-2', kind: 'instruction', key: `gate-fail:${run}:build/make`, body: { text: 'Your result says the gate failed and gives no findings list.' } });
   db.setStep(run, 'build/make', 'done', { status: 'done', result: 'Built.' });
-  const asked = await askFailure(db, { ticket: 'ABC-2', run, sid: 'build/check', error: 'the check broke', kind: 'fatal' });
+  const asked = await askFailure(db, { ticket: 'ABC-2', run, sid: 'build/check', error: 'the check broke', kind: 'fatal', class: 'owner' });
   assert.ok(answer(db, 'ABC-2', { round: asked.asked, choice: 'Try again' }));
   let calls = 0;
   const adapters = { tracker: local({ db }), agent: { run: async () => { calls++; return { status: 'done', result: 'The gate failed.', gate: 'fail' }; } } };

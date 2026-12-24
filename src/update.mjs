@@ -10,7 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { validate } from './schema.mjs';
 
 const NPM_TIMEOUT = 5 * 60_000; // the one runner below is async: the API and the tick keep running while npm, tar or init works
-const run = (c, a, o) => new Promise(ok => execFile(c, a, o, (error, stdout, stderr) => ok({ status: error ? (error.code ?? 1) : 0, error, stdout, stderr })));
+import { http, run as outboundRun } from '../adapters/outbound.mjs';
+// The update's calls go through src/outbound.mjs, so a refused one is logged; its answer shape is the one the callers read.
+const run = (c, a, o) => outboundRun({ call: 'update', target: 'engine' }, c, a, o).then(stdout => ({ status: 0, error: null, stdout, stderr: '' }), error => ({ status: error.code ?? 1, error, stdout: error.out ?? '', stderr: error.err ?? '' }));
+const outFetch = (url, init) => http({ call: 'update', target: 'engine', timeout: 120_000 }, url, init);
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 export const VERSION = pkg.version;
@@ -33,11 +36,14 @@ export function compare(a, b) {
   return pa < pb ? -1 : 1;
 }
 
-export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
+// An answer that carries a rate or write limit sign (x-ratelimit-remaining 0, retry-after) is no refusal.
+const limitSign = res => res.headers?.get?.('x-ratelimit-remaining') === '0' || !!res.headers?.get?.('retry-after');
+
+export async function latest({ repo = REPO, fetchImpl = outFetch } = {}) {
   if (!repo) return null;
   const res = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`the release answer was ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`the release answer was ${res.status}`), { status: res.status, ...(limitSign(res) && { limited: true }) });
   const rel = await res.json();
   const asset = (rel.assets ?? []).find(a => /^outcome-factory-.*\.tgz$/.test(a.name));
   return asset ? { version: String(rel.tag_name).replace(/^v/, ''), tarball: asset.browser_download_url, ...(/^sha256:[0-9a-f]{64}$/.test(asset.digest) && { digest: asset.digest.slice(7) }) } : null;
@@ -45,7 +51,7 @@ export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
 
 // The notes feed (schemas/notes.json) of the newest release: app and engine notes, newest first, which the release
 // workflow carries from release to release (scripts/release-notes.mjs). Null when there is no repository, release or feed.
-export async function notesFeed({ repo = REPO, fetchImpl = fetch } = {}) {
+export async function notesFeed({ repo = REPO, fetchImpl = outFetch } = {}) {
   if (!repo) return null;
   const res = await fetchImpl(`https://github.com/${repo}/releases/latest/download/notes.json`, { headers: { 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
   if (res.status === 404) return null;
@@ -61,7 +67,7 @@ export async function notesFeed({ repo = REPO, fetchImpl = fetch } = {}) {
 // (GET /api/notes/pictures/:tag/:name). Only a file that starts as an svg and is at most 512 KB is kept; anything else throws.
 export const PICTURE_MAX = 512 * 1024;
 const SVG_START = /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE[^>]*>\s*)?<svg[\s>]/i;
-export async function notePicture(tag, name, { repo = REPO, fetchImpl = fetch } = {}) {
+export async function notePicture(tag, name, { repo = REPO, fetchImpl = outFetch } = {}) {
   if (!repo) throw new Error('this engine has no release repository');
   const res = await fetchImpl(`https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`, { headers: { 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw Object.assign(new Error(`the picture answer was ${res.status}`), { status: res.status === 404 ? 404 : 502 });
@@ -135,7 +141,7 @@ async function probe(dir, version, { timeout = 30_000, db = null, copyTimeout = 
 
 // An app-managed engine (the Mac app sets OF_ENGINE_HOME): each version unpacks into <home>/<version>, and the <home>/current link
 // points at the one to run. The new version must pass `check` (the probe) before the link moves; if not, it is removed.
-async function installManaged(home, { version, tarball, digest, fetchImpl = fetch, exec = run, check = probe, db = null } = {}) {
+async function installManaged(home, { version, tarball, digest, fetchImpl = outFetch, exec = run, check = probe, db = null } = {}) {
   const dir = join(home, version), tmp = join(home, `.${version}.part`), file = join(tmpdir(), `outcome-factory-${version}-${process.pid}.tgz`);
   if (!existsSync(join(dir, 'package.json'))) {
     const res = await fetchImpl(tarball, { headers: { 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(120_000) });
@@ -175,9 +181,9 @@ export function linkCommand(home, dir = commandDir()) {
 
 // Either way the new code passes `check` before it replaces the running copy: a failed check changes nothing.
 // `db` is the live work database: the check opens a copy of it with the new code. `bin` (app-managed only): link the command there.
-export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, bin = null, exec = run, fetchImpl = fetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe, db = null } = {}) {
+export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, bin = null, exec = run, fetchImpl = outFetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe, db = null } = {}) {
   let rel;
-  try { rel = await latest({ repo, fetchImpl }); } catch (e) { return { state: 'failed', error: `check: ${e.message ?? e}` }; }
+  try { rel = await latest({ repo, fetchImpl }); } catch (e) { return { state: 'failed', error: `check: ${e.message ?? e}`, ...(e.status && { status: e.status, ...(e.limited && { limited: true }) }) }; }
   if (!rel || compare(rel.version, current) <= 0) return { state: 'current', version: current };
   if (install && managed) {
     try {

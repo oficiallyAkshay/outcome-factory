@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { createController } from '../src/controller.mjs';
-import { plan } from '../src/planner.mjs';
+import { plan, cleanPlan } from '../src/planner.mjs';
 import { doneSection, fileOutcome } from '../src/outcome-file.mjs';
 import { planErrors } from '../src/filing.mjs';
 import { local } from '../adapters/tracker/local.mjs';
@@ -17,9 +17,10 @@ import { checkPlan } from '../src/filing-door.mjs';
 import { draftProblems } from '../scripts/check-filing.mjs';
 import { shapeFaults } from '../src/watch.mjs';
 
-const MERGED = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 12 }, readOn: 'anywhere' };
+const MERGED = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 12, select: 'field:count' }, readOn: 'anywhere' };
+const EVIDENCE = [{ type: 'pull-request', repo: 'web', number: 12, select: 'field:merged' }];
 const FREE = { target: { comparison: '>=', number: 10, unit: 'percent' }, window: { count: 1, unit: 'days', reason: 'a nightly job fills the disk' },
-  trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'command', command: 'df -h /', read: 'free percent' }, readOn: 'dev Mac' };
+  trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'command', command: 'df -h /', read: 'free percent', select: 'number' }, readOn: 'dev Mac' };
 const machines = ['dev Mac'];
 
 async function serve(db, opts) {
@@ -66,9 +67,10 @@ test('each refusal names its fault: a missing field, an unfilled source, an unkn
   const { trigger: _t, ...noTrigger } = MERGED;
   const cases = [
     [noTrigger, /trigger: missing/],
-    [{ ...MERGED, source: { type: 'pull-request', repo: 'web' } }, /source\.number: missing/],
+    [{ ...MERGED, source: { type: 'pull-request', repo: 'web', select: 'field:count' } }, /source\.number: missing/],
     [{ ...FREE, readOn: 'production Mac' }, /readOn: "production Mac" is not a machine of the engine's settings: dev Mac/],
     [{ ...FREE, window: { count: 1, unit: 'days' } }, /window\.reason: missing: a window always gives its reason/],
+    [{ ...FREE, source: { type: 'judged-text', text: 'the report', question: 'How many lines are open in the report?', evidence: [{ type: 'board-query', query: 'reads', select: 'count:' }] }, readOn: 'anywhere' }, /judged-text source takes the target "yes".*command/],
   ];
   const db = open();
   db.upsertTicket({ id: 'O', source: 'local', job: 'review', intent: 'open', body: '## Done when\n- Disk stays free' });
@@ -91,6 +93,19 @@ test('each refusal names its fault: a missing field, an unfilled source, an unkn
   assert.deepEqual(proofsFaults([{ line: 1, proof: noTrigger }], 1), ['proofs[0]: line 1 proof is refused: trigger: missing']);
   assert.deepEqual(proofsFaults([{ line: 1, proof: FREE }], 1, { machines }), []);
   assert.match(proofsFaults([{ line: 3, proof: MERGED }], 1).join(), /line 3 is not a Done-when line/);
+});
+
+test('an unchanged old judged-text proof with a number target saves again, a changed or new one is refused', () => {
+  const old = { ...FREE, source: { type: 'judged-text', text: 'the report', question: 'How many lines are open in the report?' }, readOn: 'anywhere' }; // stored before the rule: no evidence named
+  const db = open();
+  db.upsertTicket({ id: 'O', source: 'local', job: 'review', intent: 'open', body: '## Done when\n- Lines stay few' });
+  db.setTypedProof('O', 1, old, 'owner'); // written before the rule
+  assert.equal(writeProofs(db, 'O', [{ line: 1, proof: { ...old } }]), 1);
+  assert.deepEqual(proofsFaults([{ line: 1, proof: old }], db.lines('O')), []);
+  const next = { ...old, target: { comparison: '<=', number: 5, unit: 'count' } };
+  assert.throws(() => writeProofs(db, 'O', [{ line: 1, proof: next }], { by: 'owner' }), /judged-text source takes the target "yes"/);
+  assert.match(proofsFaults([{ line: 1, proof: { ...old, target: 'yes' } }], db.lines('O')).join(), /source\.evidence: missing/, 'a changed old proof must name its evidence');
+  assert.deepEqual(proofsFaults([{ line: 1, proof: { ...old, target: 'yes', source: { ...old.source, evidence: [{ type: 'board-query', query: 'reads', select: 'count:' }] } } }], db.lines('O')), []);
 });
 
 test('the ticket door takes a typed proof on the line', () => {
@@ -116,7 +131,7 @@ test('the one prompt text asks for a live limit as a command proof read every 10
   const clock = JSON.parse(/(\{"type":"clock"[^}]*\})/.exec(rule)[1]);
   assert.ok(clock.unit === 'minutes' && clock.every <= 10, 'its clock is every 10 minutes or faster');
   const proof = { target: { comparison: '>=', number: 10, unit: 'percent' }, window: { count: 1, unit: 'days', reason: 'free disk must keep holding' }, trigger: clock,
-    source: { type: 'command', command: 'free-disk-percent', read: 'the number' }, readOn: 'engine Mac' };
+    source: { type: 'command', command: 'free-disk-percent', read: 'the number', select: 'number' }, readOn: 'engine Mac' };
   assert.deepEqual(proofFaults(proof, { machines: ['engine Mac', ...machines] }), [], 'such a proof is valid');
   assert.ok(byCode(proof), 'and the proof check reads it by code, with no model');
 });
@@ -131,7 +146,7 @@ test('an outcome a review files gets its typed proofs on its lines through the o
 
 test('a proof may say in words what it counts: at most 120 characters, and no edit of its bar', () => {
   const p = { target: { comparison: '=', number: 0, unit: 'count' }, window: null, trigger: { type: 'clock', every: 6, unit: 'hours' },
-    source: { type: 'board-query', query: 'sent' }, readOn: 'anywhere' };
+    source: { type: 'board-query', query: 'sent', select: 'field:count' }, readOn: 'anywhere' };
   assert.deepEqual(proofFaults({ ...p, measure: 'messages sent without your approval' }), []);
   for (const measure of ['', 'x'.repeat(121), 3]) assert.deepEqual(proofFaults({ ...p, measure }).map(f => f.field), ['measure']);
   assert.deepEqual(proofChanges(p, { ...p, measure: 'messages' }), []);
@@ -148,9 +163,16 @@ test('a save with no measure keeps the line\'s words while the target and source
 });
 
 test('a judged question that only repeats the line title is refused, one that asks more is taken', () => {
-  const judged = question => ({ ...MERGED, source: { type: 'judged-text', text: 'the count page', question } });
+  const judged = question => ({ ...MERGED, source: { type: 'judged-text', text: 'the count page', question, evidence: EVIDENCE } });
   const lines = [{ line: 1, text: 'Three lines are met from the count endpoint' }];
   for (const q of ['Is this line true now: Three lines are met from the count endpoint?', 'Three lines are met from the count endpoint'])
     assert.match(proofsFaults([{ line: 1, proof: judged(q) }], lines)[0], /only repeats the line title/);
   assert.deepEqual(proofsFaults([{ line: 1, proof: judged('Does each met line cite its own count, not the shared endpoint total?') }], lines), []);
+});
+
+test('the planner drops a new judged-text proof with a number target and says why', () => {
+  const proof = { ...FREE, source: { type: 'judged-text', text: 'the report', question: 'How many lines are open in the report?', evidence: [{ type: 'board-query', query: 'reads', select: 'count:' }] }, readOn: 'anywhere' };
+  const out = cleanPlan({ reply: 'ok', lines: ['Lines stay few'], proofs: [{ line: 1, proof }], plan: [] });
+  assert.equal(out.proofs, undefined);
+  assert.match(out.refused.join(), /judged-text source takes the target "yes"/);
 });

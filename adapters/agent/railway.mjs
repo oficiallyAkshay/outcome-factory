@@ -31,7 +31,7 @@ import { join } from 'node:path';
 import { guardedReader, mask } from '../../src/secrets.mjs';
 import { runTree } from '../exec.mjs';
 import { openBurst, closeBurst, stopBurst, cellStarted, railwayHeld, CELL, WANT, LOST, JOB, COST, HELD } from '../../src/burst.mjs';
-import { burstCells, limitOf, jobLeft, backgroundOn, backgroundLost } from './cells.mjs';
+import { burstCells, limitOf, jobLeft, backgroundOn, backgroundLost, cellSaving, CELLSAVE } from './cells.mjs';
 import { PLACE } from './remote.mjs';
 
 export const API = 'https://backboard.railway.com/graphql/v2';
@@ -224,7 +224,7 @@ const json = (db, key, or) => { try { return JSON.parse(db.kv(key) ?? 'null') ??
 function startFailed(db, reason) {
   const n = json(db, FAILS, { n: 0 }).n + 1, wait = n >= 3 ? Math.min(15, 2 ** (n - 3)) * MIN : 0;
   db.kv(FAILS, JSON.stringify({ n, reason, nextAt: db.now() + wait }));
-  if (n >= 3 && !db.alarms().some(a => a.key === FAILING)) db.alarm({ key: FAILING, text: `${n} Railway cells in a row failed to start: ${reason}. The next start waits ${wait / MIN} minutes, and each failure after this one doubles the wait, up to 15 minutes; it clears when a cell is up.` });
+  if (n >= 3 && !db.alarms().some(a => a.key === FAILING)) db.alarm({ key: FAILING, text: `${n} Railway cells in a row failed to start: ${reason}. The next start waits ${wait / MIN} minutes, and each failure after this one doubles the wait, up to 15 minutes; it clears when a cell is up.`, until: db.now() + wait, cause: 'start-failed' });
 }
 const startedUp = db => {
   db.kvDelete(FAILS);
@@ -268,7 +268,7 @@ async function sweep(db, api, say, all = false) {
     say(`burst cell record ${c.id} named the template service: dropped, the service is kept`);
     out.set(c.id, true);
   }
-  const due = burstCells(db).filter(c => STOPS.has(c.state) && (all || (c.nextAt ?? 0) <= now));
+  const due = burstCells(db).filter(c => STOPS.has(c.state) && (all || ((c.nextAt ?? 0) <= now && !cellSaving(db, c.id))));
   const lost = (() => { try { return JSON.parse(db.kv(PENDING) ?? 'null'); } catch { return null; } })();
   const look = lost && (lost.nextAt ?? 0) <= now;
   if (!due.length && !look) return out;
@@ -279,6 +279,7 @@ async function sweep(db, api, say, all = false) {
     if (ids && !ids.has(c.id)) {
       db.kvDelete(`${CELL}${c.id}`);
       db.kvDelete(`${JOB}${c.id}`);
+      db.kvDelete(`${CELLSAVE}${c.id}`);
       if (db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.clearAlarm(`${LEAK}${c.id}`);
       say(`burst cell ${c.id} stopped (${c.why})`);
       out.set(c.id, true);

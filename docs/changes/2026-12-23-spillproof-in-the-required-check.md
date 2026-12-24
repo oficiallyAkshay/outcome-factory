@@ -1,0 +1,1 @@
+The required check now runs Spillproof, the leak guard of every public repository, as one step of its existing pack job. It screens only the commits a pull request adds, by its general rules, so a planted key fails the check, and the number of jobs in a run is the same as before.

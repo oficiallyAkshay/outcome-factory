@@ -1,0 +1,115 @@
+// The one save of a run that ends short of done (a withdrawal, heat, a pause, a wait, a cancel, a shutdown, a time limit, a crash found at
+// start). It lists every changed file of the folder as it stands, commits what may be committed on the ticket's branch, copies the rest into
+// the folder kept for the ticket, and reads each file back. Never `.proof/`, `.report/` or an ignored file in a commit, and never a file
+// the outbound screen stops (a credential or a private word): those are copied, never committed or pushed.
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { RUN_FOLDERS } from '../../src/documents.mjs';
+import { screenDiff } from '../../src/screen.mjs';
+
+export const BOARD_WIP = 'WIP: work of a run that ended before it finished';
+
+const copyFile = (from, to) => { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to); };
+const same = (a, b) => { try { return readFileSync(a).equals(readFileSync(b)); } catch { return false; } };
+// Every file under dir, as paths relative to it.
+export function filesUnder(dir, rel = '') {
+  let out = [];
+  try {
+    for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) out = out.concat(filesUnder(dir, r)); else if (e.isFile()) out.push(r);
+    }
+  } catch { /* gone */ }
+  return out;
+}
+
+// The whole folder of a run with no repository, copied into the kept folder and read back. Returns the entry's parts.
+export function keepFolder(src, kept, { copy = copyFile } = {}) {
+  const files = [];
+  for (const rel of filesUnder(src)) {
+    let ok = true;
+    try { copy(join(src, rel), join(kept, rel)); } catch { ok = false; }
+    files.push({ path: rel, where: ok && same(join(src, rel), join(kept, rel)) ? 'kept' : 'failed' });
+  }
+  return { head: null, files, leftOut: [], kept: files.length ? kept : null, commits: [], whole: files.every(f => f.where === 'kept') };
+}
+
+// path: the worktree. git(...args): its output as a string, failing on a non-zero exit. words(): the screen's word patterns (throws when
+// the list cannot be read). kept: the folder for this run's copies. started: when the worktree was made (ms), for ignored files.
+export async function saveWork({ path, git, words, kept, started = 0, copy = copyFile }) {
+  const lines = async (...a) => String(await git(...a)).split('\0').filter(Boolean);
+  const files = [], failed = new Set();
+  const put = (p, where, extra) => files.push({ path: p, where, ...extra });
+
+  // What git sees: tracked edits, deletions and untracked files (never the ignored ones, which include the run's own folders).
+  const parts = await lines('status', '--porcelain=v1', '-z', '--untracked-files=all');
+  const changed = [];
+  for (let i = 0; i < parts.length; i++) {
+    const code = parts[i].slice(0, 2), p = parts[i].slice(3);
+    if (/[RC]/.test(code)) i++; // the old name of a rename follows
+    if (!RUN_FOLDERS.some(f => p === f || p.startsWith(`${f}/`))) changed.push(p);
+  }
+  const ignored = await lines('ls-files', '-o', '-i', '--exclude-standard', '--directory', '-z');
+  const copies = []; // [path, why] to copy into the kept folder
+  const leftOut = [];
+  for (const f of RUN_FOLDERS) for (const rel of filesUnder(join(path, f))) copies.push([`${f}/${rel}`, 'run folder']);
+  for (const p of ignored) {
+    if (RUN_FOLDERS.some(f => p === `${f}/` || p.startsWith(`${f}/`))) continue;
+    if (p.endsWith('/')) { leftOut.push(p); continue; } // an ignored folder as a whole (dependencies, build output) is not work
+    let at = 0; try { at = statSync(join(path, p)).mtimeMs; } catch {}
+    if (at >= started) copies.push([p, 'ignored']);
+  }
+
+  // Commit what may be committed.
+  const nothing = !changed.length;
+  let stopped = new Set();
+  if (!nothing) {
+    await git('add', '-A');
+    await git('reset', '-q', '--', ...RUN_FOLDERS);
+    const staged = await lines('diff', '--cached', '--name-status', '-z', '--no-renames');
+    const adds = []; // staged files that are not deletions
+    for (let i = 0; i + 1 < staged.length; i += 2) if (staged[i] !== 'D') adds.push(staged[i + 1]);
+    let list = null;
+    try { list = words ? await words() : []; } catch { list = null; }
+    for (const p of adds) {
+      let stop = list === null;
+      if (!stop) {
+        try {
+          const diff = String(await git('diff', '--cached', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--src-prefix=a/', '--dst-prefix=b/', '--', p));
+          stop = (await screenDiff(diff, { words: list })).length > 0;
+        } catch { stop = true; }
+      }
+      if (stop) { stopped.add(p); await git('reset', '-q', '--', p); }
+    }
+    if ((await lines('diff', '--cached', '--name-only', '-z')).length) await git('commit', '-q', '--no-verify', '-m', BOARD_WIP);
+    for (const p of stopped) copies.push([p, 'screen']);
+  }
+
+  // Copy what the commit left out, then read every listed file back.
+  for (const [rel, why] of copies) {
+    let ok = true;
+    try { copy(join(path, rel), join(kept, rel)); } catch { ok = false; }
+    if (!ok || !same(join(path, rel), join(kept, rel))) failed.add(rel);
+    put(rel, failed.has(rel) ? 'failed' : 'kept', { why });
+  }
+  const head = String(await git('rev-parse', 'HEAD')).trim();
+  for (const p of changed) {
+    if (stopped.has(p)) continue;
+    let ok;
+    if (existsSync(join(path, p))) {
+      try { ok = await blobSame(git, path, p); } catch { ok = false; }
+    } else ok = !(await git('cat-file', '-e', `HEAD:${p}`).then(() => true, () => false)); // a deletion is in the commit
+    put(p, ok ? (existsSync(join(path, p)) ? 'commit' : 'deleted') : 'failed');
+  }
+  const commits = (await lines('rev-list', '-z', 'HEAD', '--not', '--remotes')).map(c => c.slice(0, 40));
+  return { head, files, leftOut, kept: files.some(f => f.where === 'kept') ? kept : null, commits, whole: files.every(f => f.where !== 'failed') };
+}
+
+// The committed copy of a file is the file: git hashes it the same way the working copy would be.
+async function blobSame(git, path, p) {
+  const inHead = String(await git('rev-parse', `HEAD:${p}`)).trim();
+  const here = String(await git('hash-object', '--', join(path, p))).trim();
+  return inHead === here;
+}
+
+export const dropKept = dir => rmSync(dir, { recursive: true, force: true });

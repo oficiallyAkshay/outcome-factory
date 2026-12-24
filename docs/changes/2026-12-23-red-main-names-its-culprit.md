@@ -1,0 +1,1 @@
+When the gate fails on main, a new workflow runs the failed tests again on that commit and, if they fail again, finds the first commit after the last pass that fails them, then names it in a broken-by annotation.

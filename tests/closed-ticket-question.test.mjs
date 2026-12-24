@@ -4,11 +4,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { ask, settleClosedAsks } from '../src/questions.mjs';
+import { ask, settleUnneeded } from '../src/questions.mjs';
 import { holdReason, plan } from '../src/router.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
 
-const Q = (text, choices) => ({ text, choices: choices.map(label => ({ label, description: 'It changes the next step.' })), suggestion: choices[0], evidence: ['the run log'] });
+const Q = (text, choices) => ({ text, choices: choices.map(label => ({ label, description: 'It changes the next step.' })), need: { kind: 'ticket' }, suggestion: choices[0], evidence: ['the run log'] });
 const T = (id, o = {}) => ({ id, source: 'linear', job: 'ship', outcome: id, ...o });
 const runbooks = { ship: { id: 'ship', steps: [{ id: 'merge', kind: 'wait', until: 'merged' }] } };
 const lanes = [{ id: 'main', catchAll: true, slots: 2 }];
@@ -150,9 +150,9 @@ test('questions left open on closed, cancelled and parked tickets close once at 
   }
   db.upsertTicket(T('E-5', { job: null, intent: 'cancelled' })); // asked after its cancel was read
   ask(db, 'E-5', Q('Which repository is it for?', ['one', 'two']));
-  assert.equal(settleClosedAsks(db), 4);
+  assert.equal(settleUnneeded(db), 4);
   assert.deepEqual(db.openQuestionIds(), ['E-4']);
-  assert.equal(settleClosedAsks(db), 0, 'once');
+  assert.equal(settleUnneeded(db), 0, 'once');
   assert.deepEqual(['E-1', 'E-2', 'E-3'].map(id => db.ticket(id).stage), ['done', 'stopped', 'new']);
 });
 
@@ -183,7 +183,7 @@ test('the start check gives the same holds with no question query per ticket', (
 
 // A question whose asking run is over and can change nothing: the ticket is done, or a newer run of the same job finished.
 const report = { id: 'report', steps: [{ id: 'save', kind: 'code', run: 'save' }] };
-const broke = { save: () => { throw Object.assign(new Error('RESULT line is not valid JSON'), { kind: 'fatal' }); } };
+const broke = { save: () => { throw Object.assign(new Error('RESULT line is not valid JSON'), { kind: 'fatal', class: 'owner' }); } };
 async function brokenReport(db, id, n = 1) {
   const run = `r-${id}#report-${n}`;
   assert.ok(db.startRun({ id: run, ticket: id, job: 'report', lane: 'main', runbook: bundleOf({ report }, 'report') }));
@@ -209,7 +209,7 @@ test('a question asked by a report run closes on the next tick once a later repo
   await turn(c);
   assert.equal(db.openQuestion('H-1'), null);
   const note = db.entries('H-1', 'note').find(e => e.key === `settled:H-1:${round}`);
-  assert.match(note.body.text, /a newer run of this step finished/);
+  assert.match(note.body.text, /a later run passed/);
   assert.equal(db.entries('H-1', 'answer').length, 0, 'closed, not answered');
   assert.equal(db.runsOf('H-1').length, runs, 'nothing runs again');
   assert.equal(db.ticket('H-1').stage, 'stopped');

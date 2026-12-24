@@ -22,7 +22,7 @@ test('a ticket keeps its body through the database, also across a stage change',
 
 test('the agent prompt carries the ticket body', async () => {
   let prompt;
-  const agent = cliAgent({ run: async (cmd, args, opts) => { prompt = opts.input; return '{"type":"result","subtype":"success","result":"RESULT: done"}\n'; } });
+  const agent = cliAgent({ run: async (cmd, args, opts) => { prompt = opts.input; return '{"type":"result","subtype":"success","result":"RESULT: {\\\"status\\\":\\\"done\\\",\\\"result\\\":\\\"done\\\"}"}\n'; } });
   await agent.run({ run: 'r', step: { id: 's' }, index: '/abs/build.md', ticket: { id: 'T-1', title: 'Fix it', body: 'Current: x. Expected: y.' }, outputs: {} });
   assert.match(prompt, /Current: x\. Expected: y\./);
 });
@@ -176,7 +176,7 @@ test('failed checks send the run back to its build step with the failing checks 
   assert.match(seen.join(' '), /checks failed on pull request 7: gate/);
 });
 
-test('a conflict with no onConflict asks Try again or Drop it and does not stop the ticket', async () => {
+test('a conflict with no onConflict and no place to file a fix asks no one, holds the step with an alarm and does not stop the ticket', async () => {
   const { createController } = await import('../src/controller.mjs');
   const db = open(':memory:');
   const runbooks = { build: { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] } };
@@ -185,9 +185,10 @@ test('a conflict with no onConflict asks Try again or Drop it and does not stop 
   db.upsertTicket({ id: 'C-2', source: 's', job: 'build', intent: 'open' });
   await c.tick(); await c.settle();
   assert.equal(db.ticket('C-2').stage, 'waiting');
-  assert.match(db.openQuestion('C-2').body.text, /keeps failing: what next\?$/);
-  assert.match(db.openQuestion('C-2').body.evidence.join('\n'), /merge conflict on pull request 7/);
-  assert.deepEqual(db.openQuestion('C-2').body.choices.map(c => c.label), ['Try again', 'Drop it']);
+  assert.equal(db.openQuestion('C-2'), null, 'a failure of no owner class is never asked');
+  const alarms = db.alarms().filter(x => x.key.startsWith('engine:stuck:C-2:'));
+  assert.equal(alarms.length, 1);
+  assert.match(alarms[0].text, /merge conflict on pull request 7/);
 });
 
 test('a repo: label routes the ticket, and steps reach that repository', async () => {
@@ -389,7 +390,7 @@ test('a conflicting pull request does not fail the arm step; the merged wait sen
   assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(33), MERGE_LATER);
 });
 
-test('Linear write-back: by default a finished ticket moves to Done, a started one to In Progress and a stopped one to Canceled, with no comment per stage', async () => {
+test('Linear write-back: by default a finished ticket moves to Done, a started one to In Progress, and a ticket whose run failed keeps its status with one stop comment', async () => {
   const calls = [];
   const fetchImpl = async (url, init) => {
     const body = JSON.parse(init.body); calls.push(body);
@@ -411,7 +412,7 @@ test('Linear write-back: by default a finished ticket moves to Done, a started o
   const moves = muts.filter(c => /issueUpdate/.test(c.query)).map(c => `${c.variables.i}>${c.variables.s}`);
   assert.equal(moves[0], 'T-1>s-prog');
   assert.equal(moves.filter(m => m.startsWith('T-1>')).at(-1), 'T-1>s-done');
-  assert.deepEqual(moves.filter(m => m.startsWith('T-2>')), ['T-2>s-prog', 'T-2>s-cancel']); // its run started, then failed
+  assert.deepEqual(moves.filter(m => m.startsWith('T-2>')), ['T-2>s-prog']); // its run started, then failed: it keeps its status, never Canceled
   const comments = muts.filter(c => /commentCreate/.test(c.query)).map(c => `${c.variables.i}: ${c.variables.b}`);
   assert.equal(comments.length, 1);
   assert.match(comments[0], /^T-2: .*stopped/);

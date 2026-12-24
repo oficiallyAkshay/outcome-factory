@@ -22,7 +22,7 @@ function world({ policy = { unknownTries: 0 } } = {}) {
   let t = 1_000_000_000;
   const db = open(':memory:', { now: () => t });
   const s = { db, fail: true, makes: 0, pushes: 0, clock: { get: () => t, add: ms => (t += ms) } };
-  s.code = { make: () => { s.makes++; return 'made'; }, push: () => { s.pushes++; if (s.fail) throw Object.assign(new Error(FAULT), { kind: 'fatal' }); return 'pushed'; } };
+  s.code = { make: () => { s.makes++; return 'made'; }, push: () => { s.pushes++; if (s.fail) throw Object.assign(new Error(FAULT), { kind: 'fatal', class: 'owner' }); return 'pushed'; } };
   s.ctl = (o = {}) => createController(db, { lanes: LANES, slots: 1, runbooks: { crash }, code: s.code, policy, ...o });
   s.ticket = id => db.upsertTicket({ id, source: 'test', title: id, job: 'crash', outcome: id, intent: 'open' });
   return s;
@@ -61,8 +61,9 @@ test('each wait the engine writes names what ends it', async () => {
   const short = await run('T-1', wait, { waits: { merged: () => { throw Object.assign(new Error('socket hang up'), { kind: 'transient' }); } } });
   assert.deepEqual(until('T-1'), { kind: 'time', at: short.retryAt });
   // A break with no cause found: the time it runs again.
-  const boom = { push: () => { throw Object.assign(new Error('boom'), { kind: 'fatal' }); } };
-  const retry = await run('U-1', crash, { code: { make: () => 'made', ...boom } });
+  const plain = { push: () => { throw Object.assign(new Error('boom'), { kind: 'fatal' }); } };
+  const boom = { push: () => { throw Object.assign(new Error('boom'), { kind: 'fatal', class: 'owner' }); } };
+  const retry = await run('U-1', crash, { code: { make: () => 'made', ...plain } });
   assert.equal(retry.kind, 'retry');
   assert.deepEqual(until('U-1'), { kind: 'time', at: retry.retryAt });
   // A failure he is asked about: only his answer ends it. The same break on another ticket waits on that question.
@@ -99,7 +100,7 @@ test('after Try again and the same failure the step itself runs again, and once 
   await turn(c);
   assert.equal(s.pushes, 2, 'his Try again ran the step again');
   assert.equal(db.run(r.id).state, 'waiting');
-  assert.match(db.alarms().find(a => a.key === `engine:ask:${r.id}`)?.text ?? '', /same way after your answer/);
+  assert.match(db.alarms().find(a => a.key === 'engine:stuck:DL-1:crash/push')?.text ?? '', /same way after your answer/);
   const held = db.waitingStep(r.id);
   assert.equal(held.output.until.kind, 'time', 'the hold names the time its step runs again');
   s.fail = false; // the release with the fix is running

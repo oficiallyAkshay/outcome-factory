@@ -16,7 +16,7 @@ test('a timed-out gh or git call is a transient fault, not a fatal stop', async 
 
 test('gh and git calls get a short default timeout, a push a longer one', async () => {
   const seen = [];
-  const run = async (cmd, args, opts) => { seen.push([cmd, args[0], opts?.timeout]); return args[0] === 'rev-parse' ? 'abc\n' : ''; };
+  const run = async (cmd, args, opts) => { seen.push([cmd, args[0], opts?.timeout]); return args[0] === 'rev-parse' || args[0] === 'rev-list' ? 'abc\n' : ''; };
   const gh = github({ repo: 'o/r', run, guard });
   await gh.push({ branch: 'b', cwd: '/x' });
   const t = Object.fromEntries(seen.map(([c, a, ms]) => [`${c} ${a}`, ms]));

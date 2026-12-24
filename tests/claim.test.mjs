@@ -150,8 +150,10 @@ test('serve exits non-zero and frees its lock when the port cannot be bound', as
   const squatter = createServer((q, r) => r.end('x'));
   const port = await listen(squatter);
   const p = serve(work, { OF_HOME: home, OF_PORT: String(port) });
+  let giveUp;
   try {
-    const code = await Promise.race([p.exited, new Promise(r => setTimeout(() => r('still running'), 15000))]);
+    const code = await Promise.race([p.exited, new Promise(r => { giveUp = setTimeout(r, 15000, 'still running'); })]);
+    clearTimeout(giveUp);
     assert.equal(code, 1, p.out);
     assert.equal(readClaim(home), null);
     assert.ok(!existsSync(lockFile(home)));

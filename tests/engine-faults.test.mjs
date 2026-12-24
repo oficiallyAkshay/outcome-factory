@@ -9,7 +9,7 @@ import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { serial, fault, healed, tickFinished, tickAge, watchTick, escalateAlarms, RECUR } from '../src/intake.mjs';
+import { serial, fault, healed, tickFinished, tickProgress, tickAge, watchTick } from '../src/intake.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { watchConfig, droppedRepos } from '../src/config.mjs';
 import { bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
@@ -73,71 +73,40 @@ test('a process that was suspended (a sleeping Mac) is not a hung tick: the stal
   assert.deepEqual(reasons(db), ['engine:stalled']);
 });
 
-test('an alarm that recovers 3 times in 24 hours files one fix ticket, raises nothing more while it is open, and counts again once it closes', async () => {
-  let t = 1_000_000;
-  const db = open(':memory:', { now: () => t });
-  const tracker = local({ db });
-  const fixes = () => db.tickets().filter(x => /recurring alarm/i.test(x.title ?? ''));
-  const stallAndRecover = () => { t += 11 * 60_000; watchTick(db, 10 * 60_000); tickFinished(db); };
-  tickFinished(db);
-  assert.equal(RECUR.count, 3);
-  for (let i = 0; i < RECUR.count - 1; i++) stallAndRecover();
-  assert.deepEqual(await escalateAlarms(db, tracker), []);
-  assert.equal(fixes().length, 0);
-  stallAndRecover();
-  const [id] = await escalateAlarms(db, tracker);
-  const [fix] = fixes();
-  assert.equal(fix.id, id);
-  assert.match(fix.title, /engine:stalled/);
-  assert.match(fix.body, /engine:stalled/);
-  assert.match(fix.body, /3 times in 24 hours/);
-  for (let i = 0; i < 5; i++) { stallAndRecover(); assert.deepEqual(await escalateAlarms(db, tracker), []); }
-  assert.equal(fixes().length, 1);
-  db.setIntent(id, 'closed');
-  assert.deepEqual(await escalateAlarms(db, tracker), []); // the close resets the count: the recoveries before it do not count
-  for (let i = 0; i < RECUR.count - 1; i++) stallAndRecover();
-  assert.deepEqual(await escalateAlarms(db, tracker), []);
-  stallAndRecover();
-  assert.equal((await escalateAlarms(db, tracker)).length, 1);
-  assert.equal(fixes().length, 2);
-});
-
-test('on a board with work streams a recurring alarm files under the named outcome, and files nothing without one', async () => {
-  let t = 1_000_000;
-  const db = open(':memory:', { now: () => t });
-  const tracker = local({ db });
-  const lanes = [{ id: 'code', key: 'repo', values: ['engine'], slots: 1, mode: 'live' }];
-  tickFinished(db);
-  for (let i = 0; i < RECUR.count; i++) { t += 11 * 60_000; watchTick(db, 10 * 60_000); tickFinished(db); }
-  assert.deepEqual(await escalateAlarms(db, tracker, { lanes }), []);
-  assert.equal(db.tickets().length, 0);
-  assert.ok(db.alarms().some(a => /No fix ticket was filed/.test(a.text)));
-  db.upsertTicket({ id: 'P', source: 'local', title: 'Engine faults', job: 'review', intent: 'open' });
-  const [id] = await escalateAlarms(db, tracker, { lanes, into: { under: 'P', repo: 'engine' } });
-  assert.equal(db.ticket(id).parent, 'P');
-  assert.equal(db.alarms().some(a => /No fix ticket was filed/.test(a.text)), false);
-});
-
-test('recoveries spread wider than the window file nothing', async () => {
-  let t = 1_000_000;
-  const db = open(':memory:', { now: () => t });
-  const tracker = local({ db });
-  for (let i = 0; i < 6; i++) { fault(db, 'tick', new Error('boom')); tickFinished(db); t += 13 * 3600_000; assert.deepEqual(await escalateAlarms(db, tracker), []); }
-  assert.equal(db.tickets().length, 0);
-});
-
 test('a config reload that fails is an alarm until a reload works', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-faults-'));
   try {
     const f = join(dir, 'outcome-factory.json');
     writeFileSync(f, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1, mode: 'live' }] }));
     const db = open(':memory:');
-    const w = watchConfig(f, () => {}, () => {}, { interval: 30, debounce: 20, settled: e => (e ? fault(db, 'config', e) : healed(db, 'config')) });
+    const w = watchConfig(f, () => {}, () => {}, { interval: 30, debounce: 20, grace: 0, settled: e => (e ? fault(db, 'config', e) : healed(db, 'config')) });
     const until = async ok => { for (let i = 0; i < 100 && !ok(); i++) await new Promise(r => setTimeout(r, 30)); return ok(); };
     writeFileSync(f, '{ not json');
     assert.ok(await until(() => reasons(db).includes('engine:config')), 'the failed reload left its reason');
     writeFileSync(f, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 2, mode: 'live' }] }));
     assert.ok(await until(() => !reasons(db).length), 'a good reload cleared it');
+    w.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a reload refused for less than the grace raises no fault; one that lasts the grace does', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-faults-'));
+  try {
+    const f = join(dir, 'outcome-factory.json');
+    const good = slots => JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots, mode: 'live' }] });
+    writeFileSync(f, good(1));
+    const db = open(':memory:');
+    const w = watchConfig(f, () => {}, () => {}, { interval: 30, debounce: 20, grace: 400, settled: e => (e ? fault(db, 'config', e) : healed(db, 'config')) });
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    writeFileSync(f, '{ not json');
+    await wait(150);
+    assert.deepEqual(reasons(db), [], 'a refusal inside the grace is not yet a fault');
+    writeFileSync(f, good(2));
+    await wait(700);
+    assert.deepEqual(reasons(db), [], 'a file mended inside the grace left no alarm');
+    writeFileSync(f, '{ still not json');
+    await wait(900);
+    assert.deepEqual(reasons(db), ['engine:config'], 'a refusal that lasted the grace left its reason');
     w.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -158,7 +127,7 @@ test('a reload that would leave open tickets with no repository is refused with 
     let live = repos(['engine', 'desk', 'janitor']);
     const applied = [];
     const w = watchConfig(f, next => { applied.push(Object.keys(next.adapters.repos)); live = next.adapters.repos; }, () => {}, {
-      interval: 30, debounce: 20, validate: next => droppedRepos(live, next.adapters?.repos, db.openRepos()),
+      interval: 30, debounce: 20, grace: 0, validate: next => droppedRepos(live, next.adapters?.repos, db.openRepos()),
       settled: e => (e ? fault(db, 'config', e) : healed(db, 'config')) });
     const until = async ok => { for (let i = 0; i < 100 && !ok(); i++) await new Promise(r => setTimeout(r, 30)); return ok(); };
     writeFileSync(f, cfg(['engine']));
@@ -250,4 +219,44 @@ test('a database still at the v0.3.0 schema is no fault: the engine migrates it 
   const path = join(mkdtempSync(join(tmpdir(), 'of-old-')), 'work.db');
   v030(path);
   assert.deepEqual(engineFaults(path), []);
+});
+
+test('a tick that takes longer than the limit but finishes each part is not stalled; one part that hangs is', () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  tickFinished(db);
+  for (let part = 0; part < 4; part++) { t += 8 * 60_000; tickProgress(db); watchTick(db, 10 * 60_000); }
+  assert.deepEqual(reasons(db), []);
+  t += 11 * 60_000; watchTick(db, 10 * 60_000);
+  assert.deepEqual(reasons(db), ['engine:stalled']);
+});
+
+test('each bounded call of the controller tick that ends moves the stalled clock, so many slow calls in one tick are not a hang', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  tickFinished(db);
+  t += 9 * 60_000;
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, guard: async () => { t += 9 * 60_000; return { busy: false }; } });
+  await c.tick();
+  assert.ok(tickAge(db) < 60_000, `the clock moved at the end of the guard call, age ${tickAge(db)}`);
+  watchTick(db, 10 * 60_000);
+  assert.deepEqual(reasons(db), []);
+});
+
+test('an outbound call of the tracker turn that ends moves the stalled clock, and one made after the turn ended moves nothing', async () => {
+  const { pullAndTick } = await import('../src/intake.mjs');
+  const { http } = await import('../src/outbound.mjs');
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  tickFinished(db);
+  let late, inside;
+  const slow = async () => { t += 9 * 60_000; return { status: 200 }; };
+  const ctl = { tick: async () => { await http({ call: 'x', target: 'y', fetch: slow }, 'http://x.invalid'); inside = tickAge(db); late = () => http({ call: 'x', target: 'y', fetch: slow }, 'http://x.invalid'); return 0; } };
+  t += 9 * 60_000;
+  await pullAndTick({ cfg: {}, db, adapters: {}, ctl });
+  assert.ok(inside < 60_000, `the clock moved when the call ended, age ${inside}`);
+  const at = Number(db.meta('tick'));
+  await late();
+  assert.equal(Number(db.meta('tick')), at, 'a call made after the turn ended moves nothing');
 });

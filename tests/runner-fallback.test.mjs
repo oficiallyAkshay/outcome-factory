@@ -124,3 +124,110 @@ test('the pass stops while the token has fewer than 500 calls left', async () =>
   assert.equal(gh.calls.length, after);
   assert.ok(!gh.calls.some(c => c.path.startsWith('repos/o/b/')));
 });
+
+// A fake that refuses the lent token for chosen kinds of read with a 403, and answers the login.
+function refusing({ refuse = ['/actions/variables/'], headers = {}, loginRefuses = false } = {}) {
+  const calls = [];
+  const fetch = async (url, { method, headers: h }) => {
+    const path = url.replace('https://api.github.com/', ''), auth = h.authorization;
+    calls.push({ method, path, auth });
+    if (refuse.some(k => path.includes(k)) && (auth === 'Bearer lent' || loginRefuses)) return new Response('{}', { status: 403, headers });
+    if (path.includes('/actions/variables/')) return new Response('{}', { status: 200, headers: { etag: '"v1"' } });
+    if (path.includes('/actions/runs?')) return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
+    return new Response('{}', { status: 200 });
+  };
+  return { fetch, calls };
+}
+const lendOf = async () => ({ token: 'lent' });
+
+test('a variable the lent token is refused is read with the login, and the run lists stay on the lent token', async () => {
+  const gh = refusing(), kv = new Map(), t = { now: 10 * MIN };
+  const d = { alarm() {}, kv: (k, v) => v === undefined ? kv.get(k) ?? null : kv.set(k, v) };
+  const fb = runnerFallback(d, { repos: () => ({ a: { github: 'o/a' } }), fetch: gh.fetch, token: async () => 'login', lend: lendOf, now: () => t.now });
+  await fb.pass();
+  const v = gh.calls.filter(c => c.path.includes('/actions/variables/')), lists = gh.calls.filter(c => c.path.includes('/actions/runs?'));
+  assert.deepEqual(v.map(c => c.auth), ['Bearer lent', 'Bearer login']); // refused once, then the login
+  assert.deepEqual(lists.map(c => c.auth), ['Bearer lent']);
+  t.now += 6 * MIN; await fb.pass();
+  assert.deepEqual(gh.calls.filter(c => c.path.includes('/actions/variables/')).map(c => c.auth), ['Bearer lent', 'Bearer login', 'Bearer login']); // stays with the login
+  assert.equal(kv.get('runner-read:o/a'), t.now);
+});
+
+test('a read of another kind the lent token is refused goes once to the login and stays there', async () => {
+  const gh = refusing({ refuse: ['/actions/runs?'] }), t = { now: 10 * MIN };
+  const fb = runnerFallback(db, { repos: () => ({ a: { github: 'o/a' } }), fetch: gh.fetch, token: async () => 'login', lend: lendOf, now: () => t.now });
+  await fb.pass(); t.now += 6 * MIN; await fb.pass();
+  assert.deepEqual(gh.calls.filter(c => c.path.includes('/actions/runs?')).map(c => c.auth), ['Bearer lent', 'Bearer login', 'Bearer login']);
+});
+
+test('a 403 that carries a rate-limit sign is not a refusal of the token', async () => {
+  for (const headers of [{ 'x-ratelimit-remaining': '0' }, { 'retry-after': '60' }]) {
+    const gh = refusing({ headers }), fb = runnerFallback(db, { repos: () => ({ a: { github: 'o/a' } }), fetch: gh.fetch, token: async () => 'login', lend: lendOf, now: () => 10 * MIN });
+    await assert.rejects(fb.pass(), e => e.status === 403);
+    assert.ok(gh.calls.every(c => c.auth === 'Bearer lent'));
+  }
+});
+
+test('a repository refused by both sign-ins is held by the guard with its status, and the others are still read', async () => {
+  const gh = refusing({ loginRefuses: true }), kv = new Map(), raised = [];
+  const d = { alarm: a => raised.push(a), kv: (k, v) => v === undefined ? kv.get(k) ?? null : kv.set(k, v) };
+  const fb = runnerFallback(d, { repos: () => ({ a: { github: 'o/a' }, b: { github: 'o/b' } }), fetch: gh.fetch, token: async () => 'login', now: () => 10 * MIN });
+  await fb.pass(); // the refusal stops the call for o/a; it does not throw
+  assert.ok(raised.some(a => a.key === 'engine:refused:runner-watch:o/a' && /403/.test(a.text)));
+  assert.ok(gh.calls.some(c => c.path.startsWith('repos/o/b/')));
+  assert.equal(kv.has('runner-read:o/a') || kv.has('runner-read:o/b'), false); // no read answered
+  const n = gh.calls.filter(c => c.path.startsWith('repos/o/a/')).length;
+  await fb.pass();
+  assert.equal(gh.calls.filter(c => c.path.startsWith('repos/o/a/')).length, n); // not asked again
+});
+
+test('the variable is read again after 5 minutes with the ETag, for a repository that does not use a runner too', async () => {
+  const calls = [], kv = new Map(), t = { now: 10 * MIN };
+  const d = { alarm() {}, kv: (k, v) => v === undefined ? kv.get(k) ?? null : kv.set(k, v) };
+  const fetch = async (url, { headers }) => {
+    const path = url.replace('https://api.github.com/', '');
+    calls.push({ path, inm: headers['if-none-match'] });
+    if (path.includes('/actions/variables/')) return headers['if-none-match'] ? new Response(null, { status: 304 }) : new Response('{}', { status: 404 });
+    return new Response('[]');
+  };
+  const fb = runnerFallback(d, { repos: () => ({ a: { github: 'o/a' } }), fetch, token: async () => 'l', now: () => t.now });
+  await fb.pass(); t.now += 4 * MIN; await fb.pass();
+  assert.equal(calls.filter(c => c.path.includes('/variables/')).length, 1);
+  assert.equal(kv.get('runner-read:o/a'), 10 * MIN); // the 404 of a variable not set is a read
+  t.now += 2 * MIN; await fb.pass();
+  assert.equal(calls.filter(c => c.path.includes('/variables/')).length, 2);
+  assert.equal(calls.filter(c => c.path.includes('/workflows')).length, 1); // the workflow files stay once an hour
+});
+
+test('alarms check runner: the count of unread repositories, a standing alarm and an empty list', async () => {
+  const { unreadRunnerCount, READ_KEY } = await import('../src/runner-fallback.mjs');
+  const kv = new Map(), standing = { count: 0 };
+  const d = { kv: k => kv.get(k) ?? null, alarmed: () => standing };
+  const repos = { a: { github: 'o/a' }, b: { github: 'o/b' }, c: { name: 'no github' } };
+  const now = 100 * MIN;
+  assert.equal(unreadRunnerCount(d, repos, now), 2); // none read
+  kv.set(READ_KEY + 'o/a', String(now - 9 * MIN)); kv.set(READ_KEY + 'o/b', String(now - 2 * MIN));
+  assert.equal(unreadRunnerCount(d, repos, now), 0);
+  kv.set(READ_KEY + 'o/a', String(now - 11 * MIN));
+  assert.equal(unreadRunnerCount(d, repos, now), 1);
+  standing.count = 2;
+  assert.equal(unreadRunnerCount(d, repos, now), 2);
+  assert.equal(unreadRunnerCount(d, {}, now), 2); // empty list, alarm standing
+  standing.count = 0;
+  assert.equal(unreadRunnerCount(d, {}, now), 1);
+});
+
+test('a repository the sign-in cannot write to is not read for a variable, and counts as read', async () => {
+  const calls = [], kv = new Map();
+  const fetch = async (url, { method }) => {
+    const path = url.replace('https://api.github.com/', '');
+    calls.push(`${method} ${path}`);
+    if (path === 'repos/o/x') return new Response(JSON.stringify({ permissions: { push: false, admin: false } }), { status: 200 });
+    return new Response('{}', { status: 403 });
+  };
+  const store = { alarm() {}, kv: (k, v) => v === undefined ? kv.get(k) ?? null : kv.set(k, v), kvKeys: () => [], kvDelete: () => false, clearAlarm() {} };
+  const w = runnerFallback(store, { repos: () => ({ x: { github: 'o/x' } }), fetch, token: async () => 't', now: () => 10 * MIN });
+  assert.equal(await w.pass(), 0);
+  assert.deepEqual(calls, ['GET repos/o/x']);
+  assert.equal(kv.get('runner-read:o/x'), 10 * MIN);
+});

@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { doneWhenDetail } from '../src/stage.mjs';
 import { coverFaults } from '../src/proof-write.mjs';
-import { lineTitleFaults, looseFaults } from '../src/filing-check.mjs';
+import { lineTitleFaults, looseFaults, fateFaults } from '../src/filing-check.mjs';
 import { crossingOf, crossingText } from '../src/ring.mjs';
 
 const OPEN = ['open', 'held'];
@@ -65,6 +65,11 @@ export function draftProblems(text, live = null) {
   const rowed = doneWhenDetail(text, { rows: true });
   // Each line has a proof or a reason, the same rule the filing door reads (src/proof-write.mjs coverFaults).
   for (const f of coverFaults(proofs, reasons, rowed.map((r, i) => ({ line: i + 1, text: r.text })), { machines: live?.machines })) say(f);
+  // The fates: the live check's own rule (src/filing-check.mjs fateFaults) on the open outcomes of the draft's work streams.
+  if (live?.open) {
+    const repos = draftRepos(text), mine = new Set(live.streams.filter(s => repos.some(r => s.values.includes(r))).map(s => s.id));
+    fateFaults({ id: 'draft', body: text }, [], live.open.filter(o => mine.has(o.stream)), () => [], (_t, _r, what) => say(`fate: ${what}`), { draft: true });
+  }
   const lines = doneWhenDetail(text);
   if (!lines.length) say('no "Done when" list');
   lineProblems(lines, say);

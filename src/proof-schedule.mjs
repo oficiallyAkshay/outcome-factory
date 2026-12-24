@@ -24,6 +24,7 @@
 //     in a row, then at their own trigger (checkFailed).
 //   - One pending check for each outcome: a proof that falls due while its outcome's check is pending adds nothing.
 import { EVENTS, DAYS } from './proof-typed.mjs';
+import { backoffAt } from './proof-unread.mjs';
 import { lockOn, recheckDue, rechecked, recheckOn, dropStaleMethod, readsLocked } from './proof-look.mjs';
 
 export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
@@ -90,6 +91,9 @@ export const clockDue = (s, unlock, last = null, full = last) => {
   if (last != null && last >= unlock) return Math.min(at, last + MAX_GAP);
   return nextClock({ ...s, at: null }, 0) > 3_600_000 ? Math.min(at, unlock + FIRST_CLOCK) : at;
 };
+
+// When a Clock line is read next: its clock time (clockDue), and no sooner than the doubled wait of an unread run (src/proof-unread.mjs).
+const clockNext = (db, outcome, l, clock, unlock, last, full) => Math.max(clockDue(clock, unlock, last, full), backoffAt(db.checkIns(outcome, l.line), clock.every * MS[clock.unit]) ?? -Infinity);
 
 const met = l => l.state === 'met' || l.mark?.state === 'met';
 const open = (db, id) => { const t = db.ticket(id); return t?.intent === 'open' && t.stage !== 'done'; };
@@ -167,6 +171,11 @@ function silent(db, outcome, l, event) {
 export function spent(db, outcome, l) {
   const t = triggerOf(l);
   if (t?.event === 'proof-met') return heard(db, outcome, [outcome], t, -Infinity, l);
+  // A report no one has posted for STUCK_DAYS: the report may already be there, so the line is read once a day instead of never.
+  if (t?.event === 'report-landed') {
+    const unlock = num(db.kv(UNLOCK + lid(outcome, l))), now = db.now();
+    return unlock != null && now - unlock >= STUCK_DAYS * DAY && !heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, now - STUCK_DAYS * DAY, l);
+  }
   return !!t?.event && silent(db, outcome, l, t.event);
 }
 
@@ -205,7 +214,7 @@ export function nextCheckOf(db, outcome, l, { locked = lockOn(db, outcome, l).lo
   const unlock = num(db.kv(UNLOCK + lid(outcome, l))) ?? now, last = num(db.kv(LAST + lid(outcome, l)));
   const ev = t.event ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : {};
   if (!locked && recheckDue(db, outcome, l)) return { kind: 'due', at: now, ...ev };
-  if (t.clock) { const at = clockDue(t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last); return { kind: at <= now ? 'due' : 'clock', at }; }
+  if (t.clock) { const at = clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last); return { kind: at <= now ? 'due' : 'clock', at }; }
   if (heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, last ?? -Infinity, l) || db.kv(HELD + lid(outcome, l)) !== null || (last != null && last < unlock) || firstDue(t, unlock, last, now)) return { kind: 'due', at: now, ...ev };
   if (last != null && spent(db, outcome, l)) { const at = last + DAY; return { kind: at <= now ? 'due' : 'daily', at, ...ev }; }
   return { kind: 'event', at: null, ...ev };
@@ -263,7 +272,7 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
       if (db.kv(HELD + lid(outcome, l)) !== null) { if (!paused(db.ticket(outcome))) due.push(l); continue; }
       // A proof whose why step filed a build ticket under its line is checked again as soon as that ticket is done (src/proof-why.mjs).
       // Its "check again at once" waits for the unlock: a reading while locked never clears it.
-      if ((!locked && recheckDue(db, outcome, l)) || (t.clock ? clockDue(t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last) <= now
+      if ((!locked && recheckDue(db, outcome, l)) || (t.clock ? clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last) <= now
         : heard(db, outcome, ids, t, last ?? -Infinity, l) || firstDue(t, unlock, last, now) || (last != null && (last < unlock || (last + DAY <= now && spent(db, outcome, l)))))) due.push(l);
     }
     if (!due.length || db.kv(PENDING + outcome) !== null) continue;
@@ -327,8 +336,9 @@ export function tellStuckProofs(db, now = db.now(), { paused = () => false } = {
   }
   const text = found.length ? `No event has woken ${found.length === 1 ? 'this proof' : 'these proofs'} for ${STUCK_DAYS} days: ${found.slice(0, 10).join(', ')}${found.length > 10 ? ` and ${found.length - 10} more` : ''}. Check what each waits for.` : null;
   const had = db.alarms().find(a => a.key === 'proofs-stuck');
-  if (had && had.text !== text) db.clearAlarm('proofs-stuck');
-  if (text && had?.text !== text) db.alarm({ key: 'proofs-stuck', text });
+  // A changed list or wording updates the standing alarm in place: clearing it first logged a recovery each time and raised it again.
+  if (!text) { if (had) db.clearAlarm('proofs-stuck'); }
+  else if (had?.text !== text) db.alarm({ key: 'proofs-stuck', text });
 }
 
 // The scheduler's output: each outcome with a pending check, [{ outcome, at, lines }], oldest first.

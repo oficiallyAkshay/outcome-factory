@@ -190,6 +190,7 @@ test('requiredAsk: an audit that gives no findings field goes back for it', asyn
 test('requiredEnd: an audit with nothing to ask and no plain "no findings" fails', () => {
   const a = entry('requiredEnd')(mk({ required: 'must' }).c);
   assert.match(a.fail.message, /no question for the owner/);
+  assert.equal(a.fail.faultCause, 'audit-no-findings');
   assert.deepEqual(entry('requiredEnd')(mk({ required: 'must', out: { status: 'done', findings: [] } }).c), GO);
   const should = mk({ required: 'should' });
   assert.deepEqual(entry('requiredEnd')(should.c), GO);
@@ -208,11 +209,22 @@ test('noFindingsNote: a plain "no findings" is noted', () => {
   assert.match(db.entries('T-1', 'note')[0].body.text, /^No findings\. Nothing wrong\./);
 });
 
-test('undoneBack: a part of the Done when named as not done goes back once to carry on', async () => {
-  const { c } = mk({ out: { status: 'done', result: 'r', leftOut: ['the second settings page'] } });
+test('undoneBack: a new part of the Done when goes back once to carry on', async () => {
+  const { c } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', state: 'new', repo: 'app' }] } });
   const a = await entry('undoneBack')(c);
   assert.equal(a.back.key, 'undone:r1:build/make');
-  assert.deepEqual(c.undone.parts, ['the second settings page']);
+  assert.deepEqual(c.undone.parts.map(e => e.part), ['the second settings page']);
+});
+
+test('undoneBack: a redo of the run opens the send-back again, so the redo\'s own undone part is sent back, not stopped', async () => {
+  const out = { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', state: 'new', repo: 'app' }] };
+  const { c, db } = mk({ out });
+  const walk = x => walkEndChecks(x, [entry('undoneBack')]);
+  assert.deepEqual(await walk(c), { again: true });
+  assert.deepEqual(await walk(c), { done: true }, 'the same round is sent back once');
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'redo:r1:build/merged:1', body: { text: 'The pull request conflicts with main' } });
+  assert.deepEqual(await walk(c), { again: true }, 'after a redo the send-back is given again');
+  assert.equal((await entry('undoneBack')(c)).back.key, 'undone:r1:build/make:redo1');
 });
 
 test('undoneFile: a part that only says something still runs waits to look again', async () => {

@@ -59,6 +59,7 @@ export function shapePlan(plan) {
   const reasons = Array.isArray(o.reasons) ? o.reasons : o.reasons === undefined ? [] : o.reasons; // not a list: named by the check
   return { into, title: text(o.title), body: headBody(o.goal, lines), lines, proofs, reasons, stream: text(o.stream) || null, parent: text(o.parent) || null,
     repo: repos.length === 1 ? repos[0] : null, noRepo: repos.length > 1, tickets,
+    allowOff: plan?.allowOff === true,
     fates: (into || !Array.isArray(plan?.fates) ? [] : plan.fates).map(f => ({ outcome: text(f?.outcome), fate: text(f?.fate), why: text(f?.why) })) };
 }
 
@@ -117,7 +118,7 @@ function order(tickets, fault) {
 //  - repos, labels, team: as the filing check reads them. screen: the config's screen rules. machines: the config's filing.machines,
 //    the machines a typed proof may be read on (src/proof-write.mjs).
 // Returns { key, ok, faults, notes, shaped, order }.
-export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines, home: fixHome = null } = {}) {
+export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines, home: fixHome = null, streams = [] } = {}) {
   const key = planKey(plan), p = shapePlan(plan), extra = [];
   const fault = (ticket, rule, text) => extra.push({ ticket, rule, text });
   const round = roundOf(db, p.parent, parentJob), moved = round ? [{ ticket: PLAN_OUTCOME, rule: 'parent', text: `the parent ${p.parent} is a work ticket: the outcome is filed under its outcome ${round}` }] : [];
@@ -150,6 +151,13 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   const tickets = p.tickets.map(t => ({ id: planId(t.key), title: t.title, body: t.body, job: defaultJob, parent: outcome.id, outcome: outcome.id,
     repo: t.repo, ...(t.role ? { roles: [t.role] } : {}), labels: t.repo ? [`repo:${t.repo}`] : [], line: t.line, intent: 'open', blockers: t.blockers }));
   const streamOf = streamsFor(outcome, tickets);
+  // The outcome's work stream (or the one of `into`) that is off would never run what is filed there: refused before any write, unless
+  // the plan files there on purpose (`allowOff`, `outcome-factory file --allow-off`).
+  const homeStream = streamOf(outcome);
+  if (homeStream?.mode === 'off' && !p.allowOff) {
+    const live = streams.filter(l => l.mode !== 'off').map(l => l.id);
+    fault(p.into ?? PLAN_OUTCOME, 'stream-off', `work stream ${homeStream.id} is off: nothing filed there would run. Live work streams: ${live.length ? live.join(', ') : 'none'}. Name one of them, or file there on purpose with allowOff (outcome-factory file --allow-off)`);
+  }
   // A plan ticket that waits on an open ticket under another outcome is refused: the outcomes link instead (src/ring.mjs crossingOf).
   const every = [...db.tickets().filter(x => x.id !== outcome.id), outcome, ...tickets], crossing = (w, b) => crossingOf(every, w, b, x => x.id === outcome.id);
   // Into an open outcome: its own filing faults are not this plan's, so only the faults of the plan's tickets count.

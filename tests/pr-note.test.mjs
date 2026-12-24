@@ -251,7 +251,8 @@ test('the engine writes the title, and "No note" for a developer-only feature, i
 });
 
 test('a feature under an outcome names it on an "Outcome:" line, so the release holds its note; none under the fix outcome or with no outcome', async () => {
-  const db = open();
+  let t = 1_000_000_000_000;
+  const db = open(':memory:', { now: () => (t += 5 * 60_000) }); // each pull request at its turn (src/pr-limit.mjs)
   for (const [id, parent] of [['OSS-10', null], ['OSS-11', 'OSS-10'], ['OSS-12', 'OSS-11'], ['OSS-20', null], ['OSS-21', 'OSS-20'], ['OSS-30', null]])
     db.upsertTicket({ id, source: 'local', job: 'build', title: id, ...(parent && { parent }) });
   let body;

@@ -4,7 +4,7 @@ One page per command of the `outcome-factory` CLI.
 
 | Command | What it does |
 | --- | --- |
-| [init](init.md) | Writes a starting config folder: the config file, runbooks, a workflow and index files, copied from `template/`. The board is local unless Linear is asked for. |
+| [init](init.md) | Writes a starting config folder: the config file, runbooks, a workflow, copied from `template/`. The board is local unless Linear is asked for. |
 | [goal](goal.md) | Types a goal onto the local board. It becomes a ticket that runs the outcome review. |
 | [file](file.md) | Files a whole outcome from one filing plan through the engine's door, and prints the receipt. |
 | [open-stream](open-stream.md) | Opens a work stream for a new repository: seeds it, protects it, clones it, makes the tracker labels, and adds it and its lane to the config. |
@@ -25,12 +25,19 @@ One page per command of the `outcome-factory` CLI.
 | [lane](lane.md) | Sets one lane's mode in the config. |
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
 | [report](report.md) | Writes the done report of one closed outcome again; lists and backfills the closed outcomes with no report. |
-| [proof](proof.md) | Checks every proof of every open outcome and prints one line for each fault, with the fault count last. |
+| [instructions](instructions.md) | `instructions check` prints how many lines the agents of the last 24 hours lacked of the shipped and the local instructions; `0` is clean. |
+| [alarms](alarms.md) | Prints one number: how many repositories the runner watch has not read back lately, plus 1 while a refused read stands. |
+| [faults](faults.md) | Prints one number: how many fault records, fix tickets and events lack their type or evidence. |
+| [questions](questions.md) | Prints one number: how often one cause raised more than one question. |
+| [releases](releases.md) | Prints one number: the failed gate runs of main with no right culprit answer. |
+| [stops](stops.md) | Prints one number: with `--repeats`, how often a ticket started again with nothing changed; with `--unsaved`, the stops whose work is not known to be kept, plus 1 when the daily test stop has not saved whole; with `--no-cause`, the stops that name no cause. |
+| [proof](proof.md) | Checks every proof of every open outcome and prints one line for each fault, with the fault count last; `proof agent-reads` counts the agent's reads of proofs. |
 | [learn](learn.md) | Runs one learning pass now: reads the runs finished since the last pass and proposes lessons. |
 | [screen](screen.md) | Names each commit of a repository that holds a private word, before the repository goes public. |
 | [browser](browser.md) | Prints the signed-in Chrome's debugging address, or why a session may not attach. |
 | [claude](claude.md) | Finds Claude Code and checks that it is signed in, on any setup; `claude login` signs in, `--check` proves it with one real call. |
 | [webhooks](webhooks.md) | Registers the Linear and GitHub webhooks that make the tracker pull a slow fallback. |
+| [releases](releases.md) | Prints one number: the engine changes that passed the gate on main and no release holds yet. |
 | [update](update.md) | Checks for a newer release and installs it; `version` prints the installed one. |
 
 Back to the [README](../../README.md)

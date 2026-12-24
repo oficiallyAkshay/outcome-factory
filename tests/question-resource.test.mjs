@@ -4,7 +4,7 @@ import { open } from '../src/db.mjs';
 import { ask, answer, raise, repost } from '../src/questions.mjs';
 import { cancelRun } from '../src/runner.mjs';
 
-const Q = { suggestion: 'yes', evidence: 'a test', text: 'Which colour?', choices: ['Blue', 'Green'] };
+const Q = { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Which colour?', choices: ['Blue', 'Green'] };
 test('an answer wakes the controller at once, from the answer route and from answer()', async () => {
   const db = open();
   db.upsertTicket({ id: 'W-1', source: 't' });

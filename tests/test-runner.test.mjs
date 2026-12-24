@@ -146,3 +146,63 @@ test('a run that is stopped ends the processes its tests started', async () => {
     assert.equal(up, false);
   } finally { run.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); }
 });
+
+// The shared-process check: each planted file is run alone through the runner, so the result names only that file.
+function planted(body, { name = 'p' } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'of-runner-'));
+  try {
+    const repo = join(dir, 'repo');
+    mkdirSync(join(repo, 'tests'), { recursive: true });
+    writeFileSync(join(repo, 'tests', `${name}.test.mjs`), `import test, { before, after, describe } from 'node:test';\n${body}\n`);
+    execFileSync('git', ['init', '-q', repo]);
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir };
+    const r = spawnSync(process.execPath, [runner, `tests/${name}.test.mjs`], { cwd: repo, encoding: 'utf8', env });
+    return { status: r.status, out: r.stdout + r.stderr };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('a test that leaves one thing changed in the shared process fails under its own name', () => {
+  const cases = {
+    'an environment value': ["test('leaks env', () => { process.env.MADE_UP_LEAK = 'secret-value-1'; });", /"leaks env" in tests\/p\.test\.mjs left .*MADE_UP_LEAK was added/],
+    'the working folder': ["import { chdir } from 'node:process';\ntest('leaks cwd', () => { chdir('/'); });", /"leaks cwd" in tests\/p\.test\.mjs left .*working folder changed/],
+    'a replaced fetch': ["test('leaks fetch', () => { globalThis.fetch = async () => ({}); });", /"leaks fetch" in tests\/p\.test\.mjs left .*fetch was replaced/],
+    'a replaced Date.now': ["test('leaks clock', () => { Date.now = () => 1; });", /"leaks clock" in tests\/p\.test\.mjs left .*Date\.now was replaced/],
+    'a timer left running': ["test('leaks timer', () => { const t = setInterval(() => {}, 1e6); globalThis.__t = t; });\nafter(() => clearInterval(globalThis.__t));", /"leaks timer" in tests\/p\.test\.mjs left .*Timeout resource is still open/],
+    'a server left open': ["import { createServer } from 'node:http';\ntest('leaks server', async () => { globalThis.__s = createServer(); await new Promise(r => globalThis.__s.listen(0, '127.0.0.1', r)); });\nafter(() => globalThis.__s.close());", /"leaks server" in tests\/p\.test\.mjs left .*TCPServerWrap resource is still open/],
+  };
+  for (const [what, [body, message]] of Object.entries(cases)) {
+    const r = planted(body);
+    assert.notEqual(r.status, 0, `${what}: the run passed`);
+    assert.match(r.out, message, what);
+    assert.doesNotMatch(r.out, /secret-value-1/, 'an environment value is named, never shown');
+  }
+});
+
+test('a file that changes and restores these in its hooks and tests passes', () => {
+  const r = planted(`
+describe('d', () => {
+  let was;
+  before(() => { was = { fetch: globalThis.fetch, now: Date.now, cwd: process.cwd() }; process.env.MADE_UP_OK = '1'; globalThis.fetch = async () => ({}); Date.now = () => 5; process.chdir('/'); });
+  after(() => { delete process.env.MADE_UP_OK; globalThis.fetch = was.fetch; Date.now = was.now; process.chdir(was.cwd); });
+  test('uses them', () => { if (process.env.MADE_UP_OK !== '1') throw new Error('hook did not run'); });
+});
+test('sets and restores in itself', async (t) => {
+  t.mock.method(Math, 'random', () => 1);
+  process.env.MADE_UP_OK2 = '1';
+  const timer = setTimeout(() => {}, 1e6); clearTimeout(timer);
+  delete process.env.MADE_UP_OK2;
+});`);
+  assert.equal(r.status, 0, r.out);
+});
+
+test('a file that sets an environment value when it loads and never undoes it fails and is named', () => {
+  const r = planted("process.env.MADE_UP_LOAD = 'x';\ntest('fine', () => {});", { name: 'loader' });
+  assert.notEqual(r.status, 0, r.out);
+  assert.match(r.out, /MADE_UP_LOAD was added \(by tests\/loader\.test\.mjs, when it loaded\)/);
+});
+
+test('a hook that sets a value and never undoes it fails and names the file', () => {
+  const r = planted("before(() => { process.env.MADE_UP_HOOK = 'x'; });\ntest('fine', () => {});", { name: 'hooker' });
+  assert.notEqual(r.status, 0, r.out);
+  assert.match(r.out, /MADE_UP_HOOK was added \(by (tests\/hooker\.test\.mjs, when it loaded|a hook of tests\/hooker\.test\.mjs)\)/);
+});

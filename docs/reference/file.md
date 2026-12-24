@@ -1,7 +1,7 @@
 # file
 
 ```bash
-outcome-factory file <plan file> [--json]
+outcome-factory file <plan file> [--json] [--allow-off]
 ```
 
 Files a whole outcome from one filing plan, in one command. The command sends the plan to the serving engine
@@ -41,6 +41,10 @@ The plan is JSON:
 - A plan that passes is filed whole: the outcome, each ticket on its line in blocker order, and the fates. A new outcome with
   no parent goes in the tracker team that holds most of its work stream's outcomes (the first team of the settings when the
   stream has none yet), and its tickets go with it; `outcome.parent` keeps the parent's team.
+- A plan whose work stream (`outcome.stream`, or the stream of `into`) is off is refused with nothing written; the fault names the live
+  work streams. `--allow-off` (or `"allowOff": true` in the plan) files there on purpose.
+- While no engine serves (a restart), the command says so in one line, waits and sends again, for at most 5 minutes. The plan's `key`
+  makes the second send safe.
 - The same plan sent again files nothing twice. When the tracker fails part way, the receipt shows what is done and what is
   not; send the same plan again to finish it, with no copy.
 

@@ -1,0 +1,1 @@
+At engine start, an open question on a failed step of no owner class closes with a note and its step (and each step that joined it) runs again by the retry rule, and `outcome-factory questions count --retry` prints one number for failed steps the engine still leaves to the owner; see [questions](reference/questions.md).

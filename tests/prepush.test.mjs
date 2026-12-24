@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,11 +10,30 @@ import { pickTests } from '../scripts/prepush.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-// A clone of this commit with no remote, so the push check sees only the change the test makes.
-function clone() {
+// The relative imports of a file, as paths of the real tree.
+const importsOf = (rel, from) => [...readFileSync(join(from, rel), 'utf8').matchAll(/(?:^|\n)\s*(?:import|export)\s[^'"]*?from\s+'(\.{1,2}\/[^']+)'/g)].map(m => join(dirname(rel), m[1]));
+// The files an entry script needs: itself and every module it imports, found by walking the imports. A module the real tree
+// lacks makes readFileSync throw, so a broken import fails the test loudly and is never skipped.
+export function needed(entry, from = root) {
+  const seen = new Set(), todo = [entry];
+  while (todo.length) {
+    const f = todo.pop();
+    if (seen.has(f)) continue;
+    seen.add(f);
+    todo.push(...importsOf(f, from));
+  }
+  return [...seen].sort();
+}
+
+// A small git repository with no remote that holds only what the push check needs (its scripts and the modules they import)
+// and one made-up test, so the check sees nothing else of the real tree: a hit planted there cannot come from another file.
+function clone(extra = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'of-prepush-'));
-  execFileSync('git', ['clone', '-q', '--no-hardlinks', root, dir]);
-  execFileSync('git', ['-C', dir, 'remote', 'remove', 'origin']);
+  const files = { ...Object.fromEntries(needed('scripts/prepush.mjs').map(f => [f, readFileSync(join(root, f), 'utf8')])),
+    'tests/made-up.test.mjs': "import { test } from 'node:test';\ntest('made up', () => {});\n", ...extra };
+  for (const [f, text] of Object.entries(files)) { mkdirSync(join(dir, dirname(f)), { recursive: true }); writeFileSync(join(dir, f), text); }
+  const git = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', ...a], { stdio: 'ignore' });
+  git('init', '-q'); git('add', '-A'); git('commit', '-q', '-m', 'made-up tree');
   return dir;
 }
 // The push check's own test run reports to itself, not to this runner (NODE_TEST_CONTEXT would send it here).
@@ -41,4 +60,44 @@ test('the push check runs the tests that read the whole tree on any change, and 
   assert.deepEqual(pickTests(['docs/reference/serve.md'], files, read), ['tests/doc-facts.test.mjs']);
   assert.deepEqual(pickTests(['src/unnamed.mjs'], files, read), ['tests/doc-facts.test.mjs']); // never the whole suite
   assert.deepEqual(pickTests([], files, read), []);
+});
+
+// An address no real file holds, built from pieces so this file holds none itself.
+const planted = ['someone', 'example.invalid'].join('@');
+
+test('the push check test tree holds only the push check and what it imports, so no other file can fail it', () => {
+  const dir = clone();
+  try {
+    const held = execFileSync('git', ['-C', dir, 'ls-files'], { encoding: 'utf8' }).split('\n').filter(Boolean).sort();
+    assert.deepEqual(held, [...needed('scripts/prepush.mjs'), 'tests/made-up.test.mjs'].sort());
+    for (const f of ['tests/repo-sync.test.mjs', 'tests/core.test.mjs', 'src/db.mjs']) assert.ok(!held.includes(f), f);
+    assert.ok(held.includes('scripts/leak-scan.mjs') && held.includes('scripts/pr-kind.mjs'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a module the push check imports that the real tree lacks fails the test loudly', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-needed-'));
+  try {
+    mkdirSync(join(dir, 'scripts'));
+    writeFileSync(join(dir, 'scripts/a.mjs'), "import { x } from './gone.mjs';\n");
+    assert.throws(() => needed('scripts/a.mjs', dir), /ENOENT/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the push check still fails on an address planted in the made-up tree, and leak-scan exits with an error on it', () => {
+  const dir = clone({ 'notes.md': `write to ${planted}\n` });
+  try {
+    const r = prepush(dir, 'Kind: fix');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /notes\.md:1:/);
+    const scan = spawnSync(process.execPath, ['scripts/leak-scan.mjs'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(scan.status, 1);
+    assert.match(scan.stderr, /notes\.md:1:/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the pack job of the gate runs the leak scan', () => {
+  const gate = readFileSync(join(root, '.github/workflows/gate.yml'), 'utf8');
+  const pack = gate.slice(gate.indexOf('\n  pack:'), gate.indexOf('\n  kind:'));
+  assert.match(pack, /run: node scripts\/leak-scan\.mjs/);
 });

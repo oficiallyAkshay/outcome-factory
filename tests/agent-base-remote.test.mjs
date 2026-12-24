@@ -10,7 +10,7 @@ import { settleGenerated } from '../adapters/agent/worktree.mjs';
 const plenty = { resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } };
 function hub(opts) {
   const calls = [];
-  const run = async (cmd, args) => { calls.push([cmd, ...args].join(' ')); return args[0] === 'api' ? JSON.stringify(plenty) : args[0] === 'rev-parse' ? 'abc\n' : args[0] === 'pr' && args[1] === 'list' ? '[]' : ''; };
+  const run = async (cmd, args) => { calls.push([cmd, ...args].join(' ')); return args[0] === 'api' ? JSON.stringify(plenty) : args[0] === 'rev-parse' ? 'abc\n' : args[0] === 'rev-list' && args.includes('--max-parents=0') ? 'r0\n' : args[0] === 'pr' && args[1] === 'list' ? '[]' : ''; };
   return { calls, g: github({ repo: 'o/r', run, guard: rateGuard(), ...opts }) };
 }
 

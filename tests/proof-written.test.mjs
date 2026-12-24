@@ -16,7 +16,7 @@ const T0 = Date.UTC(2026, 11, 1, 9);
 
 test('the planner asks for a typed proof, and its line for a watched count carries one the writer takes', async () => {
   const prompts = [];
-  const proof = { target: { comparison: '>=', number: 15, unit: 'count' }, window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'github-query', repo: 'readme', query: 'merged pull requests' }, readOn: 'anywhere' };
+  const proof = { target: { comparison: '>=', number: 15, unit: 'count' }, window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'github-query', repo: 'readme', query: 'merged pull requests', select: 'field:count' }, readOn: 'anywhere' };
   const agent = { complete: async p => { prompts.push(p); return JSON.stringify({ reply: 'Here is the plan.', lines: ['15 README pull requests are merged', 'The draft page is shown'], proofs: [{ line: 1, proof }] }); } };
   const r = await plan(agent, { message: 'Get 15 README pull requests merged' }, { jobs: ['build'] });
   assert.equal(r.status, 200);
@@ -52,7 +52,7 @@ const REVIEW = { id: 'review', steps: [
 test('a review that finds a proof line with none writes its typed proof on the line, never in the text', async () => {
   const db = open(':memory:');
   const seen = [];
-  const proof = { target: { comparison: '>=', number: 15, unit: 'count' }, window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'github-query', repo: 'readme', query: 'merged pull requests' }, readOn: 'anywhere' };
+  const proof = { target: { comparison: '>=', number: 15, unit: 'count' }, window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'github-query', repo: 'readme', query: 'merged pull requests', select: 'field:count' }, readOn: 'anywhere' };
   const answer = { status: 'done', result: 'line 1 needs a proof', verdict: 'wait',
     lines: [{ line: 1, result: 'wait', next: 1440, value: '9 merged', method: 'gh pr list', addProof: proof }, { line: 2, result: 'met', value: 'merged', evidence: 'e' }] };
   const adapters = { tracker: local({ db }), agent: { run: ctx => { seen.push(ctx); return answer; } } };
@@ -71,7 +71,7 @@ test('a first proof clears the value and evidence written before it, and a revie
   db.upsertTicket({ id: 'P', source: 's', job: 'review', intent: 'open', body: '## Done when\n- 15 README PRs are merged\n- The page is shown' });
   filed(db, 'P');
   db.judgeLines('P', 'r0', [{ line: 1, state: 'wait', value: 'old text', evidence: 'old evidence', next: T0 }]);
-  const proof = { target: { comparison: '>=', number: 15, unit: 'count' }, window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'github-query', repo: 'readme', query: 'merged pull requests' }, readOn: 'anywhere' };
+  const proof = { target: { comparison: '>=', number: 15, unit: 'count' }, window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'github-query', repo: 'readme', query: 'merged pull requests', select: 'field:count' }, readOn: 'anywhere' };
   db.setTypedProof('P', 1, proof);
   const [one, two] = db.lines('P');
   assert.deepEqual([one.value, one.evidence], [null, null]);

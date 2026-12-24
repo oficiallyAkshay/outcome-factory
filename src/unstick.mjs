@@ -17,9 +17,13 @@
 // 5. Once, the open outcomes that have a Done-when line with no session ticket are named in one question (unfiledPass): the engine
 //    no longer writes an outcome's first tickets, so each waits as "Not fully filed" until a session files them.
 import { board, holdReason, mayMove, isGate, settled, cancelled, repoLabels, NO_REPO, NO_REPO_TEXT, NOT_FILED, UNKNOWN_REPO } from './router.mjs';
+import { OPEN_RUN } from './stage.mjs';
 import { unservedLines } from './filing-check.mjs';
 import { modeOf, streamOf, withStream } from './lanes.mjs';
-import { raise, titleBody } from './questions.mjs';
+import { raise, titleBody, settleUnneeded } from './questions.mjs';
+import { openCause, joinHold, labelsOf } from './cause.mjs';
+import { holdsOf } from './holds.mjs';
+import { engineRepo } from './fixes.mjs';
 import { repoFrom } from './child.mjs';
 import { revertRepo } from './watch.mjs';
 import { handParked, commentSince, HAND_QUIET_MS } from './hand-park.mjs';
@@ -36,7 +40,7 @@ export function unstick(db, L, adapters = {}, rules = {}) {
   const moving = applyAnswers(db, L, adapters, rules, todo);
   const all = db.tickets(), { byId, kids } = db.board(); // the board view of this ticket list: shared, read only
   const B = board(db, L, all);
-  settleRepoAsks(db, byId, kids);
+  settleUnneeded(db); // a question whose repository, stream, blocker or parked tickets changed closes before the rules look at it
   if (rules.repos?.length) { repoRule(db, L, B, { byId, kids, all, moving }, adapters, rules, todo); unknownRepoRule(db, all, rules.repos); }
   streamRule(db, L, B, { byId, kids }, adapters, rules, todo);
   parkedRule(db, L, B, { byId, kids, all }, adapters, rules, todo);
@@ -73,7 +77,7 @@ function streamLabels(db, adapters, todo) {
   for (const [id, stream] of last) {
     const t = db.ticket(id), mark = `stream-label:${id}:${stream}`;
     if (!t || db.keyed(mark).some(x => x.key === mark)) continue;
-    if (streamOf(t) !== stream) db.upsertTicket({ id, source: t.source, labels: withStream(t.labels, stream) });
+    if (streamOf(t) !== stream) db.upsertTicket({ id, source: t.source, labels: withStream(t.labels, stream) }, { by: 'engine' });
     const done = () => db.addEntry({ ticket: id, kind: 'note', key: mark, body: { text: `The outcome now has the stream:${stream} label.` } });
     if (t.source === 'local' || !adapters.tracker?.setStream) { done(); continue; }
     todo.push(async () => { await adapters.tracker.setStream(id, stream); done(); });
@@ -91,7 +95,7 @@ export function moveStreamLists(db, lists = {}, drop = () => {}) {
     const t = db.ticket(id);
     if (!t || streamOf(t)) continue;
     db.tx(() => {
-      db.upsertTicket({ id, source: t.source, labels: withStream(t.labels, stream) });
+      db.upsertTicket({ id, source: t.source, labels: withStream(t.labels, stream) }, { by: 'engine' });
       db.addEntry({ ticket: id, kind: 'note', key: streamSet(id, stream), body: { text: `Moved from the config's ${stream} list to a stream:${stream} label.` } });
     });
     n++;
@@ -107,15 +111,7 @@ function streamRule(db, L, B, idx, adapters, rules, todo) {
   const asks = id => db.keyed(`unstick:${id}:`).filter(e => e.key.endsWith(':stream')).map(e => Number(e.key.split(':').at(-2)));
   for (const p of B.place.values()) {
     const t = idx.byId.get(p.id), q = t && db.openQuestion(t.id);
-    // Placed since it was asked (a label or a repository added in the tracker): the question closes with no answer needed.
-    if (p.lane !== catchAll) {
-      if (q && asks(t.id).includes(q.round)) db.tx(() => {
-        db.addEntry({ ticket: t.id, kind: 'note', round: q.round, key: `settled:${t.id}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the outcome is in the ${p.lane} work stream now.` } });
-        db.addEntry({ ticket: t.id, kind: 'note', key: `unstuck:${t.id}:${q.round}`, body: { text: `Settled: ${p.lane}` } });
-        db.refreshStage(t.id);
-      });
-      continue;
-    }
+    if (p.lane !== catchAll) continue; // placed since it was asked: its question's need is over (src/questions.mjs needEnded)
     // An outcome: a head with children, or one filed to be reviewed. A loose work ticket is asked for its repository instead (rule 1).
     if (!t || p.done || !open(t) || t.intent === 'held' || isGate(t) || !(idx.kids.has(t.id) || t.job === (adapters.tracker?.parentJob ?? 'review'))) continue;
     // Asked once: an open question waits, and an answer that named no stream is his to stand by.
@@ -141,21 +137,6 @@ export const namedRepos = (t, repos) => {
   return repos.filter(r => at(r) >= 0).sort((a, b) => at(a) - at(b));
 };
 
-// An open "which repository" question on a ticket that now has a repository, or child tickets (an outcome, whose children carry the
-// repositories), closes with a note saying why: its cause is gone.
-function settleRepoAsks(db, byId, kids) {
-  for (const id of db.openQuestionIds()) {
-    const t = byId.get(id), n = kids.get(id)?.length ?? 0, q = t?.repo || n ? db.openQuestion(id) : null;
-    if (!q || !db.keyed(`unstick:${id}:${q.round}:repo`).length) continue;
-    const why = t.repo ? `the ticket now has the repo:${t.repo} label` : `it now has ${n} child ticket${n === 1 ? '' : 's'}, so it is an outcome and its children name the repositories`;
-    db.tx(() => {
-      db.addEntry({ ticket: id, kind: 'note', round: q.round, key: `settled:${id}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${why}.` } });
-      db.addEntry({ ticket: id, kind: 'note', key: `unstuck:${id}:${q.round}`, body: { text: `Settled: ${t.repo ? `repo:${t.repo}` : 'children'}` } });
-      db.refreshStage(id);
-    });
-  }
-}
-
 function repoRule(db, L, B, idx, adapters, rules, todo) {
   const parentJob = adapters.tracker?.parentJob ?? 'review';
   for (const t of idx.all) {
@@ -167,7 +148,7 @@ function repoRule(db, L, B, idx, adapters, rules, todo) {
     // A revert runs where the pull request it reverts was merged; a revert filed with none (before src/watch.mjs gave it one) takes it here.
     const reverts = revertRepo(db, t), found = reverts ?? guessRepo(t, idx, rules.repos);
     if (found) {
-      db.upsertTicket({ id: t.id, source: t.source, repo: found });
+      db.upsertTicket({ id: t.id, source: t.source, repo: found }, { by: 'engine' });
       db.addEntry({ ticket: t.id, kind: 'note', key: `repo-guess:${t.id}`, body: { text: reverts ? `No repo label: taken as ${found}, the repository of the pull request it reverts.` : `No repo label: taken as ${found}, from its text, its parent or the tickets beside it.` } });
       continue;
     }
@@ -185,7 +166,8 @@ function repoRule(db, L, B, idx, adapters, rules, todo) {
     // With nothing named and nothing near, the repositories of the outcome's own work stream (never a question with Drop it alone).
     const lane = L.lanes.find(l => l.id === B.route(top));
     const streamRepos = (lane?.values ?? []).filter(r => rules.repos.includes(r));
-    const choices = [...new Set([...named, ...[...near].sort(), ...streamRepos])].slice(0, 3);
+    const engine = engineRepo(adapters, rules.filing?.alarms); // the engine repository is always offered when other tickets of the outcome use it
+    const choices = [...new Set([...(engine && near.has(engine) ? [engine] : []), ...named, ...[...near].sort(), ...streamRepos])].slice(0, 3);
     todo.push(() => put(db, t.id, 'repo', '', {
       ...titleBody(`Which repository is "${t.title}" for?`, 'Which repository is this ticket for?', 'It has no repo label, so it cannot start. Pick one or type its name. A repo label added in the tracker also closes this question.'),
       choices: [...choices.map(label => ({ label, description: `The ticket gets the repo:${label} label and starts in ${label}.` })), { label: DROP, description: 'The ticket is cancelled and never starts.' }],
@@ -275,37 +257,68 @@ function parkedRule(db, L, B, idx, adapters, rules, todo) {
 
 // A blocker that stopped and was not cancelled holds its waiter until the owner says: one question for each pair, never again for it.
 // A question whose blocker moved on before he answered (cancelled, reopened, done) needs no answer and is closed.
-const stuckOn = x => !!x && x.stage === 'stopped' && !cancelled(x);
+// Only a failure raises it: the blocker is stopped and its latest ended run failed. A blocker with no ended run, or whose run was
+// cancelled (paused, withdrawn, stopped by a person), is never asked about.
+export const latestEnded = (db, id) => db.runsOf(id).filter(r => !OPEN_RUN.includes(r.state)).sort((a, b) => (a.ended ?? 0) - (b.ended ?? 0)).at(-1) ?? null;
+export const failedBlocker = (db, id, x) => !!x && x.stage === 'stopped' && !cancelled(x) && latestEnded(db, id)?.state === 'failed';
 function blockerRule(db, idx, adapters, rules, todo) {
-  for (const e of db.keyed('unstick:')) {
-    if (!e.key.endsWith(':blocker')) continue;
-    const round = Number(e.key.split(':').at(-2)), q = db.openQuestion(e.ticket);
-    if (q?.round !== round || stuckOn(idx.byId.get(setOf(e))) && (idx.byId.get(e.ticket)?.blockers ?? []).includes(setOf(e))) continue;
-    db.addEntry({ ticket: e.ticket, kind: 'note', round, key: `settled:${e.ticket}:${round}`, body: { text: `Question ${round} is closed with no answer needed: ${setOf(e)} no longer holds it.` } });
-    db.refreshStage(e.ticket);
-  }
+  const stuckOn = (x, id) => failedBlocker(db, id, x);
   for (const t of idx.all) {
     if (!t.blockers?.length || !['new', 'ready'].includes(t.stage) || !open(t) || t.intent === 'held' || db.openQuestion(t.id)) continue;
-    const b = (t.blockers ?? []).find(id => stuckOn(idx.byId.get(id)) && !db.keyed(`unstick:${t.id}:`).some(e => e.key.endsWith(':blocker') && setOf(e) === id));
+    const b = (t.blockers ?? []).find(id => stuckOn(idx.byId.get(id), id) && !db.keyed(`unstick:${t.id}:`).some(e => e.key.endsWith(':blocker') && setOf(e) === id));
     if (!b) continue;
     const x = idx.byId.get(b);
-    const run = db.runsOf(b).findLast(r => ['failed', 'cancelled'].includes(r.state));
-    const why = run?.state === 'failed' ? 'its last run failed' : 'its run was stopped';
+    // A fix ticket the engine filed for a failed step that itself stopped holds nothing: the blocker comes off and the step runs again. No question.
+    if (db.keyed('diagnose:').some(e => e.kind === 'made' && e.body?.id === b)) {
+      todo.push(async () => {
+        try { if (t.source !== 'local') await adapters.tracker?.unblock?.(b, t.id); } catch { return; }
+        const cur = db.ticket(t.id);
+        db.upsertTicket({ id: cur.id, source: cur.source, blockers: (cur.blockers ?? []).filter(y => y !== b) }, { by: 'engine' });
+        db.addEntry({ ticket: t.id, kind: 'note', key: `fix-released:${t.id}:${b}`, body: { text: `The fix ${b} stopped, so it no longer holds ${t.id}. The step runs again.` } });
+      });
+      continue;
+    }
+    const why = 'its last run failed';
     todo.push(() => put(db, t.id, 'blocker', b, {
       ...titleBody(`Drop the blocker ${b} "${x.title}", or keep waiting?`, `Drop the blocker ${b}, or keep waiting?`, `"${t.title}" waits on ${b} "${x.title}", which stopped: ${why}.`),
       choices: [{ label: UNBLOCK, description: `It no longer waits on ${b} and can start on the next tick.` }, { label: WAIT, description: `Nothing changes: it starts only when ${b} is done. Not asked again for ${b}.` }],
       suggestion: WAIT, evidence: `${b} is stopped: ${why}. ${t.id} has it as a blocker.`,
-    }, adapters, rules));
+    }, adapters, rules, { kind: 'blocker', key: b }));
   }
 }
 
 // The mark of a question these rules asked: key unstick:<ticket>:<round>:<repo|parked|blocker>, and for parked the tickets (for blocker the blocker) in its words.
 const setOf = e => e.body.text.split(': ')[1] ?? '';
 
-async function put(db, ticket, what, set, q, adapters, rules) {
+// cause: one cause raises one question (src/cause.mjs). A ticket whose cause another ticket's open question has joins it; one whose
+// cause an earlier answer settled as "Keep waiting", with the blocker unchanged since, takes that answer. Nothing is asked then.
+// The look and the ask run in one tick with no wait between them, so waiters met together make one question.
+async function put(db, ticket, what, set, q, adapters, rules, cause = null) {
+  const need = { kind: { repo: 'repository', stream: 'stream', parked: 'parked', blocker: 'blocker' }[what], ...(what === 'parked' ? { tickets: set.split(',') } : {}), ...(what === 'blocker' ? { blocker: set } : {}) };
   if (db.openQuestion(ticket)) return;
-  const round = await raise(db, ticket, { quoted: true, class: 'other', ...q }, adapters, rules);
+  const mark = round => db.addEntry({ ticket, kind: 'note', key: `unstick:${ticket}:${round}:${what}`, body: { text: `Asked about a stopped blocker: ${set}` } });
+  const joined = cause && db.tx(() => {
+    const kept = keptWaiting(db, set);
+    if (kept) { mark(0); return true; }
+    const j = openCause(db, ticket, cause, { cls: 'other', labels: labelsOf(q.choices) });
+    if (!j) return false;
+    mark(0);
+    joinHold(db, ticket, j, `The same blocker ${set} holds ${j.ticket}. This ticket waits on question ${j.round} there and takes its answer.`);
+    return true;
+  });
+  if (joined) return;
+  const round = await raise(db, ticket, { quoted: true, class: 'other', need, ...q, ...(cause ? { cause } : {}) }, adapters, rules);
   db.addEntry({ ticket, kind: 'note', key: `unstick:${ticket}:${round}:${what}`, body: { text: what === 'blocker' ? `Asked about a stopped blocker: ${set}` : set ? `Asked about parked tickets: ${set}` : what === 'stream' ? 'Asked which work stream' : 'Asked which repository' } });
+}
+
+// The owner answered "Keep waiting" for this blocker on another ticket, and the blocker has not run since: a new waiter takes that answer.
+function keptWaiting(db, b) {
+  for (const e of db.keyed('unstick:')) {
+    if (!e.key.endsWith(':blocker') || setOf(e) !== b) continue;
+    const a = db.entries(e.ticket, 'answer').find(x => x.round === Number(e.key.split(':').at(-2)));
+    if (a?.body.choice === WAIT && !db.runsOf(b).some(r => (r.ended ?? r.started ?? 0) > a.at)) return true;
+  }
+  return false;
 }
 
 // An answered question of these rules takes effect once. A repository is set at once, so this same pass sees it; a tracker
@@ -327,7 +340,7 @@ function applyAnswers(db, L, adapters, rules, todo) {
     if (what === 'stream') {
       const stream = L.lanes.find(l => !l.catchAll && said.split(/[\s,:]+/).includes(l.id))?.id, t = db.ticket(e.ticket);
       if (stream && t) db.tx(() => {
-        db.upsertTicket({ id: t.id, source: t.source, labels: withStream(t.labels, stream) });
+        db.upsertTicket({ id: t.id, source: t.source, labels: withStream(t.labels, stream) }, { by: 'engine' });
         db.addEntry({ ticket: t.id, kind: 'note', key: streamSet(t.id, stream), body: { text: `Set to the ${stream} work stream by the owner's answer.` } });
       });
       mark();
@@ -336,10 +349,16 @@ function applyAnswers(db, L, adapters, rules, todo) {
     if (what === 'blocker') {
       const b = setOf(e), t = db.ticket(e.ticket);
       if (a.body.choice !== UNBLOCK || !t) { mark(); continue; }
+      // One answer applies to every ticket the question holds.
+      const held = holdsOf(db, e.ticket, Number(round)).map(id => db.ticket(id)).filter(Boolean);
       todo.push(async () => {
-        try { if (t.source !== 'local') await adapters.tracker?.unblock?.(b, t.id); } catch { return; }
-        const cur = db.ticket(t.id);
-        db.upsertTicket({ id: cur.id, source: cur.source, blockers: (cur.blockers ?? []).filter(x => x !== b) });
+        for (const w of held) {
+          try { if (w.source !== 'local') await adapters.tracker?.unblock?.(b, w.id); } catch { return; }
+        }
+        for (const w of held) {
+          const cur = db.ticket(w.id);
+          db.upsertTicket({ id: cur.id, source: cur.source, blockers: (cur.blockers ?? []).filter(x => x !== b) }, { by: 'engine' });
+        }
         mark();
       });
       continue;
@@ -350,7 +369,7 @@ function applyAnswers(db, L, adapters, rules, todo) {
       // The first repository his answer names sets it (one ticket runs in one repository; it is never split here).
       const repo = what === 'repo' && said.split(/[\s,:]+/).find(w => (rules.repos ?? []).includes(w));
       if (repo) {
-        db.upsertTicket({ id: e.ticket, source: db.ticket(e.ticket).source, repo });
+        db.upsertTicket({ id: e.ticket, source: db.ticket(e.ticket).source, repo }, { by: 'engine' });
         db.addEntry({ ticket: e.ticket, kind: 'note', key: `repo-guess:${e.ticket}`, body: { text: `No repo label: set to ${repo} by the owner's answer.` } });
       }
       mark();
@@ -358,7 +377,8 @@ function applyAnswers(db, L, adapters, rules, todo) {
     }
     const ids = what === 'parked' ? setOf(e).split(',').filter(id => db.ticket(id)?.intent === 'held') : [e.ticket];
     for (const id of ids) moving.add(id);
-    for (const id of ids) db.setIntent(id, intent, adapters.tracker?.name);
+    // A Drop it or Drop them answer is a person's cancel: the answer is the record of the act (src/status-write.mjs).
+    for (const id of ids) db.setIntent(id, intent, adapters.tracker?.name, intent === 'cancelled' ? { cause: 'person', by: `answer:${e.ticket}:${round}` } : null);
     mark();
   }
   return moving;
@@ -377,7 +397,7 @@ export async function unfiledPass(db, adapters = {}, rules = {}) {
   const n = named.length, list = named.slice(0, 20).map(x => `- ${x.t.id} "${x.t.title ?? ''}": line${x.lines.length > 1 ? 's' : ''} ${x.lines.join(', ')}`);
   const label = 'I will file their tickets';
   await raise(db, named[0].t.id, {
-    quoted: true, class: 'owner',
+    quoted: true, class: 'owner', need: { kind: 'ticket' },
     text: `File the session tickets for ${n === 1 ? 'this open outcome' : `${n} open outcomes`} with an empty line?`,
     body: [`The engine no longer writes an outcome's first tickets. ${n === 1 ? 'This outcome has' : 'These outcomes have'} a Done-when line with no session ticket, so ${n === 1 ? 'it starts' : 'they start'} nothing and ${n === 1 ? 'reads' : 'read'} "${NOT_FILED}":`, ...list, ...(n > 20 ? [`- and ${n - 20} more`] : [])].join('\n'),
     choices: [{ label, description: `Each one stays "${NOT_FILED}" and starts no run until a session files a ticket for each empty line.` }],

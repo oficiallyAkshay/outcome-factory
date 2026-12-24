@@ -6,7 +6,7 @@
 export const TURN_MS = 45 * 60000;
 export const TURN_LOOK_MS = 60000; // a waiting pull request looks again at this interval: a passed turn sends no event of its own
 
-const urgentTicket = (db, t) => {
+export const urgentTicket = (db, t) => {
   for (let x = t, n = 0; x && n < 20; x = db.ticket(x.parent ?? x.outcome), n++) { if (x.priority === 1) return true; if (!(x.parent ?? x.outcome) || (x.parent ?? x.outcome) === x.id) break; }
   return false;
 };

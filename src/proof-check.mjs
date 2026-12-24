@@ -9,11 +9,13 @@
 import { existsSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { homedir } from 'node:os';
-import { execFile } from 'node:child_process';
-import { proofFaults, withEngine } from './proof-typed.mjs';
+import { run as outboundRun, http } from '../adapters/outbound.mjs';
+import { proofFaults, withEngine, selectFault, sourceText } from './proof-typed.mjs';
 import { lockOn } from './proof-look.mjs';
+import { byCode } from './proof-read.mjs';
 import { settled, isGate } from './router.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
+import { names } from './proof-unread.mjs';
 
 // The open outcomes, in board order: heads not done or stopped (a parent of other tickets, or a ticket of the review job) with Done-when lines.
 export function openOutcomes(db, { parentJob = 'review' } = {}) {
@@ -73,6 +75,47 @@ export function bareLines(db, { parentJob = 'review' } = {}) {
   });
 }
 
+// The old proofs that still need an agent (`proof audit --judged-numbers`): one number, read only, over the open outcomes' lines that are
+// open, waiting or met and have a proof. The rules read the proof's shape, never the words of a line. A line counts once, in the first part it fits.
+//   still:     code cannot read it yet, so it still waits for an agent to convert it: it is judged-text with a number target, or a typed
+//              source with no selector code can run (`select`, src/proof-typed.mjs selectFault), and the outcome lists no exception for it.
+//              An exception is the line's reason (the outcome's reasons) when it names the proof's source type or the selector it lacks.
+//   converted: code reads it (a typed source with a selector), but no code reading equals the last check-in the agent made (read with a
+//              `saw`). A code reading is the newest check-in with no `saw`, made for the proof's current source (its source text, type and
+//              fields); the stored method's words are never compared.
+//   judged:    a judged-text proof that stays (not counted above) with no `measure`, the plain words that name its evidence.
+const noSelector = p => byCode(p) && selectFault(p.source.type, p.source.select ?? (p.source.type === 'command' ? 'number' : null)) !== null;
+const blank = v => typeof v !== 'string' || !v.trim();
+// rows: one { outcome, line, part, type } for each counted line, in board order.
+export function judgedNumbers(db, { parentJob = 'review' } = {}) {
+  const n = { still: 0, converted: 0, judged: 0 }, rows = [];
+  const count = (part, o, l) => { n[part]++; rows.push({ outcome: o.id, line: l.line, part, type: l.proof.source.type }); };
+  for (const o of openOutcomes(db, { parentJob })) {
+    const why = reasonsOf(db, o.id);
+    for (const l of db.lines(o.id)) {
+      const p = l.proof;
+      if (!p || !['open', 'wait', 'met'].includes(l.state) || !p.source) continue;
+      const type = p.source.type, numeric = p.target !== null && typeof p.target === 'object';
+      const reason = why.get(reasonKey(l.text)) ?? '';
+      if (noSelector(p) || (type === 'judged-text' && numeric)) {
+        if (!(reason && names(reason, p))) count('still', o, l);
+        else if (type === 'judged-text' && blank(p.measure)) count('judged', o, l);
+        continue;
+      }
+      if (byCode(p)) {
+        const reads = db.checkIns(o.id, l.line).filter(c => c.unread !== true && typeof c.skipped !== 'string' && c.value != null);
+        const agent = reads.filter(c => c.saw).at(-1), code = reads.filter(c => !c.saw && c.source === sourceText(p)).at(-1);
+        // The conversion pass (src/proof-convert.mjs) records why code cannot read a line: a reason that names the source type or the selector is an exception.
+        if (reason && names(reason, p)) continue;
+        if (!code || (agent && String(agent.value) !== String(code.value))) count('converted', o, l);
+        continue;
+      }
+      if (type === 'judged-text' && blank(p.measure)) count('judged', o, l);
+    }
+  }
+  return { ...n, total: n.still + n.converted + n.judged, rows };
+}
+
 // One line for each fault (outcome, line, fault, fix), then one line for each bare line (`open`, outcome, line, title, fix), then the
 // count of faults alone on the last line.
 export function auditLines(faults, bare = []) {
@@ -90,7 +133,7 @@ export function reachOf({ repos = {}, fetch = globalThis.fetch, exists = existsS
     const s = p.source;
     try {
       if (s.type === 'web-page') {
-        const r = await fetch(s.url, { signal: AbortSignal.timeout(15_000) });
+        const r = await http({ call: 'proof-reach', target: new URL(s.url).host, fetch, timeout: 15_000 }, s.url);
         return r.status >= 500 ? `${s.url} answered ${r.status}` : null;
       }
       if (s.type === 'file') return exists(local(s.path)) ? null : `no file at ${s.path}`;
@@ -113,4 +156,4 @@ export function reachOf({ repos = {}, fetch = globalThis.fetch, exists = existsS
     } catch (e) { return String(e.message ?? e).split('\n')[0]; }
   };
 }
-const ghRead = path => new Promise(res => execFile('gh', ['api', path, '--silent'], { timeout: 20_000 }, (e, _out, err) => res(e ? String(err || e.message).trim().split('\n')[0] : null)));
+const ghRead = path => outboundRun({ call: 'proof-reach', target: path, named: true }, 'gh', ['api', path, '--silent'], { timeout: 20_000 }).then(() => null, e => String(e.err || e.message).trim().split('\n')[0]);

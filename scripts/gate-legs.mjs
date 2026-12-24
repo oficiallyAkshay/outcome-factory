@@ -6,7 +6,7 @@
 // macOS shows is seen on main.
 // Usage (the scope job, in a checkout two commits deep): EVENT=<github.event_name> node scripts/gate-legs.mjs >> "$GITHUB_OUTPUT"
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 export const SHARDS = 5;
@@ -29,26 +29,62 @@ export function macChanged(files, read) {
   });
 }
 
+// A pull request that changes tests and gets no macOS legs otherwise runs those test files on macOS in one leg, so a test that only
+// fails there is seen before main (the gate failed 33 times in a week on macOS alone, 2026-12-23). The leg has a limit of 5 minutes.
+export const FILES_LEG_LIMIT = 5;
+export const HELPER_TESTS = 20;
+const TEST_FILE = /^tests\/[^/]+\.test\.mjs$/;
+const HELPER = /^tests\/.+\.(?:mjs|js)$/;
+
+// The test files a change reaches: the test files it adds or changes, and, for a changed helper under tests/, the test files that
+// import it (at most HELPER_TESTS). `exists` and `read` look at the checkout; `allTests` lists the test files in it.
+export function changedTests(files, { exists, read, allTests }) {
+  const out = new Set(files.filter((f) => TEST_FILE.test(f) && exists(f)));
+  const helpers = files.filter((f) => !TEST_FILE.test(f) && HELPER.test(f) && exists(f));
+  if (helpers.length) {
+    const users = new Set();
+    for (const t of allTests) {
+      const text = read(t) ?? '';
+      if (helpers.some((h) => text.includes(`/${h.split('/').pop()}'`) || text.includes(`/${h.split('/').pop()}"`))) users.add(t);
+    }
+    for (const t of [...users].sort().slice(0, HELPER_TESTS)) out.add(t);
+  }
+  return [...out].sort();
+}
+
 // The legs as matrix rows. On a push to main macOS takes no shards: nothing waits for it, and each shard holds one of the five runners.
-export function legs(event, mac) {
+export function legs(event, mac, tests = []) {
   const out = [];
   for (const node of [22, 24]) for (let part = 1; part <= SHARDS; part++) out.push({ os: 'ubuntu-latest', node, shard: `${part}/${SHARDS}` });
   // The macOS legs are the slowest: a pull request runs macOS on one Node version, a push to main runs both.
   if (event !== 'pull_request') for (const node of [22, 24]) out.push({ os: 'macos-latest', node, shard: '1/1' });
   else if (mac) for (let part = 1; part <= MAC_SHARDS; part++) out.push({ os: 'macos-latest', node: 24, shard: `${part}/${MAC_SHARDS}` });
+  else if (tests.length) out.push({ os: 'macos-latest', node: 24, shard: '1/1', files: tests.join(' '), limit: FILES_LEG_LIMIT });
   return out;
+}
+
+// The legs in two stages. `first` is every Linux leg, and on a push to main the macOS legs too. `after` is a pull request's macOS legs: they
+// start only when every Linux leg passed, so a pull request that fails on Linux takes no macOS runner (2026-12-24: 13 jobs waited for 5).
+export function stages(event, mac, tests = []) {
+  const rows = legs(event, mac, tests), after = (r) => event === 'pull_request' && r.os === 'macos-latest';
+  return { first: rows.filter((r) => !after(r)), after: rows.filter(after) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const event = process.env.EVENT ?? 'push';
   // A pull request's checkout is the merge commit, whose first parent is the base. A diff that fails counts as a platform change.
   let mac = true;
+  let tests = [];
   if (event === 'pull_request') {
     try {
       const files = execFileSync('git', ['diff', '--name-only', '--no-renames', 'HEAD^1', 'HEAD'], { encoding: 'utf8' }).split('\n').filter(Boolean);
-      mac = macChanged(files, (f) => (existsSync(f) ? readFileSync(f, 'utf8') : null));
+      const read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : null);
+      mac = macChanged(files, read);
+      if (!mac) tests = changedTests(files, { exists: existsSync, read, allTests: readdirSync('tests').filter((f) => f.endsWith('.test.mjs')).map((f) => `tests/${f}`) });
     } catch { /* mac stays true */ }
   }
-  console.error(`event ${event}; macOS leg: ${event !== 'pull_request' || mac}`);
-  console.log(`legs=${JSON.stringify(legs(event, mac))}`);
+  console.error(`event ${event}; macOS leg: ${event !== 'pull_request' || mac}; macOS test files: ${tests.length}`);
+  const { first, after } = stages(event, mac, tests);
+  console.log(`legs=${JSON.stringify(first)}`);
+  console.log(`mac=${JSON.stringify(after)}`);
 }

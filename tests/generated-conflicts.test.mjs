@@ -42,12 +42,11 @@ test('a conflict in any other file is left to the session: the merge is undone',
   assert.equal(git(work, 'status', '--porcelain'), '');
 });
 
-test('a run whose pull request conflicts only in generated files goes on waiting, with no redo for the session', async () => {
+test('a run whose pull request conflicts only in generated files goes on waiting, with no redo for the session', () => withIdentity(async () => {
   const { open } = await import('../src/db.mjs');
   const { runJob } = await import('../src/runner.mjs');
   const { work, git } = conflicted(['CHANGELOG.md']);
   // The runner settles with the machine's git: give it an identity, as a real host has (a CI runner has none).
-  for (const [k, v] of Object.entries({ GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' })) process.env[k] ??= v;
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 'tracker', job: 'build', intent: 'open' });
   db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
@@ -57,7 +56,7 @@ test('a run whose pull request conflicts only in generated files goes on waiting
   assert.equal(r.state, 'waiting');
   assert.equal(db.entries('T-1', 'instruction').length, 0);
   assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/T-1'));
-});
+}));
 
 test('a worktree the agent moved to another branch is not settled or pushed', async () => {
   const { work, git } = conflicted(['CHANGELOG.md']);
@@ -68,11 +67,16 @@ test('a worktree the agent moved to another branch is not settled or pushed', as
   assert.throws(() => git(work, 'rev-parse', '--verify', 'origin/production'));
 });
 
-const ident = () => { for (const [k, v] of Object.entries({ GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' })) process.env[k] ??= v; };
-async function conflictRun(work, adapters, rules) {
+// The machine's git of the runner needs an identity (a CI runner has none): give one for the call and put the old values back.
+const withIdentity = async fn => {
+  const put = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' }, was = Object.fromEntries(Object.keys(put).map(k => [k, process.env[k]]));
+  Object.assign(process.env, put);
+  try { return await fn(); } finally { for (const k of Object.keys(put)) was[k] === undefined ? delete process.env[k] : process.env[k] = was[k]; }
+};
+const conflictRun = (...a) => withIdentity(() => conflictRunBody(...a));
+async function conflictRunBody(work, adapters, rules) {
   const { open } = await import('../src/db.mjs');
   const { runJob } = await import('../src/runner.mjs');
-  ident();
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 'tracker', job: 'build', intent: 'open' });
   db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });

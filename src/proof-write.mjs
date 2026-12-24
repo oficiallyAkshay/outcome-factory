@@ -1,7 +1,7 @@
 // The one writer of a Done-when line's proof (owner, 2026-12-20): the planner's goal, a filing plan and a review that adds a proof all
 // write through writeProofs, and the draft check reads the same faults. A proof is the typed record of src/proof-typed.mjs, stored on
 // the engine's line (src/db.mjs setTypedProof); no proof text goes into the outcome's description.
-import { proofFaults, faultText, loosenings } from './proof-typed.mjs';
+import { proofFaults, faultText, loosenings, judgedTargetFault, proofChanges } from './proof-typed.mjs';
 
 // Each fault of proofs ([{ line, proof }], line the 1-based number or the key of a line), one sentence each: a line that is not one of
 // `lines` ([{ line, key }], or a count), a line given twice, and each fault proofFaults names. machines: the engine's settings
@@ -27,8 +27,10 @@ export function proofsFaults(proofs, lines, { machines, repos } = {}) {
     if (!l) return out.push(`${at}: line ${JSON.stringify(p?.line)} is not a Done-when line of the outcome`);
     if (seen.has(l.line)) return out.push(`${at}: line ${l.line} has a proof already in this list`);
     seen.add(l.line);
-    const f = proofFaults(p.proof, { machines: machines?.length ? machines : undefined, repos }); // no list set: any named machine
-    if (f.length) out.push(`${at}: line ${l.line} proof is refused: ${faultText(f)}`);
+    const same = l.proof && !proofChanges(l.proof, p.proof).length; // an unchanged old proof is not refused for what it never named
+    const f = proofFaults(p.proof, { machines: machines?.length ? machines : undefined, repos, select: true }).filter(x => !(same && x.field.startsWith('source.evidence'))); // no list set: any named machine
+    const target = judgedTargetFault(p.proof);
+    if (f.length || (target && !same)) out.push(`${at}: line ${l.line} proof is refused: ${[f.length ? faultText(f) : '', same ? '' : target ?? ''].filter(Boolean).join('; ')}`);
     else if (p.proof?.source?.type === 'judged-text' && titleOnlyQuestion(p.proof.source.question, l.text)) out.push(`${at}: line ${l.line} proof is refused: the question only repeats the line title; ask for what the line's detail names, with a source that reaches it`);
   });
   return out;

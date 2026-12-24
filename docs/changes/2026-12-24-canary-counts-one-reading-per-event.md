@@ -1,0 +1,1 @@
+The live proof canary now counts one reading for each event, so a later reading of a line that stays unmet (its own clock, a check again after a fix) no longer fails it, and its alarm names the readings and seconds of each failed line.
