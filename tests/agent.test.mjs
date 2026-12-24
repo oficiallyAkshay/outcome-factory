@@ -56,9 +56,9 @@ test('a full done report line a backfill run ended with, one closing brace too m
   assert.deepEqual(r.report.timeline.map(e => e.event), ['PR 79 merged (T-3)', 'Outcome review: met']);
 });
 
-test('the RESULT contract reads JSON, falls back to plain text, and needs the line', () => {
+test('the RESULT contract reads JSON, refuses plain text, and needs the line', () => {
   assert.deepEqual(parseResult('x\nRESULT: {"status":"done","result":"b","branch":"b"}'), { status: 'done', result: 'b', branch: 'b' });
-  assert.deepEqual(parseResult('work\nRESULT: branch-x\n'), { status: 'done', result: 'branch-x' });
+  assert.throws(() => parseResult('work\nRESULT: branch-x\n'), /RESULT line is not JSON/);
   assert.equal(parseResult('RESULT: one\nRESULT: {"status":"blocked","result":"need a key"}').status, 'blocked');
   assert.throws(() => parseResult('no line here'), /no RESULT line/);
   assert.throws(() => parseResult('RESULT: {"status":"maybe","result":"x"}'), /status/);
@@ -119,7 +119,7 @@ test('the other presets are data only and build their own command lines', async 
   assert.deepEqual(JSON.parse(JSON.stringify(PRESETS)), PRESETS);
   assert.ok(PRESETS.codex && PRESETS['gemini-cli']);
   const calls = [];
-  const run = async (cmd, args) => { calls.push([cmd, ...args]); return 'RESULT: ok'; };
+  const run = async (cmd, args) => { calls.push([cmd, ...args]); return 'RESULT: {"status":"done","result":"ok"}'; };
   await cliAgent({ preset: 'codex', run, permissionMode: 'workspace-write', maxTurns: 5 }).run({ index: 'i.md', ticket, outputs: {} });
   await cliAgent({ preset: 'gemini-cli', run, permissionMode: 'auto_edit' }).run({ index: 'i.md', ticket, outputs: {} });
   assert.equal(calls[0][0], 'codex');
@@ -293,7 +293,7 @@ test('a worktree the agent moved to another branch stops the run, and with no wo
   const { repo } = gitRepo();
   const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
   const moved = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => { execFileSync('git', ['-C', o.cwd, 'checkout', '-q', '-b', 'production']); return sample; } });
-  await assert.rejects(moved.run({ run: 'T-9#1-1', index: 'i.md', ticket: { id: 'T-9', title: 'Do it' }, outputs: {} }), e => /not its own branch of\/T-9/.test(e.message) && e.kind === 'fatal');
+  await assert.rejects(moved.run({ run: 'T-9#1-1', index: 'i.md', ticket: { id: 'T-9', title: 'Do it' }, outputs: {} }), e => /not its own branch of\/T-9/.test(e.message) && e.kind === 'fatal' && e.faultCause === 'worktree-branch');
   // No worktree: the agent's RESULT names a branch; only the engine's own name for the ticket is kept.
   const named = branch => sample.replaceAll('of/T-1', branch);
   const plain = branch => cliAgent({ run: async () => named(branch) }).run({ run: 'r', index: 'i.md', ticket: { id: 'T-9' }, outputs: {} });

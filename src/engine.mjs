@@ -3,7 +3,7 @@
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { factsText } from './facts.mjs';
 import { trialGuard, trialFile } from './trial.mjs';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { open } from './db.mjs';
@@ -216,9 +216,9 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
       try { a = { ...a, commit: await commit() }; diff = await g.diff(a); }
       catch (e) {
         // A diff past the read limit is read in pieces (each its own diff), never refused for its size and never read in part.
-        if (!g.diffChunks || !/printed more than/.test(e.message)) throw refusal(`the diff cannot be read: ${e.message}`);
+        if (!g.diffChunks || !/printed more than/.test(e.message)) throw Object.assign(refusal(`the diff cannot be read: ${e.message}`), { faultCause: 'diff-unreadable' });
         try { diff = await g.diffChunks(a); }
-        catch (e2) { throw refusal(`the diff cannot be read: ${e2.message}`); }
+        catch (e2) { throw Object.assign(refusal(`the diff cannot be read: ${e2.message}`), { faultCause: 'diff-unreadable' }); }
       }
       if (Array.isArray(diff)) {
         // "whole" (every changed line stopped) is true only of the whole diff, which no piece shows: it is dropped.
@@ -389,5 +389,6 @@ export async function allSteps(cfg, adapters, rules = {}) {
 }
 
 export default async function engine({ config, db }) {
+  process.env.OF_CONFIG ??= resolve(config);
   return buildEngine(loadConfig(config, { job: true }), { db });
 }

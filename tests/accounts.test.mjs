@@ -86,7 +86,7 @@ test('the pool keeps usage in the work database across restarts', () => {
 
 test('the agent adapter runs the CLI with the env the hook gives', async () => {
   let seen;
-  const run = async (cmd, args, opts) => { seen = opts.env; return 'RESULT: done'; };
+  const run = async (cmd, args, opts) => { seen = opts.env; return 'RESULT: {"status":"done","result":"done"}'; };
   const env = go => go({ CLAUDE_CONFIG_DIR: '/x' });
   const out = await cliAgent({ run, env, output: 'text' }).run({ index: 'i.md', ticket: { id: 'T' }, outputs: {} });
   assert.equal(seen.CLAUDE_CONFIG_DIR, '/x');

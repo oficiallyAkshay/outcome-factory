@@ -88,7 +88,7 @@ async function relocateClaude() {
 // How many times a RESULT line of the wrong shape goes back to its agent session before the run fails, and what the agent reads.
 export const RESULT_RESENDS = 2;
 export const resendPrompt = why => `The engine refused your RESULT line and saved nothing: ${String(why).slice(0, 2000)}. Do not redo any work. ` +
-  (/^agent gave no RESULT line/.test(String(why)) ? 'Your last message held no line that starts with RESULT:. Make that line your whole message, in this form: RESULT: {"status":"done","result":"<short result>"} with the other fields it needs. ' : '') +
+  (/^(agent gave no RESULT line|RESULT line is not JSON)/.test(String(why)) ? 'Your last message held no line that starts with RESULT:. Make that line your whole message, in this form: RESULT: {"status":"done","result":"<short result>"} with the other fields it needs. ' : '') +
   'Send the whole RESULT line again, as one line, with every field it had and this fixed. "result" is always a text.';
 // What a resumed session reads when the engine refused its answer for any other reason (a question, a review, a filing plan).
 export const sendBackPrompt = told => 'The engine refused your answer and saved nothing. Do not redo any work. Fix only what it names, ' +
@@ -151,7 +151,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     // Nothing of old history goes out from here either (src/roots.mjs): the roots of the head against the remote main's, read now.
     if (push) {
       const main = String(base ?? 'HEAD').replace(/^refs\/heads\//, '').replace(new RegExp(`^${at}/`), '');
-      await farGit(dir, 'fetch', '-q', at, `+${main === 'HEAD' ? 'HEAD' : `refs/heads/${main}`}:refs/remotes/${at}/${main}`).catch(e => { throw Object.assign(new Error(`push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`), { kind: 'refused' }); });
+      await farGit(dir, 'fetch', '-q', at, `+${main === 'HEAD' ? 'HEAD' : `refs/heads/${main}`}:refs/remotes/${at}/${main}`).catch(e => { throw Object.assign(new Error(`push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`), { kind: 'refused', faultCause: 'remote-main-unread' }); });
       await checkRoots((...a) => farGit(dir, ...a), { branch, commit: 'HEAD', main: `refs/remotes/${at}/${main}`, own: pushRules?.ownRootBranches });
     }
     let tip = String(await farGit(dir, 'ls-remote', at, `refs/heads/${branch}`)).split(/\s/)[0] || null;
@@ -439,7 +439,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
                   stayHere(db, runId);
                   e.retryAt = db.now();
                   e.message = `the push of the other machine to the branch ${away.branch} was refused: the job rewrote the branch. The branch still holds ${tip.slice(0, 12)}, the commit the job started from, and a rewritten branch needs a force push, which the other machine never makes. The next try runs on this machine. ${e.message}`;
-                } else e.message = `the push of the other machine to the branch ${away.branch} was refused: the branch moved to ${tip.slice(0, 12)} while the job ran, and its commit ${mine ? mine.slice(0, 12) : '(not named)'} is not on it. ${e.message}`;
+                } else { e.faultCause = 'branch-parted'; e.message = `the push of the other machine to the branch ${away.branch} was refused: the branch moved to ${tip.slice(0, 12)} while the job ran, and its commit ${mine ? mine.slice(0, 12) : '(not named)'} is not on it. ${e.message}`; }
               }
               // The job service stopped the job at its limit and removed its checkout. The commits the job made are on the branch (the
               // agent pushed them, or the job service did when it stopped the job) and now in this worktree. The edits no commit held
@@ -555,7 +555,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // the engine pushes only the branch it made. With no worktree only the engine's own branch name stands.
         if (dir) {
           const at = await wt.branchAt(runId, ticket?.id), own = wt.branch(runId, ticket?.id);
-          if (at !== own) throw Object.assign(new Error(`the run's worktree is on branch ${at}, not its own branch ${own}; nothing is pushed`), { kind: 'fatal', proof });
+          if (at !== own) throw Object.assign(new Error(`the run's worktree is on branch ${at}, not its own branch ${own}; nothing is pushed`), { kind: 'fatal', proof, faultCause: 'worktree-branch' });
           r.branch = at;
         } else if (r.branch !== branchFor(ticket?.id, branchPrefix)) delete r.branch;
         if (Object.keys(cut).length) r.cut = cut;
