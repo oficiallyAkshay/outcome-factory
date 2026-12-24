@@ -10,13 +10,12 @@ import { workingRuns, explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
-import { LOOK, LOOK_BASE_MS, stillRuns } from '../src/look-again.mjs';
-import { ownPart } from '../src/build-findings.mjs';
+import { LOOK, LOOK_BASE_MS } from '../src/look-again.mjs';
 import { builtins } from '../src/steps.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] };
 const LANES = [{ id: 'main', catchAll: true, slots: 1 }];
-const RUNS = { result: 'Started the archive export on the job service and checked its first hour of output. Tests: export 6/6.', leftOut: ['the job still runs, about 10 hours in all'] };
+const RUNS = { result: 'Started the archive export on the job service and checked its first hour of output. Tests: export 6/6.', leftOut: [{ part: 'the job still runs, about 10 hours in all', state: 'running' }] };
 const idle = async () => { for (let i = 0; i < 20; i++) await new Promise(ok => setTimeout(ok, 5)); };
 
 // One work stream with one slot. W-1 watches the long job; N-2, another build of the same outcome, comes once W-1 has started.
@@ -120,7 +119,7 @@ function filedOne(result) {
 }
 
 test('a ticket filed from a part left undone that ends with the same part open stays open and files nothing', async () => {
-  const s = filedOne(id => (id === 'C-3' ? { result: 'Checked the first half.', leftOut: ['the export of the archive finishes and is checked'] } : { result: 'Looked at the job.', leftOut: ['the job still runs, about 10 hours in all'] }));
+  const s = filedOne(id => (id === 'C-3' ? { result: 'Checked the first half.', leftOut: [{ part: 'the export of the archive finishes and is checked', state: 'own' }] } : { result: 'Looked at the job.', leftOut: [{ part: 'the job still runs, about 10 hours in all', state: 'running' }] }));
   for (const id of ['C-3', 'C-4']) {
     const res = await s.go(id);
     assert.equal(res.state, 'waiting', `${id} stays open`);
@@ -131,21 +130,12 @@ test('a ticket filed from a part left undone that ends with the same part open s
 });
 
 test('a part that is other work is still filed beside a part that still runs, and the ticket waits for the one that runs', async () => {
-  const s = world([{ result: 'Started the export.', leftOut: ['the size report page for the archive', 'the job still runs'] }]), { db } = s;
+  const s = world([{ result: 'Started the export.', leftOut: [{ part: 'the size report page for the archive', state: 'new', repo: 'desk' }, { part: 'the job still runs', state: 'running' }] }]), { db } = s;
   await s.turn();
   const kids = s.filed();
   assert.equal(kids.length, 1);
   assert.match(kids[0].title, /size report page for the archive/);
   assert.ok(s.held(), 'the ticket waits');
-});
-
-test('what reads as still running, and as the same as the ticket', () => {
-  for (const p of ['the job still runs', 'the backup is still in progress', 'the import has not finished yet', 'the deploy is running']) assert.ok(stillRuns(p), p);
-  for (const p of ['the findings page', 'the export badge', 'the runs page shows each job']) assert.ok(!stillRuns(p), p);
-  const t = { title: 'Build what W-1 left undone: the export of the archive finishes', body: '## Done when\n- the export of the archive finishes' };
-  assert.ok(ownPart(t, 'the export of the archive finishes'));
-  assert.ok(!ownPart(t, 'the size report page'));
-  assert.ok(!ownPart({ title: 'Find and fix every fault on the desk', body: '' }, 'the findings page, the second reviewer\'s walk'));
 });
 
 // A look that needs the merge comes after it (live, 2026-12-22): two finished builds stood still for about an hour, each waiting in
@@ -224,9 +214,9 @@ test('a build with commits that names only "still runs" as left undone is merged
   assert.equal(s.prs.length, 1);
 });
 
-// Live, 2026-12-23: a result that says in its text that its own live step is not done closed at the merge and the work was lost.
-const NOT_LOADED = { result: 'The new code is in. The live load of the nightly job on the new code (arm timer, load, check, confirm) is not done; a merge never loads a job.' };
-test('a result whose text says a part of its own Done when is not done is merged, then goes on to that part', async () => {
+// Live, 2026-12-23: a result that said in its text that its own live step is not done closed at the merge and the work was lost. The part is now a leftOut entry of state own; the words decide nothing.
+const NOT_LOADED = { result: 'The new code is in. The live load of the nightly job on the new code (arm timer, load, check, confirm) is not done; a merge never loads a job.', leftOut: [{ part: 'the live load of the nightly job on the new code', state: 'own' }] };
+test('a part of state own is merged, then goes on to that part', async () => {
   const s = shipping([NOT_LOADED, NOT_LOADED, 'The nightly job now runs on the new code. Tests: job 3/3.']), { db } = s;
   db.upsertTicket({ id: 'L-1', source: 'local', body: '## Done when\n- The nightly job is loaded live on the new code, and the live load is checked', job: 'build', intent: 'open', repo: 'app' });
   const res = await s.go();
@@ -239,8 +229,8 @@ test('a result whose text says a part of its own Done when is not done is merged
   assert.match(s.told.at(-1), /Your change is merged/);
 });
 
-test('a result that names only a part of another ticket closes as today', async () => {
-  const s = shipping(['The new code is in. The report page of the other ticket is not done; it is filed as its own work.']);
+test('a result whose words say a part is not done closes when its list is empty', async () => {
+  const s = shipping([{ result: 'The new code is in. The report page of the other ticket is not done; it is filed as its own work.', leftOut: [] }]);
   assert.equal((await s.go()).state, 'done');
   assert.equal(s.starts, 1, 'no send-back');
 });
