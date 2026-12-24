@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { placeRun, seats, cellView, takeCell, burstCells, farLost, freeCell } from '../src/place.mjs';
-import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
+import { remoteOf, PLACE, DOWN } from '../adapters/agent/remote.mjs';
 import { farWorked } from '../adapters/agent/cells.mjs';
 import { CELL, WANT, noRoomHold } from '../src/burst.mjs';
 import { world } from './fixtures/railway-stand-in.mjs';
@@ -79,4 +79,19 @@ test('a refusal for another reason still affects only its own cell', () => {
   assert.equal(noRoomHold(db), null, 'no hold of every cell');
   assert.equal(burstCells(db).find(c => c.id === 'svc-1').state, 'dead');
   assert.equal(freeCell(db)?.id, 'svc-2', 'the other cell still takes a job');
+});
+
+test('the production host with no lane with room is full, not down: it holds runs for downSec and raises no engine:remote-down alarm', () => {
+  const { db } = world();
+  db.upsertTicket({ id: 'H1', source: 'test', job: 'build', repo: 'priv' });
+  assert.ok(db.startRun({ id: 'H1#1', ticket: 'H1', job: 'build', lane: 'x', owner: 'me' }));
+  const t0 = db.now();
+  for (let i = 0; i < 4; i++) {
+    db.kv(`${PLACE}H1#1`, 'remote');
+    db.now = () => t0 + i * 400_000;
+    assert.throws(() => { throw farLost(db, 'H1#1', notTaken(SAID), 300, 'H1'); }, /took no job/);
+  }
+  assert.equal(db.alarms().filter(a => a.key === 'engine:remote-down').length, 0, 'no alarm for a full host');
+  assert.equal(db.kv('remote:out'), null, 'a full host starts no outage count');
+  assert.ok(Number(db.kv(DOWN)) > 0, 'the host still takes no new run for a while');
 });
