@@ -1487,6 +1487,23 @@ test('a ticket that names the board database, its settings, the engine API or th
   }
 });
 
+// Live, 2026-12-24: 39 open tickets were held on the engine machine by a word that only describes the product.
+test('a ticket that only describes a sign-in, a route or what is stored may run on every machine', () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
+  const db = open(':memory:');
+  const t = body => ({ id: 'T-9', repo: 'r', job: 'build', body });
+  for (const body of ['No account is needed: the tool runs with a local model and no sign-in, and a check covers it.', 'Serve the page behind the login the site has.',
+    'An account whose login expired is used again after the next sign-in.', 'GET /api/tickets gives the planned date and its reason, with a test.',
+    'Keep in the board database, for each cause, when it was first raised.', 'From a clean account with no GitHub sign-in, open the app and reach the first screen.',
+    'Show the owner the last comment on the tracker ticket.']) {
+    assert.equal(signedInSeen(body) || engineSeen(body), false, body);
+    assert.equal(placeRun(db, t(body), { remote, total: 3 }), 'remote', body);
+    assert.equal(burstOk(db, t(body), remote), true, body);
+  }
+  for (const body of ['Reach every screen by clicks, signed in as the owner. Compare each with its sketch.', 'Open the page with OF_BROWSER_CDP.', "Fill the commands into the engine's settings."])
+    assert.equal(placeRun(db, t(body), { remote, total: 3 }), 'local', body);
+});
+
 test('a ticket that needs a Mac never takes a Linux cell and may go to the other Mac', () => {
   const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
   const db = open(':memory:');
