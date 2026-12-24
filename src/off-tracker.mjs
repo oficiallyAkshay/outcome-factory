@@ -42,7 +42,7 @@ export async function fileOffTracker(db, tracker, { prefix } = {}) {
       if (got === SKIPPED) { out.push({ from: t.id, error: 'refused' }); return null; }
       const { refused: _r, unmapped: _u, stage: _s, ...made } = got;
       db.tx(() => {
-        if (!db.ticket(made.id)) db.upsertTicket({ title: t.title, body: t.body, job: t.job ?? null, blockers: [], ...made, parent, line: t.line ?? null, source: name });
+        if (!db.ticket(made.id)) db.upsertTicket({ title: t.title, body: t.body, job: t.job ?? null, blockers: [], ...made, parent, line: t.line ?? null, source: name }, { by: 'engine' });
         db.setIntent(t.id, 'cancelled');
         db.addEntry({ ticket: t.id, kind: 'finding', key: `moved:${t.id}`, body: { text: `Filed in ${name} as ${made.id}. This copy on the engine's board is closed.`, by: 'engine' } });
       });

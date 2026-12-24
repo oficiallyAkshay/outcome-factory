@@ -215,7 +215,7 @@ export async function addLines(db, adapters, id, lines) {
   if (add.length) {
     const next = stampKeys(appendLines(t.body, add));
     if (adapters?.tracker?.updateBody) await adapters.tracker.updateBody(id, next);
-    db.upsertTicket({ id, source: t.source, body: next });
+    db.upsertTicket({ id, source: t.source, body: next }, { by: 'engine' });
   }
   return doneWhenDetail(db.ticket(id).body);
 }
