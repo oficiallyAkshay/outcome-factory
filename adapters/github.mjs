@@ -671,6 +671,9 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // Whether `ref` holds commit `sha` (it is that commit or comes after it), and the time a commit was made: the close step of page
     // work reads them (src/page-source.mjs).
     holds,
+    // One REST read by its path (the same pooled read as the others): `outcome-factory releases check --shipped`.
+    async read(path) { return json('api', path); },
+    async readText(path) { return gh('api', path, '-H', 'Accept: application/vnd.github.raw'); },
     async commitTime(sha) { return (await json('api', `${api}/commits/${sha}`))?.commit?.committer?.date ?? null; },
     // The paths a pull request changes: a watch's fix that changes a screen waits for the owner's look (src/steps.mjs).
     async files(number) {
