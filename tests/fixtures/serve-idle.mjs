@@ -29,6 +29,11 @@ import { runbooks, waits } from './replay-engine.mjs';
 // against a 28 to 50 ms loop); the bar leaves room for the noise of one loop, and a pass of the engine that builds the list again or
 // answers a read with another pass over every ticket costs several times more.
 const BUSY_MAX = Number(process.env.OF_REPLAY_BUSY_MAX ?? 60);
+// The fixed loop is quick and its time depends on how warm the machine's code cache is: on a CI runner it ran in 12.7 ms where the
+// Mac of the measurement ran 28 to 50 ms, so the same 0.79 CPU s of the engine read as 62 loops, over the bar of 60. A loop faster
+// than the one that set the bar earns no tighter bar: the loop is taken as at least CALIB_MIN_MS long.
+const CALIB_MIN_MS = 20;
+const loops = (cpuMs, calibMs) => cpuMs / Math.max(calibMs, CALIB_MIN_MS);
 const TICKS_MAX = 4; // the 10 s beat and the events of the window: 1 tick in each measured window
 const WINDOW_MS = 10_000;
 const DAY = 86_400_000;
@@ -218,7 +223,7 @@ async function replay(load, outcomes, jobs = 1, live = false) {
     child.send({ measure: WINDOW_MS });
     const { busy, cpuMs, calibMs, ticks, builds, writes } = await measured.finally(() => clearTimeout(tooBusy));
     const waiting = job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='waiting'`).get().n + job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='running'`).get().n - jobs;
-    return { busy, units: cpuMs / calibMs, cpuMs, calibMs, ticks, waiting, builds, steps, writes };
+    return { busy, units: loops(cpuMs, calibMs), cpuMs, calibMs, ticks, waiting, builds, steps, writes };
   } finally {
     clearTimeout(watchdog);
     for (const t of timers) { clearInterval(t); clearTimeout(t); }
@@ -296,7 +301,7 @@ function poller(base, cards) {
   return { stop: () => { clearInterval(t); agent.destroy(); }, reads: () => reads };
 }
 
-export { BUSY_MAX, TICKS_MAX, WINDOW_MS, DAY, LIVE_OUTCOMES, CARDS, headers, replay, report, page, poller };
+export { loops, BUSY_MAX, TICKS_MAX, WINDOW_MS, DAY, LIVE_OUTCOMES, CARDS, headers, replay, report, page, poller };
 
 // The engine child: replay starts this file again with the board's path.
 if (process.env.OF_REPLAY_ENGINE) await engine(process.env.OF_REPLAY_ENGINE);
