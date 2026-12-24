@@ -1,0 +1,1 @@
+Added one fixed list of the needs a step can have of a machine and the sheet a machine gives, with a check that a sheet and a need name something real. The runbook check now refuses a step that carries a `needs` field and a step that names a 1Password item in a vault outside `secretVaults`.

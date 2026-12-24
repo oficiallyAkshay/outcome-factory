@@ -17,6 +17,7 @@
 // 5. Once, the open outcomes that have a Done-when line with no session ticket are named in one question (unfiledPass): the engine
 //    no longer writes an outcome's first tickets, so each waits as "Not fully filed" until a session files them.
 import { board, holdReason, mayMove, isGate, settled, cancelled, repoLabels, NO_REPO, NO_REPO_TEXT, NOT_FILED, UNKNOWN_REPO } from './router.mjs';
+import { OPEN_RUN } from './stage.mjs';
 import { unservedLines } from './filing-check.mjs';
 import { modeOf, streamOf, withStream } from './lanes.mjs';
 import { raise, titleBody, settleUnneeded } from './questions.mjs';
@@ -254,11 +255,15 @@ function parkedRule(db, L, B, idx, adapters, rules, todo) {
 
 // A blocker that stopped and was not cancelled holds its waiter until the owner says: one question for each pair, never again for it.
 // A question whose blocker moved on before he answered (cancelled, reopened, done) needs no answer and is closed.
-const stuckOn = x => !!x && x.stage === 'stopped' && !cancelled(x);
+// Only a failure raises it: the blocker is stopped and its latest ended run failed. A blocker with no ended run, or whose run was
+// cancelled (paused, withdrawn, stopped by a person), is never asked about.
+export const latestEnded = (db, id) => db.runsOf(id).filter(r => !OPEN_RUN.includes(r.state)).sort((a, b) => (a.ended ?? 0) - (b.ended ?? 0)).at(-1) ?? null;
+export const failedBlocker = (db, id, x) => !!x && x.stage === 'stopped' && !cancelled(x) && latestEnded(db, id)?.state === 'failed';
 function blockerRule(db, idx, adapters, rules, todo) {
+  const stuckOn = (x, id) => failedBlocker(db, id, x);
   for (const t of idx.all) {
     if (!t.blockers?.length || !['new', 'ready'].includes(t.stage) || !open(t) || t.intent === 'held' || db.openQuestion(t.id)) continue;
-    const b = (t.blockers ?? []).find(id => stuckOn(idx.byId.get(id)) && !db.keyed(`unstick:${t.id}:`).some(e => e.key.endsWith(':blocker') && setOf(e) === id));
+    const b = (t.blockers ?? []).find(id => stuckOn(idx.byId.get(id), id) && !db.keyed(`unstick:${t.id}:`).some(e => e.key.endsWith(':blocker') && setOf(e) === id));
     if (!b) continue;
     const x = idx.byId.get(b);
     // A fix ticket the engine filed for a failed step that itself stopped holds nothing: the blocker comes off and the step runs again. No question.
@@ -271,8 +276,7 @@ function blockerRule(db, idx, adapters, rules, todo) {
       });
       continue;
     }
-    const run = db.runsOf(b).findLast(r => ['failed', 'cancelled'].includes(r.state));
-    const why = run?.state === 'failed' ? 'its last run failed' : 'its run was stopped';
+    const why = 'its last run failed';
     todo.push(() => put(db, t.id, 'blocker', b, {
       ...titleBody(`Drop the blocker ${b} "${x.title}", or keep waiting?`, `Drop the blocker ${b}, or keep waiting?`, `"${t.title}" waits on ${b} "${x.title}", which stopped: ${why}.`),
       choices: [{ label: UNBLOCK, description: `It no longer waits on ${b} and can start on the next tick.` }, { label: WAIT, description: `Nothing changes: it starts only when ${b} is done. Not asked again for ${b}.` }],

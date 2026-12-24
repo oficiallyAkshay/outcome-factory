@@ -75,6 +75,9 @@ most of the list's bytes. Without `closed`, the list is the same as before; a va
 ## Runs
 
 A run's `state` is `running`, `waiting`, `interrupted`, `cancelling`, `cancelled`, `superseded`, `done` or `failed`.
+A run that ended `cancelled` stores its cause in `withdrawn_by`: `heat`, `order`, `pause`, `restart`, `person`, `ended`, `renumbered`, `sign`, `blocker`, `outcome`, `waits`, `moved`, `fix`, `parked`, `settled`, or a hold code (`stage`, `tracker`, `intent`, `gate`, `tworepos`, `unknownrepo`, `nojob`, `norepo`, `unfiled`, `kids`, `billing`, `question`, `fixes`, `watch`). There is no `other`: a cancel that names none stores none, and `outcome-factory stops --no-cause` counts it. `person` always has an entry of kind `person` with the key `person:<run id>`.
+
+`POST /api/runs/:id/cancel` takes an optional body `{ "cause": "pause" | "restart" | "order" | "heat" }`. With a cause the run ends withdrawn under it and its ticket is ready again, with no stop. Without one, a caller that is not a build session cancels as a person: the cause `person` is stored with its action entry, and the ticket stops as before. Any other `cause` answers `400`, and so does a build session that gives none. A second cancel of one run is the same `200` and keeps the first cause; a run that already ended `done` or `failed` answers `409`.
 A run's worktree is removed whenever the run ends; its ticket branch (`of/<ticket>` by default) stays while its pull request is open,
 and the next run of the ticket pushes to the same branch, so it updates the same pull request.
 

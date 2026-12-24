@@ -26,7 +26,7 @@ import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneS
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleUnneeded } from './questions.mjs';
-import { tracked, doneWhenDetail } from './stage.mjs';
+import { tracked, doneWhenDetail, CANCEL_CAUSES } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { typedView, withEngine } from './proof-typed.mjs';
 import { proveLines, stateOf } from './proof-watch.mjs';
@@ -716,11 +716,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       if (!r) throw httpError(404, 'no run');
       json(res, 200, r);
     } },
-    { method: 'POST', path: '/api/runs/:id/cancel', handler: ({ params, res }) => {
+    // Body { "cause": "pause" | "restart" | "order" | "heat" } (optional): the run ends withdrawn under it, with no stop. A caller that is a build
+    // session must give one (400 otherwise); any other caller with none is a person, and `person` is stored with the action as an entry.
+    { method: 'POST', path: '/api/runs/:id/cancel', handler: async ({ req, params, res }) => {
       const run = db.run(params.id);
       if (!run) throw httpError(404, 'no run');
+      const sent = await body(req), cause = sent.cause ?? null;
+      if (cause !== null && !CANCEL_CAUSES.includes(cause)) throw httpError(400, `cause must be one of ${CANCEL_CAUSES.join(', ')}`);
+      const session = await caller(req).catch(() => null);
+      if (session && cause === null) throw httpError(400, `a build session's cancel names its cause: one of ${CANCEL_CAUSES.join(', ')}`);
       if (!['running', 'waiting', 'interrupted', 'cancelling', 'cancelled'].includes(run.state)) throw httpError(409, `run is ${run.state}`, { details: { state: run.state } });
-      db.addEvent({ key: `cancel:${run.id}`, source: 'ui', type: 'cancel', ticket: run.ticket, payload: { run: run.id } });
+      db.addEvent({ key: `cancel:${run.id}`, source: 'ui', type: 'cancel', ticket: run.ticket, payload: { run: run.id, cause, person: cause === null } });
       json(res, 200, record(run.id));
     } },
     // Settings > Statuses: each status of the connected tracker with what it means, the status each write moves a ticket to,
