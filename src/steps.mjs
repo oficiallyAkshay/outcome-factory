@@ -105,6 +105,8 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
 }
 
 const REPORT_ROOM = 30_000; // characters of the children's reports a review reads, in all
+// A held-merge alarm raised before the repair ticket of a red main was filed: the wait is on the card now, so the alarm goes.
+const clearHeldAlarm = (db, ticket) => { if (db.alarms(ticket.id).some(a => a.key === `merge-stuck:${ticket.id}` && a.cause === 'merge-stuck:held')) db.clearAlarm(`merge-stuck:${ticket.id}`); };
 const REARM_TRIES = 3, MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60, MERGE_SOON_MS = 60_000;
 const CANCEL_RERUNS = 3; // reruns of one cancelled run before its cancelled checks count as failed
 
@@ -396,7 +398,7 @@ export function builtins(adapters, rules = {}) {
         if (!isRepair(ticket)) {
           await adapters.lookMain?.(hub(ticket, run));
           const red = redWhy(db, hub(ticket, run).slug);
-          if (red) { ctx.said = { pr: n, on: 'main', why: red }; ctx.soon = TURN_LOOK_MS; return false; }
+          if (red) { if (/the repair ticket is /.test(red)) clearHeldAlarm(db, ticket); ctx.said = { pr: n, on: 'main', why: red }; ctx.soon = TURN_LOOK_MS; return false; }
         }
         const done = db.alarm({ key: `behind:${run}` });
         if (done > (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) {
@@ -435,7 +437,7 @@ export function builtins(adapters, rules = {}) {
         if (red) { why = red; repairFiled = /the repair ticket is /.test(red); ctx.said = { ...ctx.said, why: red }; }
       }
       // An alarm raised before the repair ticket was filed stays up otherwise: the wait is on the card now, so the alarm goes.
-      if (repairFiled && db.alarms(ticket.id).some(a => a.key === `merge-stuck:${ticket.id}` && a.cause === 'merge-stuck:held')) db.clearAlarm(`merge-stuck:${ticket.id}`);
+      if (repairFiled) clearHeldAlarm(db, ticket);
       if (!repairFiled && past(`held:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}`, cause: 'held' });
       return false;
     }),

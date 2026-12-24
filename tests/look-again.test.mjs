@@ -3,6 +3,7 @@
 // and nine minutes later that ticket did the same. Each pass took a slot and an agent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { runJob } from '../src/runner.mjs';
@@ -121,6 +122,21 @@ test('the RESULT line takes the look, and the prompt says when to use it', () =>
   assert.equal(r.waitsFor, LOOK);
   assert.equal(r.lookIn, 120);
   assert.match(CONTRACT, /When the only part left is that something still runs .*"waitsFor": "look-again", "lookIn": the minutes until the next look, and "watches"/);
+});
+
+test('the typed thing a look watches, and the background mark, come through the RESULT line', () => {
+  const r = parseResult('RESULT: {"status":"waiting","result":"needs the release","waitsFor":"look-again","lookIn":60,"background":true,"watches":{"type":"release","tool":"outcome-factory"}}');
+  assert.deepEqual(r.watches, { type: 'release', tool: 'outcome-factory' });
+  assert.equal(r.background, true);
+});
+
+test('every field the agent adapter reads from a result that is not done is in the schema, so none is dropped', () => {
+  const src = readFileSync(new URL('../adapters/agent/cli.mjs', import.meta.url), 'utf8');
+  const line = src.split('\n').find(l => l.includes('new Error(`agent ${r.status}: ${r.result}`)'));
+  const read = new Set([...line.matchAll(/\br\.(\w+)/g)].map(m => m[1]));
+  const known = JSON.parse(readFileSync(new URL('../schemas/result.json', import.meta.url), 'utf8')).properties;
+  assert.ok(read.has('watches'));
+  assert.deepEqual([...read].filter(k => !(k in known)), []);
 });
 
 // A ticket the engine filed from a part left undone: its title and Done when are that part.
@@ -287,4 +303,15 @@ test('a wait for time with no reason, a time past or a time more than a day away
     assert.match(s.told[1], why, name);
     assert.match(s.held()?.output.failure?.error ?? '', /names no typed thing it watches/, name);
   }
+});
+
+test('a redo of the run gives the look-again send-back once more, so the redo\'s own bare look is sent back, not failed', async () => {
+  const bare = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs', watches: 'the export job' } }); };
+  const redone = () => { db.addEntry({ ticket: 'W-1', kind: 'instruction', key: `redo:${db.runsOf('W-1')[0].id}:build/merged:1`, body: { text: "The pull request's checks failed." } }); return bare(); };
+  const good = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs', watches: { type: 'process', pid: process.pid } } }); };
+  const s = world([bare, redone, good]), { db } = s;
+  await s.turn();
+  assert.equal(s.starts['W-1'], 3, 'the redo\'s bare look was sent back again');
+  assert.ok(!s.held()?.output.failure, 'the run did not stop');
+  assert.ok(s.held()?.output.until, 'the look is set');
 });
