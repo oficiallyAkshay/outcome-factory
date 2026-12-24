@@ -168,7 +168,7 @@ test('the stream pushes each committed change, entries included, and nothing tha
   const before = reads;
   await new Promise(r => setTimeout(r, 1200));
   assert.equal(reads, before, 'an idle stream reads nothing');
-  srv.close();
+  srv.closeAllConnections(); srv.close();
 });
 
 test('a heartbeat that only renews the claim is no change for the stream; a takeover is one', () => {
@@ -214,7 +214,9 @@ test('reading a note runs beside the tick, not inside it', async () => {
   const c = createController(db, { adapters: { agent: { interpret } }, runbooks: {} });
   db.upsertTicket(T('A-1'));
   db.addEvent({ key: 'n1', source: 'chat', type: 'note', ticket: 'A-1', payload: { text: 'how is it going?' } });
-  const ticked = await Promise.race([c.tick().then(() => 'ticked'), new Promise(r => setTimeout(() => r('stuck'), 500))]);
+  let guardTimer;
+  const ticked = await Promise.race([c.tick().then(() => 'ticked'), new Promise(r => { guardTimer = setTimeout(() => r('stuck'), 500); })]);
+  clearTimeout(guardTimer);
   assert.equal(ticked, 'ticked', 'the tick does not wait for the agent');
   await c.tick();
   assert.equal(db.pendingEvents().length, 1, 'the note is handled once it is read, and read only once');
@@ -277,7 +279,7 @@ test('a stream that reconnects with Last-Event-ID gets every change it missed, s
   const reset = await readIds(`${base}/api/stream?since=999999`, {}, null, s => s.some(e => e.event === 'reset'));
   assert.equal(reset[0].event, 'reset');
   assert.equal((await fetch(`${base}/api/stream?since=x`)).status, 400);
-  srv.close();
+  srv.closeAllConnections(); srv.close();
 });
 
 test('an event that fails once is tried again after a back-off, and recorded and parked only after five tries', async () => {
