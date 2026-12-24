@@ -3,7 +3,8 @@
 
 // An engine fault leaves one visible reason: an alarm keyed engine:<what> that the stream, status and doctor read. The next
 // success of the same thing clears it. A database too broken to take the alarm leaves the log line only.
-export function fault(db, what, e) { try { db.alarm({ key: `engine:${what}`, text: `${what}: ${e?.message ?? e}` }); } catch {} }
+// `cause` is the short reason code when the fault has one; the fault itself says whether it is a short one (a wait).
+export function fault(db, what, e, cause) { try { db.alarm({ key: `engine:${what}`, text: `${what}: ${e?.message ?? e}`, error: e instanceof Error || typeof e?.message === 'string' ? e : null, ...(cause && { cause }) }); } catch {} }
 // A fault of a thing read over the network (GitHub): one failed read is not an alarm, since the next read mostly works and the
 // alarm would recover by itself (engine:github-poll recovered 3 times in a day). The alarm is raised at the FAIL_STREAK-th
 // failure in a row; a success (healed) starts the count again.
