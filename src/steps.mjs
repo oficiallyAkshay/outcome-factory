@@ -4,7 +4,7 @@ import { oldHistoryLine } from './roots.mjs';
 import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { takenOut, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
+import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
 import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { recordFault } from './fault-record.mjs';
@@ -147,7 +147,8 @@ export function builtins(adapters, rules = {}) {
     // The same holds when the agent itself says it changed nothing after the lines were taken out: that check comes first.
     'github.push': async ({ db, run, ticket, outputs, step }) => {
       const none = () => {
-        if (db && takenOut(db, ticket.id)) throw Object.assign(new Error('the change was taken out: the owner had the outbound screen take out its stopped lines, and no change is left. Main does not hold the work, so the ticket is not done.'), { kind: 'fatal', class: 'owner' });
+        const back = db && takenOutBack(db, ticket.id);
+        if (back) throw back;
         return NO_CHANGE;
       };
       if (noPr(outputs)) return none();

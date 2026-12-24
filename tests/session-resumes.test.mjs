@@ -36,7 +36,8 @@ function rig(extra = {}) {
   const go = runId => agent.run({ db, run: runId, step: { id: 'build' }, index: 'i.md', ticket, outputs: {} });
   const fail = () => plan.push('plain-fail');
   const saved = (run, n = 1) => db.addEntry({ ticket: 'T-1', kind: 'saved', key: `saved:${run}:${n}`, body: { run, cause: 'withdrawn:order', head: null, files: [], leftOut: [], kept: null, commits: [], machine: hostname(), minutes: 2, tokens: 5, whole: true } });
-  return { db, calls, plan, go, saved, fail };
+  const goStep = (runId, id) => agent.run({ db, run: runId, step: { id }, index: 'i.md', ticket, outputs: {} });
+  return { db, calls, plan, go, goStep, saved, fail };
 }
 
 test('the init line of the stream gives its session id to a watcher', () => {
@@ -138,4 +139,26 @@ test('stops --cold counts a saved session left unused with no reason, not one co
   r.db.raw.prepare('DELETE FROM entries WHERE key=?').run('resumed:r2:2');
   put(3, { how: 'session', session: 'S-1' });
   assert.equal(savedStarts(r.db)[0].how, 'session');
+});
+
+test('a start whose step is not the cut step records why it did not continue the stopped run\'s session, so the count is not cold', async () => {
+  const r = rig();
+  r.plan.push('S-1');
+  await assert.rejects(r.go('r1'), /killed/);
+  r.saved('r1');
+  await r.goStep('r2', 'review');
+  const e = r.db.entries('T-1', 'resumed').at(-1).body;
+  assert.equal(e.how, 'handover');
+  assert.match(e.why, /step build, not this step/);
+  assert.equal(savedStarts(r.db)[0].how, 'handover');
+});
+
+test('a start whose rebase rewrote the saved commits and dropped one main already holds still holds the saved work', async () => {
+  const { resumeStart } = await import('../adapters/agent/resume.mjs');
+  const r = rig();
+  r.saved('r1');
+  const saved = { key: 'saved:r1:1', at: 1, run: 'r1', head: 'c2', commits: ['c1', 'c2', 'c3'], files: [] };
+  const wt = { open: async () => '/x', resumed: () => ({ head: 'n3', rewritten: { from: ['c1', 'c2', 'c3'], to: ['n1', 'n3'] }, brought: [], conflicts: [] }), ancestor: async () => false };
+  const out = await resumeStart({ db: r.db, wt, run: 'r2', ticket, saved, copy: () => {} });
+  assert.equal(out.entry.body.holds, true);
 });
