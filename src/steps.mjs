@@ -392,6 +392,12 @@ export function builtins(adapters, rules = {}) {
         // One pull request of the repository has the turn to be brought up to date: the others wait for it (src/merge-turn.mjs).
         const turn = mergeTurn(db, run, ticket);
         if (!turn.mine) { ctx.said = { pr: n, on: 'turn', ahead: turn.ahead }; ctx.soon = TURN_LOOK_MS; return false; }
+        // A red main merges nothing, so an update would start a macOS job for a pull request that cannot merge. It waits; the repair is no exception.
+        if (!isRepair(ticket)) {
+          await adapters.lookMain?.(hub(ticket, run));
+          const red = redWhy(db, hub(ticket, run).slug);
+          if (red) { ctx.said = { pr: n, on: 'main', why: red }; ctx.soon = TURN_LOOK_MS; return false; }
+        }
         const done = db.alarm({ key: `behind:${run}` });
         if (done > (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) {
           const text = `pull request ${n} keeps falling behind its base: other merges keep moving it, and it is brought up to date each time`;
@@ -421,12 +427,14 @@ export function builtins(adapters, rules = {}) {
         catch (e) { if (e.kind === 'transient' || e.noRebase) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
       }
       // A merge held by a red main says so: since when, and the repair ticket. The engine looks at main once when none is known (src/main-red.mjs).
+      // A red main with an open repair ticket is already on the board: the wait is said on the card, not as an alarm.
+      let repairFiled = false;
       if (Object.values(outputs).includes(MERGE_LATER) && !isRepair(ticket)) {
         await adapters.lookMain?.(hub(ticket, run));
         const red = redWhy(db, hub(ticket, run).slug);
-        if (red) { why = red; ctx.said = { ...ctx.said, why: red }; }
+        if (red) { why = red; repairFiled = /the repair ticket is /.test(red); ctx.said = { ...ctx.said, why: red }; }
       }
-      if (past(`held:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}`, cause: 'held' });
+      if (!repairFiled && past(`held:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}`, cause: 'held' });
       return false;
     }),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {

@@ -5,6 +5,7 @@ outcome-factory stops --repeats [--hours <n>] [--config <file>]
 outcome-factory stops --hours <n> --unsaved [--config <file>]
 outcome-factory stops --no-cause [--hours <n>] [--config <file>]
 outcome-factory stops --canceled [--hours <n>] [--config <file>]
+outcome-factory stops --moot-waits [--config <file>]
 ```
 
 `stops --repeats` prints one number: how often a ticket started its job again with nothing changed since its last run ended. The goal is 0. It reads the database and changes nothing. `--hours` is the window (default 24).
@@ -82,6 +83,25 @@ A database it cannot read prints no number and exits 1.
 | Cancelled run with no cause, ticket not parked | Each run that ended cancelled with no cause and has no `park:<run>` entry. |
 | Stop with another cause | Each `stopped` stage entry whose cause is not `person`, a listed close or `failed`. |
 | Rule not yet seen | 1 until one ticket stop has been recorded with its cause. |
+
+## stops --moot-waits
+
+`stops --moot-waits` prints one number: how many waits cannot be trusted to end. The goal is 0. It reads the database and changes nothing.
+
+Each waiting step names its thing, typed: a `ticket`, a `question` (ticket and round of an open question that the card shows), a `pull-request` (repository and number), a `release`, a `process` (machine, and process id with start time, or job id), a `repository` or a `time`. A wait on a question, a failure, a merge or a retry also names its repository. Words stay as the reason shown and are never the thing. A wait written before this rule gets its thing from its `until` when the engine starts; one that has none runs its step once.
+
+A build that ends with `"waitsFor":"look-again"` also gives `"watches"`: a ticket, pull request, release or process (a job started in the background is a process). A look with no typed thing goes back once with the field to give, then fails as a wrong shape. A thing that has already ended is refused, and the agent gets its state and where its result is.
+
+While a run waits, the engine reads its thing. It reads a ticket, a question and a process on every tick. It reads a repository, a pull request and a release at most once an hour. A thing that is gone ends the wait at once: the work is saved, and the step goes on with an instruction that says what ended and how. When the repository is gone, the run ends and one question names the repository. A read that fails is not `gone`: the wait stays and the engine reads again. A thing found gone twice acts once.
+
+The number adds four parts:
+
+| Part | Adds |
+| --- | --- |
+| No typed thing | Each waiting run that names no typed thing. |
+| Gone | Each waiting run whose thing has been closed, ended or gone for more than 1 hour. |
+| Not read | Each waiting run whose thing has had no successful read in the last 2 hours (a `time` is never read). |
+| Check idle | 1 when the engine's check of waits did not run in the last 2 hours. The check records each run, also when nothing waits. |
 
 ## Where a cause comes from
 
