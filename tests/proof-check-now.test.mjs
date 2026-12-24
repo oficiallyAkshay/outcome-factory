@@ -16,10 +16,10 @@ import { typedProof } from './fixtures/proof.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 22, 15);
 const LINES = '## Done when\n- Posts have 3 reads [reads]\n- Errors stay at 0 [errors]\n- Free disk stays over 10 percent [disk]\n- Ship the editor';
-const READS = typedProof({ target: { comparison: '>=', number: 3, unit: 'count' }, source: { type: 'web-page', url: 'https://desk.example/api/reads', read: 'the reads' } });
-const ERRORS = typedProof({ target: { comparison: '<=', number: 0, unit: 'count' }, source: { type: 'web-page', url: 'https://desk.example/errors', read: 'the error count' } });
+const READS = typedProof({ target: { comparison: '>=', number: 3, unit: 'count' }, source: { type: 'judged-text', text: 'the desk reads page', question: 'How many reads?' } });
+const ERRORS = typedProof({ target: { comparison: '<=', number: 0, unit: 'count' }, source: { type: 'judged-text', text: 'the desk errors page', question: 'How many errors?' } });
 const DISK = typedProof({ target: { comparison: '>=', number: 10, unit: 'percent' }, trigger: { type: 'clock', every: 5, unit: 'minutes' },
-  source: { type: 'command', command: 'printf 42', read: 'the free disk percent' }, readOn: 'engine Mac' });
+  source: { type: 'command', command: 'printf 42', read: 'the free disk percent', select: 'number' }, readOn: 'engine Mac' });
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
 
 async function world({ slots = 2, mode = 'live', answer = () => ({ checkIns: [] }), enginePaused = false, fail = null } = {}) {
