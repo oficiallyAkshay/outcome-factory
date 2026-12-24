@@ -504,8 +504,10 @@ export function createController(db, cfg) {
     if (!noCell.has(r.id)) { noCell.add(r.id); log(`${r.id} waits for a free local cell: ${used} of ${limit} in use`); }
     // The board says why it waits: a ticket marked for this Mac waits for a local slot, and with none set, that there are none.
     const t = db.ticket(r.ticket), marked = db.kv(`${HERE}${r.ticket}`) !== null || engineBound(t?.body) || macSeen(t?.body);
-    if (marked || limit === 0) {
-      const text = `${r.ticket} waits for a local slot${marked ? ': it must run on this Mac' : ''}${limit === 0 ? ', and no local slot is set (0 of 0)' : `, and ${used} of ${limit} are in use`}.`;
+    // Only a wait that cannot end is an alarm: with no local slot set (limit 0) nothing frees one. A wait behind busy slots is a queue
+    // that ends when a run finishes, so it is logged above and shown on the board, never raised (it raised and cleared 11 times a day).
+    if (limit === 0) {
+      const text = `${r.ticket} waits for a local slot${marked ? ': it must run on this Mac' : ''}, and no local slot is set (0 of 0).`;
       if (db.alarms().find(a => a.key === `nolocal:${r.id}`)?.text !== text) db.alarm({ key: `nolocal:${r.id}`, ticket: r.ticket, text });
     }
     return false;
