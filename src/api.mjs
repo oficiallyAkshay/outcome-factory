@@ -1,5 +1,5 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
-import { pageOf, rangeOf, typeOfPage } from './pages.mjs';
+import { pageOf, pageUrl, rangeOf, typeOfPage } from './pages.mjs';
 import * as phone from './phone.mjs';
 import * as push from './push.mjs';
 import { ownerAlarms } from './owner-alerts.mjs';
@@ -690,7 +690,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       json(res, 200, { pr: n, url: p?.url ?? null, state: p?.state ? String(p.state).toLowerCase() : null, merge: p?.mergeStateStatus ?? null, checks, ci: !checks.length ? 'none' : failed ? 'fail' : running ? 'pending' : 'pass' });
     } },
     // The questions, each with its readable wording laid over the entry (question_views): state open, answered or all.
-    { method: 'GET', path: '/api/questions', handler: ({ url, res }) => {
+    { method: 'GET', path: '/api/questions', handler: ({ url, req, res }) => {
+      const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
       const { limit, offset } = page(url, 100);
       const state = url.searchParams.get('state') ?? 'all';
       if (!['open', 'answered', 'all'].includes(state)) throw httpError(400, 'state must be open, answered or all');
@@ -701,7 +702,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         WHERE q.kind='question'${state === 'open' ? ` AND a.key IS NULL AND q.ticket IN (${openIds.map(() => '?').join(',') || "''"}) AND q.round = (SELECT max(round) FROM entries WHERE ticket=q.ticket AND kind='question')` : state === 'answered' ? ' AND a.key IS NOT NULL' : ''}${ticket ? ' AND q.ticket=?' : ''}`;
       const args = [...(state === 'open' ? openIds : []), ...(ticket ? [ticket] : [])];
       const rows = db.raw.prepare(`SELECT q.ticket, q.round, q.body, q.at, a.body abody, a.at aat ${from} ORDER BY q.at, q.rowid LIMIT ? OFFSET ?`).all(...args, limit, offset)
-        .map(r => ({ ticket: r.ticket, round: r.round, ...(b => (b.attachments ? { ...b, attachments: withReplaced(db, r.ticket, b.attachments) } : b))(JSON.parse(r.body)), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, holds: holdsOf(db, r.ticket, r.round, { live: r.abody == null }), answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
+        .map(r => ({ ticket: r.ticket, round: r.round, ...(b => { const o = b.attachments ? { ...b, attachments: withReplaced(db, r.ticket, b.attachments) } : b; return o.page?.id ? { ...o, page: { ...o.page, url: pageUrl(o.page, port) } } : o; })(JSON.parse(r.body)), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, holds: holdsOf(db, r.ticket, r.round, { live: r.abody == null }), answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
       json(res, 200, rows, { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n });
     } },
     // Write an open, unanswered question again in plain words, in place: { round, text, choices: [{ label, description? }] }, the same count
@@ -747,7 +748,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const q = db.entries(params.ticket, 'question').find(e => String(e.round) === params.round)?.body;
       if (!q?.page?.id) throw httpError(404, 'no page');
       const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
-      json(res, 200, { title: q.page.title, entry: q.page.entry, files: q.page.count, bytes: q.page.bytes, url: `http://${q.page.id}.page.localhost${port ? `:${port}` : ''}/${q.page.entry.split('/').map(encodeURIComponent).join('/')}` });
+      json(res, 200, { title: q.page.title, entry: q.page.entry, files: q.page.count, bytes: q.page.bytes, url: pageUrl(q.page, port) });
     } },
     // A preview of the question's site at its commit. POST starts it (a second start gives the running one), GET reads its state
     // (starting, ready with its address, failed with the last lines of its output), DELETE stops it and removes its worktree.
