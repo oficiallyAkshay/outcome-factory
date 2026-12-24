@@ -63,6 +63,9 @@ test('one run per outcome reads every due proof, gives one check-in for each, an
   w.clock.now = T0 + 2 * HOUR;
   await w.pass();
   assert.equal(checks(w.db).length, 2, 'the next clock starts the next check');
+  assert.equal(w.calls.length, 1, 'a judged proof with no named evidence is read at most once a day: this tick starts no agent');
+  w.clock.now = T0 + 26 * HOUR;
+  await w.pass();
   assert.equal(w.calls[1].outputs.due.proofs[0].method, 'GET line 1', 'the last good method goes to the next check');
 });
 
