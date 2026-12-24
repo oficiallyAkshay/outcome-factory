@@ -12,7 +12,7 @@ import { join, dirname } from 'node:path';
 import { homedir, hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { budgetPass } from './actions-budget.mjs';
-import { slotOrder, markSlotWait, SLOT_WAIT, schedule, hereFirst, workingRuns, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
+import { slotOrder, markSlotWait, SLOT_WAIT, schedule, hereFirst, workingRuns, inMode as modeLayout, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
 import { PLACE, HERE, STAYS, repoMarkOf, releaseRepoMarks } from '../adapters/agent/remote.mjs';
@@ -598,17 +598,44 @@ export function createController(db, cfg) {
     // only on its own machine, below.
     const far = adapters.agent?.remoteSlots ?? null;
     const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farWas, caps: caps(), longestOf: t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs) });
-    const order = ideal(db, { ...cooled(inMode('live')), seat }).map(p => p.ticket.id), keep = new Set(order);
+    const fresh = idealPlan(db, { ...cooled(inMode('live')), seat }), order = fresh.picks.map(p => p.ticket.id), keep = new Set(order);
     const checking = checkingRuns(db);
     const moves = mover();
     // A run that no plan stops: one with a pull request that finishes, an outcome's side work, or one whose agent work is over.
     const stays = (r, t) => checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null)
       || (moves(r) && (db.pr(r.id) !== null || r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || r.job === PROOF_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids') || agentDone(db, r)));
+    // A change of order stops a run only for an Urgent ticket that the start plan cannot seat (no free cell of any kind it may take)
+    // and that may take this run's cell: a local cell goes to any ticket, a cell of the other machine to one that may run there. Each
+    // such ticket stops one run, the lowest ranked first. Any other run the order drops finishes, and the new order applies to the
+    // next free cell (live, 2026-12-24: one job stopped three times in two minutes with 2 of 3 local cells in use and Railway free).
+    // A lane that is no longer live (off, or no slot) stops its builds at once: that is a setting, not a change of order.
+    const live = inMode('live'), liveBoard = board(db, live), offLane = t => { const id = liveBoard.route(t), l = [...live.lanes, ...live.pools].find(x => x.id === id); return !l || !(l.slots > 0); };
+    const needs = [];
+    {
+      const running0 = new Set(db.runsIn('running', 'interrupted').map(r => r.ticket));
+      const longest = t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs), total = layoutOf(lanes, slots, pools).total;
+      const starts = new Set(schedule(db, { ...heated(layoutOf(lanes, slots, pools)), seat: seats(db, { remote: far, total, held: farWas, caps: caps(), longestOf: longest }), extra: burstExtra() }).map(p => p.ticket.id));
+      const mayFar = seats(db, { remote: far, total, held: farWas, caps: caps(), longestOf: longest }).far;
+      for (const p of fresh.picks) if (fresh.urgent.has(p.ticket.id) && !running0.has(p.ticket.id) && !starts.has(p.ticket.id)) needs.push({ far: mayFar(p.ticket) });
+    }
+    needs.splice(0, db.runsIn('cancelling').length); // a run already stopping frees its cell for one of them
+    const rankOfRun = r => { const p = db.ticket(r.ticket)?.priority ?? 0; return p === 0 ? 5 : p; };
+    const orderStops = new Set();
+    if (needs.length) {
+      const remoteIds = new Set(cells(db).remote.map(x => x.id)), localIds = new Set(cells(db).local.map(x => x.id));
+      const low = db.runsIn('running', 'interrupted').filter(r => { const t = db.ticket(r.ticket); return t && !keep.has(t.id) && !stays(r, t) && (localIds.has(r.id) || remoteIds.has(r.id)); })
+        .sort((a, b) => rankOfRun(b) - rankOfRun(a) || b.started - a.started || (a.id < b.id ? 1 : -1));
+      for (const n of needs) {
+        const i = low.findIndex(r => localIds.has(r.id) || n.far);
+        if (i >= 0) orderStops.add(low.splice(i, 1)[0].id);
+      }
+    }
     for (const r of db.runsIn('running', 'interrupted')) {
       const t = db.ticket(r.ticket);
       if (!t || keep.has(t.id) || stays(r, t)) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       const hold = byTracker ? null : holdReason(db, { ...t, stage: 'ready' });
+      if (!byTracker && !hold && !orderStops.has(r.id) && !offLane(t)) continue;
       const by = byTracker ? null : hold?.code === 'signed' ? 'sign' : hold?.code === 'blocked' ? (hold.outcome ? 'outcome' : 'blocker') : hold ? hold.code : 'order';
       // The reason and its cause are fields of the run, written with the move, so a crash cannot leave one without the other.
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? { by: trackerCause(db, r, t.intent) } : { reason: 'withdrawn', by })) continue;
