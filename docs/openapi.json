@@ -1632,6 +1632,25 @@
         }
       }
     },
+    "/api/tickets/{id}/lines/{line}/met": {
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The outcome id." },
+        { "name": "line", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The Done-when line: its number from 1, or its key." }
+      ],
+      "post": {
+        "summary": "The owner marks one open line met by hand, with a reason. The line is stored met as a waived line (settled: kind waived, with by, at and reason); its proof, target, hold and source do not change. A build session, or any by but owner, is refused.",
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["by", "reason"], "properties": { "by": { "const": "owner" }, "reason": { "type": "string", "description": "Why the owner marks the line met." } } } } } },
+        "responses": {
+          "200": { "description": "The line is met: its number, state met and its settled record.", "content": { "application/json": { "schema": { "type": "object", "required": ["line", "state", "settled"], "properties": { "line": { "type": "integer" }, "state": { "const": "met" }, "settled": { "type": "object" } } } } } },
+          "400": { "description": "code no_reason: no reason given.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "code owner_only: the caller is a build session, or by is not owner.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such ticket or Done-when line.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The line is already met, or its outcome is closed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/tickets/{id}/line": {
       "put": {
         "summary": "Set the Done-when line (from 1) of its outcome that a ticket serves, or clear it with null. Any source's ticket: the field is the engine's, and a tracker pull never clears it.",
