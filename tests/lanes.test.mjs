@@ -197,10 +197,10 @@ test('work placed ahead takes the slot of a build that has begun, which runs aga
   db.upsertTicket(T('peer', 'x', { outcome: 'b' }));
   await ctl.tick();
   assert.equal(db.runs()[0].state, 'running', 'equal work arriving never stops a running build');
-  db.upsertTicket(T('high', 'x', { outcome: 'a' }));
+  db.upsertTicket(T('high', 'x', { outcome: 'a', priority: 1 }));
   db.placeOutcome('a', { order: 0 });
   await ctl.tick();
-  assert.equal(db.run(db.runs().find(r => r.ticket === 'low').id).state, 'cancelling', 'work placed ahead stops a build that has begun');
+  assert.equal(db.run(db.runs().find(r => r.ticket === 'low').id).state, 'cancelling', 'Urgent work placed ahead stops a build that has begun');
   for (const f of Object.values(rel)) f();
   await ctl.settle();
   for (let i = 0; i < 20 && ['high', 'low'].some(t => db.ticket(t).stage !== 'done'); i++) { await ctl.tick(); await new Promise(r => setTimeout(r, 10)); for (const f of Object.values(rel)) f(); await ctl.settle(); }
@@ -211,7 +211,7 @@ test('work placed ahead takes the slot of a build that has begun, which runs aga
 test('a claim that has begun no step is released when other work ranks ahead of it', async () => {
   const db = open(':memory:', { now: clock() });
   db.upsertTicket(T('low', 'x', { outcome: 'b' }));
-  db.upsertTicket(T('high', 'x', { outcome: 'a' }));
+  db.upsertTicket(T('high', 'x', { outcome: 'a', priority: 1 }));
   db.placeOutcome('a', { order: 0 });
   db.startRun({ id: 'low#1', ticket: 'low', job: 'build', lane: 'x', ttl: 60_000, owner: 'other' }); // claimed, no step written yet
   const ctl = createController(db, { lanes: [lane('x', 'live', { slots: 1 })], slots: 1, runbooks, code });
