@@ -77,3 +77,10 @@ test('a call inside 30 minutes prints the stored number and reads nothing; a lat
 test('"repaired" counts 0, as "did not repeat" does', async () => {
   assert.equal(await count({ notes: note({ failed: A, culprit: 'repaired' }) }), 0);
 });
+
+test('a failed commit whose own gate run was run again and no longer failed counts 0, with no answer', async () => {
+  const st = stored({ ok: [], ko: [{ id: 2, display_title: `culprit of ${A}`, created_at: at(4 * H) }], red: [{ head_sha: A, created_at: at(5 * H), conclusion: 'success' }] });
+  st.s.red = [{ head_sha: A, created_at: at(5 * H) }];
+  const read = async p => (p.includes('head_sha=') ? { workflow_runs: [{ head_sha: A, created_at: at(5 * H), conclusion: 'success' }] } : st.read(p));
+  assert.equal(await countCulprits(read, NOW), 0);
+});
