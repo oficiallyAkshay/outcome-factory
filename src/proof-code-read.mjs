@@ -42,12 +42,14 @@ export const CODE_TIMEOUT = 60_000;
 // A command source that names `outcome-factory` (or `of`) runs this engine's own copy, not the first one on the shell's PATH: an older
 // copy there does not know a newer option and ends with a parse error. The shims sit first on the PATH of the command.
 const OWN_BIN = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
+// The folder can outlive its files (the system sweeps old temporary files): a missing shim means the older copy on the PATH answers.
+const NAMES = ['outcome-factory', 'of'];
 let shims;
 export function ownCommandDir() {
-  if (shims && existsSync(shims)) return shims;
+  if (shims && NAMES.every(n => existsSync(join(shims, n)))) return shims;
   shims = mkdtempSync(join(tmpdir(), 'of-own-'));
   const q = s => `'${s.replace(/'/g, `'\\''`)}'`;
-  for (const name of ['outcome-factory', 'of']) writeFileSync(join(shims, name), `#!/bin/sh\nexec ${q(process.execPath)} ${q(OWN_BIN)} "$@"\n`, { mode: 0o755 });
+  for (const name of NAMES) writeFileSync(join(shims, name), `#!/bin/sh\nexec ${q(process.execPath)} ${q(OWN_BIN)} "$@"\n`, { mode: 0o755 });
   return shims;
 }
 
