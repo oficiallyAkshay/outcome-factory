@@ -428,6 +428,8 @@ export function builtins(adapters, rules = {}) {
         try { const said = await hub(ticket, run).mergeIfReady?.(n, { repair: isRepair(ticket) }); if (said && said !== 'merged') why = said; }
         catch (e) { if (e.kind === 'transient' || e.noRebase) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
       }
+      // A required check that never started is named: the host only says the merge is blocked.
+      if (checks.missing?.length) why = `required check never started on the head: ${checks.missing.join(', ')}`;
       // A merge held by a red main says so: since when, and the repair ticket. The engine looks at main once when none is known (src/main-red.mjs).
       // A red main with an open repair ticket is already on the board: the wait is said on the card, not as an alarm.
       let repairFiled = false;
