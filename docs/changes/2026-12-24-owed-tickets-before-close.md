@@ -1,0 +1,1 @@
+A ticket whose Done when says it files tickets after a ruling no longer closes done with none filed: its result goes back once, then raises one alarm naming the goal and its unserved lines, and open goals with a line no ticket serves are named once.
