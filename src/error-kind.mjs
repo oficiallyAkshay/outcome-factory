@@ -59,6 +59,11 @@ export const isShortFault = e => !!e && !ARCHIVED_TEXT.test(msg(e)) && (!!e.time
 // A network, service, rate, login or local resource fault holds the whole machine.
 export const isRepoFault = e => GIT_LOCK_TEXT.test(msg(e));
 
+// An agent that worked past its step's time limit (adapters/exec.mjs): the length of that one step, no outage, so it holds that run
+// alone (live, 2026-12-24: one build at its 60 minutes held every start on the board). A git or network command's timeout still holds all.
+const AGENT_TIMEOUT_TEXT = /^(?:\S*\/)?(?:claude|codex) timed out after \d+ ms\b/;
+export const isAgentTimeout = e => AGENT_TIMEOUT_TEXT.test(msg(e));
+
 // A tracker's rate limit (adapters/tracker/core.mjs limitedClient: "<tracker>: rate limit, retry at ..."): it holds the steps
 // that wait on the tracker, never the machine (live, 2026-12-22: one review's Linear limit held every start for an hour).
 const TRACKER_LIMIT_TEXT = /^(linear|jira|github-issues): rate limit\b/i;
