@@ -21,10 +21,9 @@
 import { dueProofs, checkEnded, checkCounted, holdEvent, askCheck } from './proof-schedule.mjs';
 import { httpError } from './http-error.mjs';
 import { proveLines, closeMet, lockOn } from './proof-watch.mjs';
-import { homedir } from 'node:os';
-import { runTree } from '../adapters/exec.mjs';
 import { syncCheckouts } from './repo-sync.mjs';
 import { sourceText, ENGINE_MACHINE } from './proof-typed.mjs';
+import { readByCode, defaultContext, CODE_TIMEOUT } from './proof-code-read.mjs';
 import { lookMethod, noteLook, staleMethod, readsLocked } from './proof-look.mjs';
 import { tickMet } from './outcomes.mjs';
 import { WHY_INDEX, redOf } from './proof-why.mjs';
@@ -101,26 +100,30 @@ export function readCheckIns(answer, proofs, now) {
   return out;
 }
 
-// Whether code reads a due proof: a command source with a number target, read on the engine's own Mac.
-export const byCode = p => p.source?.type === 'command' && p.target !== null && typeof p.target === 'object' && p.readOn === ENGINE_MACHINE;
-export const CODE_TIMEOUT = 60_000;
+// Whether code reads a due proof (owner, 2026-12-23): every typed source, on whatever machine can read it. Only a judged-text proof
+// is left to the agent read step. A source code cannot read at that moment gets an unread check-in with the reason, never an agent read.
+export const byCode = p => p.source?.type !== undefined && p.source.type !== 'judged-text';
+export { CODE_TIMEOUT };
 // A command's output as its one number ("42", "-1.5", "87%"), or null when it prints anything else.
 export function numberOf(out) {
   const m = /^(-?\d+(?:\.\d+)?)%?$/.exec(String(out ?? '').trim());
   return m ? Number(m[1]) : null;
 }
-const shell = command => runTree('/bin/sh', ['-c', command], { cwd: homedir(), timeout: CODE_TIMEOUT });
+const context = (run, extra = {}) => defaultContext({ machine: ENGINE_MACHINE, ...(run ? { shell: run } : {}), ...extra });
+// The check-in of one proof by code, with the checkout sync a command source needs first (src/repo-sync.mjs).
+async function codeRead(p, { run, sync, ctx }) {
+  const stale = p.source.type === 'command' ? await sync(p.source.command) : null;
+  return stale ? { unread: true, reason: stale } : readByCode(p, context(run, ctx));
+}
 
-// The due step: proofsDue, then each proof code reads (byCode) is run here. One that printed one number moves from `proofs` (what the
-// read step gets) to `coded`, with its check-in; one that failed or printed something else stays for the read step.
-export async function readDue(db, ticket, { run = shell, sync = syncCheckouts } = {}) {
+// The due step: proofsDue, then each typed proof is read here by code (byCode). Each is moved from `proofs` (what the read step gets)
+// to `coded` with its check-in: a value, or an unread one with the reason. Only judged-text stays for the read step.
+export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx } = {}) {
   const due = proofsDue(db, ticket), coded = [], rest = [];
   for (const p of due.proofs) {
-    const stale = byCode(p) ? await sync(p.source.command) : null;
-    if (stale) { coded.push({ ...p, checkIn: { unread: true, reason: stale, made: db.now() } }); continue; }
-    const value = byCode(p) ? await run(p.source.command).then(numberOf, () => null) : null;
-    if (value === null) rest.push(p);
-    else coded.push({ ...p, checkIn: { value, made: db.now(), method: p.source.command } });
+    if (!byCode(p)) { rest.push(p); continue; }
+    const c = await codeRead(p, { run, sync, ctx });
+    coded.push({ ...p, checkIn: { ...c, made: db.now() } });
   }
   return { ...due, proofs: rest, coded, stronger: rest.some(p => p.source?.type === 'judged-text') };
 }
@@ -196,7 +199,7 @@ const reading = new WeakMap(); // the store → the lines (outcome and line) who
 // 'queued' }. While the engine starts nothing (`paused`: the owner's pause, the capacity wait or the guard, with its reason) that
 // read is refused (409). A line an open owner question watches waits for his answer (409 held). A manual check-in never counts for
 // or against the target (src/db.mjs checkIns), moves no schedule and files nothing.
-export async function checkNow(db, outcome, l, { run = shell, paused = false, sync = syncCheckouts } = {}) {
+export async function checkNow(db, outcome, l, { run, paused = false, sync = syncCheckouts, ctx } = {}) {
   const t = db.ticket(outcome), no = (code, text) => { throw httpError(409, text, { code }); };
   if (!t || t.intent !== 'open' || t.stage === 'done') no('closed', 'the outcome is closed');
   if (!l.proof) no('no_proof', `line ${l.line} has no proof`);
@@ -208,18 +211,13 @@ export async function checkNow(db, outcome, l, { run = shell, paused = false, sy
   const p = { source: l.proof.source, readOn: l.proof.readOn, target: l.proof.target };
   const busy = reading.get(db) ?? reading.set(db, new Set()).get(db), key = `${outcome}\n${l.line}`;
   if (byCode(p) && busy.has(key)) no('busy', `the proof of line ${l.line} is being read now`);
-  let value = null;
   if (byCode(p)) {
     busy.add(key);
     try {
-      const stale = await sync(p.source.command);
-      if (stale) { db.addCheckIns(outcome, l.line, [{ unread: true, reason: stale, made: db.now(), manual: true }]); return { read: 'code' }; }
-      value = await run(p.source.command).then(numberOf, () => null);
+      const got = await codeRead({ ...p, source: l.proof.source }, { run, sync, ctx });
+      db.addCheckIns(outcome, l.line, [{ ...got, made: db.now(), manual: true }]);
+      return { read: 'code' };
     } finally { busy.delete(key); }
-  }
-  if (value !== null) {
-    db.addCheckIns(outcome, l.line, [{ value, made: db.now(), manual: true }]);
-    return { read: 'code' };
   }
   if (paused) no('engine_paused', `the engine is paused: ${paused}`);
   askCheck(db, outcome, l.line);

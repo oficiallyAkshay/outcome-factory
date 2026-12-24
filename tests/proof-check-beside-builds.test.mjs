@@ -18,7 +18,7 @@ import { filed } from './fixtures/filed.mjs';
 import { typedProof } from './fixtures/proof.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 23, 8);
-const READS = typedProof({ target: { comparison: '>=', number: 3, unit: 'count' }, source: { type: 'web-page', url: 'https://desk.example/api/reads', read: 'the reads' }, trigger: { type: 'clock', every: 1, unit: 'hours' } });
+const READS = typedProof({ target: { comparison: '>=', number: 3, unit: 'count' }, source: { type: 'judged-text', text: 'the desk reads page', question: 'How many reads?' }, trigger: { type: 'clock', every: 1, unit: 'hours' } });
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
 const BUILD = { id: 'build', steps: [{ id: 's', kind: 'code', run: 'hold' }] };
 

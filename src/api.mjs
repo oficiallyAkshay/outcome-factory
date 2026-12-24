@@ -507,7 +507,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     // proof view's), 202 when the line is queued for a proof check run; 409 for no proof, met, locked, held, busy, a closed outcome, or a run read while the
     // engine starts nothing (isPaused: the owner's pause, the capacity wait or the guard).
     { method: 'POST', path: '/api/tickets/:id/lines/:line/check', handler: async ({ params, res }) => {
-      const { l } = lineOf(params), r = await checkNow(db, params.id, l, { paused: isPaused() });
+      const { l } = lineOf(params), r = await checkNow(db, params.id, l, { paused: isPaused(), ctx: { slug: n => repos?.[n]?.github } });
       json(res, r.read === 'code' ? 200 : 202, { read: r.read, proof: proofLine(params) });
     } },
     // An outcome's done report, its repositories marked private or not from GitHub (an hour's cache), its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache),

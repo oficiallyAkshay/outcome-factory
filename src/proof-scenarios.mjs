@@ -15,7 +15,7 @@ import { parseResult } from '../adapters/agent/result.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 20, 15);
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] }; // the outcome's own review waits beside the check
-const SRC = { type: 'metric', provider: 'scratch', name: 'reads' };
+const SRC = { type: 'judged-text', text: 'the scratch reads', question: 'How many reads are there?' };
 const HOURLY = { type: 'clock', every: 1, unit: 'hours' };
 const typed = ({ number = 3, trigger = HOURLY, source = SRC, window = null } = {}) => ({ target: { comparison: '>=', number, unit: 'count' }, window, trigger, source, readOn: 'anywhere' });
 
@@ -25,7 +25,7 @@ const expect = (ok, what) => { if (!ok) throw new Miss(what); };
 // A scratch engine: open outcomes `ids`, each with `lines` (Done-when texts, keyed) and their typed `proofs` (by line), each line served
 // by a finished build ticket and judged at wait by its review. The stub agent answers the read step with `read(a, n)` (fields for each due proof, by line) and the why
 // step with `why(a, n)`; `hold` keeps each answer until it is released. `slots` 0 is a paused work stream.
-export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], proofs = { 1: typed() }, slots = 2, read = () => ({ value: 0 }), why = () => [], hold = false, clock = { now: T0 }, file = ':memory:', seed = true } = {}) {
+export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], proofs = { 1: typed() }, slots = 2, read = () => ({ value: 0 }), why = () => [], hold = false, clock = { now: T0 }, file = ':memory:', seed = true, proofRead } = {}) {
   const db = open(file, { now: () => clock.now });
   for (const id of seed ? ids : []) {
     db.upsertTicket({ id, source: 's', job: 'review', intent: 'open', title: `Goal ${id}`, body: `## Done when\n${lines.map(t => `- ${t}`).join('\n')}` });
@@ -35,7 +35,7 @@ export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], p
     db.judgeLines(id, 'r0', lines.map((_, i) => ({ line: i + 1, state: 'wait', next: null, value: '0', method: 'scratch' })));
   }
   const calls = [], waiting = [], said = [];
-  const adapters = { tracker: local({ db }) };
+  const adapters = { tracker: local({ db }), ...(proofRead && { proofRead }) };
   adapters.agent = {
     run: async a => {
       calls.push(a);
@@ -194,11 +194,11 @@ export const CASES = [
     } },
   { name: 'red, proof is wrong: the source is fixed; a looser target asks the owner',
     async run(make) {
-      const better = typed({ number: 4, source: { ...SRC, name: 'reads v2' } });
+      const better = typed({ number: 4, source: { ...SRC, question: 'How many reads, counted the new way?' } });
       const w = make({ read: down, why: (a, n) => [{ line: 1, pick: 'wrong', reason: n < 4 ? 'the metric was renamed' : 'the target is too high', proof: n < 4 ? better : typed({ number: 1 }) }] });
       await w.pass();
       await w.later(HOUR);
-      expect(w.line().proof.source.name === 'reads v2' && w.line().edits.at(-1).by === 'proof-check', 'the corrected source was not saved by the proof check');
+      expect(w.line().proof.source.question === 'How many reads, counted the new way?' && w.line().edits.at(-1).by === 'proof-check', 'the corrected source was not saved by the proof check');
       expect(w.db.entries('G', 'question').length === 0, 'a tighter proof asked the owner');
       await w.later(HOUR);
       const [q] = w.db.entries('G', 'question');
