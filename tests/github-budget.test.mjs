@@ -236,7 +236,7 @@ test('a spent GraphQL budget does not hold a pull request read: the lent token r
   const p = await g.pr(7);
   assert.deepEqual([p.state, p.conflicting, p.behind, p.branch, p.head, p.checks.failing, p.checks.pending], ['open', false, false, 'of/T-1', 'abc', [], []]);
   assert.deepEqual(await g.files(7), ['a.mjs']);
-  assert.equal(calls.filter(c => c.includes(' pr view')).length, 0, 'no GraphQL call was made');
+  assert.ok(calls.filter(c => c.includes(' pr view')).every(c => c.startsWith('ghs_lent:')), 'the login\'s GraphQL budget is not asked');
   assert.ok(calls.filter(c => c.includes('pulls/7')).every(c => c.startsWith('ghs_lent:')));
 });
 

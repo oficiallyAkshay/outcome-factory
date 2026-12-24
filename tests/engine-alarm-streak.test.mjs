@@ -41,3 +41,10 @@ test('the runner watch raises its alarm only after a streak of failed passes', a
   assert.match(src, /faultSoon\(b\.db, 'ci-runner'/);
   assert.doesNotMatch(src, /[^t]fault\(b\.db, 'ci-runner'/);
 });
+
+test('a failed update check alarms only after a streak, like the other reads over the network', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const src = await readFile(new URL('../bin/of.mjs', import.meta.url), 'utf8');
+  assert.match(src, /faultSoon\(b\.db, 'update', r\.error\)/);
+  assert.doesNotMatch(src, /[^t]fault\(b\.db, 'update'/);
+});
