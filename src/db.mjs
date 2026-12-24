@@ -157,6 +157,10 @@ function addExtras(db) {
   db.exec('CREATE TABLE IF NOT EXISTS question_views (ticket TEXT NOT NULL, round INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (ticket, round))');
   // The done report of each outcome (schemas/report.json): one row per outcome, the newest written wins.
   db.exec(`CREATE TABLE IF NOT EXISTS reports (outcome TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('full','short')), at TEXT NOT NULL, body TEXT NOT NULL)`);
+  // Each turn, pass and refusal of the limiter (src/limiter.mjs), with the service, the kind of write and the time.
+  db.exec(`CREATE TABLE IF NOT EXISTS limiter_log (id INTEGER PRIMARY KEY AUTOINCREMENT, service TEXT NOT NULL, kind TEXT NOT NULL,
+    event TEXT NOT NULL CHECK (event IN ('turn','pass','refusal')), at INTEGER NOT NULL)`);
+  db.exec('CREATE INDEX IF NOT EXISTS limiter_log_at ON limiter_log (service, at)');
   // The findings of each watched outcome's looks (src/watch.mjs recordFindings): one row per outcome and fingerprint, kept across looks.
   db.exec(`CREATE TABLE IF NOT EXISTS watch_findings (outcome TEXT NOT NULL, fingerprint TEXT NOT NULL, title TEXT, detail TEXT, measure REAL NOT NULL,
     seen TEXT, state TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new','asked','fixing','fixed','skipped','dropped')), skipMeasure REAL, fix TEXT,
@@ -1468,6 +1472,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       else st('INSERT INTO layout (stream,kind,id,body,at) VALUES (?,?,?,?,?) ON CONFLICT(stream,kind,id) DO UPDATE SET body=excluded.body, at=excluded.at')
         .run(stream, kind, id, JSON.stringify(body), now());
     },
+    limitLog: (service, kind, event) => { st('INSERT INTO limiter_log (service,kind,event,at) VALUES (?,?,?,?)').run(service, kind, event, now()); },
+    // The limiter's record, oldest first: { service, kind, event, at }; narrowed by service, kind, event and a time to start from.
+    limitLogs: ({ service, kind, event, since = 0 } = {}) => st('SELECT service, kind, event, at FROM limiter_log WHERE at>=? ORDER BY id').all(since)
+      .filter(x => (!service || x.service === service) && (!kind || x.kind === kind) && (!event || x.event === event)),
     kv(name, value) {
       if (value === undefined) return st('SELECT value FROM intake WHERE name=?').get(name)?.value ?? null;
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { MAC_SHARDS, SHARDS, legs, macChanged } from '../scripts/gate-legs.mjs';
+import { FILES_LEG_LIMIT, MAC_SHARDS, SHARDS, changedTests, legs, macChanged } from '../scripts/gate-legs.mjs';
 
 const dir = fileURLToPath(new URL('../.github/workflows/', import.meta.url));
 const gate = readFileSync(dir + 'gate.yml', 'utf8');
@@ -48,7 +48,7 @@ test('ci-gate: no other workflow names a job gate, so only gate.yml can report t
 
 test('ci-gate: every gate.yml job has a timeout and the token is read-only', () => {
   assert.match(gate, /^permissions:\s*\{\s*contents: read\s*\}/m);
-  for (const j of jobsOf(gate)) assert.match(block(gate, j), /timeout-minutes: \d+/, `${j} has no timeout`);
+  for (const j of jobsOf(gate)) assert.match(block(gate, j), /timeout-minutes: (?:\d+|\$\{\{ matrix\.limit \|\| \d+ \}\})/, `${j} has no timeout`);
 });
 
 // The test legs come from scripts/gate-legs.mjs: the scope job prints them and the test job's matrix reads them.
@@ -59,6 +59,26 @@ test('ci-gate: a pull request runs Linux in five shards on both Node versions, a
   assert.deepEqual(names(legs('pull_request', false)), LINUX);
   assert.deepEqual(names(legs('pull_request', true)), [...LINUX, 'macos-latest 24 1/3', 'macos-latest 24 2/3', 'macos-latest 24 3/3']);
   assert.deepEqual(names(legs('push', false)), [...LINUX, 'macos-latest 22 1/1', 'macos-latest 24 1/1']);
+});
+
+test('ci-gate: a pull request that changes tests gets one macOS leg with only those files and a 5 minute limit; a platform change gets today\'s legs and no extra one; no test change gets none', () => {
+  const one = legs('pull_request', false, ['tests/a.test.mjs', 'tests/b.test.mjs']);
+  assert.deepEqual(names(one), [...LINUX, 'macos-latest 24 1/1']);
+  assert.equal(one.at(-1).files, 'tests/a.test.mjs tests/b.test.mjs');
+  assert.equal(one.at(-1).limit, FILES_LEG_LIMIT);
+  assert.equal(FILES_LEG_LIMIT, 5);
+  assert.deepEqual(names(legs('pull_request', false, [])), LINUX);
+  assert.deepEqual(names(legs('pull_request', true, ['tests/a.test.mjs'])), names(legs('pull_request', true)));
+  assert.deepEqual(names(legs('push', false, ['tests/a.test.mjs'])), names(legs('push', false)));
+});
+
+test('ci-gate: a changed test helper runs the test files that import it, at most 20; a deleted test file runs nothing', () => {
+  const all = Array.from({ length: 25 }, (_, i) => `tests/t${String(i).padStart(2, '0')}.test.mjs`);
+  const texts = { ...Object.fromEntries(all.map((t) => [t, "import { x } from './helper-x.mjs';"])), 'tests/other.test.mjs': 'nothing' };
+  const io = { exists: (f) => f !== 'tests/gone.test.mjs', read: (f) => texts[f] ?? null, allTests: [...all, 'tests/other.test.mjs'] };
+  assert.deepEqual(changedTests(['tests/helper-x.mjs'], io), all.slice(0, 20));
+  assert.deepEqual(changedTests(['tests/other.test.mjs', 'tests/gone.test.mjs', 'docs/x.md', 'src/a.mjs'], io), ['tests/other.test.mjs']);
+  assert.deepEqual(changedTests(['tests/helper-y.mjs'], io), []);
 });
 
 test('ci-gate: the macOS leg runs for a file that reads the platform, a deleted code file, the gate and the package, and for no other change', () => {
