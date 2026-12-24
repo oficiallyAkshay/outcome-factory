@@ -194,7 +194,7 @@ ticket and files no second one, and its pull request merges while main is red. A
 `why` of a held merge says that main is red, since when, and the repair ticket.
 
 The first paragraph of a repair ticket is the answer of the workflow `culprit.yml`, when the repository has one: "Broken by: pull request
-<n>, commit <sha>, ticket <id>. Fix or revert that merge first.", or "The failure did not repeat: <run link>.", or "The culprit run gave
+<n>, commit <sha>, ticket <id>. Fix or revert that merge first.", or "The failure did not repeat: <run link>.", or "The failure is repaired: a newer commit of main passed the gate. <run link>.", or "The culprit run gave
 no answer: <run link>." The repair is filed at once and never waits for it. The engine reads the answer (the annotation `broken-by` of the
 job `culprit` in the run `culprit of <sha>`) when it files, when the run ends, and at a look at main, and writes the paragraph in the
 tracker and on the board once; the same answer read twice writes nothing, and the answer for a newer failed commit replaces the

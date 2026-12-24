@@ -11,6 +11,7 @@ import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, 
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct } from './choice-rules.mjs';
 import { keepPage, PAGE_BACK, PAGE_BYTES } from './pages.mjs';
+import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, commitOnMain, branchFor } from '../adapters/agent/worktree.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
@@ -35,7 +36,7 @@ import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey,
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
-import { lookThing, readersOf, NO_THING } from './moot.mjs';
+import { lookThing, readersOf, NO_THING, PAST_TIME } from './moot.mjs';
 import { LOOK, lookMs, lookUntil, lookCame, LOOK_BACK, BACKGROUND_MAX_MS } from './look-again.mjs';
 import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs';
 import { walkEndChecks, mergeTargets, branchMoved, noteProof } from './end-checks.mjs';
@@ -378,9 +379,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           let watch = await lookThing(db, e.waiting.watches, { readers: readersOf({ db, adapters, rules }), ticket: db.ticket(ticket.id) ?? ticket, reason: e.waiting.reason });
           if (watch.fault) {
             if (refuse(`wait-watch:${at}${redoTag()}`, `You ended with "waitsFor":"${LOOK}", but ${watch.fault}. Give "watches": what the look is for, as {"type":"ticket","id":"<id>"}, {"type":"pull-request","repo":"<owner/name>","number":<n>}, {"type":"release","tool":"<tool>"} or {"type":"process","pid":<pid>} (a job you started in the background is a process). A wait only for time to pass is {"type":"time","at":<the end time, within 24 hours>} with its reason in "result". Words are never the thing. Send the whole RESULT line again.`)) continue;
-            // A look that names no thing at all, still bare after its send-back (the redo of a run gets the send-back again), is no reason to stop
+            // A look that names a time already past is the same: nothing to wait for, so the engine sets the look. A look that names no thing at all, still bare after its send-back (the redo of a run gets the send-back again), is no reason to stop
             // the run: the engine sets the time of the look itself, as it does for a part left undone, longer at each look.
-            if (watch.fault !== NO_THING) return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again and names no typed thing it watches: ${watch.fault}`), { kind: 'fatal', shape: true }), rules.classes);
+            if (watch.fault !== NO_THING && watch.fault !== PAST_TIME) return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again and names no typed thing it watches: ${watch.fault}`), { kind: 'fatal', shape: true }), rules.classes);
             const ms = lookMs(Number(e.waiting.lookIn), (look?.n ?? 0) + 1);
             watch = { thing: { type: 'time', at: db.now() + ms }, ms };
           }
@@ -748,6 +749,12 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
       return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's page cannot be kept: ${JSON.stringify(got.faults).slice(0, 400)}`), { kind: 'fatal', shape: true }), rules.classes);
     }
     kept_page = got.page;
+  }
+  // A preview comes from the repository's own settings. A repository with none says so here, so the agent gives a page instead.
+  const noPreview = q.preview && step.kind === 'agent' ? previewLack(rules.repoInfo, ticket.repo) : null;
+  if (noPreview) {
+    if (refuse(`ask-preview:${at}`, `${noPreview} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
+    delete q.preview;
   }
   const attached = [...kept, ...read.filter(a => !a.lost)];
   // A choice names its picture: an attached file by its name (the page draws it), or a file of the worktree, which is kept.

@@ -6,7 +6,7 @@
 //     7 days, and more than 90 minutes ago (the answer is due by then); at most 30 failed commits.
 //   - None judged: 1. Each judged commit counts 1 when it has no successful culprit run, no job named culprit, no annotation titled
 //     broken-by, an answer for another commit, or a culprit that is not among the commits between the last gate pass before the failure and
-//     the failed commit; 0 when the answer says "did not repeat" or names such a commit. The count is the sum.
+//     the failed commit; 0 when the answer says "did not repeat" or "repaired" (a newer commit of main passed the gate) or names such a commit. The count is the sum.
 export const READ_GAP_MS = 30 * 60_000, DUE_MS = 90 * 60_000, WEEK_MS = 7 * 86_400_000, MAX_JUDGED = 30;
 export const KEY = 'culprits:count';
 
@@ -36,7 +36,7 @@ async function missed(read, ok, f) {
   let a = {};
   try { a = JSON.parse(note.message); } catch { /* no answer */ }
   if (a.failed !== f) return 1;
-  if (a.culprit === 'did not repeat') return 0;
+  if (a.culprit === 'did not repeat' || a.culprit === 'repaired') return 0;
   const bad = (await read(`${GATE}head_sha=${f}`)).workflow_runs[0];
   if (!bad) return 1;
   const pass = (await read(`${GATE}status=success&per_page=1&created=${encodeURIComponent(`<${bad.created_at}`)}`)).workflow_runs[0];

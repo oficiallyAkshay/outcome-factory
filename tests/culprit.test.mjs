@@ -175,3 +175,12 @@ test('exec writes a result and exits 0 for a check that prints and fails, or pas
   assert.equal(good.status, 0);
   assert.equal(good.result.reproduced, false);
 });
+
+test('a failed commit whose red is repaired still gets an answer from the culprit job', async () => {
+  const { repairedAnswer } = await import('../scripts/culprit.mjs');
+  assert.deepEqual(repairedAnswer('C', 'D'), { failed: 'C', culprit: 'repaired', pull: null, check: 'repaired by D' });
+  assert.match(workflow, /green: \$\{\{ steps\.plan\.outputs\.green \}\}/, 'plan hands the repairing commit on');
+  assert.match(workflow, /needs\.plan\.result == 'success'[^\n]*needs\.plan\.outputs\.again == '\[\]'/, 'the culprit job runs after a stale plan');
+  assert.match(workflow, /REPAIRED_BY: \$\{\{ needs\.plan\.outputs\.green \}\}/);
+  assert.match(readFileSync(fileURLToPath(new URL('../scripts/culprit.mjs', import.meta.url)), 'utf8'), /out\('green', green\)/);
+});
