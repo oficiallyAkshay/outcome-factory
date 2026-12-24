@@ -132,7 +132,13 @@ test('the store reads for the list do not grow with the number of proof lines', 
     for (let i = 1; i <= n; i++) {
       raw.setTypedProof('G', i, [HOURLY, ON_MERGE, ON_RUN, ON_RELEASE][i % 4]);
       raw.addCheckIns('G', i, [{ value: 1, made: T0 + i }]);
+      raw.kv(`proofwhy:open:G:l${i}`, 'F'); // the proof check's own fix, known by its filing record
     }
+    // The same three build tickets for any count of lines (an original one and the proof's own fix under line 1, one under line 4):
+    // the gate reads the filing records once for the board, never once for each line.
+    raw.upsertTicket({ id: 'B', source: 'local', parent: 'G', job: 'build', intent: 'open', title: 'Build', line: 1 });
+    raw.upsertTicket({ id: 'F', source: 'local', parent: 'G', job: 'build', intent: 'open', title: 'Fix', line: 1 });
+    raw.upsertTicket({ id: 'B4', source: 'local', parent: 'G', job: 'build', intent: 'open', title: 'Build four', line: 4 });
     scheduleProofs(raw, T0);
     let count = 0, on = false;
     const db = new Proxy(raw, { get: (o, k) => (typeof o[k] === 'function' ? (...a) => { if (on) count++; return o[k](...a); } : o[k]) });

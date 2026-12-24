@@ -58,7 +58,7 @@ test('a proof with a command source is read on its clock while a ticket is open,
   const met = await read(db, 80);
   assert.deepEqual(met.met, [], 'a check-in that meets the target closes nothing while its ticket is open');
   assert.deepEqual(db.checkIns('G', 1).map(x => x.value), [12, 80]);
-  assert.equal(line1(db).mark.state, 'met', 'its proof is met and waits at the gate');
+  assert.equal(line1(db).mark.state, 'waiting', 'its proof is met and waits at the gate for the ticket');
   assert.equal(line1(db).state, 'open', 'the line stays open');
   clock.now += MIN;
   finish(db, 'B1');
