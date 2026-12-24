@@ -1112,7 +1112,7 @@ export function createController(db, cfg) {
   async function reportRefused(refused) {
     for (const [id, hold] of refused ?? []) {
       const key = `unchanged:${id}:${hold.run}`;
-      if (db.kv(key) !== null) continue;
+      if (hold.quiet || db.kv(key) !== null) continue; // a hold that names what it waits for (order, heat) is a wait, no fault
       db.kv(key, '1');
       const found = { where: 'engine', kind: 'restart-unchanged', cause: `The ticket was tried again with nothing changed since its last run ended (${hold.cause}). The engine refused the start. Whatever stops a run must also leave the ticket changed, or say what it waits for.` };
       let fix = null;

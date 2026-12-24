@@ -9,7 +9,10 @@ import { guarded, pruneRefused, SKIPPED } from './refused-call.mjs';
 import { http, run as outboundRun } from '../adapters/outbound.mjs';
 import { triggerOf, proofRepos, SKEW, countingFrom, repoNames, keepRepoNames, GITHUB_EVENTS, workflowNames } from './proof-schedule.mjs';
 
-export const SLOW_BELOW = 1500, STOP_BELOW = 500, SLOW_EVERY = 4, MAX_PAGES = 5;
+export const SLOW_BELOW = 1500, STOP_BELOW = 500, SLOW_EVERY = 4, MAX_PAGES = 5, REQUEST_MS = 30_000, SILENT_MS = 5 * 60_000;
+
+// A promise that ends at `ms` with a timeout error, whether or not the call behind it listens to its abort signal.
+const asked = (ms, what, p) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(Object.assign(new Error(`${what} gave no answer in ${Math.round(ms / 1000)} seconds`), { timedOut: true })), ms); })]).finally(() => clearTimeout(t)); };
 
 const PATHS = {
   'pr-merged': 'pulls?state=closed&sort=updated&direction=desc&per_page=100',
@@ -65,9 +68,12 @@ export function watched(db) {
 }
 
 export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.fetch, token = async () => (await outboundRun({ call: 'github-poll', target: 'login' }, 'gh', ['auth', 'token'])).trim(),
-  api = 'https://api.github.com', now = () => Date.now(), log = () => {}, lend } = {}) {
+  api = 'https://api.github.com', now = () => Date.now(), log = () => {}, lend, requestMs = REQUEST_MS, silentMs = SILENT_MS } = {}) {
   const ticket = ticketOf(prefix);
-  let auth = null, until = 0, beat = 0, low = false;
+  // The allowance is kept for each sign-in: the login, and each token a pool lends. A spent lent sign-in is given back to the pool
+  // (the next read uses another one) and never stops a list; only the login's own allowance holds the reads.
+  let auth = null, beat = 0, answered = now(), lastCause = null;
+  const marks = new Map(), mark = k => marks.get(k) ?? marks.set(k, { until: 0, low: false }).get(k);
 
   // `login`: read with the login's token though the pool lends one (a read refused to the lent sign-in is made once with the login).
   async function list(id, since, { login = false } = {}) {
@@ -77,18 +83,25 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
     if (!kept || since < kept.since) kept = { since, etag: null };
     else if ((SEEN[event] && !kept.seen) || kept.resume) kept.etag = null; // read whole once, to learn what can emit; a read still catching up goes on at every cycle
     // A pool's lent token (adapters/github.mjs lender) serves the read while there is one; the login's token otherwise.
-    const lent = lend && !login ? (await lend().catch(() => null))?.token : null, signIn = lent ? 'lent' : 'login';
-    if (!lent) auth ??= await token();
+    const hand = lend && !login ? await asked(requestMs, 'the pool', Promise.resolve(lend())).catch(() => null) : null, lent = hand?.token ?? null, signIn = lent ? 'lent' : 'login';
+    const me = mark(lent ? `lent:${lent}` : 'login');
+    if (!lent) {
+      if (now() < me.until || (me.low && beat % SLOW_EVERY)) return 0; // the login's own allowance is spent or low
+      auth ??= await asked(requestMs, 'the sign-in token', Promise.resolve(token()));
+    }
     const bad = (text, r) => Object.assign(new Error(text), { status: r.status, signIn });
     const meta = { call: 'github-poll', target: id, signIn, named: true, fetch };
-    const res = await http(meta, `${api}/repos/${repo}/${PATHS[event]}`, {
-      headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory', ...(kept.etag && { 'if-none-match': kept.etag }) } });
+    const res = await asked(requestMs, `${repo} (${event})`, http({ ...meta, timeout: requestMs }, `${api}/repos/${repo}/${PATHS[event]}`, {
+      headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory', ...(kept.etag && { 'if-none-match': kept.etag }) } }));
+    answered = now();
     const left = Number(res.headers.get('x-ratelimit-remaining') ?? Infinity), reset = Number(res.headers.get('x-ratelimit-reset') ?? 0) * 1000;
-    low = left < SLOW_BELOW;
-    if (left < STOP_BELOW) until = Math.max(reset, now() + 60_000);
+    // A lent sign-in that runs low is handed back (spent when it is nearly out, low when it only runs short); the answer in hand is still read.
+    if (lent) { if (left < STOP_BELOW) hand.spent?.(); else if (left < SLOW_BELOW) hand.low?.(); }
+    else { me.low = left < SLOW_BELOW; if (left < STOP_BELOW) me.until = Math.max(reset, now() + 60_000); }
     if (res.status === 304) return 0;
     if (res.status === 429 || (res.status === 403 && (left === 0 || res.headers.get('retry-after')))) {
-      until = now() + (Number(res.headers.get('retry-after')) * 1000 || Math.max(reset - now(), 60_000));
+      if (lent) { hand.spent?.(); me.until = now() + 60_000; } // the next read asks the pool for another sign-in
+      else me.until = now() + (Number(res.headers.get('retry-after')) * 1000 || Math.max(reset - now(), 60_000));
       return 0;
     }
     if (res.status === 401 && !lent) auth = null;
@@ -99,7 +112,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
     // so an outage longer than one page covers loses nothing, and a busy list is not paged back to `since` at every change.
     // A read that stops at the page cap saves where it stopped (`resume`, the next page's address, and `head`, the newest item read):
     // the next cycles read only the new head, then go on from `resume` toward `since`, until one read has covered it all.
-    const get = u => http(meta, u, { headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory' } });
+    const get = u => asked(requestMs, `${repo} (${event}) page`, http({ ...meta, timeout: requestMs }, u, { headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory' } }));
     const stamps = items => items.map(STAMP[event]).filter(Number.isFinite);
     const top = items => Math.max(...stamps(items), -Infinity), low1 = items => Math.min(...stamps(items), Infinity);
     const head = Math.max(kept.newest ?? -Infinity, kept.head ?? -Infinity);
@@ -155,19 +168,31 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
   const culprits = () => [...new Set(Object.values(repos() ?? {}).filter(r => r?.github && r.requiredCheck && wantsCulprit(db, r.github)).map(r => `${r.github} culprit-runs`))]
     .map(id => [id, JSON.parse(db.kv(`ghpoll:${id}`) ?? 'null')?.since ?? now() - 3_600_000]);
 
+  // No answer from GitHub for `silentMs` is an alarm that names the cause, and the poll starts again by itself (its holds are forgotten).
+  const SILENT = 'ghpoll:silent';
+  function silence() {
+    if (!lists().length) { answered = now(); return; } // nothing to read is no silence
+    const quiet = now() - answered;
+    if (quiet < silentMs) { if (db.alarmed(SILENT).count) db.clearAlarm(SILENT); return; }
+    const held = [...marks].filter(([, m]) => m.until > now()).map(([k]) => (k === 'login' ? 'the login sign-in' : 'a lent sign-in'));
+    const cause = held.length ? `${held.join(' and ')} held by its allowance` : lastCause ? `the last failure was: ${lastCause}` : 'no list was read (nothing waits, or a request never answered)';
+    db.alarm({ key: SILENT, text: `the GitHub poll got no answer for ${Math.round(quiet / 60_000)} minutes: ${cause}; it starts again`, cause: 'github-poll-silent' });
+    marks.clear(); auth = null; answered = now();
+  }
+  const lists = () => [...watched(db), ...mains(), ...culprits()];
+
   // One pass over every list a waiting proof or a required check needs. Returns the number of events added; throws the first list's failure after the rest.
   return {
     async pass() {
       keepRepoNames(db, Object.fromEntries(Object.entries(repos() ?? {}).filter(([, r]) => r?.github).map(([k, r]) => [k, r.github])));
       beat++;
-      if (now() < until || (low && beat % SLOW_EVERY)) return 0;
+      silence();
       let added = 0, failed = null;
-      const lists = [...watched(db), ...mains(), ...culprits()], settings = repos();
-      pruneRefused(db, 'github-poll', lists.map(([id]) => id));
-      for (const [id, since] of lists) {
-        if (now() < until) break;
+      const todo = lists(), settings = repos();
+      pruneRefused(db, 'github-poll', todo.map(([id]) => id));
+      for (const [id, since] of todo) {
         // A refused list is read once, then skipped while the settings, the engine start and the sign-in stay the same (src/refused-call.mjs).
-        try { const n = await guarded(db, { name: 'github-poll', target: id, settings, lender: !!lend, named: true }, o => list(id, since, o)); if (n !== SKIPPED) added += n; } catch (e) { failed ??= e; }
+        try { const n = await guarded(db, { name: 'github-poll', target: id, settings, lender: !!lend, named: true }, o => list(id, since, o)); if (n !== SKIPPED) added += n; } catch (e) { failed ??= e; lastCause = e?.message ?? String(e); }
       }
       if (failed) throw failed;
       return added;

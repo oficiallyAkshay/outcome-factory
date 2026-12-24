@@ -68,3 +68,22 @@ test('a conflict that outlives its send-back is held and resolved in fresh round
   const hows = db.keyed('stephandled').map(e => e.body.how);
   assert.ok(hows.length > 0 && hows.every(h => h === 'conflict-hold'), `handled: ${hows}`);
 });
+
+// OSS-4724 replay: main moved on faster than the build resolved, so every round pushed a new head and the pull request conflicted
+// again after the three holds. A conflict whose rounds keep moving the head is held on; no fix ticket and no question.
+test('a conflict whose every round pushes a new head keeps being held, with no fix ticket and no question', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'D-5', source: 'test', job: 'merge', outcome: 'a' });
+  const run = 'r-D-5';
+  assert.ok(db.startRun({ id: run, ticket: 'D-5', job: 'merge', runbook: bundleOf({ merge }, 'merge') }));
+  let checks = 0;
+  const agent = { run: async () => ({ status: 'done', result: 'ok' }) };
+  const waits = { merged: () => { if (++checks <= 30) throw Object.assign(new Error('merge conflict on pull request 880'), { conflict: true, kind: 'conflict', head: `h${checks}` }); return true; } };
+  const engine = { runbooks: { merge }, adapters: { agent }, waits };
+  let res = await executeRun(db, run, engine);
+  for (let i = 0; i < 80 && res.state === 'waiting'; i++) { db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }); res = await executeRun(db, run, engine); }
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(db.entries('D-5', 'question').length, 0);
+  const hows = db.keyed('stephandled').map(e => e.body.how);
+  assert.ok(hows.filter(h => h === 'conflict-hold').length > 3 && !hows.includes('hold'), `handled: ${hows}`);
+});
