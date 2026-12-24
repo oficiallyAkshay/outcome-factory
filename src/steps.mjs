@@ -390,7 +390,7 @@ export function builtins(adapters, rules = {}) {
           const text = `pull request ${n} keeps falling behind its base: other merges keep moving it, and it is brought up to date each time`;
           db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text, cause: 'behind-base' });
           // One typed record for the run and step; the pull request goes on, so no step breaks and no fix is filed here.
-          const sid = ctx.key.slice(run.length + 1);
+          const sid = ctx.key?.slice(run.length + 1) || 'merge';
           recordFault(db, { code: 'behind-base', ticket: ticket.id, run, sid, e: Object.assign(new Error(text), { faultCause: 'behind-base' }), key: `fault:${run}:${sid}:behind`, source: 'behind-base' });
         }
         await hub(ticket, run).updateBranch?.(n);
