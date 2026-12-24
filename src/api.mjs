@@ -56,6 +56,7 @@ import { createPreviews } from './preview.mjs';
 import { heldRows } from './held-rows.mjs';
 import { holdsOf } from './holds.mjs';
 import { writeStatus } from './status-write.mjs';
+import { createCatchup } from './catchup.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -252,6 +253,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   const labelOf = labeler(db); // a step's runbook label
   const record = id => { const r = db.runRecord(id); return r && { ...r, steps: r.steps.map(x => ({ ...x, label: labelOf(x.run, x.id) })) }; };
   // `changes`: { on, fault } of the `changes` memory change (bin/of.mjs passes its trial guard); off by default, as it ships.
+  const catchup = createCatchup(db);
   const watcher = createWatcher(db, { ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)), changes: changes && { ...changes, rows: () => placedAll() } });
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   let L = layoutOf(lanes, slots, pools);
@@ -755,7 +757,19 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     { method: 'POST', path: '/api/questions/:ticket/:round/preview', handler: async ({ params, res }) => { const { round, commit } = previewOf(params); json(res, 200, await previews.start(params.ticket, round, commit)); } },
     { method: 'GET', path: '/api/questions/:ticket/:round/preview', handler: ({ params, res }) => { const { round } = previewOf(params); json(res, 200, previews.read(params.ticket, round)); } },
     { method: 'DELETE', path: '/api/questions/:ticket/:round/preview', handler: ({ params, res }) => { const { round } = previewOf(params); json(res, 200, previews.stop(params.ticket, round)); } },
+    // The catch-up check: the newest change number, the row count and a fingerprint of the rows, for tickets and for runs. It builds no list.
+    { method: 'GET', path: '/api/catchup', handler: ({ res }) => json(res, 200, catchup()) },
+    // `since` (a change number a client saw): only the runs that changed after it, oldest change first, with the newest number in
+    // `x-change`. A `since` newer than the engine's own newest number is one the engine cannot give from (a database replaced): 410, read in full.
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
+      if (url.searchParams.has('since')) {
+        const since = url.searchParams.get('since');
+        if (!/^\d+$/.test(since)) throw httpError(400, 'since must be a change number, 0 or more');
+        const top = db.topChange('runs');
+        if (Number(since) > Math.max(top, Number(db.meta('change') ?? 0))) throw httpError(410, 'since is newer than this engine: read the runs in full');
+        const rows = db.changesAfter('runs', Number(since));
+        return json(res, 200, rows, { 'x-change': Math.max(top, Number(since)), 'x-total-count': rows.length });
+      }
       const { limit, offset } = page(url, 200);
       const { rows, total } = db.page('runs', { limit, offset });
       json(res, 200, rows, { 'x-total-count': total });
@@ -1313,7 +1327,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         if (origin) {
           res.setHeader('access-control-allow-origin', origin);
           res.setHeader('vary', 'origin');
-          res.setHeader('access-control-expose-headers', 'x-total-count');
+          res.setHeader('access-control-expose-headers', 'x-total-count, x-change');
         }
         if (req.method === 'OPTIONS') {
           if (origin) {
