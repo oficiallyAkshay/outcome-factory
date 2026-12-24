@@ -67,8 +67,11 @@ export function readFacts(names, { db, settings = {} } = {}) {
 }
 
 // The part of the prompt a remote step gets for its `facts` list, or '' for none.
+// A step with no `facts` key at all, run for a ticket, gets the common three (status, alarms, its own ticket with its runs): no
+// runbook names facts today, so without this no review or check on a Railway cell was ever given any. `facts: []` asks for none.
 export function factsText(names, ctx) {
-  if (![names ?? []].flat().length) return '';
-  const { text } = readFacts(names, ctx);
+  const list = names === undefined && ctx?.ticket && NAME.test(ctx.ticket) ? ['status', 'alarms', `ticket:${ctx.ticket}`] : [names ?? []].flat();
+  if (!list.length) return '';
+  const { text } = readFacts(list, ctx);
   return `\nBoard facts the engine read for this step (read only, as of now; this machine cannot reach the engine, so ask for no other):\n${text}\n`;
 }
