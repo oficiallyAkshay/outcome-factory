@@ -1,4 +1,5 @@
 // The work database, SQLite in WAL mode. Every write takes a unique key, so a retried write changes nothing.
+import { release } from './limiter.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -1311,6 +1312,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
       if (moved && !['running', 'interrupted', 'cancelling'].includes(to)) api.clearAlarm(`start:${id}`);
+      if (moved && ['done', 'failed', 'cancelled'].includes(to)) release(api, 'github', id); // a run that ended gives its unused turn back
       if (moved) { changed('run'); if (to !== 'running' || !keepStage && !from.every(f => f === 'running')) api.refreshStage(api.run(id).ticket); }
       return moved;
       });

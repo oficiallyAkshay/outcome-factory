@@ -3,7 +3,7 @@
 // the way the page reads it ("the next try is at HH:MM UTC") and tells the limiter what GitHub answered. Read by the pull
 // request step (src/steps.mjs), and, as `writeLimiter`, by every adapter that writes to GitHub (src/github-write.mjs takes the turn).
 import { isPrLimit, PR_PACE_WORDS, WRITE_PACE_WORDS } from './error-kind.mjs';
-import { hold, settle } from './limiter.mjs';
+import { hold, settle, release } from './limiter.mjs';
 
 const SERVICE = 'github', KIND = 'pr.new';
 const clock = ms => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
@@ -11,6 +11,13 @@ const card = (ms, why, kind) => Object.assign(new Error(`GitHub takes no ${kind 
 const words = (h, kind) => h && (h.kind === 'pace' ? Object.assign(new Error(`${kind === KIND ? PR_PACE_WORDS : WRITE_PACE_WORDS}: the next try is at ${clock(h.at)}.`), { retryAt: h.at }) : card(h.at, h.why, kind));
 // GitHub's refusal of content, or of a write too fast for it (secondary limit): a refusal of any write sets the shared wait.
 const REFUSED = /secondary rate limit|abuse detection/i;
+// The wait GitHub names, in ms: a retry-after on the error (seconds), or "try again in N seconds|minutes" in its words; 0 when it names none.
+export function namedWait(e) {
+  const h = Number(e?.retryAfter ?? e?.headers?.['retry-after']);
+  if (Number.isFinite(h) && h > 0) return h * 1000;
+  const m = /(?:retry|try again)[^0-9]{0,20}(\d+)\s*(second|minute|sec|min)/i.exec(String(e?.message ?? ''));
+  return m ? Number(m[1]) * (/^min/i.test(m[2]) ? 60_000 : 1000) : 0;
+}
 const refused = e => isPrLimit(e) || REFUSED.test(String(e?.message ?? e));
 
 // Before the call: null when this run may ask GitHub, else the error that holds the step (its words are the card).
@@ -22,5 +29,7 @@ export const prLimitSettle = (db, run, error) => words(settle(db, SERVICE, KIND,
 // The limiter an adapter takes its turn from (adapters/github.mjs, `limiter`): one for each write kind, keyed by the write itself.
 export const writeLimiter = db => ({
   hold: (kind, key, { paced = true } = {}) => words(hold(db, SERVICE, kind, key, { paced }), kind),
-  settle: (kind, key, error) => words(settle(db, SERVICE, kind, key, !error ? 'pass' : refused(error) ? 'refused' : 'other'), kind),
+  settle: (kind, key, error) => words(settle(db, SERVICE, kind, key, !error ? 'pass' : refused(error) ? 'refused' : 'other', { after: error ? namedWait(error) : 0 }), kind),
+  // The run ended or was lost: its turn goes back.
+  giveBack: key => release(db, SERVICE, key),
 });
