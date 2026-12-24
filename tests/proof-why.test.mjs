@@ -282,3 +282,16 @@ test('an unknown repository is refused with a reason that lists the known ones',
   assert.throws(() => readWhy(pick('elsewhere'), red, { repos: REPOS }), /"elsewhere", which is not a known repository.*api-core, web-app, docs-site/);
   assert.equal(readWhy(pick('docs-site'), red, { repos: REPOS }).get(1).ticket.repo, 'docs-site');
 });
+
+test('a miss on an event proof whose fix tickets are all done is red, so a wrong proof is not left waiting for an event', async () => {
+  const { redOf } = await import('../src/proof-why.mjs');
+  const db = open(':memory:', { now: () => T0 });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
+  db.setTypedProof('G', 2, { ...ERRORS, trigger: { type: 'event', event: 'pr-merged' } });
+  const got = new Map([[2, { value: 1 }]]);
+  assert.deepEqual(redOf(db, 'G', got), [], 'no fix ticket yet: not red');
+  db.upsertTicket({ id: 'G-f', source: 's', job: 'build', intent: 'open', parent: 'G', line: 2, title: 'Fix' });
+  assert.deepEqual(redOf(db, 'G', got), [], 'a fix is open: the line is locked, not red');
+  db.upsertTicket({ id: 'G-f', source: 's', job: 'build', intent: 'closed', parent: 'G', line: 2, title: 'Fix' });
+  assert.deepEqual(redOf(db, 'G', got).map(r => [r.line, r.state]), [[2, 'missed']], 'every fix is done and the check-in still misses');
+});
