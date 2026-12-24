@@ -52,3 +52,9 @@ test('a window flag at the end of the command is not refused as missing its numb
   assert.doesNotMatch(r.stderr, /argument missing|parse_args/);
   assert.match(r.stderr, /^stops: /);
 });
+
+test('a repo flag with no name before the next flag is not refused as ambiguous', () => {
+  const r = cli('releases', 'check', '--repo', '--culprits');
+  assert.doesNotMatch(r.stderr, /ambiguous|parse_args/);
+  assert.match(r.stderr, /^releases check: /);
+});

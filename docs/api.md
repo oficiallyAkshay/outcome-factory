@@ -16,7 +16,9 @@ copied from the tracker:
 | Stage | When |
 | --- | --- |
 | `done` | The tracker closed it, or its last run finished done (a review that wrote more work keeps it open) and it was not reopened since. |
-| `stopped` | The tracker cancelled it, or its last run failed or was cancelled (not withdrawn for other work) and it was not reopened since. |
+| `stopped` | The tracker cancelled it, or its last run failed, and it was not reopened since. A run cancelled by a person or with no cause is no stop: it ends withdrawn and parks the ticket (intent `held`, Backlog in the tracker, one comment). |
+
+Each `stopped` stage entry records its cause in `cause`: `person` (a person's cancel: a Drop it or Drop them answer, with `by` naming the answer, or a move to Canceled in the tracker), a listed close (`duplicate`, `superseded` or `nothing left`, with the `text` its comment says) or `failed` (a run failed). Only the first two write Canceled. A ticket stopped because a run failed keeps its tracker status and gets one comment with the step and the error, recorded in an entry of kind `stopcomment` with its kind; the kind is `fatal` only when a fatal finding exists. Every status write, whatever its adapter, is one entry of kind `status` (`status`, `cause`, `by`, `commented`) stored before the tracker call; a Canceled with no allowed cause is not sent and raises one alarm (`canceled-refused:<ticket>:<cause>`). A ticket the tracker already reads as Canceled or Duplicate gets no status write and no comment. `outcome-factory stops --canceled` counts the writes and stops that break this rule (docs/reference/stops.md).
 | `running` | It has an open run that is running. |
 | `waiting` | It has an open run that waits, or an open question. |
 | `ready` | Open and buildable (it has a job and is not a gate), with no open run. |
