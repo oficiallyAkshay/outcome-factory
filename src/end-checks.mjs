@@ -20,7 +20,7 @@ import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, needsOwner, undoneEntries, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
-import { LOOK_BACK } from './look-again.mjs';
+import { LOOK_BACK, timeOnly } from './look-again.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 import { owesFiling, unservedLines } from './filing-check.mjs';
 
@@ -334,6 +334,8 @@ async function undoneFile(c) {
   const filed = parts.length ? await fileUndone(c.db, c.adapters, self, parts) : [];
   if (filed.length) c.out = { ...c.out, result: `${c.out.result ?? ''} Filed the parts left undone: ${filed.map(f => `${f.id} (${f.part.slice(0, 120)})`).join('; ')}.`.trim(), undoneFiled: filed.map(f => f.id) };
   if (!runs.length && !own.length) return GO;
+  // Only a part that still runs, on a line whose proof reads a number over time: the proof reads it, so the ticket ends done, never waits.
+  if (!own.length && timeOnly(c.db, c.db.ticket(c.ticket.id) ?? c.ticket, { thing: { type: 'time' } })) return GO;
   const why = [...runs, ...own].join('; ');
   if (await c.mergesFirst(c.out)) { c.out = { ...c.out, lookAfter: c.lookAfter(null, why) }; return GO; }
   return end(c.lookLater(null, why));
