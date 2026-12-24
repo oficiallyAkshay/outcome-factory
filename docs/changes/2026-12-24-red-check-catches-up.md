@@ -1,0 +1,1 @@
+A red check on a branch that lacks the newest main now runs again on the branch brought up to date, once, before a fix round, so a test that main fixed since no longer costs the run its fix rounds (OSS-4772).

@@ -68,8 +68,12 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     await run('git', ['-C', path, 'config', '--worktree', 'user.email', BOARD_EMAIL]);
     // A bare clone's config says core.bare=true, which every worktree inherits: git then refuses status, add and commit there with
     // "fatal: this operation must be run in a work tree". The worktree's own config says it is one.
-    if (String(await git('rev-parse', '--is-bare-repository')).trim() === 'true') await run('git', ['-C', path, 'config', '--worktree', 'core.bare', 'false']);
+    await workTree(path);
     await ignoreOwn(path);
+  }
+
+  async function workTree(path) {
+    if (String(await git('rev-parse', '--is-bare-repository')).trim() === 'true') await run('git', ['-C', path, 'config', '--worktree', 'core.bare', 'false']);
   }
 
   // A run's own notes (.proof/) and its reports for the owner (.report/) are never committed, in any repository: the worktree's own
@@ -136,7 +140,8 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       if (existsSync(path)) {
         await dropIndexLock(path, 0);
         // git keeps a worktree locked as "initializing" until its add ends: an unlock that works means the add was killed.
-        if (existsSync(join(path, '.git')) && !(await ok(git('worktree', 'unlock', path)))) { info.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD']).catch(() => '')).trim() || null; return path; }
+        // A worktree kept from before the bare-clone repair gets it too: it is reused as it is, and git would refuse status there.
+        if (existsSync(join(path, '.git')) && !(await ok(git('worktree', 'unlock', path)))) { await workTree(path).catch(() => {}); info.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD']).catch(() => '')).trim() || null; return path; }
         await git('worktree', 'remove', '--force', '--force', path).catch(() => rmSync(path, { recursive: true, force: true }));
       }
       mkdirSync(root, { recursive: true });
