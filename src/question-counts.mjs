@@ -38,7 +38,7 @@ export function duplicatesCount(db, hours = 24) {
 
 // `outcome-factory questions count --retry [--hours N]`: one number for whether the engine still waits on the owner to retry a failed step.
 // It counts only records made since the engine first started with the retry rule (kv `retry-rule-since`, src/retry-close.mjs). Four parts:
-//   a. failed steps of the last N hours with no later retry, pass, linked fix ticket, dated next run or owner-class question of the stored class;
+//   a. failed steps of the last N hours with no later retry, hold, pass, linked fix ticket, dated next run or owner-class question of the stored class;
 //   b. ticket steps retried more than limits.unknownTries times before a fix ticket or a wait;
 //   c. open questions, and questions asked in the last N hours, on a failed step of no owner class (found from the step, whatever the choices say);
 //   d. 1 until one failed step has been retried by rule since that time.
@@ -62,7 +62,7 @@ export function retryCount(db, hours = 24, policy = DEFAULT_POLICY) {
     const later = handled.filter(h => h.ticket === e.ticket && h.step === step && h.at >= at);
     const dated = db.runsOf(e.ticket).some(r => { const s = db.runSteps(r.id).find(x => x.id === step); return s?.state === 'waiting' && s.output?.until?.kind === 'time' && s.output.until.at > now; });
     const owner = ownerClass(f.class) && db.entries(e.ticket, 'question').some(q => (q.at ?? 0) >= at && q.body?.class === f.class);
-    if (!later.some(h => h.how === 'retry' || h.how === 'fix') && !dated && !owner && lastPass(db, e.ticket, step) <= at) n++;
+    if (!later.some(h => h.how === 'retry' || h.how === 'fix' || h.how === 'hold') && !dated && !owner && lastPass(db, e.ticket, step) <= at) n++;
   }
   // b. A step retried more than the limit before one fix ticket or one wait.
   const byStep = new Map();
