@@ -1,6 +1,7 @@
 // Remote slots (adapters.agent.remoteSlots): a run placed on another machine sends its agent steps through one plugged-in command,
 // and its work comes back over the ticket branch. A job that was not taken, a stop and a dead job process lose no work.
 import { test, before, after } from 'node:test';
+import { diagnose } from '../src/diagnose.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from 'node:fs';
@@ -1183,6 +1184,17 @@ test('a push the remote refused because the branch moved is a fault of that tick
     assert.match(e.message, /its commit [0-9a-f]{12} is not on it/);
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the run keeps its place');
   } finally { rig.done(); }
+});
+
+test('a push refused because the branch moved carries the cause branch-parted, and a rewrite does not', async () => {
+  for (const [mode, cause] of [['refused', 'branch-parted'], ['rewrote', undefined]]) {
+    const rig = agentRig(world(), mode);
+    try {
+      const e = await rig.go().catch(x => x);
+      assert.equal(e.faultCause, cause, mode);
+      if (cause) assert.equal(diagnose(rig.db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error: e.message, kind: e.kind, cause: e.faultCause }).kind, cause);
+    } finally { rig.done(); }
+  }
 });
 
 test('a refused push to a branch that did not move says the job rewrote the branch, and the next try runs here', async () => {
