@@ -12,7 +12,7 @@ import { judgedRows, lookClock, restoreLookClocks, watchHold, lookKey } from '..
 import { DEFAULT_POLICY } from '../src/policy.mjs';
 
 const MIN = 60_000, DAY = 86_400_000, T0 = Date.UTC(2026, 11, 12, 8);
-const PROOF = { target: { comparison: '<=', number: 0, unit: 'count' }, window: null, trigger: { type: 'clock', at: '09:00' }, source: { type: 'command', command: 'echo 0' }, readOn: 'anywhere' };
+const PROOF = { target: { comparison: '<=', number: 0, unit: 'count' }, window: null, trigger: { type: 'clock', at: '09:00' }, source: { type: 'command', command: 'echo 0', select: 'number' }, readOn: 'anywhere' };
 const BODY = '## Done when\n- No round is overdue [rounds]\n';
 
 test('a ticket synced again after its creation keeps its creation time', () => {

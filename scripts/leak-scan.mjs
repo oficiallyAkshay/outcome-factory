@@ -1,6 +1,6 @@
 // The leak gate: refuse a commit whose files hold a word from the private list.
 // The list lives outside the repository (OF_LEAK_WORDS, comma-separated, or ~/.outcome-factory/leak-words.txt),
-// so the scan itself names nothing private. CI also refuses e-mail addresses and key-shaped strings.
+// so the scan itself names nothing private. CI holds no list (no secret) and runs the general rules only. It also refuses e-mail addresses and key-shaped strings.
 // leaksIn() is the same test on one piece of text: the gate's note check (scripts/plain-note.mjs) uses it.
 import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
