@@ -4,7 +4,7 @@
 // A service is one row of settings, and a new service is only a new row:
 //   perMinute, perHour  the most turns the service gets in a minute and in an hour, all its kinds of writes together
 //   slow                a slower pace for the kinds that need one: { kind: { gap, max } } (ms apart; after a refusal the gap
-//                       grows by half, up to max, and each pass brings it back a little)
+//                       grows by half, up to max, and each pass brings it back a little, but never below one step slower than the gap that was refused; that floor falls one step for each 6 hours with no refusal)
 //   wait                after a refusal no write goes out until a wait ends: { first, max } (ms), doubled on each refusal;
 //                       then one run tries first and the others go on when it passes
 // The caps are a ceiling for the account, not the pace: the pace of a slow kind keeps the factory well under them.
@@ -21,6 +21,8 @@ export const SERVICES = {
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
 // A turn its run did not take in this time is given up (the run was stopped).
 const TURN_STALE = HOUR;
+// A refused gap is forgotten one step at a time, each after this long with no refusal.
+const CALM = 6 * HOUR;
 // How soon a run that waits for the trying run looks again, and how long a try counts before its run is taken to be lost.
 export const LOOK = 30_000, TRIAL_STALE = 5 * MINUTE;
 
@@ -28,7 +30,7 @@ const key = service => `limiter:${service}`;
 const row = (rows, service) => { const r = rows[service]; if (!r) throw new Error(`No limiter row for the service ${service}`); return r; };
 function read(db, service) {
   let s; try { s = JSON.parse(db.kv(key(service))); } catch { /* none yet */ }
-  return { wait: 0, until: 0, trial: null, gaps: {}, next: {}, turns: {}, stamps: [], ...s };
+  return { wait: 0, until: 0, trial: null, gaps: {}, floor: {}, next: {}, turns: {}, stamps: [], ...s };
 }
 const write = (db, service, s) => db.kv(key(service), JSON.stringify(s));
 const gapOf = (r, s, kind) => s.gaps[kind] ?? r.slow?.[kind]?.gap ?? 0;
@@ -101,7 +103,13 @@ export function settle(db, service, kind, run, result, { rows = SERVICES, after 
     if (result === 'pass') {
       record(db, service, kind, 'pass');
       if (s.wait) { s.wait = 0; s.until = 0; s.trial = null; if (slow) s.next[kind] = Math.max(s.next[kind] ?? 0, now + gapOf(r, s, kind)); } // the try that passed was a turn too
-      if (slow && gapOf(r, s, kind) > slow.gap) s.gaps[kind] = Math.max(slow.gap, gapOf(r, s, kind) * .95);
+      if (slow) {
+        // The gap never goes below one step (1.5x) slower than the gap that was refused. The floor steps down one step for each long run without a refusal.
+        const f = s.floor[kind];
+        if (f && now - f.at >= CALM) { f.gap /= 1.5; f.at = now; if (f.gap < slow.gap) delete s.floor[kind]; }
+        const low = Math.max(slow.gap, s.floor[kind] ? Math.min(slow.max, s.floor[kind].gap * 1.5) : 0);
+        if (gapOf(r, s, kind) > low) s.gaps[kind] = Math.max(low, gapOf(r, s, kind) * .95);
+      }
       write(db, service, s);
       return null;
     }
@@ -116,7 +124,8 @@ export function settle(db, service, kind, run, result, { rows = SERVICES, after 
     const next = { ...s, wait, until, trial: null };
     // Once for each refusal that sets a wait: the pace of every slow kind is half as slow again, and every turn is taken back, so no crowd goes out when the wait ends.
     if (!s.wait || s.trial?.run === run) {
-      for (const [k, v] of Object.entries(r.slow ?? {})) next.gaps[k] = Math.min(v.max, gapOf(r, s, k) * 1.5);
+      next.floor = { ...s.floor };
+      for (const [k, v] of Object.entries(r.slow ?? {})) { next.floor[k] = { gap: gapOf(r, s, k), at: now }; next.gaps[k] = Math.min(v.max, gapOf(r, s, k) * 1.5); }
       next.next = {}; next.turns = {}; next.stamps = s.stamps.filter(x => x <= now);
     }
     write(db, service, next);
