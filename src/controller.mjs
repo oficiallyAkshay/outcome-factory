@@ -27,6 +27,8 @@ import { fixCrossings } from './old-links.mjs';
 import { buildJobOf, mendHung } from './hung-build.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proveLines } from './proof-watch.mjs';
+import { unservedPass } from './filing-check.mjs';
+import { isOpenOutcome } from './board-facts.mjs';
 import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, triggerOf } from './proof-schedule.mjs';
 import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
@@ -983,6 +985,7 @@ export function createController(db, cfg) {
     // answers, each such step goes on at once, before its retry time (ended). The board names the limit and the top caller.
     trackerUp = await trackerTick();
     githubTick();
+    try { unservedPass(db, { open: t => isOpenOutcome(db, t), asked: id => holdsWork(db, id) }); } catch (e) { log(`unserved goals: ${e.message ?? e}`); }
     await slow('budget', budgetTick);
     await slow('moot', mootTick);
     await slow('old-waits', oldWaitTick);
