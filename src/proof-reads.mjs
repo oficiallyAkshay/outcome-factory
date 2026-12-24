@@ -27,14 +27,19 @@ function proofLines(db) {
 }
 const reads = (x, from, to) => x.ins.filter(c => typeof c.skipped !== 'string' && when(c) >= from && when(c) <= to);
 
-// --typed: agent reads of typed-source proofs in the window. Code reads every typed source (src/proof-read.mjs byCode), so an agent
-// read of one is a read of a judged-text proof whose check-in names a typed source: the proof was moved from a typed source to
-// judged-text. Plus 1 when code read no proof at all, so a zero is never a board that reads nothing.
+// --typed: agent reads of typed-source proofs in the window. Code reads every typed source (src/proof-read.mjs byCode); an agent
+// read of one is a check-in that carries the agent's words (`saw`) on a proof code can read, or a read of a judged-text proof whose
+// check-in names a typed source (the proof was moved from a typed source to judged-text). Plus 1 when code read no proof at all, so a zero is never a board that reads nothing.
 export function typedCount(db, hours) {
   const now = db.now(), from = now - hours * HOUR;
   let n = 0, coded = false;
   for (const x of proofLines(db)) {
-    if (byCode(x.l.proof)) { if (reads(x, from, now).length) coded = true; continue; }
+    if (byCode(x.l.proof)) {
+      const r = reads(x, from, now);
+      if (r.length) coded = true;
+      n += r.filter(c => typeof c.saw === 'string' && c.saw !== '').length;
+      continue;
+    }
     n += reads(x, from, now).filter(c => TYPED.has(String(c.source ?? '').split(' ')[0])).length;
   }
   return n + (coded ? 0 : 1);
