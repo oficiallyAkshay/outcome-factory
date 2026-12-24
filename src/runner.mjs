@@ -856,10 +856,12 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   }
   const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
   const bare = q.multi ? unpictured(shown.filter(isThing)) : [];
+  // A pick among looks (class brand) whose choices carry no picture of their own goes back once, naming them.
+  const noLook = step.kind === 'agent' && !q.multi && classOf(q.class, rules.classes) === 'brand' && shown.length >= 3 ? shown.filter(c => !c.image && !c.images?.length) : [];
   // A question about a page or a site names a page or a preview the owner can open: it goes back with the pictures check, once.
   const aboutPage = step.kind === 'agent' ? pageLack({ ...q, page: kept_page ?? pageAsked }, { html: (await changedHtml(await dirOf(), (cwd, a) => outboundRun({ call: 'page-question', target: 'git diff' }, 'git', a, { cwd, timeout: 20_000 }))).length > 0 }) : [];
-  if (loose.length || bare.length || doubt.length || aboutPage.length) {
-    const text = [aboutPage.length && PAGE_ASK(aboutPage, q.text), loose.length && askAgain(q.text, loose), doubt.length && `${ASK_SHOWS(doubt.map(c => c.label))} Your question was: ${q.text.slice(0, 1500)}`, bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(shown, bare, { ...CHOICES, show: ({ label, description }) => ({ label, description }) })}`].filter(Boolean).join(' ');
+  if (loose.length || bare.length || doubt.length || aboutPage.length || noLook.length > 1) {
+    const text = [aboutPage.length && PAGE_ASK(aboutPage, q.text), loose.length && askAgain(q.text, loose), doubt.length && `${ASK_SHOWS(doubt.map(c => c.label))} Your question was: ${q.text.slice(0, 1500)}`, noLook.length > 1 && `${noLook.length} choices to pick a look from have no picture of their own: ${noLook.map(c => c.label).join('; ').slice(0, 1500)}. Give each choice its picture, with "image":"<path>" or "images":[{"label":"<screen>","image":"<path>"}] on the choice, and ask again (status blocked). Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(given, given, CHOICES)}`, bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(shown, bare, { ...CHOICES, show: ({ label, description }) => ({ label, description }) })}`].filter(Boolean).join(' ');
     if (refuse(`ask-pictures:${at}:${db.entries(ticket.id, 'question').length}`, text, { note: JSON.stringify({ choices: given }) })) return AGAIN;
   }
   // A question is a short whole title and a plain short body: one that is not goes back once; then a long title is split.
