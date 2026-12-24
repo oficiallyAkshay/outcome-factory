@@ -990,7 +990,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
             if (String(r.status).toLowerCase() !== 'completed') waiting = true;
             else if (!PASSED_RUN.has(String(r.conclusion).toLowerCase()) && String(r.conclusion).toLowerCase() !== 'cancelled') runRed = true;
           }
-          missing = expected.some(f => !runs.has(f)) && Date.now() - firstSeen.get(seenKey) < MISSING_RUN_MS;
+          // The head's own first run is the clock when there is one: the engine restarts after each of its merges and a map held in memory
+          // starts the 3 minutes again, so a path-filtered workflow would hold a merge for ever on a restart that came every few minutes.
+          const started = Math.min(...[...runs.values()].map(r => Date.parse(r.created_at)).filter(Number.isFinite), firstSeen.get(seenKey));
+          missing = expected.some(f => !runs.has(f)) && Date.now() - started < MISSING_RUN_MS;
         } else missing = state === 'none';
       }
       if (waiting || missing || runRed || unreported || (state === 'none' ? names.length > 0 : state !== 'pass'))
