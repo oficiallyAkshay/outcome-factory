@@ -21,13 +21,22 @@ Read back means GitHub answered 200 with the value, or 404 for a variable that i
 
 A refused alarm clears when the read succeeds. Give the permission, then use Try again on the alarm (`POST /api/alarms/:key/retry`) or restart the engine.
 
+`alarms check unacted` prints one number: how much the alarm pass left undone. The goal is 0. It reads the database and changes nothing.
+
+| Part | Adds |
+| --- | --- |
+| Due, no ticket | 1 for each cause of class `fix` that holds the repeat rule for over 10 minutes with no fix ticket for it. |
+| Two open tickets | 1 for each cause with more than one open fix ticket. |
+| Near copies | 1 for each group of open fix tickets whose causes differ only by a ticket, pull request, run, count or time. |
+| No class | 1 for each standing alarm with no class. |
+| Wait without an end | 1 for each standing `wait` alarm with no end time, or over 10 minutes past it. |
+| Pass late | 1 when the pass did not run in the last 10 minutes. |
+| Never filed | 1 when the pass never filed or joined a fix ticket. |
+
+A standing alarm last raised over 24 hours before is not counted until it is raised again. The repeat rule: the open episodes of a cause hold 3 raises together, or its rows recovered 3 times in 24 hours together, or a row has stood for 1 hour. A `wait` alarm acts only on the recoveries.
+
 If the database cannot be read, the command prints no number, writes the reason to the error output and exits 1.
 
-## alarms check unacted
-
-`alarms check unacted` prints one number: the standing alarms of the class `fix` that were raised at least 3 times in their episode and that nothing has acted on. The goal is 0. It reads the database and changes nothing.
-
-The engine files one fix ticket for each such alarm on every tick, under the outcome of `filing.alarms.under`, and marks the alarm acted. An open fix ticket of the same cause is reused. An engine with no `filing.alarms` outcome files nothing, so the number stays above 0 there. An alarm of the class `owner` or `wait` is never counted. If the database cannot be read, the command prints no number, writes the reason to the error output and exits 1.
 ## alarms check retries
 
 `alarms check retries` prints one number: how often a refused call was asked again, or went by with no alarm. The goal is 0. It reads the outbound log in the database and changes nothing.

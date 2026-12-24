@@ -721,7 +721,7 @@ test('holds for a short outage raise no alarm, however many: a hold once it has 
     rig.db.kv(`${PLACE}T-1#1`, 'remote');
     assert.equal((await rig.go()).result, 'added made-there.txt');
     assert.equal(downAlarms(rig.db).length, 0, 'a finished step there closes the alarm');
-    assert.equal(JSON.parse(rig.db.kv("recover:engine:remote-down")).at.length, 1, "one recovery is kept: the line that says it is back");
+    assert.equal(JSON.parse(rig.db.alarmRows().find(a => a.key === "engine:remote-down").recovered_at).length, 1, "one recovery is kept: the line that says it is back");
     assert.equal(rig.db.kv(OUT), null);
   } finally { rig.done(); }
 });
