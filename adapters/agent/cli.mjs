@@ -88,7 +88,7 @@ async function relocateClaude() {
 // How many times a RESULT line of the wrong shape goes back to its agent session before the run fails, and what the agent reads.
 export const RESULT_RESENDS = 2;
 export const resendPrompt = why => `The engine refused your RESULT line and saved nothing: ${String(why).slice(0, 2000)}. Do not redo any work. ` +
-  (/^agent gave no RESULT line/.test(String(why)) ? 'Your last message held no line that starts with RESULT:. Make that line your whole message, in this form: RESULT: {"status":"done","result":"<short result>"} with the other fields it needs. ' : '') +
+  (/^(agent gave no RESULT line|RESULT line is not JSON)/.test(String(why)) ? 'Your last message held no line that starts with RESULT:. Make that line your whole message, in this form: RESULT: {"status":"done","result":"<short result>"} with the other fields it needs. ' : '') +
   'Send the whole RESULT line again, as one line, with every field it had and this fixed. "result" is always a text.';
 // What a resumed session reads when the engine refused its answer for any other reason (a question, a review, a filing plan).
 export const sendBackPrompt = told => 'The engine refused your answer and saved nothing. Do not redo any work. Fix only what it names, ' +

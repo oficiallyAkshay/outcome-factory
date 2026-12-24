@@ -1,7 +1,7 @@
 // The RESULT contract. The agent ends with one line:
 //   RESULT: {"status":"done"|"blocked"|"failed"|"waiting","result":"<short result>", ...fields of schemas/result.json}
 // The line is checked against that schema; a field it does not list is dropped, never passed on to a step's output.
-// A plain-text line (RESULT: <short result>) that does not start with { is read as status done; a line that starts with { must parse. The last RESULT line counts.
+// A line that does not start with { is a shape fault ("RESULT line is not JSON"): the agent is asked to send it again, never read as done. A line that starts with { must parse. The last RESULT line counts.
 // A long nested line (a done report) sometimes ends with one or two closing brackets too many: the object before them is read when
 // nothing but those brackets follows it. Any other fault still refuses the line.
 import { SCHEMAS, assertValid } from '../../src/schema.mjs';
@@ -18,7 +18,7 @@ export const CONTRACT = 'End with one line: RESULT: {"status":"done"|"blocked"|"
 
 // The faults of a RESULT line's shape: no line, a line that does not parse, or one the schema refuses. The agent can fix each one
 // by sending the line again, so none is a fault of the run or of another ticket (src/failure.mjs never joins them).
-export const isShapeFault = error => /^(agent gave no RESULT line|RESULT line starts with \{|invalid result:)/.test(String(error ?? ''));
+export const isShapeFault = error => /^(agent gave no RESULT line|RESULT line starts with \{|RESULT line is not JSON|invalid result:)/.test(String(error ?? ''));
 
 function parseObject(body) {
   for (let s = body, cut = 0; ; cut++) {
@@ -63,11 +63,12 @@ export function parseResult(text, { build = false } = {}) {
     if (!BARE.has(o?.status)) throw new Error('agent gave no RESULT line');
     return readAt([`RESULT: ${bare}`], 0, 1);
   }
-  let got = readAt(lines, ats.at(-1), lines.length);
+  let got; try { got = readAt(lines, ats.at(-1), lines.length); } catch (e) { if (!/^RESULT line is not JSON/.test(e.message)) throw e; got = {}; }
   if (!names(got)) for (const i of ats.slice(0, -1).reverse()) {
     let earlier; try { earlier = readAt(lines, i, ats[ats.indexOf(i) + 1]); } catch { continue; }
     if (names(earlier)) { got = earlier; break; }
   }
+  if (got.status === undefined) throw new Error(`RESULT line is not JSON: ${lines[ats.at(-1)].replace(/^\s*RESULT:\s*/, '').slice(0, 200)}`);
   const fault = leftOutFault(got, build);
   if (fault) throw new Error(`invalid result: ${fault}`);
   return got;
@@ -75,7 +76,7 @@ export function parseResult(text, { build = false } = {}) {
 
 function readAt(lines, at, end) {
   const body = lines[at].replace(/^\s*RESULT:\s*/, '').trim();
-  if (!body.startsWith('{')) return { status: 'done', result: body };
+  if (!body.startsWith('{')) throw new Error(`RESULT line is not JSON: ${body.slice(0, 200)}`);
   // A long object (a done report) that the agent broke over several lines, or with a raw line break inside a string, is read with
   // the lines after it (OSS-1625 and OSS-1722 asked the owner for this, 2026-12-11).
   const rest = [body, ...lines.slice(at + 1, end)].join('\n').trim();

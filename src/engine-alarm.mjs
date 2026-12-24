@@ -11,6 +11,9 @@ export function faultChanged(db, what, text) {
   try { if (db.alarms().some(a => a.key === `engine:${what}` && a.text === `${what}: ${text}` && a.count > 0)) return; } catch {}
   fault(db, what, text);
 }
+// An alarm key a release renamed: nothing raises or heals the old key any more, so its row would stand for ever and keep
+// counting as a repeat (engine:instructions, renamed in pull request 858). Cleared at start, and it is no recovery.
+export function retired(db, what) { try { db.clearAlarm(`engine:${what}`, { counted: false }); } catch {} }
 // A fault of a thing read over the network (GitHub): one failed read is not an alarm, since the next read mostly works and the
 // alarm would recover by itself (engine:github-poll recovered 3 times in a day). The alarm is raised at the FAIL_STREAK-th
 // failure in a row; a success (healed) starts the count again.
