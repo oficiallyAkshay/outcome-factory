@@ -60,7 +60,7 @@ It counts only records made since the engine first started with the retry rule. 
 
 | Part | Adds |
 | --- | --- |
-| Failed step with no answer | Each failed step of the last `--hours` with no later retry, pass, linked fix ticket, dated next run, or owner-class question of the class the step stored. A ticket a person cancelled and a Stop on the outbound screen do not count. |
+| Failed step with no answer | Each failed step of the last `--hours` with no later retry, hold, pass, linked fix ticket, dated next run, or owner-class question of the class the step stored. A ticket a person cancelled and a Stop on the outbound screen do not count. |
 | Too many retries | Each ticket step retried more than `limits.unknownTries` times before a fix ticket or a wait. |
 | Question on a failed step | Each question that is open, or was asked in the last `--hours`, on a failed step of no owner class. It is found from the step that holds the failure, whatever its choices say. |
 | Rule not yet seen | 1 until one failed step has been retried by rule since the stored time. |
