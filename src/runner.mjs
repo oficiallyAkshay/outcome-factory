@@ -278,6 +278,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     const memo = { choices: null };
     const choicesHeld = () => memo.choices ?? (e => (e?.body?.note ? JSON.parse(e.body.note).choices ?? null : null))(db.entries(ticket.id, 'instruction').findLast(x => x.key === `ask-split:${at}` || x.key?.startsWith(`ask-pictures:${at}:`)));
     const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...sessionOf(db, ticket.id, run, step.id), ...extra } });
+    // Each redo of this run (a conflict or failed checks sends the build again) opens its once-only send-backs of the answer's shape again
+    // (as src/end-checks.mjs undoneBack does): a send-back used up by an earlier round never stops the redo's own fault. Redos are bounded.
+    const redoTag = () => { const n = db.entries(ticket.id, 'instruction').filter(x => x.key?.startsWith(`redo:${run}:`)).length; return n ? `:redo${n}` : ''; };
     // Why the step starts (src/db.mjs START_WHY): from what it was left in, then a send-back or a retry. Only a start anew counts toward a loop.
     let why = { running: 'restart', interrupted: 'resume', waiting: 'answer', redo: 'redo', failed: 'retry' }[prior?.state] ?? 'first';
     for (;;) {
@@ -372,13 +375,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // fails as a wrong shape. A thing that has ended is refused with its state and where its result is (as a closed-ticket wait is).
           const watch = await lookThing(db, e.waiting.watches, { readers: readersOf({ db, adapters, rules }), ticket: db.ticket(ticket.id) ?? ticket, reason: e.waiting.reason });
           if (watch.fault) {
-            if (refuse(`wait-watch:${at}`, `You ended with "waitsFor":"${LOOK}", but ${watch.fault}. Give "watches": what the look is for, as {"type":"ticket","id":"<id>"}, {"type":"pull-request","repo":"<owner/name>","number":<n>}, {"type":"release","tool":"<tool>"} or {"type":"process","pid":<pid>} (a job you started in the background is a process). A wait only for time to pass is {"type":"time","at":<the end time, within 24 hours>} with its reason in "result". Words are never the thing. Send the whole RESULT line again.`)) continue;
+            if (refuse(`wait-watch:${at}${redoTag()}`, `You ended with "waitsFor":"${LOOK}", but ${watch.fault}. Give "watches": what the look is for, as {"type":"ticket","id":"<id>"}, {"type":"pull-request","repo":"<owner/name>","number":<n>}, {"type":"release","tool":"<tool>"} or {"type":"process","pid":<pid>} (a job you started in the background is a process). A wait only for time to pass is {"type":"time","at":<the end time, within 24 hours>} with its reason in "result". Words are never the thing. Send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again and names no typed thing it watches: ${watch.fault}`), { kind: 'fatal', shape: true }), rules.classes);
           }
           if (watch.gone) {
             const prs = watch.thing.type === 'ticket' ? db.eventsOf([watch.thing.id]).filter(x => x.type === 'pr.merged').map(x => x.payload?.number).filter(Boolean) : [];
             const where = prs.length ? `its result is in merged pull request ${prs.join(', ')}` : 'find its result on the main branch and in the repository';
-            if (refuse(`wait-gone:${at}`, `You ended with "waitsFor":"${LOOK}", but what you watch has ended: ${watch.gone}. A look would find nothing new. ${where}. Read that result and go on with the work, or end with the real fault. Send the whole RESULT line again.`)) continue;
+            if (refuse(`wait-gone:${at}${redoTag()}`, `You ended with "waitsFor":"${LOOK}", but what you watch has ended: ${watch.gone}. A look would find nothing new. ${where}. Read that result and go on with the work, or end with the real fault. Send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again at something that has ended: ${watch.gone}`), { kind: 'fatal', shape: true }), rules.classes);
           }
           if (!(await mergesFirst(e.waiting))) return lookLater(watch.ms ? watch.ms / 60_000 : Number(e.waiting.lookIn), e.waiting.reason, e.waiting.background === true, watch.thing);
@@ -389,7 +392,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (e?.waiting?.condition != null && step.kind === 'agent') {
           const fault = quietFault(db, run, { condition: e.waiting.condition, remote: adapters.agent?.remoteSlots });
           if (fault) {
-            if (refuse(`wait-quiet:${at}`, `You ended with status waiting and "waitsFor", but ${fault}. Go on with the work, or end with another status. Send the whole RESULT line again.`)) continue;
+            if (refuse(`wait-quiet:${at}${redoTag()}`, `You ended with status waiting and "waitsFor", but ${fault}. Go on with the work, or end with another status. Send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent waits for a condition, and ${fault}`), { kind: 'fatal', shape: true }), rules.classes);
           }
           const q = { n: (quiet?.n ?? 0) + 1, reason: String(e.waiting.reason ?? '').slice(0, 500) };
@@ -400,7 +403,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (e?.waiting && step.kind === 'agent') {
           let on = [...new Set(e.waiting.on.filter(b => typeof b === 'string' && b.trim() && b !== ticket.id).map(b => b.trim()))];
           if (!on.length) {
-            if (refuse(`wait-on:${at}`, 'You ended with status waiting and named no ticket to wait for. Give "waitsOn": the ids of the tickets this one waits for, or end with another status. Send the whole RESULT line again.')) continue;
+            if (refuse(`wait-on:${at}${redoTag()}`, 'You ended with status waiting and named no ticket to wait for. Give "waitsOn": the ids of the tickets this one waits for, or end with another status. Send the whole RESULT line again.')) continue;
             return failStep(db, run, sid, Object.assign(new Error('the agent waits and names no ticket to wait for'), { kind: 'fatal', shape: true }), rules.classes);
           }
           // A done or cancelled ticket holds nothing: a wait on it only puts the ticket back in line at once, again and again (live,
@@ -416,7 +419,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
               const prs = db.eventsOf([b]).filter(x => x.type === 'pr.merged').map(x => x.payload?.number).filter(Boolean);
               return `${b} is already done or cancelled${prs.length ? `, its result is in merged pull request ${prs.join(', ')}` : ', find its result on the main branch'}`;
             }).join('; ');
-            if (refuse(`wait-closed:${at}`, `You ended with status waiting, but every ticket you named is already done or cancelled, so a wait would end at once. ${state}. Nothing holds you: read that result and go on with the work, or end with the real fault. Send the whole RESULT line again.`)) continue;
+            if (refuse(`wait-closed:${at}${redoTag()}`, `You ended with status waiting, but every ticket you named is already done or cancelled, so a wait would end at once. ${state}. Nothing holds you: read that result and go on with the work, or end with the real fault. Send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${gone.join(', ')}, which are already done or cancelled`), { kind: 'fatal', shape: true }), rules.classes);
           }
           on = still;
@@ -429,7 +432,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           }
           if (loose.length) {
             const under = ticket.parent ?? ticket.id;
-            if (refuse(`wait-stream:${at}`, `${loose.join(', ')} is in no work stream, so nothing would ever run it and this wait would never end. In the tracker, set its parent to ${under}, then send the whole RESULT line again.`)) continue;
+            if (refuse(`wait-stream:${at}${redoTag()}`, `${loose.join(', ')} is in no work stream, so nothing would ever run it and this wait would never end. In the tracker, set its parent to ${under}, then send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${loose.join(', ')}, which no work stream runs`), { kind: 'fatal', shape: true }), rules.classes);
           }
           // A ticket it needs under another outcome links the two outcomes, so the whole outcome waits (src/ring.mjs waitLink); inside
@@ -442,7 +445,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             const p = planWait(db, held, home, ticket.id, b, { parentJob: adapters?.tracker?.parentJob });
             if ((held.find(x => x.id === p.link.waiter)?.blockers ?? []).includes(p.link.blocker)) { links.push(p.link); continue; }
             if (p.problem) {
-              if (refuse(`wait-ring:${at}`, `This ticket cannot wait on ${b}: ${p.problem}, so neither could finish. The step that needs ${b} belongs under the later outcome: end with another status and say so, then send the whole RESULT line again.`)) { held = null; break; }
+              if (refuse(`wait-ring:${at}${redoTag()}`, `This ticket cannot wait on ${b}: ${p.problem}, so neither could finish. The step that needs ${b} belongs under the later outcome: end with another status and say so, then send the whole RESULT line again.`)) { held = null; break; }
               return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${b}, and ${p.problem}`), { kind: 'fatal', shape: true }), rules.classes);
             }
             links.push(p.link);
@@ -470,7 +473,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const to = repoKey(e.moved.repo, known, rules.repoInfo);
           if (!to || to === ticket.repo) {
             const why = !to ? `"${e.moved.repo ?? ''}" is not a repository this engine runs` : `the ticket is already in ${to}`;
-            if (refuse(`move-to:${at}`, `You ended with status moved, but ${why}. The repositories are: ${known.join(', ') || 'none'}. Give "repo" as one of them, or end with another status. Send the whole RESULT line again.`)) continue;
+            if (refuse(`move-to:${at}${redoTag()}`, `You ended with status moved, but ${why}. The repositories are: ${known.join(', ') || 'none'}. Give "repo" as one of them, or end with another status. Send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent moves the ticket and ${why}`), { kind: 'fatal', shape: true }), rules.classes);
           }
           const cur = db.ticket(ticket.id);
@@ -496,7 +499,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         // A failed result says why, what was tried and what the agent recommends: a bare one is asked for once (src/failure.mjs).
         if (e?.failed && step.kind === 'agent' && !(e.failed.tried && e.failed.suggestion)
-          && refuse(`fail-lacks:${at}`, `You ended with status failed (${String(e.failed.reason ?? '').slice(0, 1500)}) and left out ${[!e.failed.tried && 'what you tried ("tried")', !e.failed.suggestion && 'what you recommend ("suggestion")'].filter(Boolean).join(' and ')}. Try the work again; if you still cannot finish it, end failed with "result" (why), "tried" and "suggestion".`)) continue;
+          && refuse(`fail-lacks:${at}${redoTag()}`, `You ended with status failed (${String(e.failed.reason ?? '').slice(0, 1500)}) and left out ${[!e.failed.tried && 'what you tried ("tried")', !e.failed.suggestion && 'what you recommend ("suggestion")'].filter(Boolean).join(' and ')}. Try the work again; if you still cannot finish it, end failed with "result" (why), "tried" and "suggestion".`)) continue;
         if (kindOf(e) === 'transient' && transientLeft(prior, policy, e))
           return holdTransient(db, { run, sid, prior, e, policy });
         const waiting = step.kind === 'agent' ? held() : null;
