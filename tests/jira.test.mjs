@@ -70,15 +70,20 @@ test('a Done status is closed; a Done-category status or resolution that reads c
   assert.deepEqual([t.toTicket(odd).intent, t.toTicket(odd).unmapped], ['held', 'Parked']);
 });
 
-test('a stop posts its reason as one comment, kept by an issue property, and moves the issue to Canceled; no comment is read', async () => {
+test('a stop because a run failed posts its reason as one comment, kept by an issue property, and leaves the status; a person\'s cancel moves the issue to Canceled; no comment is read', async () => {
   const b = board();
   b.api.add({ summary: 'Do a thing' });
   b.db.upsertTicket({ id: 'PROJ-1', source: 'jira', job: 'build', intent: 'open' });
-  b.db.addEntry({ ticket: 'PROJ-1', kind: 'finding', body: { error: 'the build broke', kind: 'fatal' } });
-  b.db.addEntry({ ticket: 'PROJ-1', kind: 'stage', body: { stage: 'stopped' } });
-  await b.tracker.push(b.db); await b.tracker.comment('PROJ-1', 'The engine stopped work on this ticket (fatal): the build broke', 'stop:PROJ-1:fatal');
+  b.db.addEntry({ ticket: 'PROJ-1', kind: 'finding', body: { error: 'the build broke', kind: 'fatal', step: 'build' } });
+  b.db.addEntry({ ticket: 'PROJ-1', kind: 'stage', body: { stage: 'stopped', cause: 'failed' } });
+  const before = b.api.statusOf('PROJ-1');
+  await b.tracker.push(b.db); await b.tracker.push(b.db);
   const said = b.api.find(1).comments.map(c => adfText(c.body));
-  assert.deepEqual(said, ['[outcome-factory] The engine stopped work on this ticket (fatal): the build broke']);
+  assert.equal(said.length, 1, 'posted once');
+  assert.match(said[0], /The engine stopped work on this ticket \(fatal\): the step build failed: the build broke/);
+  assert.equal(b.api.statusOf('PROJ-1'), before, 'a failed run keeps the tracker status');
+  b.db.addEntry({ ticket: 'PROJ-1', kind: 'stage', body: { stage: 'stopped', cause: 'person', by: 'answer:PROJ-1:1' } });
+  await b.tracker.push(b.db);
   assert.equal(b.api.statusOf('PROJ-1'), 'Canceled');
   assert.ok(!b.api.calls.some(q => /^GET .*\/comment/.test(q)), 'no comment is read');
 });
