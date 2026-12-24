@@ -18,6 +18,7 @@ import { guarded, SKIPPED } from './refused-call.mjs';
 import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
 import { ended } from './board-facts.mjs';
 import { ticketOf } from '../adapters/github.mjs';
+import { writeStatus, STOP_WHY } from './status-write.mjs';
 
 export const REPAIR_ROLE = 'main-repair';
 export const FLAKY = Object.freeze({ count: 3, days: 7 });
@@ -63,8 +64,11 @@ async function closeRepair(ctx, s, res, why, { builtStays }) {
     const open = new Set(((await hub.openPrs?.(ctx.prefix ?? 'of/').catch(() => null)) ?? []).map(x => Number(x?.number ?? x)));
     if (runs.some(r => { const n = db.pr(r.id); return n && (hub.openPrs ? open.has(Number(n)) : true); })) return;
   }
-  try { await ctx.tracker?.comment?.(t.id, why, `mainred:close:${t.id}:${res.sha}`); } catch {}
-  try { await ctx.tracker?.moveTo?.(t.id, 'Canceled'); } catch {}
+  // A listed close: nothing left to do, because main passes again. The write posts its comment first, once; a tracker with no status write gets the comment alone.
+  if (ctx.tracker?.moveTo) {
+    try { await writeStatus({ db, tracker: ctx.tracker, id: t.id, status: 'Canceled', cause: 'nothing left', text: why, ref: res.sha, current: await ctx.tracker.read?.(t.id) }); } catch {}
+  } else { try { await ctx.tracker?.comment?.(t.id, why, `mainred:close:${t.id}:${res.sha}`); } catch {} }
+  db.kv(`${STOP_WHY}${t.id}`, JSON.stringify({ cause: 'nothing left', text: why }));
   db.upsertTicket({ id: t.id, source: t.source, intent: 'cancelled' });
 }
 

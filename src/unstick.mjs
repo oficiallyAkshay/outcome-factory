@@ -404,7 +404,8 @@ function applyAnswers(db, L, adapters, rules, todo) {
     }
     const ids = what === 'parked' ? setOf(e).split(',').filter(id => db.ticket(id)?.intent === 'held') : [e.ticket];
     for (const id of ids) moving.add(id);
-    for (const id of ids) db.setIntent(id, intent, adapters.tracker?.name);
+    // A Drop it or Drop them answer is a person's cancel: the answer is the record of the act (src/status-write.mjs).
+    for (const id of ids) db.setIntent(id, intent, adapters.tracker?.name, intent === 'cancelled' ? { cause: 'person', by: `answer:${e.ticket}:${round}` } : null);
     mark();
   }
   return moving;

@@ -3,6 +3,7 @@
 ```bash
 outcome-factory stops --repeats [--hours <n>] [--config <file>]
 outcome-factory stops --no-cause [--hours <n>] [--config <file>]
+outcome-factory stops --canceled [--hours <n>] [--config <file>]
 ```
 
 `stops --repeats` prints one number: how often a ticket started its job again with nothing changed since its last run ended. The goal is 0. It reads the database and changes nothing. `--hours` is the window (default 24).
@@ -51,6 +52,18 @@ The number adds four parts.
 | Rule not yet seen | 1 until one run has been cancelled with a listed cause. |
 
 A database it cannot read prints no number and exits 1.
+
+## stops --canceled
+
+`stops --canceled` prints one number: the Canceled writes and stops that the rule of `src/status-write.mjs` does not allow. The goal is 0. It reads only records made since the engine first started with this rule, in the last `--hours` (default 24).
+
+| Part | Adds |
+| --- | --- |
+| Canceled write with no allowed cause | Each `status` entry for Canceled, Not planned or Duplicate with neither a person's cancel with its record (`by`) nor a listed close (`duplicate`, `superseded`, `nothing left`) whose comment was posted first. |
+| Stop comment that says fatal with no fatal finding | Each `stopcomment` entry of kind `fatal` with no fatal finding on its ticket. |
+| Cancelled run with no cause, ticket not parked | Each run that ended cancelled with no cause and has no `park:<run>` entry. |
+| Stop with another cause | Each `stopped` stage entry whose cause is not `person`, a listed close or `failed`. |
+| Rule not yet seen | 1 until one ticket stop has been recorded with its cause. |
 
 ## Where a cause comes from
 

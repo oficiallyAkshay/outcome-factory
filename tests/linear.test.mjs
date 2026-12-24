@@ -233,7 +233,7 @@ test('a Linear ticket carries the tracker update time it was read at', () => {
   assert.equal(t.toTicket(issue('T-9', { updatedAt: '2026-12-05T00:00:00.000Z' })).seen, '2026-12-05T00:00:00.000Z');
 });
 
-test('the push moves the issue for every mapped stage: ready, waiting and stopped too', async () => {
+test('the push moves the issue for every mapped stage: ready and waiting, and a failed stop only comments', async () => {
   const f = fakeLinear({ states: ['Todo', 'In Progress', 'In Review', 'Done', 'Canceled'].map(name => ({ id: `s-${name}`, name, type: 'x' })) });
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
@@ -244,7 +244,7 @@ test('the push moves the issue for every mapped stage: ready, waiting and stoppe
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start', states: { out: { waiting: 'In Review' } } });
   await t.push(db);
   const moves = f.calls.filter(c => /issueUpdate/.test(c.query)).map(c => c.variables.s);
-  assert.deepEqual(moves, ['s-In Progress', 's-In Review', 's-Canceled', 's-Todo']);
+  assert.deepEqual(moves, ['s-In Progress', 's-In Review', 's-Todo'], 'the failed run keeps its status: no Canceled');
 });
 
 test('a retried push writes each comment once: it carries a stable id, and one already written counts as sent', async () => {

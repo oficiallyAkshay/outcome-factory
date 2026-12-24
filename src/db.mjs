@@ -8,6 +8,7 @@ import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSyn
 import { basename, dirname, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
+import { STOP_WHY } from './status-write.mjs';
 import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { withAsked } from './roles.mjs';
@@ -799,10 +800,26 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const stage = stageOf(t, facts);
       if (stage !== t.stage) api.tx(() => {
         st('UPDATE tickets SET stage=?, updated=? WHERE id=?').run(stage, now(), id);
-        api.addEntry({ ticket: id, kind: 'stage', body: { stage }, key: `stage:${id}:${stage}:${now()}` });
+        api.addEntry({ ticket: id, kind: 'stage', body: { stage, ...(stage === 'stopped' ? api.stopCause(t, facts) : {}) }, key: `stage:${id}:${stage}:${now()}` });
+        if (stage !== 'stopped') api.kvDelete(`${STOP_WHY}${id}`);
         changed('ticket');
       });
       return stage;
+    },
+    // Why a ticket is stopped, stored on its stage entry: a person (Drop it, or a move to Canceled in the tracker), a listed close (the
+    // cause and its comment text were kept by setIntent), a failed run, or `run` for a cancelled run that no rule names (src/status-write.mjs).
+    stopCause(t, facts) {
+      if (t.intent === 'cancelled') {
+        let why = null;
+        try { why = JSON.parse(api.kv(`${STOP_WHY}${t.id}`) ?? 'null'); } catch {}
+        return why?.cause ? { cause: why.cause, ...(why.text ? { text: String(why.text).slice(0, 1000) } : {}), ...(why.by ? { by: why.by } : {}) } : { cause: 'person' };
+      }
+      if (facts?.last?.state === 'failed') {
+        if (!api.entries(t.id, 'finding').some(e => e.body?.dropped)) return { cause: 'failed' };
+        const a = api.entries(t.id, 'answer').at(-1);
+        return { cause: 'person', by: a ? `answer:${t.id}:${a.round}` : 'answer' };
+      }
+      return { cause: 'run' };
     },
     // Every ticket's stage cache read again from its runs and questions, at start: a rule that changed how a stage derives reaches the tickets already stored.
     refreshStages() {
@@ -812,8 +829,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return moved;
     },
     // `tracker`: the name of the tracker whose push writes statuses. Its tickets' intent is owed to it, never set here (OWED_INTENT).
-    setIntent(id, intent, tracker = null) {
+    // A cancel names why (`why`: { cause, text?, by? }, src/status-write.mjs): a person's cancel with the record of the act, or a listed close
+    // with the comment its write posts first. It is kept with the ticket until the stop is written.
+    setIntent(id, intent, tracker = null, why = null) {
       const t = api.ticket(id);
+      if (intent === 'cancelled' && why) api.kv(`${STOP_WHY}${id}`, JSON.stringify(why));
       if (tracked(t, tracker)) { if (t.intent !== intent) api.kv(`${OWED_INTENT}${id}`, intent); }
       else if (t) api.upsertTicket({ id, source: t.source, intent });
       return api.ticket(id)?.stage ?? null;
