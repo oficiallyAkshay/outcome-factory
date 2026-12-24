@@ -32,18 +32,18 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
     async comment(id, text) { db.addEntry({ ticket: id, kind: 'finding', body: { text, by: 'engine' } }); },
     async create(t) {
       const kind = t.kind === 'gate' || gates.some(r => r.test(t.title ?? '')) ? 'gate' : 'work';
-      return db.upsertTicket(childTicket(db, { job: defaultJob, ...t, kind })); // fileChild keeps the key's 'made' record
+      return db.upsertTicket(childTicket(db, { job: defaultJob, ...t, kind }), { by: 'engine' }); // fileChild keeps the key's 'made' record
     },
     // The roles of a ticket: the `role:` labels it carries (a tracker with role records reads them from the tracker).
     // A ticket whose text asks the owner has owner-review too (src/roles.mjs withAsked).
     async roles(id) { const t = db.ticket(id); return withAsked((t?.labels ?? []).filter(l => String(l).startsWith('role:')).map(l => String(l).slice(5)), t); },
     async block(blocker, id) {
       const t = db.ticket(id);
-      if (t && !t.blockers.includes(blocker)) db.upsertTicket({ id, source: t.source, blockers: [...t.blockers, blocker] });
+      if (t && !t.blockers.includes(blocker)) db.upsertTicket({ id, source: t.source, blockers: [...t.blockers, blocker] }, { by: 'engine' });
     },
     async unblock(blocker, id) {
       const t = db.ticket(id);
-      if (t?.blockers.includes(blocker)) db.upsertTicket({ id, source: t.source, blockers: t.blockers.filter(b => b !== blocker) });
+      if (t?.blockers.includes(blocker)) db.upsertTicket({ id, source: t.source, blockers: t.blockers.filter(b => b !== blocker) }, { by: 'engine' });
     },
     // The ticket's text replaced (a reused outcome gains new Done-when lines).
     async updateBody(id, body) {

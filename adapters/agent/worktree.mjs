@@ -1,6 +1,7 @@
 // One git worktree per run, on one branch per ticket (<prefix><ticket>). A retry or a redo is a new run on the same
 // branch, so it updates the same pull request instead of opening a second one. Close keeps the branch, which holds the
 // work while its pull request is open.
+import { write } from '../../src/github-write.mjs';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { saveWork, dropKept } from './save-work.mjs';
 import { homedir } from 'node:os';
@@ -14,6 +15,9 @@ import { retireOldHistory } from '../../src/roots.mjs';
 export const BOARD_NAME = 'Outcome Factory', BOARD_EMAIL = 'noreply@outcome-factory.invalid';
 
 // A ticket id as a git branch name: only letters, digits, '.', '_' and '-', no '..', no leading or trailing '.'.
+// A push to the remote takes its turn from the limiter (src/github-write.mjs); `push` of the GitHub adapter does it already.
+const pushed = (limiter, key, fn) => write(limiter, 'git.push', `push:${key}`, fn);
+
 export function branchFor(ticket, prefix = 'of/') {
   const s = String(ticket).replace(/[^\w.-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^[.-]+|[.]+$/g, '').replace(/\.lock$/i, '-lock');
   return `${prefix}${s || 'ticket'}`;
@@ -23,7 +27,7 @@ export function branchFor(ticket, prefix = 'of/') {
 // or a hung volume never holds a run slot for the exec default.
 // linear: async () => true where the repository allows only rebase merges: a branch that carries on takes in fresh main by a rebase,
 // never a merge commit GitHub would refuse to rebase-merge.
-export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', run: runRaw = exec, policy = DEFAULT_POLICY, linear = async () => false, ownRootBranches, words, copy }) {
+export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', run: runRaw = exec, policy = DEFAULT_POLICY, linear = async () => false, ownRootBranches, words, copy, limiter }) {
   const run = (cmd, args, o) => runRaw(cmd, args, { timeout: policy.pushTimeout, ...o });
   const root = resolve(dir ?? join(repo, '.worktrees'));
   const name = id => String(id).replace(/[^\w.-]+/g, '-');
@@ -179,7 +183,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
 // the author of `head`. Pushed with `head` as the lease, so a branch that moved since the check is never overwritten (the push is
 // refused). When main moved again, it is merged in first; a conflict there is the build's, and the branch is left as it was (false).
 // Returns { same }: whether the new commit has the tree of `head`, or false when the engine cannot do it.
-export async function commitOnMain({ cwd, branch, head, title, remote = 'origin', base, run = exec, push, timeout = DEFAULT_POLICY.pushTimeout }) {
+export async function commitOnMain({ cwd, branch, head, title, remote = 'origin', base, run = exec, push, timeout = DEFAULT_POLICY.pushTimeout, limiter }) {
   const git = (...a) => run('git', a, { cwd, timeout });
   const out = async (...a) => String(await git(...a)).trim();
   const sure = p => p.then(() => true, () => false);
@@ -201,7 +205,7 @@ export async function commitOnMain({ cwd, branch, head, title, remote = 'origin'
   const env = { GIT_AUTHOR_NAME: who[0], GIT_AUTHOR_EMAIL: who[1], GIT_COMMITTER_NAME: who[0], GIT_COMMITTER_EMAIL: who[1] };
   const made = String(await run('git', ['commit-tree', tree, '-p', main, '-m', subject], { cwd, timeout, env })).trim();
   await git('reset', '--hard', '--quiet', made);
-  try { await (push ? push({ lease: head }) : git('push', `--force-with-lease=refs/heads/${branch}:${head}`, remote, `HEAD:refs/heads/${branch}`)); }
+  try { await (push ? push({ lease: head }) : pushed(limiter, `${branch}:${head}`, () => git('push', `--force-with-lease=refs/heads/${branch}:${head}`, remote, `HEAD:refs/heads/${branch}`))); }
   catch (e) { await sure(git('reset', '--hard', '--quiet', head)); throw e; } // the branch stays as it was checked
   return { same };
 }
@@ -221,7 +225,7 @@ const GENERATED = [
 // rebase: the repository allows only rebase merges, where a merge commit makes the pull request one GitHub cannot merge. The branch's
 // commits are then replayed on main (a merge commit already on it drops out), and the push leases the remote head read before.
 // Otherwise main is merged in, as a merge commit; merged(commit) is told of each merge commit the engine makes.
-export async function settleGenerated({ cwd, branch, generated = GENERATED, remote = 'origin', base, run = exec, push, timeout = DEFAULT_POLICY.pushTimeout, rebase = false, merged: madeMerge }) {
+export async function settleGenerated({ cwd, branch, generated = GENERATED, remote = 'origin', base, run = exec, push, timeout = DEFAULT_POLICY.pushTimeout, rebase = false, merged: madeMerge, limiter }) {
   const git = (...a) => run('git', a, { cwd, timeout });
   if (String(await git('rev-parse', '--abbrev-ref', 'HEAD')).trim() !== branch) return false;
   // The base the run started from (agent.base); not set: the remote's default branch, main only when git cannot say.
@@ -260,7 +264,7 @@ export async function settleGenerated({ cwd, branch, generated = GENERATED, remo
       if (!String(await git('diff', '--cached', '--name-only')).trim()) await git('commit', '-q', '--allow-empty', '--no-verify', '-C', 'REBASE_HEAD');
       done = await step('--continue');
     }
-    await (push ? push({ lease }) : git('push', `--force-with-lease=${ref}:${lease ?? ''}`, remote, `HEAD:${ref}`));
+    await (push ? push({ lease }) : pushed(limiter, `${ref}:${lease}`, () => git('push', `--force-with-lease=${ref}:${lease ?? ''}`, remote, `HEAD:${ref}`)));
     return true;
   }
   const before = String(await git('rev-parse', 'HEAD')).trim();
@@ -270,6 +274,6 @@ export async function settleGenerated({ cwd, branch, generated = GENERATED, remo
   }
   const head = String(await git('rev-parse', 'HEAD')).trim();
   if (head !== before && String(await git('rev-list', '--parents', '-n', '1', head)).trim().split(/\s+/).length > 2) await madeMerge?.(head);
-  await (push ? push() : git('push', remote, `refs/heads/${branch}`));
+  await (push ? push() : pushed(limiter, `${branch}`, () => git('push', remote, `refs/heads/${branch}`)));
   return true;
 }

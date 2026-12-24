@@ -76,7 +76,7 @@ function streamLabels(db, adapters, todo) {
   for (const [id, stream] of last) {
     const t = db.ticket(id), mark = `stream-label:${id}:${stream}`;
     if (!t || db.keyed(mark).some(x => x.key === mark)) continue;
-    if (streamOf(t) !== stream) db.upsertTicket({ id, source: t.source, labels: withStream(t.labels, stream) });
+    if (streamOf(t) !== stream) db.upsertTicket({ id, source: t.source, labels: withStream(t.labels, stream) }, { by: 'engine' });
     const done = () => db.addEntry({ ticket: id, kind: 'note', key: mark, body: { text: `The outcome now has the stream:${stream} label.` } });
     if (t.source === 'local' || !adapters.tracker?.setStream) { done(); continue; }
     todo.push(async () => { await adapters.tracker.setStream(id, stream); done(); });
@@ -94,7 +94,7 @@ export function moveStreamLists(db, lists = {}, drop = () => {}) {
     const t = db.ticket(id);
     if (!t || streamOf(t)) continue;
     db.tx(() => {
-      db.upsertTicket({ id, source: t.source, labels: withStream(t.labels, stream) });
+      db.upsertTicket({ id, source: t.source, labels: withStream(t.labels, stream) }, { by: 'engine' });
       db.addEntry({ ticket: id, kind: 'note', key: streamSet(id, stream), body: { text: `Moved from the config's ${stream} list to a stream:${stream} label.` } });
     });
     n++;
@@ -170,7 +170,7 @@ function repoRule(db, L, B, idx, adapters, rules, todo) {
     // A revert runs where the pull request it reverts was merged; a revert filed with none (before src/watch.mjs gave it one) takes it here.
     const reverts = revertRepo(db, t), found = reverts ?? guessRepo(t, idx, rules.repos);
     if (found) {
-      db.upsertTicket({ id: t.id, source: t.source, repo: found });
+      db.upsertTicket({ id: t.id, source: t.source, repo: found }, { by: 'engine' });
       db.addEntry({ ticket: t.id, kind: 'note', key: `repo-guess:${t.id}`, body: { text: reverts ? `No repo label: taken as ${found}, the repository of the pull request it reverts.` : `No repo label: taken as ${found}, from its text, its parent or the tickets beside it.` } });
       continue;
     }
@@ -301,7 +301,7 @@ function blockerRule(db, idx, adapters, rules, todo) {
       todo.push(async () => {
         try { if (t.source !== 'local') await adapters.tracker?.unblock?.(b, t.id); } catch { return; }
         const cur = db.ticket(t.id);
-        db.upsertTicket({ id: cur.id, source: cur.source, blockers: (cur.blockers ?? []).filter(y => y !== b) });
+        db.upsertTicket({ id: cur.id, source: cur.source, blockers: (cur.blockers ?? []).filter(y => y !== b) }, { by: 'engine' });
         db.addEntry({ ticket: t.id, kind: 'note', key: `fix-released:${t.id}:${b}`, body: { text: `The fix ${b} stopped, so it no longer holds ${t.id}. The step runs again.` } });
       });
       continue;
@@ -367,7 +367,7 @@ function applyAnswers(db, L, adapters, rules, todo) {
     if (what === 'stream') {
       const stream = L.lanes.find(l => !l.catchAll && said.split(/[\s,:]+/).includes(l.id))?.id, t = db.ticket(e.ticket);
       if (stream && t) db.tx(() => {
-        db.upsertTicket({ id: t.id, source: t.source, labels: withStream(t.labels, stream) });
+        db.upsertTicket({ id: t.id, source: t.source, labels: withStream(t.labels, stream) }, { by: 'engine' });
         db.addEntry({ ticket: t.id, kind: 'note', key: streamSet(t.id, stream), body: { text: `Set to the ${stream} work stream by the owner's answer.` } });
       });
       mark();
@@ -384,7 +384,7 @@ function applyAnswers(db, L, adapters, rules, todo) {
         }
         for (const w of held) {
           const cur = db.ticket(w.id);
-          db.upsertTicket({ id: cur.id, source: cur.source, blockers: (cur.blockers ?? []).filter(x => x !== b) });
+          db.upsertTicket({ id: cur.id, source: cur.source, blockers: (cur.blockers ?? []).filter(x => x !== b) }, { by: 'engine' });
         }
         mark();
       });
@@ -396,7 +396,7 @@ function applyAnswers(db, L, adapters, rules, todo) {
       // The first repository his answer names sets it (one ticket runs in one repository; it is never split here).
       const repo = what === 'repo' && said.split(/[\s,:]+/).find(w => (rules.repos ?? []).includes(w));
       if (repo) {
-        db.upsertTicket({ id: e.ticket, source: db.ticket(e.ticket).source, repo });
+        db.upsertTicket({ id: e.ticket, source: db.ticket(e.ticket).source, repo }, { by: 'engine' });
         db.addEntry({ ticket: e.ticket, kind: 'note', key: `repo-guess:${e.ticket}`, body: { text: `No repo label: set to ${repo} by the owner's answer.` } });
       }
       mark();
