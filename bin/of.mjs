@@ -37,7 +37,7 @@ import { guarded, SKIPPED } from '../src/refused-call.mjs';
 import { attach as attachOutbound } from '../adapters/outbound.mjs';
 import { plantedRefusal, retriesCount, PLANTED_EVERY_HOURS } from '../src/outbound-check.mjs';
 import { isStopFault } from '../src/error-kind.mjs';
-import { serial, periodic, pullAndTick, trackerHealth, fault, faultChanged, faultSoon, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
+import { serial, periodic, pullAndTick, trackerHealth, fault, faultChanged, faultSoon, healed, retired, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
@@ -383,6 +383,7 @@ const commands = {
       const { added, flagged, replaced, unwritable } = syncInstructions({ base: b.cfg.base, state: join(dirname(b.cfg.db), 'instructions.json') });
       for (const r of replaced) console.log(new Date().toISOString(), `instructions: ${r.file} had ${r.lines.length} retired line(s) rewritten to the current form`);
       for (const a of added) console.log(new Date().toISOString(), `instructions: ${a.file} took ${a.lines.length} new shipped line(s)`);
+      retired(b.db, 'instructions'); // the key before it was split in two (pull request 858)
       if (flagged.length) faultChanged(b.db, 'instructions-edited', flagText(flagged, [])); else healed(b.db, 'instructions-edited');
       if (unwritable.length) faultChanged(b.db, 'instructions-unreadable', flagText([], unwritable)); else healed(b.db, 'instructions-unreadable');
     } catch (e) { console.error(`instructions: ${e.message}`); }
