@@ -50,6 +50,7 @@ import { fileFiling, planTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
 import { heldRows } from './held-rows.mjs';
 import { holdsOf } from './holds.mjs';
+import { writeStatus } from './status-write.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -584,7 +585,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const [state, intent] = b.signed ? ['Backlog', 'held'] : [started ? 'In Progress' : 'Todo', 'open'];
       if (tracker?.moveTo && tracked(t, tracker.name)) {
         let took;
-        try { took = await tracker.moveTo(t.id, state); }
+        try { took = await writeStatus({ db, tracker, id: t.id, status: state, cause: 'sign' }); }
         catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
         if (!took) throw httpError(502, `the tracker has no ${state} state for ${t.id}`);
       }

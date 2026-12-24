@@ -190,6 +190,7 @@ test('requiredAsk: an audit that gives no findings field goes back for it', asyn
 test('requiredEnd: an audit with nothing to ask and no plain "no findings" fails', () => {
   const a = entry('requiredEnd')(mk({ required: 'must' }).c);
   assert.match(a.fail.message, /no question for the owner/);
+  assert.equal(a.fail.faultCause, 'audit-no-findings');
   assert.deepEqual(entry('requiredEnd')(mk({ required: 'must', out: { status: 'done', findings: [] } }).c), GO);
   const should = mk({ required: 'should' });
   assert.deepEqual(entry('requiredEnd')(should.c), GO);
