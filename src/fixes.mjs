@@ -102,16 +102,22 @@ export const FIXES = {
     title: f => f.title,
     body: f => f.body,
   },
-  // A proof code cannot read, twice for one cause (src/proof-unread.mjs): one open ticket for the cause and the machine.
+  // A proof code cannot read, twice for one cause (src/proof-unread.mjs): one open ticket for the cause and the machine. The cause
+  // no-selector is one for the whole board: one open ticket lists every outcome and line it covers, and it is the engine's own work (a
+  // proof setting is engine data), so it goes to the engine repository. Any other cause goes to the repository of the lines' tickets when
+  // they name one, else to the engine's.
   unread: {
     trigger: 'a proof code could not read, twice in a row for the same reason code',
     under: f => f.outcome,
     line: f => f.l.line,
-    causes: f => [`proofunread:open:${f.outcome}:${f.machine}:${f.cause}`],
-    key: f => `proofunread:${f.outcome}:${f.machine}:${f.cause}:${f.run}`,
-    repo: (f, a, db) => lineRepo(db, f.outcome, f.l.line) ?? engineRepo(a),
-    title: f => `Fix: ${f.l.text}: its source cannot be read on ${f.machine}`,
-    body: f => [`The proof of line ${f.l.line} ("${f.l.text}") could not be read two times in a row for one cause (${f.cause}) on ${f.machine}: ${f.reason}.`,
+    causes: f => [f.board ? `proofunread:open:board:${f.cause}` : `proofunread:open:${f.outcome}:${f.machine}:${f.cause}`],
+    key: f => f.board ? `proofunread:board:${f.cause}:${f.run}` : `proofunread:${f.outcome}:${f.machine}:${f.cause}:${f.run}`,
+    repo: (f, a, db) => (f.board ? null : lineRepo(db, f.outcome, f.l.line)) ?? engineRepo(a, f.into),
+    title: f => f.board ? 'Fix: proofs with no selector code can run are converted' : `Fix: ${f.l.text}: its source cannot be read on ${f.machine}`,
+    body: f => f.board ? ['Code could not read these proofs, twice in a row each, because the proof has no selector code can run. The proof setting is engine data, so only the engine can change it.',
+      'Lines covered (a later line joins this ticket as a comment):', ...f.covers.map(c => `- ${c.outcome} line ${c.line}: ${c.text}`), `Reason of the first: ${f.reason}.`, '',
+      'Done when:', '- Each line listed has a typed proof with a selector code can run, or a reason that says why it stays without one.'].join('\n')
+      : [`The proof of line ${f.l.line} ("${f.l.text}") could not be read two times in a row for one cause (${f.cause}) on ${f.machine}: ${f.reason}.`,
       f.machineCause ? `The cause is in the machine ${f.machine}, not in a repository: a checkout that is behind or dirty, a script in no branch, or a source read on another machine.` : 'Find why the source cannot be read and fix that.',
       'The proof is read again after a longer wait each time, up to a day, and at once when the cause clears.', '', 'Done when:', `- The proof check of line ${f.l.line} reads its source again on ${f.machine}.`].join('\n'),
   },
