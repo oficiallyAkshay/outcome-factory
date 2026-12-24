@@ -444,14 +444,14 @@ test('only the one required check named in config decides', async () => {
 
 test('a merge is held while the required check is red on main', async () => {
   const head = ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false }];
-  const main = conclusion => ['commits/main/check-runs', { check_runs: [{ id: 2, status: 'COMPLETED', conclusion }, { id: 1, status: 'completed', conclusion: 'success' }] }];
-  const red = gh([head, main('failure')], { requiredCheck: 'gate' });
+  const main = conclusion => ['commits/m1/check-runs', { check_runs: [{ id: 2, status: 'COMPLETED', conclusion }, { id: 1, status: 'completed', conclusion: 'success' }] }];
+  const red = gh([head, ['commits?sha=main', [{ sha: 'm1' }]], main('failure')], { requiredCheck: 'gate' });
   assert.equal(await red.g.armMerge(3), 'merge-when-green');
   await assert.rejects(red.g.merge(3), e => e.mainRed && e.kind === 'transient' && /gate is red on main/.test(e.message));
   assert.ok(!red.calls.some(c => c.includes('pr merge')), 'nothing merged or armed');
-  assert.ok(red.calls.includes('gh api repos/o/r/commits/main/check-runs?check_name=gate'));
+  assert.ok(red.calls.includes('gh api repos/o/r/commits/m1/check-runs?check_name=gate&per_page=100'));
   const passed = ['pr view', { ...head[1], statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }];
-  const green = gh([passed, main('success')], { requiredCheck: 'gate' });
+  const green = gh([passed, ['commits?sha=main', [{ sha: 'm1' }]], main('success')], { requiredCheck: 'gate' });
   assert.equal(await green.g.armMerge(3), 'armed');
 });
 

@@ -16,7 +16,7 @@ import { parseResult } from '../adapters/agent/result.mjs';
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15);
 const LINES = '## Done when\n- Posts have 3 reads [reads]\n- Errors stay at 0 [errors]';
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
-const SRC = { type: 'judged-text', text: 'the desk reads', question: 'How many reads?' };
+const SRC = { type: 'judged-text', text: 'the desk reads', question: 'How many reads?', evidence: [{ type: 'github-query', repo: 'web', query: 'pulls', select: 'count:' }] };
 const typed = number => ({ target: { comparison: '>=', number, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'hours' }, source: SRC, readOn: 'anywhere' });
 const ERRORS = { target: { comparison: '<=', number: 0, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'hours' }, source: { type: 'metric', provider: 'posthog', name: 'desk errors', select: 'field:count' }, readOn: 'anywhere' };
 
@@ -77,7 +77,7 @@ test('work: one build ticket under the line and a locked proof; a second red fil
   const w = world({ read1: down, why: () => [{ line: 1, pick: 'work', reason: 'the reads route was removed', ticket: { title: 'Bring back the reads route', body: 'The reads route is gone.\n\nDone when:\n- GET /api/reads answers' } }] });
   await w.pass();
   await w.hour();
-  const [t, ...more] = work(w.db);
+  const [t, ...more] = work(w.db).filter(x => x.line === 1); // the coded line 2 files its own unread fix
   assert.ok(t, 'one build ticket is filed');
   assert.equal(more.length, 0);
   assert.equal(t.line, 1, 'under the red line');
@@ -107,9 +107,10 @@ test('cannot read: an unread check-in with the reason; a ticket only when the sa
   assert.deepEqual(w.db.checkIns('G', 1).map(x => [x.unread, x.reason]), [[true, 'the desk answered 503']], 'the check-in is unread, with the reason');
   assert.equal(work(w.db).length, 0, 'the first time files nothing');
   assert.match(notes(w.db).join('\n'), /The next trigger tries again/);
+  w.clock.now += HOUR; // an unread read waits twice its clock before the next one
   await w.hour();
   assert.equal(whys(w).length, 2);
-  const [t, ...more] = work(w.db);
+  const [t, ...more] = work(w.db).filter(x => x.line === 1); // the coded line 2 files its own unread fix
   assert.ok(t, 'the same reason again (another time in it) files one ticket');
   assert.equal(more.length, 0);
   assert.equal(t.line, 1);
@@ -117,7 +118,7 @@ test('cannot read: an unread check-in with the reason; a ticket only when the sa
 });
 
 test('proof is wrong: a corrected judged-text proof must be a "yes", which cannot be compared, so it is one question to the owner', async () => {
-  const better = { ...typed(4), target: 'yes', source: { type: 'judged-text', text: 'the desk reads', question: 'Were the reads counted the new way enough?' } };
+  const better = { ...typed(4), target: 'yes', source: { type: 'judged-text', text: 'the desk reads', question: 'Were the reads counted the new way enough?', evidence: [{ type: 'github-query', repo: 'web', query: 'pulls', select: 'count:' }] } };
   const w = world({ read1: down, why: () => [{ line: 1, pick: 'wrong', reason: 'the metric was renamed', proof: better }] });
   await w.pass();
   await w.hour();

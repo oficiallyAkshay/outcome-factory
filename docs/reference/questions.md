@@ -37,3 +37,30 @@ Before a ticket asks, the engine looks for an open question of another ticket wi
 - After an answer, the first ticket that hits the same cause again asks one question and the others join it. A second ask on an unchanged state of one ticket is still refused.
 - When the ticket that carries the question ends while others still wait, the first of them to run again asks one question and the rest join it.
 - At each engine start, open questions with the same cause merge into the oldest. The others close with a note and their tickets join it. A second start changes nothing.
+
+## Retry questions
+
+```bash
+outcome-factory questions count --retry [--hours <n>] [--config <file>]
+```
+
+`questions count --retry` prints one number: whether the engine still waits on the owner to retry a failed step. The goal is 0. It reads the database and changes nothing. `--hours` is the window (default 24). A database it cannot read prints no number and exits 1.
+
+It counts only records made since the engine first started with the retry rule. The engine stores that time once.
+
+| Part | Adds |
+| --- | --- |
+| Failed step with no answer | Each failed step of the last `--hours` with no later retry, pass, linked fix ticket, dated next run, or owner-class question of the class the step stored. A ticket a person cancelled and a Stop on the outbound screen do not count. |
+| Too many retries | Each ticket step retried more than `limits.unknownTries` times before a fix ticket or a wait. |
+| Question on a failed step | Each question that is open, or was asked in the last `--hours`, on a failed step of no owner class. It is found from the step that holds the failure, whatever its choices say. |
+| Rule not yet seen | 1 until one failed step has been retried by rule since the stored time. |
+
+### At engine start
+
+Each open question on a failed step closes when the class stored on the step (`failure.class`) is absent or `other`. The class is read from the step, not from the question: every failure question was stored as class `other`.
+
+- The question closes with a `settled:<ticket>:<round>` note ("the engine retries this by rule now"), and the same words are posted on the ticket in the tracker.
+- The step runs again as one try under the retry rule. Each ticket that joined the question runs again the same way.
+- A question in an owner class (money, client data, brand, security, accounts, deletion, release, owner) stays open. So does a Stop on the outbound screen ("Let this change go out?").
+- A ticket in Canceled is not moved.
+- A second start changes nothing. A stop halfway is finished at the next start. An answer that arrives for a closed round is kept as a note.
