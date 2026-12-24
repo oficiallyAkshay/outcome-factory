@@ -12,7 +12,8 @@
 //   readOn:   'anywhere', or a machine from the engine's settings; a file or command source needs a machine
 //   check-in: { value: true | false | <number>, made } | { skipped: <reason>, made } | { unread: <reason>, made }
 //   state:    locked, waiting, met or not met                          (STATES)
-//   lock:     { locked, waitsFor }: locked while any build ticket under the proof's line is open (lockOf); a proof holds no tickets
+//   lock:     { locked, waitsFor, open }: waitsFor and open count the open build tickets under the line (lockOf), which hold its close;
+//             locked is true only while they stop the proof from being read (locksReads); a proof holds no tickets
 
 export const SELECT_HELP = 'give "select", a selector code can run: number (a command that prints one number), field:<path> (a JSON field; field:<path>=<text> is 1 when it equals the text), count:<path> (the length of a JSON list) or match:<regex> (the number of lines that match)';
 export const NO_SELECT = new Set(['judged-text']);
@@ -233,13 +234,23 @@ const shut = t => ['done', 'stopped'].includes(t.stage) || ['closed', 'cancelled
 export const fixesDone = (children, line) => (children ?? []).filter(t => t && isBuild(t) && [t.line].flat().includes(line)
   && (t.stage === 'done' || t.intent === 'closed') && t.intent !== 'cancelled' && t.stage !== 'stopped');
 
-// Whether a proof is still read while its line is locked: a Clock proof whose source costs no model (a command) or that runs at most
-// once a day. Its check-ins are stored and shown, but never count: a locked line is never met and never closed (src/proof-watch.mjs).
-export function readsLocked(proof) {
+// Whether a proof's miss is red while build tickets are open under its line (src/proof-why.mjs afterFix): a Clock proof whose source costs
+// no model (a command) or that runs at most once a day. Its miss after a fix under the line merged is red once for each merged fix.
+export function redWhileOpen(proof) {
   const t = proof?.trigger;
   if (t?.type !== 'clock') return false;
   if (proof.source?.type === 'command') return true;
   return 'every' in t ? t.every * (MS[t.unit] ?? MS[`${t.unit}s`] ?? 0) >= MS.days : true;
+}
+
+// Whether an open build ticket under a line stops its proof from being READ (owner, 2026-12-24): only a judged-text proof that runs
+// more than once a day, because each of its reads pays for an agent. A clock of a day or slower, and every source code reads, are
+// never locked. An open ticket never stops, hides or restarts a proof's count: it only holds the line open (src/proof-watch.mjs closeMet).
+export function locksReads(proof) {
+  if (proof?.source?.type !== 'judged-text') return false;
+  const t = proof.trigger;
+  if (t?.type !== 'clock') return true;
+  return 'every' in t ? t.every * (MS[t.unit] ?? MS[`${t.unit}s`] ?? 0) < MS.days : false;
 }
 
 // The check-ins of line l (its proof and mark) that count, of its stored ones (db.checkIns, each with `got`: when it was last read).
@@ -249,7 +260,7 @@ export function readsLocked(proof) {
 // is now, and no miss may be newer than it, by what it shows or by when it was read: a yes from before a no never counts. Its run must
 // have begun after the count did (`began`), and none counts on the pass where the lock opens, whose mark still holds the old count.
 export function countedOf(l, checkIns) {
-  const from = l.mark?.from ?? null, since = l.mark?.lock ? null : l.mark?.since ?? null;
+  const from = l.mark?.from ?? null, since = l.mark?.since ?? null;
   if (from == null) return checkIns;
   const isNow = !l.proof.window && since != null, source = isNow ? sourceText(l.proof) : null;
   const read = isNow ? checkIns.filter(x => !x.manual && x.source === source && checkInOf(x)?.kind === 'value') : [];
@@ -268,12 +279,15 @@ export function proofState(proof, checkIns, now, { locked = false, due = null } 
   if (locked) return { state: 'locked', reason: 'the build tickets under its line are not done' };
   const values = (checkIns ?? []).map(checkInOf).filter(c => c?.kind === 'value' && c.made <= now).sort((a, b) => a.made - b.made);
   const span = windowMs(proof.window);
-  let start = null;
+  // The run that stands now is judged (owner, 2026-12-24): a met proof can wait at the close gate for its build tickets, so a miss after
+  // the run was long enough sets the count to 0.
+  let start = null, done = null;
   for (const c of values) {
-    if (!meets(proof.target, valueOf(proof.target, c.value))) { start = null; continue; }
+    if (!meets(proof.target, valueOf(proof.target, c.value))) { start = null; done = null; continue; }
     start ??= c;
-    if (c.made - start.made >= span) return { state: 'met', at: start.made, reason: span ? `held from ${iso(start.made)} to ${iso(c.made)}` : `met by the check-in made ${iso(c.made)}` };
+    if (!done && c.made - start.made >= span) done = { state: 'met', at: start.made, reason: span ? `held from ${iso(start.made)} to ${iso(c.made)}` : `met by the check-in made ${iso(c.made)}` };
   }
+  if (done) return done;
   if (Number.isFinite(due) && now > due) return { state: 'not met', reason: `the due date ${iso(due)} passed` };
   if (span && start) return { state: 'waiting', at: start.made, reason: `held since ${iso(start.made)}, until ${iso(start.made + span)}` };
   return { state: 'waiting', reason: values.length ? 'no check-in has met the target yet' : 'no check-in yet' };
