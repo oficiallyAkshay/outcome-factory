@@ -30,6 +30,7 @@
     "no-filing-door": { "place": "code", "checks": false, "engine": true },
     "remote-main-unread": { "place": "code", "checks": false, "engine": true },
     "worktree-branch": { "place": "code", "checks": false, "engine": true },
-    "note-refused": { "place": "code", "checks": false, "engine": true }
+    "note-refused": { "place": "code", "checks": false, "engine": true },
+    "not-a-work-tree": { "place": "code", "checks": false, "engine": true }
   }
 }
