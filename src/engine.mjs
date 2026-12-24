@@ -103,7 +103,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree }), paceMs: 30_000, log: t => console.log(t) }) }),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches })) : null,
-    githubFor: a.repos ? (t => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches }); }) : null,
+    githubFor: a.repos ? ((t, run) => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(run && db ? pullHome(r, db.prOpened(run)) : r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches }); }) : null,
     chat: chat({ policy: pol, ...(a.chat ?? {}) }),
     // The fix outcome, which never takes an outcome link (src/wait-link.mjs): every ticket filed through src/child.mjs reads it here.
     ...(cfg.filing?.alarms?.under && { home: cfg.filing.alarms.under }),
@@ -310,12 +310,13 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
     tracker: tracked(adapters.tracker),
     chat: wrap(adapters.chat, { async post(go, text, o) { text = mask(text); await say(null, { post: text }); return go(text, o); } }),
     github: code(adapters.github),
-    githubFor: adapters.githubFor && (t => code(adapters.githubFor(t))),
+    githubFor: adapters.githubFor && ((t, run) => code(adapters.githubFor(t, run))),
     ...(screen.status && { screenOpen }),
   };
 }
 
 // A repository by name: only a name the config lists (a ticket's `constructor` is no repository).
+import { pullHome } from './pr-home.mjs';
 const repoOf = (repos, name) => (Object.hasOwn(repos, name) ? repos[name] : undefined);
 export function routedAgent(repos, cfg) {
   const made = {};

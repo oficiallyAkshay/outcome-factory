@@ -19,8 +19,8 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, needsOwner, undoneParts, notDoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
-import { stillRuns, LOOK_BACK } from './look-again.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, needsOwner, undoneEntries, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
+import { LOOK_BACK } from './look-again.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 
 export const GO = Object.freeze({ go: true });
@@ -313,15 +313,14 @@ function noFindingsNote(c) {
 // waits and looks again later (src/look-again.mjs), so a ticket filed from a part left undone never files that part again.
 async function undoneBack(c) {
   const reviews = laterSteps(c).some(x => x.run === 'outcome.apply');
-  const all = c.step.kind === 'agent' && !c.required && !reviews ? undoneParts(c.out) : [];
-  const self = nowTicket(c), runs = all.filter(stillRuns), own = all.filter(p => !stillRuns(p) && ownPart(self, p));
-  c.undone = { self, runs, own, parts: all.filter(p => !runs.includes(p) && !own.includes(p)) };
-  // A sentence of the result that says a part of the ticket's own Done when is not done waits for the merge and then carries on.
-  const said = c.step.kind === 'agent' && !c.required && !reviews ? notDoneParts(c.out).filter(p => !all.includes(p) && ownPart(self, p)) : [];
-  c.undone.own.push(...said);
-  if (!all.length && !said.length) return GO;
+  const all = c.step.kind === 'agent' && !c.required && !reviews ? undoneEntries(c.out) : [];
+  const self = nowTicket(c), copy = e => e.state === 'new' && sameLine(self, e.part);
+  // The state field decides: running waits, own waits, new is filed in its repo. A new part that equals the ticket's title or a Done-when line is the ticket itself.
+  const runs = all.filter(e => e.state === 'running').map(e => e.part), own = all.filter(e => e.state === 'own' || copy(e)).map(e => e.part);
+  c.undone = { self, runs, own, parts: all.filter(e => e.state === 'new' && !copy(e)) };
+  if (!all.length) return GO;
   const held = await hold(c);
-  const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts), (runs.length || own.length) && LOOK_BACK(runs, own)].filter(Boolean).join(' ');
+  const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts.map(e => e.part)), (runs.length || own.length) && LOOK_BACK(runs, own)].filter(Boolean).join(' ');
   return back(`undone:${c.at}`, `${text}${held?.word ?? ''}`, { extra: held?.extra });
 }
 

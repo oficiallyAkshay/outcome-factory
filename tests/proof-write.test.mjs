@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { createController } from '../src/controller.mjs';
-import { plan } from '../src/planner.mjs';
+import { plan, cleanPlan } from '../src/planner.mjs';
 import { doneSection, fileOutcome } from '../src/outcome-file.mjs';
 import { planErrors } from '../src/filing.mjs';
 import { local } from '../adapters/tracker/local.mjs';
@@ -69,6 +69,7 @@ test('each refusal names its fault: a missing field, an unfilled source, an unkn
     [{ ...MERGED, source: { type: 'pull-request', repo: 'web', select: 'field:count' } }, /source\.number: missing/],
     [{ ...FREE, readOn: 'production Mac' }, /readOn: "production Mac" is not a machine of the engine's settings: dev Mac/],
     [{ ...FREE, window: { count: 1, unit: 'days' } }, /window\.reason: missing: a window always gives its reason/],
+    [{ ...FREE, source: { type: 'judged-text', text: 'the report', question: 'How many lines are open in the report?' }, readOn: 'anywhere' }, /judged-text source takes the target "yes".*command/],
   ];
   const db = open();
   db.upsertTicket({ id: 'O', source: 'local', job: 'review', intent: 'open', body: '## Done when\n- Disk stays free' });
@@ -91,6 +92,18 @@ test('each refusal names its fault: a missing field, an unfilled source, an unkn
   assert.deepEqual(proofsFaults([{ line: 1, proof: noTrigger }], 1), ['proofs[0]: line 1 proof is refused: trigger: missing']);
   assert.deepEqual(proofsFaults([{ line: 1, proof: FREE }], 1, { machines }), []);
   assert.match(proofsFaults([{ line: 3, proof: MERGED }], 1).join(), /line 3 is not a Done-when line/);
+});
+
+test('an unchanged old judged-text proof with a number target saves again, a changed or new one is refused', () => {
+  const old = { ...FREE, source: { type: 'judged-text', text: 'the report', question: 'How many lines are open in the report?' }, readOn: 'anywhere' };
+  const db = open();
+  db.upsertTicket({ id: 'O', source: 'local', job: 'review', intent: 'open', body: '## Done when\n- Lines stay few' });
+  db.setTypedProof('O', 1, old, 'owner'); // written before the rule
+  assert.equal(writeProofs(db, 'O', [{ line: 1, proof: { ...old } }]), 1);
+  assert.deepEqual(proofsFaults([{ line: 1, proof: old }], db.lines('O')), []);
+  const next = { ...old, target: { comparison: '<=', number: 5, unit: 'count' } };
+  assert.throws(() => writeProofs(db, 'O', [{ line: 1, proof: next }], { by: 'owner' }), /judged-text source takes the target "yes"/);
+  assert.deepEqual(proofsFaults([{ line: 1, proof: { ...old, target: 'yes' } }], db.lines('O')), []);
 });
 
 test('the ticket door takes a typed proof on the line', () => {
@@ -153,4 +166,11 @@ test('a judged question that only repeats the line title is refused, one that as
   for (const q of ['Is this line true now: Three lines are met from the count endpoint?', 'Three lines are met from the count endpoint'])
     assert.match(proofsFaults([{ line: 1, proof: judged(q) }], lines)[0], /only repeats the line title/);
   assert.deepEqual(proofsFaults([{ line: 1, proof: judged('Does each met line cite its own count, not the shared endpoint total?') }], lines), []);
+});
+
+test('the planner drops a new judged-text proof with a number target and says why', () => {
+  const proof = { ...FREE, source: { type: 'judged-text', text: 'the report', question: 'How many lines are open in the report?' }, readOn: 'anywhere' };
+  const out = cleanPlan({ reply: 'ok', lines: ['Lines stay few'], proofs: [{ line: 1, proof }], plan: [] });
+  assert.equal(out.proofs, undefined);
+  assert.match(out.refused.join(), /judged-text source takes the target "yes"/);
 });
