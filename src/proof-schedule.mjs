@@ -322,15 +322,20 @@ export function holdEvent(db, outcome, l) { if (triggerOf(l)?.event) db.kv(HELD 
 // An unmet event proof no event has woken for STUCK_DAYS: nothing may ever wake it. One alarm names them.
 export const STUCK_DAYS = 3;
 export function tellStuckProofs(db, now = db.now(), { paused = () => false } = {}) {
-  const found = [];
+  const found = [], standing = db.alarms().find(a => a.key === 'proofs-stuck');
   for (const [outcome, lines] of db.proofLines()) {
-    if (!open(db, outcome) || paused(db.ticket(outcome))) continue;
+    if (!open(db, outcome)) continue;
+    // A paused stream raises nothing new, but a proof already named stays in the standing alarm: dropping it recorded a recovery
+    // each time the stream paused and raised the alarm again when it ran.
+    const hold = paused(db.ticket(outcome));
+    if (hold && !standing) continue;
     const ids = [outcome, ...db.children(outcome).map(c => c.id)];
     for (const l of lines) {
       const t = triggerOf(l), unlock = num(db.kv(UNLOCK + lid(outcome, l)));
       if (!t?.event || met(l) || unlock == null) continue;
       // The age counts from the unlock or the last event that woke the line, never from a daily read of a spent line.
       if (now - unlock < STUCK_DAYS * DAY || heard(db, outcome, ids, t, now - STUCK_DAYS * DAY, l)) continue;
+      if (hold && !standing.text.includes(`${outcome} line ${l.line} (`)) continue;
       found.push(`${outcome} line ${l.line} (${t.event}${num(db.kv(LAST + lid(outcome, l))) != null && spent(db, outcome, l) ? ', nothing can emit it' : ''})`);
     }
   }

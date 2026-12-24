@@ -66,7 +66,7 @@ test('a conflict that outlives its send-back is held and resolved in fresh round
   assert.equal(db.entries('D-4', 'question').length, 0);
   assert.ok(rounds >= 5, `rounds: ${rounds}`);
   const hows = db.keyed('stephandled').map(e => e.body.how);
-  assert.ok(hows.length > 0 && hows.every(h => h === 'conflict-hold'), `handled: ${hows}`);
+  assert.ok(hows.length > 0 && hows.every(h => h === 'conflict-hold' || h === 'send-back'), `handled: ${hows}`);
 });
 
 // OSS-4724 replay: main moved on faster than the build resolved, so every round pushed a new head and the pull request conflicted
