@@ -103,7 +103,7 @@ else {
       const c = join(work, 'c');
       if (e.FAKE_MODE === 'late') { g(c, 'add', 'too-late.txt'); g(c, 'commit', '-q', '-m', 'finished after the saver'); }
       execFileSync('bash', ['-c', /Commit your work and push it with \`([^\`]+)\`/.exec(prompt)[1]], { cwd: c, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-      process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
+      process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
       process.exit(0);
     }
     process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: timed out\\n'); process.exit(1);
@@ -124,7 +124,7 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
     g(m, 'add', '.'); g(m, 'commit', '-q', '-m', 'a push while the job ran'); g(m, 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
     const c = join(work, 'c');
     if (e.FAKE_MODE === 'refused') {
-      try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n'); process.exit(1); }
+      try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + made + '"}\\n'); process.exit(1); }
     }
     const push = /Commit your work and push it with \`([^\`]+)\`/.exec(prompt)[1];
     try { execFileSync('bash', ['-c', push], { cwd: c, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
@@ -135,7 +135,7 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
       process.stdout.write('RESULT: ' + JSON.stringify({ status: 'failed', result: 'my commits conflict with the branch', conflict: 'made-there.txt, branch ' + arg('--branch') + ', mine ' + made + ', the branch ' + theirs }) + '\\n');
       process.exit(0);
     }
-    process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
+    process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
   } else if (e.FAKE_MODE === 'prepush' || e.FAKE_MODE === 'prepush13') {
     // The repository's push check refuses the push (the branch did not move). The next try, told the faults, pushes.
     if (prompt.includes('Fix these faults first')) { writeFileSync(join(work, 'c', 'fixed.txt'), prompt); g(join(work, 'c'), 'add', '.'); g(join(work, 'c'), 'commit', '-q', '-m', 'fix the faults'); g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch')); process.stdout.write('RESULT: {"status":"done","result":"fixed","commit":"' + g(join(work, 'c'), 'rev-parse', 'HEAD').trim() + '"}\\n'); process.exit(0); }
@@ -146,21 +146,21 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
     // remote refuses it, and the job ends with exit 1.
     const c = join(work, 'c');
     g(c, 'checkout', '-q', '--orphan', 'rewritten'); g(c, 'commit', '-q', '-m', 'the same work on a new base');
-    try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"rebased","commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n'); process.exit(1); }
-  } else if (e.FAKE_MODE === 'unpushed') process.stdout.write('NOT PUSHED: the push hook refused the branch.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n');
-  else if (e.FAKE_MODE === 'unnamed') process.stdout.write('NOT PUSHED.\\nRESULT: {"status":"done","result":"added made-there.txt"}\\n');
+    try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"rebased","leftOut":[],"commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n'); process.exit(1); }
+  } else if (e.FAKE_MODE === 'unpushed') process.stdout.write('NOT PUSHED: the push hook refused the branch.\\nRESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + made + '"}\\n');
+  else if (e.FAKE_MODE === 'unnamed') process.stdout.write('NOT PUSHED.\\nRESULT: {"status":"done","result":"added made-there.txt","leftOut":[]}\\n');
   // review: a step that reads only: no commit, no push, and no commit field. forgot: the same from a build, which names "commit": null
   // once the engine sends the step there again for it.
   // headtyped: nothing pushed, the branch did not move, and the commit named has the start of the branch head and a made-up rest.
   else if (e.FAKE_MODE === 'headtyped') process.stdout.write('RESULT: {"status":"done","result":"took the pictures","commit":"' + g(join(work, 'c'), 'rev-parse', 'HEAD~1').trim().slice(0, 7) + '0'.repeat(33) + '"}\\n');
   else if (e.FAKE_MODE === 'review' || (e.FAKE_MODE === 'forgot' && !again)) process.stdout.write('RESULT: {"status":"done","result":"every line is met"}\\n');
-  else if (e.FAKE_MODE === 'forgot') process.stdout.write('RESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
-  else if (e.FAKE_MODE === 'none') process.stdout.write('Main already holds it.\\nRESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
+  else if (e.FAKE_MODE === 'forgot') process.stdout.write('RESULT: {"status":"done","result":"nothing to add","leftOut":[],"commit":null}\\n');
+  else if (e.FAKE_MODE === 'none') process.stdout.write('Main already holds it.\\nRESULT: {"status":"done","result":"nothing to add","leftOut":[],"commit":null}\\n');
   else if (e.FAKE_MODE !== 'shots') {
     g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
     // mistyped: the push worked, and the commit named has the right start and a made-up rest.
     const typed = e.FAKE_MODE === 'mistyped' ? made.slice(0, 7) + (made[7] === 'a' ? 'b' : 'a').repeat(33) : made;
-    process.stdout.write('I added the file.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + typed + '"}\\n');
+    process.stdout.write('I added the file.\\nRESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + typed + '"}\\n');
   } else {
     g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
     // A build of a screen: two pictures in the checkout, not committed with the work, pushed with the command the note gives.
