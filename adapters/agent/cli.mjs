@@ -35,7 +35,7 @@ import { needsEngineBrowser, startedEnv, markUsed, macLack } from '../../src/sig
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
-import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, patchResumed, newestResumed, setNotesHow, notesHow } from './resume.mjs';
+import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, cutSessionOf, patchResumed, newestResumed, setNotesHow, notesHow } from './resume.mjs';
 
 export { PRESETS };
 
@@ -118,7 +118,7 @@ export const FOLLOW_MODEL = 'default';
 // scratch: where a run with no repository gets its folder. The engine sets it; it is no config option.
 // secretReader: how a step's 1Password items are read; tests pass a fake.
 // packRun: how the pack filler is run (./pack.mjs); tests pass a fake.
-export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree }), packRun, grant = [], repoName } = {}) {
+export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, grant = [], repoName } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, onDenyOk, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
@@ -645,6 +645,16 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // handover. A session that does not start (another account, cleaned history, too long) falls back once to a new session with the whole
         // prompt, and the `resumed` entry says why. A step on another machine, a preset with no resume flag and a step with no session take the handover path.
         const cutAt = db && runId && ticket?.id ? cutSession(db, { ticket: ticket.id, step: step.id ?? '', run: runId, machine: hostname(), saved: was }) : null;
+        // The count (src/stops-cold.mjs) sees a cut session of the stopped run on its machine at any step: a start that cannot go on in it says why.
+        if (!cutAt && !said && db && runId && ticket?.id && was?.run) {
+          const left = cutSessionOf(db.entries(ticket.id, 'session'), db.entries(ticket.id, 'proof'), { machine: was.machine, runs: [was.run] }).at(-1)?.body;
+          if (left) {
+            const prev = newestResumed(db, ticket.id, runId);
+            const patch = { why: left.machine !== hostname() ? 'the cut session is on another machine' : `the cut session was of the step ${left.step}, not this step`, session: left.sessionId };
+            if (prev && prev.body.saved === was.key) { if (!prev.body.why && prev.body.how !== 'session') patchResumed(db, prev.key, patch); }
+            else db.addEntry({ ticket: ticket.id, kind: 'resumed', key: `resumed:${runId}:${db.entries(ticket.id, 'resumed').filter(e => e.body.run === runId).length + 1}`, body: { run: runId, saved: was.key, start: null, handover: handover ?? handoverText({ saved: was, changed: { instructions, ticket }, last }), how: 'handover', holds: true, ...patch } });
+          }
+        }
         if (cutAt && !said) {
           const prev = newestResumed(db, ticket.id, runId);
           const fresh = !!handover && prev?.body.handover === handover; // the entry resumeStart just wrote for this start

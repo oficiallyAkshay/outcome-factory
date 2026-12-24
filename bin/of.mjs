@@ -657,7 +657,7 @@ const commands = {
       if (!burst) { console.error('there is no burst block (adapters.agent.burst)'); process.exit(1); }
       const db = open(cfg.db);
       try {
-        r = burst.railway ? await railwayCells({ settings: burst.railway, vaults: a.secretVaults ?? [], reader: opReader({ run: runTree }), log: t => console.log(t) }).stopNow(db, 'by hand')
+        r = burst.railway ? await railwayCells({ settings: burst.railway, vaults: a.secretVaults ?? [], reader: opReader({ run: runTree, by: 'railway-stop' }), log: t => console.log(t) }).stopNow(db, 'by hand')
           : { closed: stopBurst(db, 'by hand'), cells: [] };
       } finally { db.close(); }
     }

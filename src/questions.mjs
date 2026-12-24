@@ -127,7 +127,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, undoabl
     const faults = picks || screen || approval || cap || watch || missed || status || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi, report: documentsOf({ attachments }).length > 0 });
     if (faults.length) throw Object.assign(new Error(`the question is refused: ${faults.join('; ')}`), { kind: 'fatal' });
     const round = db.entries(ticket, 'question').length + 1;
-    const follows = followsOf(db, ticket);
+    const follows = followsOf(db, ticket, picturesOf({ choices: typed, attachments }));
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
     attachments = versioned(db, ticket, attachments, change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
@@ -156,11 +156,19 @@ export function picturesOf(body = {}) {
   const used = new Set(shown.map(p => p.image));
   return [...shown, ...files.filter(a => !used.has(a.hash)).map(a => ({ caption: a.title ?? a.name, image: a.hash }))];
 }
-function followsOf(db, ticket) {
+// own: the pictures the new question shows itself. With some, the earlier ones come after them and say in their caption that they are
+// from the earlier round; a picture the new question shows again is not repeated. With none, they join as they were.
+export const EARLIER = 'Earlier round: ';
+function followsOf(db, ticket, own = []) {
   const prev = db.entries(ticket, 'question').at(-1);
-  const said = prev && String(db.entries(ticket, 'answer').find(a => a.round === prev.round)?.body?.text ?? '').trim();
+  const a = prev && db.entries(ticket, 'answer').find(x => x.round === prev.round);
+  // An answer with a note was written by the engine or another session, never the owner: it is not his last words.
+  const said = a && !a.body?.note && String(a.body?.text ?? '').trim();
   if (!said) return null;
-  const pictures = [...new Map([...(prev.body.follows?.pictures ?? []), ...picturesOf(prev.body)].map(p => [p.caption, p])).values()].slice(-FOLLOW_PICTURES);
+  const was = [...(prev.body.follows?.pictures ?? []), ...picturesOf(prev.body)];
+  const shown = new Set(own.map(p => p.image));
+  const earlier = own.length ? was.filter(p => !shown.has(p.image)).map(p => (p.caption?.startsWith(EARLIER) ? p : { ...p, caption: `${EARLIER}${p.caption ?? ''}` })) : was;
+  const pictures = [...new Map(earlier.map(p => [p.caption, p])).values()].slice(-FOLLOW_PICTURES);
   return pictures.length ? { round: prev.round, asked: prev.body.text, said: said.slice(0, QUESTION_CHARS), pictures } : null;
 }
 
@@ -869,6 +877,20 @@ export function cleared(db, ticket, stops) {
   const quote = s => s.rule === 'private-words' ? s.lines.map(l => { const w = (l.found ?? []).map(x => `"${x}"`).join(', '); return l.sign === 'text' ? `the ${l.path} holds a private word${w ? `: ${w}` : ''}` : `${l.path} holds a private word${w ? `: ${w}` : ''}`; })
     : s.lines.map(show);
   const all = [...new Set(stops.flatMap(quote))];
+  // OSS-5157: a protected file he already had taken out, written again, goes back to the build once with his answer: he is not asked it twice.
+  if (protectedOnly(stops)) {
+    const paths = keyPaths(stops);
+    const heldPaths = e => db.entries(ticket, 'note').find(n => n.key === `screen-paths:${ticket}:${e.body?.screen}`)?.body?.text.split('\n') ?? [];
+    const prior = db.entries(ticket, 'question').filter(e => e.body?.screen && e.body.screen !== key && paths.every(p => heldPaths(e).includes(p)))
+      .map(e => ({ e, r: ruling(db, ticket, e, GO) })).findLast(x => x.r && TAKE_OUT.includes(x.r.choice));
+    if (prior) {
+      const sentKey = `taken-again:${ticket}:${paths.join('\n')}`, error = refusal(`${reason}; the owner had these lines taken out: they are written again`);
+      if (db.entrySeq(sentKey)) throw Object.assign(error, { final: true });
+      throw Object.assign(error, { ownerKey: sentKey, rewrites: inCommit(stops), sendBack: [
+        `The owner answered "${prior.r.choice}"${prior.r.words ? ` and wrote: ${prior.r.words}` : ''} to a stop on ${paths.join(', ')}.`,
+        'The change holds these lines again. Take them out; do not write them again. When his words say to finish on the report, end done with "noChange":true; otherwise end blocked and name the Done when line that cannot be met without them.'].join('\n') });
+    }
+  }
   // OSS-3502: the stopped lines were the whole change, "Take them out" was suggested and picked, and the empty change closed the
   // ticket as done. A change that is only its stopped lines, or one the ticket asks for by path, is never suggested out; a private
   // word or a key-shaped line keeps its suggestion.
@@ -878,6 +900,7 @@ export function cleared(db, ticket, stops) {
   const body = [`The outbound screen stopped it: ${reason}.`, ...(why ? [why] : []), ...all.slice(0, 5), ...(all.length > 5 ? [`And ${all.length - 5} more.`] : [])].join('\n');
   const choices = whole ? WHOLE_CHOICES : asked ? ASKED_CHOICES : SCREEN_CHOICES;
   const suggestion = sensitive ? REMOVE : asked ? APPROVE : whole ? REFUSE : REMOVE;
+  if (protectedOnly(stops)) db.addEntry({ ticket, kind: 'note', key: `screen-paths:${ticket}:${key}`, body: { text: keyPaths(stops).join('\n') } });
   throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text: 'Let this change go out?', body, choices, screen: key, class: 'security', suggestion, evidence: `the screen's rules that stopped it: ${reason}${why ? `. ${why}` : ''}` } });
 }
 
@@ -901,6 +924,19 @@ export function takenOut(db, ticket) {
   const q = db.entries(ticket, 'question').findLast(e => e.body?.screen);
   const r = q && ruling(db, ticket, q, GO);
   return !!r && TAKE_OUT.includes(r.choice);
+}
+
+// What the build is told when his "Take them out" left nothing to push (OSS-5157): his answer and his own words, never that the push
+// failed. Once for each question; null when the last stop was not taken out or the send-back already went.
+export function takenOutBack(db, ticket) {
+  const q = db.entries(ticket, 'question').findLast(e => e.body?.screen);
+  const r = q && ruling(db, ticket, q, GO);
+  if (!r || !TAKE_OUT.includes(r.choice)) return null;
+  const error = new Error('the change was taken out: the owner had the outbound screen take out its stopped lines, and no change is left. Main does not hold the work, so the ticket is not done.');
+  return Object.assign(error, { kind: 'fatal', class: 'owner', ownerKey: `taken-out:${ticket}:${q.round}`, sendBack: [
+    `The owner answered "${r.choice}"${r.words ? ` and wrote: ${r.words}` : ''}.`,
+    'The stopped lines were the whole change, so nothing is left to send. Do not write these lines again.',
+    'When his words say to finish on the report, finish on the report: end done with "noChange":true. Otherwise end blocked and name the Done when line that cannot be met without these lines.'].join('\n') });
 }
 
 // An open screen question stored with the old labels (owner, 2026-12-18: "the options are still confusing"). One that only removed
