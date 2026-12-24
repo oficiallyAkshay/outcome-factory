@@ -18,6 +18,7 @@
     "idle":          { "place": "none", "checks": false, "engine": true },
     "agent-failed":  { "place": "none", "checks": false, "engine": false },
     "owner-stop":    { "place": "none", "checks": false, "engine": false },
-    "owner-class":   { "place": "none", "checks": false, "engine": false }
+    "owner-class":   { "place": "none", "checks": false, "engine": false },
+    "result-field":  { "place": "none", "checks": false, "engine": true }
   }
 }
