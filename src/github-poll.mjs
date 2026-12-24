@@ -3,10 +3,10 @@
 // repository with a required check, the newest runs of a push, so a red main reaches its repair (src/main-red.mjs). Every request is
 // conditional (ETag): an unchanged list answers 304, which does not count against the hourly allowance. The token is the `gh` one,
 // which the agents share, so the poll slows when the allowance runs low.
-import { exec } from '../adapters/exec.mjs';
 import { ticketOf, prEvent, runEvent, releaseEvent } from '../adapters/github.mjs';
 import { wantsCulprit } from './main-red.mjs';
 import { guarded, pruneRefused, SKIPPED } from './refused-call.mjs';
+import { http, run as outboundRun } from '../adapters/outbound.mjs';
 import { triggerOf, proofRepos, SKEW, countingFrom, repoNames, keepRepoNames, GITHUB_EVENTS, workflowNames } from './proof-schedule.mjs';
 
 export const SLOW_BELOW = 1500, STOP_BELOW = 500, SLOW_EVERY = 4, MAX_PAGES = 5;
@@ -64,7 +64,7 @@ export function watched(db) {
   return out;
 }
 
-export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.fetch, token = async () => (await exec('gh', ['auth', 'token'])).trim(),
+export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.fetch, token = async () => (await outboundRun({ call: 'github-poll', target: 'login' }, 'gh', ['auth', 'token'])).trim(),
   api = 'https://api.github.com', now = () => Date.now(), log = () => {}, lend } = {}) {
   const ticket = ticketOf(prefix);
   let auth = null, until = 0, beat = 0, low = false;
@@ -80,7 +80,8 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
     const lent = lend && !login ? (await lend().catch(() => null))?.token : null, signIn = lent ? 'lent' : 'login';
     if (!lent) auth ??= await token();
     const bad = (text, r) => Object.assign(new Error(text), { status: r.status, signIn });
-    const res = await fetch(`${api}/repos/${repo}/${PATHS[event]}`, { signal: AbortSignal.timeout(20_000),
+    const meta = { call: 'github-poll', target: id, signIn, named: true, fetch };
+    const res = await http(meta, `${api}/repos/${repo}/${PATHS[event]}`, {
       headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory', ...(kept.etag && { 'if-none-match': kept.etag }) } });
     const left = Number(res.headers.get('x-ratelimit-remaining') ?? Infinity), reset = Number(res.headers.get('x-ratelimit-reset') ?? 0) * 1000;
     low = left < SLOW_BELOW;
@@ -98,7 +99,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
     // so an outage longer than one page covers loses nothing, and a busy list is not paged back to `since` at every change.
     // A read that stops at the page cap saves where it stopped (`resume`, the next page's address, and `head`, the newest item read):
     // the next cycles read only the new head, then go on from `resume` toward `since`, until one read has covered it all.
-    const get = u => fetch(u, { signal: AbortSignal.timeout(20_000), headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory' } });
+    const get = u => http(meta, u, { headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory' } });
     const stamps = items => items.map(STAMP[event]).filter(Number.isFinite);
     const top = items => Math.max(...stamps(items), -Infinity), low1 = items => Math.min(...stamps(items), Infinity);
     const head = Math.max(kept.newest ?? -Infinity, kept.head ?? -Infinity);
