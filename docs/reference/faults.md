@@ -1,7 +1,7 @@
 # faults
 
 ```bash
-outcome-factory faults --hours <n> --untyped [--config <file>]
+outcome-factory faults --hours <n> --untyped|--unknown [--config <file>]
 ```
 
 `faults --untyped` prints one number: how many records of broken steps, fix tickets and events lack their type or their evidence. The goal is 0. It reads the database and changes nothing. `--hours` is the window.
@@ -22,3 +22,16 @@ Records from before the first one written are not counted. The idle engine has n
 A fix ticket for an engine fault lists its evidence as labeled lines: "Cause code:", "Step:", "Last run:", "Engine version:", "Place:" and, for a failed check, "Check:" and "Log:". A field the record lacks reads "none". Secret values, email addresses and home folder paths are masked before the text leaves the machine, in a new ticket and in a comment.
 
 An open fix of the same fault is joined, not copied. Two records are one fault when the step matches and the place (file and function) or the cause code matches. The cause codes `unknown` and `checks-failed` never match by code alone, and a failed check matches by its check and test names. A joined fix gets the new evidence as one comment, at most once a day. The record keeps the id of the fix.
+
+## faults --unknown
+
+`faults --unknown` prints one number: the faults with no cause code of their own. The goal is 0. It reads the database and changes nothing.
+
+| Part | Adds |
+| --- | --- |
+| Unknown past its retries | 1 for each run and step with engine records of the code `unknown` that broke a fourth time, or after `limits.unknownTries` retries, whichever comes first. A fault that passed on a retry adds nothing. A ticket filed or not does not matter. |
+| Code not listed | 1 for each engine record whose code is not in `src/fault-codes.json`. |
+| Missing code | 1 for each of `agent-killed`, `behind-base`, `branch-parted` and `note-refused` that the list lacks. |
+| No record | 1 when the window holds no record. |
+
+Owner classes and archived repositories are no engine fault and stay outside. An error nobody has seen has no code yet: it stays `unknown` and is counted, never hidden under a catch-all code.

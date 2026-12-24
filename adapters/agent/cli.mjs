@@ -436,7 +436,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
                   stayHere(db, runId);
                   e.retryAt = db.now();
                   e.message = `the push of the other machine to the branch ${away.branch} was refused: the job rewrote the branch. The branch still holds ${tip.slice(0, 12)}, the commit the job started from, and a rewritten branch needs a force push, which the other machine never makes. The next try runs on this machine. ${e.message}`;
-                } else e.message = `the push of the other machine to the branch ${away.branch} was refused: the branch moved to ${tip.slice(0, 12)} while the job ran, and its commit ${mine ? mine.slice(0, 12) : '(not named)'} is not on it. ${e.message}`;
+                } else { e.faultCause = 'branch-parted'; e.message = `the push of the other machine to the branch ${away.branch} was refused: the branch moved to ${tip.slice(0, 12)} while the job ran, and its commit ${mine ? mine.slice(0, 12) : '(not named)'} is not on it. ${e.message}`; }
               }
               // The job service stopped the job at its limit and removed its checkout. The commits the job made are on the branch (the
               // agent pushed them, or the job service did when it stopped the job) and now in this worktree. The edits no commit held

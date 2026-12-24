@@ -19,6 +19,10 @@
     "agent-failed":  { "place": "none", "checks": false, "engine": false },
     "owner-stop":    { "place": "none", "checks": false, "engine": false },
     "owner-class":   { "place": "none", "checks": false, "engine": false },
-    "result-field":  { "place": "none", "checks": false, "engine": true }
+    "result-field":  { "place": "none", "checks": false, "engine": true },
+    "agent-killed":  { "place": "code", "checks": false, "engine": true },
+    "behind-base":   { "place": "code", "checks": false, "engine": true },
+    "branch-parted": { "place": "code", "checks": false, "engine": true },
+    "note-refused":  { "place": "code", "checks": false, "engine": true }
   }
 }
