@@ -46,3 +46,9 @@ test('a window flag with no number before the next flag is not refused as ambigu
   assert.doesNotMatch(r.stderr, /ambiguous|parse_args/);
   assert.match(r.stderr, /^stops: /);
 });
+
+test('a window flag at the end of the command is not refused as missing its number', () => {
+  const r = cli('stops', '--repeats', '--hours');
+  assert.doesNotMatch(r.stderr, /argument missing|parse_args/);
+  assert.match(r.stderr, /^stops: /);
+});
