@@ -1123,6 +1123,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     alarms: (...tickets) => st(`SELECT * FROM alarms WHERE count>0 AND text<>'' ${tickets.length ? `AND ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
       .map(r => ({ ...r, body: JSON.parse(r.body) })),
+    // The stored events whose key starts with the prefix, oldest first (src/fault-untyped.mjs reads the second source of the fault records).
+    eventsKeyed: prefix => st('SELECT key, type, ticket, at FROM events WHERE key >= ? AND key < ? ORDER BY at, rowid').all(prefix, `${prefix}\uffff`),
+    // Add fields to the body of one stored entry (the fault record keeps the id of the fix ticket it filed or joined).
+    patchEntry(key, patch) {
+      const row = st('SELECT body FROM entries WHERE key=?').get(key);
+      if (!row) return false;
+      st('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify({ ...JSON.parse(row.body), ...patch }), key);
+      changed('entry');
+      return true;
+    },
     entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
       .all(...(kind ? [ticket, kind] : [ticket])).map(r => ({ ...r, body: viewed(r) })),
     // The reader's wording of a question (see question_views): the view alone, or null.
@@ -1333,7 +1343,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
-        'entrySeq', 'failCount', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
+        'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {

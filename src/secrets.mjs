@@ -23,6 +23,14 @@ export function mask(text) {
   for (const v of [...read].sort((a, b) => b.length - a.length)) out = out.split(v).join(MASK);
   return out;
 }
+// What leaves the machine in a ticket or a comment: secret values masked (mask), then each email address and each home folder path.
+const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
+const HOME_ROOTS = ['Users', 'home'];
+const HOME = new RegExp('(?:\\/(?:' + HOME_ROOTS.join('|') + ')\\/|[A-Za-z]:\\\\Users\\\\)[^\\s/\\\\:\'"`)\\]]+', 'g');
+export function scrub(text) {
+  if (text == null) return text;
+  return String(mask(text)).replace(EMAIL, '[email]').replace(HOME, '[home]');
+}
 export const remember = v => { if (typeof v === 'string' && v.length >= MIN) read.add(v); };
 export const forget = () => read.clear(); // tests only
 

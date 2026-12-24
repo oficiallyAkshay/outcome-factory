@@ -101,6 +101,8 @@ export function restartNeeded(db, keys) {
   } catch {}
 }
 export function tickFinished(db) { try { db.meta('tick', db.now()); } catch { return; } healed(db, 'tick'); healed(db, 'stalled'); }
+// A phase of a tick that finished moves the clock without clearing the alarm: a long tick that still makes progress is no hung tick.
+export function tickProgress(db) { try { db.meta('tick', db.now()); } catch {} }
 export function tickAge(db) { const at = Number(db.meta('tick') ?? 0); return at ? db.now() - at : null; }
 // A watch that fires much later than its beat means the process was suspended (a sleeping Mac) or blocked, which is no hung tick:
 // the clock then restarts at the wake, so the tick has one whole limit to finish. A hang keeps the beat and still alarms.
@@ -147,7 +149,9 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
     // After each read: a board ticket that is not in the tracker is filed there and its copy closed (src/off-tracker.mjs).
     try { await fileOffTracker(db, adapters.tracker, { prefix: adapters.agent?.branchPrefix }); } catch (e) { warn(`tickets not in the tracker not checked: ${e.message}`); }
   }
+  tickProgress(db);
   const started = await ctl.tick();
+  tickProgress(db);
   try {
     const L = layoutOf(cfg.lanes ?? []), B = board(db, L), off = new Set(L.lanes.filter(l => modeOf(l) === 'off').map(l => l.id));
     tellStuckProofs(db, db.now(), { paused: t => off.has(B.route(t) ?? t.lane) });
@@ -155,6 +159,7 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
   try { tellHomeless(db, cfg.lanes); } catch (e) { warn(`tickets with no home not checked: ${e.message}`); }
   // A recurring alarm files its fix ticket through the fix index; paused, the engine files nothing (the counts are kept).
   try { await actOnAlarms(db, adapters, { into: cfg.filing?.alarms, paused: !!cfg.paused }); } catch (e) { warn(`alarm pass failed: ${e.message}`); }
+  tickProgress(db);
   // Paused, the engine reads the tracker and stores what it says, but sends nothing back: a push moves tickets in the tracker.
   if (!cfg.paused && adapters.tracker?.push) {
     try { if (await refusable('tracker-push', async () => (await adapters.tracker.push(db), true)) !== SKIPPED) record(db, 'push'); } catch (e) { warn(`tracker push failed: ${e.message}`); const n = record(db, 'push', e); faults?.connect(adapters.tracker.name, n, e); }

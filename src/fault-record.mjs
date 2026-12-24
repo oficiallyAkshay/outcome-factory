@@ -114,3 +114,44 @@ export function recordWatched(db, kind, { run, step, idleSince, why } = {}) {
     return null;
   }
 }
+
+// ---- Same fault, and the evidence a fix ticket carries ----------------------------------------------------------------------
+const canon = c => Object.keys(CODES).find(k => k === c || CODES[k].was?.includes(c)) ?? c;
+const ALONE_NEVER = new Set(['unknown', 'checks-failed']); // a code that names no one cause: never a match by itself
+const sameList = (x = [], y = []) => x.length === y.length && [...x].sort().every((v, i) => v === [...y].sort()[i]);
+
+/**
+ * Whether two records are one fault. Identity: the cause code, the step, the file and function of the place; for a failed check the
+ * check and test names; with neither, the code, the step and the error class. Never a line number, a version or a message.
+ * Same fault: the step matches, and the place matches or the code matches. Unknown and checks-failed never match by code alone;
+ * a failed check matches by its check and test names only. A code may list `was` (old names) in src/fault-codes.json.
+ */
+export function sameFault(a, b) {
+  if (!a || !b || !a.step || a.step === NONE || a.step !== b.step) return false;
+  if (a.checks || b.checks) return !!(a.checks && b.checks && a.checks.names?.length && sameList(a.checks.names, b.checks.names) && sameList(a.checks.tests, b.checks.tests));
+  const code = canon(a.code) === canon(b.code);
+  if (a.place?.file && b.place?.file) return (a.place.file === b.place.file && a.place.function === b.place.function) || (code && !ALONE_NEVER.has(canon(a.code)));
+  if (!code) return false;
+  return !ALONE_NEVER.has(canon(a.code)) || (!!a.error_name && a.error_name === b.error_name);
+}
+
+/** The newest record of a run's step (any try, any source): { key, at, body } or null. */
+export function recordOf(db, run, sid) {
+  if (!run || !sid) return null;
+  return db.keyed(`fault:${run}:${sid}:`).filter(e => e.kind === 'fault').at(-1) ?? null;
+}
+
+/** The labeled lines of a record, for a fix ticket and for a comment. A field the record lacks reads "none"; no line is left out. */
+export function evidenceLines(rec = {}) {
+  const none = v => (v == null || v === '' ? NONE : v);
+  const lr = rec.lastRun && typeof rec.lastRun === 'object' ? `${rec.lastRun.run} (try ${rec.lastRun.try})` : NONE;
+  const pl = rec.place?.file ? `${rec.place.file}:${rec.place.line}${rec.place.function ? ` in ${rec.place.function}` : ''}` : `no place: ${none(rec.noPlace)}`;
+  const lines = [`Cause code: ${none(rec.code)}${rec.suffix ? ` (${rec.suffix})` : ''}`, `Step: ${none(rec.step)}`, `Last run: ${lr}`,
+    `Engine version: ${none(rec.version)}${rec.commit ? ` (${String(rec.commit).slice(0, 12)})` : ''}`, `Place: ${pl}`];
+  if (rec.checks) {
+    const c = rec.checks, log = String(c.log ?? '').split('\n').filter(l => l.trim());
+    lines.push(`Check: ${c.names?.length ? c.names.join(', ') : NONE}; tests: ${c.tests?.length ? c.tests.join(', ') : NONE}`);
+    lines.push(`Log:${log.length ? `\n${log.map(l => `    ${l}`).join('\n')}` : ` ${NONE}`}`);
+  }
+  return lines;
+}

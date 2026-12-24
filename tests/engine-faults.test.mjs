@@ -9,7 +9,7 @@ import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { serial, fault, healed, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
+import { serial, fault, healed, tickFinished, tickProgress, tickAge, watchTick } from '../src/intake.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { watchConfig, droppedRepos } from '../src/config.mjs';
 import { bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
@@ -219,4 +219,14 @@ test('a database still at the v0.3.0 schema is no fault: the engine migrates it 
   const path = join(mkdtempSync(join(tmpdir(), 'of-old-')), 'work.db');
   v030(path);
   assert.deepEqual(engineFaults(path), []);
+});
+
+test('a tick that takes longer than the limit but finishes each part is not stalled; one part that hangs is', () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  tickFinished(db);
+  for (let part = 0; part < 4; part++) { t += 8 * 60_000; tickProgress(db); watchTick(db, 10 * 60_000); }
+  assert.deepEqual(reasons(db), []);
+  t += 11 * 60_000; watchTick(db, 10 * 60_000);
+  assert.deepEqual(reasons(db), ['engine:stalled']);
 });
