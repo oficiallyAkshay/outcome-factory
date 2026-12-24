@@ -7,6 +7,7 @@ import { OPEN_RUN, stageFacts, stageOf, holdsNoWork } from './stage.mjs';
 import { choiceFaults, engineAct } from './choice-rules.mjs';
 import { time } from './until.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
+import { pageUrl } from './pages.mjs';
 import { holdsOf } from './holds.mjs';
 import { streamOf } from './lanes.mjs';
 import { oldConflict, REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
@@ -127,7 +128,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, undoabl
     const faults = picks || screen || approval || cap || watch || missed || status || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi, report: documentsOf({ attachments }).length > 0 });
     if (faults.length) throw Object.assign(new Error(`the question is refused: ${faults.join('; ')}`), { kind: 'fatal' });
     const round = db.entries(ticket, 'question').length + 1;
-    const follows = followsOf(db, ticket);
+    const follows = followsOf(db, ticket, picturesOf({ choices: typed, attachments }));
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
     attachments = versioned(db, ticket, attachments, change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
@@ -156,11 +157,19 @@ export function picturesOf(body = {}) {
   const used = new Set(shown.map(p => p.image));
   return [...shown, ...files.filter(a => !used.has(a.hash)).map(a => ({ caption: a.title ?? a.name, image: a.hash }))];
 }
-function followsOf(db, ticket) {
+// own: the pictures the new question shows itself. With some, the earlier ones come after them and say in their caption that they are
+// from the earlier round; a picture the new question shows again is not repeated. With none, they join as they were.
+export const EARLIER = 'Earlier round: ';
+function followsOf(db, ticket, own = []) {
   const prev = db.entries(ticket, 'question').at(-1);
-  const said = prev && String(db.entries(ticket, 'answer').find(a => a.round === prev.round)?.body?.text ?? '').trim();
+  const a = prev && db.entries(ticket, 'answer').find(x => x.round === prev.round);
+  // An answer with a note was written by the engine or another session, never the owner: it is not his last words.
+  const said = a && !a.body?.note && String(a.body?.text ?? '').trim();
   if (!said) return null;
-  const pictures = [...new Map([...(prev.body.follows?.pictures ?? []), ...picturesOf(prev.body)].map(p => [p.caption, p])).values()].slice(-FOLLOW_PICTURES);
+  const was = [...(prev.body.follows?.pictures ?? []), ...picturesOf(prev.body)];
+  const shown = new Set(own.map(p => p.image));
+  const earlier = own.length ? was.filter(p => !shown.has(p.image)).map(p => (p.caption?.startsWith(EARLIER) ? p : { ...p, caption: `${EARLIER}${p.caption ?? ''}` })) : was;
+  const pictures = [...new Map(earlier.map(p => [p.caption, p])).values()].slice(-FOLLOW_PICTURES);
   return pictures.length ? { round: prev.round, asked: prev.body.text, said: said.slice(0, QUESTION_CHARS), pictures } : null;
 }
 
@@ -306,7 +315,12 @@ async function answerToTracker(db, owed, tracker) {
   }
 }
 
-function questionText(ticket, round, { text, body = null, choices = [], suggestion = null, evidence = null, attachments = [], commands = null, class: cls }, base = '', holds = []) {
+// The engine's port when its address is its own machine's (the page opens there, with no token); null when the engine has no such address.
+function pagePort(base) {
+  try { const u = new URL(base); return /^(127\.0\.0\.1|localhost|\[::1\])$/.test(u.hostname) ? u.port : null; } catch { return null; }
+}
+
+function questionText(ticket, round, { page = null, text, body = null, choices = [], suggestion = null, evidence = null, attachments = [], commands = null, class: cls }, base = '', holds = []) {
   return [`Question ${round} on ${ticket}: ${text}`, body ?? '',
     holds.length > 1 ? `Holds: ${holds.join(', ')}` : '',
     choices.length ? `Choices: ${choices.map(c => (c.description ? `${c.label} (${c.description})` : c.label)).join(' / ')}` : '',
@@ -314,6 +328,7 @@ function questionText(ticket, round, { text, body = null, choices = [], suggesti
     cls ? `Class: ${cls}` : '',
     suggestion ? `Suggested: ${suggestion}` : '',
     ...[evidence ?? []].flat().map(e => `Evidence: ${e}`),
+    page?.id && pagePort(base) !== null ? `Page: ${pageUrl(page, pagePort(base))}` : '',
     ...attachments.map(a => `${a.name ?? 'Attachment'}: ${documentUrl(a, base)}`),
     'Answer in the app.'].filter(Boolean).join('\n');
 }

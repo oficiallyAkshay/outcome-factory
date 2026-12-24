@@ -314,6 +314,13 @@ test('filingOwed: a ticket whose Done when owes no filing is left alone', async 
   assert.deepEqual(await entry('filingOwed')(c), GO);
 });
 
+test('filingOwed: an alarm-fix ticket whose text says the engine files no other ticket owes no filing', async () => {
+  const { c } = mk({ out: { status: 'done', result: 'fixed' } });
+  c.db.upsertTicket({ id: 'T-9', source: 'test', title: 'Fix the recurring alarm x', body: 'Goal\n\n## Done when\n- The engine files no other ticket for filing-owed while this one is open\n- The alarm stops being raised', job: 'build', intent: 'open' });
+  c.ticket = c.db.ticket('T-9');
+  assert.deepEqual(await entry('filingOwed')(c), GO);
+});
+
 test('unservedGoals: an open goal with a line no ticket serves is named once with its line; a line no ticket builds is left out', async () => {
   const { unservedGoals, unservedPass } = await import('../src/filing-check.mjs');
   const { db } = owing({});
