@@ -18,9 +18,9 @@ import { billingHold, billingKey, inNoStream } from './router.mjs';
 import { REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault, isTrackerLimit } from './error-kind.mjs';
-import { askFailure, failureAnswer, holdFailure, heldFailure, sameBrowser } from './failure.mjs';
+import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
+import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
 import { fault } from './engine-alarm.mjs';
-import { browserCause } from './signed-in-browser.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
 import { keyless } from './stage.mjs';
@@ -511,8 +511,23 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
     // its finding entry is the hold.
     if (kindOf(e) === 'billing') {
       if (!billingHold(db, ticket.repo)) {
-        const round = await raise(db, ticket.id, { quoted: true, text: 'Is the billing of the code host fixed?', body: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: [{ label: 'Billing fixed', description: 'Work starts again there. Until then, none starts.' }], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters, rules);
-        db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${billingKey(ticket.repo)}${db.keyed(billingKey(ticket.repo)).length + 1}`, body: { repo: ticket.repo ?? null, round, error: String(e.message ?? e) } });
+        // One question for the GitHub owner of the account, whatever repository of it is held: the billing is the account's. A repository
+        // of the same owner joins the open question, and its finding names the carrying ticket and round (src/router.mjs billingHold).
+        const slug = String(adapters.githubFor?.(ticket)?.slug ?? adapters.github?.slug ?? ''), owner = slug.includes('/') ? slug.split('/')[0] : null;
+        const bk = owner ? { kind: 'billing', key: owner } : null, error = String(e.message ?? e);
+        const text = 'Is the billing of the code host fixed?', choices = [{ label: 'Billing fixed', description: 'Work starts again there. Until then, none starts.' }];
+        const next = () => `${billingKey(ticket.repo)}${db.keyed(billingKey(ticket.repo)).length + 1}`;
+        const joined = bk && db.tx(() => {
+          const j = openCause(db, ticket.id, bk, { cls: 'money', labels: labelsOf(choices) });
+          if (!j) return null;
+          db.addEntry({ ticket: ticket.id, kind: 'finding', key: next(), body: { repo: ticket.repo ?? null, round: j.round, on: j, error } });
+          joinHold(db, ticket.id, j, `The same billing stopped ${j.ticket}. This ticket waits on question ${j.round} there.`);
+          return j;
+        });
+        if (!joined) {
+          const round = await raise(db, ticket.id, { quoted: true, text, body: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${error}. No new work starts there until the billing is fixed. Answer once it is.`, choices, class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: error, ...(bk ? { cause: bk } : {}) }, adapters, rules);
+          db.addEntry({ ticket: ticket.id, kind: 'finding', key: next(), body: { repo: ticket.repo ?? null, round, error } });
+        }
       }
       return failStep(db, run, sid, e, rules.classes);
     }
@@ -646,20 +661,10 @@ async function pickAnswer(db, { run, sid, step, prior, ticket, runbook, scope, a
 const AGAIN = Object.freeze({ again: true });
 async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, refuse, dirOf, choicesHeld, memo }) {
   const labelOf = c => String(typeof c === 'string' ? c : c?.label ?? '').trim().toLowerCase();
-  // Two tickets stopped by the same missing browser ask one question: the second waits on the first's and takes its answer.
-  const browser = step.kind === 'agent' ? browserCause(e.question) : null;
-  const joins = db.tx(() => {
-    const j = sameBrowser(db, ticket.id, browser);
-    if (j) db.setStep(run, sid, 'waiting', { joins: j, browser, question: e.question.text, error: String(e.message ?? e), until: question(j.ticket, j.round) });
-    return j;
-  });
-  if (joins) {
-    db.addEntry({ ticket: ticket.id, kind: 'note', key: `joins:${run}:${sid}:${joins.ticket}:${joins.round}`, body: { text: `The same missing browser stopped ${joins.ticket} (${browser}). This ticket waits on question ${joins.round} there and takes its answer.` } });
-    return { state: 'waiting', step: sid, joins };
-  }
   // A question for what his last answer on this ticket already granted, with the named thing unchanged, never goes to him again, however
   // its words read: the ticket holds, and one fix is filed for the cause (src/ask-cause.mjs).
   const cause = step.kind === 'agent' ? causeOf(e.question) : null, granted = grantedRound(db, ticket.id, cause);
+  const bk = step.kind === 'agent' ? blockedCause(e.question) : null;
   if (granted) {
     const why = `The owner already answered question ${granted} for this cause and it has not changed: ${cause}. Asking again only runs the ticket again.`;
     db.addEntry({ ticket: ticket.id, kind: 'note', key: `holds-cause:${run}:${sid}:${granted}`, body: { text: `Held. ${why} Missing: ${cause}.` } });
@@ -763,9 +768,21 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   // A question is a short whole title and a plain short body: one that is not goes back once; then a long title is split.
   const long = step.kind === 'agent' ? [...titleFaults(q.text), ...readingFaults(q)] : [];
   if (long.length && refuse(`ask-title:${at}`, `${ASK_TITLE(long)} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
-  const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments }, adapters, rules);
+  // Another ticket's open question with this cause, class and choices: this ticket waits on it and takes its answer. The look and the
+  // ask run in one tick with no wait between them, so runs that stop at once make one question (src/cause.mjs).
+  const joins = bk && db.tx(() => {
+    const j = openCause(db, ticket.id, bk, { cls: classOf(q.class, rules.classes), labels: labelsOf(q.choices) });
+    if (!j) return null;
+    const why = `The same ${bk.kind === 'browser' ? 'missing browser' : bk.kind} stopped ${j.ticket} (${bk.key}). This ticket waits on question ${j.round} there and takes its answer.`;
+    db.setStep(run, sid, 'waiting', { joins: j, question: e.question.text, error: String(e.message ?? e), until: question(j.ticket, j.round) });
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: `joins:${run}:${sid}:${j.ticket}:${j.round}`, body: { text: why } });
+    joinHold(db, ticket.id, j, why);
+    return j;
+  });
+  if (joins) return { state: 'waiting', step: sid, joins };
+  const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments, ...(bk ? { cause: bk } : {}) }, adapters, rules);
   if (cause) db.kv(causeKey(ticket.id, round), cause);
-  db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), ...(browser ? { browser } : {}), until: question(ticket.id, round) });
+  db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), ...(bk?.kind === 'browser' ? { browser: bk.key } : {}), until: question(ticket.id, round) });
   return { state: 'waiting', step: sid, asked: round };
 }
 

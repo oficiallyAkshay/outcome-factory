@@ -4,6 +4,7 @@
 // here: they keep waiting (src/runner.mjs, holdTransient). The same break on several tickets makes one question; the other
 // runs wait on it and take its answer.
 import { ask, titleBody, post, choiceOf, wordsOf } from './questions.mjs';
+import { openCause, joinHold, labelsOf, breakKey } from './cause.mjs';
 import { faultOf } from './stage.mjs';
 import { isShapeFault } from '../adapters/agent/result.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
@@ -43,40 +44,6 @@ export function failureQuestion({ error, failed, cause, ticket }) {
   };
 }
 
-// The open question of another ticket that asks about the same break, as { ticket, round }; null when there is none. The same break
-// is the same error word for word in the same repository: a text with its numbers taken out ("merge conflict on pull request #")
-// joined a desk pull request to an engine one). Only each run's own id is taken out, so a start fault naming its run ("job <run> died")
-// still joins: the run id names the asker, not the break.
-const ownText = (error, run) => run ? String(error).split(run).join('<run>') : String(error);
-function sameBreak(db, ticket, run, error) {
-  const mine = ownText(error, run);
-  const repo = db.ticket(ticket)?.repo ?? null;
-  for (const t of db.openQuestionIds()) {
-    if (t === ticket || (db.ticket(t)?.repo ?? null) !== repo) continue;
-    const round = db.openQuestion(t)?.round;
-    for (const r of db.runsOf(t)) {
-      const out = db.runSteps(r.id).find(s => s.state === 'waiting')?.output;
-      if (out?.failure && ownText(out.failure.error, r.id) === mine && out.asked === round) return { ticket: t, round };
-    }
-  }
-  return null;
-}
-
-// The open question of another ticket whose blocked agent named the same browser cause (src/signed-in-browser.mjs, browserCause), as
-// { ticket, round }; null when there is none. The signed-in browser is the machine's, so tickets of any repository join.
-export function sameBrowser(db, ticket, cause) {
-  if (!cause) return null;
-  for (const t of db.openQuestionIds()) {
-    if (t === ticket) continue;
-    const round = db.openQuestion(t)?.round;
-    for (const r of db.runsOf(t)) {
-      const out = db.runSteps(r.id).find(s => s.state === 'waiting')?.output;
-      if (out?.browser === cause && out.asked === round) return { ticket: t, round };
-    }
-  }
-  return null;
-}
-
 // Ask about the failure of step `sid`: the step waits on the question, or on the open question of the same break on another
 // ticket. Returns the waiting result. The check for that question and the new question are one transaction, so three runs
 // that break at once make one question.
@@ -86,9 +53,12 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
   const made = db.tx(() => {
     // An answer of the wrong shape (a RESULT line, a question, a review) is this agent's own slip, already sent back to it: it never
     // waits on another ticket's question.
-    const joins = failed || shape || isShapeFault(failure.error) ? null : sameBreak(db, ticket, run, failure.error);
+    // The same break is the same error word for word in the same repository (src/cause.mjs breakKey), the same class and choices.
+    const fq = failureQuestion({ ...failure, ticket });
+    const bk = failed || shape || isShapeFault(failure.error) ? null : { kind: 'break', key: breakKey(db.ticket(ticket)?.repo ?? null, failure.error, run) };
+    const joins = bk && openCause(db, ticket, bk, { cls: 'other', labels: labelsOf(fq.choices) });
     if (joins) { db.setStep(run, sid, 'waiting', { failure, joins, until: question(joins.ticket, joins.round) }); return { joins }; }
-    const round = ask(db, ticket, { classes: rules.classes, ...failureQuestion({ ...failure, ticket }) });
+    const round = ask(db, ticket, { classes: rules.classes, ...fq, ...(bk ? { cause: bk } : {}) });
     // He answered this failure on this state: no second question; the step is held for a growing time and then runs again.
     if (db.entries(ticket, 'answer').some(a => a.round === round)) return { repeat: round };
     db.setStep(run, sid, 'waiting', { failure, asked: round, until: question(ticket, round, { answer: true }) });
@@ -97,7 +67,9 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
   if (made.repeat) return holdFailure(db, { ticket, run, sid, error, kind, class: cls, failed, cause }, `it failed the same way after your answer to question ${made.repeat}`);
   try { db.clearAlarm(`engine:ask:${run}`); } catch {} // the question is stored: an alarm that it could not be goes
   if (made.joins) {
-    db.addEntry({ ticket, kind: 'note', key: `joins:${run}:${sid}:${made.joins.ticket}:${made.joins.round}`, body: { text: `The same fault stopped ${made.joins.ticket}. This ticket waits on question ${made.joins.round} there and takes its answer.` } });
+    const why = `The same fault stopped ${made.joins.ticket}. This ticket waits on question ${made.joins.round} there and takes its answer.`;
+    db.addEntry({ ticket, kind: 'note', key: `joins:${run}:${sid}:${made.joins.ticket}:${made.joins.round}`, body: { text: why } });
+    joinHold(db, ticket, made.joins, why);
     return { state: 'waiting', step: sid, joins: made.joins };
   }
   await post(db, ticket, made.round, adapters, { base: rules.base, classes: rules.classes });
