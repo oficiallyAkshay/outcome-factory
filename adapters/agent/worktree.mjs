@@ -61,6 +61,9 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     await git('config', 'extensions.worktreeConfig', 'true');
     await run('git', ['-C', path, 'config', '--worktree', 'user.name', BOARD_NAME]);
     await run('git', ['-C', path, 'config', '--worktree', 'user.email', BOARD_EMAIL]);
+    // A bare clone's config says core.bare=true, which every worktree inherits: git then refuses status, add and commit there with
+    // "fatal: this operation must be run in a work tree". The worktree's own config says it is one.
+    if (String(await git('rev-parse', '--is-bare-repository')).trim() === 'true') await run('git', ['-C', path, 'config', '--worktree', 'core.bare', 'false']);
     await ignoreOwn(path);
   }
 
