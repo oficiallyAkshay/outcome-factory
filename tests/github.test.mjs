@@ -305,7 +305,7 @@ test('the github.pr.merged wait sends failed checks back for a fix once every ch
 });
 
 test('one github.pr.merged check reads the pull request once', async () => {
-  const f = fake([plenty, ['pr view', JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [] })]]);
+  const f = fake([plenty, ['compare/abc...main', { files: [] }], ['pr view', JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [], headRefOid: 'abc', baseRefName: 'main', files: [] })]]);
   const hub = github({ repo: 'o/r', run: f.run, guard: rateGuard({ now: () => 0 }) });
   assert.equal(await builtins({ github: hub }).waits['github.pr.merged'](ctx()), false);
   assert.equal(f.calls.filter(c => c.includes('statusCheckRollup')).length, 1);

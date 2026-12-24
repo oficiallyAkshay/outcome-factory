@@ -817,6 +817,26 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         // Whether the host still holds an armed merge, and how many files differ from the base: undefined when the host did not say.
         ...('autoMergeRequest' in p && { armed: !!p.autoMergeRequest }), ...(Number.isInteger(p.changedFiles) && { changed: p.changedFiles }) };
     },
+    // The first file of the pull request that main changed since the main commit the branch holds (the one its checks ran on, at the
+    // latest): { file, pr } with pr the number of the pull request that changed it (null when the commit names none), or null when
+    // no file is shared. Files under docs/changes/ never count: each change adds its own. A compare that cannot be read throws.
+    async mainClash(number) {
+      const p = await prView(number, 'baseRefName,headRefOid');
+      if (!p?.headRefOid) throw new Error(`pull request ${number} could not be read`);
+      const mine = new Set(await this.files(number));
+      const cmp = await json('api', `${api}/compare/${p.headRefOid}...${p.baseRefName}`);
+      if (!cmp || !Array.isArray(cmp.files)) throw new Error(`main could not be compared with pull request ${number}`);
+      const counts = f => !String(f ?? '').startsWith('docs/changes/');
+      const hit = cmp.files.find(f => (counts(f.filename) && mine.has(f.filename)) || (f.previous_filename && counts(f.previous_filename) && mine.has(f.previous_filename)));
+      // A compare cuts its file list at 300: past that the shared files cannot be told, so the pull request is tested again.
+      if (!hit) return cmp.files.length >= 300 ? { file: 'more than 300 files', pr: null } : null;
+      let pr = null;
+      for (const c of [...(cmp.commits ?? [])].reverse()) {
+        const files = (await json('api', `${api}/commits/${c.sha}`).catch(() => null))?.files ?? [];
+        if (files.some(f => f.filename === hit.filename || f.previous_filename === hit.filename)) { pr = Number(/\(#(\d+)\)/.exec(String(c.commit?.message ?? '').split('\n')[0])?.[1]) || null; break; }
+      }
+      return { file: hit.filename, pr };
+    },
     // True when the pull request's branch lacks commits of its base: a red check on it may be one the base has fixed since.
     async behindBase(number) {
       const p = await prView(number, 'baseRefName,headRefOid');
