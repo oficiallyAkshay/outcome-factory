@@ -407,7 +407,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             db.setStep(run, sid, 'waiting', { asked: round, question: q.text, until: question(ticket.id, round) });
             return { state: 'waiting', step: sid, asked: round };
           }
-          if (timeOnly(db, db.ticket(ticket.id) ?? ticket, watch) && refuse(`wait-time-proof:${at}${redoTag()}`, TIME_BACK)) continue;
+          if (timeOnly(db, db.ticket(ticket.id) ?? ticket, watch)) {
+            // Merged already: nothing is left to do but read the proof's number, so a repeat of the wait ends the step done (a look after the
+            // merge, a look resumed after a redo). Before the merge the send-back is once, and a second answer stands.
+            const merged = look?.merged || db.eventsOf([ticket.id]).some(x => x.type === 'pr.merged');
+            if (merged) { const o = { status: 'done', result: String(e.waiting.reason ?? '') }; db.setStep(run, sid, 'done', o); outputs[step.id] = o; break; }
+            if (refuse(`wait-time-proof:${at}${redoTag()}`, TIME_BACK)) continue;
+          }
           if (watch.gone) {
             const prs = watch.thing.type === 'ticket' ? db.eventsOf([watch.thing.id]).filter(x => x.type === 'pr.merged').map(x => x.payload?.number).filter(Boolean) : [];
             const where = prs.length ? `its result is in merged pull request ${prs.join(', ')}` : 'find its result on the main branch and in the repository';

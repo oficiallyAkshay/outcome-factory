@@ -195,10 +195,11 @@ test('a part that is other work is still filed beside a part that still runs, an
 const SHIPS = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'push', kind: 'code', run: 'github.push' },
   { id: 'pr', kind: 'code', run: 'github.pr.open' }, { id: 'merged', kind: 'wait', until: 'github.pr.merged' }] };
 const lookWait = (lookIn, reason) => () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn, reason, watches: { type: 'process', pid: process.pid } } }); };
-function shipping(answers, { commits = true } = {}) {
+function shipping(answers, { commits = true, proof = false } = {}) {
   let t = 1_000_000_000;
   const db = open(':memory:', { now: () => t });
-  db.upsertTicket({ id: 'L-1', source: 'local', title: 'The nightly job runs on its new code', body: '## Done when\n- The nightly job runs on the new code', job: 'build', intent: 'open', repo: 'app' });
+  db.upsertTicket({ id: 'L-1', source: 'local', title: 'The nightly job runs on its new code', body: '## Done when\n- The nightly job runs on the new code', job: 'build', intent: 'open', repo: 'app', ...(proof && { parent: 'O', line: 1 }) });
+  if (proof) { db.upsertTicket({ id: 'O', source: 'local', title: 'Outcome', body: '## Done when\n- The count is zero', job: 'review', intent: 'open' }); writeProofs(db, 'O', [{ line: 1, proof: PAGE }]); }
   const s = { db, told: [], prs: [], bodies: [], ahead: commits, starts: 0, add: ms => (t += ms) };
   const hub = {
     changed: async () => s.ahead, push: async () => 'pushed',
@@ -408,4 +409,28 @@ test('a wait for time whose reason names the owner is sent back once, then opens
   assert.ok(q, 'a question is open');
   assert.match(q.body.text, /owner approval of the 10 remaining pictures/);
   assert.equal(s.held().output.asked, q.round);
+});
+
+// Live, 2026-12-24 (OSS-5164): a merged ticket on a line with a proof waited two looks only to read the proof's own number.
+test('a merged ticket whose looks only wait for time on a line with a proof ends done, with no further look', async () => {
+  const s = shipping([wait(hours()), wait(hours()), wait(hours())], { proof: true }), { db } = s;
+  const first = await s.go();
+  assert.equal(first.state, 'waiting', 'the first wait stands once sent back: the change is merged, then it looks');
+  assert.ok(s.prs[0].merged);
+  s.add(2 * 3600_000);
+  const end = await s.go();
+  assert.equal(end.state, 'done', 'the look after the merge ends done');
+  assert.equal(s.prs.length, 1);
+});
+
+test('a merged ticket that names only a running part on a line with a proof ends done at the merge', async () => {
+  const s = shipping([RUNS], { proof: true });
+  const res = await s.go();
+  assert.equal(res.state, 'done');
+  assert.ok(s.prs[0].merged);
+});
+
+test('a running part on a line with no proof still waits for its look', async () => {
+  const s = shipping([RUNS, RUNS]);
+  assert.equal((await s.go()).state, 'waiting');
 });

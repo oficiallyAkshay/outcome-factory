@@ -193,7 +193,7 @@ test('a step that still fails seven days after its fix ended parks its ticket in
 });
 
 test('the alarm of a held step goes once its step runs or waits on a look again, not only when it passes', () => {
-  let clock = 1_800_000_000_000; // the alarm and the first step share one instant
+  let clock = 1_800_000_000_000; // the alarm and the step share one instant until the clock moves
   const db = world(() => clock);
   const run = startRun(db, 'S-1');
   db.alarm({ key: `engine:stuck:S-1:${SID}`, ticket: 'S-1', text: 'S-1: the step build/make keeps failing and is not asked about.' });
