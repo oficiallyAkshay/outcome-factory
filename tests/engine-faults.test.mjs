@@ -243,3 +243,20 @@ test('each bounded call of the controller tick that ends moves the stalled clock
   watchTick(db, 10 * 60_000);
   assert.deepEqual(reasons(db), []);
 });
+
+test('an outbound call of the tracker turn that ends moves the stalled clock, and one made after the turn ended moves nothing', async () => {
+  const { pullAndTick } = await import('../src/intake.mjs');
+  const { http } = await import('../src/outbound.mjs');
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  tickFinished(db);
+  let late, inside;
+  const slow = async () => { t += 9 * 60_000; return { status: 200 }; };
+  const ctl = { tick: async () => { await http({ call: 'x', target: 'y', fetch: slow }, 'http://x.invalid'); inside = tickAge(db); late = () => http({ call: 'x', target: 'y', fetch: slow }, 'http://x.invalid'); return 0; } };
+  t += 9 * 60_000;
+  await pullAndTick({ cfg: {}, db, adapters: {}, ctl });
+  assert.ok(inside < 60_000, `the clock moved when the call ended, age ${inside}`);
+  const at = Number(db.meta('tick'));
+  await late();
+  assert.equal(Number(db.meta('tick')), at, 'a call made after the turn ended moves nothing');
+});

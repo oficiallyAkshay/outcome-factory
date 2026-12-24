@@ -18,6 +18,18 @@ export const attach = db => { sink = db ?? null; };
 const inside = new AsyncLocalStorage();
 export const within = (ctx, fn) => inside.run(ctx, fn);
 const dbOf = meta => meta?.db ?? sink;
+// The tick in flight (src/intake.mjs, pullAndTick): a call made inside it that ends, answered or failed, moves the stalled-tick clock, so a tick
+// of many slow calls is no hung tick. The mark ends with the tick, so a call a job makes later, on a chain the tick started, moves nothing.
+const ticking = new AsyncLocalStorage();
+export async function inTick(db, fn) {
+  const mark = { db, live: true };
+  try { return await ticking.run(mark, fn); } finally { mark.live = false; }
+}
+const progress = () => {
+  const m = ticking.getStore();
+  if (!m?.live) return;
+  try { const at = Number(m.db.meta('tick') ?? 0); if (!at || m.db.now() - at > 30_000) m.db.meta('tick', m.db.now()); } catch { /* the clock is a courtesy */ }
+};
 
 // The row, written once; a log that cannot be written leaves one line and nothing else.
 export function record(meta, row, log = m => console.error(m)) {
@@ -47,7 +59,9 @@ export function answered(meta, { status, limited = false, named = meta?.named ??
 
 // fetch, with the call's timeout, and its answer read. `meta`: { call, target, signIn, named, fetch, timeout, db }.
 export async function http(meta, url, init = {}) {
-  const f = meta.fetch ?? globalThis.fetch, res = await f(url, { ...init, signal: init.signal ?? AbortSignal.timeout(meta.timeout ?? 20_000) });
+  const f = meta.fetch ?? globalThis.fetch;
+  let res;
+  try { res = await f(url, { ...init, signal: init.signal ?? AbortSignal.timeout(meta.timeout ?? 20_000) }); } finally { progress(); }
   const h = res?.headers?.get?.bind(res.headers);
   answered(meta, { status: res?.status, limited: !!h && (h('x-ratelimit-remaining') === '0' || !!h('retry-after')) });
   return res;
@@ -61,7 +75,8 @@ export async function run(meta, cmd, args, opts) {
   const signIn = meta.signIn ?? (opts?.env && ('GH_TOKEN' in opts.env || 'GITHUB_TOKEN' in opts.env) ? 'lent' : 'login');
   const m = { ...meta, signIn };
   try {
-    const out = await (meta.runner ?? kit.exec ?? (() => Promise.reject(new Error('no command runner: import adapters/outbound.mjs'))))(cmd, args, opts);
+    let out;
+    try { out = await (meta.runner ?? kit.exec ?? (() => Promise.reject(new Error('no command runner: import adapters/outbound.mjs'))))(cmd, args, opts); } finally { progress(); }
     answered(m, { status: 200 });
     return out;
   } catch (e) {
