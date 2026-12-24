@@ -519,6 +519,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     unheldFixes(db);
   } catch (e) { try { db.close(); } catch {} throw e; }
   let ticketsCache = null, tracker;
+  const endedMarks = db.prepare(`SELECT ticket, job, state, ended FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`);
+  const ticketsAfter = db.prepare('SELECT *, (SELECT count(*) FROM tickets) AS total FROM tickets WHERE change > ?');
   const deepFreeze = t => { for (const v of Object.values(t)) if (v && typeof v === 'object') Object.freeze(v); return Object.freeze(t); };
   const thaw = t => { if (!t) return t; const c = Object.assign(Object.create(null), t); for (const k in c) if (Array.isArray(c[k])) c[k] = [...c[k]]; return c; }; // a caller's own copy of a shared row
   // The board view when it is current: built for this ticket stamp. A lookup never builds it alone, as one row costs less than every row.
@@ -786,7 +788,24 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // parsing every row each time kept the engine at a full core (live, 2026-12-19). The rows are frozen, as callers share them.
     tickets: () => {
       const k = stampOf('tickets');
-      if (ticketsCache?.k !== k) ticketsCache = { k, list: Object.freeze(st('SELECT * FROM tickets ORDER BY rank DESC, id').all().map(r => deepFreeze(row(r)))) };
+      if (ticketsCache?.k !== k) {
+        // The rows a write changed are read again and the rest are kept as they are (the same frozen objects), not every row of the
+        // board. A row count that does not match the merge (a delete fires no change trigger) reads the whole list.
+        const was = ticketsCache;
+        let list = null, top = was?.top;
+        const moved = top == null ? [] : ticketsAfter.all(top);
+        if (moved.length) {
+          const total = moved[0].total, byId = new Map(was.list.map(t => [t.id, t]));
+          for (const r of moved) { delete r.total; byId.set(r.id, deepFreeze(row(r))); top = Math.max(top, r.change); }
+          if (byId.size === total) list = Object.freeze([...byId.values()].sort((a, b) => (b.rank ?? -Infinity) - (a.rank ?? -Infinity) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
+        }
+        if (!list) {
+          const all = st('SELECT * FROM tickets ORDER BY rank DESC, id').all();
+          top = all.reduce((m, r) => Math.max(m, r.change), 0);
+          list = Object.freeze(all.map(r => deepFreeze(row(r))));
+        }
+        ticketsCache = { k, top, list };
+      }
       return ticketsCache.list;
     },
     // The tick's view of the board, one per board change: every ticket by id and each ticket's children, in list order. Shared and frozen.
@@ -1372,6 +1391,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     runsIn: (...states) => st(`SELECT * FROM runs WHERE state IN (${states.map(() => '?').join(',')})`).all(...states),
     runsOf: ticket => st('SELECT * FROM runs WHERE ticket=? ORDER BY started, id').all(ticket),
     runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`).all(since),
+    // What a proof reads of each ended run, past the view: a whole list reads thousands of them and changes none.
+    endedRunMarks: since => endedMarks.all(since),
     doneRuns: limit => st(`SELECT * FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT ?`).all(limit),
     runsEndedAfter: (since, seen, max) => st(`SELECT r.id, r.rowid rid, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket
       WHERE (r.ended > ? OR (r.ended = ? AND r.rowid > ?)) AND r.state IN ('done','failed','cancelled') ORDER BY r.ended, r.rowid LIMIT ?`).all(since, since, seen, max),
@@ -1441,7 +1462,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
+        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))
