@@ -1,7 +1,10 @@
 // The code readers of the typed proof sources (src/proof-select.mjs holds the selector grammar): the text each source type gives, then
 // the number its selector takes from it. No agent session is started for a typed source (owner, 2026-12-23).
 import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { join, delimiter } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { runTree } from '../adapters/exec.mjs';
 import { selectFault, selectValue } from './proof-select.mjs';
 
@@ -35,11 +38,23 @@ export const READERS = {
 };
 
 export const CODE_TIMEOUT = 60_000;
+// A command source that names `outcome-factory` (or `of`) runs this engine's own copy, not the first one on the shell's PATH: an older
+// copy there does not know a newer option and ends with a parse error. The shims sit first on the PATH of the command.
+const OWN_BIN = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
+let shims;
+export function ownCommandDir() {
+  if (shims && existsSync(shims)) return shims;
+  shims = mkdtempSync(join(tmpdir(), 'of-own-'));
+  const q = s => `'${s.replace(/'/g, `'\\''`)}'`;
+  for (const name of ['outcome-factory', 'of']) writeFileSync(join(shims, name), `#!/bin/sh\nexec ${q(process.execPath)} ${q(OWN_BIN)} "$@"\n`, { mode: 0o755 });
+  return shims;
+}
+
 export const defaultContext = (extra = {}) => ({
   gh: path => runTree('gh', ['api', path], { timeout: CODE_TIMEOUT }),
   fetch: url => fetch(url, { signal: AbortSignal.timeout(CODE_TIMEOUT) }),
   read: path => readFile(path.startsWith('~/') ? homedir() + path.slice(1) : path, 'utf8'),
-  shell: command => runTree('/bin/sh', ['-c', command], { cwd: homedir(), timeout: CODE_TIMEOUT }),
+  shell: command => runTree('/bin/sh', ['-c', command], { cwd: homedir(), timeout: CODE_TIMEOUT, env: { PATH: `${ownCommandDir()}${delimiter}${process.env.PATH ?? ''}` } }),
   ...extra,
 });
 
