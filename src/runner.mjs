@@ -569,7 +569,10 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
       const before = rounds.at(-1)?.body.head;
       const key = `rerun:${run}:${sid}:${e.head}`;
       const untouched = rounds.length === 0 && typeof (adapters.githubFor?.(ticket) ?? adapters.github)?.rerunFailed === 'function';
-      if ((before === e.head || untouched) && !db.entrySeq(key)) {
+      // The head the last fix round made fails once the rounds are spent: that failure runs again once before the engine files a
+      // fault, since a timing-sensitive test of another change can fail the third head alone (OSS-4722, pull request 868).
+      const spent = rounds.filter(x => !x.body?.conflict && !x.key.includes(':retry:')).length >= (step.maxRedo ?? 2) && typeof (adapters.githubFor?.(ticket) ?? adapters.github)?.rerunFailed === 'function';
+      if ((before === e.head || untouched || spent) && !db.entrySeq(key)) {
         await (adapters.githubFor?.(ticket) ?? adapters.github).rerunFailed(e.pr);
         db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { rerun: e.pr, before, after: e.head } });
         db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : {}), until: event(check.wake) });

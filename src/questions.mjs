@@ -536,6 +536,21 @@ export function needEnded(db, ticket, q = db.openQuestion(ticket), need = q && n
 
 const TICK_MS = 60_000;
 export const UNNEEDED_FIRST = 'unneeded:first', UNNEEDED_LAST = 'unneeded:last';
+// The pass last run for each database, with the read view it saw (values that are new objects when a ticket, a run, a question or a
+// stored value changes, and when a step is written). A step a job writes changes no ticket, run or question, and can end only the
+// question of a ticket that has a run: such a write makes the pass read those tickets only, until the next minute.
+const lastPass = new WeakMap();
+function scope(db, now) {
+  if (!db.viewMemo) return null;
+  const seen = db.viewMemo('unneededSeen', ['tickets', 'runs', 'entries', 'intake', 'question_views', 'lines'], () => ({}));
+  const steps = db.viewMemo('unneededSteps', ['steps'], () => ({}));
+  const before = lastPass.get(db);
+  lastPass.set(db, before?.seen === seen && now - before.at < TICK_MS ? { ...before, steps } : { seen, steps, at: now });
+  if (before?.seen !== seen || now - before.at >= TICK_MS) return null;
+  if (before.steps === steps) return [];
+  const run = db.viewMemo('ticketsWithRuns', ['runs'], () => new Set(db.runs().map(r => r.ticket)));
+  return db.openQuestionIds().filter(t => run.has(t));
+}
 // One pass over the open questions: each whose need is over closes with `settled:<ticket>:<round>` and its reason. Safe at every
 // tick and every start; a repeat writes no entry. ids: only these tickets' questions. Returns how many closed.
 export function settleUnneeded(db, ids = null) {
@@ -543,8 +558,9 @@ export function settleUnneeded(db, ids = null) {
   if (db.kv(UNNEEDED_FIRST) === null) { giveNeeds(db); db.kv(UNNEEDED_FIRST, String(now)); }
   const last = db.kv(UNNEEDED_LAST);
   if (!ids && (last === null || now - Number(last) >= TICK_MS)) db.kv(UNNEEDED_LAST, String(now));
+  const only = ids ?? scope(db, now);
   let settled = 0;
-  for (const ticket of ids ?? db.openQuestionIds()) {
+  for (const ticket of only ?? db.openQuestionIds()) {
     const q = db.openQuestion(ticket), why = q && needEnded(db, ticket, q);
     if (!why) continue;
     const t = db.board().byId.get(ticket), premise = premiseEnded(db, ticket, q);
