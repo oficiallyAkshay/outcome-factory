@@ -1,0 +1,1 @@
+A ticket the engine stopped for order or heat and holds until a holder ends is a wait, not a fault: the engine no longer files a fix ticket or raises an alarm for it, and the hold still names what it waits for.
