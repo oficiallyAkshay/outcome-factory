@@ -27,6 +27,7 @@ import { keyless } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, MAC_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, needsOwner } from './build-findings.mjs';
+import { recordFailedStep, recordFault } from './fault-record.mjs';
 import { ownerClass, OWNER_STOP, handledSince, recordFail, recordHandled, retryText } from './step-fails.mjs';
 import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey, settledMergeKey } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
@@ -669,6 +670,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   if (granted) {
     const why = `The owner already answered question ${granted} for this cause and it has not changed: ${cause}. Asking again only runs the ticket again.`;
     db.addEntry({ ticket: ticket.id, kind: 'note', key: `holds-cause:${run}:${sid}:${granted}`, body: { text: `Held. ${why} Missing: ${cause}.` } });
+    recordFault(db, { code: 'repeat-ask', ticket: ticket.id, run, sid, error: `asked again for ${cause}`, key: `fault:${run}:${sid}:repeat-ask:${granted}` });
     const fix = await fileFix(db, { ticket: ticket.id, run, sid, error: `asked again for ${cause}`, found: { where: 'engine', kind: 'repeat-ask', cause: `${why} Nothing did what his answer asked for. Make the engine do it, or end the run with a reason that names it.` } }, adapters, rules);
     if (fix) return { state: 'withdrawn', step: sid, on: [fix], by: 'fix' };
     const at = db.now() + (rules.policy?.recheck ?? DEFAULT_POLICY.recheck);
@@ -838,6 +840,11 @@ function failStep(db, run, sid, e, classes) {
   const error = String(e?.message ?? e), kind = kindOf(e), cls = classOf(e?.class, classes), failed = e?.failed;
   const shape = !!(e?.shape || e?.reask); // an answer of the wrong shape sent back already: its repeat asks on this ticket alone
   db.setStep(run, sid, 'failed', { error, kind, class: cls, ...(failed ? { failed } : {}), ...(shape ? { shape } : {}) });
+  // The record of the cause, from the same diagnosis the failure path reads next (src/diagnose.mjs); a record that cannot be written
+  // never stops the failure: one alarm says so (src/fault-record.mjs).
+  let ticket = null, found = null;
+  try { ticket = db.run(run)?.ticket; found = diagnose(db, { ticket, run, sid, error, kind, class: cls, failed, shape }); } catch { /* recorded as unknown */ }
+  recordFailedStep(db, { ticket, run, sid, e, found });
   return { state: 'failed', step: sid, error, kind, class: cls, ...(failed ? { failed } : {}), ...(shape ? { shape } : {}) };
 }
 

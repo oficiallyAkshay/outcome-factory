@@ -171,8 +171,8 @@ for (const [what, bad, named] of [
 
 test('result-field is in the cause code list with engine true and place none', async () => {
   const codes = JSON.parse((await import('node:fs')).readFileSync(new URL('../src/fault-codes.json', import.meta.url), 'utf8'));
-  assert.equal(codes['result-field'].engine, true);
-  assert.equal(codes['result-field'].place, 'none');
+  assert.equal(codes.codes['result-field'].engine, true);
+  assert.equal(codes.codes['result-field'].place, 'none');
 });
 
 test('a review keeps its entries as part, ticket and plan, and a done with another kind of step needs no list', () => {
