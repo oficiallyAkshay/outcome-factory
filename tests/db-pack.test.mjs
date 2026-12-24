@@ -53,3 +53,20 @@ test('restore refuses a packed copy that is not whole', () => {
     assert.throws(() => restore(bad, join(dir, 'out.db')), /cannot be read/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a full copy left in the copy folder goes once its packed copy there reads back whole', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), away = join(dir, 'away');
+    const db = open(path, { pack: true, copyTo: away });
+    db.snapshot(); await db.packed;
+    const [packed] = snapshots(path);
+    const name = packed.slice(packed.lastIndexOf('/') + 1);
+    const stale = join(away, name.slice(0, -3));
+    writeFileSync(stale, 'old full copy');
+    db.snapshot(); await db.packed;
+    assert.ok(!existsSync(stale), 'the stale full copy is removed');
+    assert.ok(existsSync(join(away, name)), 'the packed copy stays');
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

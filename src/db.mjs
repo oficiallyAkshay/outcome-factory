@@ -402,6 +402,8 @@ export function restore(file, to) {
 function mirror(path, dir) {
   mkdirSync(dir, { recursive: true });
   for (const f of snapshots(path)) { if (packing.has(f)) continue; const to = join(dir, basename(f)); if (!existsSync(to)) { copyFileSync(f, `${to}.part`); renameSync(`${to}.part`, to); } }
+  // A full copy that an earlier run mirrored stays hidden once its packed copy is there: it goes after that copy was read back.
+  for (const f of readdirSync(dir)) if (f.endsWith('.db.gz') && existsSync(join(dir, f.slice(0, -3))) && spawnSync('nice', ['-n', '19', 'gzip', '-t', join(dir, f)], { stdio: 'ignore' }).status === 0) rmSync(join(dir, f.slice(0, -3)), { force: true });
   prune(dir);
 }
 // A database that is not whole is never replaced by a fresh one: the engine refuses to start and names the newest copy.
