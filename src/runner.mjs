@@ -1,5 +1,6 @@
 // The job runner. A job is a typed runbook of code, agent, wait and workflow steps.
 // Steps are durable: a finished step never runs again, so a crash resumes at the first unfinished step.
+import { recordStop } from './restart-gate.mjs';
 import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
@@ -433,7 +434,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             const cur = db.ticket(l.waiter);
             if ((cur.blockers ?? []).includes(l.blocker)) continue;
             await adapters?.tracker?.block?.(l.blocker, l.waiter);
-            db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] });
+            db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] }, { by: 'engine' });
           }
           const whole = links.filter(l => l.waiter !== ticket.id).map(l => `${l.waiter} waits on ${l.blocker}`);
           const outcomeNote = `${whole.length ? `. A ticket it needs sits under another outcome, so the whole outcome waits: ${[...new Set(whole)].join(', ')}` : ''}${moves.length ? `. ${moves.map(m => `${m.id} moved under ${m.to}`).join(', ')}, so the wait is a ticket link` : ''}`;
@@ -453,7 +454,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           }
           const cur = db.ticket(ticket.id);
           if (cur.source !== 'local') await adapters?.tracker?.setRepo?.(ticket.id, to);
-          db.upsertTicket({ id: ticket.id, source: cur.source, repo: to });
+          db.upsertTicket({ id: ticket.id, source: cur.source, repo: to }, { by: 'engine' });
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `repo-label:${ticket.id}:${to}`, body: { text: `The ticket now has the repo:${to} label.` } });
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `moved:${run}:${sid}`, body: { text: `Moved from ${ticket.repo ?? 'no repository'} to ${to}${e.moved.reason ? `: ${String(e.moved.reason).slice(0, 500)}` : ''}` } });
           db.setStep(run, sid, 'done', { movedTo: to });
@@ -1044,6 +1045,8 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   else if (res.state === 'waiting') finishRun(db, runId, 'waiting');
   else if (res.state === 'withdrawn') {
     // It waits on its new blockers: ended as a withdrawal, which is no stop (src/stage.mjs), so the ticket is ready behind them.
+    // What it waits for is kept with the stop, so the ticket starts again only when that ends (src/restart-gate.mjs).
+    if (['waits', 'fix', 'moved'].includes(res.by)) recordStop(db, { id: runId, ticket: ticket.id }, res.by, res.by === 'moved' ? [res.moved] : res.on ?? []);
     db.moveRun(runId, ['running'], 'cancelled', { reason: 'withdrawn', by: res.by });
     res = { ...res, state: 'cancelled' };
   } else if (res.state === 'interrupted') {
