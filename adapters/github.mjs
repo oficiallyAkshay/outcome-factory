@@ -1092,6 +1092,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const c = await json('api', `${api}/compare/${from}...${to}`);
       if (c?.status !== 'ahead') return [to];
       const stray = [];
+      // The merged pull requests read once, newest first: a merge commit is named in its pull request the moment it merges, while
+      // the commit's own pull request list, and a message that names the number (a rebase merge keeps the commit's own message), may not say so.
+      let closed;
+      const mergedAs = async sha => (closed ??= (await json('api', `${api}/pulls?state=closed&sort=updated&direction=desc&per_page=50`).catch(() => null)) ?? []).some(p => p?.merged_at && p.merge_commit_sha === sha);
       for (const { sha, commit } of c.commits ?? []) {
         if (directPaths?.length && !own.includes(sha)) {
           const files = (await json('api', `${api}/commits/${sha}`).catch(() => null))?.files;
@@ -1101,7 +1105,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         if (prs.some(p => p?.merged_at)) continue;
         const named = /\(#(\d+)\)$|^Merge pull request #(\d+) /.exec(String(commit?.message ?? '').split('\n')[0].trim());
         const pr = named && await json('api', `${api}/pulls/${named[1] ?? named[2]}`).catch(() => null);
-        if (!(pr?.merged_at && pr.merge_commit_sha === sha)) stray.push(sha);
+        if (!(pr?.merged_at && pr.merge_commit_sha === sha) && !(await mergedAs(sha))) stray.push(sha);
       }
       return stray;
     },
