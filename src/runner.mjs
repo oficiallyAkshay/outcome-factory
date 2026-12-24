@@ -38,7 +38,7 @@ import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
 import { lookThing, readersOf, NO_THING, PAST_TIME } from './moot.mjs';
-import { LOOK, lookMs, lookUntil, lookCame, LOOK_BACK, timeOnly, TIME_BACK, BACKGROUND_MAX_MS } from './look-again.mjs';
+import { LOOK, lookMs, lookUntil, lookCame, LOOK_BACK, timeOnly, TIME_BACK, BACKGROUND_MAX_MS, namesOwner, OWNER_BACK, ownerQuestion } from './look-again.mjs';
 import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs';
 import { walkEndChecks, mergeTargets, branchMoved, noteProof } from './end-checks.mjs';
 import { parkHere } from './status-write.mjs';
@@ -385,6 +385,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (watch.fault !== NO_THING && watch.fault !== PAST_TIME) return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again and names no typed thing it watches: ${watch.fault}`), { kind: 'fatal', shape: true }), rules.classes);
             const ms = lookMs(Number(e.waiting.lookIn), (look?.n ?? 0) + 1);
             watch = { thing: { type: 'time', at: db.now() + ms }, ms };
+          }
+          // A wait for time that says the owner must answer opens his question (src/look-again.mjs namesOwner): sent back once, then the engine asks.
+          if (watch.thing?.type === 'time' && namesOwner(e.waiting.reason)) {
+            if (refuse(`wait-owner:${at}${redoTag()}`, OWNER_BACK)) continue;
+            const q = ownerQuestion(e.waiting.reason, ticket.id);
+            const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...q }, adapters, rules);
+            db.setStep(run, sid, 'waiting', { asked: round, question: q.text, until: question(ticket.id, round) });
+            return { state: 'waiting', step: sid, asked: round };
           }
           if (timeOnly(db, db.ticket(ticket.id) ?? ticket, watch) && refuse(`wait-time-proof:${at}${redoTag()}`, TIME_BACK)) continue;
           if (watch.gone) {
