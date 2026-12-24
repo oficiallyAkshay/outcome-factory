@@ -12,7 +12,7 @@ import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
-const git = (dir, ...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...a]).toString().trim();
+const git = (dir, ...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=T', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a]).toString().trim();
 const SERVER = v => `import { createServer } from 'node:http';
 const leak = Object.keys(process.env).filter(k => /^OF_|TOKEN|SECRET/.test(k)).join(',');
 createServer((q, r) => r.end('page ${v} pid=' + process.pid + ' leak=[' + leak + ']')).listen(process.env.PORT, '127.0.0.1');
