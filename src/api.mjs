@@ -376,6 +376,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       } else if (CLOSED.has(t.stage) && !ctx.now.get(t.id)) rows.set(t.id, { sig: null, row });
       return row;
     });
+    // The catch-up: a whole rebuild with nothing kept is compared with the rows that were kept, and each row that differs (one moved
+    // by a clock or by a write the change log missed) is counted in the event log. The list's readers then send it as a moved row.
+    if (!keep && rowKeep && rowKeep.L === L && rowKeep.paused === paused) {
+      const ids = [...rowKeep.rows].filter(([id, k]) => rows.has(id) && JSON.stringify(rows.get(id).row) !== JSON.stringify(k.row)).map(([id]) => id);
+      if (ids.length) db.addEvent({ key: `rows-catchup:${at}`, source: 'engine', type: 'rows.catchup', payload: { moved: ids.length, tickets: ids.slice(0, 20) } }, { handled: true });
+    }
     rowKeep = { change, at: keep ? keep.at : at, L, paused, rows };
     return ctx.list;
   };

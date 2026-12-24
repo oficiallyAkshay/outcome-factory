@@ -1,1 +1,2 @@
 The engine keeps the worked-out row of each done or stopped ticket and works it out again only when its own record, its lines, its entries or a run of it changes, or after 40 seconds. A change to one ticket no longer rebuilds the rows of the whole board. The ticket list also reads only the rows a write changed.
+The catch-up after 40 seconds builds the whole list with nothing kept, compares it with the kept rows, and counts each row that differs in the event log as a moved row.
