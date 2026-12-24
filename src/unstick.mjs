@@ -291,6 +291,16 @@ function blockerRule(db, idx, adapters, rules, todo) {
     const b = (t.blockers ?? []).find(id => stuckOn(idx.byId.get(id)) && !db.keyed(`unstick:${t.id}:`).some(e => e.key.endsWith(':blocker') && setOf(e) === id));
     if (!b) continue;
     const x = idx.byId.get(b);
+    // A fix ticket the engine filed for a failed step that itself stopped holds nothing: the blocker comes off and the step runs again. No question.
+    if (db.keyed('diagnose:').some(e => e.kind === 'made' && e.body?.id === b)) {
+      todo.push(async () => {
+        try { if (t.source !== 'local') await adapters.tracker?.unblock?.(b, t.id); } catch { return; }
+        const cur = db.ticket(t.id);
+        db.upsertTicket({ id: cur.id, source: cur.source, blockers: (cur.blockers ?? []).filter(y => y !== b) });
+        db.addEntry({ ticket: t.id, kind: 'note', key: `fix-released:${t.id}:${b}`, body: { text: `The fix ${b} stopped, so it no longer holds ${t.id}. The step runs again.` } });
+      });
+      continue;
+    }
     const run = db.runsOf(b).findLast(r => ['failed', 'cancelled'].includes(r.state));
     const why = run?.state === 'failed' ? 'its last run failed' : 'its run was stopped';
     todo.push(() => put(db, t.id, 'blocker', b, {
