@@ -71,6 +71,7 @@ const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and pr
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 import { ensureWatcher } from './job-watcher.mjs';
 import { readMain, lookMain, isRepair } from './main-red.mjs';
+import { auditWrites } from './write-audit.mjs';
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 // Virama writes its verdict about every 10 s; one older than three writes means Virama is down, and counts as no verdict.
 const VERDICT_FRESH = 30_000;
@@ -828,6 +829,8 @@ export function createController(db, cfg) {
     if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
     for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await look(h, true); }
+    // Once an hour: the writes GitHub shows against the turns the limiter gave (src/write-audit.mjs).
+    try { await auditWrites({ db, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix }); } catch (e) { log(`write audit: ${e.message ?? e}`); }
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();
     holdAdopted();
