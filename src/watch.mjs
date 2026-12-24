@@ -325,7 +325,8 @@ export function regroupOnce(db, watcher, tracker = null) {
         if (!q) continue;
         db.addEntry({ ticket: ask, kind: 'note', round: q.round, key: `settled:${ask}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${why}.` } });
         for (const fp of askedOn(db, watcher, ask)) if (db.findings(watcher).find(x => x.fingerprint === fp)?.state === 'asked') setFinding(db, watcher, fp, { state: 'new' });
-        db.setIntent(ask, 'cancelled', tracker);
+        // `superseded`: the watcher's next look asks it again as a new question, which the comment names.
+        db.setIntent(ask, 'cancelled', tracker, { cause: 'superseded', text: `Question ${q.round} is closed with no answer needed: ${why}. The next look of ${watcher} asks it again as a new question.` });
         db.addEntry({ ticket: watcher, kind: 'note', key: `findingdone:${ask}`, body: { text: `The question on ${ask} is closed: its findings are asked again.` } });
         db.refreshStage(ask);
         m++;
@@ -547,7 +548,7 @@ function closeFindingQuestions(db, watcher, tracker) {
     if (q) db.addEntry({ ticket: ask, kind: 'note', round: q.round, key: `settled:${ask}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the owner stopped watching ${watcher}.` } });
     const fps = askedOn(db, watcher, ask);
     for (const fp of fps) if (db.findings(watcher).find(x => x.fingerprint === fp)?.state === 'asked') setFinding(db, watcher, fp, { state: 'dropped' });
-    db.setIntent(ask, 'cancelled', tracker);
+    db.setIntent(ask, 'cancelled', tracker, { cause: 'nothing left', text: `This question needs no answer: the owner stopped watching ${watcher}, so nothing is left to decide.` });
     db.addEntry({ ticket: watcher, kind: 'note', key: done, body: { text: `Stopped watching: the question on ${fps.join(', ')} is closed.` } });
     db.refreshStage(ask);
   }
