@@ -48,8 +48,11 @@ export const SOURCES = {
   command: { fields: ['command', 'read'], local: true , select: true },
   'board-query': { fields: ['query'] , select: true },
   metric: { fields: ['provider', 'name'] , select: true },
-  'judged-text': { fields: ['text', 'question'] },
+  'judged-text': { fields: ['text', 'question'], evidence: true },
 };
+// The evidence a judged-text proof reads (owner, 2026-12-23): 1 to EVIDENCE_MAX typed sources, each with a selector, that code reads and
+// fingerprints (src/proof-print.mjs), so an agent read starts only when the fingerprint changed. A file or command is read on the engine Mac only.
+export const EVIDENCE_MAX = 5;
 export const STATES = ['locked', 'waiting', 'met', 'not met'];
 const FIELDS = ['target', 'window', 'trigger', 'source', 'readOn'];
 // measure is words for the reader: no count, lock or bar reads it, so it is not in FIELDS and a change of it is no edit.
@@ -82,7 +85,21 @@ export function proofFaults(proof, { machines, repos, select = false } = {}) {
   if ('trigger' in proof) trigger(proof.trigger, bad);
   const type = 'source' in proof ? source(proof.source, repos, bad, select) : null;
   if ('readOn' in proof) readOn(proof.readOn, type, machines, bad);
+  if (type === 'judged-text' && (select || 'evidence' in proof.source)) evidence(proof.source.evidence, proof.readOn, repos, bad);
   return out;
+}
+
+// The evidence list of a judged-text source: each item a typed source code can read and fingerprint. A new or changed proof names it.
+function evidence(items, on, repos, bad) {
+  if (!Array.isArray(items) || !items.length) return bad('source.evidence', `missing: name the evidence the question reads, 1 to ${EVIDENCE_MAX} typed sources with a selector, that code reads and fingerprints (an old proof with none is read at most once a day)`);
+  if (items.length > EVIDENCE_MAX) return bad('source.evidence', `at most ${EVIDENCE_MAX} sources`);
+  items.forEach((e, i) => {
+    const sub = [], add = (field, reason) => sub.push(`${field}: ${reason}`);
+    if (!isObj(e) || !SOURCES[e.type]?.select) return bad(`source.evidence[${i}]`, 'code cannot fingerprint it: give a typed source (not judged-text) with its fields and a selector');
+    source(e, repos, add, true);
+    if (SOURCES[e.type].local && on !== ENGINE_MACHINE) sub.push(`a ${e.type} is fingerprinted on the ${ENGINE_MACHINE} only: give readOn "${ENGINE_MACHINE}"`);
+    for (const m of sub) bad(`source.evidence[${i}]`, `code cannot fingerprint it: ${m}`);
+  });
 }
 
 // A judged-text source is read by an agent, so its target is "yes": a number is read by code from a typed source (owner, 2026-12-23: no
@@ -149,7 +166,7 @@ function source(s, repos, bad, needSelect) {
   if (!isObj(s)) { bad('source', `not { type, ... } with type one of ${list(Object.keys(SOURCES))}`); return null; }
   const spec = SOURCES[s.type];
   if (!spec) { bad('source.type', 'type' in s ? `"${s.type}" is not one of ${list(Object.keys(SOURCES))}` : 'missing'); return null; }
-  const all = [...(spec.scope ?? []), ...spec.fields, ...(spec.select ? ['select'] : [])];
+  const all = [...(spec.scope ?? []), ...spec.fields, ...(spec.select ? ['select'] : []), ...(spec.evidence ? ['evidence'] : [])];
   for (const k of Object.keys(s)) if (k !== 'type' && !all.includes(k)) bad(`source.${k}`, `not a field of a ${s.type} source: its fields are ${list(spec.scope ? [spec.scope.join(' or '), ...spec.fields] : spec.fields)}`);
   if (spec.scope) {
     const given = spec.scope.filter(k => k in s);
@@ -157,7 +174,7 @@ function source(s, repos, bad, needSelect) {
     if (given.length > 1) bad(`source.${spec.scope[1]}`, 'give repo or owner, not both');
   }
   if (spec.select && (needSelect || 'select' in s)) { const why = selectFault(s.type, s.select); if (why) bad('source.select', why); }
-  for (const k of all.filter(k => k !== 'select')) {
+  for (const k of all.filter(k => k !== 'select' && k !== 'evidence')) {
     const v = s[k];
     if (!(k in s)) { if (!spec.scope?.includes(k)) bad(`source.${k}`, 'missing'); }
     else if (k === 'number' ? !posInt(v) : !text(v)) bad(`source.${k}`, k === 'number' ? 'not a whole number above 0' : 'empty');
@@ -277,7 +294,8 @@ export const PROOF_ASK = 'Every line has a proof or a reason. A line needs a pro
   + 'use a clock, {"type":"clock","every":<n>,"unit":"<minutes|hours|days>"} or {"type":"clock","at":"HH:MM","day":"<weekday, optional>"}, only when nothing announces it. '
   + 'A proof that watches a live limit (free disk, memory, CPU, a queue that must stay under a bound) is a command source whose command prints only that number, with a number target and a clock of every 10 minutes or faster, {"type":"clock","every":5,"unit":"minutes"}, and a window with its reason when the limit must keep holding: on "engine Mac" the engine runs that command itself, with no model, so a fast clock costs nothing. '
   + 'The source types and their fields: pull-request (repo, number), ci-check (repo, workflow, branch), github-query (repo or owner, query: owner names a user or organisation for a search with no repository), web-page (url, read), '
-  + 'file (path, read), command (command, read), board-query (query), metric (provider, name), judged-text (text, question). '
+  + 'file (path, read), command (command, read), board-query (query), metric (provider, name), judged-text (text, question, evidence). '
+  + 'A judged-text source also gives "evidence": 1 to 5 typed sources, each with its fields and a selector, that code reads and fingerprints; an agent reads the question only when the fingerprint changed, so evidence code cannot read is refused. A file or command in it needs readOn "engine Mac". '
   + 'Every source except judged-text also gives "select", the selector code reads it by, so no model session reads it: number (a command that prints one number), field:<path> (a JSON field of what the source gives; field:<path>=<text> is 1 when it equals the text), count:<path> (the length of a JSON list) or match:<regex> (the number of lines that match); a proof with no selector is refused, and judged-text is only for what no selector can read. '
   + 'Add "measure", at most 120 characters of plain words a person reads after "Goal:" without the line or the source. For a number target it follows the number ("emails sent to other people without your approval"); for "yes" it is the whole claim ("one fixed address opens any page with real data"). Name the thing and whom it touches, never a file, endpoint or ticket id, and never the number, the window or how often it is checked. '
   + 'A file or command source is read on a named machine of the engine\'s settings; every other source is read "anywhere". '
