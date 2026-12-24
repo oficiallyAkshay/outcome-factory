@@ -154,13 +154,13 @@ test('chat posts by webhook, or by the Web API with thread replies', async () =>
   const hook = chat({ webhook: 'https://hooks.example/x', fetchImpl });
   assert.equal((await hook.post('hi')).ok, true);
   assert.deepEqual(calls[0].body, { text: 'hi' });
-  const api = chat({ token: 'xoxb-test', channel: 'C1', fetchImpl });
+  const api = chat({ token: 'bot-test', channel: 'C1', fetchImpl });
   const first = await api.post('q?');
   assert.equal(first.ts, '111.2');
   assert.equal(first.thread, '111.2');
   await api.post('a', { thread: first.thread });
   assert.equal(calls[1].url, 'https://slack.com/api/chat.postMessage');
-  assert.equal(calls[1].init.headers.authorization, 'Bearer xoxb-test');
+  assert.equal(calls[1].init.headers.authorization, 'Bearer bot-test');
   assert.deepEqual(calls[1].body, { channel: 'C1', text: 'q?' });
   assert.deepEqual(calls[2].body, { channel: 'C1', text: 'a', thread_ts: '111.2' });
   assert.equal((await chat({ fetchImpl }).post('x')).ok, false);
