@@ -155,7 +155,12 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       // throw that work away. A conflict with main is left for the agent. Commits whose change the base already holds are no
       // work of the branch (a branch cut before the base's history was rewritten carries old copies of its commits): a branch
       // with only those starts again from the base.
-      const own = async () => String(await git('cherry', start, `refs/heads/${b}`).catch(() => '+')).split('\n').some(l => l.startsWith('+'));
+      const own = async () => {
+        if (!String(await git('cherry', start, `refs/heads/${b}`).catch(() => '+')).split('\n').some(l => l.startsWith('+'))) return false;
+        // A branch whose merge with the base changes nothing (the base took its work as one squashed commit with other changes) holds no work either.
+        const merged = String(await git('merge-tree', '--write-tree', start, `refs/heads/${b}`).catch(() => '')).split('\n')[0].trim();
+        return !merged || merged !== String(await git('rev-parse', `${start}^{tree}`).catch(() => '')).trim();
+      };
       // The branch on the remote is read too: a job on another machine may have pushed work after its run was cancelled. A remote that
       // cannot be read is a passing fault: the step waits and tries again, it never starts from main.
       const anc = (a, z) => ok(git('merge-base', '--is-ancestor', a, z));
