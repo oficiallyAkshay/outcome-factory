@@ -9,6 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 
@@ -49,13 +50,20 @@ function board(dir) {
   return { db, job, ctl, running, advance: ms => { t += ms; } };
 }
 
-// A fixed loop of the engine's own kind of work (JSON of a ticket-sized record, arithmetic): its wall time in ms.
+// A fixed loop of the engine's own kind of work (JSON of a ticket-sized record, arithmetic, and reads of an in-memory SQLite table):
+// its wall time in ms. A tick is mostly SQLite reads, so the loop holds them too: a loop of JSON alone ran 2 times faster beside the
+// same tick on a Linux runner than on a Mac, and a healthy tick sat at 95% of the budget there.
+const cal = new DatabaseSync(':memory:');
+cal.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, k TEXT, v TEXT)');
+for (let i = 0; i < 2000; i++) cal.prepare('INSERT INTO t (k, v) VALUES (?, ?)').run(`K-${i}`, 'value '.repeat(10));
+const calRead = cal.prepare('SELECT v FROM t WHERE k = ?');
 let sink = 0;
 function loop() {
   const row = { id: 'K-1-1', title: 'ticket', body: 'The ticket text of a live board. '.repeat(40), lines: Array.from({ length: 4 }, (_, i) => ({ i, text: 'line '.repeat(20) })) };
   const s = performance.now();
   let n = 0;
   for (let i = 0; i < 1500; i++) { const j = JSON.stringify({ ...row, i }); n += JSON.parse(j).body.length + (i * 2654435761) % 7; }
+  for (let i = 0; i < 300; i++) n += calRead.get(`K-${(i * 7) % 2000}`).v.length;
   sink = n; // keeps the loop from being optimised away
   return performance.now() - s;
 }
