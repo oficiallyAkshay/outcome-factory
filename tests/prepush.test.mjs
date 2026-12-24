@@ -32,7 +32,7 @@ function clone(extra = {}) {
   const files = { ...Object.fromEntries(needed('scripts/prepush.mjs').map(f => [f, readFileSync(join(root, f), 'utf8')])),
     'tests/made-up.test.mjs': "import { test } from 'node:test';\ntest('made up', () => {});\n", ...extra };
   for (const [f, text] of Object.entries(files)) { mkdirSync(join(dir, dirname(f)), { recursive: true }); writeFileSync(join(dir, f), text); }
-  const git = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { stdio: 'ignore' });
+  const git = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', ...a], { stdio: 'ignore' });
   git('init', '-q'); git('add', '-A'); git('commit', '-q', '-m', 'made-up tree');
   return dir;
 }
