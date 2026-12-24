@@ -63,6 +63,13 @@ export function legs(event, mac, tests = []) {
   return out;
 }
 
+// The legs in two stages. `first` is every Linux leg, and on a push to main the macOS legs too. `after` is a pull request's macOS legs: they
+// start only when every Linux leg passed, so a pull request that fails on Linux takes no macOS runner (2026-12-24: 13 jobs waited for 5).
+export function stages(event, mac, tests = []) {
+  const rows = legs(event, mac, tests), after = (r) => event === 'pull_request' && r.os === 'macos-latest';
+  return { first: rows.filter((r) => !after(r)), after: rows.filter(after) };
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const event = process.env.EVENT ?? 'push';
   // A pull request's checkout is the merge commit, whose first parent is the base. A diff that fails counts as a platform change.
@@ -77,5 +84,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     } catch { /* mac stays true */ }
   }
   console.error(`event ${event}; macOS leg: ${event !== 'pull_request' || mac}; macOS test files: ${tests.length}`);
-  console.log(`legs=${JSON.stringify(legs(event, mac, tests))}`);
+  const { first, after } = stages(event, mac, tests);
+  console.log(`legs=${JSON.stringify(first)}`);
+  console.log(`mac=${JSON.stringify(after)}`);
 }
