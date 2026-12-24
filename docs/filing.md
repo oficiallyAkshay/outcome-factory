@@ -78,7 +78,9 @@ for each part ([file](reference/file.md)).
   `"anywhere"`, or a named machine for a file or command source: `"engine Mac"`, the Mac the engine runs on, which is always a
   machine, or one of the engine's settings (`filing.machines`). A proof with a missing
   field, a source whose fields are not filled, a machine the engine does not know, or a window with no reason is refused, and the
-  fault names the field.
+  fault names the field. A new or changed `judged-text` source takes the target `"yes"`: a number target is read by code from a typed source
+  (a command, a file, a pull request and so on), so every door refuses a judged-text proof with a number target and names those sources. An old
+  proof of that shape that is saved again unchanged passes.
 
 Before a reviewer reads the outcome, its text can be checked alone: `node scripts/check-filing.mjs --draft <file>` (`-` reads
 stdin). It names a line title that is too long or too short, a line with no sentence under it, each
