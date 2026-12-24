@@ -4,6 +4,7 @@
 // request step (src/steps.mjs), and, as `writeLimiter`, by every adapter that writes to GitHub (src/github-write.mjs takes the turn).
 import { isPrLimit, PR_PACE_WORDS, WRITE_PACE_WORDS, PR_REFUSAL_WORDS, WRITE_REFUSAL_WORDS } from './error-kind.mjs';
 import { hold, settle, release } from './limiter.mjs';
+import { urgentTicket } from './merge-turn.mjs';
 
 const SERVICE = 'github', KIND = 'pr.new';
 const clock = ms => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
@@ -21,7 +22,12 @@ export function namedWait(e) {
 const refused = e => isPrLimit(e) || REFUSED.test(String(e?.message ?? e));
 
 // Before the call: null when this run may ask GitHub, else the error that holds the step (its words are the card).
-export const prLimitHold = (db, run, { paced = true } = {}) => words(hold(db, SERVICE, KIND, run, { paced }), KIND);
+// rank: 'urgent' goes before the queue, 'bulk' after it (src/limiter.mjs); `rankOf` reads it from the ticket.
+export const prLimitHold = (db, run, { paced = true, rank } = {}) => words(hold(db, SERVICE, KIND, run, { paced, ...(rank && { rank }) }), KIND);
+
+// An urgent ticket (its own priority or that of an outcome above it) goes first; a ticket whose job has made many issues goes last.
+export const BULK_MADE = 5;
+export const rankOf = (db, ticket) => urgentTicket(db, ticket) ? 'urgent' : db.entries(ticket.id, 'made').length >= BULK_MADE ? 'bulk' : 'normal';
 
 // After the call: a pass clears the wait; a refusal of this kind sets the next, longer one and returns the error that holds the step.
 export const prLimitSettle = (db, run, error) => words(settle(db, SERVICE, KIND, run, !error ? 'pass' : refused(error) ? 'refused' : 'other'), KIND);

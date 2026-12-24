@@ -1139,7 +1139,7 @@ export function failedTestsIn(log) {
     let at = null;
     const fail = /^(?:FAIL|✕)\s+(\S+)/.exec(t);
     if (fail && !name) { name = fail[1]; at = file.exec(fail[1])?.[1] ?? null; }
-    if (!name || /^failing tests:?$/i.test(name) || /^\d+\s+(?:tests?\s+)?failed/i.test(name)) return;
+    if (!name || /^failing tests:?$/i.test(name) || /^\d+\s+(?:tests?\s+)?failed/i.test(name) || /^\d+\s+problems?\b/i.test(name)) return; // a linter's "✖ 1 problem (1 error, 0 warnings)" summary is no test
     at ??= file.exec(name)?.[1] ?? lines.slice(i + 1, i + 8).map(x => /\btest at (\S+?)(?::\d+)*$/.exec(x.trim())?.[1] ?? null).find(Boolean)?.replace(/^file:\/\/.*?\/(?=tests?\/)/, '') ?? null;
     out.push({ name: name.slice(0, 300), file: at });
   });
