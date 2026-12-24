@@ -61,22 +61,34 @@ export const wordsOf = text => String(text ?? '').replace(/\[([^\]]*)\]\([^)]*\)
 // Mac by its own end check (seenMac, src/end-checks.mjs). A review is never held for its text (burstOk, src/place.mjs).
 export const macSeen = text => wordsOf(text).split('\n').some(l => /\bmac(os)? (app|window|menu bar|menu|popover|screen)\b/i.test(l) && /\b(screenshots?|photograph(s|ed)?|pictures? of|launch(es|ed)?|run(s|ning)?|build(s|ing)?|open(s|ed)?)\b/i.test(l));
 
-// A ticket that checks an app while signed in (a sign-in the owner did once, kept only in the engine machine's browser profile): such a
-// line says signed in / sign-in with an app, page, check or browser. The ticket starts here at once, so no remote or burst run is spent to find out.
-export const signedInSeen = text => wordsOf(text).split('\n').some(l => /\bsigned[- ]in\b|\bsign-in\b|\bbehind a (sign-?in|login)\b|\bOF_BROWSER_(CDP|ERROR)\b/i.test(l) && /\b(app|apps|page|pages|screen|browser|check|checks|checking|checked|account|session)\b/i.test(l));
+// The two rules below keep a ticket on the engine machine before any try elsewhere, so they hold only what a ticket tells its build to DO
+// there. A line that describes a product (its sign-in, its API, what it stores) holds nothing: that ticket is built on any machine, and one
+// that does lack something there comes back with the thing it lacks and is kept here then (adapters/agent/here.mjs). Live, 2026-12-24: 39 of
+// 535 open tickets were held by a word alone ("no sign-in needed", "GET /api/tickets gives the date"), with this machine's slots full and
+// Railway cells free.
+const sentences = text => wordsOf(text).split(/\n|(?<=[.;:!?])\s+/);
+const NEGATED = /\b(?:no|not|never|without|nor)\b[^.;]{0,40}\b(?:signed[- ]in|sign-?in|login)\b/i;
+
+// A ticket that checks an app while signed in (a sign-in the owner did once, kept only in the engine machine's browser profile): a
+// sentence tells the build to open or check a page or app that is signed in or behind a sign-in, or names the browser it gets for that.
+const SIGNED = /\bsigned[- ]in (?:to|as|at|with)\b|\b(?:page|app|screen|browser|site|session)s? signed[- ]in\b|\bsigned-in (?:browser|session|page|app|account)\b|\bbehind a (?:sign-?in|login)\b/i;
+const LOOK = /\b(?:open|check|click|reach|visit|test|photograph|screenshot|compare|review|look at|walk through)\b/i;
+export const signedInSeen = text => /\bOF_BROWSER_(?:CDP|ERROR)\b/.test(String(text ?? '')) || sentences(text).some(l => SIGNED.test(l) && LOOK.test(l) && !NEGATED.test(l));
 
 // A ticket whose text or proof commands need what only the engine machine holds: the board's own database or settings, the engine's own
-// API (its local address), the tracker read through the engine, or a skill or tool installed on that machine only. A line that names one
-// starts here at once, so no remote or burst run is spent to find out (OSS-4347, 2026-12-23: at least 8 steps went away, ran for
-// minutes and came back lacking it). Unclear text matches nothing and goes out as before.
+// API (its local address), the tracker read through the engine, or a skill or tool installed on that machine only. A sentence that tells
+// the build to use one starts here at once, so no remote or burst run is spent to find out (OSS-4347, 2026-12-23: at least 8 steps went
+// away, ran for minutes and came back lacking it). Unclear text matches nothing and goes out as before.
+const USE = /\b(?:read|query|run|use|post|change|edit|fill|open|look (?:at|in|up)|count|copy)\b/i;
 const ENGINE_ONLY = [
   /\b(?:board|engine)(?:'s|s)?\s+(?:own\s+|live\s+)?(?:database|db|settings|api|state)\b/i,
-  /\bthe tracker(?:'s)?\s+(?:api|database|comments?|tickets?|board)\b/i,
+  /\bthe tracker(?:'s)?\s+(?:api|database)\b/i,
   /\b(?:skills?|tools?)\s+(?:that (?:is|are) )?installed (?:on|only on)\s+the engine\b|\binstalled (?:skills?|tools?) (?:of|on) the engine\b/i,
 ];
-// The engine's own address is a bare link, which wordsOf drops, so it is read from the raw text.
-const LOCAL_API = /\b(?:localhost|127\.0\.0\.1):\d+\/api\b|\bGET \/api\/(?:tickets|runs|cells|settings)\b/i;
-export const engineSeen = text => LOCAL_API.test(String(text ?? '')) || wordsOf(text).split('\n').some(l => ENGINE_ONLY.some(re => re.test(l)));
+// The engine's own address is a bare link, which wordsOf drops, so it is read from the raw text. A route with no address is a part of the
+// engine's code, and that code is built anywhere.
+const LOCAL_API = /\b(?:localhost|127\.0\.0\.1):\d+\/api\b/i;
+export const engineSeen = text => LOCAL_API.test(String(text ?? '')) || sentences(text).some(l => USE.test(l) && ENGINE_ONLY.some(re => re.test(l)));
 // One rule for every place that asks: must this ticket's runs stay on the engine machine, before any remote try?
 export const engineBound = text => signedInSeen(text) || engineSeen(text);
 
