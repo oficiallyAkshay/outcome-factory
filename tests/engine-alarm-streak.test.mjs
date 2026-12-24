@@ -26,3 +26,11 @@ test('a fault raised again with the same text at each start leaves the standing 
   faultChanged(db, 'instructions-edited', 'index/build.md was edited, more lines');
   assert.equal(rows.length, 1);
 });
+
+test('a retired alarm key is cleared at start without counting as a recovery', async () => {
+  const { retired } = await import('../src/engine-alarm.mjs');
+  const calls = [];
+  retired({ clearAlarm: (...a) => calls.push(a) }, 'instructions');
+  assert.deepEqual(calls, [['engine:instructions', { counted: false }]]);
+  retired({ clearAlarm: () => { throw new Error('db'); } }, 'instructions'); // a broken database never stops the start
+});

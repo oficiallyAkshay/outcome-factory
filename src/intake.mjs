@@ -66,7 +66,7 @@ export function serial(onError = () => {}) {
 }
 
 // The engine alarm pair and its recovery count live in a leaf, so an adapter can raise one (src/engine-alarm.mjs).
-export { fault, faultChanged, faultSoon, healed, RECUR } from './engine-alarm.mjs';
+export { fault, faultChanged, faultSoon, healed, retired, RECUR } from './engine-alarm.mjs';
 import { fault, healed } from './engine-alarm.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { actOnAlarms } from './alarm-fix.mjs';
