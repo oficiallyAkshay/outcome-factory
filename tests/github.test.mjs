@@ -812,7 +812,7 @@ test('a branch squash merged and then re-run opens no pull request when its merg
     const got = await g.openPr({ branch: 'of/T-1', title: 't', body: 'x' });
     assert.equal(got, opens ? 'https://github.com/o/r/pull/9' : NO_CHANGE);
     assert.equal(calls.some(c => c.includes('pr create')), opens);
-    assert.ok(calls.some(c => c.includes('git diff --quiet refs/remotes/origin/main refs/remotes/origin/of/T-1 -- src/a.mjs')));
+    assert.ok(calls.some(c => c.includes('git diff --quiet refs/remotes/origin/main refs/remotes/origin/of/T-1 -- :(literal)src/a.mjs')));
   }
 });
 
@@ -832,10 +832,47 @@ test('a pushed branch that differs from main opens a pull request though an earl
   const differs = setup(true);
   assert.equal(await differs.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), 'https://github.com/o/r/pull/9');
   assert.ok(differs.calls.some(c => c.includes('git fetch --quiet origin +refs/heads/of/T-1:refs/remotes/origin/of/T-1')));
-  assert.ok(differs.calls.some(c => c.includes('-- src/a.mjs src/b.mjs')), 'the files after the merged head are compared too');
+  assert.ok(differs.calls.some(c => c.includes('-- :(literal)src/a.mjs :(literal)src/b.mjs')), 'the files after the merged head are compared too');
   const equal = setup(false);
   assert.equal(await equal.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), NO_CHANGE);
   assert.ok(!equal.calls.some(c => c.includes('pr create')));
+});
+
+// A branch that copies thousands of files overflowed the command line (E2BIG), the fault was transient, and the pull request never opened.
+test('a pushed branch of 20000 long paths is compared in batches that each fit a command line, and the first difference ends it', async () => {
+  const paths = Array.from({ length: 20000 }, (_, i) => `src/${'d'.repeat(120)}/file-${i}.mjs`);
+  const setup = lastDiffers => {
+    const calls = [];
+    const run = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      const line = [cmd, ...args].join(' ');
+      if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+      if (line.includes('--state merged')) return JSON.stringify([{ files: paths.map(path => ({ path })), headRefOid: 'old1' }]);
+      if (args[0] === 'diff' && args[1] === '--quiet') {
+        if (args.join(' ').length > 100_000) throw Object.assign(new Error('spawn E2BIG'), { code: 'E2BIG' });
+        if (lastDiffers && args.includes(`:(literal)${paths.at(-1)}`)) throw Object.assign(new Error('git exited 1'), { code: 1 });
+        return '';
+      }
+      if (line.includes('pr create')) return 'https://github.com/o/r/pull/9\n';
+      return '';
+    };
+    return { g: github({ repo: 'o/r', run, guard: rateGuard(), base: 'main' }), calls };
+  };
+  const { NO_CHANGE } = await import('../adapters/github.mjs');
+  const equal = setup(false);
+  assert.equal(await equal.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), NO_CHANGE);
+  const diffs = equal.calls.filter(c => c[1] === 'diff' && c[2] === '--quiet');
+  assert.ok(diffs.length > 1);
+  assert.equal(diffs.reduce((n, c) => n + c.slice(c.indexOf('--') + 1).length, 0), 20000, 'every path is compared once');
+  const last = setup(true);
+  assert.equal(await last.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), 'https://github.com/o/r/pull/9');
+  assert.equal(last.calls.filter(c => c[1] === 'diff' && c[2] === '--quiet').length, diffs.length, 'the difference is in the last batch');
+});
+
+test('a path with a glob character is compared as a literal name', async () => {
+  const { g, calls } = gh([['--state merged', [{ files: [{ path: 'src/*.mjs' }] }]], ['pr list', []]], { base: 'main' });
+  await g.openPr({ branch: 'of/T-1', title: 't', body: 'x' });
+  assert.ok(calls.some(c => c.endsWith('-- :(literal)src/*.mjs')));
 });
 
 test('a branch compare that cannot be read tries again and never ends as no change', async () => {
