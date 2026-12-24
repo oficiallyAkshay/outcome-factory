@@ -680,7 +680,7 @@ export function createController(db, cfg) {
         else db.meta(`disarmed:${run}`, 1);
       };
       try {
-        await bound(Promise.resolve((adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(n)));
+        await bound(Promise.resolve((adapters.githubFor?.(ticket, run) ?? adapters.github)?.disarmMerge?.(n)));
         done();
         log(`${ticket.id} merge disarmed: ${why}`);
       } catch (e) {
@@ -1235,7 +1235,7 @@ export function createController(db, cfg) {
   const onGithub = o => o?.kind === 'transient' && !o.remote && isGithubLimit({ message: String(o.error ?? '') });
   // The Actions budget hold (src/actions-budget.mjs): its own pass, so the ticket that carries the question needs no look.
   async function budgetTick() {
-    const hubOf = id => adapters.githubFor?.(db.ticket(id)) ?? adapters.github;
+    const hubOf = id => adapters.githubFor?.(db.ticket(id), db.runsOf(id).findLast(r => db.pr(r.id))?.id) ?? adapters.github;
     if (!adapters.github && !adapters.githubFor) return;
     const view = async (id, pr) => {
       const v = await hubOf(id).pr(pr);

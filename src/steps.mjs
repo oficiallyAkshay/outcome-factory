@@ -1,3 +1,4 @@
+import { keepPage, PAGE_BACK, PAGE_BYTES } from './pages.mjs';
 import { resolve as resolvePath, join } from 'node:path';
 import { oldHistoryLine } from './roots.mjs';
 import { existsSync } from 'node:fs';
@@ -40,6 +41,7 @@ import { readAfterRow } from './after.mjs';
 import { meets, valueOf, checkInOf, withEngine } from './proof-typed.mjs';
 import { writeProofs } from './proof-write.mjs';
 import { asksOwner, noPick } from './roles.mjs';
+import { hubFor } from './pr-home.mjs';
 import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, reportStillSeen, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
@@ -106,7 +108,7 @@ const REARM_TRIES = 3, MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60, MERGE
 const CANCEL_RERUNS = 3; // reruns of one cancelled run before its cancelled checks count as failed
 
 export function builtins(adapters, rules = {}) {
-  const hub = ticket => adapters.githubFor?.(ticket) ?? adapters.github;
+  const hub = (ticket, run) => hubFor(adapters, ticket, run);
   const timeoutOf = step => step.timeout ? step.timeout * 1000 : rules.policy?.stepTimeout;
   // The output of the work's own command is content, not a fault of the transport: its text (a test that prints
   // 'connection refused' or 'database is locked') must not read as a network or local fault. A command that exits
@@ -117,7 +119,7 @@ export function builtins(adapters, rules = {}) {
   const pageLiveOf = async (db, run, ticket, outputs) => {
     const path = rules.repoInfo?.[ticket.repo]?.path, n = db?.pr?.(run);
     if (!rules.web || !path || !n || noPr(outputs) || !existsSync(join(path, 'web', 'page.json'))) return null;
-    const h = hub(ticket);
+    const h = hub(ticket, run);
     try {
       if (!(await h.files(n)).some(f => f.startsWith('web/'))) return null;
       const shipped = await h.mergeCommit(n);
@@ -220,9 +222,9 @@ export function builtins(adapters, rules = {}) {
       if (noPr(outputs)) return null;
       const n = pullOf(db, run);
       await ownerYes(db, run, ticket, outputs, n, adapters);
-      return hub(ticket).armMerge(n, undefined, { repair: isRepair(ticket) });
+      return hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) });
     },
-    'github.pr.merge': async ({ db, run, ticket, step }) => hub(ticket).merge(pullOf(db, run), { auto: !!step.auto, repair: isRepair(ticket) }),
+    'github.pr.merge': async ({ db, run, ticket, step }) => hub(ticket, run).merge(pullOf(db, run), { auto: !!step.auto, repair: isRepair(ticket) }),
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
     'outcome.children': reads(({ db, ticket }) => {
@@ -285,7 +287,7 @@ export function builtins(adapters, rules = {}) {
     'posthog.look': ({ db, ticket, step }) => posthogLook({ db, ticket, step, adapters, fetchFn: adapters.fetch }),
     // A grouping look starts its agent only when the look found new reports (src/watch.mjs groupContext).
     'watch.fresh': data(({ outputs }) => Object.values(outputs).some(v => Array.isArray(v?.fresh) && v.fresh.length > 0)),
-    'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
+    'github.release': async ({ run, ticket, step }) => hub(ticket, run).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
   const waits = {
     // While it waits, ctx.said names the pull request and what it waits for (checks that run, or the merge): the runner keeps it
@@ -295,8 +297,8 @@ export function builtins(adapters, rules = {}) {
       if (noPr(outputs)) return true;
       const n = pullOf(db, run);
       // The checks of a ticket's pull request run again (the budget wait starts the waiting ones: src/actions-budget.mjs).
-      const rerunOf = (id, pr) => hub(db.ticket(id) ?? ticket).rerunFailed(pr);
-      const { state, conflicting, behind, checks, branch, head, armed: armedOn, changed } = await hub(ticket).pr(n);
+      const rerunOf = (id, pr) => hub(db.ticket(id) ?? ticket, db.runsOf(id).findLast(r => db.pr(r.id))?.id ?? run).rerunFailed(pr);
+      const { state, conflicting, behind, checks, branch, head, armed: armedOn, changed } = await hub(ticket, run).pr(n);
       ctx.said = { pr: n, on: checks.pending.length ? 'checks' : 'merge' };
       if (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length)) releaseTurn(db, run, ticket);
       if (state === 'merged') {
@@ -304,8 +306,8 @@ export function builtins(adapters, rules = {}) {
         // The merge as an event on the ticket: it wakes the merge waits of the other tickets of its repository (src/controller.mjs).
         db.addEvent({ key: `engine:merged:${run}:${n}`, source: 'engine', type: 'pr.merged', ticket: ticket.id, payload: { number: n } }, { handled: true });
         // A watch finding fixed by this ticket is fixed now, in the state that holds the merge (src/watch.mjs).
-        await fixMerged(db, ticket.id, hub(ticket), n);
-        if (branch) await hub(ticket).deleteBranch?.(branch);
+        await fixMerged(db, ticket.id, hub(ticket, run), n);
+        if (branch) await hub(ticket, run).deleteBranch?.(branch);
         return true;
       }
       if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
@@ -318,17 +320,17 @@ export function builtins(adapters, rules = {}) {
       for (const url of checks.cancelled) {
         const base = `rerun:${run}:${url}`, spent = [base, ...Array.from({ length: CANCEL_RERUNS - 1 }, (_, i) => `${base}:${i + 2}`)].filter(k => db.entrySeq(k)).length;
         if (spent >= CANCEL_RERUNS) continue;
-        await hub(ticket).rerun(url);
+        await hub(ticket, run).rerun(url);
         db.addEntry({ ticket: ticket.id, kind: 'finding', body: { rerun: url }, key: spent ? `${base}:${spent + 1}` : base });
         again = true;
       }
       if (again) { ctx.said.on = 'checks'; return false; }
       // Checks that are no budget refusal: when the probe's started, the waiting pull requests run again, the oldest first.
       if (!(checks.failing.length && !checks.pending.length) && await budgetOver(db, { ticket, rerun: rerunOf })) ctx.said.on = 'checks';
-      if (!checks.pending.length && !db.entrySeq(`ci:${run}:${head}`)) await noteCi(db, run, ticket, hub(ticket), n);
+      if (!checks.pending.length && !db.entrySeq(`ci:${run}:${head}`)) await noteCi(db, run, ticket, hub(ticket, run), n);
       if (checks.failing.length && !checks.pending.length) {
         // A refusal for the Actions budget is no failed test: the run waits at its check (src/actions-budget.mjs).
-        try { await hub(ticket).checks(n); }
+        try { await hub(ticket, run).checks(n); }
         catch (e) {
           if (!e?.budget) throw e;
           const { soon, until } = await budgetHold(db, { ticket, pr: n, rerun: rerunOf, adapters, rules });
@@ -338,10 +340,10 @@ export function builtins(adapters, rules = {}) {
         // The failing tests go with the error, so the redo can name them. A log that cannot be read never fails the step:
         // the redo then goes without names (owner, 2026-12-10).
         let failedTests = [];
-        try { failedTests = ((await hub(ticket).failedTests?.(n)) ?? []).filter(t => t?.name).slice(0, 20); } catch { failedTests = []; }
+        try { failedTests = ((await hub(ticket, run).failedTests?.(n)) ?? []).filter(t => t?.name).slice(0, 20); } catch { failedTests = []; }
         // The failing log goes too: a check that names no test (coverage, a lint) is fixed from its log alone (OSS-3372).
         let failedLog = '';
-        try { failedLog = String((await hub(ticket).failedLog?.(n)) ?? ''); } catch { failedLog = ''; }
+        try { failedLog = String((await hub(ticket, run).failedLog?.(n)) ?? ''); } catch { failedLog = ''; }
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failing: checks.failing, failedTests, failedLog });
       }
       // The run's own record says the merge is armed; GitHub's answer decides (OSS-4417: GitHub turned an armed merge off on a branch it
@@ -352,9 +354,9 @@ export function builtins(adapters, rules = {}) {
       if (claimed && armedOn === false && !checks.pending.length && !checks.failing.length) {
         if (changed === 0) {
           // No file differs from main: the work is there already, so the pull request is closed and the run goes on as merged.
-          await hub(ticket).closePr?.(n, 'Closed by the engine: this pull request changes no file against main, so its work is already on main.');
+          await hub(ticket, run).closePr?.(n, 'Closed by the engine: this pull request changes no file against main, so its work is already on main.');
           db.clearAlarm(`merge-stuck:${ticket.id}`);
-          if (branch) await hub(ticket).deleteBranch?.(branch);
+          if (branch) await hub(ticket, run).deleteBranch?.(branch);
           return true;
         }
         const key = `rearm:${run}`, spent = db.alarmed(key).count;
@@ -362,7 +364,7 @@ export function builtins(adapters, rules = {}) {
         else {
           offWhy = `GitHub turned the automatic merge of pull request ${n} off`;
           try {
-            const said = await hub(ticket).armMerge(n, undefined, { repair: isRepair(ticket) });
+            const said = await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) });
             if (said === MERGE_LATER) offWhy += ' and it cannot be armed yet: a check runs, main is red or the branch conflicts';
             else { db.alarm({ key }); offWhy += `, so it was armed again (${spent + 1} of ${REARM_TRIES})`; }
           } catch (e) {
@@ -384,11 +386,11 @@ export function builtins(adapters, rules = {}) {
         if (!turn.mine) { ctx.said = { pr: n, on: 'turn', ahead: turn.ahead }; ctx.soon = TURN_LOOK_MS; return false; }
         const done = db.alarm({ key: `behind:${run}` });
         if (done > (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} keeps falling behind its base: other merges keep moving it, and it is brought up to date each time`, cause: 'behind-base' });
-        await hub(ticket).updateBranch?.(n);
+        await hub(ticket, run).updateBranch?.(n);
         ctx.said.on = 'checks'; // the update starts the checks again
         return false;
       }
-      if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket).armMerge(n, undefined, { repair: isRepair(ticket) });
+      if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) });
       // No wait is endless or silent. A host can leave a green, armed pull request open for hours with no event to wake the
       // run: the engine then merges it itself. Whatever else holds a merge for an hour is said as an alarm on the ticket.
       const past = (key, minutes) => {
@@ -401,13 +403,13 @@ export function builtins(adapters, rules = {}) {
       // Armed and green, the host merges in seconds, and no event names the ticket after a merge: read it again in a minute.
       if (armed && !checks.pending.length && !checks.failing.length) ctx.soon = MERGE_SOON_MS;
       if (armed && !checks.pending.length && !checks.failing.length && past(`green:${run}:${head}`, MERGE_GRACE_MINUTES)) {
-        try { const said = await hub(ticket).mergeIfReady?.(n, { repair: isRepair(ticket) }); if (said && said !== 'merged') why = said; }
+        try { const said = await hub(ticket, run).mergeIfReady?.(n, { repair: isRepair(ticket) }); if (said && said !== 'merged') why = said; }
         catch (e) { if (e.kind === 'transient' || e.noRebase) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
       }
       // A merge held by a red main says so: since when, and the repair ticket. The engine looks at main once when none is known (src/main-red.mjs).
       if (Object.values(outputs).includes(MERGE_LATER) && !isRepair(ticket)) {
-        await adapters.lookMain?.(hub(ticket));
-        const red = redWhy(db, hub(ticket).slug);
+        await adapters.lookMain?.(hub(ticket, run));
+        const red = redWhy(db, hub(ticket, run).slug);
         if (red) { why = red; ctx.said = { ...ctx.said, why: red }; }
       }
       if (past(`held:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}`, cause: 'held' });
@@ -415,7 +417,7 @@ export function builtins(adapters, rules = {}) {
     }),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {
       if (noPr(outputs)) return true;
-      const state = await hub(ticket).deploy?.(pullOf(db, run));
+      const state = await hub(ticket, run).deploy?.(pullOf(db, run));
       if (state === 'failure') throw Object.assign(new Error(`the deploy of pull request ${pullOf(db, run)} failed`), { kind: 'fatal' });
       return state == null || state === 'success';
     },
@@ -719,6 +721,13 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const missing = read.filter(([f, a]) => isDocument(f) && !a).map(([f]) => f);
     if (missing.length) throw reask(`the review's report is not there: ${missing.join(', ')}`, `${lostDocument(missing)} Send the whole RESULT line again.`);
     const attachments = read.map(([, a]) => a).filter(Boolean);
+    // A page the review asks about is kept with its local files; one that cannot be kept goes back once, by name.
+    let page = null;
+    if (q.page?.path) {
+      const got = keepPage(db, dir ?? (await adapters.agent?.dir?.({ run, ticket })) ?? process.cwd(), q.page);
+      if (got.faults) throw reask(`the review's page cannot be kept`, `${PAGE_BACK(got.faults, PAGE_BYTES)} Send the whole RESULT line again.`);
+      page = got.page;
+    }
     const unapplied = reportFaults(q, attachments.filter(a => isDocument(a.name)).length);
     if (unapplied.length && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
       throw reask(`the review's report offers no way to apply it`, `${askAgain(q.text ?? r.result, unapplied)} Send the whole RESULT line again.`);
@@ -726,7 +735,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const long = [...titleFaults(q.text ?? r.result), ...readingFaults({ text: q.text ?? r.result, body: q.body })];
     if (long.length && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
       throw reask(`the review's question was refused: ${long.join('; ')}`, `${ASK_TITLE(long).replace('"result"', '"question.text"').replace('"body"', '"question.body"')} Your question was: ${String(q.text ?? r.result).slice(0, 1500)}`);
-    await raise(db, ticket.id, { ...split({ text: q.text ?? r.result, body: q.body }), choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, commands: q.commands, change: q.change ?? null, ...(attachments.length ? { attachments } : {}) }, adapters, rules);
+    await raise(db, ticket.id, { ...split({ text: q.text ?? r.result, body: q.body }), choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, commands: q.commands, change: q.change ?? null, ...(attachments.length ? { attachments } : {}), ...(page ? { page } : {}) }, adapters, rules);
     return { verdict: 'ask', keepOpen: true };
   }
   if (r.verdict === 'wait') return watchLook(db, run, ticket, judged, now, adapters, rules);

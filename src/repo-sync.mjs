@@ -18,15 +18,16 @@ export function checkoutsIn(command, home = homedir()) {
 const git = (dir, args) => runTree('git', args, { cwd: dir, timeout: SYNC_TIMEOUT });
 
 // Fetch and fast-forward each checkout the command names. Returns null when all are current, else the reason one is not.
-export async function syncCheckouts(command, { home = homedir(), run = git } = {}) {
+export async function syncCheckouts(command, { home = homedir(), run = git, fault = {} } = {}) {
   for (const name of checkoutsIn(command, home)) {
     const dir = join(home, '.outcome-factory', 'repos', name);
     if (!existsSync(join(dir, '.git'))) continue;
     try {
-      if ((await run(dir, ['status', '--porcelain'])).trim()) return `the ${name} checkout has uncommitted changes, so it was not fast-forwarded`;
+      if ((await run(dir, ['status', '--porcelain'])).trim()) { fault.code = 'checkout-dirty'; return `the ${name} checkout has uncommitted changes, so it was not fast-forwarded`; }
       await run(dir, ['fetch', '--quiet', 'origin']);
       await run(dir, ['merge', '--ff-only', '--quiet', '@{upstream}']);
     } catch (e) {
+      fault.code = 'checkout-behind';
       return `the ${name} checkout could not be fast-forwarded: ${String(e.message ?? e).split('\n')[0].slice(0, 200)}`;
     }
   }

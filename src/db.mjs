@@ -1022,7 +1022,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const unread = r.unread === true, skipped = typeof r.skipped === 'string', made = madeAt(r.made ?? (unread || skipped ? now() : undefined));
         if (!Number.isFinite(made)) throw new Error(`a check-in of ${outcome} line ${line} has no time its proof was made`);
         const body = { line: sampleLine(l), value: unread || skipped ? null : r.value ?? null, source: r.source ?? (l.proof ? sourceText(l.proof) : null), made,
-          ...(unread ? { unread: true, reason: r.reason ?? null } : {}), ...(skipped ? { skipped: r.skipped } : {}), ...(r.manual ? { manual: true } : {}), ...(r.saw ? { saw: r.saw } : {}), ...(Number.isFinite(r.began) ? { began: r.began } : {}) };
+          ...(unread ? { unread: true, reason: r.reason ?? null, ...(typeof r.code === 'string' ? { code: r.code } : {}) } : {}), ...(skipped ? { skipped: r.skipped } : {}), ...(r.manual ? { manual: true } : {}), ...(r.saw ? { saw: r.saw } : {}), ...(Number.isFinite(r.began) ? { began: r.began } : {}) };
         const key = `${samplePrefix(outcome, l)}${made}`;
         if (api.addEntry({ ticket: outcome, kind: 'sample', key, body })) return n + 1;
         if (!unread) api.addEntry({ ticket: outcome, kind: 'sample', key: `${key}@${now()}`, body });
@@ -1456,7 +1456,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     heat: () => JSON.parse(api.meta('heat') ?? 'null'),
     setHeat(h) { const v = h ? JSON.stringify(h) : null; if (v !== api.meta('heat')) { api.meta('heat', v); changed('gate'); } },
     pr: run => Number(api.meta(`pr:${run}`)) || null,
-    setPr: (run, n) => api.meta(`pr:${run}`, n),
+    setPr(run, n) { api.meta(`pr:${run}`, n); if (n != null && api.meta(`prat:${run}`) == null) api.meta(`prat:${run}`, now()); },
+    // When the run opened its pull request (ms): the time it was stored, for a number stored before this was kept, the run's start.
+    prOpened: run => (Number(api.meta(`prat:${run}`)) || api.run(run)?.started) ?? null,
     bumpChange() {
       st(`UPDATE meta SET value=value+1 WHERE key='change'`).run();
       return Number(st(`SELECT value FROM meta WHERE key='change'`).get().value);
