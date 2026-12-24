@@ -3,7 +3,7 @@
 // or the run itself broke (a crash, a timeout, an unreadable reply, short faults used up). Outages and rate limits never reach
 // here: they keep waiting (src/runner.mjs, holdTransient). The same break on several tickets makes one question; the other
 // runs wait on it and take its answer.
-import { ask, titleBody, post, choiceOf, wordsOf } from './questions.mjs';
+import { ask, classOf, titleBody, post, choiceOf, wordsOf } from './questions.mjs';
 import { openCause, joinHold, labelsOf, breakKey } from './cause.mjs';
 import { faultOf } from './stage.mjs';
 import { isShapeFault } from '../adapters/agent/result.mjs';
@@ -60,7 +60,7 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
     // The same break is the same error word for word in the same repository (src/cause.mjs breakKey), the same class and choices.
     const fq = failureQuestion({ ...failure, ticket });
     const bk = failed || shape || isShapeFault(failure.error) ? null : { kind: 'break', key: breakKey(db.ticket(ticket)?.repo ?? null, failure.error, run) };
-    const joins = bk && openCause(db, ticket, bk, { cls: 'other', labels: labelsOf(fq.choices) });
+    const joins = bk && openCause(db, ticket, bk, { cls: classOf(cls, rules.classes), labels: labelsOf(fq.choices) });
     if (joins) { db.setStep(run, sid, 'waiting', { failure, joins, until: question(joins.ticket, joins.round) }); return { joins }; }
     const round = ask(db, ticket, { classes: rules.classes, ...fq, ...(bk ? { cause: bk } : {}) });
     // He answered this failure on this state: no second question; the step is held for a growing time and then runs again.

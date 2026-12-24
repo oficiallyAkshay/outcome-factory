@@ -1,0 +1,1 @@
+The runner watch now reads the `CI_RUNNER` variable with the login when the pool's lent token is refused, and asks again for every repository every 5 minutes. A read the lent token is refused once goes to the login from then on. The new command `outcome-factory alarms check runner` prints how many repositories were not read back.
