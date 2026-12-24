@@ -343,14 +343,19 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     return out;
   };
   // See mainRun: the one read of the newest finished result, shared by the repair and by the hold on a merge.
+  // A failed commit the culprit answer called "did not repeat" is cleared ({ sha, id }: the newest failed run the engine had seen): its
+  // failed runs up to that id count as passed. A later failed run of it has a higher id and counts again (src/main-red.mjs).
+  let clearedMain = null;
   const newestResult = async (branch, names) => {
     const got20 = await json('api', `${api}/commits?sha=${encodeURIComponent(branch)}&per_page=20`), list = Array.isArray(got20) ? got20 : [];
     const tip = list[0]?.sha;
     for (const c of list.slice(0, 20)) {
       const got = await finishedAt(c.sha, names);
-      const bad = got.find(g => g.run && !PASSED_RUN.has(String(g.run.conclusion).toLowerCase()));
+      const cleared = g => clearedMain?.sha === c.sha && (clearedMain.id == null || Number(g.run.id) <= Number(clearedMain.id));
+      const bad = got.find(g => g.run && !PASSED_RUN.has(String(g.run.conclusion).toLowerCase()) && !cleared(g));
       const done = bad ? bad.run : got.every(g => g.run) ? got[0].run : null;
-      if (done) return { sha: c.sha, base: branch, tip, conclusion: String(done.conclusion).toLowerCase(), name: bad?.name ?? null, run: runIdOf(done.details_url) ?? null, id: done.id ?? null, url: done.html_url ?? done.details_url };
+      const passedByClear = !bad && done && !PASSED_RUN.has(String(done.conclusion).toLowerCase());
+      if (done) return { sha: c.sha, base: branch, tip, conclusion: passedByClear ? 'success' : String(done.conclusion).toLowerCase(), name: bad?.name ?? null, run: runIdOf(done.details_url) ?? null, id: done.id ?? null, url: done.html_url ?? done.details_url };
     }
     return null;
   };
@@ -765,6 +770,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     },
     // The required check on the base branch (src/main-red.mjs). `slug` names the repository for the one place that holds a hub per repository.
     slug: repo,
+    setCleared(c) { clearedMain = c?.sha ? { sha: c.sha, id: c.id ?? null } : null; },
     requiredCheck,
     requiredChecks,
     requiredRead,
