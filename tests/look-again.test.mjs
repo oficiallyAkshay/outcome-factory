@@ -124,6 +124,16 @@ test('a look-again on a process that has already ended is refused with the news'
   assert.equal(s.db.runsOf('W-1')[0].state, 'done');
 });
 
+test('a look-again on an ended process given again after its send-back is no fault: the engine sets the look itself', async () => {
+  const gone = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs', watches: { type: 'process', pid: 2147483000 } } }); };
+  const s = world([gone, gone, 'The job had ended. Tests: export 6/6.']), { db } = s;
+  await s.turn();
+  assert.equal(s.starts['W-1'], 2, 'sent back once');
+  assert.ok(!s.held()?.output.failure, 'the second answer is no fault and asks nothing');
+  assert.equal(s.held().output.thing.type, 'time', 'the engine names the time');
+  assert.deepEqual(s.filed(), []);
+});
+
 test('the RESULT line takes the look, and the prompt says when to use it', () => {
   const r = parseResult('RESULT: {"status":"waiting","result":"the job runs","waitsFor":"look-again","lookIn":120}');
   assert.equal(r.waitsFor, LOOK);

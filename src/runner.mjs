@@ -412,7 +412,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             const prs = watch.thing.type === 'ticket' ? db.eventsOf([watch.thing.id]).filter(x => x.type === 'pr.merged').map(x => x.payload?.number).filter(Boolean) : [];
             const where = prs.length ? `its result is in merged pull request ${prs.join(', ')}` : 'find its result on the main branch and in the repository';
             if (refuse(`wait-gone:${at}${redoTag()}`, `You ended with "waitsFor":"${LOOK}", but what you watch has ended: ${watch.gone}. A look would find nothing new. ${where}. Read that result and go on with the work, or end with the real fault. Send the whole RESULT line again.`)) continue;
-            return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again at something that has ended: ${watch.gone}`), { kind: 'fatal', shape: true }), rules.classes);
+            // The send-back is used (an earlier round, or this one) and the thing is still gone: the engine sets the time of the look itself, as for a
+            // bare or past look. What the agent waited for has ended, so the look finds its result. The run never stops on it.
+            const ms = lookMs(Number(e.waiting.lookIn), (look?.n ?? 0) + 1);
+            watch = { thing: { type: 'time', at: db.now() + ms }, ms };
           }
           if (!(await mergesFirst(e.waiting))) return lookLater(watch.ms ? watch.ms / 60_000 : Number(e.waiting.lookIn), e.waiting.reason, e.waiting.background === true, watch.thing);
           const o = { status: 'done', result: String(e.waiting.reason ?? ''), lookAfter: lookAfter(watch.ms ? watch.ms / 60_000 : Number(e.waiting.lookIn), e.waiting.reason, watch.thing) };
