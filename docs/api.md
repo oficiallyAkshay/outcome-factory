@@ -582,6 +582,16 @@ long as the question does. `GET /api/questions/:ticket/:round/page` (token as ev
 only its own files). Only a request from the engine machine with no proxy header opens it; it is never public and its address holds no secret. Videos answer
 range requests with 206. `GET /api/blobs/:hash` is as before: HTML downloads and never shows.
 
+A question can ask for a preview of its commit: `preview: { commit }` (a commit sha of 7 to 40 hexadecimal characters; an agent gives it in its RESULT line beside `page`).
+`POST /api/questions/:ticket/:round/preview` starts it, `GET` reads its state and `DELETE` stops it; all need the engine's token. The engine makes a clean worktree at
+the commit, runs the repository's setup (`install`), starts the server on a free port of 127.0.0.1 and answers `ready` with its `url` only when the page answers.
+The state is `starting`, `ready` (with `url`) or `failed` (with `error` and `output`, the last 20 lines of the server's output). A second `POST` returns the running
+preview. `GET` and `POST` count as use: a preview with no request for 30 minutes stops, and so does one whose question is answered, and the engine's stop stops all.
+At most 3 run at once, and a new one stops the oldest unused one. The command, its folder and its setup come only from the repository's `preview` setting
+(`adapters.repos.<name>.preview`), never from a question, a ticket or the page, and the server's environment holds no engine token or secret. `409` means the
+repository has no preview command (the question's check says so, so the agent gives a page), `400` means the question names no commit, `503` means
+this machine is hot and none starts now. A preview takes no build slot.
+
 A research or plan result is a **document**: a Markdown file (`.md`, at most 2 MB) that the agent writes at
 `.report/<name>.md` and never commits. Its attachment is `{ "hash", "name", "type": "text/markdown", "title" }`, `title` being
 its first heading. Read or save it from `GET /api/blobs/:hash?name=<name>`, which answers `text/markdown; charset=utf-8` with
