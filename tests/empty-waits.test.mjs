@@ -1,5 +1,6 @@
 // An empty "waits" in a review line (an empty list, null or empty text) reads as not given: nothing is refused for it. A line not met
 // with no ticket and no real "waits" is still sent back. A review held on its question for an empty "waits" goes on at the update.
+import { askFailure } from '../src/failure.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -61,6 +62,9 @@ test('a review held on its question for an empty "waits" is closed at the update
   // A wait with no "next" is refused until the owner is asked; the held failure then reads as the old empty-waits refusal.
   const { db, c } = world(() => ({ status: 'done', result: 'r', verdict: 'wait', lines: [{ line: 1, result: 'wait' }, { line: 2, result: 'wait' }] }));
   for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); }
+  assert.equal(db.openQuestion('G'), null, 'a held failure asks no one');
+  // The held failure used to be asked; it is now held with an alarm. A question of the old kind is recreated, to test what settles it.
+  { const r = db.runsOf('G').find(x => x.state === 'waiting'), h = db.waitingStep(r.id); await askFailure(db, { ticket: 'G', run: r.id, sid: h.id, ...h.output.failure, class: 'owner' }); }
   assert.ok(db.openQuestion('G'), 'the owner was asked');
   assert.equal(settleEmptyWaitsAsks(db), 0, 'another fault keeps its question');
   const run = db.runsOf('G').find(r => r.state === 'waiting'), held = db.waitingStep(run.id);

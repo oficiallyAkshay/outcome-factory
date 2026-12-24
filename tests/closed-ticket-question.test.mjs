@@ -183,7 +183,7 @@ test('the start check gives the same holds with no question query per ticket', (
 
 // A question whose asking run is over and can change nothing: the ticket is done, or a newer run of the same job finished.
 const report = { id: 'report', steps: [{ id: 'save', kind: 'code', run: 'save' }] };
-const broke = { save: () => { throw Object.assign(new Error('RESULT line is not valid JSON'), { kind: 'fatal' }); } };
+const broke = { save: () => { throw Object.assign(new Error('RESULT line is not valid JSON'), { kind: 'fatal', class: 'owner' }); } };
 async function brokenReport(db, id, n = 1) {
   const run = `r-${id}#report-${n}`;
   assert.ok(db.startRun({ id: run, ticket: id, job: 'report', lane: 'main', runbook: bundleOf({ report }, 'report') }));
