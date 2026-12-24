@@ -270,7 +270,7 @@ export async function askFindings(db, watcher, due, adapters, rules, why = new M
     if (q && fps.some(fp => !on.includes(fp)) && on.length) db.addEntry({ ticket: id, kind: 'note', round: q.round, key: `settled:${id}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: more reports of the same root problem joined it.` } });
     const realNone = t.impact && t.impact.installs === 0 && t.impact.events === 0;
     const size = t.impact ? `the installs (${t.impact.installs}) or the events (${t.impact.events})` : 'the measure';
-    await raise(db, id, { ...titleBody(`Fix "${name}", or skip it?`, 'Fix this finding of the watch, or skip it?', body), reports, quoted: true, class: 'owner', suggestion: FIX_IT,
+    await raise(db, id, { need: { kind: 'ticket' }, ...titleBody(`Fix "${name}", or skip it?`, 'Fix this finding of the watch, or skip it?', body), reports, quoted: true, class: 'owner', suggestion: FIX_IT,
       evidence: one ? [`${watcher} saw ${one.fingerprint} on ${one.looks} look${one.looks > 1 ? 's' : ''}, measure ${one.measure}`] : members.map(f => `${watcher} saw ${f.fingerprint} on ${f.looks} look${f.looks > 1 ? 's' : ''}, measure ${f.measure}`),
       choices: [{ label: FIX_IT, description: `One fix ticket${one ? '' : ` for all ${members.length} reports`} is filed under ${into}. ${watcher} keeps watching.` },
         { label: SKIP, description: realNone ? 'No ticket. You are asked again only when a real report comes.' : `No ticket. You are asked again only when ${size}${one ? '' : ' of the group'} ${t.impact ? 'double' : 'doubles'}.` }] }, adapters, rules);
@@ -725,7 +725,7 @@ export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAUL
     if (!d || now <= d.late || db.entrySeq(missedKey(id, d.last)) || db.openQuestion(id)) continue;
     const failing = db.runsOf(id).some(r => r.started >= d.next);
     const waiting = lines.filter(l => l.state === 'wait').map(l => l.line);
-    const round = await raise(db, id, { ...titleBody(`Watcher ${id} has had no good look since ${at(d.last)}. Keep watching, or stop watching?`, 'A watcher has had no good look for more than one look interval. Keep watching, or stop watching?',
+    const round = await raise(db, id, { need: { kind: 'ticket' }, ...titleBody(`Watcher ${id} has had no good look since ${at(d.last)}. Keep watching, or stop watching?`, 'A watcher has had no good look for more than one look interval. Keep watching, or stop watching?',
       `Watcher ${id} ("${t.title ?? id}") last looked at ${at(d.last)}. Its next look was due at ${at(d.next)}, and ${failing ? 'its looks since then have failed' : 'no look has started since then'}. This question closes by itself at the next good look.`),
       choices: [{ label: WATCH_KEEP, description: 'The engine keeps looking on its timer. Nothing changes.' },
         { label: WATCH_STOP, description: `Line${waiting.length > 1 ? 's' : ''} ${waiting.join(', ')} read not met. The next review files work, or asks you.` }],

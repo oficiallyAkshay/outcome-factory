@@ -812,8 +812,37 @@ test('a branch squash merged and then re-run opens no pull request when its merg
     const got = await g.openPr({ branch: 'of/T-1', title: 't', body: 'x' });
     assert.equal(got, opens ? 'https://github.com/o/r/pull/9' : NO_CHANGE);
     assert.equal(calls.some(c => c.includes('pr create')), opens);
-    assert.ok(calls.some(c => c.includes('git diff --quiet refs/remotes/origin/main refs/heads/of/T-1 -- src/a.mjs')));
+    assert.ok(calls.some(c => c.includes('git diff --quiet refs/remotes/origin/main refs/remotes/origin/of/T-1 -- src/a.mjs')));
   }
+});
+
+// Live 2026-12-24: a branch pushed from another machine, one commit past an earlier merged pull request of the same branch, ended as
+// "no change". The local ref still held the old merged state, so the compare read equal.
+test('a pushed branch that differs from main opens a pull request though an earlier one merged and the local ref reads equal', async () => {
+  const { NO_CHANGE } = await import('../adapters/github.mjs');
+  const merged = [{ files: [{ path: 'src/a.mjs' }], headRefOid: 'old1' }];
+  const setup = (remoteDiffers, extra = []) => gh([
+    ...extra,
+    ['--state merged', merged],
+    ['pr list', []],
+    ['diff --name-only old1...refs/remotes/origin/of/T-1', 'src/b.mjs\n'],
+    ['git diff --quiet', line => { if (remoteDiffers && line.includes('refs/remotes/origin/of/T-1')) throw Object.assign(new Error('git exited 1'), { code: 1 }); return ''; }],
+    ['pr create', 'https://github.com/o/r/pull/9\n'],
+  ], { base: 'main' });
+  const differs = setup(true);
+  assert.equal(await differs.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), 'https://github.com/o/r/pull/9');
+  assert.ok(differs.calls.some(c => c.includes('git fetch --quiet origin +refs/heads/of/T-1:refs/remotes/origin/of/T-1')));
+  assert.ok(differs.calls.some(c => c.includes('-- src/a.mjs src/b.mjs')), 'the files after the merged head are compared too');
+  const equal = setup(false);
+  assert.equal(await equal.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), NO_CHANGE);
+  assert.ok(!equal.calls.some(c => c.includes('pr create')));
+});
+
+test('a branch compare that cannot be read tries again and never ends as no change', async () => {
+  const unreadable = gh([['--state merged', [{ files: [{ path: 'src/a.mjs' }], headRefOid: 'old1' }]], ['pr list', []], ['git fetch --quiet origin +refs/heads/of/T-1', new Error('git exited 128: network')]], { base: 'main' });
+  await assert.rejects(unreadable.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), e => e.kind === 'transient');
+  const nope = gh([['--state open', []], ['pr create', new Error('gh exited 1: No commits between main and of/T-1')], ['--state merged', [{ number: 4, files: [] }]], ['git fetch --quiet origin +refs/heads/of/T-1', Object.assign(new Error('git exited 128'), { code: 128 })]], { base: 'main' });
+  await assert.rejects(nope.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), e => e.kind === 'transient');
 });
 
 // A used-up Actions budget (live, 2026-12-23): no step ran, and the annotation names the budget. No fault, no question per run.
@@ -974,7 +1003,7 @@ test('a ticket with its own open question about the budget joins the hold', asyn
   const c = budgetCtx(db, 'T-9');
   db.startRun({ id: 'T-9#1', ticket: 'T-9', job: 'build' });
   const { raise } = await import('../src/questions.mjs');
-  await raise(db, 'T-9', { text: 'Is the Actions budget fixed?', body: 'Checks fail with the Actions budget message.', choices: [{ label: 'Try again', description: 'Run the checks again.' }, { label: 'Drop it', description: 'Stop.' }], class: 'money', suggestion: 'Try again', evidence: 'x' }, {}, {});
+  await raise(db, 'T-9', { need: { kind: 'ticket' }, text: 'Is the Actions budget fixed?', body: 'Checks fail with the Actions budget message.', choices: [{ label: 'Try again', description: 'Run the checks again.' }, { label: 'Drop it', description: 'Stop.' }], class: 'money', suggestion: 'Try again', evidence: 'x' }, {}, {});
   assert.ok(db.openQuestion('T-9'));
   await budgetPass(db, { rerun: async () => {}, view: async () => 'running' });
   assert.equal(db.openQuestion('T-9'), null, 'its question closes');
@@ -1023,4 +1052,16 @@ test('with no required check named, a red test on the base branch holds every me
     ['/commits/main/check-runs', { check_runs: [{ id: 9, name: 'test (ubuntu)', status: 'completed', conclusion: 'failure' }] }], ...wf]);
   await assert.rejects(at().g.merge(3, { method: 'squash' }), e => e.mainRed && /red on main/.test(e.message));
   assert.equal(await at().g.merge(3, { method: 'squash', repair: true }), 'merged');
+});
+
+// OSS-4707 replay (pull request 876): the required check is the aggregate `gate` alone. A description edit seconds after a push cut the
+// first run off; its aggregate failed in 3 seconds with its test jobs cancelled, and the newer run had not shown a check yet. The
+// build was sent to a fix round for a failure no code caused, twice. The cut run is named so it runs again, and no fix round is sent.
+test('a failed aggregate beside cancelled jobs that are not required checks names its run to run again (replay of a stopped run)', async () => {
+  const c = (name, conclusion, run = 1) => ({ __typename: 'CheckRun', name, workflowName: 'gate', status: 'COMPLETED', conclusion, detailsUrl: `https://x/runs/${run}/job/${name.length}` });
+  const rollup = [c('scope', 'SUCCESS'), c('test (macos-latest, 24, 1/1)', 'CANCELLED'), c('gate', 'FAILURE')];
+  const g = gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck: 'gate' }).g;
+  const checks = (await g.pr(3)).checks;
+  assert.deepEqual(checks.cancelled, ['https://x/runs/1']);
+  assert.deepEqual(checks.failing, ['gate']);
 });

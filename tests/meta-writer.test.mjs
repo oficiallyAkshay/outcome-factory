@@ -57,7 +57,7 @@ test('db.bumpChange takes the next number of the one change counter', () => {
 test('a typed note that answers a question goes through answer(): one writer for the answer entry', async () => {
   const db = open();
   db.upsertTicket({ id: 'a', source: 'tracker', job: 'build', outcome: 'o' });
-  await raise(db, 'a', { text: 'Which?', choices: ['x', 'y'], suggestion: 'x', evidence: 'e' }, {});
+  await raise(db, 'a', { need: { kind: 'ticket' }, text: 'Which?', choices: ['x', 'y'], suggestion: 'x', evidence: 'e' }, {});
   const r = await takeNote(db, 'a', { id: 'n1', text: 'x' });
   assert.equal(r.round, 1);
   const e = db.entries('a', 'answer');

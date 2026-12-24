@@ -72,7 +72,7 @@ test('"Stop" at the review round cap with words is no stop', () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'O', source: 's', title: 'O', intent: 'open' });
   const cap = text => {
-    const round = ask(db, 'O', { text: 'Go on, or stop?', choices: ['Go on', 'Stop'], suggestion: 'Go on', evidence: ['e'], cap: true });
+    const round = ask(db, 'O', { need: { kind: 'ticket' }, text: 'Go on, or stop?', choices: ['Go on', 'Stop'], suggestion: 'Go on', evidence: ['e'], cap: true });
     answer(db, 'O', { round, choice: 'Stop', text });
     return capDecision(db, 'O');
   };
