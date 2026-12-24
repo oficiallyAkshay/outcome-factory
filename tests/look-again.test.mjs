@@ -11,7 +11,7 @@ import { workingRuns, explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
-import { LOOK, LOOK_BASE_MS } from '../src/look-again.mjs';
+import { LOOK, LOOK_BASE_MS, LOOK_BACK, lookCame } from '../src/look-again.mjs';
 import { builtins } from '../src/steps.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] };
@@ -98,14 +98,19 @@ test('a build that ends waiting with "look-again" and "lookIn" looks again after
   assert.deepEqual(s.filed(), []);
 });
 
-test('a look-again with no typed thing is sent back once with the field to give, then fails as a wrong shape', async () => {
+test('a look-again with no typed thing is sent back once with the field to give, then the engine sets the look itself', async () => {
   const bare = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs', watches: 'the export job' } }); };
-  const s = world([bare, bare]), { db } = s;
+  const s = world([bare, bare, 'The export job ended. Tests: export 6/6.']), { db } = s;
   await s.turn();
   assert.equal(s.starts['W-1'], 2, 'sent back once');
   assert.match(s.told[1], /Give "watches": what the look is for/);
-  assert.ok(!s.held()?.output.look, 'no look is set');
-  assert.match(s.held()?.output.failure?.error ?? '', /names no typed thing it watches/, 'the second answer fails as a wrong shape');
+  assert.ok(!s.held()?.output.failure, 'the second bare answer is no fault');
+  assert.equal(s.held().output.thing.type, 'time', 'the engine names the time');
+  assert.equal(s.held().output.until.at, db.now() + 90 * 60_000, 'held for the minutes the build gave');
+  s.add(90 * 60_000 + 1);
+  await s.turn();
+  assert.equal(db.runsOf('W-1')[0].state, 'done', 'the run ends without the fault and asks nothing');
+  assert.deepEqual(s.filed(), []);
 });
 
 test('a look-again on a process that has already ended is refused with the news', async () => {
@@ -314,4 +319,9 @@ test('a redo of the run gives the look-again send-back once more, so the redo\'s
   assert.equal(s.starts['W-1'], 3, 'the redo\'s bare look was sent back again');
   assert.ok(!s.held()?.output.failure, 'the run did not stop');
   assert.ok(s.held()?.output.until, 'the look is set');
+});
+
+test('both look-again instructions name a time watch, so an agent that only waits for time gives a typed thing', () => {
+  assert.match(lookCame({ n: 1 }), /"type":"time","at"/);
+  assert.match(LOOK_BACK([], []).join ? LOOK_BACK([], []).join(' ') : String(LOOK_BACK([], [])), /"type":"time","at"/);
 });
