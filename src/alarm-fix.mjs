@@ -136,7 +136,7 @@ export async function actOnAlarms(db, adapters, { into = null, paused = false, b
     db.clearAlarm(unfiledKey(cause));
   }
   if (!refused) healed(db, 'alarm-fix');
-  db.kv(RAN, String(now));
+  if (!(now - Number(db.kv(RAN) ?? 0) < 60_000)) db.kv(RAN, String(now)); // one write a minute: the check reads it with a 10 minute margin
   return filed;
 }
 
