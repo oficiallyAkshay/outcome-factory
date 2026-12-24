@@ -48,7 +48,7 @@ export function chooseSelector(text, want, { was = '', saw = '' } = {}) {
 }
 
 // The measure of a judged proof that stays: the claim of its line, in plain words (a "yes" target reads the measure as the whole claim).
-export function measureOf(title) {
+export function judgedMeasure(title) {
   const t = String(title ?? '').split('\n')[0].replace(/\s*\\?\[[a-z0-9][a-z0-9-]*\\?\]\s*$/, '').trim().replace(/[.:]+$/, '');
   return t ? `${t[0].toLowerCase()}${t.slice(1)}`.slice(0, MEASURE_MAX) : null;
 }
@@ -72,7 +72,7 @@ export async function convertOldProofs(db, { apply = false, run, sync = syncChec
     if (!l?.proof) continue;
     const p = l.proof, title = String(l.text ?? '').split('\n')[0];
     if (r.part === 'judged') {
-      const measure = measureOf(title);
+      const measure = judgedMeasure(title);
       if (!measure) continue;
       if (apply) db.setTypedProof(r.outcome, r.line, { ...p, measure }, 'engine');
       out.measured++; note(r, `measure "${measure}"`);

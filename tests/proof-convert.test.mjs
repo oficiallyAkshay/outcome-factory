@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { ENGINE_MACHINE } from '../src/proof-typed.mjs';
 import { judgedNumbers } from '../src/proof-check.mjs';
-import { convertOldProofs, chooseSelector, candidates, measureOf } from '../src/proof-convert.mjs';
+import { convertOldProofs, chooseSelector, candidates, judgedMeasure } from '../src/proof-convert.mjs';
 
 const trig = { type: 'clock', every: 5, unit: 'minutes' };
 const num = { comparison: '>=', number: 0, unit: 'count' };
@@ -72,5 +72,5 @@ test('selector candidates', () => {
   assert.equal(chooseSelector('{"runs":[{"conclusion":"success"}]}', 1, { was: 'field:runs.0.conclusion=success' }), 'field:runs.0.conclusion=success');
   assert.equal(chooseSelector('not json', 1), null);
   assert.ok(candidates('[1,2]').some(c => c.select === 'count:' && c.value === 2));
-  assert.equal(measureOf('The clock canary is read [x-y]'), 'the clock canary is read');
+  assert.equal(judgedMeasure('The clock canary is read [x-y]'), 'the clock canary is read');
 });
