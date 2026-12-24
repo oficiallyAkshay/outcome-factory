@@ -1,8 +1,8 @@
 // What a proof line's readers share (owner, 2026-12-20): the lock and the record of a line's last proof check. The proof check run
 // (src/proof-read.mjs) is the only reader of a proof; this file keeps, per line (kv), the record of its last check and the method
 // note of its last good check-in.
-import { lockOf, readsLocked } from './proof-typed.mjs';
-export { readsLocked };
+import { lockOf, locksReads } from './proof-typed.mjs';
+export { locksReads };
 
 const METHOD = 'prooflook:method:', LAST = 'prooflook:last:';
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
@@ -15,8 +15,21 @@ export function ticketsUnder(db, outcome, line) {
   return out.map(t => ({ ...t, line }));
 }
 
-// The lock of a line's proof (src/proof-typed.mjs lockOf): { locked, waitsFor }, locked while a build ticket under the line is open.
-export const lockOn = (db, outcome, l) => lockOf(ticketsUnder(db, outcome, l.line), l.line);
+// The one place that decides what open build tickets do to a line's proof (owner, 2026-12-24): { locked, waitsFor, open, holding }.
+//   open, waitsFor: the build tickets under the line that are open (src/proof-typed.mjs lockOf); they hold the line's close.
+//   locked: whether the proof may not be READ meanwhile (src/proof-typed.mjs locksReads): only a judged-text proof that runs more than
+//   once a day, because each read pays for an agent. Every source code reads is never locked.
+//   holding: the open ones that hold the line's close: those the proof check did not file. A fix it filed is known by its filing
+//   record (src/fixes.mjs causes), never by its words; it goes on and ends by itself once the line closes.
+export function lockOn(db, outcome, l) {
+  const under = ticketsUnder(db, outcome, l.line), { waitsFor } = lockOf(under, l.line);
+  return { locked: waitsFor > 0 && locksReads(l.proof), waitsFor, open: waitsFor, holding: waitsFor > 0 ? lockOf(under, l.line, ownFixes(db)).waitsFor : 0 };
+}
+
+// The ids of the fix tickets the proof check filed (src/fixes.mjs: kinds proof and unread), from their filing records: each open
+// record `proofwhy:open:…` and `proofunread:open:…` holds one ticket id. `db` is the store or the list's reader (one read for the board).
+export const OWN_FIXES = ['proofwhy:open:', 'proofunread:open:'];
+export const ownFixes = db => new Set(OWN_FIXES.flatMap(p => [...db.kvPrefixed(p).values()]));
 
 // The record of a line's last proof check: { at, result, refusals, error? }, or null before the first.
 export function lastLook(db, outcome, l) { try { return JSON.parse(db.kv(LAST + lid(outcome, l))); } catch { return null; } }

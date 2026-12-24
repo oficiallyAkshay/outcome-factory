@@ -1,7 +1,7 @@
-// A live limit keeps being read while a fix under its line is open (src/proof-typed.mjs readsLocked). A locked Clock proof whose
-// source is a command (or that runs at most once a day) stays due on its clock and stores its check-ins, but a locked line never
-// counts them: it is never met and never closed. Its miss after a fix under the line merged is red once for each merged fix, so the
-// next fix is filed without waiting for every other ticket under the line, and never one that repeats an open ticket.
+// A live limit keeps being read while a fix under its line is open, and the readings count (owner, 2026-12-24): a met proof waits at
+// the close gate for its tickets. Only a judged-text proof on a clock faster than a day is not read meanwhile. A command's miss after
+// a fix under the line merged is red once for each merged fix (src/proof-typed.mjs redWhileOpen), so the next fix is filed without
+// waiting for every other ticket under the line, and never one that repeats an open ticket.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -9,7 +9,7 @@ import { proveLines, proofLooks } from '../src/proof-watch.mjs';
 import { scheduleProofs, nextCheckOf, checkEnded, dueProofs, checkFailed, RETRIES } from '../src/proof-schedule.mjs';
 import { countProofs } from '../src/proof-read.mjs';
 import { explainRed } from '../src/proof-why.mjs';
-import { readsLocked } from '../src/proof-typed.mjs';
+import { redWhileOpen } from '../src/proof-typed.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15);
@@ -35,19 +35,19 @@ async function read(db, value) {
   return countProofs(db, `G#${db.now()}`, db.ticket('G'), { due: { proofs: [{ line: 1 }] }, read: { checkIns: [{ line: 1, value }] } }, {});
 }
 
-test('readsLocked: a Clock proof with a command source, or one that runs at most once a day; never an event proof', () => {
-  assert.equal(readsLocked(DISK), true);
-  assert.equal(readsLocked({ ...DISK, source: { type: 'web-page', url: 'https://example.com', read: 'n', select: 'field:count' } }), false, 'a model reads it every 10 minutes');
-  assert.equal(readsLocked({ ...DISK, source: { type: 'web-page', url: 'https://example.com', read: 'n', select: 'field:count' }, trigger: { type: 'clock', every: 1, unit: 'days' } }), true, 'once a day');
-  assert.equal(readsLocked({ ...DISK, source: { type: 'web-page', url: 'https://example.com', read: 'n', select: 'field:count' }, trigger: { type: 'clock', at: '09:00' } }), true, 'daily at a time');
-  assert.equal(readsLocked({ ...DISK, trigger: { type: 'event', event: 'pr-merged' } }), false);
+test('redWhileOpen: a Clock proof with a command source, or one that runs at most once a day; never an event proof', () => {
+  assert.equal(redWhileOpen(DISK), true);
+  assert.equal(redWhileOpen({ ...DISK, source: { type: 'web-page', url: 'https://example.com', read: 'n', select: 'field:count' } }), false, 'a model reads it every 10 minutes');
+  assert.equal(redWhileOpen({ ...DISK, source: { type: 'web-page', url: 'https://example.com', read: 'n', select: 'field:count' }, trigger: { type: 'clock', every: 1, unit: 'days' } }), true, 'once a day');
+  assert.equal(redWhileOpen({ ...DISK, source: { type: 'web-page', url: 'https://example.com', read: 'n', select: 'field:count' }, trigger: { type: 'clock', at: '09:00' } }), true, 'daily at a time');
+  assert.equal(redWhileOpen({ ...DISK, trigger: { type: 'event', event: 'pr-merged' } }), false);
 });
 
-test('a locked clock proof with a command source stores check-ins on its trigger, and a locked line is never met and never closed', async () => {
+test('a proof with a command source is read on its clock while a ticket is open, and its line closes only once the ticket is done', async () => {
   const { db, clock } = world();
   build(db, 'B1');
   await proveLines(db, 'G');
-  assert.equal(line1(db).mark.state, 'locked');
+  assert.equal(line1(db).mark.lock, 1);
   assert.equal(nextCheckOf(db, 'G', line1(db))?.kind, 'clock', 'its next check is on its clock, not null');
   assert.equal(await read(db, 12), null, 'not due before its clock time');
   clock.now += 10 * MIN;
@@ -56,17 +56,20 @@ test('a locked clock proof with a command source stores check-ins on its trigger
   assert.deepEqual(db.checkIns('G', 1).map(x => x.value), [12], 'the check-in is stored');
   clock.now += 10 * MIN;
   const met = await read(db, 80);
-  assert.deepEqual(met.met, [], 'a check-in that meets the target closes nothing while locked');
+  assert.deepEqual(met.met, [], 'a check-in that meets the target closes nothing while its ticket is open');
   assert.deepEqual(db.checkIns('G', 1).map(x => x.value), [12, 80]);
-  assert.equal(line1(db).mark.state, 'locked', 'the line stays locked');
-  assert.equal(line1(db).state, 'open', 'and is never met');
+  assert.equal(line1(db).mark.state, 'waiting', 'its proof is met and waits at the gate for the ticket');
+  assert.equal(line1(db).state, 'open', 'the line stays open');
+  clock.now += MIN;
   finish(db, 'B1');
   await proveLines(db, 'G');
-  assert.notEqual(line1(db).mark.state, 'met', 'check-ins made while locked never count after the unlock either');
+  assert.equal(line1(db).state, 'open', 'no good reading came after the merge yet');
+  clock.now += 10 * MIN;
+  assert.deepEqual((await read(db, 80)).met, [1], 'one good reading after the merge closes it');
 });
 
 test('a locked proof read by a model on a short clock still takes no check-in and is never due', async () => {
-  const { db, clock } = world({ ...DISK, source: { type: 'web-page', url: 'https://example.com/disk', read: 'the free disk', select: 'field:count' }, readOn: 'anywhere' });
+  const { db, clock } = world({ ...DISK, source: { type: 'judged-text', text: 'the free disk page', question: 'How much is free?' }, readOn: 'anywhere' });
   build(db, 'B1');
   await proveLines(db, 'G');
   assert.equal(nextCheckOf(db, 'G', line1(db)), null);
@@ -90,7 +93,7 @@ test('a miss after a fix under the line merged is red once per merged fix, while
   assert.equal(red.state, 'missed after fix');
   assert.deepEqual(red.fixed, ['FIX1']);
   assert.deepEqual(red.open, [{ id: 'OTHER', title: 'Move the logs off the disk' }], 'the open tickets under the line go with it');
-  assert.equal(line1(db).mark.state, 'locked', 'OTHER still locks the line');
+  assert.equal(line1(db).mark.lock, 1, 'OTHER still holds the line open');
   clock.now += 10 * MIN;
   assert.deepEqual((await read(db, 14)).red, [], 'the same merged fix makes it red only once');
   build(db, 'FIX2'); finish(db, 'FIX2');
@@ -122,7 +125,7 @@ test('the next fix is filed under the line, and never one that repeats an open t
 });
 
 test('a manual read of a line that locked while it was read stores one unread manual check-in, and a scheduled read stays skipped', async () => {
-  const { db } = world({ ...DISK, source: { type: 'web-page', url: 'https://example.com/disk', read: 'the free disk', select: 'field:count' }, readOn: 'anywhere' });
+  const { db } = world({ ...DISK, source: { type: 'judged-text', text: 'the free disk page', question: 'How much is free?' }, readOn: 'anywhere' });
   build(db, 'B1');
   await proveLines(db, 'G');
   const run = manual => {
@@ -142,12 +145,12 @@ test('a manual read of a line that locked while it was read stores one unread ma
 const OLD = T0 - 24 * HOUR;
 const fact = (db, value, made = OLD) => countProofs(db, `G#${db.now()}`, db.ticket('G'), { due: { proofs: [{ line: 1 }] }, read: { checkIns: [{ line: 1, value, made: new Date(made).toISOString() }] } }, {});
 async function unlocked(proof) {
+  // A line met by a reading, then opened again by a new ticket: the count begins again, and the old reading never counts.
   const w = world(proof);
-  build(w.db, 'B1');
   await proveLines(w.db, 'G');
   await fact(w.db, 80);
   w.clock.now += MIN;
-  finish(w.db, 'B1');
+  w.db.reopenLines('G', [1]);
   await proveLines(w.db, 'G');
   w.clock.now += MIN;
   return w;

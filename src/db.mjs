@@ -316,12 +316,12 @@ function gatherCheckIns(entries, manual = false, first = false) {
 const countedBy = p => (p ? { target: p.target, source: p.source, readOn: p.readOn } : null);
 const SOURCE_FIELDS = ['source', 'readOn'];
 function recount(l, proof, changes, by, at) {
-  const m = countedBy(proof), w = countedBy(l.proof ?? null);
+  const m = countedBy(proof), w = countedBy(l.proof ?? null), kept = { ...(l.mark?.done != null ? { done: l.mark.done } : {}), ...(l.mark?.merged != null ? { merged: l.mark.merged } : {}) };
   const edits = l.proof && changes.length ? [...(l.edits ?? []), { by, at, changes }] : l.edits ?? null;
   if (!w || JSON.stringify(m) === JSON.stringify(w)) return { mark: l.mark ?? null, edits };
-  if (JSON.stringify([m.source, m.readOn]) !== JSON.stringify([w.source, w.readOn])) return { mark: { since: at, from: at }, edits };
+  if (JSON.stringify([m.source, m.readOn]) !== JSON.stringify([w.source, w.readOn])) return { mark: { since: at, from: at, ...kept }, edits };
   const src = Math.max(...(l.edits ?? []).filter(e => e.changes.some(c => SOURCE_FIELDS.includes(c.field))).map(e => e.at)), since = l.mark?.since;
-  const mark = { ...(since != null ? { since } : {}), ...(Number.isFinite(src) ? { from: src } : {}) };
+  const mark = { ...(since != null ? { since } : {}), ...(Number.isFinite(src) ? { from: src } : {}), ...kept };
   return { mark: Object.keys(mark).length ? mark : null, edits };
 }
 const madeAt = m => (typeof m === 'number' ? m : typeof m === 'string' ? Date.parse(m) : NaN);

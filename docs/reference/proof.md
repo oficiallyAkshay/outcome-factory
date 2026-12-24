@@ -26,11 +26,13 @@ It finds these faults:
 - The machine the proof is read on is not `engine Mac` (the Mac the engine runs on, always a machine) and not in `filing.machines`.
 - The source cannot be reached from this machine: a web page that does not answer or answers 400 or more, a file that is not there, a command that is not on the command path (it is never run), or a repository that `gh api repos/<owner/name>` cannot read.
 - An event the engine does not hear, or a chained proof (`proof-met`) that names no line of the outcome, its own line, or a line with no proof.
-- The lock on the line's record does not agree with the open build tickets under the line.
+- The count of open build tickets on the line's record does not agree with the open build tickets under the line.
 
 It also lists each open line of an open outcome that has neither a typed proof nor a reason (see [filing](../filing.md)), one row each that starts with `open`, then the outcome, the line, its title, the fault and its fix, split by tabs. These rows come after the faults and are not counted as faults, so outcomes filed before the rule show here and the count does not jump. The engine adds no proof to an old outcome.
 
 Each fault line has four parts, split by tabs: the outcome, the line, the fault and its fix. The last line is the count of faults alone, so a proof can read it: `0` when every proof is clean. The exit code is 0 when the check ran, whatever the count.
+
+A proof is counted beside its build tickets. An open ticket under a line never stops, hides or restarts the count: the proof is read on its clock, its check-ins count, and its clock keeps running. Only a `judged-text` proof on a clock faster than a day is not read while a build ticket under its line is open, because each of its reads pays for an agent. A proof that is met while a ticket is open waits at the close gate, in state `waiting` with the reason naming what is missing: its line closes when no build ticket under it is open and one good check-in began after the last build ticket under the line was done. A fix ticket the proof check itself filed (known by its filing record) never holds the line, and goes on once the line closes. The line's mark keeps when its last ticket was done (it moves only when the count of done tickets grows, and an edit of the proof keeps it; a cancelled ticket is no merge), and the scheduler reads a proof at once when that time is newer than its last check, even on a daily clock: that extra reading counts but files nothing. A bad check-in sets the count to 0, also while the proof waits at the gate. A proof checked "again at once" after a fix waits until no build ticket under the line is open. An unread source files no fix while a build ticket is open, and the stuck-proof alarm skips a line with one.
 
 The proof check run (`proof-check`, `index/proof-check.md`) is the only reader of a proof. Its first step runs a command proof with a number target that is read on `engine Mac` itself: when the command prints one number (`42` or `42%`), that number is the check-in and no model reads it. So a live limit (free disk, memory, CPU) can be read every few minutes at no model cost. Its why step (`index/proof-why.md`) is the only one that files for a red proof: see the outcome section of the template README.
 
@@ -41,7 +43,7 @@ The one pass over the old proofs of open outcomes. It reuses the code reader of 
 - They agree, or no agent read the line: the code reading is stored, so the line stops counting.
 - They differ on a source that has a selector to choose: the selector is rewritten to one that gives the agent's number from the same text (a count of a list, a JSON field, or a field equal to a text), and the line is read again. A rewrite is a proof edit by the engine, so the count of that line restarts. A command has no selector to choose: its reason is recorded.
 - Code cannot read the source, or no selector gives the agent's number: the line's reason is recorded on its outcome. It names the source type or the selector it lacks, so the audit lists the line as an exception.
-- A line locked by an open build ticket is left for the next pass.
+- A line whose proof is locked by an open build ticket (a `judged-text` proof on a clock faster than a day) is left for the next pass.
 - A `judged-text` proof that stays and has no `measure` gets one, in the words of its line.
 
 Without `--apply` it writes nothing and prints what it would do: one row for each line, then a summary row with the counts and the audit number before (and after, with `--apply`).
@@ -56,7 +58,7 @@ Runs every case of the proof system on a scratch engine and prints one line for 
 
 Each case starts its own engine on a scratch store in memory, with the local tracker and a stub agent. It reads no config, no tracker and no live data, and it changes nothing of the engine's own store. The cases go through the real scheduler, lock, proof check run and counting:
 
-- A proof is locked while a build ticket under its line is open, and unlocks when the ticket is done.
+- A judged-text proof on a fast clock is locked while a build ticket under its line is open, and is read at once when the ticket is done.
 - A clock trigger, and each event trigger: ticket done, pull request merged, CI finished, release published, run ended and report landed.
 - A paused work stream writes the check-in "skipped: stream paused". A full work stream keeps the check in its queue.
 - A question on another line does not stop the check. A question on the proof's own line holds that proof.

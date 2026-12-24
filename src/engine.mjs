@@ -371,6 +371,7 @@ export function routedAgent(repos, cfg) {
       for (const a of Object.values(made)) saved = (await a.finish?.(ctx)) ?? saved;
       return saved;
     },
+    sweepTmp: ids => forRepo('').sweepTmp?.(ids),
     // The job service's repository list (src/controller.mjs): read through the no-repository agent, which holds the home folder.
     repoList: () => forRepo('').repoList(),
     sheetAsk: host => forRepo('').sheetAsk(host),

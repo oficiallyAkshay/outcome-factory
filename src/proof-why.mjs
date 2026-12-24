@@ -17,13 +17,13 @@
 // One miss files one fix: a work pick is compared with every open build ticket of the whole outcome (src/fixes.mjs coveredBy). One
 // that already covers the cause (the session names it in `covered`, or its title is a near-copy) takes the line, and nothing new is
 // filed: two lines that miss for one cause wait for one ticket.
-// A locked line is never red, except one whose proof is read while locked (src/proof-typed.mjs readsLocked): its check-in that misses
-// after a fix under the line merged is red once for each merged fix (`missed after fix`), so the next fix is filed without waiting
+// A line with an open build ticket under it is never red, except one whose proof is a command or runs once a day or slower
+// (src/proof-typed.mjs redWhileOpen): its check-in that misses after a fix under the line merged is red once for each merged fix (`missed after fix`), so the next fix is filed without waiting
 // for every other ticket under the line.
 import { writeFix, fixEnded, coveredBy, linkLine, openIn } from './fixes.mjs';
 import { writeProofs, proofsFaults } from './proof-write.mjs';
 import { proveLines } from './proof-watch.mjs';
-import { meets, valueOf, sourceText, withEngine, readsLocked, fixesDone, lockOf } from './proof-typed.mjs';
+import { meets, valueOf, sourceText, withEngine, redWhileOpen, fixesDone, lockOf } from './proof-typed.mjs';
 import { raise } from './questions.mjs';
 import { faultOf } from './stage.mjs';
 import { recheckOn, ticketsUnder } from './proof-look.mjs';
@@ -58,8 +58,8 @@ export function redOf(db, outcome, got) {
   const out = [];
   for (const l of db.lines(outcome)) {
     const c = got.get(l.line);
-    if (!c || !l.proof || l.state === 'met' || l.mark?.state === 'met') continue;
-    if (l.mark?.state === 'locked') { const r = afterFix(db, outcome, l, c); if (r) out.push(r); continue; }
+    if (!c || !l.proof || l.state === 'met' || l.mark?.state === 'met') continue; // a met line, also one waiting at the close gate
+    if (l.mark?.lock || l.mark?.state === 'locked') { const r = redWhileOpen(l.proof) && afterFix(db, outcome, l, c); if (r) out.push(r); continue; }
     const from = l.mark?.from ?? null, ins = db.checkIns(outcome, l.line);
     const values = ins.filter(x => (from == null || x.made > from) && x.unread !== true && x.value != null), hit = x => meets(l.proof.target, valueOf(l.proof.target, x.value));
     const clock = triggerOf(l)?.clock, every = clock ? nextClock({ ...clock, at: null }, 0) : 0;
@@ -98,10 +98,10 @@ export function fixedAndRed(db, outcome, l) {
 // The open build tickets under line `l`, as { id, title }: the work a new fix must not repeat.
 const openUnder = (db, outcome, l) => ticketsUnder(db, outcome, l.line).filter(t => lockOf([t], l.line).locked).map(t => ({ id: t.id, title: t.title ?? '' }));
 
-// A locked line read while locked (readsLocked) whose check-in `c` misses its target after a fix under the line merged that no why
+// A line with open tickets whose proof is read through them (redWhileOpen) whose check-in `c` misses its target after a fix under the line merged that no why
 // has seen yet: its red entry, or null. Each merged fix makes the line red once; the open tickets under the line go with it.
 function afterFix(db, outcome, l, c) {
-  if (!readsLocked(l.proof) || c.unread === true || c.value == null || meets(l.proof.target, valueOf(l.proof.target, c.value))) return null;
+  if (c.unread === true || c.value == null || meets(l.proof.target, valueOf(l.proof.target, c.value))) return null;
   const k = FIXED + lid(outcome, l), seen = JSON.parse(db.kv(k) ?? '[]'), done = fixesDone(ticketsUnder(db, outcome, l.line), l.line).map(t => t.id);
   const fresh = done.filter(id => !seen.includes(id));
   if (!fresh.length) return null;
