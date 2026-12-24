@@ -32,6 +32,7 @@ import { needsEngineBrowser, startedEnv, markUsed, macLack } from '../../src/sig
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
 import { buildPack, namesPins } from './pack.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
+import { newestSaved, resumeStart, resumeFolder } from './resume.mjs';
 
 export { PRESETS };
 
@@ -244,6 +245,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // saved:<run>:<n> is written from it, also by an engine that starts after the one that sent the cancel died. stopheld:<ticket id> = the job
   // that may still run: the ticket's next agent step does not start while `status <id>` says queued or running, or, with no answer,
   // until the job's limit and REMOTE_GRACE have passed (the saver has pushed by then and the service has removed the checkout).
+  const acts = new Map(); // the last step lines of a step on another machine, by run
   const STOPPED = 'stopped:', STOPHELD = 'stopheld:', cancels = new Map(), seen = new Map();
   const jsonOf = (db, key) => { try { return JSON.parse(db?.kv?.(key) ?? 'null'); } catch { return null; } };
   function remoteStopped(db, { run, ticket, e, minutes, startedAt, branch, before, bare, cell }) {
@@ -322,7 +324,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
 
   const limitMs = (step = {}) => (step.timeout ?? cfg.timeout ?? policy.stepTimeout / 1000) * 1000;
 
-  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', onAct, resume, away, db } = {}) {
+  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', onAct, onText, resume, away, db } = {}) {
     const set = k => step[k] ?? cfg[k];
     const timeout = limitMs(step), silent = (set('silent') ?? 20 * 60) * 1000;
     if (away) {
@@ -346,7 +348,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     markUsed(cfg.browser);
     const keep = cfg.browser?.app ? setInterval(() => markUsed(cfg.browser), 5 * 60_000) : null;
     keep?.unref();
-    const go = () => run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...inherited, ...keys, ...settingsEnv(cfg.environment, inherited), ...browser, ...limiterVars(), ...vars }, bare: true, input: prompt, signal, ...(onAct && spec.output === 'stream-json' && { onStdout: actWatcher(onAct) }) });
+    const go = () => run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...inherited, ...keys, ...settingsEnv(cfg.environment, inherited), ...browser, ...limiterVars(), ...vars }, bare: true, input: prompt, signal, ...((onAct || onText) && spec.output === 'stream-json' && { onStdout: actWatcher(onAct ?? (() => {}), { onText }) }) });
     const once = async () => {
       try { return await go(); }
       catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) return e.out; throw e; }
@@ -381,7 +383,16 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       if (step.purpose === 'check') step = { ...step, model: step.model ?? (outputs?.due?.stronger ? cfg.models?.judge : cfg.models?.check ?? (spec.cmd === 'claude' ? CHECK_MODEL : undefined)) };
       else if (follows || step.session) step = { ...step, model: step.model ?? cfg.models?.build ?? cfg.model ?? (spec.cmd === 'claude' ? FOLLOW_MODEL : undefined) };
       const held = ticket?.id && db?.kv ? await stopHold(db, ticket.id) : null; // throws while a stopped job may still run
-      const dir = wt && runId ? await wt.open(runId, ticket?.id, async moved => { const text = oldHistoryLine(moved), key = `old-history:${runId}`; db?.addEntry?.({ ticket: ticket.id, kind: 'note', key, body: { text } }); }) : undefined;
+      // The newest saved entry of the ticket: the branch, the kept files and a handover come back with it (./resume.mjs).
+      const note = async moved => { const text = oldHistoryLine(moved), key = `old-history:${runId}`; db?.addEntry?.({ ticket: ticket.id, kind: 'note', key, body: { text } }); };
+      const was = db?.entries && ticket?.id ? newestSaved(db, ticket.id) : null;
+      const last = was ? (db.kv?.(`lastmsg:${was.run}`) ?? db.kv?.(`lastacts:${was.run}`) ?? null) : null;
+      let handover = null;
+      let dir;
+      if (wt && runId) {
+        if (db?.entries && ticket?.id) { const r = await resumeStart({ db, wt, run: runId, ticket, note, saved: was, instructions, last, copy: cfg.copy }); dir = r.path; handover = r.handover; }
+        else dir = await wt.open(runId, ticket?.id, note);
+      }
       // The branch again, after the stopped job's limit: its saver's commit leaves the branch, its edits stay in the worktree.
       if (held && dir && !held.bare) { const b = wt.branch(runId, ticket?.id); await farSync(dir, b).then(() => dropUnfinished(farRun, dir, held.before, { remote: remote ?? 'origin', branch: b, limiter })).catch(() => {}); }
       const words = repo && cfg.words ? await cfg.words(pushRules?.repo) : [];
@@ -390,6 +401,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const guard = dir ? await pushGuard(dir, { ...pushRules, ...(cfg.words && { words }), remote: remote ?? 'origin', base, branches: allowedBranches(ticket, wt.branch(runId, ticket?.id)) }) : null;
       const own = folderOf(runId);
       if (own) mkdirSync(own, { recursive: true });
+      // A run with no repository gets its kept files as its folder.
+      if (own && !wt && db?.entries && ticket?.id) handover = (await resumeFolder({ db, run: runId, ticket, folder: own, saved: was, instructions, last, copy: cfg.copy })).handover;
       const folder = dir ?? own ?? cwd ?? repo;
       const text = index ? indexText(index) : null;
       const attached = db && ticket?.id ? agentFiles(db, ticket.id, folder) : ''; // the files the person added in the app (src/attachment-files.mjs)
@@ -397,7 +410,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const commit = db && dir && !db.run(runId)?.repo_commit ? await wt.head(runId) : null;
       const can = (db && runId && cfg.abilities?.[db.run(runId)?.lane]) ?? [];
       const here = ticket?.id && db?.kv ? db.kv(`${HERE}${ticket.id}`) : null; // why its step left the other machine (below)
-      const told = (instructions.length ? `Instructions from a person on this ticket:\n${instructions.map(i => `- ${i}`).join('\n')}\n` : '') +
+      const told = (handover ?? '') + (instructions.length ? `Instructions from a person on this ticket:\n${instructions.map(i => `- ${i}`).join('\n')}\n` : '') +
         (lessons.length ? `Lessons kept from earlier work (follow them):\n${lessons.map(l => `- ${l}`).join('\n')}\n` : '') +
         (merged ? `Pull requests merged in the last 14 days on the files this ticket names (do not undo their work):\n${merged}\n` : '') +
         (db?.kv && ticket?.id && db.kv(`${PUSHFAULTS}${ticket.id}`) ? `The push check of the repository refused the last push of this ticket. Fix these faults first, so that the next push passes:\n${db.kv(`${PUSHFAULTS}${ticket.id}`)}\n` : '') +
@@ -463,7 +476,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const unnamed = text => { try { const r = parseResult(text); return r.status === 'done' && !r.noChange && builds(r) && commitOf(r) === undefined; } catch { return false; } };
       if (!away && db && runId) db.kvDelete?.(kept);
       return env(async (vars, account) => {
-        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...granted, ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ...(away && { away: { ...away, ...(Object.keys({ ...granted, ...farVars() }).length && { secrets: { ...granted, ...farVars() } }) } }), onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); } catch {} } : undefined };
+        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...granted, ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ...(away && { away: { ...away, ...(Object.keys({ ...granted, ...farVars() }).length && { secrets: { ...granted, ...farVars() } }) } }), onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
         // that is gone (another account, a cleaned folder) never starts, and the step starts fresh with the whole prompt.
         // The step on the other machine: a fresh session there each time (its checkout does not outlive the job, so no session is

@@ -3,6 +3,8 @@
 ```bash
 outcome-factory stops --repeats [--hours <n>] [--config <file>]
 outcome-factory stops --hours <n> --unsaved [--config <file>]
+outcome-factory stops --hours <n> --cold [--config <file>]
+outcome-factory stops --hours <n> [--config <file>]
 outcome-factory stops --no-cause [--hours <n>] [--config <file>]
 outcome-factory stops --canceled [--hours <n>] [--config <file>]
 outcome-factory stops --moot-waits [--config <file>]
@@ -57,6 +59,23 @@ The number adds two parts:
 ### The test stop
 
 Once a day the engine makes a throwaway repository and run folder in its scratch space. It writes a tracked edit, an untracked file, an ignored file, a `.proof/` file and a file that holds a key shape built at run time. It stops that run through the save a real stop calls, reads each file back, records the result with its time and removes the throwaway. It starts no agent and uses no run slot. A failed test stop raises one alarm. A test stop that cannot make its folder counts as not passed. A test stop that a restart cut runs again and leaves no folder behind. A day with no stops prints 0 only when the test stop passed.
+
+## The start from saved work
+
+A ticket that starts again uses the newest `saved:` entry of the ticket. This holds for a new run and for an interrupted run that goes on under the same id.
+
+1. The worktree reads the ticket branch on the remote and the local branch. When both hold work, the side that holds the newest saved commit goes on. The other side is kept under `refs/parted/` and the handover names it. The run starts at that head, and the engine records it. Then it takes in main (a merge, or a rebase where the repository takes only rebase merges). A conflict with main leaves the branch at the saved work and the prompt names the conflicting files. A moved main never makes the run start from main. A branch whose work already reached main starts from main, and the handover says so. A rebase that writes the saved commits again records the new ids on the `saved:` entry.
+2. The kept files come back at their paths (`.proof/`, `.report/`, ignored files, files the screen held back), uncommitted. A run with no repository gets its kept files as its folder.
+3. The prompt gets a handover, built by code with no model call. It has five parts: why the run stopped and when; what changed since; the saved commits and changed files; the names of the note files; the last message of the session (masked; a step on another machine gives its step lines). A part with nothing in it says `none`.
+4. The start writes one `resumed:<run id>:<n>` entry: the saved entry it used, the head it started at before main was taken in, the handover, `how: handover`, and `holds: true` only when the saved commit is an ancestor of that head and every kept file is back. A second start of the same run from the same saved entry writes nothing again.
+
+A remote branch that cannot be read is a passing fault: the step waits and tries again, and it never starts from main. A saved commit that is on neither side raises one alarm that names it, and the run does not start. A saved entry with no files and no commits counts as resumed with nothing to carry.
+
+## stops --cold
+
+`stops --hours <n> --cold` prints one number. The goal is 0. It reads the database and changes nothing. It counts each `saved` entry in the window whose ticket started again with no `resumed` entry that names it with `holds: true` and a handover with all five parts. It adds 1 when the test stop did not start again from its saved work whole in the last 24 hours. The test stop stops its throwaway run, moves main, starts the run again through the same path with no agent, and checks the commit, the kept files and the five parts. A failed check raises the same alarm as a failed save.
+
+`stops --hours <n>` with no other flag prints a table: stops by cause, the build hours and tokens of the stopped runs, and how many stops were resumed by session, by handover, or not at all.
 
 ## stops --no-cause
 

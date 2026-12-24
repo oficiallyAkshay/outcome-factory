@@ -27,6 +27,8 @@ export function unsavedStops(db, hours = 24) {
 export function selfTestRecord(db) {
   try { return JSON.parse(db.kv(KEY)); } catch { return null; }
 }
+// Did the last test stop also start again from its saved work whole (the number of `stops --cold` adds 1 when not)?
+export const selfTestResumed = (db, ms = DAY) => { const r = selfTestRecord(db); return r?.resumed === true && r.at >= db.now() - ms; };
 export const selfTestPassed = (db, ms = DAY) => { const r = selfTestRecord(db); return !!r?.whole && r.at >= db.now() - ms; };
 
 // The number the command prints: unsaved stops, plus 1 when no self-test saved whole in the last 24 hours (a quiet day is proven, never assumed).
@@ -35,17 +37,18 @@ export const unsavedCount = (db, hours = 24) => unsavedStops(db, hours) + (selfT
 // A self-test is due when none ran in a day, or the last one failed more than an hour ago.
 export function selfTestDue(db) {
   const r = selfTestRecord(db);
-  return !r || r.at < db.now() - (r.whole ? DAY : RETRY);
+  return !r || r.at < db.now() - (r.whole && r.resumed !== false ? DAY : RETRY);
 }
 
 // A throwaway repository and run folder in the scratch space: a tracked edit, an untracked file, an ignored file, a `.proof/` file and a
 // file that holds a key shape (built here, never written in a source file) are stopped through the same save a real stop calls
 // (adapters/agent/worktree.mjs save), then each file is read back. Starts no agent and takes no run slot. The folder is removed at the end,
 // and a leftover of a self-test a restart cut is removed at the start. Returns { whole, files, error? }; it never throws.
-export async function runSelfTest({ scratch = join(tmpdir(), 'of-stops-selftest'), copy, words } = {}) {
+export async function runSelfTest({ scratch = join(tmpdir(), 'of-stops-selftest'), copy, words, resumeCopy } = {}) {
   const { worktrees } = await import('../adapters/agent/worktree.mjs');
   const { exec } = await import('../adapters/exec.mjs');
   const files = [];
+  let resumed = null;
   try {
     rmSync(scratch, { recursive: true, force: true });
     const repo = join(scratch, 'repo');
@@ -56,7 +59,7 @@ export async function runSelfTest({ scratch = join(tmpdir(), 'of-stops-selftest'
     writeFileSync(join(repo, 'tracked.txt'), 'one\n');
     await git('add', '-A');
     await git('commit', '-q', '-m', 'start');
-    const wt = worktrees({ repo, dir: join(scratch, 'wt'), base: 'HEAD', copy, words: words ?? (async () => []) });
+    const wt = worktrees({ repo, dir: join(scratch, 'wt'), base: 'main', copy, words: words ?? (async () => []) });
     const run = 'SELFTEST-1', ticket = 'SELFTEST';
     const path = await wt.open(run, ticket);
     const key = ['sk', 'ant', 'x'.repeat(40)].join('-');
@@ -75,9 +78,27 @@ export async function runSelfTest({ scratch = join(tmpdir(), 'of-stops-selftest'
       files.push({ path: p, where: inCommit ? 'commit' : 'kept', ok: there === body && !leaked });
     }
     const whole = files.every(f => f.ok);
-    return { whole, files, ...(whole ? {} : { error: `not read back: ${files.filter(f => !f.ok).map(f => f.path).join(', ')}` }) };
+    // The stop is real: the worktree is removed and the branch stays. Main moves, and the run starts again through the real resume path
+    // (adapters/agent/resume.mjs): the commit, each kept file and the five parts of the handover must be there. No agent runs.
+    await wt.close(run, { ticket });
+    writeFileSync(join(repo, 'main.txt'), 'moved\n');
+    await git('add', '-A'); await git('commit', '-q', '-m', 'main moves');
+    const { resumeStart, handoverWhole } = await import('../adapters/agent/resume.mjs');
+    const entry = { key: 'saved:SELFTEST-1:1', at: Date.now(), run, cause: 'self-test', head: saved.head, files: saved.files, kept: saved.kept, commits: saved.commits };
+    const again = await resumeStart({ wt, run: 'SELFTEST-2', ticket: { id: ticket }, saved: entry, ...(resumeCopy && { copy: resumeCopy }) });
+    const back = [];
+    for (const [p, body] of Object.entries(text)) {
+      if (['tracked.txt', 'untracked.txt'].includes(p)) back.push({ path: p, ok: readFileSync(join(again.path, p), 'utf8') === body });
+      else back.push({ path: p, ok: existsSync(join(again.path, p)) && readFileSync(join(again.path, p), 'utf8') === body });
+    }
+    back.push({ path: 'main.txt', ok: existsSync(join(again.path, 'main.txt')) });
+    back.push({ path: 'handover', ok: handoverWhole(again.handover) });
+    back.push({ path: 'holds', ok: again.entry?.body?.holds === true });
+    resumed = { whole: back.every(f => f.ok), files: back };
+    return { whole, files, resumed, ...(whole ? {} : { error: `not read back: ${files.filter(f => !f.ok).map(f => f.path).join(', ')}` }),
+      ...(resumed.whole ? {} : { resumeError: `not resumed whole: ${back.filter(f => !f.ok).map(f => f.path).join(', ')}` }) };
   } catch (e) {
-    return { whole: false, files, error: String(e?.message ?? e).slice(0, 300) };
+    return { whole: false, files, resumed, error: String(e?.message ?? e).slice(0, 300) };
   } finally {
     try { rmSync(scratch, { recursive: true, force: true }); } catch { /* the next self-test removes it */ }
   }
@@ -86,8 +107,9 @@ export async function runSelfTest({ scratch = join(tmpdir(), 'of-stops-selftest'
 // Runs the self-test and records its result and time; a failure raises one alarm, a pass clears it.
 export async function selfTest(db, opts = {}) {
   const r = await runSelfTest(opts);
-  db.kv(KEY, JSON.stringify({ at: db.now(), whole: r.whole, files: r.files.map(f => `${f.path}:${f.ok ? 'ok' : 'bad'}`), ...(r.error && { error: r.error }) }));
-  if (r.whole) db.clearAlarm('engine:stops-selftest');
-  else db.alarm({ key: 'engine:stops-selftest', text: `The daily test stop did not save all its work, so a real stop may lose work: ${r.error}` });
+  const resumed = r.resumed?.whole === true;
+  db.kv(KEY, JSON.stringify({ at: db.now(), whole: r.whole, resumed, files: r.files.map(f => `${f.path}:${f.ok ? 'ok' : 'bad'}`), ...(r.error && { error: r.error }), ...(r.resumeError && { resumeError: r.resumeError }) }));
+  if (r.whole && resumed) db.clearAlarm('engine:stops-selftest');
+  else db.alarm({ key: 'engine:stops-selftest', text: r.whole ? `The daily test stop saved its work, but the start from it did not bring it back whole, so a real next run may start without it: ${r.resumeError ?? 'the start did not run'}` : `The daily test stop did not save all its work, so a real stop may lose work: ${r.error}` });
   return r;
 }
