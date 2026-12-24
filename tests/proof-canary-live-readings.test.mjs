@@ -15,7 +15,7 @@ function live(extra) {
     if (path === '/api/goals') return { id: 'OF-1' };
     if (path === '/api/filing') { for (let n = 1; n <= 8; n++) lines.set(n, [{ value: 1, made: t, got: t + 1 }]); extra(lines, t); return { receipt: { rows: [{ row: 'ticket', id: 'OF-2' }] } }; }
     if (path.endsWith('/proof') && method === 'GET') return { checkIns: lines.get(Number(path.split('/')[5])) ?? [] };
-    if (path === '/api/tickets/OF-2') return { runs: [{ state: 'done', ended: t }] };
+    if (path === '/api/tickets/OF-2') return { runs: [{ state: 'done', ended: t }], stage: 'done', entries: [{ kind: 'status', at: t, body: { status: 'Done' } }] };
     if (path.startsWith('/api/runs')) return [{ state: 'running', lane: 'OF-System', ticket: 'OF-9' }];
     return {};
   };

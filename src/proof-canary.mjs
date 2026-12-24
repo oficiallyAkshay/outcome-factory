@@ -147,7 +147,7 @@ export async function runCanary(repo, { github = canaryRepo(repo), poll = github
 // body) calls the serving engine (it finds the engine again after a restart). Each delay runs from the source event's own time (the
 // release's and merge's times on GitHub, the run's end) to when the engine stored the reading: a check-in's `made` is the time of the
 // data it read, so the event's own time. The test outcome goes to Backlog on every exit, a failed one too.
-export const LIVE_LIMIT_MS = 120_000;
+export const LIVE_LIMIT_MS = 120_000, DONE_MS = 5 * 60_000;
 // The body of the live canary's POST /api/goals. Each line has a typed proof; the off line's proof is set later, during the stream-off
 // check, so it carries the short reason the filing rule asks for.
 export function liveGoal(repo, repoName, stream, base, stamp) {
@@ -201,6 +201,14 @@ export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System',
     // time: that is a canary not finished, not a failed wake. It is tried again later (see canaryAfterUpdate).
     if (!merged || !ran) return [{ name: 'build ticket finished', ok: false, skipped: true, pending: true, readings: 0, seconds: null }];
     const results = [], at = c => c.got ?? c.made;
+    const doneCheck = async (ticket, since) => {
+      const written = async () => { const t = await api('GET', `/api/tickets/${ticket}`); return t?.stage === 'done' ? (t.entries ?? []).filter(e => e.kind === 'status' && /^done$/i.test(String(e.body?.status ?? ''))).map(e => e.at).find(Boolean) ?? null : null; };
+      const end = now() + DONE_MS;
+      let at = await written();
+      while (at == null && now() < end) { await sleep(every); at = await written(); }
+      const after = at == null ? null : Math.max(0, at - since);
+      return { name: 'ticket Done written by the engine after the merge', ok: after != null && after <= DONE_MS, readings: at == null ? 0 : 1, seconds: after == null ? null : Math.round(after / 1000) };
+    };
     // One reading for the event: a later reading of a line that is still unmet (its own clock, a check again after a fix) is no second reading of it.
     const one = async (name, k, since) => {
       const all = await readings(k), got = all.filter(c => at(c) - at(all[0]) <= limit), after = got.length && since ? Math.max(0, at(got[0]) - since) : null;
@@ -212,6 +220,9 @@ export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System',
       results.push({ name: 'clock every minute', ok: after != null && after <= limit, readings: got.length, seconds: after == null ? null : Math.round(after / 1000) });
     };
     await clock();
+    // The engine's own Done: the build ticket's pull request names no ticket (src/steps.mjs), so the engine finds the ticket by its record
+    // and writes Done itself, and the tracker reads Done within 5 minutes of the merge. A broken lookup leaves it open and this fails.
+    results.push(await doneCheck(child, merged));
     await one('ticket done', 'ticket', ran);
     await one('run ended', 'run', ran);
     await one('report landed (posted twice)', 'report', noted);
