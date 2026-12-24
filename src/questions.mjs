@@ -397,6 +397,14 @@ function ownEnd(db, ticket, intent, q) {
   const ends = intent === 'closed' ? ['done'] : ['failed', 'cancelled'];
   return db.runsOf(ticket).some(r => ends.includes(r.state) && r.ended != null && r.ended <= stages[i].at && !stages.slice(0, i).some(e => e.at >= r.ended));
 }
+// The cause to store on a run cancelled because the tracker stopped its ticket (a read, so the cancel is the engine's own act): a close is
+// `ended`; a Canceled the engine pushed itself is `ended` too; a Canceled a person made is `person`, with the action recorded as an
+// entry (key person:<run>) so the stop count can find it. Written once for a run.
+export function trackerCause(db, run, intent) {
+  if (intent !== 'cancelled' || ownEnd(db, run.ticket, intent, { at: Infinity })) return 'ended';
+  db.addEntry({ ticket: run.ticket, kind: 'person', key: `person:${run.id}`, body: { text: 'A person cancelled the ticket in the tracker, so its run was stopped.', run: run.id, source: 'tracker' } });
+  return 'person';
+}
 const MOVED = { closed: 'closed', cancelled: 'cancelled', held: 'parked' };
 // Why a question can change nothing any more: the run that asked it ended, and the ticket is done or a run of the same job that
 // started after it finished. A question its run still waits on, or that no run asked, stays open. Null when it stays.

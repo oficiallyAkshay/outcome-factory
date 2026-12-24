@@ -25,7 +25,7 @@ import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
 import { fault } from './engine-alarm.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
-import { keyless } from './stage.mjs';
+import { keyless, CANCEL_CAUSES } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, MAC_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, needsOwner } from './build-findings.mjs';
@@ -1066,16 +1066,25 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   return res;
 }
 
-export function cancelRun(db, id) {
+// `cause` (one of heat, order, pause, restart) ends the run withdrawn under it, so the ticket is ready again with no stop. `person` marks a cancel
+// that a person made (the API, from a caller that is no build session): it stores `person` and the action as an entry. With neither, the
+// cancel stores no cause: it is never given a made-up one, and `outcome-factory stops --no-cause` counts it.
+export function cancelRun(db, id, { cause = null, person = false } = {}) {
   const run = db.run(id);
   if (!run) throw httpError(404, 'no run');
-  // A repeat of a cancel (a lost response, a retry) is the same success: the run is already going or gone that way.
-  // An owner's cancel is authoritative: a run the engine is withdrawing ends as a plain cancel (stopped), not as a
-  // withdrawal the planner restarts.
-  if (run.state === 'cancelling' && run.end_reason === 'withdrawn') db.moveRun(id, ['cancelling'], 'cancelling', { reason: null });
+  if (cause !== null && !CANCEL_CAUSES.includes(cause)) throw httpError(400, `cause must be one of ${CANCEL_CAUSES.join(', ')}`);
+  // A repeat of a cancel (a lost response, a retry) is the same success: the run is already going or gone that way, and it keeps its first cause.
+  // A person's cancel is authoritative: a run the engine is withdrawing ends as a plain cancel (stopped), not as a
+  // withdrawal the planner restarts. The cause stored with the withdrawal stays.
+  if (run.state === 'cancelling' && run.end_reason === 'withdrawn' && !cause) db.moveRun(id, ['cancelling'], 'cancelling', { reason: null });
   if (['cancelling', 'cancelled'].includes(run.state)) return { ok: true, state: run.state };
   const to = run.state === 'running' ? 'cancelling' : ['waiting', 'interrupted'].includes(run.state) ? 'cancelled' : null;
-  if (to && db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to)) { db.wake(); return { ok: true, state: to }; }
+  const by = cause ?? (person ? 'person' : undefined);
+  if (to && db.tx(() => {
+    const moved = db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to, { ...(cause && { reason: 'withdrawn' }), ...(by && { by }) });
+    if (moved && by === 'person') db.addEntry({ ticket: run.ticket, kind: 'person', key: `person:${id}`, body: { text: 'A person cancelled the run.', run: id, source: 'api' } });
+    return moved;
+  })) { db.wake(); return { ok: true, state: to }; }
   const now = db.run(id).state;
   if (['cancelling', 'cancelled'].includes(now)) return { ok: true, state: now };
   throw httpError(409, `run is ${now}`, { details: { state: now } });
