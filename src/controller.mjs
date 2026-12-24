@@ -118,6 +118,8 @@ export function freeBytes(path) {
   return s.bavail * s.bsize;
 }
 
+// A read that is still open after this long on the first pass goes on beside the tick (see `slow` in createController).
+export const FIRST_PASS_MS = 3000;
 export function createController(db, cfg) {
   let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
     minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir), heatFile = null, heatRiseMs = HEAT_RISE_MS, heatStopMs = HEAT_STOP_MS, remoteMeter = null, withdrawnAlarm = WITHDRAWN_ALARM } = cfg;
@@ -136,6 +138,27 @@ export function createController(db, cfg) {
   let farWas = null; // the other machine's last hold, logged when it changes
   const leftSaid = new Map(); // ticket -> the last 'leaves a free slot' state said for it, so the line comes once for each ticket and state
   let runnerAt = 0; // when the job runner's version was last read: every 10 minutes (adapters/agent/here.mjs)
+  // The first pass after a start must not wait for slow reads: a read that is not done after FIRST_PASS_MS goes on beside the tick, and
+  // the resumes and starts go ahead from the stored state (OSS-4916). The same call is never made twice at once: a later tick waits for
+  // the one still running. The time of each read is logged once, with the first start or resume.
+  const startedAt = Date.now(), reads = {}, slowOpen = new Map();
+  let passes = 0, firstLogged = false;
+  const slow = (name, make) => {
+    let p = slowOpen.get(name);
+    if (!p) {
+      const t = Date.now();
+      p = Promise.resolve().then(make).finally(() => { slowOpen.delete(name); if (!firstLogged) reads[name] = Date.now() - t; });
+      slowOpen.set(name, p); p.catch(() => {});
+    }
+    if (passes > 1) return p;
+    let timer;
+    return Promise.race([p, new Promise(ok => { timer = setTimeout(ok, FIRST_PASS_MS); timer.unref?.(); })]).finally(() => clearTimeout(timer));
+  };
+  const sayFirst = what => {
+    if (firstLogged) return; firstLogged = true;
+    const done = Object.entries(reads).map(([k, v]) => `${k} ${v} ms`), open = [...slowOpen.keys()];
+    log(`first ${what} ${Date.now() - startedAt} ms after the engine started; reads: ${done.join(', ') || 'none'}${open.length ? `; still running: ${open.join(', ')}` : ''}`);
+  };
   let trackerUp = 0; // when the tracker last answered with no limit in force (trackerTick)
   const chores = new Map(); // event key -> the note being read
   const owner = cfg.owner ?? `controller:${process.pid}:${randomUUID().slice(0, 8)}`;
@@ -255,6 +278,7 @@ export function createController(db, cfg) {
   }
 
   function launch(runId) {
+    sayFirst('job start or resume');
     awake?.acquire();
     const launched = db.now();
     const handle = {}; // this launch's own entry: an end acts on the run only while the entry is still this one
@@ -824,17 +848,18 @@ export function createController(db, cfg) {
   adapters.lookMain = hub => look(hub);
 
   async function tick() {
+    passes++;
     if (!paused) disarmedHold.clear();
     sharedWatcher();
     if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
-    for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await look(h, true); }
+    for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await slow(`look ${h.slug}`, () => look(h, true)); }
     // Once an hour: the writes GitHub shows against the turns the limiter gave (src/write-audit.mjs).
     try { await auditWrites({ db, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix }); } catch (e) { log(`write audit: ${e.message ?? e}`); }
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();
     holdAdopted();
-    await readFar(); // the other machine's meter: its hot or cool verdict (checkHeat) and its load guard (farHeld)
+    await slow('meter', readFar); // the other machine's meter: its hot or cool verdict (checkHeat) and its load guard (farHeld)
     checkHeat(); // before the withdraw plan: a hot reading stops the runs over the cap on this same tick
     withdraw();
     // A run left waiting on a ticket the tracker stopped is cancelled: no job holds it, so it ends now. A closed ticket is not:
@@ -850,8 +875,8 @@ export function createController(db, cfg) {
     }
     endCancels();
     await disarmArmed(['cancelled'], 'cancelled');
-    await bound(repost(db, adapters, { ...rules, skip: behindSign })).catch(e => log(`questions not reposted: ${e.message ?? e}`));
-    try { keyLines(db, { parentJob: adapters.tracker?.parentJob }); await bound(sendKeys(db, adapters.tracker)); } catch (e) { log(`line keys not written: ${e.message ?? e}`); }
+    await slow('repost', () => bound(repost(db, adapters, { ...rules, skip: behindSign }))).catch(e => log(`questions not reposted: ${e.message ?? e}`));
+    try { keyLines(db, { parentJob: adapters.tracker?.parentJob }); await slow('keys', () => bound(sendKeys(db, adapters.tracker))); } catch (e) { log(`line keys not written: ${e.message ?? e}`); }
     if (moved) {
       moved = false;
       try {
@@ -866,16 +891,16 @@ export function createController(db, cfg) {
     // A watcher in a work stream that is off asks nothing: its look falls due when the stream comes back on.
     // A ring of outcomes already on the board at start (one made before links were checked) is one question that names the link to remove.
     if (!ringsRead) { ringsRead = true; try { askRing(); } catch (e) { log(`outcome rings not checked: ${e.message ?? e}`); } }
-    try { await bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed, pausedLanes(), t => ['kids', 'blocked', 'signed', 'intent'].includes(holdReason(db, { ...t, stage: 'ready' })?.code))); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
-    try { await bound(sendDeadlines(db, adapters.tracker, { ...DEFAULT_POLICY, ...policy })); } catch (e) { log(`look deadlines not sent: ${e.message ?? e}`); }
+    try { await slow('missed-looks', () => bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed, pausedLanes(), t => ['kids', 'blocked', 'signed', 'intent'].includes(holdReason(db, { ...t, stage: 'ready' })?.code)))); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
+    try { await slow('deadlines', () => bound(sendDeadlines(db, adapters.tracker, { ...DEFAULT_POLICY, ...policy }))); } catch (e) { log(`look deadlines not sent: ${e.message ?? e}`); }
     // Each proof line of a watched outcome is marked again: a lock that opened or a due date that passed shows with no check (src/proof-watch.mjs).
-    try { await bound(proofLooks(db, adapters)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
+    try { await slow('proof-looks', () => bound(proofLooks(db, adapters))); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
     // The proof scheduler lists each open outcome whose unlocked proofs fell due, one pending check each (src/proof-schedule.mjs).
     // The owner's answers to a loosened proof (src/proof-why.mjs) are saved before the scheduler reads the proofs.
     try { settleLoosens(db, { machines: withEngine(rules.filing?.machines) }); } catch (e) { log(`loosened proofs not saved: ${e.message ?? e}`); }
     try { for (const d of scheduleProofs(db, db.now(), { paused: pausedLanes() })) log(`${d.outcome} proof check due: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`); } catch (e) { log(`proofs not scheduled: ${e.message ?? e}`); }
     // Once, the open outcomes not fully filed when the engine stopped writing first tickets are named in one question (src/unstick.mjs).
-    try { await bound(unfiledPass(db, adapters, rules)); } catch (e) { log(`unfiled outcomes not named: ${e.message ?? e}`); }
+    try { await slow('unfiled', () => bound(unfiledPass(db, adapters, rules))); } catch (e) { log(`unfiled outcomes not named: ${e.message ?? e}`); }
     // The line links pass runs beside the tick, one outcome at a time, until every outcome of every work stream (open, or done in the
     // last 30 days) has its After rows and blockers linked once (src/line-links.mjs).
     if (!chores.has(LINKS_KEY) && adapters.agent?.complete && db.kv(LINKS_KEY) === null) {
@@ -951,9 +976,9 @@ export function createController(db, cfg) {
     // answers, each such step goes on at once, before its retry time (ended). The board names the limit and the top caller.
     trackerUp = await trackerTick();
     githubTick();
-    await budgetTick();
-    await mootTick();
-    await oldWaitTick();
+    await slow('budget', budgetTick);
+    await slow('moot', mootTick);
+    await slow('old-waits', oldWaitTick);
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it (its words are the pause reason)
     let wanted = 0; // the runs and tickets that wait for a cell and may take a burst cell: the cells to start (adapters/agent/railway.mjs)
     // The other machine over its guard (remoteSlots.guard) takes no new run this tick; its running runs go on (src/place.mjs). A meter

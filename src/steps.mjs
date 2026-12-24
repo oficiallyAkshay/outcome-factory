@@ -406,7 +406,7 @@ export function builtins(adapters, rules = {}) {
           db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text, cause: 'behind-base' });
           // One typed record for the run and step; the pull request goes on, so no step breaks and no fix is filed here.
           const sid = ctx.key?.slice(run.length + 1) || 'merge';
-          recordFault(db, { code: 'behind-base', ticket: ticket.id, run, sid, e: Object.assign(new Error(text), { faultCause: 'behind-base' }), key: `fault:${run}:${sid}:behind`, source: 'behind-base' });
+          recordFault(db, { code: 'behind-base', ticket: ticket.id, run, sid, e: Object.assign(new Error(text), { faultCause: 'behind-base', notThrown: true }), key: `fault:${run}:${sid}:behind`, source: 'behind-base' });
         }
         await hub(ticket, run).updateBranch?.(n);
         ctx.said.on = 'checks'; // the update starts the checks again
@@ -428,6 +428,8 @@ export function builtins(adapters, rules = {}) {
         try { const said = await hub(ticket, run).mergeIfReady?.(n, { repair: isRepair(ticket) }); if (said && said !== 'merged') why = said; }
         catch (e) { if (e.kind === 'transient' || e.noRebase) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
       }
+      // A required check that never started is named: the host only says the merge is blocked.
+      if (checks.missing?.length) why = `required check never started on the head: ${checks.missing.join(', ')}`;
       // A merge held by a red main says so: since when, and the repair ticket. The engine looks at main once when none is known (src/main-red.mjs).
       // A red main with an open repair ticket is already on the board: the wait is said on the card, not as an alarm.
       let repairFiled = false;
@@ -680,7 +682,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       // open outcome above. None: the picks are marked refused with the reason on the holder and the audit, so no run tries again.
       const at = picksHolder(db, ticket.id, { parentJob: adapters.tracker?.parentJob ?? 'review' });
       if (at.refused) return refusePicks(db, adapters, ticket.id, pending, at.refused);
-      if (at.reopen) db.reopenDone(at.id, adapters.tracker?.name);
+      if (at.reopen) db.reopenDone(at.id, adapters.tracker?.name, { by: 'engine' });
       // Moved up: the lines the picks name are the holder's, so they serve the fix line of the outcome that takes them.
       const picksAt = at.moved ? pending.map(({ line: _l, ...p }) => ({ ...p, findings: p.findings.map(({ line: _f, ...f }) => f) })) : pending;
       const line = at.moved ? await fixLineOf(db, adapters, at.id) : target.line ?? (pending.length ? await fixLineOf(db, adapters, ticket.id) : null);

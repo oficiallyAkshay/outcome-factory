@@ -6,7 +6,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { holdReason } from '../src/router.mjs';
-import { restartCheck, recordStop } from '../src/restart-gate.mjs';
+import { restartCheck, recordStop, noteClears, CLEARED, DROPPED } from '../src/restart-gate.mjs';
 
 function factory({ slots = 1 } = {}) {
   const db = open(':memory:');
@@ -186,4 +186,142 @@ test('replay: a ticket stopped for order while 6 runs hold its 10 slots is held,
   assert.match(holdReason(db, db.ticket('H6')).text, /stopped for order, and 6 runs still hold the 10 slots/);
   assert.equal(alarms(db).length, 0, 'no fault, no question');
   assert.equal(db.entries('H6', 'finding').filter(e => /restart-unchanged|nothing changed/.test(JSON.stringify(e.body))).length, 0, 'no fix ticket');
+});
+
+test('a review that ended keep_open starts again only on a person\'s input, never on what the engine wrote', async () => {
+  const { db, ctl } = factory();
+  put(db, 'K');
+  await ctl.tick();
+  const first = open1(db);
+  db.moveRun(first.id, ['running'], 'done', { reason: 'keep_open' });
+  // What the engine writes after the end: a stage line, a proof line and a status note.
+  db.addEntry({ ticket: 'K', kind: 'note', key: 'status:K:1', body: { text: 'engine status' } });
+  db.addEntry({ ticket: 'K', kind: 'answer', round: 1, key: 'a:K:1', body: { choice: 'x', note: 'engine decided it' } });
+  for (let i = 0; i < 4; i++) await ctl.tick();
+  assert.equal(db.runsOf('K').length, 1, 'no new start');
+  const g = restartCheck(db, db.ticket('K'), {});
+  assert.equal(g.ok, false);
+  assert.match(g.cause, /kept the ticket open/);
+  db.addEntry({ ticket: 'K', kind: 'answer', round: 2, key: 'a:K:2', body: { choice: 'Try again', text: '' } });
+  for (let i = 0; i < 2; i++) await ctl.tick();
+  assert.equal(db.runsOf('K').length, 2, 'his answer starts it once');
+  assert.equal(db.runsOf('K')[1].allowed, 'f');
+});
+
+test('a cleared cause the rule no longer bears out is dropped from the overdue count', async () => {
+  const { db, ctl } = factory();
+  put(db, 'K');
+  await ctl.tick();
+  const first = open1(db);
+  db.moveRun(first.id, ['running'], 'done', { reason: 'keep_open' });
+  db.kv(`${CLEARED}K`, JSON.stringify({ run: first.id, rule: 'f', at: db.now() - 7200000 }));
+  noteClears(db, []);
+  assert.equal(db.kv(`${CLEARED}K`), null, 'the stale entry is cleared');
+});
+
+test('a line written while the run was still going gives no rule f once the run ended', async () => {
+  const { db, ctl } = factory();
+  put(db, 'M');
+  await ctl.tick();
+  const first = open1(db);
+  db.addEntry({ ticket: 'M', kind: 'note', key: 'n:M:1', body: { text: 'typed before the end' } }); // newer than the run's last step, older than its end
+  await new Promise(r => setTimeout(r, 5));
+  db.moveRun(first.id, ['running'], 'done', { reason: 'keep_open' });
+  for (let i = 0; i < 4; i++) await ctl.tick();
+  assert.equal(db.runsOf('M').length, 1, 'no new start');
+  assert.equal(restartCheck(db, db.ticket('M'), {}).ok, false);
+  db.addEntry({ ticket: 'M', kind: 'note', key: 'n:M:2', body: { text: 'typed after the end' } });
+  assert.equal(restartCheck(db, db.ticket('M'), {}).rule, 'f', 'a person\'s line after the end still starts it');
+});
+
+test('a cleared cause the rule drops is cleared with its reason recorded, and a held ticket gets none', async () => {
+  const { db, ctl } = factory();
+  put(db, 'K');
+  await ctl.tick();
+  const first = open1(db);
+  db.moveRun(first.id, ['running'], 'done', { reason: 'keep_open' });
+  db.kv(`${CLEARED}K`, JSON.stringify({ run: first.id, rule: 'f', at: db.now() - 7200000 }));
+  noteClears(db, []);
+  assert.equal(db.kv(`${CLEARED}K`), null);
+  const why = JSON.parse(db.kv(`${DROPPED}K`));
+  assert.equal(why.run, first.id);
+  assert.match(why.why, /kept the ticket open/);
+  noteClears(db, []);
+  assert.equal(db.kv(`${CLEARED}K`), null, 'a held ticket is given no new entry');
+});
+
+test('a run the engine withdrew gets rule f only from a person\'s line after it ended, never from stage, proof or status lines', async () => {
+  const { db, ctl } = factory();
+  put(db, 'Q');
+  await ctl.tick();
+  const first = open1(db);
+  withdraw(db, first, 'waits', ['Z']);
+  db.addEntry({ ticket: 'Q', kind: 'stage', key: 'stage:Q:1', body: { stage: 'ready' } });
+  db.addEntry({ ticket: 'Q', kind: 'proof', key: 'proof:Q:1', body: { text: 'engine proof' } });
+  db.addEntry({ ticket: 'Q', kind: 'note', key: 'status:Q:1', body: { text: 'engine status' } });
+  db.addEntry({ ticket: 'Q', kind: 'answer', round: 1, key: 'a:Q:1', body: { choice: 'x', note: 'engine decided it' } });
+  for (let i = 0; i < 4; i++) await ctl.tick();
+  assert.equal(db.runsOf('Q').length, 1, 'no new start');
+  assert.notEqual(restartCheck(db, db.ticket('Q'), {}).rule, 'f');
+  db.addEntry({ ticket: 'Q', kind: 'note', key: 'n:Q:1', body: { text: 'typed after the end' } });
+  assert.equal(restartCheck(db, db.ticket('Q'), {}).rule, 'f');
+});
+
+test('a keep_open review that its own wait or stale note starts gets no rule f, and leaves no cleared cause', async () => {
+  const { db, ctl } = factory();
+  put(db, 'S');
+  await ctl.tick();
+  const first = open1(db);
+  db.moveRun(first.id, ['running'], 'done', { reason: 'keep_open' });
+  db.addEntry({ ticket: 'S', kind: 'stage', key: 'stage:S:1', body: { stage: 'ready' } }); // what the engine wrote after the end
+  db.addEntry({ ticket: 'S', kind: 'note', key: `stale:${first.id}`, body: { text: 'went stale' } });
+  const g = restartCheck(db, db.ticket('S'), {});
+  assert.equal(g.ok, true);
+  assert.notEqual(g.rule, 'f', 'an engine-written line never gives rule f');
+  noteClears(db, []);
+  assert.equal(db.kv(`${CLEARED}S`), null, 'a start by its own clock is no cleared cause that could go overdue');
+  db.addEntry({ ticket: 'S', kind: 'note', key: 'n:S:1', body: { text: 'typed after the end' } });
+  assert.equal(restartCheck(db, db.ticket('S'), {}).rule, 'f' === 'f' ? 'd' : '', 'the stale note still starts it by its own rule');
+});
+
+test('a ticket the engine opens again gives no rule f, its stale cleared entry is dropped with the reason, and a person opening it still gives rule f', async () => {
+  const { db, ctl } = factory();
+  put(db, 'E');
+  await ctl.tick();
+  const first = open1(db);
+  db.moveRun(first.id, ['running'], 'done', { reason: 'keep_open' });
+  put(db, 'E', { intent: 'held' }, 'engine');
+  await new Promise(r => setTimeout(r, 5));
+  db.lift('E'); // the engine takes the park off (src/questions.mjs, a question that ended): nobody typed or reopened anything
+  assert.ok((db.ticket('E').opened ?? 0) >= db.run(first.id).ended, 'the open time is after the end, as in the faulty runs');
+assert.equal(restartCheck(db, db.ticket('E'), {}).ok, false, 'an engine open is no rule f');
+  put(db, 'E', { intent: 'open' }, 'engine');
+  db.kv(`${CLEARED}E`, JSON.stringify({ run: first.id, rule: 'f', at: db.now() - 7200000 })); // an entry written by the faulty rule
+  noteClears(db, []);
+  assert.equal(db.kv(`${CLEARED}E`), null);
+  assert.match(JSON.parse(db.kv(`${DROPPED}E`)).why, /kept the ticket open/);
+  put(db, 'E', { intent: 'held' });
+  await new Promise(r => setTimeout(r, 5));
+  put(db, 'E', { intent: 'open' }); // a person opened it
+  assert.equal(restartCheck(db, db.ticket('E'), {}).rule, 'f');
+});
+
+test('a review the engine takes back (reopenDone by the engine) or opens by setIntent gives no rule f; a person reopening it still does', async () => {
+  const { db, ctl } = factory();
+  put(db, 'R');
+  await ctl.tick();
+  const first = open1(db);
+  db.moveRun(first.id, ['running'], 'done', { reason: 'keep_open' });
+  db.setIntent('R', 'closed');
+  await new Promise(r => setTimeout(r, 5));
+  db.setIntent('R', 'open'); // the engine opens it again
+  assert.notEqual(restartCheck(db, db.ticket('R'), {}).rule, 'f', 'an engine intent write is no rule f');
+  db.kv(`${CLEARED}R`, JSON.stringify({ run: first.id, rule: 'f', at: db.now() - 7200000 }));
+  noteClears(db, []);
+  assert.equal(db.kv(`${CLEARED}R`), null, 'the entry the faulty rule wrote is cleared');
+  assert.ok(db.kv(`${DROPPED}R`), 'and its reason is recorded');
+  put(db, 'R', { intent: 'held' });
+  await new Promise(r => setTimeout(r, 5));
+  put(db, 'R', { intent: 'open' }); // a person opened it
+  assert.equal(restartCheck(db, db.ticket('R'), {}).rule, 'f');
 });

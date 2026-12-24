@@ -47,7 +47,7 @@ A start with none of these is refused. The card reads `held: nothing changed sin
 
 `stops --unsaved` prints one number: how many stops lost work, or may have. The goal is 0. It reads the database and changes nothing. `--hours` is the window (default 24).
 
-Each cut of a run writes one `stopped` entry on its ticket, with its cause. A cut is a stop sign, a blocker, heat, a pause, a changed order, a cancel by the tracker, a time limit of a step, and a job that died (found at the next start). A run that ends by its own step's result is no cut. A second cut of one run is `stopped:<run id>:<n>`. The save of a stop writes its own `saved:<run id>:<n>` entry, marked `whole` only when every listed file was read back.
+Each cut of a run writes one `stopped` entry on its ticket, with its cause. A cut is a stop sign, a blocker, heat, a pause, a changed order, a cancel by the tracker, a time limit of a step, and a job that died (found at the next start). A run that ends by its own step's result is no cut. A second cut of one run is `stopped:<run id>:<n>`. The save of a stop writes its own `saved:<run id>:<n>` entry, marked `whole` only when every listed file was read back and, for a run with a remote, the saved head was pushed to the run's own branch (a refused push leaves the save not whole, and the worktree is kept for the next try).
 
 The number adds two parts:
 

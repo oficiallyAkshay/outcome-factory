@@ -154,3 +154,24 @@ test('a culprit run stops when a newer commit of main passed the gate, and runs 
   assert.match(workflow, /again:\n    needs: plan\n    if: needs\.plan\.outputs\.again != '\[\]'/, 'no job runs after a stale plan');
   assert.match(workflow, /decide:\n    needs: \[plan, again\]/, 'decide waits for again, so it is skipped with it');
 });
+
+test('exec writes a result and exits 0 for a check that prints and fails, or passes', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync: read } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const script = fileURLToPath(new URL('../scripts/culprit.mjs', import.meta.url));
+  const run = (body) => {
+    const dir = mkdtempSync(join(tmpdir(), 'culprit-exec-'));
+    mkdirSync(join(dir, 'scripts'));
+    writeFileSync(join(dir, 'scripts/leak-scan.mjs'), body);
+    const r = spawnSync('node', [script, 'exec', join(dir, 'out/r.json')], { cwd: dir, encoding: 'utf8', env: { ...process.env, CHECK: JSON.stringify({ job: 'pack', os: 'ubuntu-latest', node: '22', step: 'leak' }), SHA: 'a'.repeat(40), ENTRY: '0' } });
+    return { status: r.status, result: JSON.parse(read(join(dir, 'out/r.json'), 'utf8')) };
+  };
+  const bad = run("console.log('out'); console.error('err'); process.exit(1);");
+  assert.equal(bad.status, 0);
+  assert.equal(bad.result.reproduced, true);
+  const good = run("console.log('fine');");
+  assert.equal(good.status, 0);
+  assert.equal(good.result.reproduced, false);
+});

@@ -35,7 +35,7 @@ import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey,
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
-import { lookThing, readersOf } from './moot.mjs';
+import { lookThing, readersOf, NO_THING } from './moot.mjs';
 import { LOOK, lookMs, lookUntil, lookCame, LOOK_BACK, BACKGROUND_MAX_MS } from './look-again.mjs';
 import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs';
 import { walkEndChecks, mergeTargets, branchMoved, noteProof } from './end-checks.mjs';
@@ -215,6 +215,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (step.kind !== 'workflow' && prior?.state === 'running' && prior.attempts >= limit) {
       const error = `step cut off ${prior.attempts} times`;
       db.setStep(run, sid, 'failed', { error });
+      // The record of this failure too (src/fault-record.mjs): the step failed from the engine's own count, so no error was thrown.
+      recordFailedStep(db, { ticket: ticket.id, run, sid, e: error, found: null });
       return { state: 'failed', step: sid, error };
     }
     // A ticket the tracker already closed stays done while the run finishes.
@@ -340,7 +342,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             const way = hub?.directPaths?.length ? ` (a commit only under ${hub.directPaths.join(', ')} is allowed: repository setting directPaths)` : ' (the repository setting directPaths names paths a job may push straight to the base)';
             const text = `the base branch moved during agent step ${step.id} without a merged pull request (${baseAt} to ${baseNow ?? 'deleted'}): ${stray.slice(0, 5).join(', ')}${way}`;
             db.alarm({ key: `base-moved:${run}:${sid}`, ticket: ticket.id, text });
-            return failStep(db, run, sid, Object.assign(new Error(text), { kind: 'fatal', faultCause: 'base-moved' }), rules.classes);
+            return failStep(db, run, sid, Object.assign(new Error(text), { kind: 'fatal', faultCause: 'base-moved', notThrown: true }), rules.classes);
           }
           if (threw) throw threw;
           for (const text of Array.isArray(out?.lessons) ? out.lessons : []) if (typeof text === 'string' && text.trim())
@@ -373,10 +375,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (e?.waiting?.condition === LOOK && step.kind === 'agent') {
           // A look-again names what it watches as a typed thing (src/thing.mjs): one without it goes back once with the field to give, then
           // fails as a wrong shape. A thing that has ended is refused with its state and where its result is (as a closed-ticket wait is).
-          const watch = await lookThing(db, e.waiting.watches, { readers: readersOf({ db, adapters, rules }), ticket: db.ticket(ticket.id) ?? ticket, reason: e.waiting.reason });
+          let watch = await lookThing(db, e.waiting.watches, { readers: readersOf({ db, adapters, rules }), ticket: db.ticket(ticket.id) ?? ticket, reason: e.waiting.reason });
           if (watch.fault) {
             if (refuse(`wait-watch:${at}${redoTag()}`, `You ended with "waitsFor":"${LOOK}", but ${watch.fault}. Give "watches": what the look is for, as {"type":"ticket","id":"<id>"}, {"type":"pull-request","repo":"<owner/name>","number":<n>}, {"type":"release","tool":"<tool>"} or {"type":"process","pid":<pid>} (a job you started in the background is a process). A wait only for time to pass is {"type":"time","at":<the end time, within 24 hours>} with its reason in "result". Words are never the thing. Send the whole RESULT line again.`)) continue;
-            return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again and names no typed thing it watches: ${watch.fault}`), { kind: 'fatal', shape: true }), rules.classes);
+            // A look that names no thing at all, still bare after its send-back (the redo of a run gets the send-back again), is no reason to stop
+            // the run: the engine sets the time of the look itself, as it does for a part left undone, longer at each look.
+            if (watch.fault !== NO_THING) return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again and names no typed thing it watches: ${watch.fault}`), { kind: 'fatal', shape: true }), rules.classes);
+            const ms = lookMs(Number(e.waiting.lookIn), (look?.n ?? 0) + 1);
+            watch = { thing: { type: 'time', at: db.now() + ms }, ms };
           }
           if (watch.gone) {
             const prs = watch.thing.type === 'ticket' ? db.eventsOf([watch.thing.id]).filter(x => x.type === 'pr.merged').map(x => x.payload?.number).filter(Boolean) : [];

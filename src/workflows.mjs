@@ -3,9 +3,11 @@
 // and may declare `files`: tickets it creates in the tracker, with blockers between them.
 // The engine ships no runbooks; the install's config repository fills the named slots.
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { resolve, dirname, basename } from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { fileChild } from './child.mjs';
+// An index file the engine ships (template/index) is read from there when the board has none of its own (src/instructions.mjs).
+const shipsIndex = f => basename(dirname(f)) === 'index' && existsSync(fileURLToPath(new URL(`../template/index/${basename(f)}`, import.meta.url)));
 
 const PLACEHOLDER = /\{\{\s*([\w.-]+)\s*\}\}/g;
 const keyOf = (f, i) => f.key ?? String(i + 1);
@@ -167,7 +169,7 @@ export function checkConfig(cfg, { code = {}, waits = {} } = {}) {
     if (s.kind === 'workflow' && !known(s.workflow)) problems.push(`${at}: no runbook or workflow: ${s.workflow}`);
     if ('needs' in s) problems.push(`${at}: a step never carries "needs": only the engine writes needs`);
     if (Array.isArray(s.secrets)) for (const x of s.secrets) if (x && typeof x.vault === 'string' && !(cfg.adapters?.agent?.secretVaults ?? []).includes(x.vault)) problems.push(`${at}: names a 1Password item in vault "${x.vault}", which is not in secretVaults`);
-    if (s.kind === 'agent' && cfg.base && s.index && !existsSync(resolve(cfg.base, s.index))) problems.push(`${at}: no index file: ${s.index}`);
+    if (s.kind === 'agent' && cfg.base && s.index && !existsSync(resolve(cfg.base, s.index)) && !shipsIndex(resolve(cfg.base, s.index))) problems.push(`${at}: no index file: ${s.index}`);
   }
   for (const wf of Object.values(workflows)) {
     for (const r of wf.runbooks ?? []) if (!known(r)) problems.push(`${wf.id}: no runbook or workflow: ${r}`);

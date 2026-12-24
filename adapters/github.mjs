@@ -75,6 +75,9 @@ const NOT_THIS_TOKEN = /HTTP 40[134]|not accessible by integration|bad credentia
 const hide = (e, token) => { for (const k of ['message', 'out', 'err']) if (typeof e?.[k] === 'string' && e[k].includes(token)) e[k] = e[k].split(token).join('***'); return e; };
 const touchesWorkflows = files => (files ?? []).some(f => /^\.github\/workflows\//.test(String(f?.path ?? f)));
 
+// The most bytes of paths one compare command takes: far under the limit of a command line.
+const PATH_BATCH_BYTES = 60_000;
+
 // A read token lent by a pool (config adapters.github.readToken; Pool Shark's `lend` and `report` commands fit). GitHub gives each
 // GitHub App installation its own hourly budget, apart from the login's: the engine's REST reads spend that one, and the login's
 // budget is left for the writes and for the people and agents who share the login. `lend` is a command that prints one JSON line
@@ -724,7 +727,20 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         await run('git', ['fetch', '--quiet', cfgRemote, `+refs/heads/${branch}:${at}`], opt);
         const later = merged.headRefOid ? String(await run('git', ['diff', '--name-only', `${merged.headRefOid}...${at}`], opt)).split('\n').filter(Boolean) : [];
         const files = [...new Set([...(merged.files ?? []).map(f => f.path), ...later])];
-        return await run('git', ['diff', '--quiet', `refs/remotes/${cfgRemote}/${b}`, at, '--', ...files], opt).then(() => false, e => { if (e?.code === 1) return true; throw e; });
+        // The paths go in batches under a byte cap (a branch of thousands of files overflows one command line: E2BIG), each as a
+        // literal name, and the first batch that differs ends the compare.
+        const batches = [[]];
+        let size = 0;
+        for (const f of files) {
+          const p = `:(literal)${f}`;
+          if (size + p.length + 1 > PATH_BATCH_BYTES && batches.at(-1).length) { batches.push([]); size = 0; }
+          batches.at(-1).push(p); size += p.length + 1;
+        }
+        for (const part of batches) {
+          const same = await run('git', ['diff', '--quiet', `refs/remotes/${cfgRemote}/${b}`, at, '--', ...part], opt).then(() => true, e => { if (e?.code === 1) return false; throw e; });
+          if (!same) return true;
+        }
+        return false;
       } catch (e) { throw Object.assign(new Error(`the pushed branch ${branch} could not be compared with ${b}: ${String(e?.message ?? e).slice(0, 200)}`), { kind: 'transient' }); }
     },
     async closePr(number, comment) { await put('pr.close', `close:${number}`, () => gh('pr', 'close', String(number), '--comment', comment)); },
@@ -764,8 +780,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (!p) return p;
       const rollup = await gated(p.statusCheckRollup, p.baseRefName);
       const { failing, pending } = summarizeChecks(rollup);
+      // A required check with no entry at the head never started: it is in neither list, so the wait names it here.
+      const seen = new Set((p.statusCheckRollup ?? []).map(c => c.name ?? c.context));
+      const missing = (await requiredChecks(p.baseRefName)).filter(n => !seen.has(n));
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND',
-        checks: { failing, pending, cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid,
+        checks: { failing, pending, ...(missing.length && { missing }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid,
         // Whether the host still holds an armed merge, and how many files differ from the base: undefined when the host did not say.
         ...('autoMergeRequest' in p && { armed: !!p.autoMergeRequest }), ...(Number.isInteger(p.changedFiles) && { changed: p.changedFiles }) };
     },
