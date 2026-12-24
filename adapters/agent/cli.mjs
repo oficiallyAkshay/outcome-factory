@@ -17,7 +17,7 @@ import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
 import { markHere } from './here.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
-import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT } from './remote.mjs';
+import { jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { ghEnv } from './job-gh.mjs';
 import { tmpdir } from 'node:os';
@@ -397,6 +397,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     get remoteSlots() { return far; },
     // The repositories the job service holds now (null: not read), for a mark kept because it did not know one (src/controller.mjs).
     repoList: () => (far ? jobRepos({ cmd: far.cmd, cwd: far.homeDir ?? cwd }) : Promise.resolve(null)),
+    // The job runner's `sheet` for the other Mac or, with a host, a cell (src/sheets.mjs): { code, out } or null.
+    sheetAsk: host => (far ? jobSheet({ cmd: far.cmd, host, cwd: far.homeDir ?? cwd }) : Promise.resolve(null)),
     setRemote: r => { far = remoteOf(r); },
     setLimiter: l => { jobLimit = l; },
     // A config reload (and PUT /api/config/models) sets the models again: the next call names the new one. A call already made keeps its own.

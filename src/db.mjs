@@ -141,6 +141,8 @@ function addExtras(db) {
   if (!has('runs', 'withdrawn_by')) db.exec('ALTER TABLE runs ADD COLUMN withdrawn_by TEXT');
   // The slot counts (src/slot-counts.mjs): one row for each change of the machine total, the other Mac count or the Railway count.
   db.exec(`CREATE TABLE IF NOT EXISTS slot_counts (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, name TEXT NOT NULL, old INTEGER, new INTEGER NOT NULL, source TEXT NOT NULL)`);
+  // The sheets of the machines (src/sheets.mjs): one row for each machine and hash of the needs fields and build; the same hash moves `at`.
+  db.exec(`CREATE TABLE IF NOT EXISTS machine_sheets (id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL, hash TEXT NOT NULL, body TEXT NOT NULL, sent INTEGER NOT NULL, at INTEGER NOT NULL)`);
   // What the run was started on (src/inputs.mjs, src/restart-gate.mjs): `inputs` is taken when the run ends (and moved by the engine's own later
   // writes to the ticket, rebaseRecord), `inputs_until` the time after which a person's words were left out of it; `allowed` is the rule
   // that let the run start: first, new job, or a to f.
@@ -1436,7 +1438,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
+        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))
@@ -1573,6 +1575,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The slot counts (src/slot-counts.mjs): the newest value of a name, all rows oldest first, and one new row.
     slotCount: name => st('SELECT new FROM slot_counts WHERE name=? ORDER BY id DESC LIMIT 1').get(name)?.new ?? null,
     slotRows: () => st('SELECT at, name, old, new, source FROM slot_counts ORDER BY id').all(),
+    // The sheet rows (src/sheets.mjs). sheetPut adds a row for a new hash and moves the time of a row with the same hash; rows older than 30 days go.
+    sheetRows: () => st('SELECT machine, hash, body, sent, at FROM machine_sheets ORDER BY at DESC, id DESC').all().map(r => ({ ...r, sent: !!r.sent })),
+    sheetPut: ({ machine, hash, body, sent }) => {
+      const t = now(), same = st('SELECT id FROM machine_sheets WHERE machine=? AND hash=? AND sent=?').get(machine, hash, sent ? 1 : 0);
+      if (same) st('UPDATE machine_sheets SET at=?, body=? WHERE id=?').run(t, body, same.id);
+      else st('INSERT INTO machine_sheets (machine,hash,body,sent,at) VALUES (?,?,?,?,?)').run(machine, hash, body, sent ? 1 : 0, t);
+      st('DELETE FROM machine_sheets WHERE at<?').run(t - 30 * 86_400_000);
+    },
     slotAdd: ({ name, old, value, source }) => { st('INSERT INTO slot_counts (at,name,old,new,source) VALUES (?,?,?,?,?)').run(now(), name, old ?? null, value, source); },
     kvDelete: name => st('DELETE FROM intake WHERE name=?').run(name).changes === 1,
     kvKeys: prefix => st(`SELECT name FROM intake WHERE substr(name,1,?)=? ORDER BY name`).all(prefix.length, prefix).map(x => x.name),
