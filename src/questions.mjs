@@ -235,6 +235,12 @@ async function toTracker(db, ticket, round, { tracker, base = '' }) {
     db.addEntry({ ticket, kind: 'note', round, body: { posted: 'tracker' }, key: `qt:${ticket}:${round}` });
     db.clearAlarm(`question:${ticket}:${round}`);
   } catch (e) {
+    // A request the tracker refuses (an argument error) is final: a retry sends the same request. Mark it settled, raise one alarm, stop.
+    if (refusedRequest(e) && !e?.blocked) {
+      db.addEntry({ ticket, kind: 'note', round, body: { posted: 'refused' }, key: `qt:${ticket}:${round}` });
+      db.alarm({ key: `question:${ticket}:${round}`, ticket, text: `question ${round} is not posted to the tracker: the tracker refused it and it is not sent again: ${String(e?.message ?? e).slice(0, 300)}`, ...raised(e, 'question') });
+      return;
+    }
     const tries = db.alarm({ key: `qf:${ticket}:${round}` });
     if (tries >= PUSH_TRIES || e?.blocked || e?.kind === 'refused')
       db.alarm({ key: `question:${ticket}:${round}`, ticket, text: `question ${round} is not posted to the tracker${e?.blocked || e?.kind === 'refused' ? '' : ` after ${tries} tries`}: ${String(e?.message ?? e).slice(0, 300)}`, ...raised(e, 'question') });
@@ -247,6 +253,8 @@ export async function repost(db, adapters, { base = '', skip = () => false } = {
   for (const ticket of db.openQuestionIds()) {
     if (skip(ticket)) continue;
     const round = db.openQuestion(ticket)?.round;
+    // A ticket that ended (closed or cancelled) owes its question no post: its alarm is out of date.
+    if (round && ['closed', 'cancelled'].includes(db.ticket(ticket)?.intent)) { db.clearAlarm(`question:${ticket}:${round}`); db.clearAlarm(`qf:${ticket}:${round}`); continue; }
     if (round && !db.keyed(`qt:${ticket}:${round}`).length) await toTracker(db, ticket, round, { tracker: adapters.tracker, base });
   }
   for (const owed of db.kvKeys(ANSWER_OWED)) await answerToTracker(db, owed, adapters.tracker);
@@ -413,7 +421,7 @@ export function trackerCause(db, run, intent) {
 const MOVED = { closed: 'closed', cancelled: 'cancelled', held: 'parked' };
 // Why a question can change nothing any more: the run that asked it ended, and the ticket is done or a run of the same job that
 // started after it finished. A question its run still waits on, or that no run asked, stays open. Null when it stays.
-const asksRound = (o, round) => o?.asked === round || o?.picks?.round === round || o?.picks?.repoAsk?.round === round;
+export const asksRound = (o, round) => o?.asked === round || o?.picks?.round === round || o?.picks?.repoAsk?.round === round;
 function overAsk(db, t, q) {
   const runs = db.runsOf(t.id);
   if (runs.some(r => OPEN_RUN.includes(r.state) && asksRound(db.waitingStep(r.id)?.output, q.round))) return null;
@@ -528,6 +536,21 @@ export function needEnded(db, ticket, q = db.openQuestion(ticket), need = q && n
 
 const TICK_MS = 60_000;
 export const UNNEEDED_FIRST = 'unneeded:first', UNNEEDED_LAST = 'unneeded:last';
+// The pass last run for each database, with the read view it saw (values that are new objects when a ticket, a run, a question or a
+// stored value changes, and when a step is written). A step a job writes changes no ticket, run or question, and can end only the
+// question of a ticket that has a run: such a write makes the pass read those tickets only, until the next minute.
+const lastPass = new WeakMap();
+function scope(db, now) {
+  if (!db.viewMemo) return null;
+  const seen = db.viewMemo('unneededSeen', ['tickets', 'runs', 'entries', 'intake', 'question_views', 'lines'], () => ({}));
+  const steps = db.viewMemo('unneededSteps', ['steps'], () => ({}));
+  const before = lastPass.get(db);
+  lastPass.set(db, before?.seen === seen && now - before.at < TICK_MS ? { ...before, steps } : { seen, steps, at: now });
+  if (before?.seen !== seen || now - before.at >= TICK_MS) return null;
+  if (before.steps === steps) return [];
+  const run = db.viewMemo('ticketsWithRuns', ['runs'], () => new Set(db.runs().map(r => r.ticket)));
+  return db.openQuestionIds().filter(t => run.has(t));
+}
 // One pass over the open questions: each whose need is over closes with `settled:<ticket>:<round>` and its reason. Safe at every
 // tick and every start; a repeat writes no entry. ids: only these tickets' questions. Returns how many closed.
 export function settleUnneeded(db, ids = null) {
@@ -535,8 +558,9 @@ export function settleUnneeded(db, ids = null) {
   if (db.kv(UNNEEDED_FIRST) === null) { giveNeeds(db); db.kv(UNNEEDED_FIRST, String(now)); }
   const last = db.kv(UNNEEDED_LAST);
   if (!ids && (last === null || now - Number(last) >= TICK_MS)) db.kv(UNNEEDED_LAST, String(now));
+  const only = ids ?? scope(db, now);
   let settled = 0;
-  for (const ticket of ids ?? db.openQuestionIds()) {
+  for (const ticket of only ?? db.openQuestionIds()) {
     const q = db.openQuestion(ticket), why = q && needEnded(db, ticket, q);
     if (!why) continue;
     const t = db.board().byId.get(ticket), premise = premiseEnded(db, ticket, q);

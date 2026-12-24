@@ -20,6 +20,7 @@ import { dueOf } from './due.mjs';
 import { readAfter, checkAfter } from './after.mjs';
 import { proofChanges, sourceText } from './proof-typed.mjs';
 import { untilFault } from './until.mjs';
+import { thingOf } from './thing.mjs';
 import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS } from './alarm-classes.mjs';
 import { isShortFault } from './error-kind.mjs';
 
@@ -166,6 +167,8 @@ function addExtras(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS limiter_log (id INTEGER PRIMARY KEY AUTOINCREMENT, service TEXT NOT NULL, kind TEXT NOT NULL,
     event TEXT NOT NULL CHECK (event IN ('turn','pass','refusal')), at INTEGER NOT NULL)`);
   db.exec('CREATE INDEX IF NOT EXISTS limiter_log_at ON limiter_log (service, at)');
+  // Each run's ask for a turn of a paced kind and the time its write went through: the wait is the difference (outcome-factory status --github-limit wait).
+  db.exec(`CREATE TABLE IF NOT EXISTS limiter_asks (service TEXT NOT NULL, run TEXT NOT NULL, kind TEXT NOT NULL, asked INTEGER NOT NULL, opened INTEGER, PRIMARY KEY (service, run))`);
   // Each refused answer, each first good answer after one, each planted-refusal check and each time the guard allows a call again
   // (src/outbound.mjs, src/refused-call.mjs): the call's name, its target, the sign-in's name (never its value), the answer and the time.
   db.exec(`CREATE TABLE IF NOT EXISTS outbound_log (id INTEGER PRIMARY KEY AUTOINCREMENT, call TEXT NOT NULL, target TEXT NOT NULL, signIn TEXT NOT NULL DEFAULT 'login',
@@ -1439,6 +1442,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     setStep(run, id, state, output, epoch) {
       const no = state === 'waiting' ? untilFault(output?.until) : null;
       if (no) throw Object.assign(new Error(`step ${id} of run ${run} is not written as waiting: ${no}`), { kind: 'fatal' });
+      // Each wait also names its thing, typed (src/thing.mjs): the one the writer gave, else the one its `until` names.
+      if (state === 'waiting') {
+        const ticket = st('SELECT ticket FROM runs WHERE id=?').get(run)?.ticket ?? null;
+        const { thing: _was, ...rest } = output ?? {}, thing = thingOf(output, { ticket }, { repoOf: t => api.ticket(t)?.repo ?? '', pr: api.pr(run) });
+        output = thing ? { ...rest, thing } : rest;
+      }
       // A step that goes from running to failed adds one handled event in the same write (the second source of src/fault-record.mjs).
       const failing = state === 'failed' && st('SELECT state FROM steps WHERE run=? AND id=?').get(run, id)?.state === 'running';
       const write = () => {
@@ -1538,6 +1547,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     outboundPrune: before => st(`DELETE FROM outbound_log WHERE at<? AND NOT (event='refused' AND id=(SELECT max(r.id) FROM outbound_log r WHERE r.call=outbound_log.call AND r.target=outbound_log.target AND r.event='refused')
       AND NOT EXISTS (SELECT 1 FROM outbound_log g WHERE g.call=outbound_log.call AND g.target=outbound_log.target AND g.event IN ('good','allowed') AND g.id>outbound_log.id))`).run(before).changes,
     limitLog: (service, kind, event) => { st('INSERT INTO limiter_log (service,kind,event,at) VALUES (?,?,?,?)').run(service, kind, event, now()); },
+    // A run's ask keeps its first time across refusals; an opened one is kept. limitAsks: { run, kind, asked, opened }, oldest ask first.
+    limitAsk: (service, kind, run, at) => { st('INSERT INTO limiter_asks (service,run,kind,asked) VALUES (?,?,?,?) ON CONFLICT(service,run) DO NOTHING').run(service, run, kind, at); },
+    limitOpened: (service, kind, run) => { st('UPDATE limiter_asks SET opened=? WHERE service=? AND run=? AND kind=? AND opened IS NULL').run(now(), service, run, kind); },
+    limitUnask: (service, run) => { st('DELETE FROM limiter_asks WHERE service=? AND run=? AND opened IS NULL').run(service, run); },
+    limitAsks: (service, kind, since = 0) => st('SELECT run, kind, asked, opened FROM limiter_asks WHERE service=? AND kind=? AND asked>=? ORDER BY asked').all(service, kind, since),
     // The limiter's record, oldest first: { service, kind, event, at }; narrowed by service, kind, event and a time to start from.
     limitLogs: ({ service, kind, event, since = 0 } = {}) => st('SELECT service, kind, event, at FROM limiter_log WHERE at>=? ORDER BY id').all(since)
       .filter(x => (!service || x.service === service) && (!kind || x.kind === kind) && (!event || x.event === event)),

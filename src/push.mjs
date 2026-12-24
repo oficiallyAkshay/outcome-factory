@@ -5,6 +5,7 @@
 // the page to open. The send is injected (`fetch`), so a test swaps in a fake push service.
 import { createCipheriv, createECDH, createHash, createPrivateKey, createPublicKey, generateKeyPairSync, hkdfSync, randomBytes, sign } from 'node:crypto';
 import { isIP } from 'node:net';
+import { ownerPass, ACCEPTED, ACCEPTED_QUESTIONS } from './owner-alerts.mjs';
 
 const KEYS = 'push:keys';
 const SUB = 'push:sub:';
@@ -77,10 +78,11 @@ function vapid(k, endpoint, subject, at) {
 export const TEXT = {
   questions: a => `${a.count} question${a.count === 1 ? '' : 's'} wait`,
   idle: () => 'The factory has no work',
+  alarm: a => `${a.count} thing${a.count === 1 ? ' needs' : 's need'} you`,
   stopped: () => 'The factory stopped',
   test: () => 'Test alert',
 };
-export const alertOf = (kind, count = 0) => ({ kind, ...(kind === 'questions' && { count }), text: TEXT[kind]({ count }), url: '/' });
+export const alertOf = (kind, count = 0) => ({ kind, ...((kind === 'questions' || kind === 'alarm') && { count }), text: TEXT[kind]({ count }), url: '/' });
 
 /**
  * Sends one alert to each saved phone. A subscription the push service reports gone (404 or 410) is removed. A failed send is counted
@@ -96,7 +98,7 @@ export async function send(db, alert, { fetch = globalThis.fetch, subject = 'mai
       const r = await fetch(s.endpoint, { method: 'POST', body: encrypt(payload, s.keys), signal: AbortSignal.timeout(SEND_MS),
         headers: { authorization: vapid(k, s.endpoint, subject, now()), 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream', ttl: String(TTL), urgency: 'high' } });
       if (r.status === 404 || r.status === 410) { unsubscribe(db, s.endpoint); out.gone++; }
-      else if (r.status >= 200 && r.status < 300) out.sent++;
+      else if (r.status >= 200 && r.status < 300) { out.sent++; db.kv(ACCEPTED, String(now())); if (alert.kind === 'questions') db.kv(ACCEPTED_QUESTIONS, String(now())); }
       else out.failed++;
     } catch { out.failed++; }
   }));
@@ -113,8 +115,11 @@ const toldSet = db => { try { return new Set(JSON.parse(db.kv(TOLD) ?? 'null'));
 export function createAlerts(db, { fetch, subject, idle = () => false, now = Date.now, settleMs = SETTLE_MS, idleMs = IDLE_MS, log = () => {} } = {}) {
   const go = a => send(db, a, { fetch, subject, now }).catch(e => { log(`alert not sent: ${e.message}`); });
   let pending = null, idleSince = null;
+  const alarmState = { pending: null };
   return {
     async look() {
+      // Alarms only the owner can clear: one alert for each cause (src/owner-alerts.mjs). Paused or not.
+      await ownerPass(db, { send: a => send(db, a, { fetch, subject, now }), alertOf, now, settleMs, state: alarmState }).catch(e => { log(`alarm alert not sent: ${e.message}`); });
       // Questions: those that are open and were not named yet. Answered ones fall out before the alert is made.
       const open = openKeys(db), told = toldSet(db);
       if (!told) { db.kv(TOLD, JSON.stringify([...open])); } // the first look only learns what is open: no alert for old questions

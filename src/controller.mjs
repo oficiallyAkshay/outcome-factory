@@ -36,7 +36,7 @@ import { takeNote, repost, answer, ask, settleUnneeded, trackerCause } from './q
 import { parkInTracker } from './status-write.mjs';
 import { askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { fileFix } from './diagnose.mjs';
-import { recordFail, clearStuckAlarms } from './step-fails.mjs';
+import { recordFail, clearStuckAlarms, clearEndedMergeAlarms } from './step-fails.mjs';
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
@@ -48,6 +48,7 @@ import { JOB as WATCH_JOB } from './posthog-watch.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isPrPace, isRepoFault, isTrackerLimit } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits } from './until.mjs';
+import { mootCheck, typeWaits, readersOf } from './moot.mjs';
 import { VERSION } from './update.mjs';
 import { recordFault } from './fault-record.mjs';
 import { selfTest, selfTestDue } from './stops-unsaved.mjs';
@@ -147,6 +148,8 @@ export function createController(db, cfg) {
   const pausedUntil = () => db.capacityUntil() ?? 0;
   // At start, a new engine version runs each step held on a failure once more (src/until.mjs).
   const mend = (() => { try { return mendWaits(db, { version: cfg.version === undefined ? VERSION : cfg.version }); } catch (e) { return { error: e.message ?? e, rerun: [] }; } })();
+  // Each wait names its thing, typed (src/thing.mjs): one stored before that gets it from its `until`; one with none runs its step once.
+  try { const typed = typeWaits(db); if (typed.once.length) log(`waits: ${typed.once.length} named no thing that can end them and run their step once`); } catch (e) { log(`waits not typed: ${e.message ?? e}`); }
   if (mend.error || mend.rerun.length) log(mend.error ? `waits not mended: ${mend.error}` : `waits: ${mend.rerun.length} held on a failure run again for this version`);
   const gate = cfg.onGate ?? (() => {});
   db.on('change', k => { if (k === 'gate') gate(); });
@@ -504,8 +507,10 @@ export function createController(db, cfg) {
     if (!noCell.has(r.id)) { noCell.add(r.id); log(`${r.id} waits for a free local cell: ${used} of ${limit} in use`); }
     // The board says why it waits: a ticket marked for this Mac waits for a local slot, and with none set, that there are none.
     const t = db.ticket(r.ticket), marked = db.kv(`${HERE}${r.ticket}`) !== null || engineBound(t?.body) || macSeen(t?.body);
-    if (marked || limit === 0) {
-      const text = `${r.ticket} waits for a local slot${marked ? ': it must run on this Mac' : ''}${limit === 0 ? ', and no local slot is set (0 of 0)' : `, and ${used} of ${limit} are in use`}.`;
+    // Only a wait that cannot end is an alarm: with no local slot set (limit 0) nothing frees one. A wait behind busy slots is a queue
+    // that ends when a run finishes, so it is logged above and shown on the board, never raised (it raised and cleared 11 times a day).
+    if (limit === 0) {
+      const text = `${r.ticket} waits for a local slot${marked ? ': it must run on this Mac' : ''}, and no local slot is set (0 of 0).`;
       if (db.alarms().find(a => a.key === `nolocal:${r.id}`)?.text !== text) db.alarm({ key: `nolocal:${r.id}`, ticket: r.ticket, text });
     }
     return false;
@@ -940,6 +945,7 @@ export function createController(db, cfg) {
     trackerUp = await trackerTick();
     githubTick();
     await budgetTick();
+    await mootTick();
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it (its words are the pause reason)
     let wanted = 0; // the runs and tickets that wait for a cell and may take a burst cell: the cells to start (adapters/agent/railway.mjs)
     // The other machine over its guard (remoteSlots.guard) takes no new run this tick; its running runs go on (src/place.mjs). A meter
@@ -1015,6 +1021,7 @@ export function createController(db, cfg) {
     for (const [id, [ticket, why]] of dead) if (!known.delete(`stuck:${id}`)) db.alarm({ key: `stuck:${id}`, ticket, text: `The run of ${ticket} cannot go on: ${why}. Give the ticket a repository or a job, or cancel the run.` });
     for (const key of known) db.clearAlarm(key);
     clearStuckAlarms(db); // a held step's alarm goes when the step passes or the ticket ends
+    clearEndedMergeAlarms(db); // a merge-stuck alarm goes when its ticket ends, whatever way it ended
     // A run that ended asks nothing more: the alarm that its failure could not be asked goes.
     for (const a of db.alarms().filter(x => x.key.startsWith('engine:ask:'))) if (!['waiting', 'running', 'interrupted', 'cancelling'].includes(db.run(a.key.slice('engine:ask:'.length))?.state)) db.clearAlarm(a.key);
     // A busy machine starts no new slots this tick. A guard that hangs or fails reads as not busy: one stuck read must not stall the tick chain.
@@ -1083,7 +1090,7 @@ export function createController(db, cfg) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
         // The rule that lets this start is written with it. The plan already refused a start that nothing allows; a change since then refuses it here.
-        const why = restartCheck(db, db.ticket(ticket.id), { side: [...SIDE_JOBS], cap: laneSlots(lane), placed: true });
+        const why = restartCheck(db, db.ticket(ticket.id), { side: [...SIDE_JOBS], cap: laneSlots(lane), placed: true, holding: new Set([...workingRuns(db), ...db.runsIn('cancelling')].map(r => r.id)) });
         if (!why.ok) return false;
         const start = () => db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job), allowed: why.rule });
         // A run placed here takes its local cell with its start (src/place.mjs goOn).
@@ -1111,7 +1118,7 @@ export function createController(db, cfg) {
   async function reportRefused(refused) {
     for (const [id, hold] of refused ?? []) {
       const key = `unchanged:${id}:${hold.run}`;
-      if (db.kv(key) !== null) continue;
+      if (hold.quiet || db.kv(key) !== null) continue; // a hold that names what it waits for (order, heat) is a wait, no fault
       db.kv(key, '1');
       const found = { where: 'engine', kind: 'restart-unchanged', cause: `The ticket was tried again with nothing changed since its last run ended (${hold.cause}). The engine refused the start. Whatever stops a run must also leave the ticket changed, or say what it waits for.` };
       let fix = null;
@@ -1322,6 +1329,18 @@ export function createController(db, cfg) {
     return u?.kind !== 'time'; // no way out named: the writer refuses it (src/db.mjs setStep)
   }
 
+  // A wait ends when what it waits for is gone (src/moot.mjs). Board things are read each tick; a repository, pull request or release at most
+  // once an hour. A read that fails keeps the wait. A run whose repository is gone ends with its work saved and one question that names it.
+  async function mootTick() {
+    const readers = readersOf({ db, adapters, rules });
+    const repoGone = async (r, t, why) => {
+      db.moveRun(r.id, ['waiting'], 'cancelled', { reason: 'withdrawn', by: 'norepo', stop: { reason: 'norepo', on: [] } });
+      const repo = t.repo;
+      ask(db, r.ticket, { need: { kind: 'ticket' }, quoted: true, class: 'owner', text: `Does the repository ${repo} exist again?`, body: `The run of ${r.ticket} waited for something in ${repo}, and ${why}. Nothing can run there, so the run ended. Its work is saved.`,
+        choices: [{ label: 'It exists again', description: `${r.ticket} starts again from its saved work.` }, { label: 'Move the ticket', description: `Change the repository label of ${r.ticket}; it starts there.` }], suggestion: 'Check the repository on the code host, then answer It exists again or move the ticket.', evidence: why, classes: rules.classes });
+    };
+    try { await bound(mootCheck(db, { readers: { ...readers, machine: hostname() }, save: r => saveKept(r, 'moot-wait'), repoGone, live })); } catch (e) { log(`moot check failed: ${e.message ?? e}`); }
+  }
   // A step held by a tracker's rate limit (src/error-kind.mjs isTrackerLimit): an older step's words say it too.
   const onTracker = o => o?.kind === 'transient' && isTrackerLimit({ tracker: o.tracker, message: String(o.error ?? '') });
   // A step held by GitHub's rate limit holds no start either (src/error-kind.mjs isGithubLimit). It has no probe: it goes on at its retry
