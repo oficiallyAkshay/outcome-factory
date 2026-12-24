@@ -799,9 +799,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const { failing, pending } = summarizeChecks(rollup);
       // A required check with no entry at the head never started: it is in neither list, so the wait names it here.
       const seen = new Set((p.statusCheckRollup ?? []).map(c => c.name ?? c.context));
-      const missing = (await requiredChecks(p.baseRefName)).filter(n => !seen.has(n));
+      const absent = (await requiredChecks(p.baseRefName)).filter(n => !seen.has(n));
+      // An aggregate job reports only after the jobs it needs end: while another check of the head still runs, it is waited for, never "never started".
+      const running = absent.length > 0 && summarizeChecks(p.statusCheckRollup ?? []).pending.length > 0;
+      const missing = running ? [] : absent;
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND',
-        checks: { failing, pending, ...(missing.length && { missing }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid,
+        checks: { failing, pending: running ? [...pending, ...absent] : pending, ...(missing.length && { missing }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid,
         // Whether the host still holds an armed merge, and how many files differ from the base: undefined when the host did not say.
         ...('autoMergeRequest' in p && { armed: !!p.autoMergeRequest }), ...(Number.isInteger(p.changedFiles) && { changed: p.changedFiles }) };
     },

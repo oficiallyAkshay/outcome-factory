@@ -1168,3 +1168,16 @@ test('a required check with no entry at the head is named as missing, and a pres
   assert.deepEqual((await pr([lint], 'gate')).checks.missing, ['gate']);
   assert.equal('missing' in (await pr([lint, { ...lint, name: 'gate' }], 'gate')).checks, false);
 });
+
+// The aggregate `gate` job reports only after its test jobs end, so while they run it has no entry at the head. That is a wait on
+// the running jobs, not a check that never started: it is pending, and the alarm of an hour's wait names the running checks.
+test('a required aggregate with no entry while the other checks of the head still run is pending, not missing', async () => {
+  const pr = rollup => gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck: 'gate' }).g.pr(3);
+  const job = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion });
+  const running = (await pr([job('scope', 'COMPLETED', 'SUCCESS'), job('test (ubuntu-latest, 24, 1/5)', 'IN_PROGRESS', null)])).checks;
+  assert.equal('missing' in running, false);
+  assert.deepEqual(running.pending, ['gate']);
+  const none = (await pr([job('scope', 'COMPLETED', 'SUCCESS')])).checks;
+  assert.deepEqual(none.missing, ['gate']);
+  assert.deepEqual(none.pending, []);
+});
