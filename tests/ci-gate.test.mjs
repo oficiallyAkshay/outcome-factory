@@ -42,8 +42,8 @@ test('ci-gate: a newer push cancels an older pull request run, never a run on ma
   assert.match(gate, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
 });
 
-test('ci-gate: each push to main has its own group, so a queued run on main is never replaced by the next merge', () => {
-  assert.match(gate, /group: gate-\$\{\{ github\.event_name == 'push' && github\.sha \|\| github\.ref \}\}/);
+test('ci-gate: a description edit and a push do not cancel each other, and each push to main has its own group', () => {
+  assert.match(gate, /group: gate-\$\{\{ github\.event_name == 'push' && github\.sha \|\| github\.ref \}\}-\$\{\{ github\.event\.action == 'edited' && 'edit' \|\| 'code' \}\}/);
 });
 
 test('ci-gate: no other workflow names a job gate, so only gate.yml can report the required check', () => {

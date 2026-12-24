@@ -769,6 +769,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         // Whether the host still holds an armed merge, and how many files differ from the base: undefined when the host did not say.
         ...('autoMergeRequest' in p && { armed: !!p.autoMergeRequest }), ...(Number.isInteger(p.changedFiles) && { changed: p.changedFiles }) };
     },
+    // True when the pull request's branch lacks commits of its base: a red check on it may be one the base has fixed since.
+    async behindBase(number) {
+      const p = await prView(number, 'baseRefName,headRefOid');
+      return p ? (((await json('api', `${api}/compare/${p.baseRefName}...${p.headRefOid}`))?.behind_by) ?? 0) > 0 : false;
+    },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
     async view(number) { return prView(number, 'url,state,mergeStateStatus,statusCheckRollup'); },
     // The state that holds a merged pull request: its merge commit, and the oldest released version that holds it (null when no
