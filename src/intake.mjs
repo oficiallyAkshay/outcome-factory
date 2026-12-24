@@ -97,8 +97,8 @@ export async function escalateAlarms(db, tracker, { count = RECUR.count, hours =
     const line = engineLine(db, under), roles = [ENGINE_ROLE];
     const { refused: _r, unmapped: _u, stage: _s, ...made } = await tracker.create({ title, body, parent: under, ...(under && into.repo ? { repo: into.repo } : {}), job: tracker.defaultJob ?? 'build', roles, key: `alarm:${key}:${at[0]}` });
     db.tx(() => {
-      if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, line, roles, source: tracker.name ?? made.source ?? 'local' });
-      else if (line !== null && db.ticket(made.id).line == null) db.upsertTicket({ id: made.id, source: db.ticket(made.id).source, line });
+      if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, line, roles, source: tracker.name ?? made.source ?? 'local' }, { by: 'engine' });
+      else if (line !== null && db.ticket(made.id).line == null) db.upsertTicket({ id: made.id, source: db.ticket(made.id).source, line }, { by: 'engine' });
       db.kv(name, JSON.stringify({ at, ticket: made.id }));
     });
     filed.push(made.id);

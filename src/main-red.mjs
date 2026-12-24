@@ -79,7 +79,7 @@ export async function readMain(ctx, ev) {
       if (t && !ended(t) && !db.runsOf(t.id).length) {
         try { await ctx.tracker?.comment?.(t.id, 'Main passes again before the build started: this ticket closes itself.', `mainred:close:${t.id}:${res.sha}`); } catch {}
         try { await ctx.tracker?.moveTo?.(t.id, 'Canceled'); } catch {}
-        db.upsertTicket({ id: t.id, source: t.source, intent: 'cancelled' });
+        db.upsertTicket({ id: t.id, source: t.source, intent: 'cancelled' }, { by: 'engine' });
       }
       // A pull request whose own check failed only on tests that failed on main too is brought up to date: its check runs again.
       const tests = s.tests ?? [];
@@ -173,7 +173,7 @@ async function fileRepair(ctx, s, info) {
   const roles = [ENGINE_ROLE, REPAIR_ROLE];
   const { refused: _r, unmapped: _u, stage: _s, ...made } = await tracker.create({ title, body, parent: under, ...(ctx.repoKey ? { repo: ctx.repoKey } : {}), job: tracker.defaultJob ?? 'build', roles, priority: 1, key: `mainred:${slug}:${info.sha}` });
   db.tx(() => {
-    if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, line: engineLine(db, under), roles, priority: 1, source: tracker.name ?? made.source ?? 'local' });
+    if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, line: engineLine(db, under), roles, priority: 1, source: tracker.name ?? made.source ?? 'local' }, { by: 'engine' });
     s.ticket = made.id;
     db.upsertTicket({ id: made.id, source: db.ticket(made.id).source, priority: 1 }); // the tracker's own Urgent comes back with its next read
   });

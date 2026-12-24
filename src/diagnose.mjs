@@ -147,7 +147,7 @@ export async function fileFix(db, { ticket, run, sid, error, found, failed }, ad
     }
     if (p.move) await applyMove(db, tracker, p.move, `the fix ${fix} waits for it`);
     await tracker.block?.(l.blocker, l.waiter);
-    db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] });
+    db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] }, { by: 'engine' });
   }
   db.addEntry({ ticket, kind: 'note', key: `waits-fix:${run}:${sid}:${fix}`, body: { text: found.kind === 'unfinished' ? `Waits for ${fix}. The agent could not finish the step. Cause: ${found.cause}` : `Waits for ${fix}. The step broke on a fault in the engine, not in this work. Cause: ${found.cause}` } });
   if (sid) recordHandled(db, { ticket, sid }, 'fix', { fix });

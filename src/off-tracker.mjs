@@ -38,7 +38,7 @@ export async function fileOffTracker(db, tracker, { prefix } = {}) {
       const { refused: _r, unmapped: _u, stage: _s, ...made } = await tracker.create({ title: t.title ?? t.id, body: movedText(db, t, prefix), parent, job: t.job ?? null,
         kind: t.kind ?? 'work', repo: t.repo ?? null, roles: t.roles ?? [], key });
       db.tx(() => {
-        if (!db.ticket(made.id)) db.upsertTicket({ title: t.title, body: t.body, job: t.job ?? null, blockers: [], ...made, parent, line: t.line ?? null, source: name });
+        if (!db.ticket(made.id)) db.upsertTicket({ title: t.title, body: t.body, job: t.job ?? null, blockers: [], ...made, parent, line: t.line ?? null, source: name }, { by: 'engine' });
         db.setIntent(t.id, 'cancelled');
         db.addEntry({ ticket: t.id, kind: 'finding', key: `moved:${t.id}`, body: { text: `Filed in ${name} as ${made.id}. This copy on the engine's board is closed.`, by: 'engine' } });
       });
