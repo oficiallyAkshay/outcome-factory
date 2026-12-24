@@ -9,7 +9,7 @@ import { open } from '../src/db.mjs';
 import { bundleOf } from '../src/runner.mjs';
 import { ask } from '../src/questions.mjs';
 import { question } from '../src/until.mjs';
-import { retryCount } from '../src/question-counts.mjs';
+import { retryCount, retryTerms, formatTerms } from '../src/question-counts.mjs';
 import { closeFailureAsks, RULE_SINCE } from '../src/retry-close.mjs';
 import { recordFail, recordHandled, handledSince } from '../src/step-fails.mjs';
 import { joinHold } from '../src/cause.mjs';
@@ -170,4 +170,60 @@ test('a send-back is no retry by rule in part b', () => {
   recordHandled(db, { ticket: 'A-3', sid: SID }, 'retry', {});
   for (let i = 0; i < 6; i++) recordHandled(db, { ticket: 'A-1', sid: SID }, 'send-back', {});
   assert.equal(retryCount(db, 24, { unknownTries: 1 }), 0);
+});
+
+test('a failed step of a done ticket counts nothing, and a park answers a failed step', () => {
+  const db = world();
+  db.kv(RULE_SINCE, String(db.now() - 1000));
+  recordHandled(db, { ticket: 'A-3', sid: SID }, 'retry', {});
+  recordFail(db, { ticket: 'A-1', run: 'x', sid: SID, class: 'other', error: 'boom' });
+  recordFail(db, { ticket: 'A-2', run: 'x', sid: SID, class: 'other', error: 'boom' });
+  assert.equal(retryCount(db, 24), 2);
+  db.upsertTicket({ id: 'A-1', source: 'local', title: 'A-1', job: 'build', intent: 'closed' });
+  assert.equal(retryCount(db, 24), 1, 'the ticket is done');
+  recordHandled(db, { ticket: 'A-2', sid: SID }, 'park', {});
+  assert.equal(retryCount(db, 24), 0, 'parked in Backlog');
+});
+
+test('retries before the step last passed are not counted against the limit in part b', () => {
+  const db = world();
+  db.kv(RULE_SINCE, String(db.now() - 100000));
+  for (let i = 0; i < 3; i++) recordHandled(db, { ticket: 'A-1', sid: SID }, 'retry', { n: i + 1 });
+  const run = 'A-1#pass';
+  assert.ok(db.startRun({ id: run, ticket: 'A-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
+  db.setStep(run, SID, 'done', {});
+  recordHandled(db, { ticket: 'A-1', sid: SID }, 'retry', { n: 1 });
+  assert.equal(retryTerms(db, 24, { unknownTries: 3 }).b.length, 0, '1 retry since the pass');
+});
+
+test('the terms list the step ids and a reason, and their lengths add up to the count', () => {
+  const db = world();
+  db.kv(RULE_SINCE, String(db.now() - 1000));
+  recordFail(db, { ticket: 'A-1', run: 'x', sid: SID, class: 'other', error: 'boom' });
+  const t = retryTerms(db, 24);
+  assert.deepEqual(t.a.map(x => x.id), [`A-1 ${SID}`]);
+  assert.match(t.a[0].why, /last handled never/);
+  assert.equal(t.d.length, 1);
+  assert.equal(retryCount(db, 24), 2);
+  const text = formatTerms(t);
+  assert.match(text, /^a\. failed step with no answer: 1\n\tA-1 build\/make\t/);
+  assert.equal(text.split('\n').at(-1), '2');
+});
+
+test('the command prints the terms with --terms', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qterms-'));
+  open(join(dir, 'g.db')).close();
+  writeFileSync(join(dir, 'g.json'), JSON.stringify({ db: 'g.db' }));
+  const r = spawnSync(process.execPath, ['bin/of.mjs', 'questions', 'count', '--retry', '--terms', '--config', join(dir, 'g.json')], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^a\. failed step with no answer: 0\n.*\nd\. rule not yet seen: 1\n\trule\t.*\n1\n$/s);
+});
+
+test('at start a question whose step has no retry left stays open', () => {
+  const db = world();
+  const a = broken(db, 'A-1');
+  for (let i = 0; i < 3; i++) recordHandled(db, { ticket: 'A-1', sid: SID }, 'retry', { n: i + 1 });
+  assert.equal(closeFailureAsks(db, { unknownTries: 3 }), 0);
+  assert.equal(db.openQuestion('A-1')?.round, a.round);
+  assert.equal(handledSince(db, 'A-1', SID, 'retry').length, 3);
 });
