@@ -65,7 +65,7 @@ export function parkIfStale(db, { ticket, sid, cause }, adapters = {}) {
 // The alarm of a held step stays across runs until the step passes or the ticket ends.
 // A step no longer fails when it runs again or waits with no failure kept (a look-again, a question), whatever its state of passing.
 const failingNow = (db, ticket, sid, since) => {
-  const mine = db.runsOf(ticket).flatMap(r => db.runSteps(r.id)).filter(s => s.id === sid && (s.at ?? 0) > since);
+  const mine = db.runsOf(ticket).flatMap(r => db.runSteps(r.id)).filter(s => s.id === sid && (s.at ?? 0) >= since);
   return !mine.some(s => s.state === 'running' || (s.state === 'waiting' && !s.output?.failure));
 };
 export function clearStuckAlarms(db) {
