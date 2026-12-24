@@ -61,15 +61,15 @@ test('ci-gate: every gate.yml job has a timeout and the token is read-only', () 
 const names = (rows) => rows.map((l) => `${l.os} ${l.node} ${l.shard}`);
 const LINUX = [22, 24].flatMap((node) => [1, 2, 3, 4, 5].map((part) => `ubuntu-latest ${node} ${part}/5`));
 
-test('ci-gate: a pull request runs Linux in five shards on both Node versions, and macOS in three on one only for a platform change; push to main runs macOS whole on both', () => {
+test('ci-gate: a pull request runs Linux in five shards on both Node versions, and macOS in three on one only for a platform change; push to main runs macOS whole on the other', () => {
   assert.deepEqual(names(legs('pull_request', false)), LINUX);
   assert.deepEqual(names(legs('pull_request', true)), [...LINUX, 'macos-latest 24 1/3', 'macos-latest 24 2/3', 'macos-latest 24 3/3']);
-  assert.deepEqual(names(legs('push', false)), [...LINUX, 'macos-latest 22 1/1', 'macos-latest 24 1/1']);
+  assert.deepEqual(names(legs('push', false)), [...LINUX, 'macos-latest 22 1/1']);
 });
 
 test('ci-gate: main\'s whole macOS legs get 25 minutes, and the Linux legs keep the limit of the job', () => {
   const rows = legs('push', false);
-  assert.deepEqual(rows.filter((r) => r.os === 'macos-latest').map((r) => r.limit), [MAIN_MAC_LIMIT, MAIN_MAC_LIMIT]);
+  assert.deepEqual(rows.filter((r) => r.os === 'macos-latest').map((r) => r.limit), [MAIN_MAC_LIMIT]);
   assert.equal(MAIN_MAC_LIMIT, 25);
   assert.ok(rows.filter((r) => r.os !== 'macos-latest').every((r) => r.limit === undefined));
 });
@@ -143,6 +143,6 @@ test('ci-gate: a pull request starts its macOS legs only after the Linux legs pa
   assert.deepEqual(names(tests.after), ['macos-latest 24 1/1']);
   assert.deepEqual(stages('pull_request', false), { first: legs('pull_request', false), after: [] });
   const push = stages('push', false);
-  assert.deepEqual(names(push.first), [...LINUX, 'macos-latest 22 1/1', 'macos-latest 24 1/1']);
+  assert.deepEqual(names(push.first), [...LINUX, 'macos-latest 22 1/1']);
   assert.deepEqual(push.after, []);
 });
