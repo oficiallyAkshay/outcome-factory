@@ -1034,6 +1034,7 @@ export function createController(db, cfg) {
     // lifts leaves a cell to a run only when that run is lifted too; else each left the cell to the other and it stayed empty (live, 2026-12-24).
     const urgentTicket = id => db.ticket(id)?.priority === 1 || hereAhead.urgent.has(id);
     const urgentRun = r => (urgentTicket(r.ticket) ? 1 : 0);
+    await mergeLookTick();
     for (const r of db.runsIn('waiting').sort(slotOrder(db))) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
@@ -1072,6 +1073,7 @@ export function createController(db, cfg) {
       if (again === 'burst') takeCell(db, r.id);
       db.kvDelete(`${SLOT_WAIT}${r.id}`); db.kvDelete(`${FAR_HELD}${r.id}`);
       saidResume(r, 'waiting');
+      db.kvDelete(`${MERGE_SIG}${r.id}`); db.kvDelete(`${MERGE_WAKE}${r.id}`);
       launch(r.id); started++;
     }
     const known = new Set(db.alarms().filter(a => a.key.startsWith('stuck:')).map(a => a.key));
@@ -1369,7 +1371,39 @@ export function createController(db, cfg) {
   function waitAt(held) {
     const u = held?.output?.until;
     if (!held) return db.now();
-    return u?.kind === 'time' ? u.at : u?.kind === 'event' ? Math.min(Number.isFinite(u.at) ? u.at : Infinity, u.recheck !== false ? held.at + recheck : Infinity) : Infinity;
+    return u?.kind === 'time' ? u.at : u?.kind === 'event' ? Math.min(Number.isFinite(u.at) ? u.at : Infinity, u.recheck !== false && !mergeLooked(held) ? held.at + recheck : Infinity) : Infinity;
+  }
+  // A merge wait on its checks or its merge is looked at by the engine itself (mergeLookTick): it neither rechecks on a timer nor wakes
+  // for a merge of another pull request, and starts no job process until its own pull request changed (OSS-5408).
+  const mergeLooked = held => held?.output?.until?.kind === 'event' && held.output.until.events?.includes('pr.merged') && !held.output.kind
+    && ['checks', 'merge'].includes(held.output.said?.on) && Number.isInteger(held.output.said?.pr) && !!(adapters.githubFor || adapters.github?.prStates);
+  const MERGE_SIG = 'mlook:sig:', MERGE_WAKE = 'mlook:wake:', MERGE_LOOK_MS = 30_000;
+  const lookedAt = new Map();
+  // One read for each repository of all its waiting pull requests, compared with the last answer: a run whose own pull request changed
+  // is marked, and only that run starts. A look that finds nothing writes nothing and sends nothing.
+  async function mergeLookTick() {
+    const groups = new Map();
+    for (const r of db.runsIn('waiting')) {
+      const held = db.waitingStep(r.id);
+      if (!held || !mergeLooked(held)) continue;
+      let hub; try { hub = adapters.githubFor?.(db.ticket(r.ticket), r.id) ?? adapters.github; } catch { db.kv(`${MERGE_WAKE}${r.id}`, '1'); continue; }
+      if (!hub?.prStates) continue;
+      const key = hub.slug ?? '';
+      if (!groups.has(key)) groups.set(key, { hub, runs: [] });
+      groups.get(key).runs.push({ r, n: held.output.said.pr });
+    }
+    for (const [key, { hub, runs }] of groups) {
+      if (db.now() - (lookedAt.get(key) ?? -Infinity) < MERGE_LOOK_MS) continue;
+      lookedAt.set(key, db.now());
+      let list; try { list = await bound(hub.prStates()); } catch (e) { log(`merge look of ${key || 'a repository'} not read: ${e.message ?? e}`); continue; }
+      const sigs = new Map((list ?? []).map(p => [p.number, p.signature]));
+      for (const { r, n } of runs) {
+        const sig = sigs.get(n), prev = db.kv(`${MERGE_SIG}${r.id}`);
+        if (sig === undefined) { db.kv(`${MERGE_WAKE}${r.id}`, '1'); continue; } // not in the answer: the wait itself reads it
+        if (prev === null) db.kv(`${MERGE_SIG}${r.id}`, sig);
+        else if (prev !== sig) { db.kv(`${MERGE_SIG}${r.id}`, sig); db.kv(`${MERGE_WAKE}${r.id}`, '1'); }
+      }
+    }
   }
   // Has what a held step waits for come? A question wait ends at its answer, or at the engine's decision (src/questions.mjs,
   // settleChoice); one without `answer` also when it closes (the same fault's question on another ticket). A failure's own question
@@ -1383,7 +1417,7 @@ export function createController(db, cfg) {
     if (u?.kind === 'question') return db.entries(u.ticket, 'answer').some(a => a.round === u.round) || db.entrySeq(`decided:${u.ticket}:${u.round}`) > 0
       || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);
     if (u?.kind === 'ticket') { const t = db.ticket(u.ticket); return !t || t.stage === 'done' || t.stage === 'stopped'; }
-    if (u?.kind === 'event') return (u.events.length > 0 && db.eventSeen(r.ticket, held.at, u.events)) || (u.events.includes('pr.merged') && db.mergedBeside(r.ticket, held.at))
+    if (u?.kind === 'event') return (u.events.length > 0 && db.eventSeen(r.ticket, held.at, u.events)) || (mergeLooked(held) ? db.kv(`${MERGE_WAKE}${r.id}`) !== null : u.events.includes('pr.merged') && db.mergedBeside(r.ticket, held.at))
       || db.entries(r.ticket, 'answer').some(a => a.at >= held.at);
     return u?.kind !== 'time'; // no way out named: the writer refuses it (src/db.mjs setStep)
   }
