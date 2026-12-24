@@ -123,3 +123,36 @@ export async function resumeFolder({ db, run, ticket, folder, saved = newestSave
   db.addEntry(entry);
   return { handover, entry, restored };
 }
+
+// ---- The agent session of a cut-off step ----
+// Every agent call writes a `session:<run>:<step>:<n>` entry when its first (init) line arrives: the session id, the machine, the account and
+// the folder it runs in. A session that is killed leaves no result line, so this entry is the only record of its id.
+export function recordSession(db, { ticket, run, step, sessionId, machine, account = null, folder = null }) {
+  const mine = db.entries(ticket, 'session').filter(e => e.body.run === run && e.body.step === step);
+  if (mine.at(-1)?.body.sessionId === sessionId) return null; // a send-back resumes the same session: it is on record
+  const entry = { ticket, kind: 'session', key: `session:${run}:${step}:${mine.length + 1}`, body: { run, step, sessionId, machine, account, folder } };
+  db.addEntry(entry);
+  return entry;
+}
+
+// A session ended when the step got an answer from it (its proof entry, written by the runner) or a fatal stop of the session itself. A
+// passing fault (a rate limit, an outage, a lost login) leaves it cut off.
+const ended = p => !p.isError || /^error_/.test(p.subtype ?? '');
+
+// The newest cut-off session of this step on this machine: one of this run (a restart inside the run) or of the run the saved entry names
+// (a new run). A step that ended with an answer or a fatal fault is not continued. Returns the session entry's body, or null.
+export function cutSession(db, { ticket, step, run, machine, saved = null }) {
+  const proofs = new Map(db.entries(ticket, 'proof').filter(e => e.body?.sessionId).map(e => [e.body.sessionId, e.body]));
+  return db.entries(ticket, 'session').filter(e => e.body.step === step && e.body.machine === machine && (e.body.run === run || (saved && e.body.run === saved.run))
+    && !(proofs.has(e.body.sessionId) && ended(proofs.get(e.body.sessionId)))).at(-1)?.body ?? null;
+}
+
+// The `resumed` entry of this run that holds the start: its body is changed in place (`how: session`, or why the session was not continued).
+export function patchResumed(db, key, patch) {
+  const row = db.raw.prepare('SELECT body FROM entries WHERE key=?').get(key);
+  if (!row) return;
+  db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify({ ...JSON.parse(row.body), ...patch }), key);
+}
+
+// The newest `resumed` entry of a run: { key, body } or null.
+export const newestResumed = (db, ticket, run) => db.entries(ticket, 'resumed').filter(e => e.body.run === run).at(-1) ?? null;

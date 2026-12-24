@@ -87,7 +87,7 @@ function fake({ refuseLent = false } = {}) {
     const path = url.replace('https://api.github.com/', ''), token = headers.authorization.slice(7);
     seen.push(`${token} ${path}`);
     const ok = body => new Response(JSON.stringify(body), { status: 200 });
-    if (path.startsWith('repos/o/bad/') || (refuseLent && token === 'lent')) return new Response('{}', { status: 403 });
+    if ((path === 'repos/o/bad' || path.startsWith('repos/o/bad/')) || (refuseLent && token === 'lent')) return new Response('{}', { status: 403 });
     if (path.includes('/actions/variables/')) return ok({});
     return ok({ workflow_runs: [] });
   };

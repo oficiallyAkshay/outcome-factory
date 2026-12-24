@@ -825,6 +825,17 @@ with no `adapters.agent.remoteSlots` in the config, or a total the lanes' own sl
 the machine total), answer 409 with the reason. The placing rule and `GET /api/cells` take the counts at once, with no restart. A
 lower remote count stops no run on the other machine: no new run goes there until fewer run than the count.
 
+Every slot count is written through one function and kept in one table on the board, `slot_counts`: one row for each change, with
+the time, the name (`total`, `other-mac`, `railway`), the old value, the new value and the source (`app or API`, `command` or
+`first start`). The old value of a row is the new value of the row before it, and the newest row of a name is the count in force. A
+write of the value already in force adds no row. `total` is 1 to 1000, `other-mac` is 0 to `total` and `railway` is 0 to
+`burst.maxCells`; a refused write changes nothing and names the fault. `PUT /api/config/slots`, `PUT /api/cells/limits` (its
+`remote` is `other-mac` and its `burst` is `railway`; `null` goes back to the value in the settings file and records that change) and
+`outcome-factory slots set <name> <n>` all call it, and it writes the settings file too, so the file shows the same numbers. The
+engine reads the counts from the table. A hand edit of a count in the file changes nothing and is never recorded: one alarm names
+both numbers and the command to run. The engine Mac count is `total` less `other-mac`. `GET /api/config/slots` answers
+`{ used, changes }`: the counts the engine uses and every row, oldest first.
+
 `GET /api/config/models` answers `{ "models" }`: the model of each kind of job. `PUT /api/config/models` with
 `{ "build": "sonnet", "review": "opus" }` changes the ones it names and answers the same shape. The jobs are `build` (every ticket
 step), `review` (the outcome review, before the model its runbook names), `check` and `judge` (the proof check), `plan` and

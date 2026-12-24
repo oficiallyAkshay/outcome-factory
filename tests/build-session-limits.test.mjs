@@ -63,12 +63,11 @@ test('the same calls from the app are accepted, and each change shows who made i
     const saved = JSON.parse(readFileSync(s.file, 'utf8'));
     assert.equal(saved.adapters.agent.remoteSlots.slots, 0);
     assert.equal(saved.lanes[0].slots, 0);
-    assert.equal(s.db.kv(`${LIMIT}remote`), '0');
+    assert.equal(s.db.slotCount('other-mac'), 0);
     const shown = (await (await fetch(`${s.base}/api/config`)).json()).runnerChanges;
-    assert.deepEqual(shown.map(c => [c.what, c.by, c.refused ?? false]), [['remoteSlots', 'the API', false], ['remote cell limit', 'the API', false]]);
-    assert.equal(shown[0].from.slots, 2);
-    assert.equal(shown[0].to.slots, 0);
-    assert.deepEqual([shown[1].from, shown[1].to], [null, 0]);
+    assert.deepEqual(shown.map(c => [c.what, c.by, c.refused ?? false]), [['remote cell limit', 'the API', false]]); // one count, one change
+    assert.equal(shown[0].from, 2);
+    assert.equal(shown[0].to, 0);
   } finally { s.srv.close(); }
 });
 

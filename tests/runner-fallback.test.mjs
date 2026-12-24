@@ -216,3 +216,18 @@ test('alarms check runner: the count of unread repositories, a standing alarm an
   standing.count = 0;
   assert.equal(unreadRunnerCount(d, {}, now), 1);
 });
+
+test('a repository the sign-in cannot write to is not read for a variable, and counts as read', async () => {
+  const calls = [], kv = new Map();
+  const fetch = async (url, { method }) => {
+    const path = url.replace('https://api.github.com/', '');
+    calls.push(`${method} ${path}`);
+    if (path === 'repos/o/x') return new Response(JSON.stringify({ permissions: { push: false, admin: false } }), { status: 200 });
+    return new Response('{}', { status: 403 });
+  };
+  const store = { alarm() {}, kv: (k, v) => v === undefined ? kv.get(k) ?? null : kv.set(k, v), kvKeys: () => [], kvDelete: () => false, clearAlarm() {} };
+  const w = runnerFallback(store, { repos: () => ({ x: { github: 'o/x' } }), fetch, token: async () => 't', now: () => 10 * MIN });
+  assert.equal(await w.pass(), 0);
+  assert.deepEqual(calls, ['GET repos/o/x']);
+  assert.equal(kv.get('runner-read:o/x'), 10 * MIN);
+});

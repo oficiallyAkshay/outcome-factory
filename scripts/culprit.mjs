@@ -157,8 +157,8 @@ const commands = {
       run: (cmd, args, env) => new Promise((ok) => {
         const chunks = [];
         const c = execFile(cmd, args, { env: { ...process.env, ...env }, maxBuffer: 256 * 1024 * 1024 }, () => {});
-        c.stdout.on('data', (d) => { process.stdout.write(d); chunks.push(d); });
-        c.stderr.on('data', (d) => { process.stderr.write(d); chunks.push(d); });
+        c.stdout.on('data', (d) => { process.stdout.write(d); chunks.push(Buffer.from(d)); }); // data is a string unless encoding is unset: Buffer.from takes both
+        c.stderr.on('data', (d) => { process.stderr.write(d); chunks.push(Buffer.from(d)); });
         c.on('close', (code) => ok({ code: code ?? 1, out: Buffer.concat(chunks).toString('utf8') }));
       }),
     };

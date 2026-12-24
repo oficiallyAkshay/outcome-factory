@@ -406,7 +406,7 @@ export function builtins(adapters, rules = {}) {
           db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text, cause: 'behind-base' });
           // One typed record for the run and step; the pull request goes on, so no step breaks and no fix is filed here.
           const sid = ctx.key?.slice(run.length + 1) || 'merge';
-          recordFault(db, { code: 'behind-base', ticket: ticket.id, run, sid, e: Object.assign(new Error(text), { faultCause: 'behind-base' }), key: `fault:${run}:${sid}:behind`, source: 'behind-base' });
+          recordFault(db, { code: 'behind-base', ticket: ticket.id, run, sid, e: Object.assign(new Error(text), { faultCause: 'behind-base', notThrown: true }), key: `fault:${run}:${sid}:behind`, source: 'behind-base' });
         }
         await hub(ticket, run).updateBranch?.(n);
         ctx.said.on = 'checks'; // the update starts the checks again
@@ -682,7 +682,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       // open outcome above. None: the picks are marked refused with the reason on the holder and the audit, so no run tries again.
       const at = picksHolder(db, ticket.id, { parentJob: adapters.tracker?.parentJob ?? 'review' });
       if (at.refused) return refusePicks(db, adapters, ticket.id, pending, at.refused);
-      if (at.reopen) db.reopenDone(at.id, adapters.tracker?.name);
+      if (at.reopen) db.reopenDone(at.id, adapters.tracker?.name, { by: 'engine' });
       // Moved up: the lines the picks name are the holder's, so they serve the fix line of the outcome that takes them.
       const picksAt = at.moved ? pending.map(({ line: _l, ...p }) => ({ ...p, findings: p.findings.map(({ line: _f, ...f }) => f) })) : pending;
       const line = at.moved ? await fixLineOf(db, adapters, at.id) : target.line ?? (pending.length ? await fixLineOf(db, adapters, ticket.id) : null);
