@@ -415,12 +415,16 @@ test('a wait for time whose reason names the owner is sent back once, then opens
 test('a merged ticket whose looks only wait for time on a line with a proof ends done, with no further look', async () => {
   const s = shipping([wait(hours()), wait(hours()), wait(hours())], { proof: true }), { db } = s;
   const first = await s.go();
-  assert.equal(first.state, 'waiting', 'the first wait stands once sent back: the change is merged, then it looks');
+  assert.equal(first.state, 'done', 'the merge ends it done, with no look set');
   assert.ok(s.prs[0].merged);
-  s.add(2 * 3600_000);
-  const end = await s.go();
-  assert.equal(end.state, 'done', 'the look after the merge ends done');
   assert.equal(s.prs.length, 1);
+});
+
+test('a merged time-only wait on a line with no proof still waits for its look', async () => {
+  const s = shipping([wait(hours())]);
+  const res = await s.go();
+  assert.equal(res.state, 'waiting');
+  assert.ok(s.prs[0].merged);
 });
 
 test('a merged ticket that names only a running part on a line with a proof ends done at the merge', async () => {
