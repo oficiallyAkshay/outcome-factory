@@ -1,3 +1,4 @@
+import { isServerFault } from './error-kind.mjs';
 // Root commits: a branch whose history starts anywhere the remote main's history does not start is old history (the repository was made
 // again from one clean commit; a clone made earlier still holds branches of the old one). Nothing of it is pushed. The check reads the
 // roots of the remote's main fresh, and fails closed: a main that cannot be read stops the push.
@@ -14,6 +15,13 @@ export async function rootsOf(git, ref) {
   return new Set(out);
 }
 
+// The error of a push that could not read the remote main. A network outage (the host does not resolve, the connection drops) is a
+// short fault the step waits out and tries again; any other failure to read it is a refusal that names the cause.
+export function mainUnread(branch, e) {
+  const why = `push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`;
+  return isServerFault(e) ? Object.assign(new Error(why), { kind: 'transient' }) : Object.assign(new Error(why), { kind: 'refused', faultCause: 'remote-main-unread' });
+}
+
 // The roots of `ref` that `main` does not have. A ref or main that cannot be read throws: the caller never pushes on a failed read.
 export async function foreignRoots(git, ref, main) {
   const [mine, theirs] = await Promise.all([rootsOf(git, ref), rootsOf(git, main)]);
@@ -27,7 +35,7 @@ export async function checkRoots(git, { branch, commit, main, own }) {
   if (ownRoot(branch, own)) return;
   let extra;
   try { extra = await foreignRoots(git, commit, main); }
-  catch (e) { throw Object.assign(new Error(`push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`), { kind: 'refused', faultCause: 'remote-main-unread' }); }
+  catch (e) { throw mainUnread(branch, e); }
   if (extra.length) throw Object.assign(new Error(`push of ${branch} refused: its history starts at ${extra.slice(0, 3).map(r => r.slice(0, 12)).join(', ')}, where ${short(main)} of the remote does not start (old history), so nothing was pushed; start again from the remote main`), { kind: 'refused', oldHistory: true });
 }
 
