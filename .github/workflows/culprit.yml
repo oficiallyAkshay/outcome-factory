@@ -33,8 +33,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
+  # A plan with no checks is a stale one: a newer commit of main passed, so the red is repaired. Then no job after it runs.
   again:
     needs: plan
+    if: needs.plan.outputs.again != '[]'
     strategy:
       fail-fast: false
       matrix:

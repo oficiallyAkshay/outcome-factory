@@ -1065,3 +1065,22 @@ test('a failed aggregate beside cancelled jobs that are not required checks name
   assert.deepEqual(checks.cancelled, ['https://x/runs/1']);
   assert.deepEqual(checks.failing, ['gate']);
 });
+
+// A red main merges nothing: a pull request that waits for main gets no update push (each one starts a macOS job), and the repair does.
+test('with main red, a waiting pull request that is behind gets no update push, and the repair gets one', async () => {
+  const seen = [];
+  const hub = fakeHub({ slug: 'o/r', pr: async () => view({ behind: true }), updateBranch: async n => seen.push(n) });
+  const w = builtins({ github: hub }).waits['github.pr.merged'];
+  const c = ctx();
+  c.db.kv('mainred:o/r', JSON.stringify({ red: true, since: 1000 }));
+  assert.equal(await w(c), false);
+  assert.deepEqual(seen, [], 'no update while main is red');
+  assert.match(c.said?.why ?? '', /main is red/);
+  const repair = ctx({ ticket: { id: 'T-2', title: 'Repair', roles: ['main-repair'] } });
+  repair.db.kv('mainred:o/r', JSON.stringify({ red: true, since: 1000 }));
+  assert.equal(await w(repair), false);
+  assert.deepEqual(seen, [9], 'the repair is brought up to date');
+  const green = ctx();
+  assert.equal(await w(green), false);
+  assert.deepEqual(seen, [9, 9], 'main not red: updated as before');
+});

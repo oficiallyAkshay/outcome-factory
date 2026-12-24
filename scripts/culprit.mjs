@@ -78,6 +78,13 @@ export function pickRange(commits, passed, look = LOOK_BACK) {
   throw new Error(`no commit that passed the gate in the last ${look} before ${commits[0]}`);
 }
 
+// The newest commit of main that passed the gate after the failed one, or null. `main` is the commits of main, newest first; a newer green
+// commit means the red is repaired (or was never main's own), so a culprit run for the failed commit has nothing left to name.
+export function newerGreen(main, failed, passed) {
+  const at = main.indexOf(failed), set = new Set(passed);
+  return at <= 0 ? null : main.slice(0, at).find((sha) => set.has(sha)) ?? null;
+}
+
 export const label = (c) => [c.job, c.os, `node ${c.node}`, c.job === 'pack' ? (c.step === 'leak' ? 'leak scan' : 'npm pack') : c.tests.join('; ') || `shard ${c.shard}`].join(', ');
 
 // Every entry of the range matrix: each commit with each check that failed again.
@@ -121,6 +128,14 @@ const commands = {
   // plan: the failed checks and the commits between the last pass and the failed commit. Env: FAILED_SHA, RUN_ID.
   async plan() {
     const repo = process.env.GITHUB_REPOSITORY, failed = process.env.FAILED_SHA;
+    const passedNow = JSON.parse(await gh('api', `repos/${repo}/actions/workflows/gate.yml/runs?branch=main&event=push&status=success&per_page=100`, '--jq', '[.workflow_runs[].head_sha]'));
+    const mainNow = JSON.parse(await gh('api', `repos/${repo}/commits?sha=main&per_page=${LOOK_BACK}`, '--jq', '[.[].sha]'));
+    const green = newerGreen(mainNow, failed, passedNow);
+    if (green) { // stale: no job after plan runs, as each waits for a result of `again`
+      console.log(`the red of ${failed} is repaired on main: ${green} passed the gate after it`);
+      out('checks', []); out('order', []); out('again', []);
+      return;
+    }
     const jobs = JSON.parse(await gh('api', `repos/${repo}/actions/runs/${process.env.RUN_ID}/jobs?per_page=100`, '--jq', '.jobs'));
     const { checks, unrunnable } = await parseFailed(jobs, (id) => gh('api', `repos/${repo}/actions/jobs/${id}/logs`).catch(() => ''));
     if (unrunnable.length) throw new Error(`a failure that cannot be run again: ${unrunnable.join(', ')}`);

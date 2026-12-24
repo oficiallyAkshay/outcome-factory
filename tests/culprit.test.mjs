@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseFailed, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, label } from '../scripts/culprit.mjs';
+import { parseFailed, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, label, newerGreen } from '../scripts/culprit.mjs';
 
 const workflow = readFileSync(fileURLToPath(new URL('../.github/workflows/culprit.yml', import.meta.url)), 'utf8');
 
@@ -143,4 +143,14 @@ test('the workflow runs after the gate on main, names the failed commit and has 
   assert.match(workflow, /max-parallel: 2/);
   assert.match(workflow, /OF_LEAK_WORDS: \$\{\{ secrets\.OF_LEAK_WORDS \}\}/);
   assert.match(workflow, /contents: read\n  actions: read\n  checks: read\n  pull-requests: read/);
+});
+
+test('a culprit run stops when a newer commit of main passed the gate, and runs when none did', () => {
+  const main = ['E', 'D', 'C', 'B', 'A'];
+  assert.equal(newerGreen(main, 'C', ['A', 'D']), 'D', 'the repair on main is a newer green commit');
+  assert.equal(newerGreen(main, 'C', ['A', 'B']), null, 'older passes say nothing');
+  assert.equal(newerGreen(main, 'E', ['D']), null, 'the failed commit is the newest');
+  assert.equal(newerGreen(main, 'Z', ['E']), null, 'a commit outside the list is not judged');
+  assert.match(workflow, /again:\n    needs: plan\n    if: needs\.plan\.outputs\.again != '\[\]'/, 'no job runs after a stale plan');
+  assert.match(workflow, /decide:\n    needs: \[plan, again\]/, 'decide waits for again, so it is skipped with it');
 });
