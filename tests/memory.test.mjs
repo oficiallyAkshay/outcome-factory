@@ -9,20 +9,20 @@ const PS = `
   110     1 102400 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
   111     1  10240 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU
   120     1  99999 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
-  200   100 307200 /usr/local/bin/node /Users/x/Library/Application Support/Outcome Factory/engine/current/bin/of.mjs serve
+  200   100 307200 /usr/local/bin/node /opt/x/Library/Application Support/Outcome Factory/engine/current/bin/of.mjs serve
   201   200   2048 git fetch origin
   300   200  51200 /usr/local/bin/node --disable-warning=ExperimentalWarning /x/src/job-process.mjs --db /x/of.db --run A-1#5 --engine /x/engine.mjs
   301   300  30720 /usr/local/bin/node -e const job = Number(process.argv[1]);\\012const groups = new Set(); 300
-  302   300 256000 /Users/x/.local/bin/claude -p --output-format stream-json --verbose
-  303   302  20480 /Users/x/.local/bin/uv tool uvx workspace-mcp --single-user
-  304   303  40960 /Users/x/.cache/uv/python3 -m workspace_mcp
+  302   300 256000 /opt/x/.local/bin/claude -p --output-format stream-json --verbose
+  303   302  20480 /opt/x/.local/bin/uv tool uvx workspace-mcp --single-user
+  304   303  40960 /opt/x/.cache/uv/python3 -m workspace_mcp
   305   302   1024 /bin/zsh -c source snapshot.sh && npm test
   306   305 409600 /usr/local/bin/node --test tests/a.test.mjs
   307   302  10240 /usr/local/bin/node /x/mcp/server.mjs --stdio
   400   200  40960 /usr/local/bin/node --disable-warning=ExperimentalWarning /x/src/job-process.mjs --db /x/of.db --run B-2#6 --engine /x/engine.mjs
   401   400   4096 gh pr view 12
   500     1 30720 /usr/local/bin/node -e const job = Number(process.argv[1]);\\012const groups = new Set(); 400
-  900     1 512000 /Users/x/Library/Application Support/Claude/claude-code/claude.app/Contents/MacOS/claude --output-format stream-json
+  900     1 512000 /opt/x/Library/Application Support/Claude/claude-code/claude.app/Contents/MacOS/claude --output-format stream-json
 `;
 
 const XPC = `
@@ -66,7 +66,7 @@ test('memory groups a fake process list by part: serve, app window, web view, an
 });
 
 test('memory names a process by the script or package its runtime runs', () => {
-  assert.equal(nameOf('/Users/x/.local/bin/uv tool uvx workspace-mcp --single-user'), 'workspace-mcp');
+  assert.equal(nameOf('/opt/x/.local/bin/uv tool uvx workspace-mcp --single-user'), 'workspace-mcp');
   assert.equal(nameOf('/usr/local/bin/node /x/mcp/server.mjs --stdio'), 'server');
   assert.equal(nameOf('npx -y @scope/some-mcp'), 'some-mcp');
   assert.equal(nameOf('/bin/zsh -c ls'), 'command');

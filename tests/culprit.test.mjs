@@ -104,7 +104,7 @@ test('the failed legs and the pack steps that can run again become checks', asyn
     { id: 8, name: 'test (ubuntu-latest, 24, 2/5)', conclusion: 'success' },
     { id: 9, name: 'pack', conclusion: 'failure', steps: [{ name: 'Run node scripts/leak-scan.mjs', conclusion: 'failure' }] },
   ];
-  const log = 'x\n✖ parses a row (3ms)\n  test at file:///home/runner/work/r/r/tests/b.test.mjs:10:3\n';
+  const log = 'x\n✖ parses a row (3ms)\n  test at file:///srv/work/r/r/tests/b.test.mjs:10:3\n';
   const r = await parseFailed(jobs, async (id) => (id === 7 ? log : ''));
   assert.deepEqual(r.unrunnable, []);
   assert.deepEqual(r.checks[0], { job: 'test', os: 'ubuntu-latest', node: 22, shard: '2/5', tests: ['parses a row'], files: ['tests/b.test.mjs'] });

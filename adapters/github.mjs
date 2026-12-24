@@ -1059,6 +1059,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
           missing = expected.some(f => !runs.has(f)) && Date.now() - started < MISSING_RUN_MS;
         } else missing = state === 'none';
       }
+      // A check the host does not require, finished red (not cancelled), holds the merge for good: the wait sends the build back to fix it (OSS-5099).
+      const redNames = summarizeChecks(await gated(rollup, p?.baseRefName, true)).failing.filter(n => names.length && !names.includes(n) && rollup.some(c => (c.name ?? c.context) === n && String(c.conclusion ?? c.state).toLowerCase() !== 'cancelled'));
+      if (!waiting && !missing && !unreported && state === 'fail' && redNames.length)
+        refuse(`the checks of ${ours} are fail`, { kind: 'transient', notGreen: true, failing: redNames, head: ours });
       if (waiting || missing || runRed || unreported || (state === 'none' ? names.length > 0 : state !== 'pass'))
         refuse(`the checks of ${ours} ${state === 'none' || missing || unreported ? `have not reported yet${unreported ? ` (required: ${unreportedNames.join(', ')})` : ''}` : waiting ? 'still run' : `are ${runRed && state === 'pass' ? 'failing' : state}`}`, { kind: 'transient', notGreen: true });
       // A squash commit is the title and number only: GitHub's default message adds the pull request text and every
@@ -1140,6 +1144,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         try { return await this.merge(number, { method: m, repair }); }
         catch (e) {
           last = e;
+          if (e.notGreen && e.failing?.length) throw Object.assign(new Error(`checks failed on pull request ${number}: ${e.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: number, head: e.head, failing: e.failing, failedTests: [], failedLog: '' });
           if (e.notGreen) return e.message;
           if (e.noRebase) return this.squashOrBack(number, e, tried);
           if (isRateFault(e) || !NOT_ALLOWED.test(String(e.message))) throw e;

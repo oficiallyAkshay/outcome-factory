@@ -609,6 +609,8 @@ const clockOf = ms => new Date(ms).toISOString().slice(11, 16) + ' UTC';
 // The time a run first found no free slot is kept with it (`slotwait:<run>`), so an engine restart keeps its place in line. A new run
 // of a withdrawn ticket has a new id and starts its own wait.
 export const SLOT_WAIT = 'slotwait:';
+// A run placed on the other machine that finds it held for load and no place here: the hold's reason, kept for the board (src/controller.mjs placedBack).
+export const FAR_HELD = 'farheld:';
 export const markSlotWait = (db, id) => { if (db.kv(`${SLOT_WAIT}${id}`) === null) db.kv(`${SLOT_WAIT}${id}`, db.now()); };
 const waitedSince = (db, r) => { const v = db.kv(`${SLOT_WAIT}${r.id}`); return v === null ? Infinity : Number(v); };
 
@@ -630,6 +632,7 @@ function slotPlace(db, r) {
 }
 
 function slotWhy(db, r, t) {
+  if (db.kv(`${FAR_HELD}${r.id}`) === 'load' && db.kv(`${PLACE}${r.id}`) === 'remote') return 'waits for the other machine: it is held for load, so no new run goes there, and no slot is free here or on Railway';
   const rewrite = db.kv(`${PLACE}${r.id}`) === STAYS || rewriteDue(db, t.id);
   const here = db.kv(`${HERE}${t.id}`);
   const why = rewrite ? 'its branch is rewritten, and the other machine cannot push that' : here ? `the other machine could not run its step: ${here}` : null;

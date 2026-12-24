@@ -73,8 +73,6 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      # CI runs the general rules only (key shapes, addresses). The private words are checked before the push, by the guard on each machine.
-      - run: node scripts/leak-scan.mjs
       - run: npm pack --dry-run
       # Spillproof, the leak guard of every public repository: one step in this required job, never a job of its own. It screens
       # only the commits a pull request or push adds, by its general rules, and takes no private list, hash or secret.
