@@ -39,7 +39,7 @@ export async function standIn() {
         return send({ data: { deployments: { edges: x?.url ? [{ node: { id: `dep-${v.id}`, status: x.status, staticUrl: x.url } }] : [] } } });
       }
       if (op === 'cellBuildLog') return send({ data: { buildLogs: s.logs ?? [] } });
-      if (op === 'cellStop') { if (v.id === 'svc-template') s.templateGone = true; if (!s.keep && !s.stuck.has(v.id)) s.services.delete(v.id); return send({ data: { serviceDelete: true } }); }
+      if (op === 'cellStop') { s.onStop?.(v.id); if (v.id === 'svc-template') s.templateGone = true; if (!s.keep && !s.stuck.has(v.id)) s.services.delete(v.id); return send({ data: { serviceDelete: true } }); }
       if (op === 'cellList') {
         for (const p of s.pending) if (p.after-- <= 0) s.services.set(p.id, { status: s.failed ? 'FAILED' : s.slow ? 'DEPLOYING' : 'SUCCESS', url: null, n: p.n });
         s.pending = s.pending.filter(p => !s.services.has(p.id));
