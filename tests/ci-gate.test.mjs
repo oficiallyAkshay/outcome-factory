@@ -48,7 +48,7 @@ test('ci-gate: no other workflow names a job gate, so only gate.yml can report t
 
 test('ci-gate: every gate.yml job has a timeout and the token is read-only', () => {
   assert.match(gate, /^permissions:\s*\{\s*contents: read\s*\}/m);
-  for (const j of jobsOf(gate)) assert.match(block(gate, j), /timeout-minutes: \d+/, `${j} has no timeout`);
+  for (const j of jobsOf(gate)) assert.match(block(gate, j), /timeout-minutes: (?:\d+|\$\{\{ matrix\.limit \|\| \d+ \}\})/, `${j} has no timeout`);
 });
 
 // The test legs come from scripts/gate-legs.mjs: the scope job prints them and the test job's matrix reads them.
