@@ -122,6 +122,7 @@ test('a fix round that rewrites the note reaches the open pull request, so its g
   const hub = { ...github({ repo: 'o/r', run: gh, guard: rateGuard() }),
     pr: async () => ({ state: gate().length ? 'open' : 'merged', conflicting: false, behind: false, head: `h${pr.edits}`,
       checks: { failing: gate().length ? ['gate'] : [], pending: [], cancelled: [] } }),
+    rerunFailed: undefined, // these tests are about the fix round's body: the first-failure rerun has its own test
     checks: async () => ({}), failedTests: async () => [], failedLog: async () => `== gate\nThe note breaks the plain-writing guide. ${gate().join(' ')}` };
   const { code, waits } = builtins({ github: hub });
   const live = { status: 'done', result: 'built', prKind: 'feature', title: 'See what your stream holds up', picture: '.github/notes/stream-blocks-out.svg',
@@ -175,6 +176,7 @@ test('a fix round that writes a note the gate refuses goes back to the build bef
       const red = !conflicting && !!gate();
       return { state: conflicting || red ? 'open' : 'merged', conflicting, behind: false, head: `h${round}`, checks: { failing: red ? ['gate'] : [], pending: [], cancelled: [] } };
     },
+    rerunFailed: undefined, // these tests are about the fix round's body: the first-failure rerun has its own test
     checks: async () => ({}), failedTests: async () => [], failedLog: async () => `== gate\n${gate()}` };
   const { code, waits } = builtins({ github: hub });
   const base = { status: 'done', prKind: 'feature', title: 'See what a stream holds up', picture: '.github/notes/stream-blocks-out.svg' };
@@ -237,6 +239,7 @@ test('a late round that leaves the walkthrough out of its note keeps the steps t
       const red = !conflicting && !!gate();
       return { state: conflicting || red ? 'open' : 'merged', conflicting, behind: false, head: `h${round}`, checks: { failing: red ? ['gate'] : [], pending: [], cancelled: [] } };
     },
+    rerunFailed: undefined, // these tests are about the fix round's body: the first-failure rerun has its own test
     checks: async () => ({}), failedTests: async () => [], failedLog: async () => `== gate\n${gate()}` };
   const { code, waits } = builtins({ github: hub });
   // The conflict round's fields, as the run record holds them: no "steps".
@@ -387,6 +390,7 @@ test('a build that names no kind opens its pull request as a fix, so the kind ch
   const red = () => !KINDS.includes(kindOf(pr.body));
   const hub = { ...github({ repo: 'o/r', run: gh, guard: rateGuard() }),
     pr: async () => ({ state: red() ? 'open' : 'merged', conflicting: false, behind: false, head: 'h1', checks: { failing: red() ? ['kind', 'gate'] : [], pending: [], cancelled: [] } }),
+    rerunFailed: undefined, // these tests are about the fix round's body: the first-failure rerun has its own test
     checks: async () => ({}), failedTests: async () => [], failedLog: async () => '== kind\nThis pull request names no kind.' };
   const { code, waits } = builtins({ github: hub });
   // The results as the run record holds them: done, a short result, and no kind.
@@ -447,4 +451,24 @@ test('a job stopped at its time limit has no log: its annotation and a hang hint
   // An annotation that cannot be read, or that names no time limit, leaves the log empty as before.
   assert.equal(await mk(() => { throw new Error('no notes'); }).failedLog(3), '');
   assert.equal(await mk(() => JSON.stringify([{ message: 'Process completed with exit code 1.' }])).failedLog(3), '');
+});
+
+// Replay of a live run (a build whose gate failed on a timing-sensitive test that main had already fixed): the checks failed on the
+// first head, no fix round had touched it, and the same head passed when its failed jobs ran again. The engine now runs them once
+// before the first fix round, so the run ends with no fault, no fix ticket and no question.
+test('a gate that fails once on a head no fix round touched passes on the rerun: no fix round, no fault, no question', async () => {
+  const { db, run } = board();
+  let prompts = 0, reruns = 0, red = true;
+  const engine = { runbooks: { build }, rules,
+    waits: { merged: () => { if (red) throw Object.assign(new Error('checks failed on pull request 861: gate'), { checksFailed: true, kind: 'checks-failed', pr: 861, head: 'h1', failedTests: [], failedLog: '' }); return true; } },
+    adapters: { tracker: local({ db }), github: { rerunFailed: async () => { reruns++; red = false; } }, agent: { run: async () => { prompts++; return { status: 'done', result: 'ok' }; } } } };
+  let res = await executeRun(db, run, engine);
+  assert.equal(res.state, 'waiting', 'the failed jobs run again');
+  assert.equal(reruns, 1);
+  assert.ok(db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }));
+  res = await executeRun(db, run, engine);
+  assert.equal(res.state, 'done');
+  assert.equal(prompts, 1, 'only the build: no fix round');
+  assert.equal(db.entries('S-1', 'question').length, 0, 'no question');
+  assert.equal(db.tickets().filter(t => /^Fix the engine fault/.test(t.title)).length, 0, 'no fix ticket');
 });
