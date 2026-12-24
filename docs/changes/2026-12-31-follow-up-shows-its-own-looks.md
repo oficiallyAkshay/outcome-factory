@@ -1,0 +1,1 @@
+A question that asks the owner to pick a look goes back to the run when its choices have no pictures. A follow-up shows its own pictures first and puts earlier pictures after them, captioned as from the earlier round. An answer the engine wrote is no longer shown as the owner's last words.

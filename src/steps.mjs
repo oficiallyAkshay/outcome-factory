@@ -4,7 +4,7 @@ import { oldHistoryLine } from './roots.mjs';
 import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { takenOut, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
+import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
 import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { recordFault } from './fault-record.mjs';
@@ -29,6 +29,7 @@ import { ringOf } from './ring.mjs';
 import { isRepair, redWhy } from './main-red.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf, rootOf } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
+import { recordPull } from './pull-record.mjs';
 import { finishedLines } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
@@ -146,7 +147,8 @@ export function builtins(adapters, rules = {}) {
     // The same holds when the agent itself says it changed nothing after the lines were taken out: that check comes first.
     'github.push': async ({ db, run, ticket, outputs, step }) => {
       const none = () => {
-        if (db && takenOut(db, ticket.id)) throw Object.assign(new Error('the change was taken out: the owner had the outbound screen take out its stopped lines, and no change is left. Main does not hold the work, so the ticket is not done.'), { kind: 'fatal', class: 'owner' });
+        const back = db && takenOutBack(db, ticket.id);
+        if (back) throw back;
         return NO_CHANGE;
       };
       if (noPr(outputs)) return none();
@@ -218,6 +220,7 @@ export function builtins(adapters, rules = {}) {
       prLimitSettle(db, run, null);
       // The run's one pull request fact: later steps and the controller read it, never an output.
       db.setPr(run, Number(/\/pull\/(\d+)/.exec(url)?.[1]));
+      recordPull(db, { ticket: ticket.id, repo: hub(ticket).slug, branch: pr.branch, number: db.pr(run) });
       if (kind) db.meta(`kind:${run}`, kind);
       return url;
     },
@@ -304,6 +307,8 @@ export function builtins(adapters, rules = {}) {
       const { state, conflicting, behind, checks, branch, head, armed: armedOn, changed } = await hub(ticket, run).pr(n);
       ctx.said = { pr: n, on: checks.pending.length ? 'checks' : 'merge' };
       if (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length)) releaseTurn(db, run, ticket);
+      // A held alarm describes a wait with nothing to fix. A closed, conflicting or failing pull request goes back to its build instead, so the alarm is out of date.
+      if (state !== 'merged' && (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length))) clearHeldAlarm(db, ticket);
       if (state === 'merged') {
         db.clearAlarm(`merge-stuck:${ticket.id}`);
         // The merge as an event on the ticket: it wakes the merge waits of the other tickets of its repository (src/controller.mjs).
@@ -426,7 +431,7 @@ export function builtins(adapters, rules = {}) {
       if (armed && !checks.pending.length && !checks.failing.length) ctx.soon = MERGE_SOON_MS;
       if (armed && !checks.pending.length && !checks.failing.length && past(`green:${run}:${head}`, MERGE_GRACE_MINUTES)) {
         try { const said = await hub(ticket, run).mergeIfReady?.(n, { repair: isRepair(ticket) }); if (said && said !== 'merged') why = said; }
-        catch (e) { if (e.kind === 'transient' || e.noRebase) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
+        catch (e) { if (e.kind === 'transient' || e.noRebase || e.checksFailed) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
       }
       // A required check that never started is named: the host only says the merge is blocked.
       if (checks.missing?.length) why = `required check never started on the head: ${checks.missing.join(', ')}`;

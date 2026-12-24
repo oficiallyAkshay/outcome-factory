@@ -1,5 +1,5 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
-import { pageOf, rangeOf, typeOfPage } from './pages.mjs';
+import { pageOf, pageUrl, rangeOf, typeOfPage } from './pages.mjs';
 import * as phone from './phone.mjs';
 import * as push from './push.mjs';
 import { ownerAlarms } from './owner-alerts.mjs';
@@ -530,6 +530,22 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       db.wake();
       json(res, 200, proofLine(params));
     } },
+    // The owner marks one line met by hand: POST { reason } stores it met as a waived line (the record a review's waiver uses: `settled`),
+    // with who, when and why. The proof, its target, hold and source stay as they were. A build session, or any `by` but the owner, is
+    // refused (403); a reason is required (400); a closed outcome or a line already met answers 409.
+    { method: 'POST', path: '/api/tickets/:id/lines/:line/met', handler: async ({ params, req, res }) => {
+      const c = await caller(req);
+      if (c) throw httpError(403, `only the owner marks a line met by hand: a build session may not (run ${c.run})`, { code: 'owner_only' });
+      const b = await body(req), { l } = lineOf(params), t = db.ticket(params.id);
+      if (b.by !== 'owner') throw httpError(403, 'only the owner marks a line met by hand: send by "owner"', { code: 'owner_only' });
+      if (typeof b.reason !== 'string' || !b.reason.trim()) throw httpError(400, 'reason is required: why the owner marks this line met', { code: 'no_reason' });
+      if (['done', 'stopped'].includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
+      if (l.state === 'met') throw httpError(409, `line ${l.line} is already met`);
+      const reason = b.reason.trim(), at = db.now();
+      db.judgeLines(params.id, 'owner', [{ line: l.line, state: 'met', value: 'waived', evidence: `Marked met by the owner on ${new Date(at).toISOString()}: ${reason}`, settled: { kind: 'waived', ticket: params.id, round: null, by: 'owner', at, reason }, at }]);
+      db.wake();
+      json(res, 200, { line: l.line, state: 'met', settled: db.lines(params.id).find(x => x.line === l.line).settled });
+    } },
     // The owner's check of one proof now (src/proof-read.mjs checkNow): 200 when code read it (its manual check-in is the last of the
     // proof view's), 202 when the line is queued for a proof check run; 409 for no proof, met, locked, held, busy, a closed outcome, or a run read while the
     // engine starts nothing (isPaused: the owner's pause, the capacity wait or the guard).
@@ -674,7 +690,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       json(res, 200, { pr: n, url: p?.url ?? null, state: p?.state ? String(p.state).toLowerCase() : null, merge: p?.mergeStateStatus ?? null, checks, ci: !checks.length ? 'none' : failed ? 'fail' : running ? 'pending' : 'pass' });
     } },
     // The questions, each with its readable wording laid over the entry (question_views): state open, answered or all.
-    { method: 'GET', path: '/api/questions', handler: ({ url, res }) => {
+    { method: 'GET', path: '/api/questions', handler: ({ url, req, res }) => {
+      const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
       const { limit, offset } = page(url, 100);
       const state = url.searchParams.get('state') ?? 'all';
       if (!['open', 'answered', 'all'].includes(state)) throw httpError(400, 'state must be open, answered or all');
@@ -685,7 +702,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         WHERE q.kind='question'${state === 'open' ? ` AND a.key IS NULL AND q.ticket IN (${openIds.map(() => '?').join(',') || "''"}) AND q.round = (SELECT max(round) FROM entries WHERE ticket=q.ticket AND kind='question')` : state === 'answered' ? ' AND a.key IS NOT NULL' : ''}${ticket ? ' AND q.ticket=?' : ''}`;
       const args = [...(state === 'open' ? openIds : []), ...(ticket ? [ticket] : [])];
       const rows = db.raw.prepare(`SELECT q.ticket, q.round, q.body, q.at, a.body abody, a.at aat ${from} ORDER BY q.at, q.rowid LIMIT ? OFFSET ?`).all(...args, limit, offset)
-        .map(r => ({ ticket: r.ticket, round: r.round, ...(b => (b.attachments ? { ...b, attachments: withReplaced(db, r.ticket, b.attachments) } : b))(JSON.parse(r.body)), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, holds: holdsOf(db, r.ticket, r.round, { live: r.abody == null }), answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
+        .map(r => ({ ticket: r.ticket, round: r.round, ...(b => { const o = b.attachments ? { ...b, attachments: withReplaced(db, r.ticket, b.attachments) } : b; return o.page?.id ? { ...o, page: { ...o.page, url: pageUrl(o.page, port) } } : o; })(JSON.parse(r.body)), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, holds: holdsOf(db, r.ticket, r.round, { live: r.abody == null }), answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
       json(res, 200, rows, { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n });
     } },
     // Write an open, unanswered question again in plain words, in place: { round, text, choices: [{ label, description? }] }, the same count
@@ -731,7 +748,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const q = db.entries(params.ticket, 'question').find(e => String(e.round) === params.round)?.body;
       if (!q?.page?.id) throw httpError(404, 'no page');
       const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
-      json(res, 200, { title: q.page.title, entry: q.page.entry, files: q.page.count, bytes: q.page.bytes, url: `http://${q.page.id}.page.localhost${port ? `:${port}` : ''}/${q.page.entry.split('/').map(encodeURIComponent).join('/')}` });
+      json(res, 200, { title: q.page.title, entry: q.page.entry, files: q.page.count, bytes: q.page.bytes, url: pageUrl(q.page, port) });
     } },
     // A preview of the question's site at its commit. POST starts it (a second start gives the running one), GET reads its state
     // (starting, ready with its address, failed with the last lines of its output), DELETE stops it and removes its worktree.

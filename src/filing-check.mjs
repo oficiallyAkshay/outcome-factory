@@ -218,3 +218,49 @@ export function looseFaults(t) {
   if (!t.job) return [{ ticket: t.id, rule: 'repo-key', text: 'the engine will not run it: is the repository in the config?' }];
   return [];
 }
+
+// A Done-when line that owes filing: it says the ticket files tickets once a ruling is in. A build that ends done on such a ticket
+// gives a filing plan or has a filing receipt (src/end-checks.mjs filingOwed); a done result that only says the tickets come later
+// leaves the goal's lines with no ticket (live, 2026-12-24: a goal waited with two lines no ticket served).
+const OWES_FILING = /\bfil(?:e|es|ed|ing)\b[^.\n]{0,80}\btickets?\b/i;
+// A line that says no ticket is filed, or that has no ruling, yes or approval in it, owes nothing (an alarm-fix ticket says "files no other ticket").
+const NOT_OWED = /\b(?:files?|filing|filed)\s+(?:no|nothing|not)\b|\bnever\s+files?\b/i;
+const AFTER_RULING = /\b(?:ruling|rules?|ruled|yes|approv\w*|answer\w*|decision|decides?|picks?)\b/i;
+export const owesFiling = ticket => doneWhenDetail(ticket?.body).some(l => { const t = `${l.text} ${l.detail ?? ''}`; return OWES_FILING.test(t) && !NOT_OWED.test(t) && AFTER_RULING.test(t); });
+
+// A line whose text says no ticket builds it is left out of the unserved list.
+const NO_TICKET = /\bno tickets? (?:builds?|serves?|is filed)\b/i;
+
+// The open goals whose lines no open or done ticket serves, each with its lines: [{ goal, lines: [{ line, text }] }]. A goal with
+// an open question (a ruling still out) is left out: it waits on the owner, not on filing. `open` tests a ticket as an open goal.
+// The live proof canary's test outcome (src/proof-canary.mjs liveGoal) is left out: its lines are read by wakes, not served by tickets,
+// and one the canary left open (a run that ended early) raised an alarm for each of its lines every pass.
+// The title is not the only mark: a tracker may keep another title (a prefix, a rename), so the lines count too: every Done-when line
+// is "The <wake> canary is read [<wake>]" (liveGoal), which no ticket of real work writes.
+const CANARY_GOAL = /^(Parent: )?proof canary \d{4}-\d\d-\d\dT\d\d:\d\d/i;
+const CANARY_LINE = /^The [a-z]+ canary is read\b/i;
+const isCanaryGoal = t => CANARY_GOAL.test(t.title ?? '') || (() => { const r = doneWhenDetail(t.body); return r.length > 0 && r.every(l => CANARY_LINE.test(l.text ?? '')); })();
+export function unservedGoals(db, { open, asked = () => false }) {
+  const out = [];
+  for (const t of db.tickets?.() ?? []) {
+    if (!open(t) || asked(t.id) || isCanaryGoal(t)) continue;
+    const rows = doneWhenDetail(t.body), lines = db.lines(t.id);
+    const missing = unservedLines(lines, db.children(t.id)).map(n => ({ line: n, text: rows[n - 1]?.text ?? '', detail: rows[n - 1]?.detail ?? '' }))
+      .filter(l => !NO_TICKET.test(`${l.text} ${l.detail}`)).map(({ line, text }) => ({ line, text }));
+    if (missing.length) out.push({ goal: t.id, lines: missing });
+  }
+  return out;
+}
+
+// One alarm for each such goal, named once with its lines; it clears when the lines are served.
+export function unservedPass(db, opts) {
+  const now = unservedGoals(db, opts), keys = new Set();
+  for (const g of now) {
+    const key = `unserved:${g.goal}`;
+    keys.add(key);
+    const text = `${g.goal}: ${g.lines.length === 1 ? 'a line has' : 'lines have'} no ticket: ${g.lines.map(l => `line ${l.line} (${l.text.slice(0, 80)})`).join('; ')}. Nothing will serve ${g.lines.length === 1 ? 'it' : 'them'} until tickets are filed.`;
+    if (db.alarms().find(a => a.key === key)?.text !== text) db.alarm({ key, ticket: g.goal, text });
+  }
+  for (const a of db.alarms()) if (a.key.startsWith('unserved:') && !keys.has(a.key)) db.clearAlarm(a.key);
+  return now;
+}

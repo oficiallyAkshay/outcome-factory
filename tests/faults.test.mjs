@@ -12,7 +12,7 @@ import { pullAndTick } from '../src/intake.mjs';
 import { THRESHOLDS, ROOT, codePlace, createFaults, crashMarker } from '../src/faults.mjs';
 
 const ID = '3f1c2a9e-6b7d-4c1e-9a2f-0e8d7c6b5a41';
-const MESSAGE = 'token leaked at /Users/someone/private notes';
+const MESSAGE = 'token leaked at /srv/someone/private notes';
 const KINDS = ALLOWLIST.events.engine_fault.fields.kind.values;
 const LANES = [{ id: 'l', catchAll: true, slots: 2 }];
 

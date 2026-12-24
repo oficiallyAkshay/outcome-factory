@@ -8,6 +8,7 @@ import { CLONOMETER_ACTION } from '../src/clonometer-check.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { logArgs, diffSplitter } from '../src/screen.mjs';
 import { foldSaved } from './agent/fold-saved.mjs';
+import { picturesCommit } from './agent/remote.mjs';
 import { write, refuseSkipped } from '../src/github-write.mjs';
 import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, NO_REBASE_TEXT } from '../src/error-kind.mjs';
 
@@ -483,6 +484,17 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   const updatedAfterRebase = async (ours, head, base = baseName) => {
     const low = await updatedFrom(ours, head, base, true);
     return !!low && low !== head && low !== ours && await rebasedFrom(ours, low, base);
+  };
+  // Whether the head of `p` is `ours` plus one pictures commit; then the branch on the remote goes back to `ours` (only while it
+  // still holds that head).
+  const picturesOnTop = async (ours, p) => {
+    const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
+    try {
+      await git('fetch', '--quiet', cfgRemote, p.headRefOid);
+      if ((await picturesCommit(a => run('git', a), cwd ?? '.', p.headRefOid))?.parent !== ours) return false;
+      await put('git.push', `restore:${p.headRefName}:${p.headRefOid}`, () => git('push', '-q', `--force-with-lease=refs/heads/${p.headRefName}:${p.headRefOid}`, cfgRemote, `${ours}:refs/heads/${p.headRefName}`));
+      return true;
+    } catch { return false; }
   };
   let methods;
   // The merge methods are read with the login: GitHub shows them only to a token that may push.
@@ -1001,6 +1013,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       let ours = String(await run('git', ['rev-parse', '--verify', `refs/heads/${p?.headRefName}`], cwd ? { cwd } : undefined).catch(() => '')).trim();
       // A pull request brought up to date (updateBranch) has GitHub's merge of the base as its head: that head is ours too.
       if (ours && p?.headRefOid && ours !== p.headRefOid && (await updatedFrom(ours, p.headRefOid, p.baseRefName) || await rebasedFrom(ours, p.headRefOid, p.baseRefName) || await updatedAfterRebase(ours, p.headRefOid, p.baseRefName))) ours = p.headRefOid;
+      // The pictures commit of a step on another machine (./agent/remote.mjs) is lifted off the branch when the engine fetches it. One
+      // still on top (that fetch came after this pull request was opened, or its push back was lost) is no foreign commit: the branch
+      // goes back to the engine's own tip, and the merge waits for the checks of that head.
+      if (ours && p?.headRefOid && ours !== p.headRefOid && await picturesOnTop(ours, p)) refuse(`its head ${p.headRefOid} held only the pictures of a step on top of the engine's push: the branch is back on ${ours}, and the merge waits for its checks`, { kind: 'transient', notGreen: true });
       if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`, { kind: 'refused', faultCause: 'head-moved' });
       // Held while the required check's newest run on the base branch failed: a merge would land on a red main. With no required
       // check named, a red test check on the base branch holds it the same way.
@@ -1043,6 +1059,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
           missing = expected.some(f => !runs.has(f)) && Date.now() - started < MISSING_RUN_MS;
         } else missing = state === 'none';
       }
+      // A check the host does not require, finished red (not cancelled), holds the merge for good: the wait sends the build back to fix it (OSS-5099).
+      const redNames = summarizeChecks(await gated(rollup, p?.baseRefName, true)).failing.filter(n => names.length && !names.includes(n) && rollup.some(c => (c.name ?? c.context) === n && String(c.conclusion ?? c.state).toLowerCase() !== 'cancelled'));
+      if (!waiting && !missing && !unreported && state === 'fail' && redNames.length)
+        refuse(`the checks of ${ours} are fail`, { kind: 'transient', notGreen: true, failing: redNames, head: ours });
       if (waiting || missing || runRed || unreported || (state === 'none' ? names.length > 0 : state !== 'pass'))
         refuse(`the checks of ${ours} ${state === 'none' || missing || unreported ? `have not reported yet${unreported ? ` (required: ${unreportedNames.join(', ')})` : ''}` : waiting ? 'still run' : `are ${runRed && state === 'pass' ? 'failing' : state}`}`, { kind: 'transient', notGreen: true });
       // A squash commit is the title and number only: GitHub's default message adds the pull request text and every
@@ -1124,6 +1144,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         try { return await this.merge(number, { method: m, repair }); }
         catch (e) {
           last = e;
+          if (e.notGreen && e.failing?.length) throw Object.assign(new Error(`checks failed on pull request ${number}: ${e.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: number, head: e.head, failing: e.failing, failedTests: [], failedLog: '' });
           if (e.notGreen) return e.message;
           if (e.noRebase) return this.squashOrBack(number, e, tried);
           if (isRateFault(e) || !NOT_ALLOWED.test(String(e.message))) throw e;
@@ -1311,7 +1332,11 @@ function classify(c) {
 // The webhook door at /hooks/github: GitHub signs the body in this header and names the event in another. A merged pull
 // request, a finished check and a published release become events, each with a stable key, so a delivery sent twice adds one event. The ticket
 // of a branch: a branch the engine named (<prefix><ticket>) is its ticket; any other branch or a title is read for an id such as ENG-12.
-export const ticketOf = (prefix = 'of/') => (branch, ...texts) => {
+// `known` is the engine's record of its own pull requests (src/pull-record.mjs): asked first, with the repository and number a caller adds as a last object.
+export const ticketOf = (prefix = 'of/', known = null) => (branch, ...rest) => {
+  const at = rest.at(-1) && typeof rest.at(-1) === 'object' ? rest.pop() : null, texts = rest;
+  const recorded = known && at ? known({ ...at, branch }) : null;
+  if (recorded) return recorded;
   if (branch?.startsWith(prefix) && branch.length > prefix.length) return branch.slice(prefix.length);
   for (const t of [branch, ...texts]) { const m = t?.match(/\b([A-Za-z][A-Za-z0-9]*-\d+)\b/); if (m) return m[1].toUpperCase(); }
   return null;
@@ -1320,15 +1345,14 @@ export const ticketOf = (prefix = 'of/') => (branch, ...texts) => {
 // The stored event of each GitHub object. The webhook door and the poll (src/github-poll.mjs) both build theirs here, so the same
 // merge, run or release seen by both is one event.
 const stored = (at, more) => ({ ...more, source: 'github', payload: { ...more.payload, ...(at ? { at: Date.parse(at) } : {}) } });
-export const prEvent = (repo, p, ticketFor) => stored(p.merged_at, { key: `github:${repo}#${p.number}:merged`, type: 'pr.merged', ticket: ticketFor(p.head?.ref, p.title),
+export const prEvent = (repo, p, ticketFor) => stored(p.merged_at, { key: `github:${repo}#${p.number}:merged`, type: 'pr.merged', ticket: ticketFor(p.head?.ref, p.title, { repo, number: p.number }),
   payload: { repo, number: p.number, sha: p.merge_commit_sha, branch: p.head?.ref, url: p.html_url } });
-export const runEvent = (repo, r, ticketFor) => stored(r.updated_at, { key: `github:${repo}:run:${r.id}:${r.run_attempt ?? 1}`, type: 'check.finished', ticket: ticketFor(r.head_branch, r.display_title),
+export const runEvent = (repo, r, ticketFor) => stored(r.updated_at, { key: `github:${repo}:run:${r.id}:${r.run_attempt ?? 1}`, type: 'check.finished', ticket: ticketFor(r.head_branch, r.display_title, { repo, numbers: (r.pull_requests ?? []).map(p => p.number) }),
   payload: { repo, name: r.name, path: r.path, run: r.id, attempt: r.run_attempt ?? 1, conclusion: r.conclusion, sha: r.head_sha, branch: r.head_branch, prs: (r.pull_requests ?? []).map(p => p.number), url: r.html_url } });
 export const releaseEvent = (repo, r) => stored(r.published_at, { key: `github:${repo}:release:${r.id}`, type: 'release.published', ticket: null,
   payload: { repo, tag: r.tag_name, url: r.html_url } });
 
-export function githubHook({ prefix = 'of/' } = {}) {
-  const ticketFor = ticketOf(prefix);
+export function githubHook({ prefix = 'of/', ticketFor = ticketOf(prefix) } = {}) {
   return {
     name: 'github', signature: h => h['x-hub-signature-256'],
     event(body, { headers }) {

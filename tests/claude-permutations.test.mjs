@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { prepareClaudeEnv, claudeStatus } from '../adapters/agent/claude-env.mjs';
 
-const HOME = '/home/u';
+const HOME = '/srv/u';
 const BARE = '/usr/bin:/bin';
 const GOOD = `${HOME}/.local/bin/claude`;
 const NVM = `${HOME}/.nvm/versions/node/v22.1.0/bin/claude`;
@@ -24,15 +24,15 @@ const WHERE = {
   // The newest nvm version has no claude; an older one has: every version folder is tried.
   'older nvm version only': { files: [`${HOME}/.nvm/versions/node/v22.9.0/bin/node`, `${HOME}/.nvm/versions/node/v20.1.0/bin/claude`], bare: BARE, rc: '', want: `${HOME}/.nvm/versions/node/v20.1.0/bin/claude` },
 };
-const SECRETS = ['sk-secret-rc', 'tok-secret-rc', 'prof-secret', '/cfg-secret', 'sk-kc', 'tok-kc', 'foundry-secret', 'gw-secret'];
+const SECRETS = ['key-secret-rc', 'tok-secret-rc', 'prof-secret', '/cfg-secret', 'key-kc', 'tok-kc', 'foundry-secret', 'gw-secret'];
 // login: what the shell rc exports, what the Keychain holds, what the CLI itself is signed in with, and the right answer.
 const LOGIN = {
   'claude.ai': { native: 'claude.ai', method: 'claude.ai' },
   console: { native: 'console', method: 'console' },
-  'api key in rc, claude.ai too': { native: 'claude.ai', rc: { ANTHROPIC_API_KEY: 'sk-secret-rc' }, method: 'claude.ai', noKey: true },
+  'api key in rc, claude.ai too': { native: 'claude.ai', rc: { ANTHROPIC_API_KEY: 'key-secret-rc' }, method: 'claude.ai', noKey: true },
   'oauth token in rc only': { rc: { CLAUDE_CODE_OAUTH_TOKEN: 'tok-secret-rc' }, method: 'oauth_token' },
   'oauth token in Keychain only': { keychain: { CLAUDE_CODE_OAUTH_TOKEN: 'tok-kc' }, method: 'oauth_token' },
-  'api key in Keychain only': { keychain: { ANTHROPIC_API_KEY: 'sk-kc' }, method: 'api_key' },
+  'api key in Keychain only': { keychain: { ANTHROPIC_API_KEY: 'key-kc' }, method: 'api_key' },
   'bedrock in rc': { rc: { CLAUDE_CODE_USE_BEDROCK: '1', AWS_PROFILE: 'prof-secret' }, method: 'third_party' },
   'custom config dir in rc': { rc: { CLAUDE_CONFIG_DIR: '/cfg-secret' }, method: 'claude.ai' },
   'two claude-swap logins': { cswap: true, method: 'cswap' },
@@ -41,7 +41,7 @@ const LOGIN = {
   'gateway with a token in rc': { rc: { ANTHROPIC_BASE_URL: 'http://gw.invalid', ANTHROPIC_AUTH_TOKEN: 'gw-secret' }, method: 'third_party', imports: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'] },
   'setup token in rc, claude.ai login in the Keychain': { native: 'claude.ai', rc: { CLAUDE_CODE_OAUTH_TOKEN: 'tok-secret-rc' }, method: 'oauth_token', imports: ['CLAUDE_CODE_OAUTH_TOKEN'] },
   // At boot signed out with a key in the rc (the key serves meanwhile); then the person signs in: the key must not outlive that.
-  'signed in after boot, api key in rc': { rc: { ANTHROPIC_API_KEY: 'sk-secret-rc' }, method: 'claude.ai', before: 'api_key', later: 'claude.ai', noKey: true },
+  'signed in after boot, api key in rc': { rc: { ANTHROPIC_API_KEY: 'key-secret-rc' }, method: 'claude.ai', before: 'api_key', later: 'claude.ai', noKey: true },
   'credit balance empty': { native: 'claude.ai', method: 'claude.ai', credit: true },
   'logged out': { method: 'none', next: 'login' },
   'old CLI': { old: true, next: 'update' },

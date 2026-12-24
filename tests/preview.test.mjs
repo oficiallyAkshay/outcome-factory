@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
@@ -181,4 +181,18 @@ test('a question that asks for a preview where a command is set keeps its commit
   const { db, heard } = await asked({ web: { path: '/x', github: 'o/web', preview: { command: 'node s.mjs' } } });
   assert.ok(!heard.some(h => /no preview command/.test(h)));
   assert.deepEqual(db.openQuestion('A').body.preview, { commit: 'abc1234' });
+});
+
+test('the question list serves the preview commit and the openapi row names it', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'A', source: 's', title: 'Site', job: 'build', intent: 'open', repo: 'web' });
+  db.addEntry({ ticket: 'A', kind: 'question', key: 'q1', round: 1, body: { text: 'Judge the site', preview: { commit: 'abc1234' } } });
+  const srv = createApi(db, { token: 'sekret', machine: cool }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  try {
+    const rows = await (await fetch(`http://127.0.0.1:${srv.address().port}/api/questions?ticket=A`, { headers: { authorization: 'Bearer sekret' } })).json();
+    assert.deepEqual(rows[0].preview, { commit: 'abc1234' });
+  } finally { srv.close(); }
+  const item = JSON.parse(readFileSync(new URL('../docs/openapi.json', import.meta.url), 'utf8')).paths['/api/questions'].get.responses['200'].content['application/json'].schema.items;
+  assert.equal(item.properties.preview.properties.commit.type, 'string');
 });
