@@ -11,6 +11,7 @@ import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, 
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct } from './choice-rules.mjs';
 import { keepPage, PAGE_BACK, PAGE_BYTES } from './pages.mjs';
+import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, commitOnMain, branchFor } from '../adapters/agent/worktree.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
@@ -748,6 +749,12 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
       return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's page cannot be kept: ${JSON.stringify(got.faults).slice(0, 400)}`), { kind: 'fatal', shape: true }), rules.classes);
     }
     kept_page = got.page;
+  }
+  // A preview comes from the repository's own settings. A repository with none says so here, so the agent gives a page instead.
+  const noPreview = q.preview && step.kind === 'agent' ? previewLack(rules.repoInfo, ticket.repo) : null;
+  if (noPreview) {
+    if (refuse(`ask-preview:${at}`, `${noPreview} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
+    delete q.preview;
   }
   const attached = [...kept, ...read.filter(a => !a.lost)];
   // A choice names its picture: an attached file by its name (the page draws it), or a file of the worktree, which is kept.
