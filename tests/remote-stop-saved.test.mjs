@@ -13,12 +13,10 @@ import { PLACE, REMOTE_GRACE, stopJob, jobMinutes } from '../adapters/agent/remo
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { CELLSAVE } from '../adapters/agent/cells.mjs';
 import { WANT } from '../src/burst.mjs';
+import { noHooks } from './fixtures/no-hooks.mjs';
 import { standIn, world as burstWorld, TOKEN, RAILWAY } from './fixtures/railway-stand-in.mjs';
 
-const NO_HOOKS = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath' };
-const hadEnv = {};
-before(() => { for (const k of [...Object.keys(NO_HOOKS), 'GIT_CONFIG_VALUE_0']) hadEnv[k] = process.env[k]; Object.assign(process.env, NO_HOOKS, { GIT_CONFIG_VALUE_0: mkdtempSync(join(tmpdir(), 'of-no-hooks-')) }); });
-after(() => { for (const [k, v] of Object.entries(hadEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+noHooks({ before, after });
 
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
 const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return ok(); };
