@@ -6,7 +6,7 @@ import { PRESETS, childEnv } from './presets.mjs';
 import { denyArgs } from './deny.mjs';
 import { findClaude, putOnPath, sideKeys, authLost } from './claude-env.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, ARCHIVED_TEXT } from '../../src/error-kind.mjs';
-import { parseStream, actWatcher } from './stream.mjs';
+import { parseStream, actWatcher, assistantTexts } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
@@ -17,7 +17,7 @@ import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
 import { markHere } from './here.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
-import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT } from './remote.mjs';
+import { jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { ghEnv } from './job-gh.mjs';
 import { tmpdir } from 'node:os';
@@ -397,6 +397,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     get remoteSlots() { return far; },
     // The repositories the job service holds now (null: not read), for a mark kept because it did not know one (src/controller.mjs).
     repoList: () => (far ? jobRepos({ cmd: far.cmd, cwd: far.homeDir ?? cwd }) : Promise.resolve(null)),
+    // The job runner's `sheet` for the other Mac or, with a host, a cell (src/sheets.mjs): { code, out } or null.
+    sheetAsk: host => (far ? jobSheet({ cmd: far.cmd, host, cwd: far.homeDir ?? cwd }) : Promise.resolve(null)),
     setRemote: r => { far = remoteOf(r); },
     setLimiter: l => { jobLimit = l; },
     // A config reload (and PUT /api/config/models) sets the models again: the next call names the new one. A call already made keeps its own.
@@ -641,7 +643,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         if (cutAt && !said) {
           const prev = newestResumed(db, ticket.id, runId);
           const fresh = !!handover && prev?.body.handover === handover; // the entry resumeStart just wrote for this start
-          const text = handover ?? handoverText({ saved: { cause: 'the step was cut off', at: db.now() }, changed: { instructions }, last: db.kv?.(`lastmsg:${runId}`) ?? null });
+          const text = handover ?? handoverText({ saved: { cause: 'the step was cut off', at: db.now() }, changed: { instructions, ticket, ticketChanged: !!(ticket.updated && ticket.updated > (db.entries(ticket.id, 'session').find(e => e.body.sessionId === cutAt.sessionId)?.at ?? Infinity)) }, last: db.kv?.(`lastmsg:${runId}`) ?? null });
           let how = 'handover', why = away ? 'the step runs on another machine' : !spec.resume ? 'the agent preset has no resume flag' : null;
           const write = () => {
             const patch = { how, session: cutAt.sessionId, ...(why && { why }) };
@@ -685,7 +687,16 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof, ...(lost ? { claudeAuth: true, kind: 'transient' } : broke ? { claudeCredit: true, kind: 'transient' } : apiStatus ? { status: apiStatus } : stopped ? { kind: 'fatal' } : {}) });
             }
           }
-          try { r = parseResult(text, { build: isBuild }); break; }
+          try {
+            try { r = parseResult(text, { build: isBuild }); }
+            catch (e) {
+              // No RESULT line in the final text: an earlier message of the same stream may hold it (the last turn had no words).
+              if (!/^agent gave no RESULT line/.test(e.message) || !stream) throw e;
+              for (const t of assistantTexts(raw).slice(0, 5)) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch {} }
+              if (!r) throw e;
+            }
+            break;
+          }
           catch (e) {
             const session = stream?.sessionId;
             if (resends >= RESULT_RESENDS || !spec.resume || !session) throw Object.assign(e, { kind: 'fatal', shape: true, ...(proof ? { proof } : {}) });

@@ -27,6 +27,17 @@ export function parseStream(text) {
   };
 }
 
+// The text of each assistant message of a stream, newest first. The final "result" text is empty when the session's last turn
+// held no words (a background task note, a tool call): the RESULT line the agent wrote sits in an earlier message (AST-3435 gave "no RESULT line" after every resend).
+export function assistantTexts(raw) {
+  const out = [];
+  for (const line of String(raw ?? '').split('\n')) {
+    if (!line.includes('"assistant"') || !line.includes('"text"')) continue;
+    try { const m = JSON.parse(line), t = m.type === 'assistant' && (m.message?.content ?? []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim(); if (t) out.push(t); } catch {}
+  }
+  return out.reverse();
+}
+
 // Token counts by kind, their total (tokens) and the cost (cost_usd): the account pool can count any of them.
 function usageOf(u, cost) {
   const usage = {
