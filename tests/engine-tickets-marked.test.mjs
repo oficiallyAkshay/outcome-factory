@@ -10,7 +10,8 @@ import { checkFiling, unservedLines, ENGINE_ROLE } from '../src/filing-check.mjs
 import { writeFix } from '../src/fixes.mjs';
 import { revertFixes } from '../src/watch.mjs';
 import { fileTickets } from '../src/workflows.mjs';
-import { escalateAlarms, fault, tickFinished, watchTick, RECUR } from '../src/intake.mjs';
+import { fault, tickFinished, watchTick, RECUR } from '../src/intake.mjs';
+import { actOnAlarms } from '../src/alarm-fix.mjs';
 import { fileTree } from '../src/outcome-file.mjs';
 import { fileChild } from '../src/child.mjs';
 
@@ -75,7 +76,7 @@ test('each fix kind, a revert, a workflow filing and an alarm fix carry the mark
   adb.lines('P');
   tickFinished(adb);
   for (let i = 0; i < RECUR.count; i++) { t += 11 * 60_000; watchTick(adb, 10 * 60_000); tickFinished(adb); fault(adb, 'tick', new Error('x')); }
-  const [alarm] = await escalateAlarms(adb, local({ db: adb }), { into: { under: 'P', repo: 'r' } });
+  const [alarm] = await actOnAlarms(adb, { tracker: local({ db: adb }) }, { into: { under: 'P', repo: 'r' } });
   assert.ok(alarm, 'an alarm fix was filed');
   marked(adb, alarm);
 });

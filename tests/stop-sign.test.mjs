@@ -155,7 +155,7 @@ test('the sign route moves the outcome to Backlog; off moves it to In Progress w
 test('the sign route closes the outcome\'s open question, as a move to Backlog by hand does', async () => {
   const db = fresh();
   goal(db, 'O-1', { source: 'linear' }); kid(db, 'O-2', 'O-1', { source: 'linear' });
-  ask(db, 'O-1', { text: 'Which?', choices: ['a', 'b'], suggestion: 'a', evidence: 'x' });
+  ask(db, 'O-1', { need: { kind: 'ticket' }, text: 'Which?', choices: ['a', 'b'], suggestion: 'a', evidence: 'x' });
   const { srv, base } = await serve(db, { name: 'linear', moveTo: async () => true });
   try {
     await fetch(`${base}/api/tickets/O-1/sign`, { method: 'PUT', body: '{"signed":true}' });
@@ -205,7 +205,7 @@ test('behind a sign no note is read and no question is posted; the parked-ticket
   await ctl.tick(); await ctl.settle();
   assert.equal(read, 0);
   assert.equal(db.pendingEvents().some(e => e.key === 'n1'), true, 'the note stays unread');
-  ask(db, 'A-1', { text: 'Which?', choices: ['a', 'b'], suggestion: 'a', evidence: 'x' });
+  ask(db, 'A-1', { need: { kind: 'ticket' }, text: 'Which?', choices: ['a', 'b'], suggestion: 'a', evidence: 'x' });
   const posted = [];
   const tracker = { comment: async (id, text) => { posted.push(id); } };
   const behind = id => id === 'A-1';

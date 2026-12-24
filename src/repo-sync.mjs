@@ -2,9 +2,9 @@
 // its remote lacks the script, and every read fails the same way. Before the command runs, each checkout it names is fetched and
 // fast-forwarded. Only a clean tree moves; one that cannot fast-forward gives a reason, and the proof's check-in is unread with it.
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, basename } from 'node:path';
 import { existsSync } from 'node:fs';
-import { runTree } from '../adapters/exec.mjs';
+import { run as outboundRun } from '../adapters/outbound.mjs';
 
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const SYNC_TIMEOUT = 60_000;
@@ -15,7 +15,7 @@ export function checkoutsIn(command, home = homedir()) {
   return [...new Set([...String(command ?? '').matchAll(re)].map(m => m[1]))];
 }
 
-const git = (dir, args) => runTree('git', args, { cwd: dir, timeout: SYNC_TIMEOUT });
+const git = (dir, args) => outboundRun({ call: 'repo-sync', target: basename(dir) }, 'git', args, { cwd: dir, timeout: SYNC_TIMEOUT });
 
 // Fetch and fast-forward each checkout the command names. Returns null when all are current, else the reason one is not.
 export async function syncCheckouts(command, { home = homedir(), run = git, fault = {} } = {}) {

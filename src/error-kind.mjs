@@ -71,8 +71,15 @@ const PR_LIMIT_TEXT = /was submitted too quickly|temporarily blocked from conten
 export const isPrLimit = e => PR_LIMIT_TEXT.test(msg(e));
 // The engine's own pace of new pull requests (src/pr-limit.mjs): a turn to wait for, no fault and no limit. It holds that step alone.
 export const PR_PACE_WORDS = 'New pull requests go out one at a time, so GitHub does not refuse them';
-export const isPrPace = e => msg(e).startsWith(PR_PACE_WORDS);
-const GITHUB_LIMIT_TEXT = /API rate limit|secondary rate limit|was submitted too quickly|temporarily blocked from content creation|GitHub takes no new pull requests/i;
+// The same for any other write (a merge, a status, an issue): the caps of the limiter hold it, never the queue of new pull requests.
+export const WRITE_PACE_WORDS = 'GitHub writes go out at the engine pace, so GitHub does not refuse them';
+export const isPrPace = e => msg(e).startsWith(PR_PACE_WORDS) || msg(e).startsWith(WRITE_PACE_WORDS);
+// A refusal's shared wait (src/pr-limit.mjs): every run at the step waits for it, and one tries first.
+export const PR_REFUSAL_WORDS = 'GitHub takes no new pull requests for now';
+export const WRITE_REFUSAL_WORDS = 'GitHub takes no more writes for now';
+// The cause of a wait for a turn to open a pull request or write: 'queue' (the engine's pace) or 'refusal' (GitHub's limit), else null.
+export const prTurnCause = e => (isPrPace(e) ? 'queue' : msg(e).startsWith(PR_REFUSAL_WORDS) || msg(e).startsWith(WRITE_REFUSAL_WORDS) ? 'refusal' : null);
+const GITHUB_LIMIT_TEXT = /API rate limit|secondary rate limit|was submitted too quickly|temporarily blocked from content creation|GitHub takes no (?:new pull requests|more writes)/i;
 export const isGithubLimit = e => !e?.claudeAuth && !e?.claudeCredit && GITHUB_LIMIT_TEXT.test(msg(e));
 
 // A refusal no retry can clear: GitHub's "permission refused" (a 403 with no rate or write limit sign) or "not found" for a thing the

@@ -9,7 +9,7 @@ import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { serial, fault, healed, tickFinished, tickAge, watchTick, escalateAlarms, RECUR } from '../src/intake.mjs';
+import { serial, fault, healed, tickFinished, tickProgress, tickAge, watchTick } from '../src/intake.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { watchConfig, droppedRepos } from '../src/config.mjs';
 import { bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
@@ -71,59 +71,6 @@ test('a process that was suspended (a sleeping Mac) is not a hung tick: the stal
   assert.deepEqual(reasons(db), []);
   t += 60_000; watchTick(db, 10 * 60_000, watch);
   assert.deepEqual(reasons(db), ['engine:stalled']);
-});
-
-test('an alarm that recovers 3 times in 24 hours files one fix ticket, raises nothing more while it is open, and counts again once it closes', async () => {
-  let t = 1_000_000;
-  const db = open(':memory:', { now: () => t });
-  const tracker = local({ db });
-  const fixes = () => db.tickets().filter(x => /recurring alarm/i.test(x.title ?? ''));
-  const stallAndRecover = () => { t += 11 * 60_000; watchTick(db, 10 * 60_000); tickFinished(db); };
-  tickFinished(db);
-  assert.equal(RECUR.count, 3);
-  for (let i = 0; i < RECUR.count - 1; i++) stallAndRecover();
-  assert.deepEqual(await escalateAlarms(db, tracker), []);
-  assert.equal(fixes().length, 0);
-  stallAndRecover();
-  const [id] = await escalateAlarms(db, tracker);
-  const [fix] = fixes();
-  assert.equal(fix.id, id);
-  assert.match(fix.title, /engine:stalled/);
-  assert.match(fix.body, /engine:stalled/);
-  assert.match(fix.body, /3 times in 24 hours/);
-  for (let i = 0; i < 5; i++) { stallAndRecover(); assert.deepEqual(await escalateAlarms(db, tracker), []); }
-  assert.equal(fixes().length, 1);
-  db.setIntent(id, 'closed');
-  assert.deepEqual(await escalateAlarms(db, tracker), []); // the close resets the count: the recoveries before it do not count
-  for (let i = 0; i < RECUR.count - 1; i++) stallAndRecover();
-  assert.deepEqual(await escalateAlarms(db, tracker), []);
-  stallAndRecover();
-  assert.equal((await escalateAlarms(db, tracker)).length, 1);
-  assert.equal(fixes().length, 2);
-});
-
-test('on a board with work streams a recurring alarm files under the named outcome, and files nothing without one', async () => {
-  let t = 1_000_000;
-  const db = open(':memory:', { now: () => t });
-  const tracker = local({ db });
-  const lanes = [{ id: 'code', key: 'repo', values: ['engine'], slots: 1, mode: 'live' }];
-  tickFinished(db);
-  for (let i = 0; i < RECUR.count; i++) { t += 11 * 60_000; watchTick(db, 10 * 60_000); tickFinished(db); }
-  assert.deepEqual(await escalateAlarms(db, tracker, { lanes }), []);
-  assert.equal(db.tickets().length, 0);
-  assert.ok(db.alarms().some(a => /No fix ticket was filed/.test(a.text)));
-  db.upsertTicket({ id: 'P', source: 'local', title: 'Engine faults', job: 'review', intent: 'open' });
-  const [id] = await escalateAlarms(db, tracker, { lanes, into: { under: 'P', repo: 'engine' } });
-  assert.equal(db.ticket(id).parent, 'P');
-  assert.equal(db.alarms().some(a => /No fix ticket was filed/.test(a.text)), false);
-});
-
-test('recoveries spread wider than the window file nothing', async () => {
-  let t = 1_000_000;
-  const db = open(':memory:', { now: () => t });
-  const tracker = local({ db });
-  for (let i = 0; i < 6; i++) { fault(db, 'tick', new Error('boom')); tickFinished(db); t += 13 * 3600_000; assert.deepEqual(await escalateAlarms(db, tracker), []); }
-  assert.equal(db.tickets().length, 0);
 });
 
 test('a config reload that fails is an alarm until a reload works', async () => {
@@ -272,4 +219,14 @@ test('a database still at the v0.3.0 schema is no fault: the engine migrates it 
   const path = join(mkdtempSync(join(tmpdir(), 'of-old-')), 'work.db');
   v030(path);
   assert.deepEqual(engineFaults(path), []);
+});
+
+test('a tick that takes longer than the limit but finishes each part is not stalled; one part that hangs is', () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  tickFinished(db);
+  for (let part = 0; part < 4; part++) { t += 8 * 60_000; tickProgress(db); watchTick(db, 10 * 60_000); }
+  assert.deepEqual(reasons(db), []);
+  t += 11 * 60_000; watchTick(db, 10 * 60_000);
+  assert.deepEqual(reasons(db), ['engine:stalled']);
 });

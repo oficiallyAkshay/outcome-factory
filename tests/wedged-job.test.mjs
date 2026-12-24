@@ -40,9 +40,11 @@ test('a code step that never settles fails after the policy step timeout', async
   db.upsertTicket({ id: 'T-2', source: 'test', title: 't', job: 'build', intent: 'open' });
   db.startRun({ id: 'T-2#1', ticket: 'T-2', job: 'build', lane: 'm', ttl: 60_000, owner: 'x' });
   const runbook = { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'hang' }] };
+  let giveUp;
   const res = await Promise.race([
     runJob(db, { run: 'T-2#1', runbook, ticket: db.ticket('T-2'), code: { hang: () => new Promise(() => {}) }, policy: { stepTimeout: 200 } }),
-    sleep(5000).then(() => 'never') ]);
+    new Promise(r => { giveUp = setTimeout(r, 5000, 'never'); }) ]);
+  clearTimeout(giveUp);
   assert.notEqual(res, 'never', 'the hung step held the run');
   assert.equal(res.state, 'failed');
 });

@@ -18,7 +18,7 @@ const stopsOf = rule => [{ rule, lines: [{ path: 'src/a.mjs', sign: '+', text: '
 function stored(db, id, rule, n) {
   db.upsertTicket({ id, source: 'linear', job: 'build', outcome: id });
   assert.ok(db.startRun({ id: `r-${id}`, ticket: id, job: 'build', lane: 'main' }));
-  const round = ask(db, id, { text: 'Let this change go out?', body: `The outbound screen stopped it: ${rule} (${n} lines).`, choices: OLD, screen: approvalKey(stopsOf(rule)),
+  const round = ask(db, id, { need: { kind: 'ticket' }, text: 'Let this change go out?', body: `The outbound screen stopped it: ${rule} (${n} lines).`, choices: OLD, screen: approvalKey(stopsOf(rule)),
     class: 'security', suggestion: 'Remove the lines', evidence: `the screen's rules that stopped it: ${rule} (${n} lines)` });
   db.setStep(`r-${id}`, 'build/push', 'waiting', { asked: round, until: { kind: 'question', ticket: id, round } });
   assert.ok(db.moveRun(`r-${id}`, ['running'], 'waiting'));
@@ -64,10 +64,10 @@ test('a stored question only private words raised is withdrawn and its ticket ru
   const old = stored(db, 'P-1', 'private-words', 1);
   db.upsertTicket({ id: 'P-2', source: 'linear', job: 'build', outcome: 'P-2' });
   assert.ok(db.startRun({ id: 'r-P-2', ticket: 'P-2', job: 'build', lane: 'main' }));
-  const now = ask(db, 'P-2', { text: 'Let this change go out?', choices: SCREEN_CHOICES, screen: 'k', class: 'security', suggestion: REMOVE, evidence: "the screen's rules that stopped it: private-words (2 lines)" });
+  const now = ask(db, 'P-2', { need: { kind: 'ticket' }, text: 'Let this change go out?', choices: SCREEN_CHOICES, screen: 'k', class: 'security', suggestion: REMOVE, evidence: "the screen's rules that stopped it: private-words (2 lines)" });
   assert.ok(db.moveRun('r-P-2', ['running'], 'waiting'));
   db.upsertTicket({ id: 'P-3', source: 'linear', job: 'build', outcome: 'P-3' });
-  ask(db, 'P-3', { text: 'Let this change go out?', choices: SCREEN_CHOICES, screen: 'k2', class: 'security', suggestion: REMOVE, evidence: "the screen's rules that stopped it: private-words (1 line), protected (1 line)" });
+  ask(db, 'P-3', { need: { kind: 'ticket' }, text: 'Let this change go out?', choices: SCREEN_CHOICES, screen: 'k2', class: 'security', suggestion: REMOVE, evidence: "the screen's rules that stopped it: private-words (1 line), protected (1 line)" });
   assert.equal(settleScreenAsks(db), 2);
   for (const [id, round] of [['P-1', old], ['P-2', now]]) {
     assert.equal(db.openQuestion(id), null, id);
@@ -85,7 +85,7 @@ test('the start check runs again with no change, and leaves a current question a
   assert.equal(settleScreenAsks(db), 0);
   assert.equal(JSON.stringify(db.openQuestion('C-1')), once);
   db.upsertTicket({ id: 'D-1', source: 'linear', job: 'build', outcome: 'D-1' });
-  ask(db, 'D-1', { text: 'Let this change go out?', choices: SCREEN_CHOICES, screen: 'k', class: 'security', suggestion: REMOVE, evidence: "the screen's rules that stopped it: secret (1 line)" });
+  ask(db, 'D-1', { need: { kind: 'ticket' }, text: 'Let this change go out?', choices: SCREEN_CHOICES, screen: 'k', class: 'security', suggestion: REMOVE, evidence: "the screen's rules that stopped it: secret (1 line)" });
   assert.equal(settleScreenAsks(db), 0);
   assert.equal(db.questionView('D-1', 1), null);
 });

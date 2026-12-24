@@ -12,7 +12,9 @@ import { join, dirname } from 'node:path';
 import { homedir, hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { budgetPass } from './actions-budget.mjs';
-import { slotOrder, markSlotWait, SLOT_WAIT, schedule, hereFirst, workingRuns, inMode as modeLayout, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
+import { createHash } from 'node:crypto';
+import { recordStop as stopped, noteClears, restartCheck, RUNBOOK } from './restart-gate.mjs';
+import { SIDE_JOBS, slotOrder, markSlotWait, SLOT_WAIT, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
 import { PLACE, HERE, STAYS, repoMarkOf, releaseRepoMarks } from '../adapters/agent/remote.mjs';
@@ -30,10 +32,11 @@ import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
-import { takeNote, repost, answer, ask, settleClosedAsks, trackerCause } from './questions.mjs';
+import { takeNote, repost, answer, ask, settleUnneeded, trackerCause } from './questions.mjs';
+import { parkInTracker } from './status-write.mjs';
 import { askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { fileFix } from './diagnose.mjs';
-import { recordFail, clearStuckAlarms } from './step-fails.mjs';
+import { recordFail, clearStuckAlarms, clearEndedMergeAlarms } from './step-fails.mjs';
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
@@ -47,6 +50,7 @@ import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits } from './until.mjs';
 import { VERSION } from './update.mjs';
 import { recordFault } from './fault-record.mjs';
+import { selfTest, selfTestDue } from './stops-unsaved.mjs';
 
 // The four answers to a status question, and the meaning each saves for the status (adapters/tracker/core.mjs statusMap).
 export const STATUS_ASKED = 'status:asked:';
@@ -185,7 +189,12 @@ export function createController(db, cfg) {
       if (stage === 'ready' && before === 'stopped') db.reopen(p.id, ev.source);
       if (stays && db.children(p.id).some(c => c.kind !== 'gate' && c.job === parentJob)) return mendHung(db, adapters.tracker, p.id, parentJob).then(() => null);
     }
-    if (ev.type === 'cancel') { try { cancelRun(db, p.run, { cause: p.cause ?? null, person: p.person === true }); } catch (e) { if (!e.apiError) throw e; } }
+    if (ev.type === 'cancel') {
+      try { cancelRun(db, p.run, { cause: p.cause ?? null, person: p.person === true }); } catch (e) { if (!e.apiError) throw e; }
+      // A cancel with no engine cause parks the ticket: one comment, and Backlog in the tracker (a failed write is tried again with the event).
+      const run = db.run(p.run);
+      if (run && !p.cause) return parkInTracker({ db, tracker: adapters.tracker, run }).then(() => null);
+    }
     if (ev.type === 'report') { const r = wantReport(db, ev.ticket, { preview: p?.preview === true }); if (r.error) throw new Error(r.error); }
     if (ev.type === 'restart') { // a tracker ticket's reopen is a status the push writes
       if (db.ticket(ev.ticket)?.stage === 'done' && p?.note) {
@@ -221,14 +230,14 @@ export function createController(db, cfg) {
     const key = `${STATUS_ASKED}${source}:${name}`;
     const at = db.kv(key);
     if (at && db.entries(at, 'question').some(q => q.body?.status?.name === name && (db.openQuestion(at)?.round === q.round || db.entries(at, 'answer').some(a => a.round === q.round)))) return;
-    const round = ask(db, ticket, { text: `What does the status "${name}" mean?`, choices: STATUS_CHOICES, status: { source, name }, suggestion: 'held',
+    const round = ask(db, ticket, { text: `What does the status "${name}" mean?`, choices: STATUS_CHOICES, status: { source, name }, need: { kind: 'ticket' }, suggestion: 'held',
       evidence: `${ticket} is in the status "${name}", which no setting maps, so the engine holds every ticket in it and builds none.` });
     if (db.entries(ticket, 'question').find(q => q.round === round)?.body?.status?.name === name) db.kv(key, ticket);
   }
   function askRing() {
     const r = firstRing(db.tickets()), key = r && `ring:${r.waiter}:${r.blocker}`;
     if (!r || db.kv(key)) return;
-    ask(db, r.outcomes[0], { text: `Remove the link: ${r.waiter} waits on ${r.blocker}?`, suggestion: `Remove the link in the tracker: ${r.waiter} is blocked by ${r.blocker}.`,
+    ask(db, r.outcomes[0], { need: { kind: 'ticket' }, text: `Remove the link: ${r.waiter} waits on ${r.blocker}?`, suggestion: `Remove the link in the tracker: ${r.waiter} is blocked by ${r.blocker}.`,
       evidence: `${ringText(r)}: the waits run ${r.path.join(' → ')} → ${r.blocker}, so no ticket on the ring can finish. Without this one link no outcome waits on another in a ring.` });
     db.kv(key, String(db.now()));
   }
@@ -362,7 +371,10 @@ export function createController(db, cfg) {
 
   // One entry for each stop of a run, on its ticket (key saved:<run>:<n>): what the save of a stopped run did (adapters/agent/save-work.mjs).
   // A save that was not whole writes none (the folder is kept and the sweep saves again); a second save of the same stop writes none.
+  // A run with no worktree and no folder has no work to keep: its save is an empty whole one (a run that is done has none to write).
+  const NOTHING = { head: null, files: [], leftOut: [], kept: null, commits: [], whole: true };
   function recordSaved(r, saved, cause) {
+    if (saved === null && r.state !== 'done') saved = NOTHING;
     if (!saved?.whole) return;
     const sig = JSON.stringify([saved.head, saved.files, saved.leftOut]);
     if (db.kv(`savedSig:${r.id}`) === sig) return;
@@ -583,9 +595,8 @@ export function createController(db, cfg) {
   // request (it merges), an outcome's own run while only its open children hold it, a run whose agent work is over (agentDone), and
   // a watcher's look: its apply step judges the line at wait, the watch then holds the ticket, and a withdraw there left the look's
   // findings unasked (live, 2026-12-13: 20 of 21). A waiting run holds no slot.
-  // A stop the owner reads on the ticket: why the engine stopped this run and when (the entry's time). It is no failure and counts
-  // nothing: the ticket is ready again, and its API data carries the stop as `stopped` until its next run starts (db.stops).
-  const recordStop = (r, reason, on, outcome) => db.addEntry({ ticket: r.ticket, kind: 'stopped', key: `stopped:${r.id}`, body: { run: r.id, reason, on, ...(outcome && { outcome }) } });
+  // A stop the owner reads on the ticket: why the engine stopped this run and when (the entry's time), written by db.cutRun with the move. It
+  // is no failure and counts nothing: the ticket is ready again, and its API data carries the stop as `stopped` until its next run starts (db.stops).
   // One alarm for a ticket withdrawn withdrawnAlarm times: raised once, never again for the same ticket while it stands.
   function noteWithdrawn(ticket) {
     const n = db.runsOf(ticket).filter(r => r.end_reason === 'withdrawn' && r.withdrawn_by !== 'pause').length, key = `withdrawn:${ticket}`;
@@ -638,10 +649,22 @@ export function createController(db, cfg) {
       if (!byTracker && !hold && !orderStops.has(r.id) && !offLane(t)) continue;
       const by = byTracker ? null : hold?.code === 'signed' ? 'sign' : hold?.code === 'blocked' ? (hold.outcome ? 'outcome' : 'blocker') : hold ? hold.code : 'order';
       // The reason and its cause are fields of the run, written with the move, so a crash cannot leave one without the other.
-      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? { by: trackerCause(db, r, t.intent) } : { reason: 'withdrawn', by })) continue;
+      // The cut's entry (db.cutRun) names what held it. For an order stop: the runs that hold the slots it could use, and how many there are: it
+      // starts again only when one of them ends, the count rises or a person's order moves it into the running set (src/restart-gate.mjs).
+      let stop;
+      if (!byTracker) {
+        if (by === 'sign') stop = { reason: 'sign', on: [hold.sign] };
+        else if (hold?.code === 'blocked') stop = { reason: by, on: hold.open, outcome: hold.outcome };
+        else if (hold) stop = { reason: 'hold', on: [hold.code, ...(hold.open ?? [])] };
+        else {
+          const lay = layoutOf(lanes, slots, pools), lane = [...lay.lanes, ...lay.pools].find(x => x.id === r.lane);
+          stop = { reason: 'order', on: db.openRuns().filter(x => x.id !== r.id && x.lane === r.lane && !SIDE_JOBS.has(x.job)).map(x => x.id), slots: lane?.slots ?? 0, rank: t.rank ?? 0, priority: t.priority ?? 0 };
+        }
+      }
+      const said = byTracker ? trackerCause(db, r, t.intent) : null;
+      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? { by: said } : { reason: 'withdrawn', by, stop })) continue;
+      movedNote(r, said);
       noteWithdrawn(t.id);
-      if (by === 'sign') recordStop(r, 'sign', [hold.sign]);
-      else if (hold?.code === 'blocked') recordStop(r, by, hold.open, hold.outcome);
       log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : by === 'sign' ? 'a stop sign holds it; its commits are kept' : hold?.code === 'blocked' ? hold.text : hold ? `held (${by})` : 'the order changed: it waits for its turn'}`);
     }
     // Heat: a hot machine stops the runs on it over its cap only after it was hot without a break for heatStopMs; each stop starts that
@@ -660,10 +683,9 @@ export function createController(db, cfg) {
         .sort((a, b) => a.urgent - b.urgent || a.recent - b.recent || b.p - a.p || b.r.started - a.r.started || (a.r.id < b.r.id ? 1 : -1));
       for (const { r } of first) {
         if (over <= 0 || !sustained(h)) break;
-        if (!db.moveRun(r.id, ['running'], 'cancelling', { reason: 'withdrawn', by: 'heat' })) continue;
+        if (!db.moveRun(r.id, ['running'], 'cancelling', { reason: 'withdrawn', by: 'heat', stop: { reason: 'heat', on: [name], cap: db.heat()?.total ?? 0 } })) continue;
         over--;
         h.since = h.last;
-        recordStop(r, 'heat', [name]);
         noteWithdrawn(r.ticket);
         log(`${r.ticket} withdrawn: ${name} is hot; its commits are kept`);
         const times = heatStops(r.ticket).filter(e => e.at >= now - HEAT_ALARM_MS).map(e => new Date(e.at).toISOString());
@@ -677,7 +699,6 @@ export function createController(db, cfg) {
   async function hold() {
     for (const r of db.runsIn('running', 'interrupted')) {
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', { reason: 'withdrawn', by: 'pause' })) continue;
-      recordStop(r, 'pause', []);
       log(`${r.ticket} withdrawn: paused`);
     }
     await disarmArmed([...OPEN_RUN, 'cancelled'], 'paused');
@@ -729,6 +750,14 @@ export function createController(db, cfg) {
     }
   }
 
+  // A person's move to Canceled in the tracker that ends a live run says so, once for the run; a move with no live run says nothing.
+  function movedNote(run, cause) {
+    if (cause !== 'person' || !adapters.tracker?.comment) return;
+    const step = db.runSteps(run.id).at(-1)?.id ?? 'none';
+    Promise.resolve(adapters.tracker.comment(run.ticket, `Stopped: this ticket was moved to Canceled in the tracker. The run ended at step ${step}. Its branch is kept.`, `moved-canceled:${run.id}`))
+      .catch(e => log(`${run.ticket} stop note not posted: ${e.message ?? e}`));
+  }
+
   function endCancels() {
     for (const r of db.runsIn('cancelling')) {
       const h = live.get(r.id);
@@ -772,8 +801,8 @@ export function createController(db, cfg) {
       // may resume a run. An engine that stops first reads it again on its next start.
       chores.set(ev.key, reading.then(() => db.markHandled(ev.key), e => failed(ev, e)).finally(() => { chores.delete(ev.key); db.wake(); }));
     }
-    // A question open on a ticket he moved to Done, Canceled or Backlog closes, whether it was asked before or after his move was read.
-    settleClosedAsks(db);
+    // A question whose need is over (a ticket he moved to Done, Canceled or Backlog, a step passed, a blocker gone) closes, whether it was asked before or after his move was read.
+    settleUnneeded(db);
   }
 
   // The context of a read of one repository's main (src/main-red.mjs): the event of a finished run, a look at start, a look after a refused merge.
@@ -801,7 +830,10 @@ export function createController(db, cfg) {
     // run is not: it writes the stopped outcome's short report, and waits only to write it again.
     for (const r of db.runsIn('waiting')) {
       const t = db.ticket(r.ticket);
-      if (t?.intent !== 'cancelled' || r.job === REPORT_JOB || !db.moveRun(r.id, ['waiting'], 'cancelled', { by: trackerCause(db, r, t.intent) })) continue;
+      if (t?.intent !== 'cancelled' || r.job === REPORT_JOB) continue;
+      const said = trackerCause(db, r, t.intent);
+      if (!db.moveRun(r.id, ['waiting'], 'cancelled', { by: said })) continue;
+      movedNote(r, said);
       log(`${r.ticket} waiting run ${r.id} cancelled: the tracker stopped the ticket`);
     }
     endCancels();
@@ -866,6 +898,7 @@ export function createController(db, cfg) {
         if (h.child && r.state === 'running' && r.claim_until < db.now() - ttl) { log(`${r.id} job wedged: killed`); signal(h.child, 'SIGKILL', true); }
         continue;
       }
+      if (db.runSteps(r.id).length) db.cutRun(r.id, r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed'); // a job that died: the cut is written when the engine finds it
       await saveKept(r, r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed'); // before anything else touches its folder
       const cut = r.state === 'interrupted' ? db.runSteps(r.id).filter(s => s.state === 'running').at(-1) ?? null : null;
       let again = r.state === 'interrupted' ? placedAgain(r, cut) : 'kept';
@@ -935,15 +968,19 @@ export function createController(db, cfg) {
     const lacking = [];
     const seatNow = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps() });
     const lack = (r, who, ms) => { markSlotWait(db, r.id); lacking.push({ r, at: seatNow.only(who, ms) ? 'local' : 'any', far: seatNow.far(who, ms) }); };
-    const urgentRun = r => (db.ticket(r.ticket)?.priority === 1 ? 1 : 0);
+    // Urgent here means what the plan counts (src/router.mjs hereFirst): the owner's mark, or a hold on an Urgent ticket. A ticket the plan
+    // lifts leaves a cell to a run only when that run is lifted too; else each left the cell to the other and it stayed empty (live, 2026-12-24).
+    const urgentTicket = id => db.ticket(id)?.priority === 1 || hereAhead.urgent.has(id);
+    const urgentRun = r => (urgentTicket(r.ticket) ? 1 : 0);
     for (const r of db.runsIn('waiting').sort(slotOrder(db))) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
       // A fault of a job on the other machine (a job that failed, a refused push of its branch, a job not taken) holds that run alone: its words are
       // no lock in this machine's clone and no outage here.
+      // A merge that waits for a red main or for its own checks (marked mainRed / notGreen by the merge step) holds its own run only.
       if (held?.output?.kind === 'transient' && !held.output.remote) {
         if (!held.output.auth && !held.output.credit && isRepoFault(held.output.error)) heldRepos.add(db.ticket(r.ticket)?.repo ?? '');
-        else if (!onTracker(held.output) && !onGithub(held.output) && !isPrPace({ message: held.output.error })) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
+        else if (!held.output.mainRed && !held.output.notGreen && !onTracker(held.output) && !onGithub(held.output) && !isPrPace({ message: held.output.error })) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
       }
       overRuns.delete(r.id);
       if (!ended(r, held)) continue;
@@ -978,6 +1015,7 @@ export function createController(db, cfg) {
     for (const [id, [ticket, why]] of dead) if (!known.delete(`stuck:${id}`)) db.alarm({ key: `stuck:${id}`, ticket, text: `The run of ${ticket} cannot go on: ${why}. Give the ticket a repository or a job, or cancel the run.` });
     for (const key of known) db.clearAlarm(key);
     clearStuckAlarms(db); // a held step's alarm goes when the step passes or the ticket ends
+    clearEndedMergeAlarms(db); // a merge-stuck alarm goes when its ticket ends, whatever way it ended
     // A run that ended asks nothing more: the alarm that its failure could not be asked goes.
     for (const a of db.alarms().filter(x => x.key.startsWith('engine:ask:'))) if (!['waiting', 'running', 'interrupted', 'cancelling'].includes(db.run(a.key.slice('engine:ask:'.length))?.state)) db.clearAlarm(a.key);
     // A busy machine starts no new slots this tick. A guard that hangs or fails reads as not busy: one stuck read must not stall the tick chain.
@@ -1016,7 +1054,15 @@ export function createController(db, cfg) {
     // passed over and the next ticket that has one is picked, so a ticket that runs only here never keeps a free remote cell empty.
     const longestFor = t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs);
     const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps(), longestOf: longestFor });
-    const picks = schedule(db, { ...hot, seat, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
+    // The runbook each job runs now is kept as a hash, so the restart rule sees a changed runbook as a change (src/restart-gate.mjs).
+    try {
+      const was = db.recordedTickets(true), judged = new Set(db.tickets().filter(t => was.has(t.id) && ['new', 'ready'].includes(t.stage) && t.job).map(t => t.job));
+      for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = createHash('sha256').update(JSON.stringify(runbookOf(job))).digest('hex'); if (db.kv(`${RUNBOOK}${job}`) !== h) db.kv(`${RUNBOOK}${job}`, h); }
+      noteClears(db, [...SIDE_JOBS]);
+    } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
+    const { picks, refused } = scheduled(db, { ...hot, seat, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
+    try { await reportRefused(refused); } catch (e) { log(`refused starts not reported: ${e.message ?? e}`); }
+    const laneSlots = id => [...layoutOf(lanes, slots, pools).lanes, ...layoutOf(lanes, slots, pools).pools].find(x => x.id === id)?.slots ?? null;
     wanted += seat.wanted;
     for (const { ticket, lane, over } of picks) {
       // With remote slots on, the run takes a cell: on the other machine, or here. The plan saw a free cell of its kind; when that
@@ -1026,7 +1072,7 @@ export function createController(db, cfg) {
       if (!where) { if (burstOk(db, ticket, adapters.agent?.remoteSlots, longestMs)) wanted++; continue; }
       // A cell that frees up after the walk goes to a run that waits for one, unless this ticket is Urgent and that run is not.
       // A remote slot is kept only for a waiting run that may take one now: a run kept for this machine holds none of them.
-      const ahead = lacking.filter(x => db.ticket(ticket.id)?.priority === 1 ? urgentRun(x.r) : true);
+      const ahead = lacking.filter(x => urgentTicket(ticket.id) ? urgentRun(x.r) : true);
       const keep = where === 'local' ? ahead.length : where === 'remote' ? ahead.filter(x => x.at === 'any' && x.far).length : 0;
       if (keep && where === 'local' && cells(db).local.length + keep >= Math.min(Math.max(0, layoutOf(lanes, slots, pools).total - (far?.slots ?? 0)), caps().local)) { saidLeft(ticket.id, `local:${ahead.length}`, `${ticket.id} leaves a free local slot to ${ahead.length} waiting run${ahead.length === 1 ? '' : 's'}`); continue; }
       if (keep && where === 'remote' && seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps() }).free.remote <= keep) {
@@ -1037,7 +1083,10 @@ export function createController(db, cfg) {
       leftSaid.delete(ticket.id);
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
-        const start = () => db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job) });
+        // The rule that lets this start is written with it. The plan already refused a start that nothing allows; a change since then refuses it here.
+        const why = restartCheck(db, db.ticket(ticket.id), { side: [...SIDE_JOBS], cap: laneSlots(lane), placed: true, holding: new Set([...workingRuns(db), ...db.runsIn('cancelling')].map(r => r.id)) });
+        if (!why.ok) return false;
+        const start = () => db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job), allowed: why.rule });
         // A run placed here takes its local cell with its start (src/place.mjs goOn).
         if (!(where === 'local' ? goOn(db, { id: runId, job: ticket.job }, cellsOf(), start) : start())) return false;
         if (where === 'remote') db.kv(`${PLACE}${runId}`, 'remote');
@@ -1050,8 +1099,27 @@ export function createController(db, cfg) {
     }
     if (adapters.agent?.burst) db.kv(WANT, wanted);
     if (!(load?.busy || room || outage)) started += startFiling() + startReports();
+    // The daily test stop (src/stops-unsaved.mjs): a throwaway repository, no agent and no run slot. Off unless the config of the engine asks (cfg.selfTest).
+    if (cfg.selfTest && !chores.has('stops:selftest') && selfTestDue(db))
+      chores.set('stops:selftest', selfTest(db, cfg.selfTest === true ? {} : cfg.selfTest).catch(e => log(`test stop not run: ${e.message ?? e}`)).finally(() => { chores.delete('stops:selftest'); try { db.wake(); } catch {} }));
     await sweep();
     return started;
+  }
+
+  // A start that something tried with nothing changed since the last run ended (the start plan placed the ticket and the restart rule refused
+  // it) goes through the engine's one failure route (src/diagnose.mjs): a fix ticket for the engine cause; with none to file, one alarm.
+  // Once for each ticket and each unchanged record; a ticket the plan passed over is never reported.
+  async function reportRefused(refused) {
+    for (const [id, hold] of refused ?? []) {
+      const key = `unchanged:${id}:${hold.run}`;
+      if (hold.quiet || db.kv(key) !== null) continue; // a hold that names what it waits for (order, heat) is a wait, no fault
+      db.kv(key, '1');
+      const found = { where: 'engine', kind: 'restart-unchanged', cause: `The ticket was tried again with nothing changed since its last run ended (${hold.cause}). The engine refused the start. Whatever stops a run must also leave the ticket changed, or say what it waits for.` };
+      let fix = null;
+      try { fix = await fileFix(db, { ticket: id, run: hold.run, sid: 'start', error: hold.text, found }, adapters, rules); } catch (e) { log(`${id}: no fix filed for the refused start: ${e.message ?? e}`); }
+      if (!fix) db.alarm({ key, ticket: id, text: `${id} was tried again with nothing changed: ${hold.text}. No fix ticket could be filed for it.` });
+      log(`${id} start refused: ${hold.text}`);
+    }
   }
 
   // An audit's approved picks wait for a shape: the outcome that holds the audit gets a filing-only run (src/filing.mjs), even while

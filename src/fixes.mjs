@@ -6,10 +6,12 @@
 //  - one cause, one ticket (coveredBy, linkLine): a proof miss and an outcome review compare a new fix with every open build ticket of
 //    the whole outcome, not only of its own Done-when line. One that already covers the cause takes the line, and nothing new is filed.
 // Not here: the watcher's Fix-or-skip question, a revert, the owner's approved picks, and a runbook's own filing step (src/workflows.mjs).
-import { fileChild } from './child.mjs';
+import { fileChild, repoKeyOf } from './child.mjs';
 import { OWED_INTENT, withKey } from './stage.mjs';
 import { ended as done } from './board-facts.mjs';
 import { lockOf } from './proof-typed.mjs';
+import { sameFault, evidenceLines } from './fault-record.mjs';
+import { scrub } from './secrets.mjs';
 
 const lineId = l => l.key ?? `#${l.line}`;
 // A fix ticket that ended, unless the engine opened it again and the tracker has not taken that yet.
@@ -21,6 +23,39 @@ export const rawBelow = (text, reports) => [text, '', 'Raw reports:', ...reports
 //  trigger: what files it. under(f): the ticket it is filed under. line(f): the Done-when line of that ticket it serves, or null.
 //  causes(f): what it fixes; an open fix ticket of one of them is reused. key(f): one filing, so the same finding files nothing twice.
 //  title(f), body(f): its text. repo(f): its repository, or null to take the one fileChild finds.
+// The line a fix filed with the cause unknown adds to its Done when: the error gets its own code (src/fault-codes.json).
+export const UNKNOWN_DONE = 'The error behind this ticket has its own cause code in src/fault-codes.json, with a test that raises it.';
+
+// The record of a fault the engine could not write (or has not yet): what the facts of the fix hold.
+const synthetic = f => ({ code: f.found?.kind, step: f.sid, ...(f.run && f.sid ? { lastRun: { run: f.run, try: 0 } } : {}) });
+const DAY = 24 * 3_600_000;
+// The engine's own repository: the config's `filing.alarms.repo`, else the one repository whose GitHub name is `outcome-factory`.
+export const engineRepo = (adapters, into) => into?.repo ?? repoKeyOf('outcome-factory', adapters?.repoInfo) ?? null;
+// The repository of the tickets of the outcome that serve a line (the work that made a proof's source), when they all name one.
+function lineRepo(db, outcome, line) {
+  const set = new Set(db.children(outcome).filter(t => t.repo && [t.line].flat().includes(line)).map(t => t.repo));
+  return set.size === 1 ? [...set][0] : null;
+}
+
+// The open fix of the same fault under this outcome, or null. A fix found gets the new evidence as one comment, at most once a day.
+async function joinFault(db, adapters, f) {
+  const now = f.record ?? synthetic(f);
+  let id = null;
+  for (const r of db.keyed('fault:')) {
+    const fix = r.kind === 'fault' && r.body?.fix;
+    if (!fix || fix === id || !sameFault(r.body, now)) continue;
+    const t = db.ticket(fix);
+    if (t && t.parent === f.under && !fixEnded(db, fix)) { id = fix; break; }
+  }
+  if (!id) return null;
+  const last = Number(db.kv(`faultnote:${id}`) ?? 0);
+  if (adapters.tracker?.comment && db.now() - last >= DAY) {
+    db.kv(`faultnote:${id}`, String(db.now()));
+    try { await adapters.tracker.comment(id, scrub(['The same fault again.', evidenceLines(f.record ?? synthetic(f)).join('\n'), `Error: ${String(f.error ?? '').slice(0, 1000)}`].join('\n\n')), `faultjoin:${id}:${Math.floor(db.now() / DAY)}`); } catch { /* the join stands without the comment */ }
+  }
+  return id;
+}
+
 export const FIXES = {
   // A breaking step diagnosed as an engine cause (src/diagnose.mjs). Filed under the outcome of the ticket that broke, on that ticket's
   // own line, so the ticket waits on it inside its own outcome. The config's `filing.alarms` outcome is only the fallback, for a ticket
@@ -29,14 +64,16 @@ export const FIXES = {
     trigger: 'a breaking step whose run record shows a fault in the engine or a runbook',
     under: f => f.under,
     line: f => f.line ?? null,
-    causes: f => [`diagnose:${f.under}:${f.found.kind}:${f.fault}`.slice(0, 400)],
+    // An open fix of the same fault in this outcome is joined (`join`), found by the typed record (sameFault), never by the message text.
+    causes: () => [],
+    join: joinFault,
     key: f => `diagnose:${f.ticket}:${f.run}:${f.sid}:${f.found.kind}`,
     repo: f => f.into?.repo ?? null,
     title: f => `Fix the engine fault that stopped ${f.ticket}: ${f.found.kind}`,
-    body: f => [`The engine diagnosed a breaking step of ${f.ticket} (run ${f.run}, step ${f.sid}) from its run record.`,
-      `Cause: ${f.found.cause}`, `Error: ${String(f.error ?? '').slice(0, 1000)}`,
+    body: f => scrub([`The engine diagnosed a breaking step of ${f.ticket} (run ${f.run}, step ${f.sid}) from its run record.`,
+      `Cause: ${f.found.cause}`, evidenceLines(f.record ?? synthetic(f)).join('\n'), `Error: ${String(f.error ?? '').slice(0, 1000)}`,
       `${f.ticket} waits on this ticket and runs again once it is done.`,
-      'Done when:\n- A test replays this run record, and the run ends without this fault and without a question to the owner.'].join('\n\n'),
+      `Done when:\n- A test replays this run record, and the run ends without this fault and without a question to the owner.${f.found.kind === 'unknown' ? `\n- ${UNKNOWN_DONE}` : ''}`].join('\n\n')),
   },
   // An agent that ended failed on every try (src/runner.mjs unknownFault): one fix ticket for the ticket and its step, under the outcome and
   // line of the ticket. The cause is the ticket and the step, so a stop between filing and linking reuses the same ticket on the next pass.
@@ -72,11 +109,28 @@ export const FIXES = {
     line: f => f.l.line,
     causes: f => [`proofunread:open:${f.outcome}:${f.machine}:${f.cause}`],
     key: f => `proofunread:${f.outcome}:${f.machine}:${f.cause}:${f.run}`,
-    repo: () => null,
+    repo: (f, a, db) => lineRepo(db, f.outcome, f.l.line) ?? engineRepo(a),
     title: f => `Fix: ${f.l.text}: its source cannot be read on ${f.machine}`,
     body: f => [`The proof of line ${f.l.line} ("${f.l.text}") could not be read two times in a row for one cause (${f.cause}) on ${f.machine}: ${f.reason}.`,
       f.machineCause ? `The cause is in the machine ${f.machine}, not in a repository: a checkout that is behind or dirty, a script in no branch, or a source read on another machine.` : 'Find why the source cannot be read and fix that.',
       'The proof is read again after a longer wait each time, up to a day, and at once when the cause clears.', '', 'Done when:', `- The proof check of line ${f.l.line} reads its source again on ${f.machine}.`].join('\n'),
+  },
+  // An alarm that keeps coming back (src/alarm-fix.mjs): one ticket for each cause, whatever the tickets and repositories it was raised
+  // on. Filed under the nearest open outcome of the first alarm's ticket, else under `filing.alarms.under`.
+  alarm: {
+    trigger: 'an alarm cause raised 3 times, recovered 3 times in 24 hours, or standing for 1 hour',
+    under: f => f.under,
+    line: f => f.line ?? null,
+    causes: f => [`alarm:${f.cause}`.slice(0, 400)],
+    key: f => `alarm:${f.cause}:${f.prior ?? 'new'}`.slice(0, 400),
+    repo: (f, a) => engineRepo(a, f.into),
+    title: f => `Fix the recurring alarm ${f.cause}`,
+    body: f => [`The engine alarm cause ${f.cause} keeps coming back: ${f.why}.`,
+      `Keys: ${f.keys.join(', ')}`, ...f.texts.map(x => `Text: ${x}`),
+      `Raised ${f.raises} times, recovered ${f.recoveries} times in 24 hours; first at ${new Date(f.first).toISOString()}, last at ${new Date(f.last).toISOString()}.`,
+      f.prior ? `The earlier fix ${f.prior} is done and the engine has restarted since, yet the cause is raised again. Find what that fix missed.` : null,
+      'Find why this alarm keeps firing and fix that cause.',
+      `The engine files no other ticket for ${f.cause} while this one is open; an alarm raised on this ticket joins it.`].filter(Boolean).join('\n\n'),
   },
   // The owner's Fix it on a watch's finding question (src/watch.mjs). One for each finding while its fix is open.
   watcher: {
@@ -96,14 +150,17 @@ export async function writeFix(db, adapters, kind, facts, index = FIXES) {
   const e = index[kind];
   if (!e) throw new Error(`the fix index has no kind ${kind}`);
   const causes = e.causes(facts);
+  const joined = await e.join?.(db, adapters, facts);
+  if (joined) return { id: joined, reused: true, cause: null };
   for (const cause of causes) {
     const id = db.kv(cause);
     if (id && !fixEnded(db, id)) return { id, reused: true, cause };
   }
-  const repo = e.repo?.(facts) ?? null;
+  const repo = e.repo?.(facts, adapters, db) ?? null;
   const id = await fileChild(db, adapters, e.under(facts), { key: e.key(facts), title: String(e.title(facts)).slice(0, 200), body: e.body(facts),
     job: adapters.tracker?.defaultJob ?? 'build', line: e.line(facts) ?? null, ...(repo ? { repo } : {}) });
   db.tx(() => { for (const cause of causes) db.kv(cause, id); });
+  if (e.join) db.kv(`faultnote:${id}`, String(db.now())); // the filing is the day's first word: a join the same day adds no comment
   return { id, reused: false, cause: null };
 }
 
