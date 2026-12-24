@@ -91,7 +91,8 @@ export async function runTests(files) {
   removeStaleRoots();
   const before = entriesOf(tmpdir());
   const temp = mkdtempSync(join(tmpdir(), `${ROOT_PREFIX}${process.pid}-`));
-  const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp, NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE || join(cache, 'compiled') };
+  const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp, OF_RUN_TMP_ROOT: join(temp, 'runs'), // run-tmp.mjs would otherwise use /tmp/of-<uid>, outside the run's root
+     NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE || join(cache, 'compiled') };
   delete env.NODE_TEST_CONTEXT; // the run reports to itself, also when a test starts it
   let child;
   // The node process leads its own process group, so one signal also ends every process a test left running (a fixture, a browser).
