@@ -526,7 +526,11 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   const waitRun = new Map(db.runsIn('waiting').map(r => [r.ticket, r])), bySlot = slotOrder(db);
   // A waiting run that keeps its place here ranks with the tickets that run only here: it is not passed over by a new build of that kind.
   const stays = t => (seat.only(t) || (inc.has(t.id) && L.holds?.get(t.id) === 'local') ? 1 : 0);
-  const ready = all.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || (seat ? stays(b) - stays(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
+  // A run that goes on in the place it keeps here stands before every ready ticket that is not more urgent: the start pass leaves the free
+  // local slot to it, so the plan that asks for the slot must give it too. Placed by its stream's rank it was refused behind the same ready
+  // tickets that left it the slot, and 2 free slots stayed empty while 10 runs waited (live, 2026-12-24).
+  const keepsHere = t => (inc.has(t.id) && L.holds?.get(t.id) === 'local' ? 1 : 0);
+  const ready = all.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || keepsHere(b) - keepsHere(a) || rankOf(b) - rankOf(a) || (seat ? stays(b) - stays(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   const off = L.off ?? new Set();
