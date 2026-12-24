@@ -33,6 +33,9 @@ export function macChanged(files, read) {
 // fails there is seen before main (the gate failed 33 times in a week on macOS alone, 2026-12-23). The leg has a limit of 5 minutes.
 export const FILES_LEG_LIMIT = 5;
 export const HELPER_TESTS = 20;
+// The limit of main's two whole macOS legs, in minutes. They took 14 to 15 minutes, and the job's own limit of 15 cancelled both
+// on 2026-12-24, which made main red with no test failed.
+export const MAIN_MAC_LIMIT = 25;
 const TEST_FILE = /^tests\/[^/]+\.test\.mjs$/;
 const HELPER = /^tests\/.+\.(?:mjs|js)$/;
 
@@ -57,7 +60,7 @@ export function legs(event, mac, tests = []) {
   const out = [];
   for (const node of [22, 24]) for (let part = 1; part <= SHARDS; part++) out.push({ os: 'ubuntu-latest', node, shard: `${part}/${SHARDS}` });
   // The macOS legs are the slowest: a pull request runs macOS on one Node version, a push to main runs both.
-  if (event !== 'pull_request') for (const node of [22, 24]) out.push({ os: 'macos-latest', node, shard: '1/1' });
+  if (event !== 'pull_request') for (const node of [22, 24]) out.push({ os: 'macos-latest', node, shard: '1/1', limit: MAIN_MAC_LIMIT });
   else if (mac) for (let part = 1; part <= MAC_SHARDS; part++) out.push({ os: 'macos-latest', node: 24, shard: `${part}/${MAC_SHARDS}` });
   else if (tests.length) out.push({ os: 'macos-latest', node: 24, shard: '1/1', files: tests.join(' '), limit: FILES_LEG_LIMIT });
   return out;

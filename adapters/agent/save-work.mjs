@@ -9,7 +9,8 @@ import { screenDiff } from '../../src/screen.mjs';
 
 export const BOARD_WIP = 'WIP: work of a run that ended before it finished';
 
-const copyFile = (from, to) => { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to); };
+// The old copy goes first: a read-only one (a git object) cannot be written over, so the second save of a stop failed on it.
+const copyFile = (from, to) => { mkdirSync(dirname(to), { recursive: true }); rmSync(to, { force: true }); copyFileSync(from, to); };
 const same = (a, b) => { try { return readFileSync(a).equals(readFileSync(b)); } catch { return false; } };
 // Every file under dir, as paths relative to it.
 export function filesUnder(dir, rel = '') {
