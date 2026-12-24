@@ -21,6 +21,7 @@
 //     in a row, then at their own trigger (checkFailed).
 //   - One pending check for each outcome: a proof that falls due while its outcome's check is pending adds nothing.
 import { EVENTS, DAYS } from './proof-typed.mjs';
+import { dayGate } from './proof-print.mjs';
 import { backoffAt } from './proof-unread.mjs';
 import { lockOn, recheckDue, rechecked, recheckOn, dropStaleMethod } from './proof-look.mjs';
 
@@ -217,7 +218,10 @@ export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now
   const ev = t.event ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : {};
   if (!lock.open && recheckDue(db, outcome, l)) return { kind: 'due', at: now, ...ev };
   if (afterMerge(l, last, lock)) return { kind: 'due', at: now, ...ev };
-  if (t.clock) { const at = clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last); return { kind: at <= now ? 'due' : 'clock', at }; }
+  if (t.clock) { let at = clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last);
+    // A judged proof read once with no fingerprint is skipped until a day after that read: no run starts sooner (src/proof-print.mjs decideRead).
+    if (l.proof?.source?.type === 'judged-text') at = Math.max(at, dayGate(db, outcome, l) ?? -Infinity);
+    return { kind: at <= now ? 'due' : 'clock', at }; }
   if (heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, last ?? -Infinity, l) || db.kv(HELD + lid(outcome, l)) !== null || (last != null && last < unlock) || firstDue(t, unlock, last, now)) return { kind: 'due', at: now, ...ev };
   if (last != null && spent(db, outcome, l)) { const at = last + DAY; return { kind: at <= now ? 'due' : 'daily', at, ...ev }; }
   return { kind: 'event', at: null, ...ev };
@@ -228,7 +232,7 @@ export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now
 export function listReads(db, tickets, lines) {
   const byId = new Map(tickets.map(t => [t.id, t])), kids = new Map();
   for (const t of tickets) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
-  const PREFIXES = ['proofsched:', 'proofwhy:', 'proofunread:open:'];
+  const PREFIXES = ['proofsched:', 'proofwhy:', 'proofunread:open:', 'proofprint:'];
   let kv, checkIns, events, released, runs, from;
   const kvAll = () => (kv ??= new Map(PREFIXES.flatMap(x => [...db.kvPrefixed(x)])));
   const kvOf = name => kvAll().get(name) ?? null;
