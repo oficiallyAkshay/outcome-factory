@@ -9,7 +9,7 @@ import { PRESETS, isClaudeVar, claudeVars, childEnv } from '../adapters/agent/pr
 import { isShortFault, isRateFault, classify } from '../src/error-kind.mjs';
 import { doctor } from '../src/setup.mjs';
 
-const HOME = '/home/u';
+const HOME = '/srv/u';
 const S = '__OF_ENV_START__', E = '__OF_ENV_END__';
 const dump = vars => `${S}${Object.entries(vars).map(([k, v]) => `${k}=${v}\0`).join('')}${E}`;
 const fs = files => ({ exists: p => files.includes(p), readdir: d => { const n = d.endsWith('/') ? d : `${d}/`; return [...new Set(files.filter(f => f.startsWith(n)).map(f => f.slice(n.length).split('/')[0]))]; } });
@@ -140,42 +140,42 @@ test('prepareClaudeEnv leaves a terminal with claude on PATH alone', async () =>
 });
 
 test('prepareClaudeEnv keeps the shell API key out of the environment, in a side table the agent call reads', async () => {
-  const shell = dump({ PATH: '/usr/bin', ANTHROPIC_API_KEY: 'sk-shell', CLAUDE_CODE_OAUTH_TOKEN: 'tok' });
+  const shell = dump({ PATH: '/usr/bin', ANTHROPIC_API_KEY: 'key-shell', CLAUDE_CODE_OAUTH_TOKEN: 'tok' });
   const base = { home: HOME, platform: KEYCHAIN, isTTY: false, os: 'linux', ...fs([`${HOME}/.local/bin/claude`]) };
   const env = { PATH: '/usr/bin' };
   const r = await prepareClaudeEnv({ env, run: runner({ shell, status: { loggedIn: true, authMethod: 'claude.ai' } }), ...base });
   assert.equal(env.ANTHROPIC_API_KEY, undefined); // never in process.env: it would stay there after the person signs in
   assert.deepEqual([r.imported, r.held], [['CLAUDE_CODE_OAUTH_TOKEN'], ['ANTHROPIC_API_KEY']]); // the setup token is a login of its own, always imported
-  assert.ok(!JSON.stringify(r).includes('sk-shell'));
+  assert.ok(!JSON.stringify(r).includes('key-shell'));
 });
 
 test('sideKeys gives the shell key only while Claude is signed out, from a status cached 5 minutes, refreshed at once after an auth failure', async () => {
-  rememberKeys({ ANTHROPIC_API_KEY: 'sk-shell' });
+  rememberKeys({ ANTHROPIC_API_KEY: 'key-shell' });
   let loggedIn = false, asked = 0, t = 1_000_000;
   const run = async (c, a) => { asked++; if (a[1] !== 'status') throw new Error('x'); const o = JSON.stringify({ loggedIn, authMethod: loggedIn ? 'claude.ai' : 'none' }); if (!loggedIn) throw coded(1, o); return o; };
   const ask = () => sideKeys({ env: { PATH: '/p' }, run, now: () => t });
-  assert.deepEqual(await ask(), { ANTHROPIC_API_KEY: 'sk-shell' }); // signed out: the key serves
+  assert.deepEqual(await ask(), { ANTHROPIC_API_KEY: 'key-shell' }); // signed out: the key serves
   t += 60_000; loggedIn = true;
-  assert.deepEqual([await ask(), asked], [{ ANTHROPIC_API_KEY: 'sk-shell' }, 1]); // the person signed in, but the status is 1 minute old
+  assert.deepEqual([await ask(), asked], [{ ANTHROPIC_API_KEY: 'key-shell' }, 1]); // the person signed in, but the status is 1 minute old
   t += 5 * 60_000;
   assert.deepEqual([await ask(), asked], [{}, 2]); // 5 minutes on: asked again, signed in, no key for ever after
   loggedIn = false; t += 1000;
   assert.deepEqual([await ask(), asked], [{}, 2]); // cached
   authLost();
-  assert.deepEqual([await ask(), asked], [{ ANTHROPIC_API_KEY: 'sk-shell' }, 3]); // an auth failure asks at once
-  assert.deepEqual(await sideKeys({ env: { PATH: '/p', ANTHROPIC_API_KEY: 'sk-keychain' }, run, now: () => t }), {}); // the Keychain's key is already in env and wins
+  assert.deepEqual([await ask(), asked], [{ ANTHROPIC_API_KEY: 'key-shell' }, 3]); // an auth failure asks at once
+  assert.deepEqual(await sideKeys({ env: { PATH: '/p', ANTHROPIC_API_KEY: 'key-keychain' }, run, now: () => t }), {}); // the Keychain's key is already in env and wins
   rememberKeys();
   assert.deepEqual(await ask(), {});
 });
 
 test('sideKeys never gives a key when the login is unknown (an old CLI, no JSON)', async () => {
-  rememberKeys({ ANTHROPIC_API_KEY: 'sk-shell' });
+  rememberKeys({ ANTHROPIC_API_KEY: 'key-shell' });
   assert.deepEqual(await sideKeys({ env: {}, run: async () => 'Unknown command: auth', now: () => 1 }), {});
   rememberKeys();
 });
 
 test('claudeStatus reports the way the engine signs in: with the shell key while signed out, with the login once signed in', async () => {
-  rememberKeys({ ANTHROPIC_API_KEY: 'sk-shell' });
+  rememberKeys({ ANTHROPIC_API_KEY: 'key-shell' });
   let native = false;
   const run = async (c, a, o) => {
     if (a[0] === '--version') return '2.1.341';
@@ -481,7 +481,7 @@ test('a lost login from the typed fields or the new words is held at once as a l
 
 test('the agent adds the shell API key to a call only while Claude is signed out', async () => {
   const { cliAgent } = await import('../adapters/agent/cli.mjs');
-  rememberKeys({ ANTHROPIC_API_KEY: 'sk-shell' });
+  rememberKeys({ ANTHROPIC_API_KEY: 'key-shell' });
   let signedIn = false;
   const result = `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'RESULT: {"status":"done","result":"x"}', session_id: 's' })}\n`;
   const seen = [];
@@ -491,7 +491,7 @@ test('the agent adds the shell API key to a call only while Claude is signed out
   await go();
   authLost(); signedIn = true;
   await go();
-  assert.deepEqual(seen, ['sk-shell', undefined]);
+  assert.deepEqual(seen, ['key-shell', undefined]);
   rememberKeys();
 });
 

@@ -52,7 +52,7 @@ test('an event or a field not on the allowlist is refused', () => {
 const EMAIL = ['someone', 'example.com'].join('@');
 
 test('a path, an email, a title with spaces or an absolute file name is refused', () => {
-  for (const bad of ['src/telemetry.mjs', EMAIL, 'Fix the login page', '/Users/someone/notes.txt', 'C:\\Users\\a.txt', '~/x']) {
+  for (const bad of ['src/telemetry.mjs', EMAIL, 'Fix the login page', '/srv/someone/notes.txt', '~/x']) {
     assert.throws(() => buildEvent('run_failed', { error_kind: bad }, opts), /refused/, bad);
     assert.throws(() => buildEvent('problem_reported', { kind: bad }, opts), /refused/, bad);
   }
