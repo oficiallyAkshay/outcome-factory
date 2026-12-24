@@ -1,0 +1,1 @@
+The config file now accepts `app` in `adapters.agent.browser`, the browser program that made the profile folder. The engine already read it and started the browser itself, but the config check refused the field as unknown, so no machine could set it.
