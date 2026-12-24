@@ -230,3 +230,16 @@ test('a tick that takes longer than the limit but finishes each part is not stal
   t += 11 * 60_000; watchTick(db, 10 * 60_000);
   assert.deepEqual(reasons(db), ['engine:stalled']);
 });
+
+test('each bounded call of the controller tick that ends moves the stalled clock, so many slow calls in one tick are not a hang', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  tickFinished(db);
+  t += 9 * 60_000;
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, guard: async () => { t += 9 * 60_000; return { busy: false }; } });
+  await c.tick();
+  assert.ok(tickAge(db) < 60_000, `the clock moved at the end of the guard call, age ${tickAge(db)}`);
+  watchTick(db, 10 * 60_000);
+  assert.deepEqual(reasons(db), []);
+});

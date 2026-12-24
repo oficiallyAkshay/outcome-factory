@@ -216,6 +216,17 @@ test('undoneBack: a new part of the Done when goes back once to carry on', async
   assert.deepEqual(c.undone.parts.map(e => e.part), ['the second settings page']);
 });
 
+test('undoneBack: a redo of the run opens the send-back again, so the redo\'s own undone part is sent back, not stopped', async () => {
+  const out = { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', state: 'new', repo: 'app' }] };
+  const { c, db } = mk({ out });
+  const walk = x => walkEndChecks(x, [entry('undoneBack')]);
+  assert.deepEqual(await walk(c), { again: true });
+  assert.deepEqual(await walk(c), { done: true }, 'the same round is sent back once');
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'redo:r1:build/merged:1', body: { text: 'The pull request conflicts with main' } });
+  assert.deepEqual(await walk(c), { again: true }, 'after a redo the send-back is given again');
+  assert.equal((await entry('undoneBack')(c)).back.key, 'undone:r1:build/make:redo1');
+});
+
 test('undoneFile: a part that only says something still runs waits to look again', async () => {
   const { c, looks } = mk();
   c.undone = { self: c.ticket, runs: ['the deploy still runs'], own: [], parts: [] };

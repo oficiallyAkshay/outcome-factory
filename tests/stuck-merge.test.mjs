@@ -63,3 +63,16 @@ test('a merge held by a red main with an open repair ticket raises no alarm; wit
     assert.equal(s.db.alarms('T').length, alarms);
   }
 });
+
+test('an alarm raised before the repair ticket was filed clears once it is open', async () => {
+  const s = setup({}, 'the host says blocked');
+  s.db.kv('mainred:undefined', JSON.stringify({ red: true, ticket: null, since: 1_000_000 }));
+  await s.look('merge-when-green');
+  s.later(61);
+  await s.look('merge-when-green');
+  assert.equal(s.db.alarms('T').length, 1);
+  s.db.upsertTicket({ id: 'R', source: 's', title: 'R', intent: 'open' });
+  s.db.kv('mainred:undefined', JSON.stringify({ red: true, ticket: 'R', since: 1_000_000 }));
+  await s.look('merge-when-green');
+  assert.equal(s.db.alarms('T').length, 0);
+});
