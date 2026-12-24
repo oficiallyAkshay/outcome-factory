@@ -1191,6 +1191,17 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         loose = again;
       }
       for (const k of loose) stray.push(k.sha);
+      // A rebase merge of a pull request with several commits writes each as a new commit; only the last is the pull request's
+      // merge commit, and GitHub may not link the earlier ones yet. A stray commit whose first line is one of the commits of a
+      // pull request that merged as another commit of this same move is that merge's own, no push.
+      if (stray.length) {
+        const inRange = new Map((c.commits ?? []).map(x => [x.sha, x]));
+        const merged = ((await mergedAs(null), closed) ?? []).filter(p => p?.merged_at && inRange.has(p.merge_commit_sha));
+        const subjects = new Set();
+        for (const p of merged) for (const x of (await json('api', `${api}/pulls/${p.number}/commits?per_page=100`).catch(() => null)) ?? [])
+          subjects.add(String(x?.commit?.message ?? '').split('\n')[0].trim());
+        return stray.filter(sha => { const t = String(inRange.get(sha)?.commit?.message ?? '').split('\n')[0].trim(); return !t || !subjects.has(t); });
+      }
       return stray;
     },
     // The commits the worktree at `dir` holds above `from`: the step's own, whatever else the base got.
