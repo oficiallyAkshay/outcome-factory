@@ -3,7 +3,7 @@
 // README.md next to this file; what every tracker does the same way (rate limits, read position, statuses, write-once, push, ticket rules) is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, roleLink } from '../../src/roles.mjs';
-import { FIELDS, issuesQuery, LINKS } from './linear-queries.mjs';
+import { FIELDS, issuesQuery, LINKS, closedAmong } from './linear-queries.mjs';
 import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, keyedClient, writeOnce, writeOrUpdate, outcomeScope, pullChanged, wholeEvery,
   pushStages, recentStates, isBacklog, fitsOf, statusView, unpark, putFile } from './core.mjs';
 
@@ -92,7 +92,7 @@ export function linear({
     },
     makeLabel: async (name, key = teams[0]) => labelId(await teamIdOf(key), name), // the label made when the team lacks it (opening a work stream)
     limit: () => call.state(), probe: () => call.probe(), setStates: s => map.set(s), name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
-    repoFallback: id => teamRepos[teamOfId(id)] ?? null,
+    repoFallback: id => teamRepos[teamOfId(id)] ?? null, closedAmong: db => closedAmong({ db, teams, gql, toTicket: api.toTicket }), // once at start (src/intake.mjs)
     toTicket(i) {
       // closed (done or cancelled) in the tracker: one the board never read holds nothing (src/router.mjs)
       const blocks = i.inverseRelations.nodes.filter(r => r.type === 'blocks'), blockers = blocks.map(r => r.issue.identifier);
