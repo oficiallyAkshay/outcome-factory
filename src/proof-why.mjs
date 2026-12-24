@@ -70,7 +70,9 @@ export function redOf(db, outcome, got) {
     // Extra readings do not bring "never met" forward: the misses must span the intervals the proof names.
     const never = c.unread !== true && c.value != null && !!clock && values.length >= NEVER_MET && values.at(-1).made - values[0].made >= (NEVER_MET - 1) * every * 0.9
       && !values.some(hit) && !openProofTicket(db, outcome, l);
-    const state = l.mark?.state === 'not met' ? 'not met' : c.unread === true ? 'unread' : broke ? 'broke' : missed ? 'missed' : never ? 'never met' : null;
+    // A typed source code could not read is stored unread with its reason and starts no agent: only a judged-text answer goes to why.
+    const codeUnread = c.unread === true && l.proof.source?.type !== 'judged-text';
+    const state = l.mark?.state === 'not met' ? 'not met' : codeUnread ? null : c.unread === true ? 'unread' : broke ? 'broke' : missed ? 'missed' : never ? 'never met' : null;
     if (!state) continue;
     out.push({ line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, state,
       reason: state === 'unread' ? c.reason ?? 'the source could not be read' : state === 'broke' ? `the check-in gave ${values.at(-1).value} after an earlier one met the target`

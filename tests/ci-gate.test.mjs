@@ -92,5 +92,6 @@ test('ci-gate: Spillproof runs as one step of the pack job, pinned to a full com
   assert.equal(gate.match(/spillproof@/g).length, 1);
   assert.match(block(gate, 'pack'), /actions\/checkout@v4\s*\n\s+with: \{ fetch-depth: 0 \}/, 'a shallow checkout makes Spillproof screen the whole tree');
   assert.ok(!jobsOf(gate).some((j) => /spill/i.test(j)), 'no job of its own');
-  assert.doesNotMatch(gate, /secrets\.(?!OF_LEAK_WORDS)/);
+  assert.doesNotMatch(gate, /secrets\./, 'no secret, so no private word list in CI');
+  assert.doesNotMatch(gate, /LEAK_WORDS/);
 });

@@ -16,7 +16,7 @@ const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15);
 const BODY = '## Done when\n- Free disk stays above 50 GB [disk]\n- Ship the cleaner';
 // Free disk in GB, read every 10 minutes by a command on the engine's Mac.
 const DISK = { target: { comparison: '>=', number: 50, unit: 'GB' }, window: null, trigger: { type: 'clock', every: 10, unit: 'minutes' },
-  source: { type: 'command', command: 'echo 12' }, readOn: 'engine Mac' };
+  source: { type: 'command', command: 'echo 12', select: 'number' }, readOn: 'engine Mac' };
 
 function world(proof = DISK) {
   const clock = { now: T0 };
@@ -37,9 +37,9 @@ async function read(db, value) {
 
 test('readsLocked: a Clock proof with a command source, or one that runs at most once a day; never an event proof', () => {
   assert.equal(readsLocked(DISK), true);
-  assert.equal(readsLocked({ ...DISK, source: { type: 'web-page', url: 'https://example.com', read: 'n' } }), false, 'a model reads it every 10 minutes');
-  assert.equal(readsLocked({ ...DISK, source: { type: 'web-page', url: 'https://example.com', read: 'n' }, trigger: { type: 'clock', every: 1, unit: 'days' } }), true, 'once a day');
-  assert.equal(readsLocked({ ...DISK, source: { type: 'web-page', url: 'https://example.com', read: 'n' }, trigger: { type: 'clock', at: '09:00' } }), true, 'daily at a time');
+  assert.equal(readsLocked({ ...DISK, source: { type: 'web-page', url: 'https://example.com', read: 'n', select: 'field:count' } }), false, 'a model reads it every 10 minutes');
+  assert.equal(readsLocked({ ...DISK, source: { type: 'web-page', url: 'https://example.com', read: 'n', select: 'field:count' }, trigger: { type: 'clock', every: 1, unit: 'days' } }), true, 'once a day');
+  assert.equal(readsLocked({ ...DISK, source: { type: 'web-page', url: 'https://example.com', read: 'n', select: 'field:count' }, trigger: { type: 'clock', at: '09:00' } }), true, 'daily at a time');
   assert.equal(readsLocked({ ...DISK, trigger: { type: 'event', event: 'pr-merged' } }), false);
 });
 
@@ -66,7 +66,7 @@ test('a locked clock proof with a command source stores check-ins on its trigger
 });
 
 test('a locked proof read by a model on a short clock still takes no check-in and is never due', async () => {
-  const { db, clock } = world({ ...DISK, source: { type: 'web-page', url: 'https://example.com/disk', read: 'the free disk' }, readOn: 'anywhere' });
+  const { db, clock } = world({ ...DISK, source: { type: 'web-page', url: 'https://example.com/disk', read: 'the free disk', select: 'field:count' }, readOn: 'anywhere' });
   build(db, 'B1');
   await proveLines(db, 'G');
   assert.equal(nextCheckOf(db, 'G', line1(db)), null);
@@ -122,7 +122,7 @@ test('the next fix is filed under the line, and never one that repeats an open t
 });
 
 test('a manual read of a line that locked while it was read stores one unread manual check-in, and a scheduled read stays skipped', async () => {
-  const { db } = world({ ...DISK, source: { type: 'web-page', url: 'https://example.com/disk', read: 'the free disk' }, readOn: 'anywhere' });
+  const { db } = world({ ...DISK, source: { type: 'web-page', url: 'https://example.com/disk', read: 'the free disk', select: 'field:count' }, readOn: 'anywhere' });
   build(db, 'B1');
   await proveLines(db, 'G');
   const run = manual => {
