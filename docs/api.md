@@ -544,6 +544,16 @@ An agent that ends blocked names its attachments as file paths in its worktree (
 its RESULT); the engine stores each as a blob. A path outside the worktree is dropped. An outcome review whose verdict is
 `ask` names them in `question.attachments`; a review of a ticket with no repository runs in a folder of its own.
 
+A question can name a **page**: `"page": {"path": "<an HTML file of the worktree>", "title": "<short title>"}` beside `attachments`, in the agent's RESULT
+and in `question` of an outcome review. The engine keeps the page and every local file it uses (pictures, videos, styles, scripts, linked local pages,
+also those reached with `../`) in the blob store before the worktree goes; a page made on a remote machine comes back with its branch (commit it, or put
+it under `.report/`). A file the page names that is missing, a path outside the worktree, or a page over 100 MB sends the question back to the agent once,
+with the names. The question holds `page: { title, id, entry, files, count, bytes }`, `files` mapping each kept path to its blob hash, so the page stays as
+long as the question does. `GET /api/questions/:ticket/:round/page` (token as every route) returns its `url`: a host of its own,
+`<id>.page.localhost:<port>`, which is another origin than the engine's, so a script in the page cannot read the token or call the API (its policy also allows
+only its own files). Only a request from the engine machine with no proxy header opens it; it is never public and its address holds no secret. Videos answer
+range requests with 206. `GET /api/blobs/:hash` is as before: HTML downloads and never shows.
+
 A research or plan result is a **document**: a Markdown file (`.md`, at most 2 MB) that the agent writes at
 `.report/<name>.md` and never commits. Its attachment is `{ "hash", "name", "type": "text/markdown", "title" }`, `title` being
 its first heading. Read or save it from `GET /api/blobs/:hash?name=<name>`, which answers `text/markdown; charset=utf-8` with
