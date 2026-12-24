@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { loadConfig } from '../src/config.mjs';
@@ -49,7 +50,7 @@ test('each count written through the API and the command reads one change row wi
 });
 
 test('the command writes the count through the one function and refuses a build session', () => {
-  const s = setup(), bin = new URL('../bin/of.mjs', import.meta.url).pathname;
+  const s = setup(), bin = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
   const run = (args, env = {}) => { try { return { out: execFileSync('node', [bin, '--config', s.file, ...args], { env: { ...process.env, ...env }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }), code: 0 }; } catch (e) { return { out: `${e.stdout}${e.stderr}`, code: e.status }; } };
   const refused = run(['slots', 'set', 'total', '9'], { OF_RUN: 'run-1' });
   assert.equal(refused.code, 1);
