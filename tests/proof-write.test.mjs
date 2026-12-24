@@ -18,6 +18,7 @@ import { draftProblems } from '../scripts/check-filing.mjs';
 import { shapeFaults } from '../src/watch.mjs';
 
 const MERGED = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 12, select: 'field:count' }, readOn: 'anywhere' };
+const EVIDENCE = [{ type: 'pull-request', repo: 'web', number: 12, select: 'field:merged' }];
 const FREE = { target: { comparison: '>=', number: 10, unit: 'percent' }, window: { count: 1, unit: 'days', reason: 'a nightly job fills the disk' },
   trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'command', command: 'df -h /', read: 'free percent', select: 'number' }, readOn: 'dev Mac' };
 const machines = ['dev Mac'];
@@ -69,7 +70,7 @@ test('each refusal names its fault: a missing field, an unfilled source, an unkn
     [{ ...MERGED, source: { type: 'pull-request', repo: 'web', select: 'field:count' } }, /source\.number: missing/],
     [{ ...FREE, readOn: 'production Mac' }, /readOn: "production Mac" is not a machine of the engine's settings: dev Mac/],
     [{ ...FREE, window: { count: 1, unit: 'days' } }, /window\.reason: missing: a window always gives its reason/],
-    [{ ...FREE, source: { type: 'judged-text', text: 'the report', question: 'How many lines are open in the report?' }, readOn: 'anywhere' }, /judged-text source takes the target "yes".*command/],
+    [{ ...FREE, source: { type: 'judged-text', text: 'the report', question: 'How many lines are open in the report?', evidence: [{ type: 'board-query', query: 'reads', select: 'count:' }] }, readOn: 'anywhere' }, /judged-text source takes the target "yes".*command/],
   ];
   const db = open();
   db.upsertTicket({ id: 'O', source: 'local', job: 'review', intent: 'open', body: '## Done when\n- Disk stays free' });
@@ -95,7 +96,7 @@ test('each refusal names its fault: a missing field, an unfilled source, an unkn
 });
 
 test('an unchanged old judged-text proof with a number target saves again, a changed or new one is refused', () => {
-  const old = { ...FREE, source: { type: 'judged-text', text: 'the report', question: 'How many lines are open in the report?' }, readOn: 'anywhere' };
+  const old = { ...FREE, source: { type: 'judged-text', text: 'the report', question: 'How many lines are open in the report?' }, readOn: 'anywhere' }; // stored before the rule: no evidence named
   const db = open();
   db.upsertTicket({ id: 'O', source: 'local', job: 'review', intent: 'open', body: '## Done when\n- Lines stay few' });
   db.setTypedProof('O', 1, old, 'owner'); // written before the rule
@@ -103,7 +104,8 @@ test('an unchanged old judged-text proof with a number target saves again, a cha
   assert.deepEqual(proofsFaults([{ line: 1, proof: old }], db.lines('O')), []);
   const next = { ...old, target: { comparison: '<=', number: 5, unit: 'count' } };
   assert.throws(() => writeProofs(db, 'O', [{ line: 1, proof: next }], { by: 'owner' }), /judged-text source takes the target "yes"/);
-  assert.deepEqual(proofsFaults([{ line: 1, proof: { ...old, target: 'yes' } }], db.lines('O')), []);
+  assert.match(proofsFaults([{ line: 1, proof: { ...old, target: 'yes' } }], db.lines('O')).join(), /source\.evidence: missing/, 'a changed old proof must name its evidence');
+  assert.deepEqual(proofsFaults([{ line: 1, proof: { ...old, target: 'yes', source: { ...old.source, evidence: [{ type: 'board-query', query: 'reads', select: 'count:' }] } } }], db.lines('O')), []);
 });
 
 test('the ticket door takes a typed proof on the line', () => {
@@ -161,7 +163,7 @@ test('a save with no measure keeps the line\'s words while the target and source
 });
 
 test('a judged question that only repeats the line title is refused, one that asks more is taken', () => {
-  const judged = question => ({ ...MERGED, source: { type: 'judged-text', text: 'the count page', question } });
+  const judged = question => ({ ...MERGED, source: { type: 'judged-text', text: 'the count page', question, evidence: EVIDENCE } });
   const lines = [{ line: 1, text: 'Three lines are met from the count endpoint' }];
   for (const q of ['Is this line true now: Three lines are met from the count endpoint?', 'Three lines are met from the count endpoint'])
     assert.match(proofsFaults([{ line: 1, proof: judged(q) }], lines)[0], /only repeats the line title/);
@@ -169,7 +171,7 @@ test('a judged question that only repeats the line title is refused, one that as
 });
 
 test('the planner drops a new judged-text proof with a number target and says why', () => {
-  const proof = { ...FREE, source: { type: 'judged-text', text: 'the report', question: 'How many lines are open in the report?' }, readOn: 'anywhere' };
+  const proof = { ...FREE, source: { type: 'judged-text', text: 'the report', question: 'How many lines are open in the report?', evidence: [{ type: 'board-query', query: 'reads', select: 'count:' }] }, readOn: 'anywhere' };
   const out = cleanPlan({ reply: 'ok', lines: ['Lines stay few'], proofs: [{ line: 1, proof }], plan: [] });
   assert.equal(out.proofs, undefined);
   assert.match(out.refused.join(), /judged-text source takes the target "yes"/);

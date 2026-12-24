@@ -27,6 +27,8 @@ import { readByCode, defaultContext, CODE_TIMEOUT } from './proof-code-read.mjs'
 import { lookMethod, noteLook, staleMethod, readsLocked } from './proof-look.mjs';
 import { tickMet } from './outcomes.mjs';
 import { WHY_INDEX, redOf } from './proof-why.mjs';
+import { fingerprint, decideRead, noteRead } from './proof-print.mjs';
+import { fileUnreadFix, clearUnread, MACHINE_CODES } from './proof-unread.mjs';
 
 export const PROOF_JOB = 'proof-check';
 export const PROOF_INDEX = 'index/proof-check.md';
@@ -112,20 +114,27 @@ export function numberOf(out) {
 const context = (run, extra = {}) => defaultContext({ machine: ENGINE_MACHINE, ...(run ? { shell: run } : {}), ...extra });
 // The check-in of one proof by code, with the checkout sync a command source needs first (src/repo-sync.mjs).
 async function codeRead(p, { run, sync, ctx }) {
-  const stale = p.source.type === 'command' ? await sync(p.source.command) : null;
-  return stale ? { unread: true, reason: stale } : readByCode(p, context(run, ctx));
+  const fault = {}, stale = p.source.type === 'command' ? await sync(p.source.command, { fault }) : null;
+  return stale ? { unread: true, ...(fault.code ? { code: fault.code } : {}), reason: stale } : readByCode(p, context(run, ctx));
 }
 
 // The due step: proofsDue, then each typed proof is read here by code (byCode). Each is moved from `proofs` (what the read step gets)
 // to `coded` with its check-in: a value, or an unread one with the reason. Only judged-text stays for the read step.
 export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx } = {}) {
-  const due = proofsDue(db, ticket), coded = [], rest = [];
+  const due = proofsDue(db, ticket), coded = [], rest = [], skipped = [], prints = {}, manual = pending(db, ticket.id)?.manual === true;
+  const lines = db.lines(ticket.id);
   for (const p of due.proofs) {
-    if (!byCode(p)) { rest.push(p); continue; }
+    if (!byCode(p)) {
+      // A judged proof is read by an agent only when the fingerprint of its evidence changed (src/proof-print.mjs); a skipped read stores nothing.
+      const l = lines.find(x => x.line === p.line), print = await fingerprint(p.source, { ...context(run, ctx), onEngine: p.readOn === ENGINE_MACHINE });
+      if (print) prints[p.line] = print;
+      if (!manual && l && !decideRead(db, ticket.id, l, print).read) { skipped.push(p.line); continue; }
+      rest.push(p); continue;
+    }
     const c = await codeRead(p, { run, sync, ctx });
     coded.push({ ...p, checkIn: { ...c, made: db.now() } });
   }
-  return { ...due, proofs: rest, coded, stronger: rest.some(p => p.source?.type === 'judged-text') };
+  return { ...due, proofs: rest, coded, skipped, prints, stronger: rest.some(p => p.source?.type === 'judged-text') };
 }
 
 const sent = (db, ticket, run) => db.entries(ticket, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`)).length;
@@ -164,7 +173,19 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
       if (!manual) noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read && !old ? method : null);
     }
   });
+  // What each judged read gave is kept: its evidence fingerprint, or its failure for the back-off (src/proof-print.mjs). A manual check changes neither.
+  if (!manual) for (const p of due.proofs) { const l = lines.find(x => x.line === p.line), c = got.get(p.line); if (l && c) noteRead(db, id, l, { print: due.prints?.[p.line] ?? null, ok: c.unread !== true }); }
   await proveLines(db, id);
+  if (!manual) {
+    // A typed proof code could not read twice for one cause files one fix naming the cause and the machine; a command that read
+    // clears the causes of the machine and its checkouts for every line held by them (src/proof-unread.mjs).
+    for (const p of coded) {
+      const l = lines.find(x => x.line === p.line);
+      if (!l?.proof || older.has(p.line) || lockOn(db, id, l).locked) continue;
+      if (p.checkIn.unread !== true) { if (p.source.type === 'command') for (const code of MACHINE_CODES) clearUnread(db, code); continue; }
+      await fileUnreadFix(db, adapters, id, l, run, p.readOn ?? l.proof.readOn);
+    }
+  }
   if (!manual) {
     met.push(...closeMet(db, id, run, { lines: [...got.keys()], saw: n => got.get(n)?.saw }));
     if (met.length) await tickMet(db, db.ticket(id), adapters);
