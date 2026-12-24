@@ -40,3 +40,9 @@ test('an unknown command prints it and the usage to stderr and exits 1', () => {
   assert.match(r.stderr, /^unknown command: stauts\n/);
   assert.match(r.stderr, /outcome-factory init \[dir\]/);
 });
+
+test('a window flag with no number before the next flag is not refused as ambiguous', () => {
+  const r = cli('stops', '--hours', '--repeats');
+  assert.doesNotMatch(r.stderr, /ambiguous|parse_args/);
+  assert.match(r.stderr, /^stops: /);
+});

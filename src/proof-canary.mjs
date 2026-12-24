@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
-import { exec } from '../adapters/exec.mjs';
+import { run as outboundRun } from '../adapters/outbound.mjs';
 import { scratch } from './proof-scenarios.mjs';
 import { ENGINE_MACHINE } from './proof-typed.mjs';
 import { githubPoll } from './github-poll.mjs';
@@ -23,7 +23,7 @@ export const WAKES = [
 ];
 
 // The GitHub side of the canary, through `gh`: a merged pull request (which starts the CI run) and a release.
-export function canaryRepo(repo, { run = exec, now = () => Date.now(), sleep = pause } = {}) {
+export function canaryRepo(repo, { run = (c, a, o) => outboundRun({ call: 'canary', target: repo }, c, a, o), now = () => Date.now(), sleep = pause } = {}) {
   const gh = async (...a) => JSON.parse((await run('gh', ['api', ...a], { timeout: 60_000 })) || 'null');
   const at = `repos/${repo}`;
   const put = (path, text, branch) => gh('-X', 'PUT', `${at}/contents/${path}`, '-f', `message=canary ${path}`, '-f', `content=${Buffer.from(text).toString('base64')}`, '-f', `branch=${branch}`);
@@ -148,20 +148,28 @@ export async function runCanary(repo, { github = canaryRepo(repo), poll = github
 // release's and merge's times on GitHub, the run's end) to when the engine stored the reading: a check-in's `made` is the time of the
 // data it read, so the event's own time. The test outcome goes to Backlog on every exit, a failed one too.
 export const LIVE_LIMIT_MS = 120_000;
-export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System', github = canaryRepo(repo), every = 10_000, limit = LIVE_LIMIT_MS, patience = 45 * 60_000, now = () => Date.now(), log = () => {}, sleep = pause, restart = true } = {}) {
-  const base = await github.ready();
-  // A stream that is off builds nothing and skips every check: say so before anything is filed.
-  const lane = (await api('GET', '/api/lanes')).lanes?.find(l => l.id === stream);
-  if (lane?.mode !== 'live') throw new Error(`work stream ${stream} is ${lane ? 'off' : 'not there'}: turn it on, or name another with --stream`);
+// The body of the live canary's POST /api/goals. Each line has a typed proof; the off line's proof is set later, during the stream-off
+// check, so it carries the short reason the filing rule asks for.
+export function liveGoal(repo, repoName, stream, base, stamp) {
   const names = [...WAKES.map(([k]) => k), 'off'];
   const source = { type: 'judged-text', text: `releases of ${repo}`, question: 'How many releases are published?', evidence: FRESH };
   const proofOf = trigger => ({ target: trigger.event === 'ci-finished' ? { comparison: '>=', number: 0, unit: 'count' } : 'yes', window: null, trigger,
     source: trigger.event === 'ci-finished' ? ciSource(repo, base) : source, readOn: trigger.event === 'ci-finished' ? 'anywhere' : ENGINE_MACHINE });
   const lineOf = k => names.indexOf(k) + 1;
-  const stamp = now();
-  const made = await api('POST', '/api/goals', { key: `canary:${stamp}`, repo: repoName, stream,
+  const goal = { key: `canary:${stamp}`, repo: repoName, stream,
     text: `Parent: proof canary ${new Date(stamp).toISOString().slice(0, 16)}\n\n## Done when\n${names.map(k => `- The ${k} canary is read [${k}]`).join('\n')}`,
-    proofs: WAKES.map(([k, trigger]) => ({ line: lineOf(k), proof: proofOf(trigger) })) });
+    proofs: WAKES.map(([k, trigger]) => ({ line: lineOf(k), proof: proofOf(trigger) })),
+    reasons: [{ line: lineOf('off'), reason: 'The check turns the work stream off and gets its proof by a later write, so the proof stays unread when the outcome is filed.' }] };
+  return { names, goal, proofOf, lineOf };
+}
+export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System', github = canaryRepo(repo), every = 10_000, limit = LIVE_LIMIT_MS, patience = 45 * 60_000, now = () => Date.now(), log = () => {}, sleep = pause, restart = true } = {}) {
+  const base = await github.ready();
+  // A stream that is off builds nothing and skips every check: say so before anything is filed.
+  const lane = (await api('GET', '/api/lanes')).lanes?.find(l => l.id === stream);
+  if (lane?.mode !== 'live') throw new Error(`work stream ${stream} is ${lane ? 'off' : 'not there'}: turn it on, or name another with --stream`);
+  const stamp = now();
+  const { names, goal, proofOf, lineOf } = liveGoal(repo, repoName, stream, base, stamp);
+  const made = await api('POST', '/api/goals', goal);
   const id = made.id, armed = now();
   log(`canary outcome ${id}`);
   try { return await liveChecks(); }

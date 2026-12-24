@@ -54,17 +54,18 @@ test('after an answer, two tickets that hit the cause again make one new questio
   assert.deepEqual(holdsOf(db, 'R-2', db.openQuestion('R-2').round).sort(), ['R-2', 'R-3']);
 });
 
-test('the ticket that carries the question is cancelled and one question is open for the others', async () => {
+test('the ticket that carries the question is cancelled: the question stays while a joined ticket needs it, and closes when none does', async () => {
   const db = open(':memory:'); stop = true;
   for (const id of ['C-1', 'C-2', 'C-3']) start(db, id);
   for (const id of ['C-1', 'C-2', 'C-3']) await run(db, id, SAME);
   db.upsertTicket({ id: 'C-1', source: 'test', intent: 'cancelled' });
-  const { settleClosedAsk } = await import('../src/questions.mjs');
-  settleClosedAsk(db, 'C-1');
+  const { settleUnneeded } = await import('../src/questions.mjs');
+  settleUnneeded(db, ['C-1']);
+  assert.equal(db.openQuestionIds().length, 1, 'C-2 and C-3 still wait on it');
+  assert.ok(['C-2', 'C-3'].every(id => holdsOf(db, 'C-1', 1).includes(id)));
+  for (const id of ['C-2', 'C-3']) db.upsertTicket({ id, source: 'test', intent: 'cancelled' });
+  assert.equal(settleUnneeded(db, ['C-1']), 1);
   assert.equal(db.openQuestionIds().length, 0);
-  for (const id of ['C-2', 'C-3']) { again(db, `r-${id}`); await run(db, id, SAME); }
-  assert.equal(db.openQuestionIds().length, 1);
-  assert.equal(holdsOf(db, db.openQuestionIds()[0], 1, { live: true }).length, 2);
 });
 
 const L = layoutOf([{ id: 'oss', slots: 3, mode: 'live' }], 3, []);
@@ -108,7 +109,7 @@ test('two open questions of one cause merge into the oldest at start, and a repe
   // An older engine asked once for each waiter: the second ticket's question has no stored cause.
   const second = db.openQuestionIds().length === 1 ? 'W-2' : null;
   assert.equal(second, 'W-2');
-  ask(db, 'W-2', { text: 'Drop the blocker B-0 "B-0", or keep waiting?', choices: [{ label: 'Drop the blocker', description: 'x' }, { label: 'Keep waiting', description: 'y' }], class: 'other', suggestion: 'Keep waiting', evidence: 'b', quoted: true });
+  ask(db, 'W-2', { need: { kind: 'ticket' }, text: 'Drop the blocker B-0 "B-0", or keep waiting?', choices: [{ label: 'Drop the blocker', description: 'x' }, { label: 'Keep waiting', description: 'y' }], class: 'other', suggestion: 'Keep waiting', evidence: 'b', quoted: true });
   db.addEntry({ ticket: 'W-2', kind: 'note', key: 'unstick:W-2:1:blocker', body: { text: 'Asked about a stopped blocker: B-0' } });
   assert.equal(db.openQuestionIds().length, 2);
   assert.equal(mergeCauses(db), 1);
@@ -122,7 +123,7 @@ test('the duplicates count reads above 0 for five open questions behind one bloc
   db.upsertTicket({ id: 'B-0', source: 'local', title: 'B-0', job: 'build', blockers: [] });
   const legacy = n => { for (let i = 1; i <= n; i++) {
     db.upsertTicket({ id: `D-${i}`, source: 'local', title: `D-${i}`, job: 'build', blockers: ['B-0'] });
-    ask(db, `D-${i}`, { text: 'Drop the blocker B-0, or keep waiting?', choices: [{ label: 'Drop the blocker', description: 'x' }, { label: 'Keep waiting', description: 'y' }], class: 'other', suggestion: 'Keep waiting', evidence: 'b', quoted: true });
+    ask(db, `D-${i}`, { need: { kind: 'ticket' }, text: 'Drop the blocker B-0, or keep waiting?', choices: [{ label: 'Drop the blocker', description: 'x' }, { label: 'Keep waiting', description: 'y' }], class: 'other', suggestion: 'Keep waiting', evidence: 'b', quoted: true });
     db.addEntry({ ticket: `D-${i}`, kind: 'note', key: `unstick:D-${i}:1:blocker`, body: { text: 'Asked about a stopped blocker: B-0' } });
   } };
   legacy(5);
@@ -137,7 +138,7 @@ test('the duplicates count reads above 0 for five open questions behind one bloc
 test('a cause asked again twice after an answer inside the window adds one, and a question that stores its cause clears the last part', async () => {
   let t = 1_000_000; const db = open(':memory:', { now: () => (t += 10) });
   const cause = { kind: 'hand step', key: '["gh auth login"]' };
-  const q = id => { db.upsertTicket({ id, source: 'local', title: id, job: 'build', blockers: [] }); return ask(db, id, { text: `Can ${id} go on after you run it?`, choices: [{ label: 'Done', description: 'It runs again.' }], class: 'other', suggestion: 'Done', evidence: 'e', quoted: true, cause, commands: ['gh auth login'] }); };
+  const q = id => { db.upsertTicket({ id, source: 'local', title: id, job: 'build', blockers: [] }); return ask(db, id, { need: { kind: 'ticket' }, text: `Can ${id} go on after you run it?`, choices: [{ label: 'Done', description: 'It runs again.' }], class: 'other', suggestion: 'Done', evidence: 'e', quoted: true, cause, commands: ['gh auth login'] }); };
   db.kv('causes-since', String(t));
   q('A-1');
   assert.equal(duplicatesCount(db, 24), 0);

@@ -65,7 +65,7 @@ export async function askBuildFindings(db, adapters, rules, ticket, found) {
       const stay = { label: KEEP, description: sure ? f.ifKeep : 'Nothing is filed. It stays as it is now.' };
       const asked = sure ? titleBody(f.question, 'Fix this finding, or keep it as it is?', `Impact: ${impactOf(f)}\nYou decide: ${f.decides}`)
         : titleBody(`${label}: fix it, or keep it as it is?`, 'Fix this finding of the build, or keep it as it is?', plain);
-      await raise(db, gate, { ...asked, quoted: true, class: 'owner',
+      await raise(db, gate, { need: { kind: 'ticket' }, ...asked, quoted: true, class: 'owner',
         suggestion: f.suggestion && [FIX_IT, KEEP].includes(f.suggestion) ? f.suggestion : FIX_IT, evidence: [`${ticket.id}: ${f.text}`],
         ...(f.picture ? { attachments: [f.picture] } : {}),
         choices: keep ? [stay, fix] : [fix, stay] }, adapters, rules);

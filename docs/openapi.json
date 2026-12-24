@@ -19,6 +19,21 @@
       }
     },
     "schemas": {
+      "WaitForTurn": {
+        "type": "object",
+        "description": "A wait for a turn to open a pull request, as fields, beside the words of `explain`. A wait, never a fault or blocked work. Left out when the ticket waits for no turn.",
+        "required": ["turn", "service", "kind", "since", "until", "ms", "problem", "cause"],
+        "properties": {
+          "turn": { "type": "boolean", "description": "Always true: the wait is for a turn." },
+          "service": { "type": "string", "description": "The service whose pace holds the step, such as `github`." },
+          "kind": { "type": "string", "description": "The kind of write that waits, such as `pr.new`." },
+          "since": { "type": "integer", "description": "When the wait began, in ms." },
+          "until": { "type": "integer", "description": "When the next try is, in ms." },
+          "ms": { "type": "integer", "description": "The length of the wait, until minus since." },
+          "problem": { "type": "boolean", "description": "True when the wait is over 30 minutes." },
+          "cause": { "type": ["string", "null"], "enum": ["queue", "refusal", null], "description": "Set only on a problem: `queue` (the engine's own pace) or `refusal` (the service's limit)." }
+        }
+      },
       "MachineSlots": {
         "type": "object",
         "required": ["settings", "total"],
@@ -311,6 +326,7 @@
             "type": "string",
             "description": "In lists: one plain line on why the ticket is not starting, or that it starts next."
           },
+          "wait": { "$ref": "#/components/schemas/WaitForTurn" },
           "heldBy": {
             "type": "array",
             "description": "In lists: the tickets that hold this one, each with the work stream it sits in, so a graph draws a holder from another stream: its open blockers (by blocker) and the ticket whose question a waiting run of it joined (by question).",
@@ -1421,7 +1437,8 @@
                     "explain": {
                       "type": "string",
                       "description": "The same line as why."
-                    }
+                    },
+                    "wait": { "$ref": "#/components/schemas/WaitForTurn" }
                   }
                 }
               }
@@ -3996,6 +4013,9 @@
                     },
                     "factory": {
                       "type": "object",
+                      "properties": {
+                        "turns": { "type": "array", "description": "Each ticket that waits for a turn: its `ticket` id and the fields of a ticket's `wait`.", "items": { "type": "object", "required": ["ticket"], "properties": { "ticket": { "type": "string" } }, "additionalProperties": true } }
+                      },
                       "description": "hours (without the owner), add (the hours his answers add), work, freed, n, open, held, queued (agent-hours), parked { n, hours }, heldBy (agent-hours by reason), pace { added, done, addedN, doneN, hours, ratio }, units and credit (each null with no meter source): points, refills, expires (credit; each with told), uses, out."
                     }
                   }
