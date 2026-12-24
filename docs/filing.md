@@ -193,7 +193,7 @@ ticket and files no second one, and its pull request merges while main is red. A
 ## Fix tickets the engine files
 
 The engine files some fix tickets by itself: an engine fault that stopped a step, a red proof whose proof check found work missing
-or broke (or the same unread reason twice; at most one open under a line), and the owner's Fix it on a watch finding. Each kind is one entry of the fix index in `src/fixes.mjs`: what files
+or broke (or the same unread reason twice; at most one open under a line). A proof that code cannot read waits twice as long before each next read, up to a day, and is read at once when the cause clears. The cause is the reason code of the unread check-in, never its words, so two reasons that differ only in a number are one cause. After the second unread read for one cause, exactly one open fix ticket names the cause and the machine, also when the cause is the machine and not the repository (a checkout that is behind, a script in no branch), and the owner's Fix it on a watch finding. Each kind is one entry of the fix index in `src/fixes.mjs`: what files
 it, its title and text, the ticket it goes under, the line it serves and the causes it fixes. One writer builds every one of them
 and files it through the ticket door (`fileChild`). One miss files one fix: before a proof miss or an outcome review files a fix, the engine
 compares it with every open build ticket of the whole outcome, not only of its own Done-when line. When one already covers the root cause (the
