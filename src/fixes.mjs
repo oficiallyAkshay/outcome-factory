@@ -6,7 +6,7 @@
 //  - one cause, one ticket (coveredBy, linkLine): a proof miss and an outcome review compare a new fix with every open build ticket of
 //    the whole outcome, not only of its own Done-when line. One that already covers the cause takes the line, and nothing new is filed.
 // Not here: the watcher's Fix-or-skip question, a revert, the owner's approved picks, and a runbook's own filing step (src/workflows.mjs).
-import { fileChild } from './child.mjs';
+import { fileChild, repoKeyOf } from './child.mjs';
 import { OWED_INTENT, withKey } from './stage.mjs';
 import { ended as done } from './board-facts.mjs';
 import { lockOf } from './proof-typed.mjs';
@@ -29,6 +29,13 @@ export const UNKNOWN_DONE = 'The error behind this ticket has its own cause code
 // The record of a fault the engine could not write (or has not yet): what the facts of the fix hold.
 const synthetic = f => ({ code: f.found?.kind, step: f.sid, ...(f.run && f.sid ? { lastRun: { run: f.run, try: 0 } } : {}) });
 const DAY = 24 * 3_600_000;
+// The engine's own repository: the config's `filing.alarms.repo`, else the one repository whose GitHub name is `outcome-factory`.
+export const engineRepo = (adapters, into) => into?.repo ?? repoKeyOf('outcome-factory', adapters?.repoInfo) ?? null;
+// The repository of the tickets of the outcome that serve a line (the work that made a proof's source), when they all name one.
+function lineRepo(db, outcome, line) {
+  const set = new Set(db.children(outcome).filter(t => t.repo && [t.line].flat().includes(line)).map(t => t.repo));
+  return set.size === 1 ? [...set][0] : null;
+}
 
 // The open fix of the same fault under this outcome, or null. A fix found gets the new evidence as one comment, at most once a day.
 async function joinFault(db, adapters, f) {
@@ -102,7 +109,7 @@ export const FIXES = {
     line: f => f.l.line,
     causes: f => [`proofunread:open:${f.outcome}:${f.machine}:${f.cause}`],
     key: f => `proofunread:${f.outcome}:${f.machine}:${f.cause}:${f.run}`,
-    repo: () => null,
+    repo: (f, a, db) => lineRepo(db, f.outcome, f.l.line) ?? engineRepo(a),
     title: f => `Fix: ${f.l.text}: its source cannot be read on ${f.machine}`,
     body: f => [`The proof of line ${f.l.line} ("${f.l.text}") could not be read two times in a row for one cause (${f.cause}) on ${f.machine}: ${f.reason}.`,
       f.machineCause ? `The cause is in the machine ${f.machine}, not in a repository: a checkout that is behind or dirty, a script in no branch, or a source read on another machine.` : 'Find why the source cannot be read and fix that.',
@@ -116,7 +123,7 @@ export const FIXES = {
     line: f => f.line ?? null,
     causes: f => [`alarm:${f.cause}`.slice(0, 400)],
     key: f => `alarm:${f.cause}:${f.prior ?? 'new'}`.slice(0, 400),
-    repo: f => f.into?.repo ?? null,
+    repo: (f, a) => engineRepo(a, f.into),
     title: f => `Fix the recurring alarm ${f.cause}`,
     body: f => [`The engine alarm cause ${f.cause} keeps coming back: ${f.why}.`,
       `Keys: ${f.keys.join(', ')}`, ...f.texts.map(x => `Text: ${x}`),
@@ -149,7 +156,7 @@ export async function writeFix(db, adapters, kind, facts, index = FIXES) {
     const id = db.kv(cause);
     if (id && !fixEnded(db, id)) return { id, reused: true, cause };
   }
-  const repo = e.repo?.(facts) ?? null;
+  const repo = e.repo?.(facts, adapters, db) ?? null;
   const id = await fileChild(db, adapters, e.under(facts), { key: e.key(facts), title: String(e.title(facts)).slice(0, 200), body: e.body(facts),
     job: adapters.tracker?.defaultJob ?? 'build', line: e.line(facts) ?? null, ...(repo ? { repo } : {}) });
   db.tx(() => { for (const cause of causes) db.kv(cause, id); });
