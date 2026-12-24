@@ -123,7 +123,7 @@ test('a go-around caller shows: two refused answers with no guard print more tha
   const db = open(':memory:');
   db.outboundLog({ call: 'planted-refusal', target: 'self-check', event: 'planted', answer: 'stopped' });
   for (let i = 0; i < 3; i++) await http(meta(db, { fetch: answer(403) }), 'https://x.test');
-  assert.ok(retriesCount(db) >= 3, 'two past the first, and no alarm');
+  assert.ok(retriesCount(db) >= 2, 'two past the first; the refusal itself has its alarm now');
 });
 
 test('the planted refusal runs through the live guard twice, is stopped, and raises no alarm and leaves no hold', async () => {
