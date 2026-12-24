@@ -1,0 +1,1 @@
+A pull request whose workflow run was rerun while a newer run of the same workflow ended with cancelled jobs no longer counts that newer run's failed summary check as a failure: the run that still runs speaks for the workflow, so the build waits for it and goes on without a fix round.
