@@ -22,6 +22,7 @@ import { mask, opReader, grantOf } from './secrets.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { runTree } from '../adapters/exec.mjs';
 import { restoreLookClocks } from './watch.mjs';
+import { mergeCauses } from './cause.mjs';
 import { cleared, settleMergeAsks, settleRepicks, settleClosedAsks, settleScreenAsks, settleProofLineAsks, settleEmptyWaitsAsks } from './questions.mjs';
 import { backfillPickLabels, mendCutPicks, reaskForPairs, backfillBodies } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
@@ -47,6 +48,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   if (db?.raw) backfillPickLabels(db);
   if (db?.raw) mendCutPicks(db); // an open pick question's cut findings take their full text from the run's report
   if (db?.raw) settleMergeAsks(db); // a merge question his earlier pick already answered closes, and its run goes on
+  if (db?.raw) mergeCauses(db); // open questions with one cause merge into the oldest, once; a repeat changes nothing
   if (db?.raw) settleRepicks(db); // a pick he already made in the same review is not asked again
   if (db?.raw) reaskForPairs(db); // once: an open pick asked before Before and After pictures goes back to its agent for them
   if (db?.raw) settleClosedAsks(db); // a question left open on a ticket he closed, cancelled or parked closes once
@@ -348,12 +350,16 @@ export function routedAgent(repos, cfg) {
     // The ticket's repository when it is known (a controller that never ran the job made no agent for it).
     finish: async ctx => {
       if (!ctx.ticket?.repo || repoOf(repos, ctx.ticket.repo)) return forRepo(ctx.ticket?.repo).finish?.(ctx);
-      for (const a of Object.values(made)) await a.finish?.(ctx);
+      let saved = null;
+      for (const a of Object.values(made)) saved = (await a.finish?.(ctx)) ?? saved;
+      return saved;
     },
     // The job service's repository list (src/controller.mjs): read through the no-repository agent, which holds the home folder.
     repoList: () => forRepo('').repoList(),
     // A run that moves to another machine: its own repository's agent commits and pushes its worktree.
     handOff: async ctx => forRepo(ctx.ticket?.repo).handOff?.(ctx),
+    // A run that goes on under its own id (a shutdown, a crash): its work saved, its worktree kept.
+    save: async ctx => forRepo(ctx.ticket?.repo).save?.(ctx),
     // A run that comes back from the other machine: its own repository's agent brings in what the other machine pushed.
     handBack: async ctx => forRepo(ctx.ticket?.repo).handBack?.(ctx),
     // A push refused for old history: its own repository's agent moves the old branches out and drops the run's worktree.

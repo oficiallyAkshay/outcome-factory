@@ -20,6 +20,8 @@ import { board, holdReason, mayMove, isGate, settled, cancelled, repoLabels, NO_
 import { unservedLines } from './filing-check.mjs';
 import { modeOf, streamOf, withStream } from './lanes.mjs';
 import { raise, titleBody } from './questions.mjs';
+import { openCause, joinHold, labelsOf } from './cause.mjs';
+import { holdsOf } from './holds.mjs';
 import { repoFrom } from './child.mjs';
 import { revertRepo } from './watch.mjs';
 import { handParked, commentSince, HAND_QUIET_MS } from './hand-park.mjs';
@@ -289,23 +291,57 @@ function blockerRule(db, idx, adapters, rules, todo) {
     const b = (t.blockers ?? []).find(id => stuckOn(idx.byId.get(id)) && !db.keyed(`unstick:${t.id}:`).some(e => e.key.endsWith(':blocker') && setOf(e) === id));
     if (!b) continue;
     const x = idx.byId.get(b);
+    // A fix ticket the engine filed for a failed step that itself stopped holds nothing: the blocker comes off and the step runs again. No question.
+    if (db.keyed('diagnose:').some(e => e.kind === 'made' && e.body?.id === b)) {
+      todo.push(async () => {
+        try { if (t.source !== 'local') await adapters.tracker?.unblock?.(b, t.id); } catch { return; }
+        const cur = db.ticket(t.id);
+        db.upsertTicket({ id: cur.id, source: cur.source, blockers: (cur.blockers ?? []).filter(y => y !== b) });
+        db.addEntry({ ticket: t.id, kind: 'note', key: `fix-released:${t.id}:${b}`, body: { text: `The fix ${b} stopped, so it no longer holds ${t.id}. The step runs again.` } });
+      });
+      continue;
+    }
     const run = db.runsOf(b).findLast(r => ['failed', 'cancelled'].includes(r.state));
     const why = run?.state === 'failed' ? 'its last run failed' : 'its run was stopped';
     todo.push(() => put(db, t.id, 'blocker', b, {
       ...titleBody(`Drop the blocker ${b} "${x.title}", or keep waiting?`, `Drop the blocker ${b}, or keep waiting?`, `"${t.title}" waits on ${b} "${x.title}", which stopped: ${why}.`),
       choices: [{ label: UNBLOCK, description: `It no longer waits on ${b} and can start on the next tick.` }, { label: WAIT, description: `Nothing changes: it starts only when ${b} is done. Not asked again for ${b}.` }],
       suggestion: WAIT, evidence: `${b} is stopped: ${why}. ${t.id} has it as a blocker.`,
-    }, adapters, rules));
+    }, adapters, rules, { kind: 'blocker', key: b }));
   }
 }
 
 // The mark of a question these rules asked: key unstick:<ticket>:<round>:<repo|parked|blocker>, and for parked the tickets (for blocker the blocker) in its words.
 const setOf = e => e.body.text.split(': ')[1] ?? '';
 
-async function put(db, ticket, what, set, q, adapters, rules) {
+// cause: one cause raises one question (src/cause.mjs). A ticket whose cause another ticket's open question has joins it; one whose
+// cause an earlier answer settled as "Keep waiting", with the blocker unchanged since, takes that answer. Nothing is asked then.
+// The look and the ask run in one tick with no wait between them, so waiters met together make one question.
+async function put(db, ticket, what, set, q, adapters, rules, cause = null) {
   if (db.openQuestion(ticket)) return;
-  const round = await raise(db, ticket, { quoted: true, class: 'other', ...q }, adapters, rules);
+  const mark = round => db.addEntry({ ticket, kind: 'note', key: `unstick:${ticket}:${round}:${what}`, body: { text: `Asked about a stopped blocker: ${set}` } });
+  const joined = cause && db.tx(() => {
+    const kept = keptWaiting(db, set);
+    if (kept) { mark(0); return true; }
+    const j = openCause(db, ticket, cause, { cls: 'other', labels: labelsOf(q.choices) });
+    if (!j) return false;
+    mark(0);
+    joinHold(db, ticket, j, `The same blocker ${set} holds ${j.ticket}. This ticket waits on question ${j.round} there and takes its answer.`);
+    return true;
+  });
+  if (joined) return;
+  const round = await raise(db, ticket, { quoted: true, class: 'other', ...q, ...(cause ? { cause } : {}) }, adapters, rules);
   db.addEntry({ ticket, kind: 'note', key: `unstick:${ticket}:${round}:${what}`, body: { text: what === 'blocker' ? `Asked about a stopped blocker: ${set}` : set ? `Asked about parked tickets: ${set}` : what === 'stream' ? 'Asked which work stream' : 'Asked which repository' } });
+}
+
+// The owner answered "Keep waiting" for this blocker on another ticket, and the blocker has not run since: a new waiter takes that answer.
+function keptWaiting(db, b) {
+  for (const e of db.keyed('unstick:')) {
+    if (!e.key.endsWith(':blocker') || setOf(e) !== b) continue;
+    const a = db.entries(e.ticket, 'answer').find(x => x.round === Number(e.key.split(':').at(-2)));
+    if (a?.body.choice === WAIT && !db.runsOf(b).some(r => (r.ended ?? r.started ?? 0) > a.at)) return true;
+  }
+  return false;
 }
 
 // An answered question of these rules takes effect once. A repository is set at once, so this same pass sees it; a tracker
@@ -336,10 +372,16 @@ function applyAnswers(db, L, adapters, rules, todo) {
     if (what === 'blocker') {
       const b = setOf(e), t = db.ticket(e.ticket);
       if (a.body.choice !== UNBLOCK || !t) { mark(); continue; }
+      // One answer applies to every ticket the question holds.
+      const held = holdsOf(db, e.ticket, Number(round)).map(id => db.ticket(id)).filter(Boolean);
       todo.push(async () => {
-        try { if (t.source !== 'local') await adapters.tracker?.unblock?.(b, t.id); } catch { return; }
-        const cur = db.ticket(t.id);
-        db.upsertTicket({ id: cur.id, source: cur.source, blockers: (cur.blockers ?? []).filter(x => x !== b) });
+        for (const w of held) {
+          try { if (w.source !== 'local') await adapters.tracker?.unblock?.(b, w.id); } catch { return; }
+        }
+        for (const w of held) {
+          const cur = db.ticket(w.id);
+          db.upsertTicket({ id: cur.id, source: cur.source, blockers: (cur.blockers ?? []).filter(x => x !== b) });
+        }
         mark();
       });
       continue;

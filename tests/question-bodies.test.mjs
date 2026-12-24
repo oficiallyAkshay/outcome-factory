@@ -19,7 +19,7 @@ test('a repeat-failure question has a whole plain title and a body; the raw erro
   const db = open(':memory:');
   db.upsertTicket({ id: 'K-17', source: 's', job: 'build', intent: 'open' });
   db.startRun({ id: 'r1', ticket: 'K-17', job: 'build' });
-  await askFailure(db, { ticket: 'K-17', run: 'r1', sid: 'merge', error: RAW, kind: 'fatal' });
+  await askFailure(db, { ticket: 'K-17', run: 'r1', sid: 'merge', error: RAW, kind: 'fatal', class: 'owner' });
   const q = db.openQuestion('K-17').body;
   plain(q, 'repeat failure');
   assert.equal(q.text, 'A step of K-17 keeps failing: what next?');
