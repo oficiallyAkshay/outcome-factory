@@ -323,7 +323,8 @@ const commands = {
       const { added, flagged, replaced, unwritable } = syncInstructions({ base: b.cfg.base, state: join(dirname(b.cfg.db), 'instructions.json') });
       for (const r of replaced) console.log(new Date().toISOString(), `instructions: ${r.file} had ${r.lines.length} retired line(s) rewritten to the current form`);
       for (const a of added) console.log(new Date().toISOString(), `instructions: ${a.file} took ${a.lines.length} new shipped line(s)`);
-      if (flagged.length || unwritable.length) fault(b.db, 'instructions', flagText(flagged, unwritable)); else healed(b.db, 'instructions');
+      if (flagged.length) fault(b.db, 'instructions-edited', flagText(flagged, [])); else healed(b.db, 'instructions-edited');
+      if (unwritable.length) fault(b.db, 'instructions-unreadable', flagText([], unwritable)); else healed(b.db, 'instructions-unreadable');
     } catch (e) { console.error(`instructions: ${e.message}`); }
     // A session in any repository the engine runs files only through the ticket door: each clone gets the hook that refuses a direct
     // tracker write (src/filing-hook.mjs), again when the repository list changes. One it cannot go into is one line and an alarm.

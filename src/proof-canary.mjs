@@ -281,7 +281,7 @@ export function canaryWatch(db, target, version, { api, log = () => {}, delay = 
         if (!skipped) {
           canarySkip(db, version, reason, now);
           // A canary that cannot run is off, not late: say so at once, with the fix.
-          db.alarm({ key: 'proof-canary', text: `The proof canary is off on ${version}: ${reason}. Name a repository with: outcome-factory proof canary --use <repository>` });
+          db.alarm({ key: 'proof-canary', text: `The proof canary is off on ${version}: ${reason}. Name a repository with: outcome-factory proof canary --use <repository>`, class: 'owner', cause: 'off' });
         }
         skipped = true;
       }
