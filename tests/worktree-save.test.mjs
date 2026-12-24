@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exec } from '../adapters/exec.mjs';
-import { worktrees } from '../adapters/agent/worktree.mjs';
+import { worktrees, branchFor } from '../adapters/agent/worktree.mjs';
 
 const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' });
 
@@ -85,16 +85,17 @@ test('save takes in a branch the other machine moved on, then pushes: the save i
   };
   const wt = worktrees({ repo, dir: join(root, 'wt'), base: 'HEAD', run });
   const path = await wt.open('T-6#1', 'T-6');
-  g(remote, 'fetch', '-q', path, 'HEAD:refs/heads/of/T-6');
+  const b6 = branchFor('T-6');
+  g(remote, 'fetch', '-q', path, `HEAD:refs/heads/${b6}`);
   g(root, 'clone', '-q', remote, other);
-  g(other, 'checkout', '-q', 'of/T-6');
+  g(other, 'checkout', '-q', b6);
   writeFileSync(join(other, 'b.txt'), 'theirs\n');
   g(other, 'add', 'b.txt');
   g(other, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-m', 'of: unfinished');
-  g(remote, 'fetch', '-q', other, '+HEAD:refs/heads/of/T-6');
+  g(remote, 'fetch', '-q', other, `+HEAD:refs/heads/${b6}`);
   writeFileSync(join(path, 'a.txt'), 'work\n');
   const saved = await wt.save('T-6#1', 'T-6');
   assert.equal(saved.whole, true);
-  assert.equal(g(remote, 'rev-parse', 'refs/heads/of/T-6').trim(), saved.head);
+  assert.equal(g(remote, 'rev-parse', `refs/heads/${b6}`).trim(), saved.head);
   assert.equal(g(path, 'ls-tree', '-r', '--name-only', 'HEAD').trim().split('\n').sort().join(), 'a.txt,b.txt');
 });

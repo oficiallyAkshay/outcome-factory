@@ -59,7 +59,7 @@ test('a retry run of a ticket reuses its branch, keeps the earlier run\'s commit
   const dir = tmp('of-builds-wt-');
   const wt = worktrees({ repo, dir, prefix: 'work/' });
   const p1 = await wt.open('T-2#1-1', 'T-2');
-  assert.equal(git(p1, 'branch', '--show-current'), 'work/T-2');
+  assert.equal(git(p1, 'branch', '--show-current'), branchFor('T-2', 'work/'));
   git(p1, 'commit', '-q', '--allow-empty', '-m', 'first try');
   // The worktree vanished under the same run: it opens again with its commits.
   git(repo, 'worktree', 'remove', '--force', p1);
@@ -67,7 +67,7 @@ test('a retry run of a ticket reuses its branch, keeps the earlier run\'s commit
   assert.equal(git(again, 'log', '-1', '--format=%s'), 'first try');
   // A new run of the ticket (the first one left its worktree behind) gets the same branch, which keeps the first try and takes in fresh main.
   const p2 = await wt.open('T-2#2-1', 'T-2');
-  assert.equal(git(p2, 'branch', '--show-current'), 'work/T-2');
+  assert.equal(git(p2, 'branch', '--show-current'), branchFor('T-2', 'work/'));
   const subjects = git(p2, 'log', '--format=%s');
   assert.match(subjects, /two/);
   assert.match(subjects, /first try/);
