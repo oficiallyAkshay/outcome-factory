@@ -10,6 +10,7 @@ import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
 import { shapeReport, fixShape } from '../src/audit-shape.mjs';
 import { open } from '../src/db.mjs';
+import { writeLimiter } from '../src/pr-limit.mjs';
 import { sweepCodePictures } from '../src/pictures.mjs';
 import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos, canaryTarget, setCanary } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
@@ -28,6 +29,9 @@ import { runCanary, runLiveCanary, canaryWatch, canaryLines, lastCanary } from '
 import { githubPoll } from '../src/github-poll.mjs';
 import { github } from '../adapters/github.mjs';
 import { runnerFallback, unreadRunnerCount } from '../src/runner-fallback.mjs';
+import { unactedCount } from '../src/alarm-fix.mjs';
+import { guarded, SKIPPED } from '../src/refused-call.mjs';
+import { isStopFault } from '../src/error-kind.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, faultSoon, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
@@ -61,9 +65,11 @@ import { auditProofs, judgedNumbers, auditLines, bareLines, reachOf } from '../s
 import { runScenarios, scenarioLines } from '../src/proof-scenarios.mjs';
 import { proofWaits } from '../src/proof-schedule.mjs';
 import { duplicatesCount, retryCount } from '../src/question-counts.mjs';
-import { unsavedCount } from '../src/stops.mjs';
+import { unsavedCount } from '../src/stops-unsaved.mjs';
+import { repeats } from '../src/stops.mjs';
 import { noCauseCount } from '../src/stops-count.mjs';
 import { typedCount, unchangedCount, unreadRepeatsCount } from '../src/proof-reads.mjs';
+import { untypedCount } from '../src/fault-untyped.mjs';
 import { installFilingHooks } from '../src/filing-hook.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 import { noteRunnerFile } from '../src/caller.mjs';
@@ -74,7 +80,7 @@ const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, hours: { type: 'string' }, typed: { type: 'boolean' }, unsaved: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
+  untyped: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, hours: { type: 'string' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 // The one start guard for a controller (serve and tick): a probe of the claim, then the O_EXCL lock, which also catches an engine that is
@@ -188,7 +194,7 @@ async function jobsTrial(cfg, g, switchOn = true) {
   return runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, switchOn, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
 }
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions count --duplicates|--retry [--hours n] | stops --hours <n> --unsaved | stops --no-cause [--hours n] | proof audit [--judged-numbers] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | proof canary --use <repo> | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions count --duplicates|--retry [--hours n] | stops --repeats|--no-cause [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped | proof audit [--judged-numbers] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | proof canary --use <repo> | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -276,7 +282,9 @@ const commands = {
     if (sub !== 'register') return commands.help();
     const cfg = loadConfig(o.config);
     const { adapters } = await buildEngine(cfg);
-    const made = await register(cfg, { tracker: adapters.tracker });
+    const db = open(cfg.db);
+    let made;
+    try { made = await register(cfg, { tracker: adapters.tracker, limiter: writeLimiter(db) }); } finally { db.close(); }
     console.log(`webhooks made for ${made.join(', ') || 'nothing (no Linear tracker, no GitHub repository)'}; restart the engine to use them`);
   },
   // The Claude Code connection: where the CLI is and whether it is signed in, on any setup. --json is what the Mac app reads.
@@ -430,7 +438,8 @@ const commands = {
       exit: code => process.exit(code) });
     const check = serial(e => console.error(e.message))(async () => { // its own chain: a slow update fetch never holds the tick
       if (!auto()) return;
-      const t = Date.now(), r = await runUpdate();
+      const t = Date.now(), r = await guarded(b.db, { name: 'update', target: 'engine', settings: b.cfg.update ?? null, named: false }, async () => { const x = await runUpdate(); if (x.state === 'failed' && x.status) { const e = Object.assign(new Error(x.error), { status: x.status, limited: x.limited }); if (isStopFault(e)) throw e; } return x; }); // a refused check is made once (src/refused-call.mjs)
+      if (r === SKIPPED) return;
       if (r.state === 'installed') console.log(new Date().toISOString(), `update ${r.version} installed and checked in ${Date.now() - t} ms`);
       if (r.state === 'failed') fault(b.db, 'update', r.error); else healed(b.db, 'update'); // a failed check or install is an engine alarm until a good one
       if (r.state === 'installed') return restartOnce(r.version);
@@ -445,7 +454,7 @@ const commands = {
     // The repositories with no required check on GitHub and no setting: named in the status, the hold and the repair are off for them (src/main-red.mjs).
     const requiredOne = serial(e => console.error(`required checks: ${e.message}`))(() => watchRequired(b.db, b.adapters.githubs ?? [b.adapters.github]));
     // A public repository with no counter, no badge or a failed counter run: one alarm line each (src/clonometer-check.mjs).
-    const clonometerOne = serial(e => console.error(`clonometer check: ${e.message}`))(() => watchClonometer(b.db, b.adapters.githubs ?? [b.adapters.github], { run: exec, make: repo => github({ repo }) }));
+    const clonometerOne = serial(e => console.error(`clonometer check: ${e.message}`))(() => watchClonometer(b.db, b.adapters.githubs ?? [b.adapters.github], { run: exec, make: repo => github({ repo }), guard: (slug, settings, call) => guarded(b.db, { name: 'clonometer', target: slug, settings, named: true }, call) }));
     const releasesOne = serial(e => console.error(`release wait: ${e.message}`))(() => checkReleases(b.db, b.cfg.updaters));
     const screensOne = serial(e => console.error(`screen status: ${e.message}`))(() => b.adapters.screenOpen?.());
     // Pull requests, CI runs and releases of repositories a proof waits on are read from GitHub (no webhook reaches this machine).
@@ -697,14 +706,14 @@ const commands = {
   // `proof scenarios`: every proof case on a scratch engine (src/proof-scenarios.mjs), one line each, then yes or no (exit 1 on no).
   // One number: the repositories whose CI_RUNNER variable was not read back lately (docs/reference/alarms.md). Read only.
   async alarms([sub, what]) {
-    if (sub !== 'check' || what !== 'runner') return console.log('usage: alarms check runner');
+    if (sub !== 'check' || !['runner', 'unacted'].includes(what)) return console.log('usage: alarms check runner|unacted');
     let n;
     try {
       const cfg = loadConfig(o.config);
       if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
       const db = open(cfg.db);
-      try { n = unreadRunnerCount(db, cfg.adapters?.repos); } finally { db.close(); }
-    } catch (e) { console.error(`alarms check runner: ${e.message}`); process.exitCode = 1; return; }
+      try { n = what === 'unacted' ? unactedCount(db) : unreadRunnerCount(db, cfg.adapters?.repos); } finally { db.close(); }
+    } catch (e) { console.error(`alarms check ${what}: ${e.message}`); process.exitCode = 1; return; }
     console.log(n);
   },
   // One number: how often one cause raised more than one question (docs/reference/questions.md). Read only.
@@ -719,13 +728,19 @@ const commands = {
       try { console.log(o.retry ? retryCount(db, hours, cfg.policy) : duplicatesCount(db, hours)); } finally { db.close(); }
     } catch (e) { if (!o.retry) throw e; console.error(`questions count: cannot read the database: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
   },
-  // One number per flag (docs/reference/stops.md): --unsaved counts the stops whose work is not known to be kept, --no-cause the stops that name no cause. Read only; a database it cannot read prints no number and exits 1.
+  // One number per flag. --repeats: the restart rule (src/stops.mjs). --unsaved: stops whose work is not known to be kept (src/stops-unsaved.mjs). --no-cause: stops that name no cause (docs/reference/stops.md). Read only.
   async stops() {
     const hours = o.hours === undefined ? 24 : Number(o.hours);
-    if (!(o.unsaved || o['no-cause']) || !(hours > 0)) return console.log('usage: stops --hours <n> --unsaved | stops --no-cause [--hours <n>]');
+    if (!(o.repeats || o.unsaved || o['no-cause']) || !(hours > 0)) return console.log('usage: stops --repeats|--unsaved|--no-cause [--hours <n>]');
     let db;
-    try { db = open(loadConfig(o.config).db); console.log(o.unsaved ? unsavedCount(db, hours) : noCauseCount(db, hours)); }
-    catch (e) { console.error(`stops: ${e.message}`); process.exitCode = 1; }
+    try {
+      const cfg = loadConfig(o.config);
+      db = open(cfg.db);
+      if (o.unsaved) return console.log(unsavedCount(db, hours));
+      if (o['no-cause']) return console.log(noCauseCount(db, hours));
+      const placed = new Set(schedule(db, layoutOf(cfg.lanes ?? [], cfg.slots ?? 1, cfg.pools ?? [])).map(p => p.ticket.id));
+      console.log(repeats(db, { hours, placed }));
+    } catch (e) { console.error(`stops: ${e.message}`); process.exitCode = 1; }
     finally { db?.close(); }
   },
   async proof([sub]) {
@@ -791,10 +806,21 @@ const commands = {
     try { bare = bareLines(db, { parentJob: cfg.adapters?.tracker?.parentJob }); faults = await auditProofs(db, { machines: cfg.filing?.machines, repos: Object.keys(cfg.adapters?.repos ?? {}), reach: reachOf({ repos: cfg.adapters?.repos ?? {} }), parentJob: cfg.adapters?.tracker?.parentJob }); } finally { db.close(); }
     console.log(auditLines(faults, bare).join('\n'));
   },
+  // The count of untyped fault records, fix tickets and events (src/fault-untyped.mjs): read only, one number.
+  async faults() {
+    const hours = Number(o.hours);
+    if (!o.untyped || !(hours > 0)) return console.log('usage: faults --hours <n> --untyped');
+    const db = open(loadConfig(o.config).db);
+    try { console.log(untypedCount(db, hours)); } finally { db.close(); }
+  },
   async 'open-stream'([name]) {
     if (!name) return console.log('usage: open-stream <repository name> [--stream <id>] [--github <owner[/name]>] [--dir <folder>] [--slots <n>] [--public]');
     const cfg = loadConfig(o.config), t = cfg.adapters.tracker, tracker = t?.kind === 'linear' ? linear({ ...t }) : null; // only Linear has labels the engine can make
-    const r = await openStream({ name, stream: o.stream, github: o.github, dir: o.dir, config: o.config, tracker, slots: o.slots ? Number(o.slots) : 1, isPublic: !!o.public });
+    const db = open(cfg.db);
+    let r;
+    try {
+      r = await openStream({ name, stream: o.stream, github: o.github, dir: o.dir, config: o.config, tracker, slots: o.slots ? Number(o.slots) : 1, isPublic: !!o.public, limiter: writeLimiter(db) });
+    } finally { db.close(); }
     console.log(openStreamText(r));
     if (!r.ok) process.exitCode = 1;
   },

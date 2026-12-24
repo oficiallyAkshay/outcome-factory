@@ -1,4 +1,5 @@
 // The work database, SQLite in WAL mode. Every write takes a unique key, so a retried write changes nothing.
+import { inputsOf } from './inputs.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -9,7 +10,7 @@ import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
 import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
 
-// The causes of a stop that the ticket card names; any other cut is written (cutRun) only to be counted (src/stops.mjs).
+// The causes of a stop that the ticket card names; any other cut is written (cutRun) only to be counted (src/stops-unsaved.mjs).
 const CARD_STOPS = ['blocker', 'outcome', 'sign', 'pause', 'heat', 'order'];
 import { DEFAULT_POLICY } from './policy.mjs';
 import { withAsked } from './roles.mjs';
@@ -23,6 +24,7 @@ import { isShortFault } from './error-kind.mjs';
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
 const COUNTED = ['tickets', 'runs', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'];
+const ENDED_RUN = ['done', 'failed', 'cancelled', 'superseded']; // the states of a run that has ended (the ENDED list, as values)
 const OPEN = `'running','waiting','interrupted','cancelling'`, ENDED = `'done','failed','cancelled','superseded'`;
 const ADDED = {
   tickets: ['team TEXT', `kind TEXT NOT NULL DEFAULT 'work'`, `intent TEXT NOT NULL DEFAULT 'open'`, 'opened INTEGER', 'seen TEXT', 'line INTEGER', COUNT,
@@ -134,6 +136,10 @@ function addExtras(db) {
   // Which rule withdrew the run (moveRun's `by`): heat, order, pause, sign, blocker, outcome, waits, moved, fix, parked, settled or
   // another hold code. Null on every other run, and on a withdrawal from before the column.
   if (!has('runs', 'withdrawn_by')) db.exec('ALTER TABLE runs ADD COLUMN withdrawn_by TEXT');
+  // What the run was started on (src/inputs.mjs, src/restart-gate.mjs): `inputs` is taken when the run ends (and moved by the engine's own later
+  // writes to the ticket, rebaseRecord), `inputs_until` the time after which a person's words were left out of it; `allowed` is the rule
+  // that let the run start: first, new job, or a to f.
+  for (const c of ['inputs TEXT', 'inputs_until INTEGER', 'allowed TEXT']) if (!has('runs', c.split(' ')[0])) db.exec(`ALTER TABLE runs ADD COLUMN ${c}`);
   // An alarm's class (owner, wait or fix), its cause (the family plus what failed), whether anything acted on it and what, and when it
   // recovered in the last day (JSON list). Each part is added only when missing; the backfill is safe to run again: a standing alarm takes
   // its family as cause and its class from the table, and a wait alarm with no end time is cleared (its writer raises it again if it holds).
@@ -666,7 +672,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     setTracker(name) { tracker = name && name !== 'local' ? name : null; if (api.meta('tracker') !== tracker) api.meta('tracker', tracker); },
     tracker: () => (tracker === undefined ? (tracker = api.meta('tracker')) : tracker),
     offTracker: t => { const n = api.tracker(); return !!n && !!t && t.source !== n; },
-    upsertTicket(t) {
+    // opts.by 'engine': the engine's own write (a label, a blocker, a filed child). The record of what its newest run was started on moves
+    // with it, in this write, so an engine write is never counted as a change a person made (src/inputs.mjs). Any other write is one.
+    upsertTicket(t, opts = {}) {
       assertValid('ticket', t);
       return api.tx(() => {
       const cur = api.ticket(t.id) ?? {};
@@ -693,6 +701,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // A key in the title decides the line on every read; a title that names none keeps the stored line and is flagged.
       const tie = o && m.kind !== 'gate' ? tieOf(m.title, have) : { line: null, flag: null };
       if (tie.line) line = tie.line;
+      const moved = opts.by === 'engine' ? [api.rebasing(t.id), ...(cur.id ? [] : [api.rebasing(m.parent)])] : [];
       st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,priority,stage,lane,job,kind,intent,opened,seen,line,updated,labels,roles,signed,closedBlockers,created)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, priority=excluded.priority,
@@ -702,6 +711,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (o && !['done', 'stopped'].includes(cur.stage ?? first)) api.reopenLines(o, lineList(line).filter(n => !lineList(cur.line).includes(n)));
       if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body, { rows: true }));
       api.refreshStage(t.id);
+      for (const move of moved) move();
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
         .run(m.outcome ?? m.parent ?? m.id, now());
       changed('ticket');
@@ -1123,6 +1133,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     alarms: (...tickets) => st(`SELECT * FROM alarms WHERE count>0 AND text<>'' ${tickets.length ? `AND ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
       .map(r => ({ ...r, body: JSON.parse(r.body) })),
+    // The stored events whose key starts with the prefix, oldest first (src/fault-untyped.mjs reads the second source of the fault records).
+    eventsKeyed: prefix => st('SELECT key, type, ticket, at FROM events WHERE key >= ? AND key < ? ORDER BY at, rowid').all(prefix, `${prefix}\uffff`),
+    // Add fields to the body of one stored entry (the fault record keeps the id of the fix ticket it filed or joined).
+    patchEntry(key, patch) {
+      const row = st('SELECT body FROM entries WHERE key=?').get(key);
+      if (!row) return false;
+      st('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify({ ...JSON.parse(row.body), ...patch }), key);
+      changed('entry');
+      return true;
+    },
     entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
       .all(...(kind ? [ticket, kind] : [ticket])).map(r => ({ ...r, body: viewed(r) })),
     // The reader's wording of a question (see question_views): the view alone, or null.
@@ -1136,7 +1156,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM tickets t WHERE t.id=e.ticket AND t.source=?4)) ORDER BY e.rowid`).all(seq, ticket, kind, source).map(r => ({ ...r, body: JSON.parse(r.body) })),
     // The outcomes a ticket's own filings made: the head of each, when it was new at that time (a reused one is not counted).
     // Each ticket's latest engine stop (a `stopped` entry, src/controller.mjs) that no run started after: its body and time, by ticket.
-    // The card shows only the stops of CARD_STOPS; every other cut is written for the count of unsaved stops (src/stops.mjs) and no more.
+    // The card shows only the stops of CARD_STOPS; every other cut is written for the count of unsaved stops (src/stops-unsaved.mjs) and no more.
     stops() {
       const shown = CARD_STOPS.map(x => `'${x}'`).join(',');
       return new Map(st(`SELECT e.ticket, e.body, e.at FROM entries e WHERE e.kind='stopped' AND json_extract(e.body,'$.reason') IN (${shown})
@@ -1246,11 +1266,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return false;
     },
     markHandled: key => st('UPDATE events SET handled=1 WHERE key=?').run(key),
-    startRun({ id, ticket, job, lane, ttl = DEFAULT_POLICY.claimTtl, owner, runbook }) {
+    // `allowed`: the rule that lets this start (src/restart-gate.mjs), written in the same statement as the run.
+    startRun({ id, ticket, job, lane, ttl = DEFAULT_POLICY.claimTtl, owner, runbook, allowed }) {
       return api.tx(() => {
         const rbHash = runbook ? api.putBlob(JSON.stringify(runbook), 'application/json') : null;
-        const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner,runbook_hash) VALUES (?,?,?,?,'running',?,?,?,?)`)
-          .run(id, ticket, job, lane ?? null, now() + ttl, now(), owner ?? null, rbHash);
+        const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner,runbook_hash,allowed) VALUES (?,?,?,?,'running',?,?,?,?,?)`)
+          .run(id, ticket, job, lane ?? null, now() + ttl, now(), owner ?? null, rbHash, allowed ?? null);
         if (r.changes !== 1) return false;
         changed('run'); api.refreshStage(ticket);
         return true;
@@ -1276,6 +1297,29 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return b ? JSON.parse(Buffer.from(b.data).toString('utf8')) : null;
     },
     runs: () => st('SELECT * FROM runs').all(),
+    // The record of what a run was started on, taken as its ticket stands when the run ends (src/inputs.mjs). A hash that cannot be
+    // computed leaves the run with no record, so nothing holds the ticket, and raises one alarm.
+    noteEnd(id) {
+      const r = api.run(id);
+      if (!r) return;
+      const until = st('SELECT max(at) m FROM steps WHERE run=?').get(id)?.m ?? r.started;
+      try { st('UPDATE runs SET inputs=?, inputs_until=? WHERE id=?').run(inputsOf(api, r.ticket, { runbook: r.runbook_hash, until }), until, id); }
+      catch (e) { api.alarm({ key: `inputs:${r.ticket}`, ticket: r.ticket, text: `the inputs of the run ${id} could not be hashed, so no start of ${r.ticket} is held for them: ${e.message}` }); }
+    },
+    // The tickets whose last runs the restart rule can judge, in one query: with a record, or with a record of a withdrawn run.
+    recordedTickets: withdrawn => new Set(st(`SELECT DISTINCT ticket FROM runs WHERE inputs IS NOT NULL AND state IN (${ENDED_RUN.map(() => '?').join(',')}) ${withdrawn ? "AND end_reason='withdrawn'" : ''}`).all(...ENDED_RUN).map(r => r.ticket)),
+    // The newest ended run of a ticket that has a record (optionally of one job).
+    recordOf: (ticket, job) => st(`SELECT * FROM runs WHERE ticket=? AND state IN (${ENDED_RUN.map(() => '?').join(',')}) AND inputs IS NOT NULL ${job ? 'AND job=?' : ''} ORDER BY ended DESC, rowid DESC LIMIT 1`).get(ticket, ...ENDED_RUN, ...(job ? [job] : [])),
+    // The inputs of a ticket now, counted as a record is: with the run's runbook and the cut of a person's words.
+    inputsNow: (ticket, rec) => inputsOf(api, ticket, { runbook: rec.runbook_hash, until: rec.inputs_until ?? Infinity }),
+    // The engine wrote to a ticket (a label, a blocker, a filed child): the record of its newest run moves with the write when it matched
+    // the ticket before it, so the engine's own write is never a change a person made. `before` is what rebasing(id) returned.
+    rebasing(id) {
+      const rec = id ? api.recordOf(id) : null;
+      let same = false;
+      try { same = !!rec && api.inputsNow(id, rec) === rec.inputs; } catch { same = false; }
+      return () => { if (same) try { st('UPDATE runs SET inputs=? WHERE id=?').run(api.inputsNow(id, rec), rec.id); } catch { /* the next start reads the ticket as it is */ } };
+    },
     activeSteps: () => st("SELECT r.ticket, r.id run, r.act, r.act_at, s.id step, s.state, s.at FROM runs r JOIN steps s ON s.run=r.id WHERE r.state IN ('running','waiting') AND s.state IN ('running','waiting') ORDER BY s.at, s.rowid").all(),
     armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
     runsIn: (...states) => st(`SELECT * FROM runs WHERE state IN (${states.map(() => '?').join(',')})`).all(...states),
@@ -1291,14 +1335,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     // One `stopped` entry for each cut of a run (the only kind: the save writes none): key stopped:<run>, then stopped:<run>:<n>. A cut that
     // a place already wrote is not written again: an entry at or after the run's latest step write (or its start) is that cut.
-    cutRun(run, reason, { on = [], outcome } = {}) {
+    cutRun(run, reason, { on = [], outcome, ...extra } = {}) {
       const r = api.run(run);
       if (!r) return false;
       const since = st('SELECT max(at) a FROM steps WHERE run=?').get(run).a ?? r.started ?? 0;
       const mine = st(`SELECT at FROM entries WHERE ticket=? AND kind='stopped' AND json_extract(body,'$.run')=?`).all(r.ticket, run);
       if (mine.some(e => e.at >= since)) return false;
       const n = mine.length + 1;
-      return api.addEntry({ ticket: r.ticket, kind: 'stopped', key: n === 1 ? `stopped:${run}` : `stopped:${run}:${n}`, body: { run, reason, on, ...(outcome && { outcome }) } });
+      return api.addEntry({ ticket: r.ticket, kind: 'stopped', key: n === 1 ? `stopped:${run}` : `stopped:${run}:${n}`, body: { run, reason, on, ...(outcome && { outcome }), ...extra } });
     },
     // Every run transition goes through here: compare-and-set on the state, true when this call moved it. The ticket's stage is written in
     // the same transaction, so no reader sees a run moved and its stage not yet (keepStage leaves it for a wait check).
@@ -1319,7 +1363,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
       if (moved && !['running', 'interrupted', 'cancelling'].includes(to)) api.clearAlarm(`start:${id}`);
       // Every cut is written, with its cause.
-      if (moved && was && was !== 'cancelling') api.cutRun(id, reason === 'withdrawn' ? by ?? 'withdrawn' : 'cancel', stop);
+      if (moved && was && was !== 'cancelling') { const { reason: why, ...more } = stop ?? {}; api.cutRun(id, why ?? (reason === 'withdrawn' ? by ?? 'withdrawn' : 'cancel'), more); }
+      if (moved && ENDED_RUN.includes(to)) api.noteEnd(id);
       if (moved) { changed('run'); if (to !== 'running' || !keepStage && !from.every(f => f === 'running')) api.refreshStage(api.run(id).ticket); }
       return moved;
       });
@@ -1349,7 +1394,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
-        'entrySeq', 'failCount', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
+        'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {

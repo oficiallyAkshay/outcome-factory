@@ -1,4 +1,4 @@
-// The count of stops whose work was not saved (src/stops.mjs): each cut is written apart from the save, and the number rises for each cut with no whole save.
+// The count of stops whose work was not saved (src/stops-unsaved.mjs): each cut is written apart from the save, and the number rises for each cut with no whole save.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, existsSync } from 'node:fs';
@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { unsavedStops, unsavedCount, selfTest, runSelfTest } from '../src/stops.mjs';
+import { unsavedStops, unsavedCount, selfTest, runSelfTest } from '../src/stops-unsaved.mjs';
 import { filed } from './fixtures/filed.mjs';
 
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };

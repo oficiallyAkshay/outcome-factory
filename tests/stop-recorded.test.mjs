@@ -65,7 +65,7 @@ test('a run the tracker stops shows no engine stop on the card', async () => {
   await ctl.tick();
   for (const f of held.values()) f();
   await ctl.settle();
-  // The cut is written for the count of unsaved stops (src/stops.mjs); the card shows none of it.
+  // The cut is written for the count of unsaved stops (src/stops-unsaved.mjs); the card shows none of it.
   assert.deepEqual(db.entries('A-1', 'stopped').map(e => e.body.reason), ['cancel']);
   assert.equal(db.stops().size, 0);
 });

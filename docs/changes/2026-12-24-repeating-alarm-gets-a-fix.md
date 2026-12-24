@@ -1,0 +1,1 @@
+An alarm of the fix class that stands and has been raised 3 times in its episode now gets one fix ticket, filed through the fix index under the fix outcome and marked acted, and the open ticket of one cause is reused. The new command `outcome-factory alarms check unacted` prints how many such alarms nothing has acted on yet.
