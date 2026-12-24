@@ -427,12 +427,14 @@ export function builtins(adapters, rules = {}) {
         catch (e) { if (e.kind === 'transient' || e.noRebase) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
       }
       // A merge held by a red main says so: since when, and the repair ticket. The engine looks at main once when none is known (src/main-red.mjs).
+      // A red main with an open repair ticket is already on the board: the wait is said on the card, not as an alarm.
+      let repairFiled = false;
       if (Object.values(outputs).includes(MERGE_LATER) && !isRepair(ticket)) {
         await adapters.lookMain?.(hub(ticket, run));
         const red = redWhy(db, hub(ticket, run).slug);
-        if (red) { why = red; ctx.said = { ...ctx.said, why: red }; }
+        if (red) { why = red; repairFiled = /the repair ticket is /.test(red); ctx.said = { ...ctx.said, why: red }; }
       }
-      if (past(`held:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}`, cause: 'held' });
+      if (!repairFiled && past(`held:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}`, cause: 'held' });
       return false;
     }),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {

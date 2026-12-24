@@ -10,7 +10,7 @@ const setup = (view, answer = 'merged') => {
   db.startRun({ id: 'r', ticket: 'T', job: 'build' });
   db.setPr('r', 7);
   const pr = { state: 'open', conflicting: false, behind: false, checks: { failing: [], pending: [], cancelled: [] }, branch: 'b', head: 'h', ...view };
-  const { waits } = builtins({ github: { pr: async () => pr, checks: async () => ({}), mergeIfReady: async () => { if (answer === 'merged') merged++; return answer; } } });
+  const { waits } = builtins({ github: { armMerge: async () => {}, pr: async () => pr, checks: async () => ({}), mergeIfReady: async () => { if (answer === 'merged') merged++; return answer; } } });
   const look = arm => waits['github.pr.merged'].check ? waits['github.pr.merged'].check({ db, run: 'r', ticket: db.ticket('T'), outputs: { arm } }) : waits['github.pr.merged']({ db, run: 'r', ticket: db.ticket('T'), outputs: { arm } });
   return { db, look, later: m => { t += m * 60000; }, merged: () => merged };
 };
@@ -44,4 +44,22 @@ test('the adapter merges only a pull request the host calls ready', async () => 
   const g = github({ repo: 'o/r', run: async (cmd, args) => { calls.push(args.join(' ')); return args.includes('rate_limit') ? '{}' : JSON.stringify({ mergeStateStatus: 'BLOCKED' }); } });
   assert.equal(await g.mergeIfReady(7), 'the host says blocked');
   assert.equal(calls.filter(c => c.includes('pr merge')).length, 0);
+});
+
+test('a merge held by a red main with an open repair ticket raises no alarm; without one it does', async () => {
+  const run = async repair => {
+    const s = setup({}, 'the host says blocked');
+    if (repair) s.db.upsertTicket({ id: 'R', source: 's', title: 'R', intent: 'open' });
+    s.db.kv('mainred:', JSON.stringify({ red: true, ticket: repair ? 'R' : null, since: 1_000_000 }));
+    return s;
+  };
+  for (const [repair, alarms] of [[true, 0], [false, 1]]) {
+    const s = await run(repair);
+    // slug of the stub hub is undefined, so the record key is the one redWhy reads
+    s.db.kv(`mainred:${String(undefined)}`, s.db.kv('mainred:'));
+    await s.look('merge-when-green');
+    s.later(61);
+    await s.look('merge-when-green');
+    assert.equal(s.db.alarms('T').length, alarms);
+  }
 });
