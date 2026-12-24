@@ -8,7 +8,8 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { writeLimiter } from './pr-limit.mjs';
 import { jobToken } from '../adapters/agent/job-gh.mjs';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
-import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, urgentCounts } from './router.mjs';
+import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, urgentCounts, turnWait } from './router.mjs';
+const turnField = (db, t) => { const wait = turnWait(db, t); return wait ? { wait } : {}; };
 import { cellView, remoteHold, seats, limitOf, cells, burstCells } from './place.mjs';
 import { LIMIT, stopBurst, startBurst, openBurst } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
@@ -28,7 +29,7 @@ import { VERSION, notesSince } from './update.mjs';
 import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setSlotCounts, setModelChoices, modelsOf, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
-import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
+import { rewriteQuestion, settleUnneeded } from './questions.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { typedView, withEngine } from './proof-typed.mjs';
@@ -50,6 +51,7 @@ import { fileFiling, planTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
 import { heldRows } from './held-rows.mjs';
 import { holdsOf } from './holds.mjs';
+import { writeStatus } from './status-write.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -356,7 +358,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   };
   const placed = (tickets, { B, isHead, why, now, filed, stops, lines = null, byId = null } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));
-    const out = { ...t, heldBy: holdersOf(db, t, B, byId), roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
+    const out = { ...t, heldBy: holdersOf(db, t, B, byId), roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), ...turnField(db, t), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
     return p && isHead(t) ? { ...out, order: p.pos, holdsWork: holdsWork(t, B) } : out;
   });
   // The open outcomes ("Parent:" heads) of each work stream, for a draft's fates (scripts/check-filing.mjs --draft).
@@ -537,7 +539,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       const why = explainer(db, L, { paused: isPaused(), seat })(db.ticket(params.id));
-      json(res, 200, { ticket: params.id, why, explain: why });
+      const wait = turnWait(db, db.ticket(params.id));
+      json(res, 200, { ticket: params.id, why, explain: why, ...(wait && { wait }) });
     } },
     { method: 'POST', path: '/api/tickets/:id/notes', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
@@ -583,12 +586,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const [state, intent] = b.signed ? ['Backlog', 'held'] : [started ? 'In Progress' : 'Todo', 'open'];
       if (tracker?.moveTo && tracked(t, tracker.name)) {
         let took;
-        try { took = await tracker.moveTo(t.id, state); }
+        try { took = await writeStatus({ db, tracker, id: t.id, status: state, cause: 'sign' }); }
         catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
         if (!took) throw httpError(502, `the tracker has no ${state} state for ${t.id}`);
       }
       db.upsertTicket({ id: t.id, source: t.source, intent, signed: b.signed });
-      settleClosedAsk(db, t.id);
+      settleUnneeded(db, [t.id]);
       db.wake();
       json(res, 200, placed([db.ticket(t.id)])[0]);
     } },
@@ -1167,7 +1170,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     }
     const { p, rates, pace } = ctx.throughput, { spans, streams, ...rest } = p;
     const m = await machine.read().catch(() => ({})), perHour = rates.unitsPerHour ?? UNITS_PER_HOUR;
-    return { at, paused: isPaused() || false, rates, streams, factory: { ...rest, pace, units: unitsAhead(m.units, spans, perHour, at), credit: creditAhead(m.credit, at) } };
+    return { at, paused: isPaused() || false, rates, streams, factory: { ...rest, turns: ctx.all.map(t => ({ ticket: t.id, wait: turnWait(db, t) })).filter(x => x.wait).map(({ ticket, wait }) => ({ ticket, ...wait })), pace, units: unitsAhead(m.units, spans, perHour, at), credit: creditAhead(m.credit, at) } };
   }
   function stats() {
     const stages = db.stageCounts();

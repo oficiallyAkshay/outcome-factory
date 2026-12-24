@@ -6,6 +6,7 @@
 // alarm that names it and the reason, and is tried again after RETRY_MS. A refusal no try clears (a stop fault) is made once instead:
 // it is skipped until the settings, the engine start or Try again changes it (src/refused-call.mjs).
 import { branchFor } from '../adapters/agent/worktree.mjs';
+import { recordStatus } from './status-write.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 
 const RETRY_MS = 15 * 60_000;
@@ -42,9 +43,12 @@ export async function fileOffTracker(db, tracker, { prefix } = {}) {
       if (got === SKIPPED) { out.push({ from: t.id, error: 'refused' }); return null; }
       const { refused: _r, unmapped: _u, stage: _s, ...made } = got;
       db.tx(() => {
-        if (!db.ticket(made.id)) db.upsertTicket({ title: t.title, body: t.body, job: t.job ?? null, blockers: [], ...made, parent, line: t.line ?? null, source: name });
-        db.setIntent(t.id, 'cancelled');
-        db.addEntry({ ticket: t.id, kind: 'finding', key: `moved:${t.id}`, body: { text: `Filed in ${name} as ${made.id}. This copy on the engine's board is closed.`, by: 'engine' } });
+        if (!db.ticket(made.id)) db.upsertTicket({ title: t.title, body: t.body, job: t.job ?? null, blockers: [], ...made, parent, line: t.line ?? null, source: name }, { by: 'engine' });
+        // A listed close, `duplicate`: the comment (it names the ticket that holds the work) is written first, then the close and its record.
+        const said = `Filed in ${name} as ${made.id}. This copy on the engine's board is closed.`;
+        db.addEntry({ ticket: t.id, kind: 'finding', key: `moved:${t.id}`, body: { text: said, by: 'engine' } });
+        db.setIntent(t.id, 'cancelled', null, { cause: 'duplicate', text: said });
+        recordStatus(db, { id: t.id, status: 'Canceled', cause: 'duplicate', commented: true, ref: 'moved' });
       });
       db.clearAlarm(key);
       done.set(t.id, made.id);

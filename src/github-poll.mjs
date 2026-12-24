@@ -3,9 +3,10 @@
 // repository with a required check, the newest runs of a push, so a red main reaches its repair (src/main-red.mjs). Every request is
 // conditional (ETag): an unchanged list answers 304, which does not count against the hourly allowance. The token is the `gh` one,
 // which the agents share, so the poll slows when the allowance runs low.
-import { exec } from '../adapters/exec.mjs';
 import { ticketOf, prEvent, runEvent, releaseEvent } from '../adapters/github.mjs';
+import { wantsCulprit } from './main-red.mjs';
 import { guarded, pruneRefused, SKIPPED } from './refused-call.mjs';
+import { http, run as outboundRun } from '../adapters/outbound.mjs';
 import { triggerOf, proofRepos, SKEW, countingFrom, repoNames, keepRepoNames, GITHUB_EVENTS, workflowNames } from './proof-schedule.mjs';
 
 export const SLOW_BELOW = 1500, STOP_BELOW = 500, SLOW_EVERY = 4, MAX_PAGES = 5;
@@ -16,6 +17,8 @@ const PATHS = {
   'release-published': 'releases?per_page=100',
   // The runs a merge started, on any branch: main-red.mjs keeps those at the tip of main. One page: only the newest result counts.
   'main-checked': 'actions/runs?event=push&status=completed&per_page=50',
+  // The finished runs of the culprit workflow (event workflow_run), read only while main is red or a repair has no answer yet.
+  'culprit-runs': 'actions/runs?event=workflow_run&status=completed&per_page=50',
 };
 
 // Each list's items as events. A list also says what can emit one (`seen`): no release at all, or the workflows that ran lately.
@@ -24,7 +27,9 @@ const READ = {
   'ci-finished': (body, repo, ticket) => (body.workflow_runs ?? []).map(r => runEvent(repo, r, ticket)),
   'release-published': (body, repo) => body.filter(r => !r.draft && r.published_at).map(r => releaseEvent(repo, r)),
   'main-checked': (body, repo, ticket) => (body.workflow_runs ?? []).map(r => runEvent(repo, r, ticket)),
+  'culprit-runs': (body, repo, ticket) => (body.workflow_runs ?? []).filter(r => r.name === 'culprit').map(r => runEvent(repo, r, ticket)),
 };
+const ONE_PAGE = new Set(['main-checked', 'culprit-runs']);
 const SEEN = {
   'ci-finished': body => [...new Set((body.workflow_runs ?? []).flatMap(r => workflowNames(r)))],
   'release-published': body => (body.some(r => !r.draft) ? ['release'] : []),
@@ -59,7 +64,7 @@ export function watched(db) {
   return out;
 }
 
-export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.fetch, token = async () => (await exec('gh', ['auth', 'token'])).trim(),
+export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.fetch, token = async () => (await outboundRun({ call: 'github-poll', target: 'login' }, 'gh', ['auth', 'token'])).trim(),
   api = 'https://api.github.com', now = () => Date.now(), log = () => {}, lend } = {}) {
   const ticket = ticketOf(prefix);
   let auth = null, until = 0, beat = 0, low = false;
@@ -75,7 +80,8 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
     const lent = lend && !login ? (await lend().catch(() => null))?.token : null, signIn = lent ? 'lent' : 'login';
     if (!lent) auth ??= await token();
     const bad = (text, r) => Object.assign(new Error(text), { status: r.status, signIn });
-    const res = await fetch(`${api}/repos/${repo}/${PATHS[event]}`, { signal: AbortSignal.timeout(20_000),
+    const meta = { call: 'github-poll', target: id, signIn, named: true, fetch };
+    const res = await http(meta, `${api}/repos/${repo}/${PATHS[event]}`, {
       headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory', ...(kept.etag && { 'if-none-match': kept.etag }) } });
     const left = Number(res.headers.get('x-ratelimit-remaining') ?? Infinity), reset = Number(res.headers.get('x-ratelimit-reset') ?? 0) * 1000;
     low = left < SLOW_BELOW;
@@ -93,12 +99,12 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
     // so an outage longer than one page covers loses nothing, and a busy list is not paged back to `since` at every change.
     // A read that stops at the page cap saves where it stopped (`resume`, the next page's address, and `head`, the newest item read):
     // the next cycles read only the new head, then go on from `resume` toward `since`, until one read has covered it all.
-    const get = u => fetch(u, { signal: AbortSignal.timeout(20_000), headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory' } });
+    const get = u => http(meta, u, { headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory' } });
     const stamps = items => items.map(STAMP[event]).filter(Number.isFinite);
     const top = items => Math.max(...stamps(items), -Infinity), low1 = items => Math.min(...stamps(items), Infinity);
     const head = Math.max(kept.newest ?? -Infinity, kept.head ?? -Infinity);
     const floor = Math.max(kept.since, head - SKEW), alarm = `ghpoll:short:${id}`;
-    let page = body, pages = 1, more = event === 'main-checked' ? null : nextOf(res), short = null;
+    let page = body, pages = 1, more = ONE_PAGE.has(event) ? null : nextOf(res), short = null;
     while (more && ITEMS(event, page).length && low1(ITEMS(event, page)) >= floor) {
       if (pages >= MAX_PAGES) {
         short = low1(ITEMS(event, page)) - floor;
@@ -145,6 +151,9 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
   // The list of each repository with a required check, from an hour before the first read, so a main that is red already is seen.
   const mains = () => [...new Set(Object.values(repos() ?? {}).filter(r => r?.github && r.requiredCheck).map(r => `${r.github} main-checked`))]
     .map(id => [id, JSON.parse(db.kv(`ghpoll:${id}`) ?? 'null')?.since ?? now() - 3_600_000]);
+  // The culprit runs of each such repository whose main is red or whose repair has no answer yet (a green one is not read).
+  const culprits = () => [...new Set(Object.values(repos() ?? {}).filter(r => r?.github && r.requiredCheck && wantsCulprit(db, r.github)).map(r => `${r.github} culprit-runs`))]
+    .map(id => [id, JSON.parse(db.kv(`ghpoll:${id}`) ?? 'null')?.since ?? now() - 3_600_000]);
 
   // One pass over every list a waiting proof or a required check needs. Returns the number of events added; throws the first list's failure after the rest.
   return {
@@ -153,7 +162,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
       beat++;
       if (now() < until || (low && beat % SLOW_EVERY)) return 0;
       let added = 0, failed = null;
-      const lists = [...watched(db), ...mains()], settings = repos();
+      const lists = [...watched(db), ...mains(), ...culprits()], settings = repos();
       pruneRefused(db, 'github-poll', lists.map(([id]) => id));
       for (const [id, since] of lists) {
         if (now() < until) break;

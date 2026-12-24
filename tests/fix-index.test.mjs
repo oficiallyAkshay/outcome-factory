@@ -31,7 +31,7 @@ test('a second Fix it on the same finding, while its first fix ticket is open, f
   // A second question about the same finding: the owner answers Fix it on both.
   const second = await adapters.tracker.create({ title: 'Fix or skip: The app crashes', body: 'again', parent: 'F', kind: 'gate' });
   assert.ok(db.ticket(second.id));
-  await raise(db, second.id, { ...titleBody('Fix "The app crashes", or skip it?', 'Fix this finding of the watch, or skip it?', 'again'), class: 'owner', suggestion: FIX_IT, evidence: ['W saw crash-a'],
+  await raise(db, second.id, { need: { kind: 'ticket' }, ...titleBody('Fix "The app crashes", or skip it?', 'Fix this finding of the watch, or skip it?', 'again'), class: 'owner', suggestion: FIX_IT, evidence: ['W saw crash-a'],
     choices: [{ label: FIX_IT, description: 'One fix ticket.' }, { label: SKIP, description: 'No ticket.' }] }, adapters, {});
   db.addEntry({ ticket: 'W', kind: 'watchfix', key: `findingq:W:${second.id}:crash-a`, body: { text: 'Asked again.', fingerprint: 'crash-a', ask: second.id, outcome: 'F', group: 'crash-a' } });
   answer(db, first.id, { round: 1, choice: FIX_IT });

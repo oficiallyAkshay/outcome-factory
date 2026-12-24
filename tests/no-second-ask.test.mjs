@@ -49,15 +49,15 @@ const CASES = {
   // The merge question: his "Merge it", his pick between pictured looks (pull request 263), and his pick of pictured fixes.
   approval: async () => {
     const merged = await mergeArms(db => {
-      ask(db, 'M', { text: 'This change is for your look. Merge it?', choices: ['Merge it', 'Do not merge'], suggestion: 'Do not merge', evidence: ['e'], approval: 'merge:M:7' });
+      ask(db, 'M', { need: { kind: 'ticket' }, text: 'This change is for your look. Merge it?', choices: ['Merge it', 'Do not merge'], suggestion: 'Do not merge', evidence: ['e'], approval: 'merge:M:7' });
       answer(db, 'M', { round: 1, choice: 'Merge it' });
     });
     const look = await mergeArms(db => {
-      ask(db, 'P', { text: 'Which look should frames use?', choices: ['A', 'B', 'C'].map(label => ({ label, image: pic, description: `Frames drawn as look ${label}.` })), suggestion: 'A', evidence: ['e'] });
+      ask(db, 'P', { need: { kind: 'ticket' }, text: 'Which look should frames use?', choices: ['A', 'B', 'C'].map(label => ({ label, image: pic, description: `Frames drawn as look ${label}.` })), suggestion: 'A', evidence: ['e'] });
       answer(db, 'P', { round: 1, choice: 'B' });
     });
     const fixes = await mergeArms(db => {
-      ask(db, 'P', { text: 'Which of these fixes do I merge?', multi: true, quoted: true, choices: ['One', 'Two', 'Three'].map(label => ({ label, image: pic })), suggestion: 'One', evidence: ['e'] });
+      ask(db, 'P', { need: { kind: 'ticket' }, text: 'Which of these fixes do I merge?', multi: true, quoted: true, choices: ['One', 'Two', 'Three'].map(label => ({ label, image: pic })), suggestion: 'One', evidence: ['e'] });
       answer(db, 'P', { round: 1, text: 'One, Two' });
     });
     return { merged, look, fixes };
@@ -67,7 +67,7 @@ const CASES = {
     const db = open(':memory:');
     db.upsertTicket({ id: 'S', source: 's', title: 'S', intent: 'open' });
     const stops = [{ rule: 'deletions', lines: [{ path: 'a.txt', sign: '-', text: 'old' }] }];
-    ask(db, 'S', { text: 'Let this change go out?', choices: [APPROVE, 'Refuse'], suggestion: APPROVE, evidence: ['e'], screen: approvalKey(stops) });
+    ask(db, 'S', { need: { kind: 'ticket' }, text: 'Let this change go out?', choices: [APPROVE, 'Refuse'], suggestion: APPROVE, evidence: ['e'], screen: approvalKey(stops) });
     answer(db, 'S', { round: 1, choice: APPROVE });
     let asked = null;
     try { cleared(db, 'S', stops); } catch (e) { asked = e.question?.text ?? String(e.message); }
@@ -77,7 +77,7 @@ const CASES = {
   picks: async () => {
     const db = open(':memory:');
     for (const [id, parent] of [['REVIEW', null], ['FIRST', 'REVIEW'], ['LATER', 'REVIEW']]) db.upsertTicket({ id, source: 's', title: id, job: 'build', intent: 'open', parent, roles: ['owner-review'] });
-    ask(db, 'FIRST', { text: 'Which of the 3 site fixes do you want merged?', multi: true, class: 'brand', suggestion: 'One', evidence: ['e'], choices: ['One', 'Two', 'Three'].map(label => ({ label, description: `${label} is better.` })) });
+    ask(db, 'FIRST', { need: { kind: 'ticket' }, text: 'Which of the 3 site fixes do you want merged?', multi: true, class: 'brand', suggestion: 'One', evidence: ['e'], choices: ['One', 'Two', 'Three'].map(label => ({ label, description: `${label} is better.` })) });
     answer(db, 'FIRST', { round: 1, text: 'One, Two' });
     const findings = [{ key: 'one', title: 'One', problem: 'It wraps.', visible: false }, { key: 'two', title: 'Two', problem: 'It hides.', visible: false }];
     const adapters = { tracker: { ...local({ db }), roles: async id => db.ticket(id).roles }, agent: { run: async () => ({ status: 'done', result: 'x', findings }) } };

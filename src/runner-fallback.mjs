@@ -9,6 +9,7 @@
 // Railway runner (the variable, or a workflow with the label) is read at each pass; that set is read again once an hour. The pass stops
 // while the token in hand has fewer than STOP_BELOW calls left, as the GitHub poll does.
 import { guarded, pruneRefused, forget, SKIPPED } from './refused-call.mjs';
+import { http } from '../adapters/outbound.mjs';
 // The variable itself is read again for every configured repository once its last read is over VAR_MS old, with the ETag of the last
 // answer, and the time of each read that answered is kept in work.db (`runner-read:<repo>`), where `alarms check runner` reads it.
 // A read the lent token is refused (403 with no rate-limit sign) is asked once with the login, and that kind of read of that
@@ -36,7 +37,7 @@ export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetc
     const key = `${path.split('/').slice(1, 3).join('/')} ${path.split('?')[0].split('/').slice(3, 5).join('/')}`; // repository and kind of read
     const lent = read && lend && !forceLogin && !withLogin.has(key) ? (await lend().catch(() => null))?.token : null;
     if (!lent) auth ??= await token();
-    const send = bearer => fetch(`${api}/${path}`, { method, signal: AbortSignal.timeout(20_000),
+    const send = bearer => http({ call: 'runner-watch', target: path.split('/').slice(1, 3).join('/'), signIn: bearer === lent ? 'lent' : 'login', named: !quiet, fetch }, `${api}/${path}`, { method,
       headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${bearer}`, 'user-agent': 'outcome-factory', ...(etag && { 'if-none-match': etag }) } });
     let res = await send(lent ?? auth), usedLent = !!lent;
     if (usedLent && refused(res)) { // the lent token may not read this: once with the login, and the login from then on
