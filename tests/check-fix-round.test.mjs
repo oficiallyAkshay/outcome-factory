@@ -333,6 +333,8 @@ test('a check that fails on main too starts no fix round and does not hold the m
     if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.open ? [{ number: 94, url: 'https://github.com/o/r/pull/94', body: '' }] : []);
     if (line.startsWith('gh pr create')) { pr.open = true; return 'https://github.com/o/r/pull/94'; }
     if (line.includes('commits/main/check-runs')) return JSON.stringify({ check_runs: onMain });
+    if (line.includes('compare/abc...main')) return JSON.stringify({ files: [], commits: [] });
+    if (line.startsWith('gh pr view 94 --json files')) return JSON.stringify({ files: [{ path: 'a.mjs' }] });
     if (line.startsWith('gh pr view 94')) return JSON.stringify({ state: pr.merged ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'UNSTABLE', statusCheckRollup: rollup,
       headRefName: 'of/S-1', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, changedFiles: 1, title: 't' });
     if (line.startsWith('git rev-parse --verify refs/heads/of/S-1')) return 'abc\n';

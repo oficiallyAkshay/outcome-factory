@@ -327,7 +327,8 @@ test('a repo without auto-merge: arming with pending checks waits, and the merge
     }
     if (args.includes('statusCheckRollup') && !args.includes('state,mergeable,mergeStateStatus,statusCheckRollup,url'))
       return JSON.stringify({ statusCheckRollup: rollup() });
-    if (args.includes('view')) return JSON.stringify({ state: merged ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE' });
+    if (args.some(a => String(a).includes('/compare/'))) return JSON.stringify({ files: [], commits: [] });
+    if (args.includes('view')) return JSON.stringify({ state: merged ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', headRefOid: 'abc', baseRefName: 'main' });
     return '[]';
   };
   const hub = github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } });
