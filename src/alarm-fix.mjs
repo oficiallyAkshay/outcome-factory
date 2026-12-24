@@ -78,6 +78,7 @@ export function survey(db, { now = db.now(), bootAt = BOOT } = {}) {
   return { groups: out.sort((a, b) => Math.min(...a.rows.map(r => r.first)) - Math.min(...b.rows.map(r => r.first))), joined, rows };
 }
 
+const byTicketCause = (db, id) => db.kvKeys(CAUSE).some(k => read(db, k)?.ticket === id);
 const firstLine = t => [t?.line].flat().find(n => Number.isInteger(n)) ?? null;
 function placeOf(db, rows, into, parentJob) {
   for (const r of rows) {
@@ -99,6 +100,8 @@ export async function actOnAlarms(db, adapters, { into = null, paused = false, b
   const now = db.now(), tracker = adapters?.tracker, filed = [];
   let refused = false, parentJob = tracker?.parentJob ?? 'review';
   for (const r of db.alarmRows()) if (r.class === 'wait' && r.count > 0 && r.until != null && now - r.until > GRACE) db.clearAlarm(r.key, { counted: false });
+  // An alarm about a ticket that is done or stopped has nothing left to fix: it is cleared, and no fix is filed for it.
+  for (const r of db.alarmRows()) if (r.count > 0 && r.ticket && db.ticket(r.ticket) && ended(db.ticket(r.ticket)) && !byTicketCause(db, r.ticket)) db.clearAlarm(r.key, { counted: false });
   const { groups, joined } = survey(db, { now, bootAt });
   const mark = (rows, id) => db.tx(() => { for (const r of rows) if (r.count > 0 && !(r.acted && r.action === `fix ${id}`)) db.alarmActed(r.key, `fix ${id}`); });
   for (const j of joined) mark([j.row], j.ticket);
