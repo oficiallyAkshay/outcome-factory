@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { filed } from './fixtures/filed.mjs';
+import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
 const T = (id, outcome, o = {}) => ({ id, source: 'test', job: 'build', outcome, repo: 'x', ...o });
@@ -51,7 +52,23 @@ test('a running build whose outcome must now wait stops, keeps its work, and res
   assert.equal(db.ticket('w').stage, 'done', 'w runs again by itself once its blocker is done');
 });
 
-test('a higher place takes the slot: the lowest running build stops and runs again later; equal work never swaps', async () => {
+test('a higher place that is not urgent never stops a running build', async () => {
+  const db = open(':memory:', { now: clock() });
+  db.upsertTicket(T('low', 'b'));
+  const { ctl, held, free, running } = rig(db);
+  assert.equal(await ctl.tick(), 1);
+  assert.ok(await until(() => held.has('low')));
+  db.upsertTicket(T('high', 'a'));
+  db.placeOutcome('a', { order: 0 }); db.placeOutcome('b', { order: 1 });
+  for (let i = 0; i < 3; i++) await ctl.tick();
+  assert.deepEqual(running(), ['low'], 'the build finishes; the new order applies to the next free cell');
+  assert.deepEqual(db.runs().filter(r => r.end_reason === 'withdrawn'), []);
+  await free(); await ctl.tick();
+  assert.deepEqual(running(), ['high'], 'the higher place takes the next free slot');
+  await free();
+});
+
+test('an urgent ticket that needs the one cell stops the lowest running build, which runs again later; equal work never swaps', async () => {
   const db = open(':memory:', { now: clock() });
   db.upsertTicket(T('low', 'b'));
   const { ctl, held, free, running } = rig(db);
@@ -60,7 +77,7 @@ test('a higher place takes the slot: the lowest running build stops and runs aga
   db.upsertTicket(T('peer', 'b'));
   await ctl.tick();
   assert.deepEqual(running(), ['low'], 'equal work arriving never stops a running build');
-  db.upsertTicket(T('high', 'a'));
+  db.upsertTicket(T('high', 'a', { priority: 1 }));
   db.placeOutcome('a', { order: 0 }); db.placeOutcome('b', { order: 1 });
   await ctl.tick();
   assert.equal(db.runsOf('low')[0].state, 'cancelling', 'the lowest build stops');
@@ -91,7 +108,7 @@ test('a build with a pull request waiting to merge goes on when the order change
 
 test('an undo of a new place is the same write in reverse and restores the same running set', async () => {
   const db = open(':memory:', { now: clock() });
-  db.upsertTicket(T('one', 'a')); db.upsertTicket(T('two', 'b'));
+  db.upsertTicket(T('one', 'a', { priority: 1 })); db.upsertTicket(T('two', 'b', { priority: 1 }));
   db.placeOutcome('a', { order: 0 }); db.placeOutcome('b', { order: 1 });
   const { ctl, held, free, running } = rig(db);
   await ctl.tick();
@@ -290,4 +307,45 @@ test('a started build whose tracker rank drops below its waiting siblings keeps 
   assert.equal(db.run(first).state, 'running', 'the started build is not withdrawn');
   assert.deepEqual(db.runs().filter(r => r.end_reason === 'withdrawn').map(r => r.ticket), [], 'no build is started and then withdrawn');
   await free();
+});
+
+// The live case of 2026-12-24: with remote slots on, 2 of 3 local cells in use and the other machine's cells full, tickets placed higher
+// that may go to the other machine counted a seat each in the withdraw plan and pushed running builds out of it, one build stopped three
+// times in two minutes. The start plan could not start those tickets either (no remote cell free, one local cell). Only an Urgent
+// ticket that the start plan cannot start takes the cell of a running build.
+function crowded(db, urgent = false, locals = ['l1', 'l2']) {
+  const remote = remoteOf({ cmd: ['runner'], slots: 2, repos: ['x'] });
+  const ctl = createController(db, { lanes: [lane({ slots: 5 })], slots: 5, runbooks, code: { ok: () => new Promise(() => {}) }, adapters: { agent: { remoteSlots: remote, finish: async () => {} } } });
+  for (const [id, where] of [['r1', 'remote'], ['r2', 'remote'], ...locals.map(l => [l, 'local'])]) {
+    db.upsertTicket(T(id, 'b'));
+    assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 600_000, runbook: runbooks.build, owner: 'me' }));
+    if (where === 'remote') db.kv(`${PLACE}${id}#1`, 'remote');
+  }
+  for (const id of ['h1', 'h2', 'h3']) db.upsertTicket(T(id, 'a', urgent && id === 'h1' ? { priority: 1 } : {}));
+  db.placeOutcome('a', { order: 0 }); db.placeOutcome('b', { order: 1 });
+  return ctl;
+}
+
+test('2 of 3 local cells in use, the other machine full and tickets placed higher: the running builds are kept, tick after tick', async () => {
+  const db = open(':memory:', { now: clock() });
+  const ctl = crowded(db);
+  for (let i = 0; i < 4; i++) await ctl.tick();
+  assert.deepEqual(db.runs().filter(r => r.withdrawn_by === 'order').map(r => r.ticket), [], 'no build is stopped for the order');
+  for (const id of ['r1', 'r2', 'l1', 'l2']) assert.ok(['running', 'done'].includes(db.run(`${id}#1`).state), `${id} goes on`);
+});
+
+test('an Urgent ticket that the start plan can start in a free local cell stops nothing', async () => {
+  const db = open(':memory:', { now: clock() });
+  const ctl = crowded(db, true);
+  for (let i = 0; i < 3; i++) await ctl.tick();
+  assert.deepEqual(db.runs().filter(r => r.withdrawn_by === 'order').map(r => r.ticket), []);
+});
+
+test('an Urgent ticket that the start plan cannot start stops one running build', async () => {
+  const db = open(':memory:', { now: clock() });
+  const ctl = crowded(db, true, ['l1', 'l2', 'l3']); // every local cell and every remote cell is in use
+  for (let i = 0; i < 3; i++) await ctl.tick();
+  const stopped = db.runs().filter(r => r.withdrawn_by === 'order');
+  assert.equal(stopped.length, 1, 'one build stops for the one Urgent ticket');
+  assert.ok(stopped[0].ticket.startsWith('l') || stopped[0].ticket.startsWith('r'));
 });
