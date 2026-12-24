@@ -10,6 +10,8 @@ import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
+import { keepFolder, dropKept } from './save-work.mjs';
+import { privateWords } from '../../src/screen.mjs';
 import { markHere } from './here.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS } from './cells.mjs';
 import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT } from './remote.mjs';
@@ -85,6 +87,7 @@ async function relocateClaude() {
 // How many times a RESULT line of the wrong shape goes back to its agent session before the run fails, and what the agent reads.
 export const RESULT_RESENDS = 2;
 export const resendPrompt = why => `The engine refused your RESULT line and saved nothing: ${String(why).slice(0, 2000)}. Do not redo any work. ` +
+  (/^agent gave no RESULT line/.test(String(why)) ? 'Your last message held no line that starts with RESULT:. Make that line your whole message, in this form: RESULT: {"status":"done","result":"<short result>"} with the other fields it needs. ' : '') +
   'Send the whole RESULT line again, as one line, with every field it had and this fixed. "result" is always a text.';
 // What a resumed session reads when the engine refused its answer for any other reason (a question, a review, a filing plan).
 export const sendBackPrompt = told => 'The engine refused your answer and saved nothing. Do not redo any work. Fix only what it names, ' +
@@ -111,6 +114,7 @@ export const FOLLOW_MODEL = 'default';
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree }), packRun, grant = [], repoName } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
+  const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
   const folderOf = runId => (!wt && scratch && runId ? join(scratch, String(runId).replace(/[^\w.-]+/g, '-')) : null);
   // The index file lives in the install folder (home), outside the worktree the agent works in, so its text goes into
   // the prompt: the agent never needs leave to read it.
@@ -124,7 +128,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const p = PRESETS[preset];
   if (!p && !cfg.cmd) throw new Error(`unknown agent preset: ${preset}`);
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
-  const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, ...(cfg.linear && { linear: cfg.linear }), ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}), ...(pushRules?.ownRootBranches && { ownRootBranches: pushRules.ownRootBranches }) }) : null;
+  const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, words: () => privateWords(pushRules?.screen), ...(cfg.copy && { copy: cfg.copy }), ...(cfg.linear && { linear: cfg.linear }), ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}), ...(pushRules?.ownRootBranches && { ownRootBranches: pushRules.ownRootBranches }) }) : null;
 
   // Remote slots (./remote.mjs): the settings. The repository's name on the other machine is the last part of its remote's address.
   // A config reload sets them again (setRemote): the next placement and the next step read the new ones.
@@ -367,6 +371,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const at0 = runbook?.steps?.findIndex(x => x.id === step.id) ?? -1;
       const writes = !runbook?.steps || runbook.steps.slice(at0 + 1).some(x => x.run === 'github.push');
       const builds = r => writes && !Array.isArray(r.findings);
+      // A build with a runbook that pushes its branch always gives `leftOut` when it ends done (adapters/agent/result.mjs leftOutFault).
+      const isBuild = !!runbook?.steps && writes;
       // An answer of a build that ends done, names no commit and does not say `noChange`.
       const unnamed = text => { try { const r = parseResult(text); return r.status === 'done' && !r.noChange && builds(r) && commitOf(r) === undefined; } catch { return false; } };
       if (!away && db && runId) db.kvDelete?.(kept);
@@ -513,7 +519,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof, ...(lost ? { claudeAuth: true, kind: 'transient' } : broke ? { claudeCredit: true, kind: 'transient' } : apiStatus ? { status: apiStatus } : stopped ? { kind: 'fatal' } : {}) });
             }
           }
-          try { r = parseResult(text); break; }
+          try { r = parseResult(text, { build: isBuild }); break; }
           catch (e) {
             const session = stream?.sessionId;
             if (resends >= RESULT_RESENDS || !spec.resume || !session) throw Object.assign(e, { kind: 'fatal', shape: true, ...(proof ? { proof } : {}) });
@@ -538,7 +544,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           throw Object.assign(new Error(`the work of the other machine conflicts with the branch ${away.branch}, which moved while it ran: ${what}`), { kind: 'fatal', proof,
             sendBack: `Your step ran on another machine, and the branch ${away.branch} moved while it ran. Its commits conflict with the branch, so they were not pushed. The conflict: ${what}. This worktree holds the branch as it is now: build the change on top of it, keep the intent of the commits the branch already holds, never drop one, and commit.` });
         }
-        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'waiting' ? { waiting: { on: [r.waitsOn ?? []].flat(), reason: r.result ?? '', ...(r.waitsFor != null && { condition: r.waitsFor }), ...(r.lookIn != null && { lookIn: r.lookIn }), ...(r.background === true && { background: true }) } } : {}), ...(r.status === 'moved' ? { moved: { repo: typeof r.repo === 'string' ? r.repo.trim() : '', reason: r.result ?? '' } } : {}), ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, ...(typeof r.body === 'string' && r.body.trim() ? { body: r.body } : {}), choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.undoable === true ? { undoable: true } : {}), ...(r.needsOwner === true ? { needsOwner: true } : {}), ...(r.multi ? { multi: true } : {}), ...(Array.isArray(r.withdrawn) && r.withdrawn.length ? { withdrawn: r.withdrawn } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
+        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'waiting' ? { waiting: { on: [r.waitsOn ?? []].flat(), reason: r.result ?? '', ...(r.waitsFor != null && { condition: r.waitsFor }), ...(r.lookIn != null && { lookIn: r.lookIn }), ...(r.background === true && { background: true }) } } : {}), ...(r.status === 'moved' ? { moved: { repo: typeof r.repo === 'string' ? r.repo.trim() : '', reason: r.result ?? '' } } : {}), ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, ...(typeof r.body === 'string' && r.body.trim() ? { body: r.body } : {}), choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.undoable === true ? { undoable: true } : {}), ...(r.needsOwner === true ? { needsOwner: true } : {}), ...(r.multi ? { multi: true } : {}), ...(Array.isArray(r.withdrawn) && r.withdrawn.length ? { withdrawn: r.withdrawn } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), ...(r.page && typeof r.page.path === 'string' && r.page.path.trim() ? { page: { path: r.page.path.trim(), title: typeof r.page.title === 'string' ? r.page.title : '' } } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
         const left = moved !== null && !r.noChange ? await farHeld(dir, r, moved, away.branch, took?.now, builds(r), t => { try { db?.noteAct(runId, t); } catch {} }) : null;
         if (left) db.kv(`${LEFT}${runId}`, String(left).slice(0, 300));
         if (left) throw Object.assign(new Error(`agent done, but ${left}`), { kind: 'fatal', final: true, proof, failed: { reason: left, tried: 'the step ran on the other machine, and the engine fetched the branch back after it', suggestion: 'Make the push from the other machine possible for this repository (its push rules), or run the ticket on this machine, then try again.' } });
@@ -580,10 +586,32 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       await farSync(wt.path(runId), wt.branch(runId, ticket?.id));
       return true;
     },
+    // The end of a run: a run short of done is saved whole first (worktree.mjs close, save-work.mjs), and the result goes back for the
+    // controller's entry. A run with no repository has its whole folder copied to the kept folder. The kept folder goes when the ticket is over.
     async finish({ run: runId, done = false, ticket }) {
-      if (wt) return wt.close(runId, { done, ticket: ticket?.id });
-      const own = folderOf(runId);
-      if (own) rmSync(own, { recursive: true, force: true });
+      const over = ticket?.intent === 'closed' || ticket?.intent === 'cancelled';
+      if (wt) {
+        const saved = await wt.close(runId, { done, ticket: ticket?.id });
+        if (over && ticket?.id) wt.dropKept(ticket.id);
+        return saved;
+      }
+      const own = folderOf(runId), kept = keptOf(ticket?.id, runId);
+      if (!own || !existsSync(own)) { if (over && kept) dropKept(dirname(kept)); return null; }
+      let saved = null;
+      if (!done && kept) {
+        saved = keepFolder(own, kept, cfg.copy ? { copy: cfg.copy } : {});
+        if (!saved.whole) throw Object.assign(new Error(`the folder ${own} was kept: ${saved.files.filter(f => f.where === 'failed').map(f => f.path).join(', ')} could not be saved`), { kind: 'transient', saved });
+      }
+      rmSync(own, { recursive: true, force: true });
+      if (over && kept) dropKept(dirname(kept));
+      return saved;
+    },
+    // A run that goes on under the same id (a shutdown, a restart or a crash marks it interrupted) keeps its worktree: the same save,
+    // with no removal. Returns the save's result, or null when it has no worktree or folder.
+    async save({ run: runId, ticket }) {
+      if (wt) return wt.save(runId, ticket?.id);
+      const own = folderOf(runId), kept = keptOf(ticket?.id, runId);
+      return own && kept && existsSync(own) ? keepFolder(own, kept, cfg.copy ? { copy: cfg.copy } : {}) : null;
     },
     async reply({ ticket, text, question }) {
       const prompt = `A person asked a question on ticket ${ticket.id}: ${ticket.title ?? ''}.\n` +

@@ -195,7 +195,7 @@ test('the poll reads with the token the pool lends, and with the login when the 
   const { githubPoll } = await import('../src/github-poll.mjs');
   const { scratch } = await import('../src/proof-scenarios.mjs');
   const on = (event, repo) => ({ target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'event', event },
-    source: { type: 'web-page', url: `https://github.com/${repo}`, read: 'releases' }, readOn: 'anywhere' });
+    source: { type: 'judged-text', text: `https://github.com/${repo}`, question: 'How many releases are published?', evidence: [{ type: 'board-query', query: 'reads', select: 'count:' }] }, readOn: 'anywhere' });
   const w = scratch({ lines: ['A releases [a]'], proofs: { 1: on('release-published', 'o/a') }, read: () => ({ value: 1 }), clock: { get now() { return Date.now(); } } });
   await w.pass();
   const seen = [];

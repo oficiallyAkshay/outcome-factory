@@ -17,7 +17,7 @@ import { parseResult } from '../adapters/agent/result.mjs';
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15);
 const LINES = '## Done when\n- The desk restarts on a merge [restarts]\n- The canary stop clears [canary]';
 const WAIT = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
-const proof = name => ({ target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'hours' }, source: { type: 'metric', provider: 'posthog', name }, readOn: 'anywhere' });
+const proof = name => ({ target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'hours' }, source: { type: 'judged-text', text: name, question: `How many ${name}?`, evidence: [{ type: 'command', command: 'od -An -N8 -tx1 /dev/urandom', read: 'a new value on every read', select: 'number' }] }, readOn: 'engine Mac' });
 const down = { unread: true, reason: 'the desk answered 503' };
 const body = 'The desk keeps the old build after a merge, so the canary stop stays.\n\nDone when:\n- A merge restarts the desk';
 

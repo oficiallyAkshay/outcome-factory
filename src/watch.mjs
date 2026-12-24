@@ -7,7 +7,7 @@ import { dueOf as dateOf, heldUntil } from './due.mjs';
 import { fileChild } from './child.mjs';
 import { writeFix, rawBelow } from './fixes.mjs';
 import { afterFault } from './after.mjs';
-import { proofFaults, faultText } from './proof-typed.mjs';
+import { proofFaults, faultText, judgedTargetFault } from './proof-typed.mjs';
 import { holdsNoWork } from './stage.mjs';
 
 const DAY = 86_400_000;
@@ -51,7 +51,7 @@ export function shapeFaults(r, count = Infinity, lines = [], { machines } = {}) 
     const other = n => Number.isInteger(n) && n >= 1 && n <= count && n !== l?.line;
     if (l?.waits !== undefined && l.waits !== 'owner' && !(Array.isArray(l.waits) && l.waits.length && l.waits.every(other)))
       out.push(`${at} has "waits" ${JSON.stringify(l.waits)}: give the numbers of the other lines it waits on, or "owner"`);
-    if (l?.addProof !== undefined) { const f = proofFaults(l.addProof, { machines: machines?.length ? machines : undefined }); if (f.length) out.push(`${at} has an "addProof" that is refused: ${faultText(f)}`); }
+    if (l?.addProof !== undefined) { const f = proofFaults(l.addProof, { machines: machines?.length ? machines : undefined, select: true }); if (f.length) out.push(`${at} has an "addProof" that is refused: ${faultText(f)}`); else if (judgedTargetFault(l.addProof)) out.push(`${at} has an "addProof" that is refused: ${judgedTargetFault(l.addProof)}`); }
     if (l?.afterRow !== undefined && !lines.find(x => x.line === l?.line)?.after) { const why = typeof l.afterRow === 'string' || Array.isArray(l.afterRow) ? afterFault(lines, l.line, l.afterRow) : 'it is not text'; if (why) out.push(`${at} has an "afterRow" that cannot be written: ${why}`); }
     if (l?.result === undefined) { out.push(`${at} has no "result": give met, wait or not met`); continue; }
     if (!RESULTS.includes(l.result)) { out.push(`${at} has "result" ${JSON.stringify(l.result)}: give met, wait or not met`); continue; }
@@ -374,7 +374,7 @@ export async function readFixes(db, watcher, adapters) {
     const t = db.ticket(f.fix);
     if (t?.stage === 'done') {
       // Done without the merge step marking it (fixMerged): the state that holds the merge, else its pull request.
-      const n = pullOf(db, f.fix), hub = adapters.githubFor?.(t) ?? adapters.github;
+      const n = pullOf(db, f.fix), hub = adapters.githubFor?.(t, db.runsOf(f.fix).findLast(x => db.pr(x.id))?.id) ?? adapters.github;
       let m = null;
       try { m = n ? await hub?.mergedIn?.(n) : null; } catch { m = null; }
       const fixedIn = m?.version ?? m?.commit ?? (n ? `pull request ${n}` : null);

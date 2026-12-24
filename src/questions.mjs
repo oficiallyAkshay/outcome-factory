@@ -7,6 +7,7 @@ import { OPEN_RUN, stageFacts, stageOf, holdsNoWork } from './stage.mjs';
 import { choiceFaults, engineAct } from './choice-rules.mjs';
 import { time } from './until.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
+import { holdsOf } from './holds.mjs';
 import { oldConflict, REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
 
 // The owner's classes: only a question of one of these reaches him ('other' is settled by the engine, settleChoice below).
@@ -98,7 +99,7 @@ export function titled(q) {
 // quoted: the engine wrote the question and its text quotes other words (an error, a title); `choiceFaults` does not read it.
 // reports: the raw reports under a watch question (src/watch.mjs), kept apart from its body so the app can fold them away.
 // A pick, screen, approval or round-cap question is the engine's own too. Any other must give one choice for each thing.
-export function ask(db, ticket, { text, choices = [], suggestion = null, undoable = false, needsOwner = false, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, commands = null, watch = null, missed = null, status = null, change = null, reports = null, class: cls, classes }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, undoable = false, needsOwner = false, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, commands = null, watch = null, missed = null, status = null, change = null, reports = null, page = null, cause = null, class: cls, classes }) {
   const detail = typeof body === 'string' ? body.replace(/\r/g, '').trim().slice(0, QUESTION_CHARS) : '';
   const cmds = commandsOf({ commands });
   if (cmds.length) text = plainTitle(text, cmds);
@@ -127,7 +128,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, undoabl
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
     attachments = versioned(db, ticket, attachments, change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
-    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, ...(undoable === true ? { undoable: true } : {}), ...(needsOwner === true ? { needsOwner: true } : {}), evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
+    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, ...(undoable === true ? { undoable: true } : {}), ...(needsOwner === true ? { needsOwner: true } : {}), evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(cause ? { cause } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}), ...(page?.id ? { page } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
     db.refreshStage(ticket);
     return round;
   });
@@ -214,7 +215,7 @@ export async function post(db, ticket, round, { tracker, chat } = {}, { base = '
   const pick = q?.round === round ? settleChoice(q.body, classes) : null;
   if (pick && decide(db, ticket, round, pick)) { if (tracker?.comment) await answerToTracker(db, `${ANSWER_OWED}${ticket}:${round}`, tracker); return; }
   if (q?.round !== round || !db.addEntry({ ticket, kind: 'note', round, key: `qp:${ticket}:${round}`, body: { posted: 'asked' } })) return;
-  const text = questionText(ticket, round, q.body, base);
+  const text = questionText(ticket, round, q.body, base, holdsOf(db, ticket, round, { live: true }));
   await Promise.allSettled([
     toTracker(db, ticket, round, { tracker, base }),
     chat?.post?.(`${ticket}: ${text}`),
@@ -227,7 +228,7 @@ export async function post(db, ticket, round, { tracker, chat } = {}, { base = '
 async function toTracker(db, ticket, round, { tracker, base = '' }) {
   if (!tracker?.comment) return;
   try {
-    await tracker.comment(ticket, questionText(ticket, round, db.openQuestion(ticket).body, base), `q:${ticket}:${round}`);
+    await tracker.comment(ticket, questionText(ticket, round, db.openQuestion(ticket).body, base, holdsOf(db, ticket, round, { live: true })), `q:${ticket}:${round}`);
     db.addEntry({ ticket, kind: 'note', round, body: { posted: 'tracker' }, key: `qt:${ticket}:${round}` });
     db.clearAlarm(`question:${ticket}:${round}`);
   } catch (e) {
@@ -246,6 +247,14 @@ export async function repost(db, adapters, { base = '', skip = () => false } = {
     if (round && !db.keyed(`qt:${ticket}:${round}`).length) await toTracker(db, ticket, round, { tracker: adapters.tracker, base });
   }
   for (const owed of db.kvKeys(ANSWER_OWED)) await answerToTracker(db, owed, adapters.tracker);
+  for (const owed of db.kvKeys('retry-post:')) await retryToTracker(db, owed, adapters.tracker);
+}
+
+// The note that a failure question closed because the engine retries by rule (src/retry-close.mjs): one comment on the ticket, kept until it lands.
+async function retryToTracker(db, owed, tracker) {
+  const [ticket, round] = [owed.slice('retry-post:'.length, owed.lastIndexOf(':')), Number(owed.slice(owed.lastIndexOf(':') + 1))], t = db.ticket(ticket);
+  if (!t || t.intent === 'cancelled' || db.offTracker(t)) return db.kvDelete(owed);
+  try { await tracker.comment(ticket, `Question ${round} on ${ticket} is closed: the engine retries this by rule now. The step runs again.`, `retry-close:${ticket}:${round}`); db.kvDelete(owed); } catch (e) { if (refusedRequest(e)) db.kvDelete(owed); }
 }
 
 // Every answer (the app, chat, the API) goes to the tracker ticket as a comment under its question, as a record (owner, 2026-12-10:
@@ -284,8 +293,9 @@ async function answerToTracker(db, owed, tracker) {
   }
 }
 
-function questionText(ticket, round, { text, body = null, choices = [], suggestion = null, evidence = null, attachments = [], commands = null, class: cls }, base = '') {
+function questionText(ticket, round, { text, body = null, choices = [], suggestion = null, evidence = null, attachments = [], commands = null, class: cls }, base = '', holds = []) {
   return [`Question ${round} on ${ticket}: ${text}`, body ?? '',
+    holds.length > 1 ? `Holds: ${holds.join(', ')}` : '',
     choices.length ? `Choices: ${choices.map(c => (c.description ? `${c.label} (${c.description})` : c.label)).join(' / ')}` : '',
     ...commandsOf({ commands }).map(c => `Command to run:\n\`\`\`\n${c}\n\`\`\``),
     cls ? `Class: ${cls}` : '',
@@ -386,6 +396,14 @@ function ownEnd(db, ticket, intent, q) {
   if (stages[i]?.body.stage !== SHOWN[intent]) return false;
   const ends = intent === 'closed' ? ['done'] : ['failed', 'cancelled'];
   return db.runsOf(ticket).some(r => ends.includes(r.state) && r.ended != null && r.ended <= stages[i].at && !stages.slice(0, i).some(e => e.at >= r.ended));
+}
+// The cause to store on a run cancelled because the tracker stopped its ticket (a read, so the cancel is the engine's own act): a close is
+// `ended`; a Canceled the engine pushed itself is `ended` too; a Canceled a person made is `person`, with the action recorded as an
+// entry (key person:<run>) so the stop count can find it. Written once for a run.
+export function trackerCause(db, run, intent) {
+  if (intent !== 'cancelled' || ownEnd(db, run.ticket, intent, { at: Infinity })) return 'ended';
+  db.addEntry({ ticket: run.ticket, kind: 'person', key: `person:${run.id}`, body: { text: 'A person cancelled the ticket in the tracker, so its run was stopped.', run: run.id, source: 'tracker' } });
+  return 'person';
 }
 const MOVED = { closed: 'closed', cancelled: 'cancelled', held: 'parked' };
 // Why a question can change nothing any more: the run that asked it ended, and the ticket is done or a run of the same job that

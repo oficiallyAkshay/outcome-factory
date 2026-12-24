@@ -17,7 +17,7 @@ import { typedProof } from './fixtures/proof.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15);
 const LINES = '## Done when\n- Posts have 3 reads [reads]\n- Errors stay at 0 [errors]';
-const READS = { type: 'web-page', url: 'https://desk.example/api/reads', read: 'the reads' }, ERRORS = { type: 'web-page', url: 'https://desk.example/errors', read: 'the error count' };
+const READS = { type: 'judged-text', text: 'the desk reads page', question: 'How many reads has the desk posted?' }, ERRORS = { type: 'judged-text', text: 'the desk errors page', question: 'How many errors has the desk shown?' };
 const PROOFS = [typedProof({ target: { comparison: '>=', number: 3, unit: 'count' }, source: READS }), typedProof({ target: { comparison: '<=', number: 0, unit: 'count' }, source: ERRORS })];
 // The outcome's own review waits (a watch, a merge): the proof check runs beside it.
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
@@ -56,13 +56,16 @@ test('one run per outcome reads every due proof, gives one check-in for each, an
   assert.ok(w.db.runsOf('G').some(r => r.job === 'review' && r.state !== 'done'), 'beside the outcome\'s own review run');
   assert.equal(w.calls.length, 1, 'one session read both proofs');
   assert.deepEqual(w.calls[0].outputs.due.proofs.map(p => [p.line, p.source, p.readOn, p.method]), [[1, READS, 'anywhere', null], [2, ERRORS, 'anywhere', null]]);
-  assert.equal(w.calls[0].outputs.due.stronger, false, 'no judged text: the cheap model reads');
+  assert.equal(w.calls[0].outputs.due.stronger, true, 'judged text: the stronger model reads');
   assert.equal(w.db.checkIns('G', 1)[0].value, 1);
   assert.equal(w.db.checkIns('G', 2)[0].value, 0);
   assert.deepEqual(dueProofs(w.db), [], 'the check ended');
   w.clock.now = T0 + 2 * HOUR;
   await w.pass();
   assert.equal(checks(w.db).length, 2, 'the next clock starts the next check');
+  assert.equal(w.calls.length, 1, 'a judged proof with no named evidence is read at most once a day: this tick starts no agent');
+  w.clock.now = T0 + 26 * HOUR;
+  await w.pass();
   assert.equal(w.calls[1].outputs.due.proofs[0].method, 'GET line 1', 'the last good method goes to the next check');
 });
 
@@ -181,7 +184,7 @@ test('a review judges work only: its answer shape has no readings, and its entry
 // A command proof whose remembered method runs an old engine by its versioned folder: that method is dropped, the session gets the
 // proof's own command and no method, and the unmet proof is due at once on the first tick of the updated engine, not at its clock.
 test('a stored method that names a versioned engine folder is dropped, and its unmet proof is due once at the next start', async () => {
-  const AUDIT = { type: 'command', command: 'outcome-factory audit --count', read: 'the count of open findings' };
+  const AUDIT = { type: 'judged-text', text: 'the audit count', question: 'How many findings are open?' };
   const proofs = [typedProof({ target: { comparison: '<=', number: 0, unit: 'count' }, source: AUDIT, readOn: 'dev Mac', trigger: { type: 'clock', every: 1, unit: 'days' } }), PROOFS[1]];
   const OLD = 'node ~/.outcome-factory/engine/0.59.7/bin/of.mjs audit --count';
   const w = world({ answer: a => ({ checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, value: 0, method: p.line === 1 ? 'outcome-factory audit --count' : 'GET errors' })) }), proofs });
@@ -192,7 +195,6 @@ test('a stored method that names a versioned engine folder is dropped, and its u
   assert.equal(w.calls.length, 1, 'the unmet proof whose method was dropped is due at once, before its daily clock');
   const due = w.calls[0].outputs.due.proofs;
   assert.deepEqual(due.map(p => p.line), [1], 'only that proof');
-  assert.equal(due[0].source.command, AUDIT.command, 'the session gets the proof\'s own command');
   assert.equal(due[0].method, null, 'and never the old engine\'s path');
   assert.equal(lookMethod(w.db, 'G', line1()), 'outcome-factory audit --count', 'the old method is gone; the new good method is kept');
   w.clock.now = T0 + 2 * MIN;
@@ -226,7 +228,7 @@ test('a check that read a judged proof\'s old question is kept as history and ne
 // A live limit (owner ticket, 2026-12-22: free disk fell under its floor and the hourly model read would have seen it hours late):
 // a command proof with a number target, read on the engine's own Mac, is run and read by the engine's code, with no model session.
 const FREE_DISK = (command, more = {}) => typedProof({ target: { comparison: '>=', number: 10, unit: 'percent' }, trigger: { type: 'clock', every: 5, unit: 'minutes' },
-  source: { type: 'command', command, read: 'the free disk percent' }, readOn: 'engine Mac', ...more });
+  source: { type: 'command', command, read: 'the free disk percent', select: 'number' }, readOn: 'engine Mac', ...more });
 
 test('a due command proof with a number target is run and read by code: no model session, and its line is decided', async () => {
   const w = world({ answer: () => { throw new Error('no model read'); }, proofs: [FREE_DISK("printf '42%%\\n'"), FREE_DISK('printf 3')] });
@@ -243,16 +245,21 @@ test('a due command proof with a number target is run and read by code: no model
   assert.deepEqual(dueProofs(w.db), [], 'the check ended');
 });
 
-test('the model reads only what code cannot: another source, another machine, or an output that is not one number', async () => {
-  const web = typedProof({ trigger: { type: 'clock', every: 5, unit: 'minutes' } });
-  const proofs = [FREE_DISK('printf 50'), web, FREE_DISK('printf 50', { readOn: 'build Mac' }), FREE_DISK("printf 'Use: 50 percent'")];
-  const w = world({ answer: read({ 2: 1, 3: 60, 4: 50 }), proofs, lines: '## Done when\n- Disk here\n- Reads\n- Disk there\n- Disk in words' });
+test('the model reads only judged text: a typed source code cannot read is stored unread with its reason, and no session starts', async () => {
+  const web = typedProof({ trigger: { type: 'clock', every: 5, unit: 'minutes' }, source: { type: 'web-page', url: 'https://desk.example/n', read: 'the count', select: 'field:count' } });
+  const judged = typedProof({ trigger: { type: 'clock', every: 5, unit: 'minutes' }, source: { type: 'judged-text', text: 'the page', question: 'Is it plain?' }, target: 'yes' });
+  const proofs = [FREE_DISK('printf 50'), web, FREE_DISK('printf 50', { readOn: 'build Mac' }), FREE_DISK("printf 'Use: 50 percent'"), judged];
+  const w = world({ answer: read({ 5: 1 }), proofs, lines: '## Done when\n- Disk here\n- Reads\n- Disk there\n- Disk in words\n- Plain' });
   await w.pass();
   w.clock.now = T0 + 5 * MIN;
   await w.pass();
   assert.equal(w.calls.length, 1, 'one model session');
-  assert.deepEqual(w.calls[0].outputs.due.proofs.map(p => p.line), [2, 3, 4], 'it gets only the proofs code did not read');
-  assert.deepEqual([1, 2, 3, 4].map(n => w.db.checkIns('G', n)[0]?.value), [50, 1, 60, 50], 'every due proof has its check-in');
+  assert.deepEqual(w.calls[0].outputs.due.proofs.map(p => p.line), [5], 'it gets only the judged-text proof');
+  assert.equal(w.db.checkIns('G', 1)[0].value, 50);
+  for (const n of [2, 3, 4]) assert.equal(w.db.checkIns('G', n)[0].unread, true, `line ${n} is stored unread`);
+  assert.match(w.db.checkIns('G', 3)[0].reason, /read on build Mac, not on this machine/);
+  assert.match(w.db.checkIns('G', 4)[0].reason, /anything but one number/);
+  assert.equal(w.db.checkIns('G', 5)[0].value, 1);
 });
 
 test('a live limit that breaks after it held: code reads it, and a model runs only for the why step', async () => {

@@ -1,14 +1,23 @@
 # proof
 
 ```bash
-outcome-factory proof audit
+outcome-factory proof audit [--judged-numbers]
 outcome-factory proof scenarios
 outcome-factory proof shape [--fix]
+outcome-factory proof agent-reads --hours <n> (--typed | --unchanged | --unread-repeats)
 outcome-factory proof canary --use <repo>
 outcome-factory proof canary --repo <owner/name> [--live [--stream <id>]]
 ```
 
 Checks every proof of every open outcome, in every work stream, and prints one line for each fault. It reads the engine's store and each proof's source. It changes nothing and starts nothing, so a proof in a paused work stream is checked from its definition and its reach, the same as any other.
+
+With `--judged-numbers` it prints one number and nothing else: the old proofs that still need an agent, on the lines of open outcomes that are open, waiting or met. Each line counts once, by the proof's shape and never by the words of the line. The number adds three parts:
+
+- **Still read:** code cannot read the proof yet. It is `judged-text` with a number target, or a typed source with no `select` that code can run (see the selector list in [filing](../filing.md)). An exception leaves it out: the line's reason counts only when it names the source type or the selector that code lacks.
+- **Converted:** code reads the proof (a typed source with a selector), but no check-in its command made equals the last check-in the agent made.
+- **Judged, no evidence:** a `judged-text` proof that stays and has no `measure`, the words that name its evidence.
+
+The check changes nothing and starts nothing.
 
 It finds these faults:
 
@@ -43,6 +52,14 @@ Each case starts its own engine on a scratch store in memory, with the local tra
 - A chained proof is woken by "proof met".
 
 CI runs it in `tests/proof-scenarios.test.mjs`.
+
+## proof agent-reads
+
+Prints one number from the board database and changes nothing. The proof of done is zero agent reads of lines that code can read, over 24 hours. A read is a stored check-in (not a manual one, not a skip) that began in the last `--hours`, on a line whose proof code does not read (not a command source with a number target on `engine Mac`). Every rule reads the proof's shape, never a line's words. Give `--hours` and one flag:
+
+- `--typed`: agent reads of typed-source proofs (any source but `judged-text`) in that time, plus each typed proof of an open line, not yet met and not read by code, that is due in that time and whose last check-in is not unread (an unread last check-in means its source is out of reach), plus 1 when code read no proof at all in that time.
+- `--unchanged`: judged-text reads in that time that gave the same value, source and words seen as the read before on the same line, so the evidence they started with had not changed.
+- `--unread-repeats`: unread check-ins in that time that came sooner than the doubled wait of their cause (the first repeat of a cause waits twice the line's clock, each next one twice the gap before it), plus each line of an open outcome whose unread cause repeated in that time and has no open fix ticket under it or more than one.
 
 ## proof canary
 
