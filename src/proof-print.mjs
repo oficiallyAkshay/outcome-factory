@@ -45,11 +45,19 @@ export function noteRead(db, outcome, l, { print = null, ok, now = db.now() }) {
   db.kv(key(outcome, l), JSON.stringify(ok ? { print, at: now } : { print: was?.print ?? null, at: now, failed: (was?.failed ?? 0) + 1, ...(was?.okAt ?? was?.at ? { okAt: was.okAt ?? was.at } : {}) }));
 }
 
+// A last read from before the proof's last change of source or machine answered the old proof: it counts for nothing (owner, 2026-12-24).
+export const staleRead = (l, was) => !!was && (l.edits ?? []).some(e => e.at >= was.at && e.changes?.some(c => c.field === 'source' || c.field === 'readOn'));
+// The earliest a judged proof with no fingerprint can be read again, or null when nothing holds it back: only a read that counts holds it.
+export function dayGate(db, outcome, l) {
+  const was = lastRead(db, outcome, l);
+  return !was || was.failed || was.print || staleRead(l, was) ? null : was.at + DAY;
+}
+
 // Whether a judged proof is read now: { read: true } or { read: false, why }. `print` is its evidence fingerprint now (null: none named,
 // or code cannot read it). First read: yes. After a failed read: only after the back-off. A proof with a fingerprint: only when it
 // changed. A proof with none (old, or unreadable evidence): at most once a day.
 export function decideRead(db, outcome, l, print, now = db.now()) {
-  const was = lastRead(db, outcome, l);
+  const was = staleRead(l, lastRead(db, outcome, l)) ? null : lastRead(db, outcome, l);
   if (!was) return { read: true };
   if (was.failed) return now >= was.at + backoff(was.failed, RETRY_BASE, RETRY_MAX) ? { read: true } : { read: false, why: 'waiting after a failed read' };
   if (print && was.print) return print !== was.print ? { read: true } : { read: false, why: 'its evidence did not change' };
