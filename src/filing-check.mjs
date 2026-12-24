@@ -235,7 +235,8 @@ const NO_TICKET = /\bno tickets? (?:builds?|serves?|is filed)\b/i;
 // The title is not the only mark: a tracker may keep another title (a prefix, a rename), so the lines count too: every Done-when line
 // is "The <wake> canary is read [<wake>]" (liveGoal), which no ticket of real work writes.
 const CANARY_GOAL = /^(Parent: )?proof canary \d{4}-\d\d-\d\dT\d\d:\d\d/i;
-const CANARY_LINE = /^The [a-z]+ canary is read\b/i;
+// The tracker may reword the lines it has met (a tick, a bold mark), so a line counts anywhere in its text, and each unserved line is judged alone.
+const CANARY_LINE = /\bThe [a-z]+ canary is read\b/i;
 const isCanaryGoal = t => CANARY_GOAL.test(t.title ?? '') || (() => { const r = doneWhenDetail(t.body); return r.length > 0 && r.every(l => CANARY_LINE.test(l.text ?? '')); })();
 export function unservedGoals(db, { open, asked = () => false }) {
   const out = [];
@@ -243,7 +244,7 @@ export function unservedGoals(db, { open, asked = () => false }) {
     if (!open(t) || asked(t.id) || isCanaryGoal(t)) continue;
     const rows = doneWhenDetail(t.body), lines = db.lines(t.id);
     const missing = unservedLines(lines, db.children(t.id)).map(n => ({ line: n, text: rows[n - 1]?.text ?? '', detail: rows[n - 1]?.detail ?? '' }))
-      .filter(l => !NO_TICKET.test(`${l.text} ${l.detail}`)).map(({ line, text }) => ({ line, text }));
+      .filter(l => !NO_TICKET.test(`${l.text} ${l.detail}`) && !CANARY_LINE.test(l.text)).map(({ line, text }) => ({ line, text }));
     if (missing.length) out.push({ goal: t.id, lines: missing });
   }
   return out;

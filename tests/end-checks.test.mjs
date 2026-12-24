@@ -340,3 +340,10 @@ test('unservedGoals: a proof canary outcome is left out by its lines when its ti
   db.upsertTicket({ id: 'C-2', source: 'test', title: 'Parent: renamed by the tracker', body: '## Done when\n- The chain canary is read [chain]\n- The off canary is read [off]', job: 'review', intent: 'open' });
   assert.deepEqual(unservedGoals(db, { open: () => true, asked: () => false }).map(g => g.goal).filter(g => g === 'C-2'), []);
 });
+
+test('unservedGoals: canary lines left unserved raise no alarm when the lines already met are worded another way', async () => {
+  const { unservedGoals } = await import('../src/filing-check.mjs');
+  const { db } = owing({});
+  db.upsertTicket({ id: 'C-3', source: 'test', title: 'Renamed by the tracker', body: '## Done when\n- [x] **The clock canary is read** [clock]\n- [ ] The chain canary is read [chain]\n- [ ] The off canary is read [off]', job: 'review', intent: 'open' });
+  assert.deepEqual(unservedGoals(db, { open: () => true, asked: () => false }).map(g => g.goal).filter(g => g === 'C-3'), []);
+});
