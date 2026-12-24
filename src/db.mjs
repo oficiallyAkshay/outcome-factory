@@ -1085,7 +1085,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (!row || row.count === 0 || (row.cause != null && row.cause !== why)) {
         st(`INSERT INTO alarms (key,ticket,text,count,first,last,until,class,cause,acted,action,acted_at) VALUES (?,?,?,1,?,?,?,?,?,0,NULL,NULL) ON CONFLICT(key) DO UPDATE
           SET ticket=excluded.ticket, text=excluded.text, count=1, first=excluded.first, last=excluded.last, until=excluded.until, class=excluded.class, cause=excluded.cause,
-          acted=0, action=NULL, acted_at=NULL`).run(key, ticket, text, t, t, until, cls, why);
+          acted=0, action=NULL, acted_at=NULL, recovered_at=CASE WHEN alarms.cause IS excluded.cause THEN alarms.recovered_at ELSE NULL END`).run(key, ticket, text, t, t, until, cls, why);
         changed('alarm');
         return 1;
       }
@@ -1097,12 +1097,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     alarmed: key => ({ count: 0, until: null, ...st('SELECT count, until FROM alarms WHERE key=? AND count>0').get(key) }),
     // A cleared alarm keeps its row with count 0, a change the stream sends; a counter row is dropped. The row keeps its class, cause,
     // acted and acted_at, and adds the recovery to the list of the last day (recovered_at).
-    clearAlarm(key) {
+    // `counted: false` is a clear that is no recovery: a wait alarm past its end time, cleared by the alarm pass (src/alarm-fix.mjs).
+    clearAlarm(key, { counted = true } = {}) {
       st(`DELETE FROM alarms WHERE key=? AND text=''`).run(key);
       const t = now(), was = st(`SELECT recovered_at FROM alarms WHERE key=? AND count>0`).get(key);
       if (!was) return false;
       let list = []; try { list = JSON.parse(was.recovered_at ?? '[]'); } catch { /* unreadable: start the list again */ }
-      list = [...list.filter(x => t - x < 24 * 3600_000), t];
+      list = [...list.filter(x => t - x < 24 * 3600_000), ...(counted ? [t] : [])];
       const r = st(`UPDATE alarms SET count=0, text='recovered', last=?, recovered_at=? WHERE key=? AND count>0`).run(t, JSON.stringify(list), key);
       if (r.changes) changed('alarm');
       return r.changes > 0; // true when an alarm was up and is now cleared (a recovery)
@@ -1113,6 +1114,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (r.changes) changed('alarm');
       return r.changes > 0;
     },
+    // Every alarm row with text, a cleared one too (its recoveries of the last day stay on it): what the alarm pass reads.
+    alarmRows: () => st(`SELECT * FROM alarms WHERE text<>'' ORDER BY first, key`).all(),
     alarms: (...tickets) => st(`SELECT * FROM alarms WHERE count>0 AND text<>'' ${tickets.length ? `AND ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
       .map(r => ({ ...r, body: JSON.parse(r.body) })),
@@ -1323,7 +1326,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'failCount', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);

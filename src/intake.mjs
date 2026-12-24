@@ -6,8 +6,6 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { hookSources } from '../adapters/hooks.mjs';
 import { SCHEMAS } from './schema.mjs';
 import { backoff } from './runner.mjs';
-import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
-import { ended } from './board-facts.mjs';
 import { fileOffTracker } from './off-tracker.mjs';
 import { tellStuckProofs } from './proof-schedule.mjs';
 
@@ -69,42 +67,9 @@ export function serial(onError = () => {}) {
 
 // The engine alarm pair and its recovery count live in a leaf, so an adapter can raise one (src/engine-alarm.mjs).
 export { fault, faultSoon, healed, RECUR } from './engine-alarm.mjs';
-import { fault, healed, RECUR, RECOVER, recoveries } from './engine-alarm.mjs';
+import { fault, healed } from './engine-alarm.mjs';
+import { actOnAlarms } from './alarm-fix.mjs';
 
-// Run once per tick, where the tracker is at hand. Returns the ids of the fix tickets it filed.
-// into: { under, repo }, the outcome (config `filing.alarms`) that holds these fix tickets. On a board with work streams a
-// ticket with no parent is in none and never runs, so without an open one nothing is filed and an alarm says so.
-export async function escalateAlarms(db, tracker, { count = RECUR.count, hours = RECUR.hours, into = null, lanes = [] } = {}) {
-  const filed = [];
-  for (const name of db.kvKeys(RECOVER)) {
-    const key = name.slice(RECOVER.length), r = recoveries(db, name);
-    if (r.ticket) { if (ended(db.ticket(r.ticket))) db.kvDelete(name); continue; }
-    const at = r.at.filter(x => db.now() - x <= hours * 3600_000);
-    if (at.length < count || !tracker?.create) { if (at.length !== r.at.length) db.kv(name, JSON.stringify({ at, ticket: null })); continue; }
-    const title = `Fix the recurring alarm ${key}`;
-    const head = into && db.ticket(into.under);
-    const under = head && !ended(head) ? into.under : null;
-    const unfiled = `engine-unfiled:${key}`;
-    if (!under && lanes.some(l => !l.catchAll)) {
-      if (!db.alarmed(unfiled).count) db.alarm({ key: unfiled, text: `No fix ticket was filed for the recurring alarm ${key}: config filing.alarms.under names no open outcome, and a ticket outside every work stream never runs.` });
-      continue;
-    }
-    db.clearAlarm(unfiled);
-    const body = [`The engine alarm ${key} recovered ${at.length} times in ${hours} hours (from ${new Date(at[0]).toISOString()} to ${new Date(at.at(-1)).toISOString()}).`,
-      'Each time the engine recovered by itself, so the repeat was not seen. Find why the alarm keeps firing and fix that cause.',
-      `The engine files no other ticket for ${key} while this one is open; once it closes, the count starts again.`].join('\n\n');
-    // The engine's own ticket: it carries the engine mark and the line of its outcome it serves (src/filing-check.mjs).
-    const line = engineLine(db, under), roles = [ENGINE_ROLE];
-    const { refused: _r, unmapped: _u, stage: _s, ...made } = await tracker.create({ title, body, parent: under, ...(under && into.repo ? { repo: into.repo } : {}), job: tracker.defaultJob ?? 'build', roles, key: `alarm:${key}:${at[0]}` });
-    db.tx(() => {
-      if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, line, roles, source: tracker.name ?? made.source ?? 'local' });
-      else if (line !== null && db.ticket(made.id).line == null) db.upsertTicket({ id: made.id, source: db.ticket(made.id).source, line });
-      db.kv(name, JSON.stringify({ at, ticket: made.id }));
-    });
-    filed.push(made.id);
-  }
-  return filed;
-}
 // A ticket nothing will ever run (no outcome, or no work stream that takes it) is said, not left to sit (owner, 2026-12-19): one
 // alarm names them. A new one is given HOMELESS_GRACE first, for its filer to set the parent or add children. Streams that are
 // off are left alone.
@@ -185,8 +150,8 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
     tellStuckProofs(db, db.now(), { paused: t => off.has(B.route(t) ?? t.lane) });
   } catch (e) { warn(`stuck proofs not checked: ${e.message}`); }
   try { tellHomeless(db, cfg.lanes); } catch (e) { warn(`tickets with no home not checked: ${e.message}`); }
-  // A recurring engine alarm files its fix ticket; paused, the engine files nothing (the count is kept).
-  if (!cfg.paused) try { await escalateAlarms(db, adapters.tracker, { into: cfg.filing?.alarms, lanes: cfg.lanes }); } catch (e) { warn(`alarm escalation failed: ${e.message}`); }
+  // A recurring alarm files its fix ticket through the fix index; paused, the engine files nothing (the counts are kept).
+  try { await actOnAlarms(db, adapters, { into: cfg.filing?.alarms, paused: !!cfg.paused }); } catch (e) { warn(`alarm pass failed: ${e.message}`); }
   // Paused, the engine reads the tracker and stores what it says, but sends nothing back: a push moves tickets in the tracker.
   if (!cfg.paused && adapters.tracker?.push) {
     try { await adapters.tracker.push(db); record(db, 'push'); } catch (e) { warn(`tracker push failed: ${e.message}`); const n = record(db, 'push', e); faults?.connect(adapters.tracker.name, n, e); }
