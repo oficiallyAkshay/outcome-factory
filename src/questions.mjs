@@ -234,7 +234,7 @@ async function toTracker(db, ticket, round, { tracker, base = '' }) {
   } catch (e) {
     const tries = db.alarm({ key: `qf:${ticket}:${round}` });
     if (tries >= PUSH_TRIES || e?.blocked || e?.kind === 'refused')
-      db.alarm({ key: `question:${ticket}:${round}`, ticket, text: `question ${round} is not posted to the tracker${e?.blocked || e?.kind === 'refused' ? '' : ` after ${tries} tries`}: ${String(e?.message ?? e).slice(0, 300)}` });
+      db.alarm({ key: `question:${ticket}:${round}`, ticket, text: `question ${round} is not posted to the tracker${e?.blocked || e?.kind === 'refused' ? '' : ` after ${tries} tries`}: ${String(e?.message ?? e).slice(0, 300)}`, ...raised(e, 'question') });
   }
 }
 
@@ -264,6 +264,8 @@ async function retryToTracker(db, owed, tracker) {
 // A cancelled ticket, or a draft with no tracker issue, is sent nothing. A request the tracker refuses (a 4xx or a validation
 // error: a retry sends the same request) is final: the mark drops and one alarm says so (live: 2,000 tries at one every 10 s).
 const ANSWER_OWED = 'answer-post:';
+// The raise's own words for a refused call or a fault: a refusal is the owner's, a short fault is a wait (src/alarm-classes.mjs).
+const raised = (e, call) => (e?.blocked || e?.kind === 'refused' || refusedRequest(e) ? { refused: { call, status: Number(e?.status) || 0 } } : { error: e });
 const refusedRequest = e => { const s = Number(e?.status); return (s >= 400 && s < 500 && s !== 401 && s !== 429) || /validation error/i.test(String(e?.message ?? e)); };
 async function answerToTracker(db, owed, tracker) {
   const [ticket, round] = [owed.slice(ANSWER_OWED.length, owed.lastIndexOf(':')), Number(owed.slice(owed.lastIndexOf(':') + 1))];
@@ -284,12 +286,12 @@ async function answerToTracker(db, owed, tracker) {
   } catch (e) {
     if (refusedRequest(e)) {
       db.kvDelete(owed); db.clearAlarm(`af:${ticket}:${round}`);
-      db.alarm({ key: `answer:${ticket}:${round}`, ticket, text: `the answer to question ${round} is not posted to the tracker: the tracker refused it and it is not sent again: ${String(e?.message ?? e).slice(0, 300)}` });
+      db.alarm({ key: `answer:${ticket}:${round}`, ticket, text: `the answer to question ${round} is not posted to the tracker: the tracker refused it and it is not sent again: ${String(e?.message ?? e).slice(0, 300)}`, ...raised(e, 'answer') });
       return;
     }
     const tries = db.alarm({ key: `af:${ticket}:${round}` });
     if (tries >= PUSH_TRIES || e?.blocked || e?.kind === 'refused')
-      db.alarm({ key: `answer:${ticket}:${round}`, ticket, text: `the answer to question ${round} is not posted to the tracker${e?.blocked || e?.kind === 'refused' ? '' : ` after ${tries} tries`}: ${String(e?.message ?? e).slice(0, 300)}` });
+      db.alarm({ key: `answer:${ticket}:${round}`, ticket, text: `the answer to question ${round} is not posted to the tracker${e?.blocked || e?.kind === 'refused' ? '' : ` after ${tries} tries`}: ${String(e?.message ?? e).slice(0, 300)}`, ...raised(e, 'answer') });
   }
 }
 
