@@ -200,32 +200,6 @@ export function setLaneSlots(file, id, slots) {
   return layoutOf(raw.lanes, raw.slots ?? DEFAULTS.slots, raw.pools ?? []);
 }
 
-// PUT /api/config/slots { total, remote }: the machine total and the remote slots (adapters.agent.remoteSlots.slots), checked
-// together and written in one write. The config reload brings both to the placing rule with no restart. A refused body writes
-// nothing. Answers the new counts and the remote settings as written (null with none).
-export function setSlotCounts(file, body) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, 'body must be an object');
-  const other = Object.keys(body).filter(k => !['total', 'remote'].includes(k));
-  if (other.length) throw httpError(400, `unknown key: ${other.join(', ')}`);
-  const { total, remote } = body;
-  if (!Number.isInteger(total) || !Number.isInteger(remote)) throw httpError(400, 'total and remote must be whole numbers');
-  if (total < 1 || total > 1000) throw httpError(400, 'total must be 1 to 1000');
-  if (remote < 0) throw httpError(400, 'remote must be 0 or more');
-  if (remote > total) throw httpError(400, 'remote must be at most total');
-  const path = resolve(file);
-  const raw = JSON.parse(readFileSync(path, 'utf8'));
-  const far = raw.adapters?.agent?.remoteSlots;
-  if (remote > 0 && !far) throw httpError(409, 'the config names no remote slots (adapters.agent.remoteSlots with its cmd)');
-  // Lanes with slots of their own set the total by their sum; only lanes by label share the machine total this writes.
-  const layout = layoutOf(withLanes(raw.lanes), total, raw.pools ?? []);
-  if (layout.total !== total) throw httpError(409, `the lanes' own slots set the machine total to ${layout.total}: change them (POST /api/lanes/:id), or send total ${layout.total}`);
-  raw.slots = total;
-  if (far) far.slots = remote;
-  try { assertValid('config', raw); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
-  writeConfig(path, raw);
-  return { total, remote: far ? remote : 0, local: total - (far ? remote : 0), layout, remoteSlots: far ?? null };
-}
-
 // PUT /api/config/models { build, review, check, judge, plan, interpret, default }: the model of each kind of job
 // (adapters.agent.models; `default` is adapters.agent.model). Only the named ones change; null takes one out. A refused body
 // writes nothing. Answers the models as written.
