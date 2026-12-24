@@ -654,6 +654,29 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async findPr(branch) {
       return (await json('pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url,body', '--limit', '1'))?.[0] ?? null;
     },
+    // What GitHub shows this repository got since a time (ms): new pull requests, issues, comments and releases, by whoever made them.
+    // Each is { type, id, at, mark }; mark names what made it when it carries the factory's mark (a pull request on a factory branch,
+    // a text with the factory's hidden mark), else '' (a person's write in a browser). Four small listings, newest first.
+    async recentWrites(since, { prefix = 'of/' } = {}) {
+      const iso = new Date(since).toISOString(), at = x => Date.parse(x), page = p => `${api}/${p}${p.includes('?') ? '&' : '?'}per_page=100`;
+      const hidden = t => /<!-- outcome-factory:[^>]*-->/.test(t ?? '');
+      const list = async p => (await json('api', page(p))) ?? [];
+      const out = [];
+      for (const p of await list('pulls?state=all&sort=created&direction=desc')) {
+        if (at(p.created_at) < since) break;
+        const head = p.head?.ref ?? '';
+        out.push({ type: 'pr', id: p.number, at: at(p.created_at), mark: head.startsWith(prefix) || head.startsWith('review/') ? `branch ${head}` : '' });
+      }
+      for (const i of await list('issues?state=all&sort=created&direction=desc')) {
+        if (at(i.created_at) < since) break;
+        if (!i.pull_request) out.push({ type: 'issue', id: i.number, at: at(i.created_at), mark: hidden(i.body) ? 'a factory-marked issue' : '' });
+      }
+      for (const c of await list(`issues/comments?since=${iso}&sort=created&direction=desc`)) {
+        if (at(c.created_at) >= since) out.push({ type: 'comment', id: c.id, at: at(c.created_at), mark: hidden(c.body) ? 'a factory-marked comment' : '' });
+      }
+      for (const r of await list('releases')) if (at(r.created_at) >= since) out.push({ type: 'release', id: r.id, at: at(r.created_at), mark: '' });
+      return out;
+    },
     async openPrs(prefix) {
       return ((await json('pr', 'list', '--state', 'open', '--json', 'number,headRefName', '--limit', '1000')) ?? [])
         .filter(p => p.headRefName.startsWith(prefix)).map(p => ({ number: p.number, head: p.headRefName }));
@@ -967,7 +990,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
             if (String(r.status).toLowerCase() !== 'completed') waiting = true;
             else if (!PASSED_RUN.has(String(r.conclusion).toLowerCase()) && String(r.conclusion).toLowerCase() !== 'cancelled') runRed = true;
           }
-          missing = expected.some(f => !runs.has(f)) && Date.now() - firstSeen.get(seenKey) < MISSING_RUN_MS;
+          // The head's own first run is the clock when there is one: the engine restarts after each of its merges and a map held in memory
+          // starts the 3 minutes again, so a path-filtered workflow would hold a merge for ever on a restart that came every few minutes.
+          const started = Math.min(...[...runs.values()].map(r => Date.parse(r.created_at)).filter(Number.isFinite), firstSeen.get(seenKey));
+          missing = expected.some(f => !runs.has(f)) && Date.now() - started < MISSING_RUN_MS;
         } else missing = state === 'none';
       }
       if (waiting || missing || runRed || unreported || (state === 'none' ? names.length > 0 : state !== 'pass'))

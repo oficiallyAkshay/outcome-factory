@@ -12,6 +12,8 @@ import { selectFault, selectValue } from './proof-select.mjs';
 // The text of each source type, as the selector reads it. `ctx`: run (gh), fetch, read, shell, slug (a repository name to owner/name),
 // adapters.boardQuery and adapters.metric (the providers the engine has). A reader throws with the reason it cannot read the source.
 const gh = (ctx, path) => ctx.gh(path);
+// GitHub names a workflow by its file name (or number), never by the name inside the file: a bare name is the file name without its extension.
+export const workflowFile = w => (/\.ya?ml$/i.test(w) || /^\d+$/.test(w) ? w : `${w}.yml`);
 function repoOf(ctx, s) {
   const slug = s.repo.includes('/') ? s.repo : ctx.slug?.(s.repo);
   if (!slug) throw new Error(`the repository "${s.repo}" is not one this engine can name as owner/name`);
@@ -19,7 +21,7 @@ function repoOf(ctx, s) {
 }
 export const READERS = {
   'pull-request': (s, ctx) => gh(ctx, `repos/${repoOf(ctx, s)}/pulls/${s.number}`),
-  'ci-check': (s, ctx) => gh(ctx, `repos/${repoOf(ctx, s)}/actions/workflows/${encodeURIComponent(s.workflow)}/runs?branch=${encodeURIComponent(s.branch)}&per_page=1`),
+  'ci-check': (s, ctx) => gh(ctx, `repos/${repoOf(ctx, s)}/actions/workflows/${encodeURIComponent(workflowFile(s.workflow))}/runs?branch=${encodeURIComponent(s.branch)}&per_page=1`),
   'github-query': (s, ctx) => gh(ctx, s.repo ? `repos/${repoOf(ctx, s)}/${s.query.replace(/^\//, '')}` : `users/${s.owner}/${s.query.replace(/^\//, '')}`),
   'web-page': async (s, ctx) => {
     const r = await ctx.fetch(s.url);

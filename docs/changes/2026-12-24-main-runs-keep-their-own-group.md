@@ -1,0 +1,1 @@
+Each push to main now has its own gate group, so a gate run that waits for a runner is no longer replaced by the next merge and left cancelled, which turned the required check on main red with no test failing.
