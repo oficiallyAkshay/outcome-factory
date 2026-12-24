@@ -9,7 +9,9 @@ import { hold, settle, release, SERVICES } from '../src/limiter.mjs';
 import { writeLimiter, namedWait } from '../src/pr-limit.mjs';
 import { github } from '../adapters/github.mjs';
 
-const MIN = 60_000, { first: FIRST, max: MAX } = SERVICES.github.wait, { gap: GAP, max: GAPMAX } = SERVICES.github.slow['pr.new'];
+const MIN = 60_000, { first: FIRST, max: MAX } = SERVICES.github.wait, { gap: GAP, max: GAPMAX, min: LEAST, carry: CARRY } = SERVICES.github.slow['pr.new'];
+// The n-th turn asked for together from a quiet start: the carried ones come the least gap apart, then one gap apart.
+const slot = n => (n <= CARRY / GAP ? n * LEAST : (n - CARRY / GAP) * GAP);
 const clock = () => { let t = 1_000_000_000_000; return { now: () => t, at: ms => { t += ms; }, set: v => { t = v; } }; };
 const mem = c => open(':memory:', { now: c.now });
 const stateOf = db => JSON.parse(db.kv('limiter:github'));
@@ -23,7 +25,7 @@ test('a turn is never given twice: ten runs asking in the same moment, again and
   assert.equal(at.length, 9, 'one went at once, nine hold a turn');
   assert.equal(new Set(at).size, 9, 'no two runs hold the same time');
   const sorted = [...at].sort((a, b) => a - b);
-  sorted.forEach((x, i) => assert.equal(x, c.now() + (i + 1) * GAP, 'one gap apart'));
+  sorted.forEach((x, i) => assert.equal(x, c.now() + slot(i + 1), 'carried turns the least gap apart, then one gap apart'));
   // each goes at its turn, once: after it went, asking again takes a NEW turn behind the others
   c.at(GAP);
   assert.equal(hold(db, 'github', 'pr.new', 'r1'), null);
@@ -41,7 +43,7 @@ test('a restart at each step keeps the turns: a database reopened gives the same
     assert.equal(hold(db, 'github', 'pr.new', 'b').at, b.at, 'b keeps its turn');
     assert.equal(hold(db, 'github', 'pr.new', 'c').at, cc.at, 'c keeps its turn');
     const d = hold(db, 'github', 'pr.new', 'd');
-    assert.equal(d.at, cc.at + GAP, 'a new run goes behind them');
+    assert.equal(d.at, cc.at + LEAST, 'a new run goes behind them');
     // a refusal, then a restart in the wait: the wait stands, and the turns are taken back
     settle(db, 'github', 'pr.new', 'a', 'refused');
     db.close?.(); db = open(file, { now: c.now });
@@ -68,7 +70,7 @@ test('a run that ends or is lost gives its turn back once, and the runs behind i
   assert.equal(release(db, 'github', 'b'), false, 'given back once only');
   assert.equal(release(db, 'github', 'never-asked'), false);
   assert.equal(hold(db, 'github', 'pr.new', 'c').at, cc.at, 'c keeps the turn it holds');
-  assert.equal(hold(db, 'github', 'pr.new', 'z').at, cc.at + GAP, 'the freed turn was not given a second time');
+  assert.equal(hold(db, 'github', 'pr.new', 'z').at, cc.at + LEAST, 'the freed turn was not given a second time');
   assert.ok(b.at < cc.at);
   release(db, 'github', 'c'); release(db, 'github', 'z');
   assert.deepEqual(atsOf(db), []);
@@ -124,8 +126,34 @@ test('the pace comes back to a step below the one that was refused', () => {
   const refused = stateOf(db).gaps['pr.new'];
   assert.ok(refused > GAP * 1.5 && refused <= GAPMAX);
   c.at(2 * FIRST + 1); hold(db, 'github', 'pr.new', 'c'); settle(db, 'github', 'pr.new', 'c', 'pass');
-  assert.ok(stateOf(db).gaps['pr.new'] < refused, 'one pass steps down');
-  assert.ok(stateOf(db).gaps['pr.new'] > GAP, 'but not in one leap to the start');
+  assert.ok(stateOf(db).gaps['pr.new'] <= refused, 'a pass never slows the pace');
+  assert.ok(stateOf(db).gaps['pr.new'] >= refused / 1.5 * 1.5 - 1 && stateOf(db).gaps['pr.new'] > GAP, 'but not in one leap to the start');
+});
+
+test('after one refusal at the base gap, 50 passes keep the gap at least 1.5 times the refused gap', () => {
+  const c = clock(), db = mem(c);
+  hold(db, 'github', 'pr.new', 'a'); settle(db, 'github', 'pr.new', 'a', 'refused');
+  c.at(FIRST + 1);
+  for (let i = 0; i < 50; i++) { const r = `p${i}`; hold(db, 'github', 'pr.new', r); settle(db, 'github', 'pr.new', r, 'pass'); c.at(5 * MIN); }
+  assert.ok(stateOf(db).gaps['pr.new'] >= GAP * 1.5);
+});
+
+test('the floor goes back one step only after six hours with no refusal', () => {
+  const c = clock(), db = mem(c), HOURS = 60 * MIN;
+  hold(db, 'github', 'pr.new', 'a'); settle(db, 'github', 'pr.new', 'a', 'refused');
+  c.at(FIRST + 1); hold(db, 'github', 'pr.new', 'b'); settle(db, 'github', 'pr.new', 'b', 'refused'); // refused at 1.5x: the floor is 2.25x
+  const pass = r => { c.at(FIRST + 1); hold(db, 'github', 'pr.new', r); settle(db, 'github', 'pr.new', r, 'pass'); return stateOf(db).gaps['pr.new']; };
+  const top = GAP * 2.25;
+  assert.equal(pass('p1'), top);
+  c.at(5 * HOURS);
+  assert.equal(pass('p2'), top, 'under six hours: the floor stands');
+  c.at(1.5 * HOURS);
+  const g = pass('p3');
+  assert.ok(g < top && g >= GAP * 1.5, 'after six calm hours the floor is one step lower, not at the base');
+  for (let i = 0; i < 60; i++) assert.ok(pass(`q${i}`) >= GAP * 1.5, 'and it stays at that step');
+  c.at(6 * HOURS);
+  for (let i = 0; i < 80; i++) pass(`z${i}`);
+  assert.equal(stateOf(db).gaps['pr.new'], GAP, 'a second calm run brings it back to the base gap');
 });
 
 test('a bad clock does not hold the writers for ever: times far ahead are cut back', () => {
@@ -143,9 +171,10 @@ test('a bad clock does not hold the writers for ever: times far ahead are cut ba
 
 test('the times come from the database, never the machine: a moved database clock moves the turns', () => {
   const c = clock(), db = mem(c), real = Date.now();
+  c.set(real + 30 * 24 * 60 * MIN);
   hold(db, 'github', 'pr.new', 'a'); const b = hold(db, 'github', 'pr.new', 'b');
-  assert.equal(b.at, c.now() + GAP);
-  assert.ok(Math.abs(b.at - real) > 10 * 24 * 60 * MIN || true);
+  assert.equal(b.at, c.now() + LEAST);
+  assert.ok(Math.abs(b.at - real) > 10 * 24 * 60 * MIN, 'the clock is far from the machine clock');
   c.at(GAP); assert.equal(hold(db, 'github', 'pr.new', 'b'), null);
 });
 

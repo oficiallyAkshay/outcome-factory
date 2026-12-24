@@ -175,11 +175,11 @@ test('the chat Web API reports a Slack error as not ok', async () => {
 
 test('the CLI agent passes instructions in its prompt and has a reply method', async () => {
   const prompts = [];
-  const run = async (_c, _a, opts) => { prompts.push(opts.input); return 'RESULT: done'; };
+  const run = async (_c, _a, opts) => { prompts.push(opts.input); return 'RESULT: {"status":"done","result":"done"}'; };
   const a = cliAgent({ run, output: 'text' });
   await a.run({ index: 'i.md', ticket: { id: 'a' }, outputs: {}, instructions: ['skip the tests'] });
   assert.match(prompts[0], /skip the tests/);
-  assert.equal(await a.reply({ ticket: { id: 'a' }, text: 'why?', question: null }), 'RESULT: done');
+  assert.equal(await a.reply({ ticket: { id: 'a' }, text: 'why?', question: null }), 'RESULT: {"status":"done","result":"done"}');
 });
 
 test('a note that fails to read does not stop the tick: later events apply, work starts, and with a question open the note is taken as the answer', async () => {
@@ -467,6 +467,21 @@ test('a question whose tracker post keeps failing leaves one alarm after the pus
   await repost(db, { tracker });
   assert.deepEqual(db.alarms(), []);
   assert.equal(db.keyed(`qt:T-1:${round}`).length, 1);
+});
+
+test('a question the tracker refuses with an argument error is tried once, and its alarm clears when the ticket ends', async () => {
+  const db = fresh();
+  db.upsertTicket(T('T-3'));
+  let calls = 0;
+  const tracker = { comment: async () => { calls++; throw new Error('linear: Argument Validation Error'); } };
+  await raise(db, 'T-3', { need: { kind: 'ticket' }, text: 'Which?', choices: ['A'], suggestion: 'A', evidence: 'e' }, { tracker });
+  for (let i = 0; i < 5; i++) await repost(db, { tracker });
+  assert.equal(calls, 1, 'no retry of a refused request');
+  assert.equal(db.alarms().length, 1);
+  assert.match(db.alarms()[0].text, /not posted to the tracker: the tracker refused it/);
+  db.setIntent('T-3', 'cancelled');
+  await repost(db, { tracker });
+  assert.deepEqual(db.alarms(), []);
 });
 
 test('a question the outbound screen refuses to post leaves its alarm at once, not after retries', async () => {

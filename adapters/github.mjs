@@ -343,14 +343,19 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     return out;
   };
   // See mainRun: the one read of the newest finished result, shared by the repair and by the hold on a merge.
+  // A failed commit the culprit answer called "did not repeat" is cleared ({ sha, id }: the newest failed run the engine had seen): its
+  // failed runs up to that id count as passed. A later failed run of it has a higher id and counts again (src/main-red.mjs).
+  let clearedMain = null;
   const newestResult = async (branch, names) => {
     const got20 = await json('api', `${api}/commits?sha=${encodeURIComponent(branch)}&per_page=20`), list = Array.isArray(got20) ? got20 : [];
     const tip = list[0]?.sha;
     for (const c of list.slice(0, 20)) {
       const got = await finishedAt(c.sha, names);
-      const bad = got.find(g => g.run && !PASSED_RUN.has(String(g.run.conclusion).toLowerCase()));
+      const cleared = g => clearedMain?.sha === c.sha && (clearedMain.id == null || Number(g.run.id) <= Number(clearedMain.id));
+      const bad = got.find(g => g.run && !PASSED_RUN.has(String(g.run.conclusion).toLowerCase()) && !cleared(g));
       const done = bad ? bad.run : got.every(g => g.run) ? got[0].run : null;
-      if (done) return { sha: c.sha, base: branch, tip, conclusion: String(done.conclusion).toLowerCase(), name: bad?.name ?? null, run: runIdOf(done.details_url) ?? null, id: done.id ?? null, url: done.html_url ?? done.details_url };
+      const passedByClear = !bad && done && !PASSED_RUN.has(String(done.conclusion).toLowerCase());
+      if (done) return { sha: c.sha, base: branch, tip, conclusion: passedByClear ? 'success' : String(done.conclusion).toLowerCase(), name: bad?.name ?? null, run: runIdOf(done.details_url) ?? null, id: done.id ?? null, url: done.html_url ?? done.details_url };
     }
     return null;
   };
@@ -765,6 +770,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     },
     // The required check on the base branch (src/main-red.mjs). `slug` names the repository for the one place that holds a hub per repository.
     slug: repo,
+    setCleared(c) { clearedMain = c?.sha ? { sha: c.sha, id: c.id ?? null } : null; },
     requiredCheck,
     requiredChecks,
     requiredRead,
@@ -923,7 +929,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       let ours = String(await run('git', ['rev-parse', '--verify', `refs/heads/${p?.headRefName}`], cwd ? { cwd } : undefined).catch(() => '')).trim();
       // A pull request brought up to date (updateBranch) has GitHub's merge of the base as its head: that head is ours too.
       if (ours && p?.headRefOid && ours !== p.headRefOid && (await updatedFrom(ours, p.headRefOid, p.baseRefName) || await rebasedFrom(ours, p.headRefOid, p.baseRefName) || await updatedAfterRebase(ours, p.headRefOid, p.baseRefName))) ours = p.headRefOid;
-      if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`);
+      if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`, { kind: 'refused', faultCause: 'head-moved' });
       // Held while the required check's newest run on the base branch failed: a merge would land on a red main. With no required
       // check named, a red test check on the base branch holds it the same way.
       const names = await requiredChecks(p?.baseRefName);
@@ -1086,6 +1092,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const c = await json('api', `${api}/compare/${from}...${to}`);
       if (c?.status !== 'ahead') return [to];
       const stray = [];
+      // The merged pull requests read once, newest first: a merge commit is named in its pull request the moment it merges, while
+      // the commit's own pull request list, and a message that names the number (a rebase merge keeps the commit's own message), may not say so.
+      let closed;
+      const mergedAs = async sha => (closed ??= (await json('api', `${api}/pulls?state=closed&sort=updated&direction=desc&per_page=50`).catch(() => null)) ?? []).some(p => p?.merged_at && p.merge_commit_sha === sha);
       for (const { sha, commit } of c.commits ?? []) {
         if (directPaths?.length && !own.includes(sha)) {
           const files = (await json('api', `${api}/commits/${sha}`).catch(() => null))?.files;
@@ -1095,7 +1105,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         if (prs.some(p => p?.merged_at)) continue;
         const named = /\(#(\d+)\)$|^Merge pull request #(\d+) /.exec(String(commit?.message ?? '').split('\n')[0].trim());
         const pr = named && await json('api', `${api}/pulls/${named[1] ?? named[2]}`).catch(() => null);
-        if (!(pr?.merged_at && pr.merge_commit_sha === sha)) stray.push(sha);
+        if (!(pr?.merged_at && pr.merge_commit_sha === sha) && !(await mergedAs(sha))) stray.push(sha);
       }
       return stray;
     },
@@ -1133,7 +1143,7 @@ export function failedTestsIn(log) {
     let at = null;
     const fail = /^(?:FAIL|✕)\s+(\S+)/.exec(t);
     if (fail && !name) { name = fail[1]; at = file.exec(fail[1])?.[1] ?? null; }
-    if (!name || /^failing tests:?$/i.test(name) || /^\d+\s+(?:tests?\s+)?failed/i.test(name)) return;
+    if (!name || /^failing tests:?$/i.test(name) || /^\d+\s+(?:tests?\s+)?failed/i.test(name) || /^\d+\s+problems?\b/i.test(name)) return; // a linter's "✖ 1 problem (1 error, 0 warnings)" summary is no test
     at ??= file.exec(name)?.[1] ?? lines.slice(i + 1, i + 8).map(x => /\btest at (\S+?)(?::\d+)*$/.exec(x.trim())?.[1] ?? null).find(Boolean)?.replace(/^file:\/\/.*?\/(?=tests?\/)/, '') ?? null;
     out.push({ name: name.slice(0, 300), file: at });
   });
@@ -1144,6 +1154,9 @@ export function failedTestsIn(log) {
 export const LOG_LINES = 40, MAX_LOG = 6000, CAUSE_LINES = 8;
 const CAUSE_LINE = /(?:^\s*(?:FAIL\b|[✖✕×])|^not ok \d+|\b(?:assist|lint|format)\/[\w/]+|━━|AssertionError|\berror TS\d+|^Error:|##\[error\])/;
 const PLAIN_EXIT = /Process completed with exit code/;
+// The pack check names the kind it refused and a count, never a line ("refused: hostname x10"): the round is told where to look.
+const PACK_REFUSAL = /refused: ([a-z][\w -]*?) x\d+/i;
+const packHint = kind => `The pack check refused "${kind}" and names no line. Read the lines your branch adds (git diff origin/main...HEAD) for that kind: a "hostname" is a word, a dot and a word in code, a comment or a test (a property read, or a file name), so write the dot escaped or rename it. Then run PR_BODY="..." npm run prepush.`;
 export function failedLogTail(log) {
   const jobs = new Map();
   for (const raw of String(log ?? '').split('\n')) {
@@ -1166,7 +1179,9 @@ export function failedLogTail(log) {
     if (head.length + lead.length + body.length > share) body = body.slice(-Math.max(share - head.length - lead.length, 0));
     return head + lead + body;
   }).join('\n');
-  return text.length > MAX_LOG ? text.slice(-MAX_LOG) : text;
+  const kind = PACK_REFUSAL.exec(text)?.[1];
+  const cut = text.length > MAX_LOG ? text.slice(-MAX_LOG) : text;
+  return kind ? `${cut}\n${packHint(kind)}` : cut;
 }
 function dedupeTests(list) {
   const seen = new Map();

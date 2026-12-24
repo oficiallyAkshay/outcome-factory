@@ -159,3 +159,17 @@ test('a command that prints a report names its first line in the reason', async 
   assert.throws(() => selectValue('number', 'usage: stops --repeats\nmore'), /anything but one number: "usage: stops --repeats" and more lines/);
   assert.throws(() => selectValue('number', ''), /anything but one number: nothing/);
 });
+
+test('a command source that names outcome-factory reads the engine\'s config, not one in the home folder', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const missing = join(mkdtempSync(join(tmpdir(), 'cfg-')), 'outcome-factory.json');
+  const was = process.env.OF_CONFIG;
+  process.env.OF_CONFIG = missing;
+  try {
+    const got = await readByCode({ readOn: 'engine Mac', source: { type: 'command', command: `outcome-factory status 2>&1 | grep -c '${missing}'`, select: 'number' } }, defaultContext({ machine: 'engine Mac' }));
+    assert.equal(got.value, 1); // the error names the engine's config path, so the command looked there
+  } finally { if (was === undefined) delete process.env.OF_CONFIG; else process.env.OF_CONFIG = was; }
+});

@@ -6,8 +6,9 @@ import { unrecorded, unbacked, loops, overdue, repeats } from '../src/stops.mjs'
 import { CLEARED, recordStop } from '../src/restart-gate.mjs';
 
 const DAY = 24 * 3600_000;
-// Each reading of the clock is 1 ms later: on a fast machine two steps can share a millisecond, and a rule that asks which came first cannot tell.
-const make = () => { let ms = Date.now(); const db = open(':memory:', { now: () => ++ms }); db.upsertTicket({ id: 'W', source: 'local', title: 'W', job: 'build', intent: 'open', blockers: [] }); return db; };
+// A clock that moves a millisecond each read: the order of a run's end, a stop and a start never ties, however fast the machine.
+const tick = () => { let t = 1_000_000_000_000; return () => ++t; };
+const make = () => { const db = open(':memory:', { now: tick() }); db.upsertTicket({ id: 'W', source: 'local', title: 'W', job: 'build', intent: 'open', blockers: [] }); return db; };
 const run = (db, id, { allowed, end = ['cancelled', { reason: 'withdrawn', by: 'waits' }], job = 'build', ticket = 'W', on } = {}) => {
   db.startRun({ id, ticket, job, allowed });
   if (on) recordStop(db, { id, ticket }, 'waits', on); // the stop is written before the move, as the runner does; the move then adds none
@@ -24,7 +25,9 @@ test('a start with no record of what allowed it counts, a side job does not', ()
 });
 
 test('a rule the stored facts do not bear out counts', () => {
-  const db = make();
+  let t = 1_000_000_000_000; // every read of the clock moves on, so no two stored times tie on a fast runner
+  const db = open(':memory:', { now: () => (t += 5) });
+  db.upsertTicket({ id: 'W', source: 'local', title: 'W', job: 'build', intent: 'open', blockers: [] });
   db.upsertTicket({ id: 'D', source: 'local', title: 'D', job: 'build', intent: 'open' });
   run(db, 'W#1', { allowed: 'first' });
   recordStop(db, db.run('W#1'), 'waits', ['D']);

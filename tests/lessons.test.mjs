@@ -120,7 +120,7 @@ test('a run package carries the kept lessons of its scope, and an agent step tha
 
 test('the agent prompt lists the kept lessons it is given', async () => {
   let input;
-  const agent = cliAgent({ preset: 'codex', run: async (cmd, args, o) => { input = o.input; return 'RESULT: done'; } });
+  const agent = cliAgent({ preset: 'codex', run: async (cmd, args, o) => { input = o.input; return 'RESULT: {"status":"done","result":"done"}'; } });
   await agent.run({ ticket: { id: 'L-2', title: 'x' }, outputs: {}, lessons: ['Run the tests before a push'] });
   assert.match(input, /Lessons kept from earlier work[^\n]*\n- Run the tests before a push\n/);
 });
