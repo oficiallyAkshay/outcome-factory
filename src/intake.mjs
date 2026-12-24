@@ -70,6 +70,7 @@ export function serial(onError = () => {}) {
 // The engine alarm pair and its recovery count live in a leaf, so an adapter can raise one (src/engine-alarm.mjs).
 export { fault, faultSoon, healed, RECUR } from './engine-alarm.mjs';
 import { fault, healed, RECUR, RECOVER, recoveries } from './engine-alarm.mjs';
+import { guarded, SKIPPED } from './refused-call.mjs';
 
 // Run once per tick, where the tracker is at hand. Returns the ids of the fix tickets it filed.
 // into: { under, repo }, the outcome (config `filing.alarms`) that holds these fix tickets. On a board with work streams a
@@ -152,7 +153,7 @@ function record(db, call, err) {
   const prev = trackerHealth(db)?.[call] ?? {};
   const next = err ? { ...prev, error: err.message, failures: (prev.failures ?? 0) + 1, at: Date.now() } : { ok: Date.now(), error: null, failures: 0 };
   cursor(db, `tracker:${call}`, JSON.stringify(next));
-  if (err && next.failures >= 5) db.alarm({ key: `tracker:${call}`, text: `the tracker ${call} failed ${next.failures} times in a row: ${err.message}` });
+  if (err && next.failures >= 5) db.alarm({ key: `tracker:${call}`, text: `the tracker ${call} keeps failing: ${err.message}`, error: err });
   else if (!err) db.clearAlarm?.(`tracker:${call}`);
   return next.failures;
 }
@@ -173,9 +174,11 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
   const backedOff = wait > 0 && Date.now() - (pull.at ?? 0) < wait;
   // Near a rate limit the calls left are kept for answers and status moves: the fallback read a webhook already covers is dropped.
   const saving = hooked && !!adapters.tracker?.limit?.()?.low;
+  // A refused pull or push (a permission the tracker will not give) is made once, then skipped until the settings, the engine start or Try again changes it (src/refused-call.mjs).
+  const refusable = (name, call) => guarded(db, { name, target: adapters.tracker.name, settings: cfg.adapters?.tracker ?? null, named: true }, call);
   if (pulls && adapters.tracker && due && !backedOff && !saving) {
     // The read position moves in the transaction that stores the events, so a crash between the two replays or loses none.
-    try { const pulled = await adapters.tracker.pull(db); db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); const n = record(db, 'pull', e); faults?.connect(adapters.tracker.name, n, e); }
+    try { const pulled = await refusable('tracker-pull', () => adapters.tracker.pull(db)); if (pulled !== SKIPPED) { db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } } catch (e) { warn(`tracker pull failed: ${e.message}`); const n = record(db, 'pull', e); faults?.connect(adapters.tracker.name, n, e); }
     // After each read: a board ticket that is not in the tracker is filed there and its copy closed (src/off-tracker.mjs).
     try { await fileOffTracker(db, adapters.tracker, { prefix: adapters.agent?.branchPrefix }); } catch (e) { warn(`tickets not in the tracker not checked: ${e.message}`); }
   }
@@ -189,7 +192,7 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
   if (!cfg.paused) try { await escalateAlarms(db, adapters.tracker, { into: cfg.filing?.alarms, lanes: cfg.lanes }); } catch (e) { warn(`alarm escalation failed: ${e.message}`); }
   // Paused, the engine reads the tracker and stores what it says, but sends nothing back: a push moves tickets in the tracker.
   if (!cfg.paused && adapters.tracker?.push) {
-    try { await adapters.tracker.push(db); record(db, 'push'); } catch (e) { warn(`tracker push failed: ${e.message}`); const n = record(db, 'push', e); faults?.connect(adapters.tracker.name, n, e); }
+    try { if (await refusable('tracker-push', async () => (await adapters.tracker.push(db), true)) !== SKIPPED) record(db, 'push'); } catch (e) { warn(`tracker push failed: ${e.message}`); const n = record(db, 'push', e); faults?.connect(adapters.tracker.name, n, e); }
   }
   return started;
 }

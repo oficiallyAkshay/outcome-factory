@@ -12,7 +12,7 @@ import { join, dirname } from 'node:path';
 import { homedir, hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { budgetPass } from './actions-budget.mjs';
-import { slotOrder, markSlotWait, SLOT_WAIT, schedule, hereFirst, workingRuns, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
+import { slotOrder, markSlotWait, SLOT_WAIT, schedule, hereFirst, workingRuns, inMode as modeLayout, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, WANT } from './burst.mjs';
 import { PLACE, HERE, STAYS, repoMarkOf, releaseRepoMarks } from '../adapters/agent/remote.mjs';
@@ -30,7 +30,7 @@ import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
-import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs';
+import { takeNote, repost, answer, ask, settleClosedAsks, trackerCause } from './questions.mjs';
 import { askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { fileFix } from './diagnose.mjs';
 import { recordFail, clearStuckAlarms } from './step-fails.mjs';
@@ -58,6 +58,7 @@ const STATUS_CHOICES = [
   { label: 'dropped', description: 'Its tickets count as cancelled and are not built.' },
 ];
 
+const CLAUDE_LOGIN_KEY = 'engine:claude-login', CLAUDE_CREDIT_KEY = 'engine:claude-credit';
 const CLAUDE_CREDIT_ALARM = 'Your Anthropic credit balance is empty. Add credit, or sign in with your Claude plan.';
 const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and press Sign in to Claude, or run: outcome-factory claude login';
 
@@ -184,7 +185,7 @@ export function createController(db, cfg) {
       if (stage === 'ready' && before === 'stopped') db.reopen(p.id, ev.source);
       if (stays && db.children(p.id).some(c => c.kind !== 'gate' && c.job === parentJob)) return mendHung(db, adapters.tracker, p.id, parentJob).then(() => null);
     }
-    if (ev.type === 'cancel') { try { cancelRun(db, p.run); } catch (e) { if (!e.apiError) throw e; } }
+    if (ev.type === 'cancel') { try { cancelRun(db, p.run, { cause: p.cause ?? null, person: p.person === true }); } catch (e) { if (!e.apiError) throw e; } }
     if (ev.type === 'report') { const r = wantReport(db, ev.ticket, { preview: p?.preview === true }); if (r.error) throw new Error(r.error); }
     if (ev.type === 'restart') { // a tracker ticket's reopen is a status the push writes
       if (db.ticket(ev.ticket)?.stage === 'done' && p?.note) {
@@ -296,7 +297,7 @@ export function createController(db, cfg) {
         const g = db.alarmed('engine:load').count + 1;
         const wait = backoff(g, pol('stepBackoff'), pol('stepBackoffMax'));
         db.moveRun(runId, ['running'], 'running', { claimUntil: db.now() + wait });
-        db.alarm({ key: 'engine:load', text: `a job could not load (fault ${g}): the runs resume after ${Math.round(wait / 1000)} s and are not charged` });
+        db.alarm({ key: 'engine:load', text: `a job could not load: the runs resume after a growing wait and are not charged`, until: db.now() + wait, cause: 'job-load' });
         log(`${runId} job could not load (fault ${g}); resumes in ${Math.round(wait / 1000)} s, not charged to the run`);
         return;
       }
@@ -597,20 +598,47 @@ export function createController(db, cfg) {
     // only on its own machine, below.
     const far = adapters.agent?.remoteSlots ?? null;
     const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farWas, caps: caps(), longestOf: t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs) });
-    const order = ideal(db, { ...cooled(inMode('live')), seat }).map(p => p.ticket.id), keep = new Set(order);
+    const fresh = idealPlan(db, { ...cooled(inMode('live')), seat }), order = fresh.picks.map(p => p.ticket.id), keep = new Set(order);
     const checking = checkingRuns(db);
     const moves = mover();
     // A run that no plan stops: one with a pull request that finishes, an outcome's side work, or one whose agent work is over.
     const stays = (r, t) => checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null)
       || (moves(r) && (db.pr(r.id) !== null || r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || r.job === PROOF_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids') || agentDone(db, r)));
+    // A change of order stops a run only for an Urgent ticket that the start plan cannot seat (no free cell of any kind it may take)
+    // and that may take this run's cell: a local cell goes to any ticket, a cell of the other machine to one that may run there. Each
+    // such ticket stops one run, the lowest ranked first. Any other run the order drops finishes, and the new order applies to the
+    // next free cell (live, 2026-12-24: one job stopped three times in two minutes with 2 of 3 local cells in use and Railway free).
+    // A lane that is no longer live (off, or no slot) stops its builds at once: that is a setting, not a change of order.
+    const live = inMode('live'), liveBoard = board(db, live), offLane = t => { const id = liveBoard.route(t), l = [...live.lanes, ...live.pools].find(x => x.id === id); return !l || !(l.slots > 0); };
+    const needs = [];
+    {
+      const running0 = new Set(db.runsIn('running', 'interrupted').map(r => r.ticket));
+      const longest = t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs), total = layoutOf(lanes, slots, pools).total;
+      const starts = new Set(schedule(db, { ...heated(layoutOf(lanes, slots, pools)), seat: seats(db, { remote: far, total, held: farWas, caps: caps(), longestOf: longest }), extra: burstExtra() }).map(p => p.ticket.id));
+      const mayFar = seats(db, { remote: far, total, held: farWas, caps: caps(), longestOf: longest }).far;
+      for (const p of fresh.picks) if (fresh.urgent.has(p.ticket.id) && !running0.has(p.ticket.id) && !starts.has(p.ticket.id)) needs.push({ far: mayFar(p.ticket) });
+    }
+    needs.splice(0, db.runsIn('cancelling').length); // a run already stopping frees its cell for one of them
+    const rankOfRun = r => { const p = db.ticket(r.ticket)?.priority ?? 0; return p === 0 ? 5 : p; };
+    const orderStops = new Set();
+    if (needs.length) {
+      const remoteIds = new Set(cells(db).remote.map(x => x.id)), localIds = new Set(cells(db).local.map(x => x.id));
+      const low = db.runsIn('running', 'interrupted').filter(r => { const t = db.ticket(r.ticket); return t && !keep.has(t.id) && !stays(r, t) && (localIds.has(r.id) || remoteIds.has(r.id)); })
+        .sort((a, b) => rankOfRun(b) - rankOfRun(a) || b.started - a.started || (a.id < b.id ? 1 : -1));
+      for (const n of needs) {
+        const i = low.findIndex(r => localIds.has(r.id) || n.far);
+        if (i >= 0) orderStops.add(low.splice(i, 1)[0].id);
+      }
+    }
     for (const r of db.runsIn('running', 'interrupted')) {
       const t = db.ticket(r.ticket);
       if (!t || keep.has(t.id) || stays(r, t)) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       const hold = byTracker ? null : holdReason(db, { ...t, stage: 'ready' });
+      if (!byTracker && !hold && !orderStops.has(r.id) && !offLane(t)) continue;
       const by = byTracker ? null : hold?.code === 'signed' ? 'sign' : hold?.code === 'blocked' ? (hold.outcome ? 'outcome' : 'blocker') : hold ? hold.code : 'order';
       // The reason and its cause are fields of the run, written with the move, so a crash cannot leave one without the other.
-      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn', by })) continue;
+      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? { by: trackerCause(db, r, t.intent) } : { reason: 'withdrawn', by })) continue;
       noteWithdrawn(t.id);
       if (by === 'sign') recordStop(r, 'sign', [hold.sign]);
       else if (hold?.code === 'blocked') recordStop(r, by, hold.open, hold.outcome);
@@ -679,7 +707,7 @@ export function createController(db, cfg) {
         else db.meta(`disarmed:${run}`, 1);
       };
       try {
-        await bound(Promise.resolve((adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(n)));
+        await bound(Promise.resolve((adapters.githubFor?.(ticket, run) ?? adapters.github)?.disarmMerge?.(n)));
         done();
         log(`${ticket.id} merge disarmed: ${why}`);
       } catch (e) {
@@ -773,7 +801,7 @@ export function createController(db, cfg) {
     // run is not: it writes the stopped outcome's short report, and waits only to write it again.
     for (const r of db.runsIn('waiting')) {
       const t = db.ticket(r.ticket);
-      if (t?.intent !== 'cancelled' || r.job === REPORT_JOB || !db.moveRun(r.id, ['waiting'], 'cancelled')) continue;
+      if (t?.intent !== 'cancelled' || r.job === REPORT_JOB || !db.moveRun(r.id, ['waiting'], 'cancelled', { by: trackerCause(db, r, t.intent) })) continue;
       log(`${r.ticket} waiting run ${r.id} cancelled: the tracker stopped the ticket`);
     }
     endCancels();
@@ -862,16 +890,16 @@ export function createController(db, cfg) {
     // report (output.auth, from its api_error or a 401) counts as much as its words. An empty credit balance is the same kind.
     const lost = o => !!o?.auth || CLAUDE_AUTH_TEXT.test(String(o?.error ?? ''));
     const broke = o => !!o?.credit || CLAUDE_CREDIT_TEXT.test(String(o?.error ?? ''));
-    for (const [key, text, on] of [['engine:claude-login', CLAUDE_LOGIN_ALARM, waits.some(lost)], ['engine:claude-credit', CLAUDE_CREDIT_ALARM, waits.some(broke)]]) {
-      const said = db.alarms().find(a => a.key === key);
-      if (on && !said) db.alarm({ key, text });
-      else if (!on && said) db.clearAlarm(key);
-    }
+    const login = db.alarms().find(a => a.key === CLAUDE_LOGIN_KEY), credit = db.alarms().find(a => a.key === CLAUDE_CREDIT_KEY);
+    if (waits.some(lost) && !login) db.alarm({ key: CLAUDE_LOGIN_KEY, text: CLAUDE_LOGIN_ALARM, cause: 'signed-out' });
+    else if (!waits.some(lost) && login) db.clearAlarm(CLAUDE_LOGIN_KEY);
+    if (waits.some(broke) && !credit) db.alarm({ key: CLAUDE_CREDIT_KEY, text: CLAUDE_CREDIT_ALARM, cause: 'no-credit' });
+    else if (!waits.some(broke) && credit) db.clearAlarm(CLAUDE_CREDIT_KEY);
     const stuck = waits.filter(o => o?.faults >= OUTAGE_HOLDS && !o.remote && !lost(o) && !broke(o)); // a remote job's fault is its ticket's alone
     const said = db.alarms().find(a => a.key === 'engine:outage');
     if (stuck.length) {
       const text = `${stuck.length} run${stuck.length === 1 ? ' is' : 's are'} held by a fault that keeps coming back: ${String(stuck[0].error).slice(0, 200)}`;
-      if (said?.text !== text) db.alarm({ key: 'engine:outage', text });
+      if (said?.text !== text) db.alarm({ key: 'engine:outage', text, cause: 'held-by-fault' });
     } else if (said) db.clearAlarm('engine:outage');
     // A tracker rate limit holds only the steps that wait on the tracker (owner, 2026-12-22): a ready build still starts, and its
     // tracker writes wait in the push. While a step waits on it, the tracker is asked once a minute with one small call; once it
@@ -1234,7 +1262,7 @@ export function createController(db, cfg) {
   const onGithub = o => o?.kind === 'transient' && !o.remote && isGithubLimit({ message: String(o.error ?? '') });
   // The Actions budget hold (src/actions-budget.mjs): its own pass, so the ticket that carries the question needs no look.
   async function budgetTick() {
-    const hubOf = id => adapters.githubFor?.(db.ticket(id)) ?? adapters.github;
+    const hubOf = id => adapters.githubFor?.(db.ticket(id), db.runsOf(id).findLast(r => db.pr(r.id))?.id) ?? adapters.github;
     if (!adapters.github && !adapters.githubFor) return;
     const view = async (id, pr) => {
       const v = await hubOf(id).pr(pr);
@@ -1248,7 +1276,7 @@ export function createController(db, cfg) {
     const ends = db.runsIn('waiting').map(r => db.waitingStep(r.id)).filter(h => onGithub(h?.output) && h.output.retryAt > db.now()).map(h => h.output.retryAt);
     if (!ends.length) { if (said) db.clearAlarm(key); return; }
     const text = `GitHub rate limit until ${new Date(Math.max(...ends)).toISOString().slice(11, 16)} UTC: steps that need GitHub wait, new builds start.`;
-    if (said?.text !== text) db.alarm({ key, text });
+    if (said?.text !== text) db.alarm({ key, text, until: Math.max(...ends), cause: 'rate-limit' });
   }
   // The time the tracker last answered with no limit in force (0: limited, or never): a probe goes out only while a step waits on
   // it and the tracker has not answered since (the client sends at most one a minute, adapters/tracker/core.mjs). The limit's board line names its end and the kind of
@@ -1263,7 +1291,7 @@ export function createController(db, cfg) {
     if (st?.until) {
       const clock = new Date(st.until).toISOString().slice(11, 16) + ' UTC';
       const text = `${T.name ?? 'tracker'} rate limit until ${clock}: steps that need the tracker wait, new builds start.${top ? ` Most calls in the last hour: ${top.kind} (${top.count}).` : ''}`;
-      if (!said || !said.text.startsWith(text.split(' Most calls')[0])) db.alarm({ key, text });
+      if (!said || !said.text.startsWith(text.split(' Most calls')[0])) db.alarm({ key, text, until: st.until, cause: 'rate-limit' });
     } else if (said) db.clearAlarm(key);
     return st?.until ? 0 : st?.okAt ?? 0;
   }

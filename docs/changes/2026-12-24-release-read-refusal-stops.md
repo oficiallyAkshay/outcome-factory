@@ -1,0 +1,1 @@
+A version read that the server refuses (a 4xx other than a lost login or a rate limit) is tried once more. If it is refused again, the wait stops with an alarm that names the cause, and no later pass reads it. A short fault, such as a 5xx, is read again at the next pass.

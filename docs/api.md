@@ -75,6 +75,9 @@ most of the list's bytes. Without `closed`, the list is the same as before; a va
 ## Runs
 
 A run's `state` is `running`, `waiting`, `interrupted`, `cancelling`, `cancelled`, `superseded`, `done` or `failed`.
+A run that ended `cancelled` stores its cause in `withdrawn_by`: `heat`, `order`, `pause`, `restart`, `person`, `ended`, `renumbered`, `sign`, `blocker`, `outcome`, `waits`, `moved`, `fix`, `parked`, `settled`, or a hold code (`stage`, `tracker`, `intent`, `gate`, `tworepos`, `unknownrepo`, `nojob`, `norepo`, `unfiled`, `kids`, `billing`, `question`, `fixes`, `watch`). There is no `other`: a cancel that names none stores none, and `outcome-factory stops --no-cause` counts it. `person` always has an entry of kind `person` with the key `person:<run id>`.
+
+`POST /api/runs/:id/cancel` takes an optional body `{ "cause": "pause" | "restart" | "order" | "heat" }`. With a cause the run ends withdrawn under it and its ticket is ready again, with no stop. Without one, a caller that is not a build session cancels as a person: the cause `person` is stored with its action entry, and the ticket stops as before. Any other `cause` answers `400`, and so does a build session that gives none. A second cancel of one run is the same `200` and keeps the first cause; a run that already ended `done` or `failed` answers `409`.
 A run's worktree is removed whenever the run ends; its ticket branch (`of/<ticket>` by default) stays while its pull request is open,
 and the next run of the ticket pushes to the same branch, so it updates the same pull request.
 
@@ -250,7 +253,7 @@ days, always with its reason. `trigger` is a clock (`{ type: "clock", every, uni
 event the engine hears (`{ type: "event", event }`, the event one of `ticket-done`, `pr-merged`, `ci-finished`, `release-published`,
 `run-ended`, `report-landed`, `proof-met`; `proof-met` also names its `line`). `source` is `{ type, ... }` with the fields of its type:
 `pull-request` (repo, number), `ci-check` (repo, workflow, branch), `github-query` (repo or owner, query: `owner` is a user or organisation for a search with no repository), `web-page` (url,
-read), `file` (path, read), `command` (command, read), `board-query` (query), `metric` (provider, name) or `judged-text` (text, question). Every type but `judged-text` also has `select`, the selector code runs on what the source gives (src/proof-select.mjs): `number` (a command that prints one number), `field:<path>` (a JSON field; `field:<path>=<text>` is 1 when it equals the text), `count:<path>` (the length of a JSON list) or `match:<regex>` (the number of lines that match). Every proof door (`proofsFaults`, an `addProof`, the edit route) refuses a typed proof with no valid `select`, naming `source.select`. A typed proof is read by code (src/proof-code-read.mjs) with no model session, on the engine Mac or whatever machine can read it; a source code cannot read then (a file on another machine, a page that is down, no value at the path) stores an unread check-in with the reason and starts no session and no why step. A proof moved from a typed source to `judged-text` loosens it (the owner's edit only). `readOn` is
+read), `file` (path, read), `command` (command, read), `board-query` (query), `metric` (provider, name) or `judged-text` (text, question, evidence). `evidence` is 1 to 5 typed sources, each with its fields and a `select`, that code reads and fingerprints (src/proof-print.mjs): the text with every time and run id left out, hashed. A judged read starts an agent only on the first read, when the fingerprint changed, or after a failed read once its back-off passed; a clock alone starts none, and a skipped read stores no check-in and never makes a line late. Every proof door refuses a new or changed judged-text proof with no evidence, or with evidence code cannot fingerprint (a `judged-text` item, a source with no selector, a file or command not read on `engine Mac`), naming `source.evidence`. An old judged proof with no evidence is read at most once a day. Every type but `judged-text` also has `select`, the selector code runs on what the source gives (src/proof-select.mjs): `number` (a command that prints one number), `field:<path>` (a JSON field; `field:<path>=<text>` is 1 when it equals the text), `count:<path>` (the length of a JSON list) or `match:<regex>` (the number of lines that match). Every proof door (`proofsFaults`, an `addProof`, the edit route) refuses a typed proof with no valid `select`, naming `source.select`. A typed proof is read by code (src/proof-code-read.mjs) with no model session, on the engine Mac or whatever machine can read it; a source code cannot read then (a file on another machine, a page that is down, no value at the path) stores an unread check-in with the reason and starts no session and no why step. A proof moved from a typed source to `judged-text` loosens it (the owner's edit only). `readOn` is
 `anywhere` or a named machine: `engine Mac` (`ENGINE_MACHINE`, the Mac the engine runs on, always one) or a machine of `filing.machines`; a file or command source needs a machine. `proofFaults(proof, { machines, repos, select })` (`select: true` at the doors)
 returns each missing or wrong field by name (with `repos` given, a bare repository name not among them is refused), `[{ field, reason }]`. A check-in is `{ value, made }` (yes, no or a number; a stored 1
 or 0 of a `"yes"` proof reads as yes or no), `{ skipped: <reason>, made }` or `{ unread: <reason>, made }`; `checkInOf` also reads a
@@ -354,7 +357,7 @@ with, or null.
 A run carries `epoch`, which a takeover (a claim, or a move to running from another state) adds one to; a job renews its claim only at the epoch
 it started under, so a job that lost its run stops. A run that ends carries `end_reason`: `keep_open` (a review that wrote more work or asked, so
 its outcome stays open) or `withdrawn` (the run was taken back for other work), or null. A withdrawn run carries `withdrawn_by`, the rule
-that took it back: `heat` (the heat cap of the machine it ran on), `order` (work placed higher, or fewer slots), `pause`, `sign`, `blocker`, `outcome`, `waits` (its
+that took it back: `heat` (the heat cap of the machine it ran on), `order` (an Urgent ticket the start plan cannot start needs its cell), `pause`, `sign`, `blocker`, `outcome`, `waits` (its
 agent waits on other tickets), `moved` (to another repository), `fix` (an engine fix it waits on), `parked`, `settled` (an old question
 closed), or the code of another hold; null on any other run and on a withdrawal from before the field. A step is written only while its run is open, and a done
 step is final (a trigger refuses any other write).
@@ -433,6 +436,12 @@ checkout), `commit` and `branch` (from the page's `page.json`, else from git), a
 
 After the merge of page work (a pull request that changes `web/` in the repository whose `web/page.json` holds the app page), the
 build's report says `Not live` in place of `Done` while the served page does not hold the merge commit, and names both.
+
+## Refused calls
+
+A timed call (the runner watch, the GitHub poll, the Clonometer check, the required-checks watch, the stray sweep, the screen status, the update check, the tracker pull and push, the filing of an off-tracker ticket) that GitHub or the tracker answers with a refusal no retry can clear (an HTTP 403 with no rate or write limit sign, a 404 or 410 for a thing the settings name, "Repository not found") is made once. The engine stores the call's inputs (a hash of the settings it reads, the id of this engine start and the sign-in it uses) and skips that call for that target while they stay the same. A rate or write limit, a 5xx answer, a timeout, a network fault and a 401 are no refusals and keep their timed retry. A read refused to the pool's sign-in is made once with the login in the same attempt. One alarm `engine:refused:<name>:<target>` names the call, the target and the answer; it clears at the next success, and a new refusal counts from 1.
+
+`POST /api/alarms/:key/retry` forgets one refusal, so the next pass calls once. The key is URL-encoded and is the alarm's whole key. It answers `200 { key, retry: true }`, or 404 when no refused alarm with that key stands. Each refused alarm in `GET /api/stats` carries `retry: true`.
 
 ## Engine restart
 
@@ -543,6 +552,16 @@ question link each attachment at `webhooks.publicUrl` when it is set, else at th
 An agent that ends blocked names its attachments as file paths in its worktree (`"attachments": ["shot.png"]` in
 its RESULT); the engine stores each as a blob. A path outside the worktree is dropped. An outcome review whose verdict is
 `ask` names them in `question.attachments`; a review of a ticket with no repository runs in a folder of its own.
+
+A question can name a **page**: `"page": {"path": "<an HTML file of the worktree>", "title": "<short title>"}` beside `attachments`, in the agent's RESULT
+and in `question` of an outcome review. The engine keeps the page and every local file it uses (pictures, videos, styles, scripts, linked local pages,
+also those reached with `../`) in the blob store before the worktree goes; a page made on a remote machine comes back with its branch (commit it, or put
+it under `.report/`). A file the page names that is missing, a path outside the worktree, or a page over 100 MB sends the question back to the agent once,
+with the names. The question holds `page: { title, id, entry, files, count, bytes }`, `files` mapping each kept path to its blob hash, so the page stays as
+long as the question does. `GET /api/questions/:ticket/:round/page` (token as every route) returns its `url`: a host of its own,
+`<id>.page.localhost:<port>`, which is another origin than the engine's, so a script in the page cannot read the token or call the API (its policy also allows
+only its own files). Only a request from the engine machine with no proxy header opens it; it is never public and its address holds no secret. Videos answer
+range requests with 206. `GET /api/blobs/:hash` is as before: HTML downloads and never shows.
 
 A research or plan result is a **document**: a Markdown file (`.md`, at most 2 MB) that the agent writes at
 `.report/<name>.md` and never commits. Its attachment is `{ "hash", "name", "type": "text/markdown", "title" }`, `title` being
@@ -802,9 +821,9 @@ writes `laneOrder` alone, so every field of every lane stays, lanes by label too
 config order. The order changes only how lanes are listed: never which lane a ticket goes to, the slots, or the order the
 scheduler gives slots.
 
-`GET /api/filing?team=<key>` answers what a draft outcome must find before it is filed: `{ team, labels, repos, key, streams }`.
+`GET /api/filing?team=<key>` answers what a draft outcome must find before it is filed: `{ team, labels, repos, key, streams, machines, open }`.
 `labels` is the tracker's labels for the team and the workspace, read now (`null` when the tracker keeps no team labels), `repos`
-the keys of `adapters.repos`, and `streams` each work stream's `values`. With no `team`, it is the tracker's first team. 502 when
+the keys of `adapters.repos`, `streams` each work stream's `values`, and `open` each open outcome with its `stream` (the draft check reads its fates by the same rule as the filing check). With no `team`, it is the tracker's first team. 502 when
 the tracker does not answer. `node scripts/check-filing.mjs --draft` reads it.
 
 `GET /api/filing/check/:outcome` answers whether an outcome is fully filed: `{ outcome, ok, text?, atFault?, faults, notes, lines }`. Each fault is
