@@ -558,12 +558,15 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
         if (made === false) note({ error: 'not made: the branch moved since the check, or main conflicts' });
       } else note({ error: 'no checkout, or not a rebase-only repository' });
     }
-    // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
-    // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
+    // The first failure on a head no fix round has touched, or a fix round that left the head as it was, runs the failed jobs
+    // again, once, instead of a new agent round (a flaky job, or a fault outside the branch: OSS-4733 spent its fix rounds on a
+    // timing-sensitive test that main had fixed). The heads before and after are recorded.
     if (e?.checksFailed && e.head) {
-      const before = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).at(-1)?.body.head;
+      const rounds = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`));
+      const before = rounds.at(-1)?.body.head;
       const key = `rerun:${run}:${sid}:${e.head}`;
-      if (before === e.head && !db.entrySeq(key)) {
+      const untouched = rounds.length === 0 && typeof (adapters.githubFor?.(ticket) ?? adapters.github)?.rerunFailed === 'function';
+      if ((before === e.head || untouched) && !db.entrySeq(key)) {
         await (adapters.githubFor?.(ticket) ?? adapters.github).rerunFailed(e.pr);
         db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { rerun: e.pr, before, after: e.head } });
         db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : {}), until: event(check.wake) });
