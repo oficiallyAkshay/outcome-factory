@@ -20,6 +20,17 @@ export const gateFailed = out => /^fail(?:ed)?$/i.test(String(out?.gate ?? '').t
 export const needsOwner = f => f?.needsOwner === true;
 export const NEEDS_BACK = names => `Your result has "gate": "fail" and these findings have no "needsOwner" field: ${names.map(n => `"${n}"`).join('; ')}. Give "needsOwner": true on each finding that is the owner's call and "needsOwner": false on each other one. Send the whole RESULT line again.`;
 
+// An audit result ranks its findings (`rank`: 1 is the most serious, each number once) and lists each finding it dropped in `dropped`,
+// one entry { key, reason } each (an empty list says it dropped none). The engine stores both and sends a result without them back once.
+export function rankFaults(out, found) {
+  const faults = [], ranks = found.map(f => f.rank);
+  if (found.length && (ranks.some(r => !Number.isInteger(r) || r < 1) || new Set(ranks).size !== ranks.length)) faults.push('"rank": give each finding its own whole number from 1, the most serious first');
+  if (!Array.isArray(out?.dropped)) faults.push('"dropped": a list of the findings you dropped, one { "key", "reason" } each, or [] when you dropped none');
+  else if (out.dropped.some(d => !d || typeof d !== 'object' || !String(d.key ?? d.title ?? '').trim() || !String(d.reason ?? '').trim())) faults.push('"dropped": each entry needs a "key" and a "reason"');
+  return faults;
+}
+export const RANK_BACK = faults => `An audit result ranks its findings and gives the reason for each finding it dropped. Yours lacks: ${faults.join('; ')}. Send the whole RESULT line again with the fields.`;
+
 // An owner's question has four parts (ticket OSS-4193): a title of at most 12 plain words that asks one question, its impact, what he
 // decides and why it is his, and two choices with what each changes for him, the recommended one first. No path, code, ticket id or
 // run id shows in them: those stay in the evidence. A finding that lacks a part goes back to its run once, with the part named.

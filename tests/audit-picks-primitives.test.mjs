@@ -64,7 +64,8 @@ test('the audit-pick role and the owner-review role each make the ticket pick-ga
 });
 
 test('the audit runbook with ordinary findings asks the owner nothing, with no role', async () => {
-  const { db, go } = setup({ runbook: 'audit' });
+  const ranked = { ...OUT, dropped: [], findings: FINDINGS.map((f, i) => ({ ...f, rank: i + 1 })) };
+  const { db, go } = setup({ runbook: 'audit', out: ranked });
   assert.equal((await go()).state, 'done');
   assert.equal(db.openQuestion('OSS-2'), null);
 });
