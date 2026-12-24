@@ -1176,7 +1176,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // A cleared alarm keeps its row with count 0, a change the stream sends; a counter row is dropped. The row keeps its class, cause,
     // acted and acted_at, and adds the recovery to the list of the last day (recovered_at).
     // `counted: false` is a clear that is no recovery: a wait alarm past its end time, cleared by the alarm pass (src/alarm-fix.mjs).
-    clearAlarm(key, { counted = true } = {}) {
+    // An alarm of a refused call (engine:refused:<call>:<target>) is not cleared while the call's last logged answer for that target is a
+    // refusal; a good answer, or a target taken out of the settings, clears it with `force`.
+    clearAlarm(key, { counted = true, force = false } = {}) {
+      if (!force && key.startsWith('engine:refused:')) {
+        const rest = key.slice(15), at = rest.indexOf(':'), call = rest.slice(0, at), target = rest.slice(at + 1);
+        const last = at > 0 ? st(`SELECT event FROM outbound_log WHERE call=? AND target=? AND event IN ('refused','good') ORDER BY id DESC LIMIT 1`).get(call, target) : null;
+        if (last?.event === 'refused') return false;
+      }
       st(`DELETE FROM alarms WHERE key=? AND text=''`).run(key);
       const t = now(), was = st(`SELECT recovered_at FROM alarms WHERE key=? AND count>0`).get(key);
       if (!was) return false;
