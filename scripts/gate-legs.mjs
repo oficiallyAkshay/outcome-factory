@@ -2,7 +2,7 @@
 // The test legs of one gate run (.github/workflows/gate.yml, job scope), as the matrix the test job reads.
 // Linux runs the suite in five shards on each Node version. The account has five macOS runners for all its repositories, and a
 // pull request waited up to 31 minutes for one (2026-12-20), so a pull request runs its macOS leg only when it changes a file that
-// reads the platform, the gate or the package. A push to main always runs macOS on both Node versions, so a break that only
+// reads the platform, the gate or the package. A push to main always runs the whole suite on macOS, so a break that only
 // macOS shows is seen on main.
 // Usage (the scope job, in a checkout two commits deep): EVENT=<github.event_name> node scripts/gate-legs.mjs >> "$GITHUB_OUTPUT"
 import { execFileSync } from 'node:child_process';
@@ -59,8 +59,10 @@ export function changedTests(files, { exists, read, allTests }) {
 export function legs(event, mac, tests = []) {
   const out = [];
   for (const node of [22, 24]) for (let part = 1; part <= SHARDS; part++) out.push({ os: 'ubuntu-latest', node, shard: `${part}/${SHARDS}` });
-  // The macOS legs are the slowest: a pull request runs macOS on one Node version, a push to main runs both.
-  if (event !== 'pull_request') for (const node of [22, 24]) out.push({ os: 'macos-latest', node, shard: '1/1', limit: MAIN_MAC_LIMIT });
+  // The macOS legs are the slowest, so each event runs one Node version there: a pull request 24, a push to main 22, the oldest one the
+  // package supports. Main ran both, 30 runner minutes for each merge: on 2026-12-24 its legs held four of the account's five runners with
+  // ten more queued, and every pull request with a macOS leg waited behind them. Linux runs both versions on every event.
+  if (event !== 'pull_request') out.push({ os: 'macos-latest', node: 22, shard: '1/1', limit: MAIN_MAC_LIMIT });
   else if (mac) for (let part = 1; part <= MAC_SHARDS; part++) out.push({ os: 'macos-latest', node: 24, shard: `${part}/${MAC_SHARDS}` });
   else if (tests.length) out.push({ os: 'macos-latest', node: 24, shard: '1/1', files: tests.join(' '), limit: FILES_LEG_LIMIT });
   return out;
