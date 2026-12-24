@@ -62,7 +62,7 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
     const bk = failed || shape || isShapeFault(failure.error) ? null : { kind: 'break', key: breakKey(db.ticket(ticket)?.repo ?? null, failure.error, run) };
     const joins = bk && openCause(db, ticket, bk, { cls: classOf(cls, rules.classes), labels: labelsOf(fq.choices) });
     if (joins) { db.setStep(run, sid, 'waiting', { failure, joins, until: question(joins.ticket, joins.round) }); return { joins }; }
-    const round = ask(db, ticket, { classes: rules.classes, ...fq, ...(bk ? { cause: bk } : {}) });
+    const round = ask(db, ticket, { classes: rules.classes, need: { kind: 'step', step: sid }, ...fq, ...(bk ? { cause: bk } : {}) });
     // He answered this failure on this state: no second question; the step is held for a growing time and then runs again.
     if (db.entries(ticket, 'answer').some(a => a.round === round)) return { repeat: round };
     db.setStep(run, sid, 'waiting', { failure, asked: round, until: question(ticket, round, { answer: true }) });

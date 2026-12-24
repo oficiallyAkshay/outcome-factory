@@ -112,7 +112,8 @@ test('POST /api/runs/:id/cancel stops a running job and ends a waiting run', asy
   await c.tick();
   await c.settle();
   assert.equal(db.run(runId).state, 'cancelled');
-  assert.equal(db.ticket('c').stage, 'stopped');
+  assert.equal(db.ticket('c').stage, 'new', 'a person\'s cancel parks the ticket: no stop');
+  assert.equal(db.ticket('c').intent, 'held');
   assert.ok(!log().includes('three'));
   assert.equal((await post('/api/runs/nope/cancel')).status, 404);
   // A repeat of a cancel is the same success (cancelRun: a lost response, a retry); a run that ended another way is a conflict.
@@ -129,7 +130,7 @@ test('POST /api/runs/:id/cancel stops a running job and ends a waiting run', asy
   assert.equal((await post('/api/runs/w%231/cancel')).status, 200);
   await c.tick();
   assert.equal(db.run('w#1').state, 'cancelled');
-  assert.equal(db.ticket('w').stage, 'stopped');
+  assert.equal(db.ticket('w').stage, 'new', 'parked, not stopped');
 });
 
 test("an agent's answer over the cap keeps its shape: its long text is cut, its fields and lists stay whole", async () => {
@@ -557,16 +558,17 @@ test('a wait check that never answers ends at the step timeout and the step wait
   db.close();
 });
 
-test('an owner cancel on a run being withdrawn makes the stop stick', () => {
+test('an owner cancel on a run being withdrawn parks the ticket and the run keeps its cause', () => {
   const db = open(':memory:');
   db.upsertTicket(T('wd', 'hang'));
   db.startRun({ id: 'wd#1', ticket: 'wd', job: 'hang' });
   assert.ok(db.moveRun('wd#1', ['running'], 'cancelling', { reason: 'withdrawn' }));
   assert.equal(db.run('wd#1').end_reason, 'withdrawn');
   assert.deepEqual(cancelRun(db, 'wd#1'), { ok: true, state: 'cancelling' });
-  assert.equal(db.run('wd#1').end_reason, null);
+  assert.equal(db.run('wd#1').end_reason, 'withdrawn');
   assert.ok(db.moveRun('wd#1', ['cancelling'], 'cancelled'));
-  assert.equal(db.ticket('wd').stage, 'stopped');
+  assert.equal(db.ticket('wd').stage, 'new');
+  assert.equal(db.ticket('wd').intent, 'held');
 });
 
 test('a cancel that lands after the last check ends the run as cancelled, never waiting, done or failed', () => {

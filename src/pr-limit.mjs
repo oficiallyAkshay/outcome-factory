@@ -2,12 +2,12 @@
 // the pace and the shared wait are the limiter's (src/limiter.mjs, the github row of its settings). This file only words a hold
 // the way the page reads it ("the next try is at HH:MM UTC") and tells the limiter what GitHub answered. Read by the pull
 // request step (src/steps.mjs), and, as `writeLimiter`, by every adapter that writes to GitHub (src/github-write.mjs takes the turn).
-import { isPrLimit, PR_PACE_WORDS, WRITE_PACE_WORDS } from './error-kind.mjs';
+import { isPrLimit, PR_PACE_WORDS, WRITE_PACE_WORDS, PR_REFUSAL_WORDS, WRITE_REFUSAL_WORDS } from './error-kind.mjs';
 import { hold, settle, release } from './limiter.mjs';
 
 const SERVICE = 'github', KIND = 'pr.new';
 const clock = ms => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
-const card = (ms, why, kind) => Object.assign(new Error(`GitHub takes no ${kind === KIND ? 'new pull requests' : 'more writes'} for now${why ? ` (${why})` : ''}: the next try is at ${clock(ms)}.`), { retryAt: ms });
+const card = (ms, why, kind) => Object.assign(new Error(`${kind === KIND ? PR_REFUSAL_WORDS : WRITE_REFUSAL_WORDS}${why ? ` (${why})` : ''}: the next try is at ${clock(ms)}.`), { retryAt: ms });
 const words = (h, kind) => h && (h.kind === 'pace' ? Object.assign(new Error(`${kind === KIND ? PR_PACE_WORDS : WRITE_PACE_WORDS}: the next try is at ${clock(h.at)}.`), { retryAt: h.at }) : card(h.at, h.why, kind));
 // GitHub's refusal of content, or of a write too fast for it (secondary limit): a refusal of any write sets the shared wait.
 const REFUSED = /secondary rate limit|abuse detection/i;

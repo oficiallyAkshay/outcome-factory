@@ -20,7 +20,7 @@ const world = (path = ':memory:') => {
   return db;
 };
 const pictured = db => {
-  ask(db, 'T', { text: 'Which look should frames use?', suggestion: 'A', evidence: ['e'], choices: [
+  ask(db, 'T', { need: { kind: 'ticket' }, text: 'Which look should frames use?', suggestion: 'A', evidence: ['e'], choices: [
     { label: 'A', description: 'Frames drawn as look A.', image: pic('A') },
     { label: 'B', description: 'Frames drawn as look B.', images: [{ label: 'Add', image: pic('B1') }, { label: 'Held', image: pic('B2') }] },
   ] });
@@ -30,7 +30,7 @@ const SHOWN = [
   { caption: 'B: Add', description: 'Frames drawn as look B.', image: pic('B1') },
   { caption: 'B: Held', description: 'Frames drawn as look B.', image: pic('B2') },
 ];
-const follow = (q = {}) => ({ text: 'The label is 12 points. Make it 16 or 18?', class: 'brand', quoted: true, suggestion: '16', evidence: ['e'], choices: [{ label: '16', description: 'The label is 16 points.' }, { label: '18', description: 'The label is 18 points.' }], ...q });
+const follow = (q = {}) => ({ text: 'The label is 12 points. Make it 16 or 18?', class: 'brand', quoted: true, need: { kind: 'ticket' }, suggestion: '16', evidence: ['e'], choices: [{ label: '16', description: 'The label is 16 points.' }, { label: '18', description: 'The label is 18 points.' }], ...q });
 const carried = (db, round = db.openQuestion('T').round) => db.entries('T', 'question').find(e => e.round === round).body.follows;
 
 test('a follow-up holds the pictures, captions and words of the pictured question it follows', () => {
@@ -58,7 +58,7 @@ test('an answer with no words, or a question with no pictures, carries nothing',
 
 test('a picture named by its attached file is carried as the kept file, and the attachment is not shown twice', () => {
   const db = world();
-  ask(db, 'T', { text: 'Which look?', suggestion: 'A', evidence: ['e'], attachments: [{ hash: 'h1', name: 'a.png', type: 'image/png' }, { hash: 'h2', name: 'all.png', type: 'image/png', title: 'Both looks' }, { hash: 'h3', name: 'r.md', type: 'text/markdown' }],
+  ask(db, 'T', { need: { kind: 'ticket' }, text: 'Which look?', suggestion: 'A', evidence: ['e'], attachments: [{ hash: 'h1', name: 'a.png', type: 'image/png' }, { hash: 'h2', name: 'all.png', type: 'image/png', title: 'Both looks' }, { hash: 'h3', name: 'r.md', type: 'text/markdown' }],
     choices: [{ label: 'A', image: 'a.png' }, { label: 'B', image: pic('B') }] });
   answer(db, 'T', { round: 1, text: WORDS });
   ask(db, 'T', follow());
@@ -106,7 +106,7 @@ test('every kind of question the engine raises carries the pictures', () => {
     const db = world();
     pictured(db);
     answer(db, 'T', { round: 1, text: WORDS });
-    ask(db, 'T', { quoted: true, suggestion: q.choices[0], evidence: ['e'], ...q, choices: q.choices.map(label => ({ label, description: `${label} is done.` })) });
+    ask(db, 'T', { need: { kind: 'ticket' }, quoted: true, suggestion: q.choices[0], evidence: ['e'], ...q, choices: q.choices.map(label => ({ label, description: `${label} is done.` })) });
     assert.equal(db.openQuestion('T').round, 2, kind);
     assert.deepEqual(carried(db)?.pictures, SHOWN, kind);
   }
