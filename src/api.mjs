@@ -344,7 +344,41 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       return { ...l, nextCheck, typedProof: { ...typedProof, checkIns: typedProof.checkIns.slice(-CARD_CHECK_INS) } };
     })]));
   };
-  const placedAll = () => { const ctx = placeCtx(); return (ctx.list ??= placed(ctx.all, { ...ctx, lines: listLines(ctx.all) })); };
+  // A done or stopped ticket keeps its worked-out row (its lines with their proofs, its reason, its filings) until its own record, its
+  // lines, its entries, a run of it or its steps change, or KEEP_MS passes (the catch-up: a look at the whole board again, so nothing
+  // that moved without a write here, such as a clock, stays old). The open tickets are worked out each time: their order and their
+  // waits depend on each other. A row whose other facts (lane, order, holders) are as they were is the same object, so the list's
+  // readers (heldRows) pass it without writing it to JSON again.
+  const KEEP_MS = 40_000;
+  let rowKeep = null; // { change, at, L, paused, rows: Map id -> { sig, row } }
+  const touchedSince = change => {
+    const out = new Set(), runs = new Map(db.raw.prepare('SELECT id, ticket FROM runs').all().map(r => [r.id, r.ticket]));
+    for (const [table, key] of [['tickets', 'id'], ['entries', 'ticket'], ['runs', 'ticket'], ['lines', 'outcome'], ['outcomes', 'id']]) for (const r of db.changesAfter(table, change)) out.add(r[key]);
+    for (const r of db.changesAfter('steps', change)) out.add(runs.get(r.run));
+    return out;
+  };
+  const CLOSED = new Set(['done', 'stopped']);
+  const placedAll = () => {
+    const ctx = placeCtx();
+    if (ctx.list) return ctx.list;
+    const at = Date.now(), change = db.meta('change'), paused = isPaused();
+    const keep = rowKeep && rowKeep.L === L && rowKeep.paused === paused && at - rowKeep.at < KEEP_MS ? rowKeep : null;
+    const touched = keep ? touchedSince(keep.change) : null, rows = new Map();
+    const open = ctx.all.filter(t => !(keep && CLOSED.has(t.stage) && !ctx.now.get(t.id) && !touched.has(t.id) && keep.rows.has(t.id)));
+    const worked = new Map(placed(open, { ...ctx, lines: listLines(open) }).map(r => [r.id, r]));
+    ctx.list = ctx.all.map(t => {
+      let row = worked.get(t.id);
+      if (!row) {
+        const was = keep.rows.get(t.id), fresh = placedCheap(t, ctx), sig = JSON.stringify(fresh), wasSig = was.sig ?? JSON.stringify(cheapOf(was.row));
+        if (sig === wasSig) row = was.row;
+        else { const { order: _o, holdsWork: _h, ...rest } = was.row; row = { ...rest, ...fresh }; }
+        rows.set(t.id, { sig, row });
+      } else if (CLOSED.has(t.stage) && !ctx.now.get(t.id)) rows.set(t.id, { sig: null, row });
+      return row;
+    });
+    rowKeep = { change, at: keep ? keep.at : at, L, paused, rows };
+    return ctx.list;
+  };
   // A page of the list as sent, kept with the memo: the pages and the windows that read the board after one change send the same
   // bytes, so the list is written to JSON once per change and page, not once per read (live 2026-12-20: three app pages each read
   // the whole board, seven pages of 500, after each agent step).
@@ -367,6 +401,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     if (!t.signed) return false;
     const inside = new Set(under(t.id));
     return ![...inside].some(id => (db.ticket(id)?.blockers ?? []).some(b => !inside.has(b) && db.ticket(b) && B.place.get(outcomeKey(db.ticket(b)))?.done === false));
+  };
+  // The facts of a row that other tickets move (its holders, its lane and its place in line): worked out again for a kept row.
+  const cheapOf = r => ({ heldBy: r.heldBy, lane: r.lane, ...('order' in r ? { order: r.order, holdsWork: r.holdsWork } : {}) });
+  const placedCheap = (t, { B, isHead, byId }) => {
+    const p = B.place.get(outcomeKey(t));
+    return { heldBy: holdersOf(db, t, B, byId), lane: p?.lane ?? null, ...(p && isHead(t) ? { order: p.pos, holdsWork: holdsWork(t, B) } : {}) };
   };
   const placed = (tickets, { B, isHead, why, now, filed, stops, lines = null, byId = null } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));

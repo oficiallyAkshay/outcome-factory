@@ -519,6 +519,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     unheldFixes(db);
   } catch (e) { try { db.close(); } catch {} throw e; }
   let ticketsCache = null, tracker;
+  const ticketsTop = db.prepare('SELECT max(change) top, count(*) n FROM tickets'), ticketsAfter = db.prepare('SELECT * FROM tickets WHERE change > ?');
   const deepFreeze = t => { for (const v of Object.values(t)) if (v && typeof v === 'object') Object.freeze(v); return Object.freeze(t); };
   const thaw = t => { if (!t) return t; const c = Object.assign(Object.create(null), t); for (const k in c) if (Array.isArray(c[k])) c[k] = [...c[k]]; return c; }; // a caller's own copy of a shared row
   // The board view when it is current: built for this ticket stamp. A lookup never builds it alone, as one row costs less than every row.
@@ -786,7 +787,18 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // parsing every row each time kept the engine at a full core (live, 2026-12-19). The rows are frozen, as callers share them.
     tickets: () => {
       const k = stampOf('tickets');
-      if (ticketsCache?.k !== k) ticketsCache = { k, list: Object.freeze(st('SELECT * FROM tickets ORDER BY rank DESC, id').all().map(r => deepFreeze(row(r)))) };
+      if (ticketsCache?.k !== k) {
+        // The rows a write changed are read again and the rest are kept as they are (the same frozen objects), not every row of the
+        // board. A row count that does not match the merge (a delete fires no change trigger) reads the whole list.
+        const was = ticketsCache, { top, n } = ticketsTop.get();
+        let list = null;
+        if (was?.top != null) {
+          const byId = new Map(was.list.map(t => [t.id, t]));
+          for (const r of ticketsAfter.all(was.top)) byId.set(r.id, deepFreeze(row(r)));
+          if (byId.size === n) list = Object.freeze([...byId.values()].sort((a, b) => (b.rank ?? -Infinity) - (a.rank ?? -Infinity) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
+        }
+        ticketsCache = { k, top, list: list ?? Object.freeze(st('SELECT * FROM tickets ORDER BY rank DESC, id').all().map(r => deepFreeze(row(r)))) };
+      }
       return ticketsCache.list;
     },
     // The tick's view of the board, one per board change: every ticket by id and each ticket's children, in list order. Shared and frozen.
