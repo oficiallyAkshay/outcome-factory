@@ -12,7 +12,7 @@ import { isStopFault } from './error-kind.mjs';
 export const SKIPPED = Symbol('refused call skipped');
 export const START_ID = `${process.pid}-${Date.now().toString(36)}`;
 const STORE = 'refusal:', REFUSED = 'refused:';
-export const refusedKey = (name, target) => `engine:${REFUSED}${name}:${target}`;
+export const refusedKey = (name, target) => `engine:refused:${name}:${target}`;
 const digest = parts => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24);
 const inflight = new Map(); // name:target -> the call in hand: two passes at once make one call
 
