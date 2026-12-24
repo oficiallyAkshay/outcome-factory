@@ -7,6 +7,7 @@ import { OPEN_RUN, stageFacts, stageOf, holdsNoWork } from './stage.mjs';
 import { choiceFaults, engineAct } from './choice-rules.mjs';
 import { time } from './until.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
+import { pageUrl } from './pages.mjs';
 import { holdsOf } from './holds.mjs';
 import { streamOf } from './lanes.mjs';
 import { oldConflict, REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
@@ -306,7 +307,12 @@ async function answerToTracker(db, owed, tracker) {
   }
 }
 
-function questionText(ticket, round, { text, body = null, choices = [], suggestion = null, evidence = null, attachments = [], commands = null, class: cls }, base = '', holds = []) {
+// The engine's port when its address is its own machine's (the page opens there, with no token); null when the engine has no such address.
+function pagePort(base) {
+  try { const u = new URL(base); return /^(127\.0\.0\.1|localhost|\[::1\])$/.test(u.hostname) ? u.port : null; } catch { return null; }
+}
+
+function questionText(ticket, round, { page = null, text, body = null, choices = [], suggestion = null, evidence = null, attachments = [], commands = null, class: cls }, base = '', holds = []) {
   return [`Question ${round} on ${ticket}: ${text}`, body ?? '',
     holds.length > 1 ? `Holds: ${holds.join(', ')}` : '',
     choices.length ? `Choices: ${choices.map(c => (c.description ? `${c.label} (${c.description})` : c.label)).join(' / ')}` : '',
@@ -314,6 +320,7 @@ function questionText(ticket, round, { text, body = null, choices = [], suggesti
     cls ? `Class: ${cls}` : '',
     suggestion ? `Suggested: ${suggestion}` : '',
     ...[evidence ?? []].flat().map(e => `Evidence: ${e}`),
+    page?.id && pagePort(base) !== null ? `Page: ${pageUrl(page, pagePort(base))}` : '',
     ...attachments.map(a => `${a.name ?? 'Attachment'}: ${documentUrl(a, base)}`),
     'Answer in the app.'].filter(Boolean).join('\n');
 }
