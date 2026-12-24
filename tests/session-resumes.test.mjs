@@ -27,6 +27,7 @@ function rig(extra = {}) {
     calls.push({ args, input: o.input });
     const step = plan.shift() ?? 'answer';
     if (step === 'no-start') return noStart;
+    if (step === 'abort') throw Object.assign(new Error('claude was stopped'), { aborted: true });
     if (step === 'plain-fail') throw new Error('claude exited 1: no such session');
     o.onStdout?.(init(step === 'answer' ? 'S-new' : step));
     if (step === 'answer') return extra.preset === 'codex' ? 'RESULT: {"status":"done","result":"x"}' : sample;
@@ -161,4 +162,27 @@ test('a start whose rebase rewrote the saved commits and dropped one main alread
   const wt = { open: async () => '/x', resumed: () => ({ head: 'n3', rewritten: { from: ['c1', 'c2', 'c3'], to: ['n1', 'n3'] }, brought: [], conflicts: [] }), ancestor: async () => false };
   const out = await resumeStart({ db: r.db, wt, run: 'r2', ticket, saved, copy: () => {} });
   assert.equal(out.entry.body.holds, true);
+});
+
+test('a start stopped before the cut session began records why, so an engine shutdown at the start is not cold', async () => {
+  const r = rig();
+  r.plan.push('S-1');
+  await assert.rejects(r.go('r1'), /killed/);
+  r.saved('r1');
+  r.plan.push('abort');
+  await assert.rejects(r.go('r2'), /stopped/);
+  const e = r.db.entries('T-1', 'resumed').at(-1).body;
+  assert.match(e.why, /stopped before the session began/);
+  assert.equal(savedStarts(r.db)[0].how, 'handover');
+});
+
+test('a start after several saved stops, the first with no head, names each of them in a resumed record', async () => {
+  const r = rig();
+  r.db.startRun({ id: 'r3', ticket: 'T-1', job: 'build' });
+  r.saved('r1');
+  r.saved('r2');
+  await r.go('r3');
+  const named = r.db.entries('T-1', 'resumed').map(e => e.body.saved).sort();
+  assert.deepEqual(named, ['saved:r1:1', 'saved:r2:1']);
+  assert.ok(savedStarts(r.db).every(x => x.how !== 'cold'));
 });

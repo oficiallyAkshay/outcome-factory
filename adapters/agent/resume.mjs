@@ -125,8 +125,19 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
   if (db && !again) {
     entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${before.length + 1}`, body };
     db.addEntry(entry);
+    nameOlder(db, ticket, run, saved, handover);
   }
   return { path, handover: again ? null : handover, entry: entry ?? { body }, restored };
+}
+
+// Every earlier saved stop of the ticket that no start names is named by this start too, so a stop saved after a newer one (or while a
+// start was under way) never reads as a start with no resumed record (src/stops-cold.mjs).
+function nameOlder(db, ticket, run, saved, handover) {
+  const all = db.entries(ticket.id, 'resumed');
+  for (const e of db.entries(ticket.id, 'saved')) {
+    if (e.key === saved.key || e.body.run === run || all.some(r => r.body.saved === e.key)) continue;
+    db.addEntry({ ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${db.entries(ticket.id, 'resumed').filter(x => x.body.run === run).length + 1}`, body: { run, saved: e.key, start: null, handover, how: 'handover', holds: true, why: 'a later saved stop of the ticket carries this work on', notes: notesHow(saved) } });
+  }
 }
 
 // A run with no repository: its kept files come back into its own folder, and one entry is written.
@@ -139,6 +150,7 @@ export async function resumeFolder({ db, run, ticket, folder, saved = newestSave
   if (before.some(e => e.body.saved === saved.key)) return { handover: null, entry: null, restored };
   const entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${before.length + 1}`, body };
   db.addEntry(entry);
+  nameOlder(db, ticket, run, saved, handover);
   return { handover, entry, restored };
 }
 
