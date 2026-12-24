@@ -177,6 +177,10 @@ export function spent(db, outcome, l) {
   return !!t?.event && silent(db, outcome, l, t.event);
 }
 
+// A line whose last ticket was done after its last check, with no ticket holding it: it is read at once, so the one good reading the
+// close gate wants never waits for the proof's own clock (owner, 2026-12-24). That reading counts but files nothing (an extra one).
+const afterMerge = (l, last, lock) => last != null && l.mark?.merged != null && l.mark.merged > last && !lock.holding;
+
 const firstDue = (t, unlock, last, now) => !!t.event && t.event !== 'proof-met' && last == null && unlock + FIRST_AFTER <= now;
 
 // When line `l` of `outcome` is checked next, by the scheduler's own rule (scheduleProofs): the one answer GET /api/tickets and
@@ -212,6 +216,7 @@ export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now
   const unlock = num(db.kv(UNLOCK + lid(outcome, l))) ?? now, last = num(db.kv(LAST + lid(outcome, l)));
   const ev = t.event ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : {};
   if (!lock.open && recheckDue(db, outcome, l)) return { kind: 'due', at: now, ...ev };
+  if (afterMerge(l, last, lock)) return { kind: 'due', at: now, ...ev };
   if (t.clock) { const at = clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last); return { kind: at <= now ? 'due' : 'clock', at }; }
   if (heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, last ?? -Infinity, l) || db.kv(HELD + lid(outcome, l)) !== null || (last != null && last < unlock) || firstDue(t, unlock, last, now)) return { kind: 'due', at: now, ...ev };
   if (last != null && spent(db, outcome, l)) { const at = last + DAY; return { kind: at <= now ? 'due' : 'daily', at, ...ev }; }
@@ -223,9 +228,10 @@ export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now
 export function listReads(db, tickets, lines) {
   const byId = new Map(tickets.map(t => [t.id, t])), kids = new Map();
   for (const t of tickets) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
-  const PREFIXES = ['proofsched:', 'proofwhy:'];
+  const PREFIXES = ['proofsched:', 'proofwhy:', 'proofunread:open:'];
   let kv, checkIns, events, released, runs, from;
-  const kvOf = name => (kv ??= new Map(PREFIXES.flatMap(x => [...db.kvPrefixed(x)]))).get(name) ?? null;
+  const kvAll = () => (kv ??= new Map(PREFIXES.flatMap(x => [...db.kvPrefixed(x)])));
+  const kvOf = name => kvAll().get(name) ?? null;
   // The earliest last check of an event proof: no event before it can wake one (-Infinity when one was never checked).
   const floor = () => (from ??= Math.min(...[...lines].flatMap(([o, ls]) => ls.filter(l => triggerOf(l)?.event).map(l => num(kvOf(LAST + lid(o, l))) ?? -Infinity))));
   const proofIds = () => [...lines].filter(([, ls]) => ls.some(l => l.proof)).flatMap(([o]) => [o, ...(kids.get(o) ?? []).map(c => c.id)]);
@@ -234,6 +240,8 @@ export function listReads(db, tickets, lines) {
     ticket: id => byId.get(id) ?? null,
     children: id => kids.get(id) ?? [],
     kv: name => (PREFIXES.some(x => name.startsWith(x)) ? kvOf(name) : db.kv(name)),
+    // The filing records of the proof's own fixes (src/proof-look.mjs ownFixes), from the one read of the whole board.
+    kvPrefixed: prefix => new Map([...kvAll()].filter(([k]) => k.startsWith(prefix))),
     checkIns: (outcome, line, opts) => { const l = lines.get(outcome)?.find(x => x.line === line); return l ? (checkIns ??= db.allCheckIns())(outcome, l, opts) : []; },
     eventsOf: (ids, since = -Infinity) => {
       if (!ids) return (released ??= db.eventsOf(null, floor())).filter(e => e.at > since);
@@ -272,7 +280,7 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
       if (db.kv(HELD + lid(outcome, l)) !== null) { if (!paused(db.ticket(outcome))) due.push(l); continue; }
       // A proof whose why step filed a build ticket under its line is checked again as soon as that ticket is done (src/proof-why.mjs).
       // Its "check again at once" waits for the unlock: a reading while locked never clears it.
-      if ((!lock.open && recheckDue(db, outcome, l)) || (t.clock ? clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last) <= now
+      if ((!lock.open && recheckDue(db, outcome, l)) || afterMerge(l, last, lock) || (t.clock ? clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last) <= now
         : heard(db, outcome, ids, t, last ?? -Infinity, l) || firstDue(t, unlock, last, now) || (last != null && (last < unlock || (last + DAY <= now && spent(db, outcome, l)))))) due.push(l);
     }
     if (!due.length || db.kv(PENDING + outcome) !== null) continue;
