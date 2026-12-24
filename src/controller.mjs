@@ -154,8 +154,10 @@ export function createController(db, cfg) {
       slowOpen.set(name, p); p.catch(() => {});
     }
     if (passes > 1) return p;
+    // One budget for the whole first pass, counted from the start: 50 reads of 1 s each must not add up to 50 s.
+    const left = Math.max(0, FIRST_PASS_MS - (Date.now() - startedAt));
     let timer;
-    return Promise.race([p, new Promise(ok => { timer = setTimeout(ok, FIRST_PASS_MS); timer.unref?.(); })]).finally(() => clearTimeout(timer));
+    return Promise.race([p, new Promise(ok => { timer = setTimeout(ok, left); timer.unref?.(); })]).finally(() => clearTimeout(timer));
   };
   const sayFirst = what => {
     if (firstLogged) return; firstLogged = true;
@@ -860,7 +862,7 @@ export function createController(db, cfg) {
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
     for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await slow(`look ${h.slug}`, () => look(h, true)); }
     // Once an hour: the writes GitHub shows against the turns the limiter gave (src/write-audit.mjs).
-    try { await auditWrites({ db, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix }); } catch (e) { log(`write audit: ${e.message ?? e}`); }
+    try { await slow('write-audit', () => auditWrites({ db, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix })); } catch (e) { log(`write audit: ${e.message ?? e}`); }
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();
     holdAdopted();
