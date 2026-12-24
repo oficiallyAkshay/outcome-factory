@@ -249,3 +249,20 @@ test('a cleared cause the rule drops is cleared with its reason recorded, and a 
   noteClears(db, []);
   assert.equal(db.kv(`${CLEARED}K`), null, 'a held ticket is given no new entry');
 });
+
+test('a run the engine withdrew gets rule f only from a person\'s line after it ended, never from stage, proof or status lines', async () => {
+  const { db, ctl } = factory();
+  put(db, 'Q');
+  await ctl.tick();
+  const first = open1(db);
+  withdraw(db, first, 'waits', ['Z']);
+  db.addEntry({ ticket: 'Q', kind: 'stage', key: 'stage:Q:1', body: { stage: 'ready' } });
+  db.addEntry({ ticket: 'Q', kind: 'proof', key: 'proof:Q:1', body: { text: 'engine proof' } });
+  db.addEntry({ ticket: 'Q', kind: 'note', key: 'status:Q:1', body: { text: 'engine status' } });
+  db.addEntry({ ticket: 'Q', kind: 'answer', round: 1, key: 'a:Q:1', body: { choice: 'x', note: 'engine decided it' } });
+  for (let i = 0; i < 4; i++) await ctl.tick();
+  assert.equal(db.runsOf('Q').length, 1, 'no new start');
+  assert.notEqual(restartCheck(db, db.ticket('Q'), {}).rule, 'f');
+  db.addEntry({ ticket: 'Q', kind: 'note', key: 'n:Q:1', body: { text: 'typed after the end' } });
+  assert.equal(restartCheck(db, db.ticket('Q'), {}).rule, 'f');
+});
