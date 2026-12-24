@@ -208,3 +208,10 @@ test('a ci-check names the workflow by its file: a bare name gets .yml', async (
   await READERS['ci-check']({ repo: 'o/a', workflow: 'canary', branch: 'main' }, { gh: async p => { path = p; return '{}'; } });
   assert.match(path, /actions\/workflows\/canary\.yml\/runs\?branch=main/);
 });
+
+test('a command the engine copy does not know at all is option-unreleased, also when only the end of its usage text is kept', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error('/bin/sh exited 1: d|--unread-repeats | proof canary --use <repo> | lanes | lane <id> <live|off> |\nunknown command: instructions'), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'outcome-factory instructions check' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.code, 'option-unreleased');
+});

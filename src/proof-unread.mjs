@@ -13,7 +13,7 @@ export const UNREAD_FIX_AFTER = 2;
 // The reason codes of the causes in the machine and its checkouts, not in a repository.
 export const MACHINE_CODES = new Set(['other-machine', 'checkout-dirty', 'checkout-behind', 'script-missing', 'option-unreleased']);
 const unreadOf = c => c.unread === true || typeof c.unread === 'string';
-const OPTION_REFUSED = /ERR_PARSE_ARGS_UNKNOWN_OPTION|Unknown option '--|place it at the end of the command after '--'|at parseArgs \(node:/;
+const OPTION_REFUSED = /ERR_PARSE_ARGS_UNKNOWN_OPTION|Unknown option '--|place it at the end of the command after '--'|at parseArgs \(node:|unknown command: /;
 export const causeOf = c => c.code ?? (OPTION_REFUSED.test(String(c.reason ?? c.unread)) ? 'option-unreleased' : faultOf(c.reason ?? c.unread));
 const readOf = ins => ins.filter(c => typeof c.skipped !== 'string' && !c.manual);
 
