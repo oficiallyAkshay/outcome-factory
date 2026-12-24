@@ -6,7 +6,7 @@ import { open } from '../src/db.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { builtins } from '../src/steps.mjs';
 import { screened } from '../src/engine.mjs';
-import { opReader, guardedReader, secretEnv, secretFaults, mask, forget, MASK, TOKEN_VAR, grantOf, grantedEnv } from '../src/secrets.mjs';
+import { opReader, guardedReader, secretEnv, secretFaults, mask, forget, MASK, TOKEN_VAR, grantOf, grantedEnv, forgetLimit, onLimit, limitHeld, readCounts } from '../src/secrets.mjs';
 import { remoteCall } from '../adapters/agent/remote.mjs';
 import { EventEmitter } from 'node:events';
 
@@ -132,4 +132,36 @@ test('the value is in no prompt, log, board row or commit, and the missing item 
   assert.match(e.question.text, /"Absent"/);
   assert.equal(e.question.class, 'accounts');
   assert.ok(e.question.text.length <= 120);
+});
+
+test('after a refusal for the read limit, ten more reads make no call to 1Password and one alarm shows it', async () => {
+  forgetLimit();
+  const alarms = [], calls = [];
+  onLimit(a => alarms.push(a));
+  let t = 1_000_000;
+  const run = async (cmd, args) => { calls.push(args[2]); throw new Error('[ERROR] Too many requests. Your client has been rate-limited. Try again in  seconds.'); };
+  const read = opReader({ env: { [TOKEN_VAR]: 'made-up-service-token-1' }, run, now: () => t });
+  const ref = { vault: 'Shared', item: 'Railway token', field: 'credential' };
+  await assert.rejects(read(ref), e => e.limited && e.retryAt > t);
+  for (let i = 0; i < 10; i++) await assert.rejects(read(ref), e => e.limited && e.retryAt > t);
+  assert.equal(calls.length, 1);
+  assert.equal(alarms.length, 1);
+  assert.match(alarms[0].text, /is tried before 1970-01-01T01:16:40/);
+  assert.ok(limitHeld(t));
+  t += 2 * 3600_000; // after the end, one read is tried again
+  await assert.rejects(read(ref), e => e.limited);
+  assert.equal(calls.length, 2);
+  onLimit(null); forgetLimit();
+});
+
+test('the count of reads names the reader and the item, never a value', async () => {
+  forgetLimit();
+  const run = async () => 'made-up-secret-value-9';
+  const a = opReader({ env: { [TOKEN_VAR]: 'made-up-service-token-1' }, run, by: 'step-grants' });
+  const b = opReader({ env: { [TOKEN_VAR]: 'made-up-service-token-1' }, run, by: 'railway-token' });
+  await a(ITEM); await a(ITEM); await b({ vault: 'Shared', item: 'Railway token', field: 'credential' });
+  const counts = readCounts();
+  assert.deepEqual(counts, { 'step-grants | Shared / Analytics (US, project 1)': 2, 'railway-token | Shared / Railway token': 1 });
+  assert.ok(!JSON.stringify(counts).includes('made-up-secret-value-9'));
+  forgetLimit();
 });
