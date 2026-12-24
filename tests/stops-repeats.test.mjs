@@ -6,7 +6,9 @@ import { unrecorded, unbacked, loops, overdue, repeats } from '../src/stops.mjs'
 import { CLEARED, recordStop } from '../src/restart-gate.mjs';
 
 const DAY = 24 * 3600_000;
-const make = () => { const db = open(':memory:'); db.upsertTicket({ id: 'W', source: 'local', title: 'W', job: 'build', intent: 'open', blockers: [] }); return db; };
+// Every read of the clock moves it on 1 ms, so two steps never share a time and the order the test names is the order stored.
+const ticking = () => { let t = Date.now(); return () => ++t; };
+const make = () => { const db = open(':memory:', { now: ticking() }); db.upsertTicket({ id: 'W', source: 'local', title: 'W', job: 'build', intent: 'open', blockers: [] }); return db; };
 const run = (db, id, { allowed, end = ['cancelled', { reason: 'withdrawn', by: 'waits' }], job = 'build', ticket = 'W', on } = {}) => {
   db.startRun({ id, ticket, job, allowed });
   if (on) recordStop(db, { id, ticket }, 'waits', on); // the stop is written before the move, as the runner does; the move then adds none
