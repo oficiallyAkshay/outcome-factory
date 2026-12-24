@@ -46,7 +46,7 @@ import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format, bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
-import { update, updateHours, notesFeed, notePicture, linkCommand, commandDir, VERSION } from '../src/update.mjs';
+import { update, updateHours, pace, MIN_GAP_MS, notesFeed, notePicture, linkCommand, commandDir, VERSION } from '../src/update.mjs';
 import { running, lock, claim, release, newToken, isStopping, markStopping } from '../src/claim.mjs';
 import { learn } from '../src/lessons.mjs';
 import { reportsMissing } from '../src/report.mjs';
@@ -465,10 +465,14 @@ const commands = {
     const auto = () => autoSwitch ?? b.cfg.update.auto !== false;
     const restartOnce = version => { if (restarting) return; restarting = true; return restart(version); };
     let updating = null; // one update at a time: the timer and the app's button share it
-    const runUpdate = () => (updating ??= work.track('update', () => update({ db: b.cfg.db, bin: managed ? commandDir() : null }))().finally(() => { updating = null; }));
+    // The timed check holds a release that comes soon after the last update (src/update.mjs pace); the app's button and POST /api/update never wait.
+    const urgentHold = () => { try { return b.db.alarms().some(a => /^(engine:(stuck|outage|stalled|tick)|stuck:)/.test(a.key)); } catch { return false; } };
+    const hold = rel => pace({ lastAt: Number(b.db.kv('update:last') ?? NaN) || null, urgent: !!rel.urgent || urgentHold(), minGapMs: (b.cfg.update?.minMinutes ?? MIN_GAP_MS / 60_000) * 60_000 });
+    const runUpdate = (o = {}) => (updating ??= work.track('update', () => update({ db: b.cfg.db, bin: managed ? commandDir() : null, ...o }))().finally(() => { updating = null; }));
     // The app's "install now": runs even when auto is off. The answer goes out before the restart.
     const updateNow = async () => {
       const r = await runUpdate();
+      if (r.state === 'installed') b.db.kv('update:last', String(Date.now()));
       if (r.state === 'installed') setTimeout(() => restartOnce(r.version), 200);
       return r;
     };
@@ -490,7 +494,7 @@ const commands = {
       exit: code => process.exit(code) });
     const check = serial(e => console.error(e.message))(async () => { // its own chain: a slow update fetch never holds the tick
       if (!auto()) return;
-      const t = Date.now(), r = await guarded(b.db, { name: 'update', target: 'engine', settings: b.cfg.update ?? null, named: false }, async () => { const x = await runUpdate(); if (x.state === 'failed' && x.status) { const e = Object.assign(new Error(x.error), { status: x.status, limited: x.limited }); if (isStopFault(e)) throw e; } return x; }); // a refused check is made once (src/refused-call.mjs)
+      const t = Date.now(), r = await guarded(b.db, { name: 'update', target: 'engine', settings: b.cfg.update ?? null, named: false }, async () => { const x = await runUpdate({ hold }); if (x.state === 'installed') b.db.kv('update:last', String(Date.now())); if (x.state === 'failed' && x.status) { const e = Object.assign(new Error(x.error), { status: x.status, limited: x.limited }); if (isStopFault(e)) throw e; } return x; }); // a refused check is made once (src/refused-call.mjs)
       if (r === SKIPPED) return;
       if (r.state === 'installed') console.log(new Date().toISOString(), `update ${r.version} installed and checked in ${Date.now() - t} ms`);
       if (r.state === 'failed') fault(b.db, 'update', r.error); else healed(b.db, 'update'); // a failed check or install is an engine alarm until a good one
