@@ -14,3 +14,15 @@ test('a failure alarms only at the third in a row, and a success starts the coun
   faultSoon(db, 'streak-test', new Error('x'));
   assert.deepEqual([...db.a], ['engine:streak-test']);
 });
+
+test('a fault raised again with the same text at each start leaves the standing alarm and its count alone', async () => {
+  const { faultChanged } = await import('../src/engine-alarm.mjs');
+  const rows = [], db = { alarms: () => rows, alarm: ({ key, text }) => { const r = rows.find(x => x.key === key); r ? (r.text = text, r.count++) : rows.push({ key, text, count: 1 }); } };
+  for (let i = 0; i < 5; i++) faultChanged(db, 'instructions-edited', 'index/build.md was edited');
+  assert.equal(rows[0].count, 1, 'five starts raise it once');
+  faultChanged(db, 'instructions-edited', 'index/build.md was edited, more lines');
+  assert.equal(rows[0].count, 2, 'a different text raises it again');
+  rows.length = 0; // cleared by the owner: the next start raises it again
+  faultChanged(db, 'instructions-edited', 'index/build.md was edited, more lines');
+  assert.equal(rows.length, 1);
+});
