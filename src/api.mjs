@@ -52,6 +52,7 @@ import { setCounts, putSlots, rowsOf, inForce } from './slot-counts.mjs';
 import { callerOf, noteRunnerChange, runnerChanges, SESSION_REFUSAL } from './caller.mjs';
 import { fileFiling, planTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
+import { createPreviews } from './preview.mjs';
 import { heldRows } from './held-rows.mjs';
 import { holdsOf } from './holds.mjs';
 import { writeStatus } from './status-write.mjs';
@@ -239,6 +240,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     try { v = JSON.parse(raw); } catch { throw httpError(400, 'body is not JSON'); }
     if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
     return v;
+  };
+  // A preview of a site at a question's commit (src/preview.mjs): its command comes from the repository settings only.
+  const previews = createPreviews({ repos, ticketRepo: id => db.ticket(id)?.repo ?? null, answered: (t, r) => db.entries(t, 'answer').some(e => e.round === r), hot: async () => (await machine.read().catch(() => ({}))).thermal?.state === 'hot', log });
+  const previewOf = params => {
+    if (!db.ticket(params.ticket)) throw httpError(404, 'no ticket');
+    const round = Number(params.round), q = db.entries(params.ticket, 'question').find(e => e.round === round)?.body;
+    if (!q) throw httpError(404, 'no question in that round');
+    return { round, commit: q.preview?.commit };
   };
   const labelOf = labeler(db); // a step's runbook label
   const record = id => { const r = db.runRecord(id); return r && { ...r, steps: r.steps.map(x => ({ ...x, label: labelOf(x.run, x.id) })) }; };
@@ -724,6 +733,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
       json(res, 200, { title: q.page.title, entry: q.page.entry, files: q.page.count, bytes: q.page.bytes, url: `http://${q.page.id}.page.localhost${port ? `:${port}` : ''}/${q.page.entry.split('/').map(encodeURIComponent).join('/')}` });
     } },
+    // A preview of the question's site at its commit. POST starts it (a second start gives the running one), GET reads its state
+    // (starting, ready with its address, failed with the last lines of its output), DELETE stops it and removes its worktree.
+    { method: 'POST', path: '/api/questions/:ticket/:round/preview', handler: async ({ params, res }) => { const { round, commit } = previewOf(params); json(res, 200, await previews.start(params.ticket, round, commit)); } },
+    { method: 'GET', path: '/api/questions/:ticket/:round/preview', handler: ({ params, res }) => { const { round } = previewOf(params); json(res, 200, previews.read(params.ticket, round)); } },
+    { method: 'DELETE', path: '/api/questions/:ticket/:round/preview', handler: ({ params, res }) => { const { round } = previewOf(params); json(res, 200, previews.stop(params.ticket, round)); } },
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 200);
       const { rows, total } = db.page('runs', { limit, offset });
@@ -1331,6 +1345,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   server.configure = next => { L = layoutOf(next.lanes ?? [], next.machineSlots ?? next.slots, next.pools ?? []); order = next.laneOrder ?? []; machine.configure(next.meters, next.guard); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
-  server.close = cb => { watcher.close(); return close(cb); };
+  server.close = cb => { watcher.close(); previews.stopAll(); return close(cb); };
   return server;
 }

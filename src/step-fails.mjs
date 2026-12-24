@@ -70,6 +70,20 @@ export function clearStuckAlarms(db) {
   }
 }
 
+// A step held for a look-again that named no thing, or a time already past, failed on a shape the engine now accepts (it sets the look
+// itself). Its hold ran up to a day and kept the alarm. The hold ends now, so the step runs again under the current code.
+const OLD_LOOK_SHAPE = /waits to look again and names no typed thing it watches: (?:it names no thing|the time to wait for has already passed)/;
+export function releaseOldLookHolds(db) {
+  let n = 0;
+  for (const r of db.runsIn('waiting')) {
+    const held = db.waitingStep(r.id), u = held?.output?.until;
+    if (!held || u?.kind !== 'time' || u.at <= db.now() || !OLD_LOOK_SHAPE.test(String(held.output?.failure?.error ?? ''))) continue;
+    db.setStep(r.id, held.id, 'waiting', { ...held.output, until: { ...u, at: db.now() } });
+    n++;
+  }
+  return n;
+}
+
 // A merge-stuck alarm belongs to a ticket whose pull request waits. When the ticket ends (Done, closed or cancelled, by any path,
 // not only the merge wait seeing the merge), the alarm is out of date and goes by itself.
 export function clearEndedMergeAlarms(db) {
