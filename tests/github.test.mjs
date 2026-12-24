@@ -1115,3 +1115,10 @@ test('with main red, a waiting pull request that is behind gets no update push, 
   assert.equal(await w(green), false);
   assert.deepEqual(seen, [9, 9], 'main not red: updated as before');
 });
+
+test('a required check with no entry at the head is named as missing, and a present one is not', async () => {
+  const pr = (rollup, requiredCheck) => gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck }).g.pr(3);
+  const lint = { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' };
+  assert.deepEqual((await pr([lint], 'gate')).checks.missing, ['gate']);
+  assert.equal('missing' in (await pr([lint, { ...lint, name: 'gate' }], 'gate')).checks, false);
+});
