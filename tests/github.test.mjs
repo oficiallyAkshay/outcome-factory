@@ -1026,6 +1026,8 @@ test('a merge waits for every workflow run of the head, counts a red check that 
     // One fast check passed, the workflow's check has not reported: the merge waits, then goes when it passes, and is refused when it fails.
     const early = at([check('lint', 'SUCCESS')], { workflow_runs: [] }, [], { requiredCheck: 'test' });
     await assert.rejects(early.g.merge(3, { method: 'squash' }), e => e.notGreen && /have not reported/.test(e.message));
+    // The alarm text names the required check that never reported, so the owner sees which workflow to look at.
+    await assert.rejects(at([check('lint', 'SUCCESS')], { workflow_runs: [] }, [], { requiredCheck: 'test' }).g.merge(3, { method: 'squash' }), e => /have not reported yet \(required: test\)/.test(e.message));
     const noRequired = at([check('lint', 'SUCCESS')], { workflow_runs: [] });
     await assert.rejects(noRequired.g.merge(3, { method: 'squash' }), e => e.notGreen && /have not reported/.test(e.message));
     await assert.rejects(at([check('lint', 'SUCCESS')], run('in_progress')).g.merge(3, { method: 'squash' }), e => e.notGreen && /still run/.test(e.message));

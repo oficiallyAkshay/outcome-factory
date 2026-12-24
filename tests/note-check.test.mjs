@@ -1,11 +1,12 @@
 // The note check (scripts/note-check.mjs): a feature's note drawn on the What's new page at 1440, 1000 and 700 px in
 // headless Chrome and held to the release note guide's checks. The five benchmark notes pass; a note with a raster
 // picture, a ringed focus, two accents, 8 px drawing text or a step that marks no control fails, each for its reason.
-import { test, before } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { appActions, asks, benchmarks, chromePath, check, page, render, sourceFaults, WIDTHS } from '../scripts/note-check.mjs';
 import { buildRelease, REWRITES } from '../scripts/release-notes.mjs';
@@ -38,9 +39,11 @@ const NOTES = [
   note('Drag until note', { steps: [{ target: '.oc-card', text: 'Drag a card.', until: '[data-did~="card-move"]' }] }),
   note('Part until note', { steps: [{ target: '.oc-card', text: 'Open any outcome.', until: '.gside' }, { target: '.tbtn.gsign', text: 'Pick Stop sign.', until: 'click' }] }),
 ];
-let faults = [];
-before(async () => { if (!skip) faults = await check(NOTES); });
-const of = title => faults.filter(f => f.startsWith(`${title}: `));
+// The notes are checked on first use, not in a before hook: a browser that never starts fails the tests that read the
+// result, by name, and no test of another file in the shared process.
+let checked;
+const faultsOfAll = () => checked ??= check(NOTES);
+const of = async title => (await faultsOfAll()).filter(f => f.startsWith(`${title}: `));
 
 test('the five benchmark notes pass every check at 1440, 1000 and 700 px', { skip }, async () => {
   assert.equal(benchmarks().length, 5);
@@ -61,40 +64,40 @@ test('every drawn rewrite in scripts/note-rewrites.json passes every check at 14
   assert.deepEqual(await check(drawn, { benchmarks: [] }), []);
 });
 
-test('a clean note passes, so each failure below is for its own reason', { skip }, () => {
-  assert.deepEqual(of('Clean note'), []);
+test('a clean note passes, so each failure below is for its own reason', { skip }, async () => {
+  assert.deepEqual(await of('Clean note'), []);
 });
 
-test('a raster picture fails', { skip }, () => {
-  assert.ok(of('Raster note').some(f => /raster image or a screenshot/.test(f)), faults.join('\n'));
+test('a raster picture fails', { skip }, async () => {
+  assert.ok((await of('Raster note')).some(f => /raster image or a screenshot/.test(f)), (await faultsOfAll()).join('\n'));
   assert.match(sourceFaults(PNG.toString('latin1'))[0], /no drawn svg/, 'a PNG named .svg fails');
 });
 
-test('a ring round the focus fails', { skip }, () => {
-  assert.deepEqual(of('Ringed note'), ['Ringed note: the picture has an outline, ring or lit box round its focus: draw the focus in the accent colour instead']);
+test('a ring round the focus fails', { skip }, async () => {
+  assert.deepEqual(await of('Ringed note'), ['Ringed note: the picture has an outline, ring or lit box round its focus: draw the focus in the accent colour instead']);
 });
 
-test('two accent colours fail', { skip }, () => {
-  assert.deepEqual(of('Two accents note'), ["Two accents note: the picture uses 2 accent colours: keep one (amber), with the app's greys and status colours"]);
+test('two accent colours fail', { skip }, async () => {
+  assert.deepEqual(await of('Two accents note'), ["Two accents note: the picture uses 2 accent colours: keep one (amber), with the app's greys and status colours"]);
 });
 
-test('8 px drawing text fails at the smallest card', { skip }, () => {
-  const small = of('Small text note');
+test('8 px drawing text fails at the smallest card', { skip }, async () => {
+  const small = await of('Small text note');
   assert.ok(small.length && small.every(f => /text in the picture is [\d.]+ px at \d+ px: it needs at least 10 px/.test(f)), small.join('\n'));
 });
 
-test('a step that marks no control of the app fails', { skip }, () => {
-  assert.deepEqual(of('Lost step note'), ['Lost step note: the step "Theme picker." marks "button.no-such-control", which is no control of the app (docs/design/app-controls.html)']);
+test('a step that marks no control of the app fails', { skip }, async () => {
+  assert.deepEqual(await of('Lost step note'), ['Lost step note: the step "Theme picker." marks "button.no-such-control", which is no control of the app (docs/design/app-controls.html)']);
 });
 
-test('a step that asks for an action fails with no until, or with an until that names no action the app reports', { skip }, () => {
-  assert.deepEqual(of('No until note'), ['No until note: the step "Open any outcome." asks the user to do something but has no until: add "until": "click" (the app moves on when its control is clicked) or "until": "<a part that shows>", from the actions in docs/design/app-actions.json']);
-  assert.deepEqual(of('Unknown until note'), [
+test('a step that asks for an action fails with no until, or with an until that names no action the app reports', { skip }, async () => {
+  assert.deepEqual(await of('No until note'), ['No until note: the step "Open any outcome." asks the user to do something but has no until: add "until": "click" (the app moves on when its control is clicked) or "until": "<a part that shows>", from the actions in docs/design/app-actions.json']);
+  assert.deepEqual(await of('Unknown until note'), [
     'Unknown until note: the step "Open any outcome." waits for "hover", which is no action the app reports: use "click" on a control that docs/design/app-actions.json lists, or a part that it lists as shown',
     'Unknown until note: the step "Pick Stop sign." waits for ".oc-card", which is no action the app reports: use "click" on a control that docs/design/app-actions.json lists, or a part that it lists as shown',
     'Unknown until note: the step "Click the card." waits for a click on ".st-card", which is no control the app reports a click on: mark a control that docs/design/app-actions.json lists, or add the action there',
   ]);
-  assert.deepEqual(of('Part until note'), [], 'a part that shows and a click on a listed control both move on');
+  assert.deepEqual(await of('Part until note'), [], 'a part that shows and a click on a listed control both move on');
 });
 
 // A step asks when an action verb or a key combination is anywhere in its text, in any case; a step that only tells does not.
@@ -108,12 +111,12 @@ test('a step asks for an action by any action verb or key combination anywhere i
     assert.equal(asks(t), false, t);
 });
 
-test('a step such as "Hover a card and pick S" or "Drag a card" fails with no until, and passes with an until the app reports', { skip }, () => {
+test('a step such as "Hover a card and pick S" or "Drag a card" fails with no until, and passes with an until the app reports', { skip }, async () => {
   const idle = text => `the step "${text}" asks the user to do something but has no until`;
-  assert.ok(of('Hover no until note').some(f => f.includes(idle('Hover a card and pick S.'))), faults.join('\n'));
-  assert.ok(of('Drag no until note').some(f => f.includes(idle('Drag a card.'))), faults.join('\n'));
-  assert.deepEqual(of('Hover until note'), []);
-  assert.deepEqual(of('Drag until note'), []);
+  assert.ok((await of('Hover no until note')).some(f => f.includes(idle('Hover a card and pick S.'))), (await faultsOfAll()).join('\n'));
+  assert.ok((await of('Drag no until note')).some(f => f.includes(idle('Drag a card.'))), (await faultsOfAll()).join('\n'));
+  assert.deepEqual(await of('Hover until note'), []);
+  assert.deepEqual(await of('Drag until note'), []);
 });
 
 // The feed the next release builds: the published v0.37.4 feed with scripts/note-rewrites.json applied. No step in it asks for
@@ -173,4 +176,55 @@ test('the gate runs the base\'s note check on every pull request, reading the pu
   assert.match(job, /then node base\/scripts\/note-check\.mjs;/);
   assert.match(job, /PR_BODY: \$\{\{ github\.event\.pull_request\.body \}\}\n\s+HEAD_DIR: head/);
   assert.doesNotMatch(gate, /Motion|motion/, 'the gate asks for no motion or still');
+});
+
+// A stand-in browser is a shell script: it hangs on its first start (no debugging address) and, when asked, runs the real
+// Chrome from its second.
+const standIn = (dir, body) => { const f = join(dir, 'chrome.sh'); writeFileSync(f, `#!/bin/sh\n${body}\n`); chmodSync(f, 0o755); return f; };
+
+test('a browser that gives no address is stopped and started once more, and the second start is used', { skip }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'note-start-'));
+  try {
+    const marker = join(dir, 'tried');
+    const chrome = standIn(dir, `if [ ! -e "${marker}" ]; then : > "${marker}"; exec sleep 60; fi\nexec "${chromePath()}" "$@"`);
+    const seen = await render(page(benchmarks()), [], { chrome, widths: [1440], startTimeout: 3000 });
+    assert.ok(seen[1440].cards.length > 0, 'the page was measured on the second start');
+    assert.ok(readFileSync(marker, 'utf8') === '', 'the first start ran and was given up');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a browser that never starts fails render with the start error, after one more try', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'note-start-'));
+  try {
+    const log = join(dir, 'starts');
+    const chrome = standIn(dir, `echo x >> "${log}"\nexec sleep 60`);
+    await assert.rejects(render('<body></body>', [], { chrome, widths: [1440], startTimeout: 300 }), /Chrome did not start/);
+    assert.equal(readFileSync(log, 'utf8').trim().split('\n').length, 2, 'started twice, then failed');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a browser that never starts fails only the tests that use it: a test of the shared process that does not still passes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'note-start-'));
+  try {
+    const chrome = standIn(dir, 'exec sleep 60');
+    const script = fileURLToPath(new URL('../scripts/note-check.mjs', import.meta.url));
+    const other = join(dir, 'other.test.mjs'), user = join(dir, 'user.test.mjs');
+    writeFileSync(other, "import { test } from 'node:test';\ntest('another file test', () => {});\n");
+    writeFileSync(user, `import { test } from 'node:test';
+import { check } from ${JSON.stringify(script)};
+let checked;
+const result = () => checked ??= check([], { chrome: ${JSON.stringify(chrome)}, startTimeout: 200 });
+test('first user of the browser', async () => { await result(); });
+test('second user of the browser', async () => { await result(); });
+test('a test that needs no browser', () => {});
+`);
+    // A runner started inside a test run must not take the outer run's context, or it prints nothing.
+    const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
+    const out = spawnSync(process.execPath, ['--test', '--test-concurrency=1', '--test-reporter=tap', other, user], { encoding: 'utf8', env }).stdout;
+    assert.match(out, /^not ok \d+ - first user of the browser/m);
+    assert.match(out, /^not ok \d+ - second user of the browser/m);
+    assert.match(out, /^ok \d+ - another file test/m);
+    assert.match(out, /^ok \d+ - a test that needs no browser/m);
+    assert.match(out, /^# fail 2$/m);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
