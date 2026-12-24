@@ -13,6 +13,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
 import { LOOK, LOOK_BASE_MS, LOOK_BACK, lookCame } from '../src/look-again.mjs';
 import { builtins } from '../src/steps.mjs';
+import { writeProofs } from '../src/proof-write.mjs';
 import { releaseOldLookHolds } from '../src/step-fails.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] };
@@ -345,4 +346,42 @@ test('a redo of the run gives the look-again send-back once more, so the redo\'s
 test('both look-again instructions name a time watch, so an agent that only waits for time gives a typed thing', () => {
   assert.match(lookCame({ n: 1 }), /"type":"time","at"/);
   assert.match(LOOK_BACK([], []).join ? LOOK_BACK([], []).join(' ') : String(LOOK_BACK([], [])), /"type":"time","at"/);
+});
+
+// A wait for time alone on a line with a proof repeats the proof's own check (live, 2026-12-23: a merged fix waited 720 minutes).
+const PAGE = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'web-page', url: 'https://example.test/', read: 'the title', select: 'field:count' }, readOn: 'anywhere' };
+const wait = watches => () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the count must run over 12 hours', watches } }); };
+const hours = () => ({ type: 'time', at: 1_000_000_000 + 12 * 3600_000 });
+
+test('a time-only wait on a line with a proof goes back once, and the done that follows ends the ticket with no wait', async () => {
+  const s = world([wait(hours()), 'The fix is merged; the proof reads the count over time.']), { db } = s;
+  writeProofs(db, 'O', [{ line: 1, proof: PAGE }]);
+  await s.turn();
+  assert.equal(s.starts['W-1'], 2);
+  assert.match(s.told[1], /Done when line has a proof, which reads a number over time/);
+  assert.ok(!db.runsOf('W-1').some(r => r.state === 'waiting'), 'no wait is set');
+  assert.equal(db.runsOf('W-1')[0].state, 'done');
+});
+
+test('a time-only wait answered a second time stands: real work is left', async () => {
+  const s = world([wait(hours()), wait(hours())]), { db } = s;
+  writeProofs(db, 'O', [{ line: 1, proof: PAGE }]);
+  await s.turn();
+  assert.equal(s.starts['W-1'], 2);
+  assert.ok(s.held(), 'the second answer stands and the ticket waits');
+});
+
+test('a time-only wait on a line with no proof waits at once, as before', async () => {
+  const s = world([wait(hours()), 'done']);
+  await s.turn();
+  assert.equal(s.starts['W-1'], 1);
+  assert.ok(s.held());
+});
+
+test('a wait for a process on a line with a proof waits at once, as before', async () => {
+  const s = world([wait({ type: 'process', pid: process.pid }), 'done']), { db } = s;
+  writeProofs(db, 'O', [{ line: 1, proof: PAGE }]);
+  await s.turn();
+  assert.equal(s.starts['W-1'], 1);
+  assert.ok(s.held());
 });
