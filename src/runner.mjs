@@ -901,6 +901,8 @@ function lookAfterMerge(db, { run, runbook, ticket, outputs }) {
   const step = runbook.steps.find(s => s.kind === 'agent' && outputs[s.id]?.lookAfter);
   if (!step) return null;
   const { lookIn, reason, n, thing } = outputs[step.id].lookAfter, sid = `${runbook.id}/${step.id}`;
+  // Only time must pass and the line's proof reads the number: the merge ends the ticket, no look is set.
+  if (timeOnly(db, db.ticket(ticket.id) ?? ticket, { thing })) return null;
   const l = { n, reason, merged: true }, ms = lookMs(lookIn, n);
   db.tx(() => {
     for (const s of runbook.steps.slice(runbook.steps.indexOf(step))) db.setStep(run, `${runbook.id}/${s.id}`, 'redo'); // a done step moves only to redo

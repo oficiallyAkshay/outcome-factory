@@ -43,7 +43,7 @@ import { recordFail, clearStuckAlarms, clearEndedMergeAlarms, releaseOldLookHold
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
-import { intentOfStage, OPEN_RUN } from './stage.mjs';
+import { intentOfStage, OPEN_RUN, churned } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
@@ -642,7 +642,7 @@ export function createController(db, cfg) {
   // is no failure and counts nothing: the ticket is ready again, and its API data carries the stop as `stopped` until its next run starts (db.stops).
   // One alarm for a ticket withdrawn withdrawnAlarm times: raised once, never again for the same ticket while it stands.
   function noteWithdrawn(ticket) {
-    const n = db.runsOf(ticket).filter(r => r.end_reason === 'withdrawn' && r.withdrawn_by !== 'pause').length, key = `withdrawn:${ticket}`;
+    const n = churned(db.runsOf(ticket)).length, key = `withdrawn:${ticket}`;
     if (n < withdrawnAlarm || db.alarmed(key).count > 0) return;
     db.alarm({ key, ticket, text: `${ticket} was withdrawn ${n} times: the engine stops and starts it again and again, and each start spends agent time. Check why it is stopped (heat, a changed order or a hold).` });
   }
@@ -1426,7 +1426,7 @@ export function createController(db, cfg) {
   function githubTick() {
     const key = 'engine:github-limit', said = db.alarms().find(a => a.key === key);
     const ends = db.runsIn('waiting').map(r => db.waitingStep(r.id)).filter(h => onGithub(h?.output) && h.output.retryAt > db.now()).map(h => h.output.retryAt);
-    if (!ends.length) { if (said) db.clearAlarm(key); return; }
+    if (!ends.length) { if (said) db.clearAlarm(key, { counted: false }); return; } // a limit that ends by itself is no recovery
     const text = `GitHub rate limit until ${new Date(Math.max(...ends)).toISOString().slice(11, 16)} UTC: steps that need GitHub wait, new builds start.`;
     if (said?.text !== text) db.alarm({ key, text, until: Math.max(...ends), cause: 'rate-limit' });
   }
@@ -1444,7 +1444,7 @@ export function createController(db, cfg) {
       const clock = new Date(st.until).toISOString().slice(11, 16) + ' UTC';
       const text = `${T.name ?? 'tracker'} rate limit until ${clock}: steps that need the tracker wait, new builds start.${top ? ` Most calls in the last hour: ${top.kind} (${top.count}).` : ''}`;
       if (!said || !said.text.startsWith(text.split(' Most calls')[0])) db.alarm({ key, text, until: st.until, cause: 'rate-limit' });
-    } else if (said) db.clearAlarm(key);
+    } else if (said) db.clearAlarm(key, { counted: false });
     return st?.until ? 0 : st?.okAt ?? 0;
   }
   // The runbook a new run keeps. One that cannot load is not kept: the job meets the same fault and the start-fail count handles it.

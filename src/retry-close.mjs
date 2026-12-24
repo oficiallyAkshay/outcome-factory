@@ -18,12 +18,16 @@ const closedByRule = (db, t, round) => db.kv(`${CLOSED}${t}:${round}`) !== null;
 
 export function closeFailureAsks(db, policy = DEFAULT_POLICY) {
   if (db.kv(RULE_SINCE) === null) db.kv(RULE_SINCE, String(db.now())); // when the retry rule first started: the counts read from here
+  const max = policy.unknownTries ?? DEFAULT_POLICY.unknownTries;
   const waiting = db.runsIn('waiting').map(r => ({ r, w: db.waitingStep(r.id) })).filter(x => x.w?.output?.failure && live(db, x.r.ticket));
   let closed = 0;
   for (const t of db.openQuestionIds()) {
     const q = db.openQuestion(t);
     const own = waiting.find(x => x.r.ticket === t && x.w.output.asked === q?.round);
     if (!q || !own || !asksRetry(own.w.output.failure)) continue;
+    // A step already retried the limit has no retry left: its question stays open for the fix path, never a fourth try.
+    const spent = waiting.some(x => (x.w.output.asked === q.round && x.r.ticket === t || (target(x.w.output)?.ticket === t && target(x.w.output).round === q.round)) && handledSince(db, x.r.ticket, x.w.id, 'retry').length >= max);
+    if (spent) continue;
     db.tx(() => {
       db.addEntry({ ticket: t, kind: 'note', round: q.round, key: `settled:${t}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${WHY}.` } });
       db.kv(`${CLOSED}${t}:${q.round}`, '1'); // the mark that its steps are to run again
@@ -37,7 +41,7 @@ export function closeFailureAsks(db, policy = DEFAULT_POLICY) {
     const o = w.output, at = o.joins ? target(o) : { ticket: r.ticket, round: o.asked };
     if (at?.round == null || o.asked == null && !o.joins || !asksRetry(o.failure) || !closedByRule(db, at.ticket, at.round)) continue;
     const { asked, joins, until, ...rest } = o, sid = w.id, ticket = r.ticket, now = db.now();
-    const n = handledSince(db, ticket, sid, 'retry').length + 1, max = policy.unknownTries ?? DEFAULT_POLICY.unknownTries;
+    const n = handledSince(db, ticket, sid, 'retry').length + 1;
     db.tx(() => {
       recordHandled(db, { ticket, sid }, 'retry', { run: r.id, n, retryAt: now });
       db.addEntry({ ticket, kind: 'instruction', key: `retry:${r.id}:${sid}:auto${n}`, body: { text: retryText({ n: n - 1, max, error: o.failure.error, failed: o.failure.failed }) } });

@@ -40,3 +40,15 @@ test('an engine-filed ticket held for an unknown repository gets the right label
   assert.equal(db.ticket('K-1').repo, 'outcome-factory-engine');
   assert.equal(db.alarms().some(a => a.key === 'unknownrepo:K-1'), false);
 });
+
+test('replay of a stopped report step: a ticket with a job in a repository the engine does not list is held, with no question', async () => {
+  const { db } = setup();
+  const L = layoutOf([{ id: 'oss', slots: 3, mode: 'live' }], 3, []);
+  db.upsertTicket({ id: 'R-1', source: 'test', title: 'Report', parent: 'O-1', repo: 'gone-app', labels: ['repo:gone-app'], job: 'report', intent: 'open' });
+  await unstick(db, L, {}, { repos, repoInfo });
+  const { holdReason } = await import('../src/router.mjs');
+  const why = holdReason(db, db.ticket('R-1'));
+  assert.equal(why.code, 'unknownrepo');
+  assert.match(why.text, /gone-app is no repository of the engine/);
+  assert.equal(db.openQuestionIds().length, 0);
+});
