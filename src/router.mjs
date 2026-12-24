@@ -74,6 +74,10 @@ export function holdReason(db, t, ctx) {
   if (sign) return { code: 'signed', text: sign === t.id ? 'held: a stop sign is on it' : `held: the stop sign on ${sign}`, sign };
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
+  // A ticket with a job whose repository the engine does not list (the repository left the config after the job was set) holds too:
+  // its run would only break at the agent step with no cause (src/unstick.mjs unknownRepoRule sets the flag).
+  const unlisted = t.job && t.repo ? (ctx?.unknown ? ctx.unknown.get(UNKNOWN_REPO(t.id, t.repo)) : db.keyed(UNKNOWN_REPO(t.id, t.repo))[0]?.body.text) : null;
+  if (unlisted) return { code: 'unknownrepo', text: unlisted };
   if (!t.job) {
     if (repoLabels(t).length > 1) return { code: 'tworepos', text: TWO_REPOS_TEXT(repoLabels(t)) };
     const unknown = t.repo ? (ctx?.unknown ? ctx.unknown.get(UNKNOWN_REPO(t.id, t.repo)) : db.keyed(UNKNOWN_REPO(t.id, t.repo))[0]?.body.text) : null;
