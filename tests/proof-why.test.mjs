@@ -85,6 +85,8 @@ test('work: one build ticket under the line and a locked proof; a second red fil
   assert.ok(String(t.body ?? t.text ?? '').includes(PROOF_TICKET_RULE), 'the body carries the shared sentence');
   assert.doesNotMatch(JSON.stringify(t), /locked until this\s+ticket/, 'the body does not say the proof is locked');
   assert.equal(w.db.lines('G')[0].mark.lock, 1, 'the proof is locked until the ticket is done');
+  assert.match(notes(w.db).join('\n'), new RegExp(`${t.id} is filed under the line\\. ${PROOF_TICKET_RULE.slice(0, 30)}`), 'the note carries the shared sentence');
+  assert.doesNotMatch(notes(w.db).join('\n') + JSON.stringify(t) + PROOF_TICKET_RULE, /locked until|locks until/, 'no note, body or rule says the proof is locked');
   await w.hour();
   assert.equal(whys(w).length, 1, 'a locked proof is not checked, so no second why');
   // A second red on the same line while its ticket is open files nothing more.
@@ -368,4 +370,9 @@ test('the why prompt and the ticket body carry one shared sentence and never say
   const md = readFileSync(new URL('../template/index/proof-why.md', import.meta.url), 'utf8');
   assert.ok(md.includes(PROOF_TICKET_RULE.replace(/^The/, 'the')));
   assert.doesNotMatch(md, /locks until that ticket is done/);
+});
+
+test('the why step source never says the proof is locked', async () => {
+  const { readFileSync } = await import('node:fs');
+  assert.doesNotMatch(readFileSync(new URL('../src/proof-why.mjs', import.meta.url), 'utf8'), /locked until|locks until/);
 });
