@@ -15,6 +15,9 @@ export const SERVICES = {
     perMinute: 60, perHour: 400,
     slow: { 'pr.new': { gap: 72_000, max: 4 * 60_000 } },
     wait: { first: 5 * 60_000, max: 30 * 60_000 },
+    // A job that has taken `after` turns in the hour goes behind the others: each turn past that waits `step` ms more, up to `max`.
+    // It is only later, never stopped, and a job's key is `job:<run>:<id>` (adapters/agent/gh-shim.mjs): the run is its crowd.
+    crowd: { after: 20, step: 2_000, max: 60_000 },
   },
 };
 
@@ -50,13 +53,18 @@ function fit(r, stamps, from) {
 }
 
 // This run's turn: null when it is now, else { kind: 'pace', at } to wait until then. A run keeps the turn it was given.
+const crowdOf = run => /^job:([^:]+):/.exec(String(run))?.[1] ?? null;
 const turn = (db, service, r, kind, run) => db.tx(() => {
   const s = read(db, service), now = db.now();
   for (const [id, t] of Object.entries(s.turns)) if (now - t.at > TURN_STALE) delete s.turns[id];
   s.stamps = s.stamps.filter(x => x > now - HOUR);
+  for (const [c, xs] of Object.entries(s.crowds ?? {})) if (!xs.some(x => x > now - HOUR)) delete s.crowds[c];
   let at = s.turns[run]?.at;
   if (at === undefined) {
-    at = fit(r, s.stamps, Math.max(now, s.next[kind] ?? 0));
+    const crowd = r.crowd && crowdOf(run), made = crowd ? (s.crowds?.[crowd]?.filter(x => x > now - HOUR).length ?? 0) : 0;
+    const late = made >= (r.crowd?.after ?? Infinity) ? Math.min(r.crowd.max, (made - r.crowd.after + 1) * r.crowd.step) : 0;
+    at = fit(r, s.stamps, Math.max(now, s.next[kind] ?? 0) + late);
+    if (crowd) { s.crowds = { ...s.crowds }; s.crowds[crowd] = [...(s.crowds[crowd] ?? []).filter(x => x > now - HOUR), now]; }
     s.next[kind] = at + gapOf(r, s, kind);
     s.stamps.push(at); s.stamps.sort((a, b) => a - b);
   }
