@@ -1,0 +1,1 @@
+`questions count --retry --terms` now prints the retry count term by term with the step ids each term counts and why; a failed step of a done ticket and a step already parked no longer count, retries before a step last passed no longer count against the limit, and the start pass no longer retries a step that has used its retries.
