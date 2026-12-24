@@ -2,12 +2,12 @@
 // the pace and the shared wait are the limiter's (src/limiter.mjs, the github row of its settings). This file only words a hold
 // the way the page reads it ("the next try is at HH:MM UTC") and tells the limiter what GitHub answered. Read only by the pull
 // request step (src/steps.mjs).
-import { isPrLimit, PR_PACE_WORDS } from './error-kind.mjs';
+import { isPrLimit, PR_PACE_WORDS, PR_REFUSAL_WORDS } from './error-kind.mjs';
 import { hold, settle } from './limiter.mjs';
 
 const SERVICE = 'github', KIND = 'pr.new';
 const clock = ms => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
-const card = (ms, why) => Object.assign(new Error(`GitHub takes no new pull requests for now${why ? ` (${why})` : ''}: the next try is at ${clock(ms)}.`), { retryAt: ms });
+const card = (ms, why) => Object.assign(new Error(`${PR_REFUSAL_WORDS}${why ? ` (${why})` : ''}: the next try is at ${clock(ms)}.`), { retryAt: ms });
 const words = h => h && (h.kind === 'pace' ? Object.assign(new Error(`${PR_PACE_WORDS}: the next try is at ${clock(h.at)}.`), { retryAt: h.at }) : card(h.at, h.why));
 
 // Before the call: null when this run may ask GitHub, else the error that holds the step (its words are the card).

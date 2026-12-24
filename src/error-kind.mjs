@@ -72,6 +72,10 @@ export const isPrLimit = e => PR_LIMIT_TEXT.test(msg(e));
 // The engine's own pace of new pull requests (src/pr-limit.mjs): a turn to wait for, no fault and no limit. It holds that step alone.
 export const PR_PACE_WORDS = 'New pull requests go out one at a time, so GitHub does not refuse them';
 export const isPrPace = e => msg(e).startsWith(PR_PACE_WORDS);
+// A refusal's shared wait (src/pr-limit.mjs): every run at the step waits for it, and one tries first.
+export const PR_REFUSAL_WORDS = 'GitHub takes no new pull requests for now';
+// The cause of a wait for a turn to open a pull request: 'queue' (the engine's pace) or 'refusal' (GitHub's limit), else null.
+export const prTurnCause = e => (isPrPace(e) ? 'queue' : msg(e).startsWith(PR_REFUSAL_WORDS) ? 'refusal' : null);
 const GITHUB_LIMIT_TEXT = /API rate limit|secondary rate limit|was submitted too quickly|temporarily blocked from content creation|GitHub takes no new pull requests/i;
 export const isGithubLimit = e => !e?.claudeAuth && !e?.claudeCredit && GITHUB_LIMIT_TEXT.test(msg(e));
 
