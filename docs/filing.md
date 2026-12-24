@@ -193,6 +193,14 @@ it then files one. When you file the repair yourself, give its plan ticket `"rol
 ticket and files no second one, and its pull request merges while main is red. A ticket without the role is held like any other.
 `why` of a held merge says that main is red, since when, and the repair ticket.
 
+The first paragraph of a repair ticket is the answer of the workflow `culprit.yml`, when the repository has one: "Broken by: pull request
+<n>, commit <sha>, ticket <id>. Fix or revert that merge first.", or "The failure did not repeat: <run link>.", or "The culprit run gave
+no answer: <run link>." The repair is filed at once and never waits for it. The engine reads the answer (the annotation `broken-by` of the
+job `culprit` in the run `culprit of <sha>`) when it files, when the run ends, and at a look at main, and writes the paragraph in the
+tracker and on the board once; the same answer read twice writes nothing, and the answer for a newer failed commit replaces the
+paragraph. The changed text reaches a build that is already running as any changed text does. A repository with no `culprit.yml` keeps
+the text as it was, and a read that fails adds nothing.
+
 ## Fix tickets the engine files
 
 The engine files some fix tickets by itself: an engine fault that stopped a step, a red proof whose proof check found work missing

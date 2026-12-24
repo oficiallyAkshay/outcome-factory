@@ -381,7 +381,7 @@ test('a billing refusal stops new claims for its repository and tells once, with
   assert.equal(isReady(db, db.ticket('T-2')), true);
 });
 
-test('a fix round that leaves the head unchanged re-runs the failed jobs once instead of a new agent round', async () => {
+test('the first failure on a head no fix round has touched re-runs the failed jobs once; a fix round that leaves the head unchanged does not run them again', async () => {
   const db = open(':memory:');
   let rounds = 0, head = 'aaa';
   const reruns = [];
@@ -389,16 +389,17 @@ test('a fix round that leaves the head unchanged re-runs the failed jobs once in
   const runbook = { id: 'b', steps: [{ id: 'build', kind: 'agent', index: 'build.md' }, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'build', maxRedo: 5 }] };
   const waits = { c: () => { throw Object.assign(new Error('checks failed on pull request 4: gate'), { checksFailed: true, kind: 'checks-failed', pr: 4, head }); } };
   const go = () => runJob(db, { run: 'r', runbook, ticket: { id: 'T-1' }, waits, adapters });
-  assert.equal((await go()).redo, 'build', 'the first failure takes a fix round');
+  // The first failure: the failed jobs run again, with no agent round after the build.
+  const first = await go();
   assert.equal(rounds, 1);
-  // The fix round ends and the head did not change: the failed jobs run again, with no new agent round.
-  const second = await go();
-  assert.equal(rounds, 2);
-  assert.equal(second.state, 'waiting');
-  assert.equal(second.redo, undefined);
+  assert.equal(first.state, 'waiting');
+  assert.equal(first.redo, undefined);
   assert.deepEqual(reruns, [4]);
-  assert.deepEqual(db.entries('T-1', 'finding').map(f => f.body), [{ rerun: 4, before: 'aaa', after: 'aaa' }]);
+  assert.deepEqual(db.entries('T-1', 'finding').map(f => f.body), [{ rerun: 4, after: 'aaa' }]);
   // Once only: the same head failing again takes a fix round.
+  assert.equal((await go()).redo, 'build');
+  assert.deepEqual(reruns, [4]);
+  // The fix round ends and the head did not change: no second rerun, an ordinary fix round.
   assert.equal((await go()).redo, 'build');
   assert.deepEqual(reruns, [4]);
   // A round that changes the head is an ordinary fix round.

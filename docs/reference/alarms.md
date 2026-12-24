@@ -2,6 +2,8 @@
 
 ```bash
 outcome-factory alarms check runner [--config <file>]
+outcome-factory alarms check unacted [--config <file>]
+outcome-factory alarms check retries [--config <file>]
 ```
 
 `alarms check runner` prints one number: how much of the runner watch is not reading. The goal is 0. It reads the config and the database and changes nothing.
@@ -20,5 +22,28 @@ Read back means GitHub answered 200 with the value, or 404 for a variable that i
 A refused alarm clears when the read succeeds. Give the permission, then use Try again on the alarm (`POST /api/alarms/:key/retry`) or restart the engine.
 
 If the database cannot be read, the command prints no number, writes the reason to the error output and exits 1.
+
+## alarms check unacted
+
+`alarms check unacted` prints one number: the standing alarms of the class `fix` that were raised at least 3 times in their episode and that nothing has acted on. The goal is 0. It reads the database and changes nothing.
+
+The engine files one fix ticket for each such alarm on every tick, under the outcome of `filing.alarms.under`, and marks the alarm acted. An open fix ticket of the same cause is reused. An engine with no `filing.alarms` outcome files nothing, so the number stays above 0 there. An alarm of the class `owner` or `wait` is never counted. If the database cannot be read, the command prints no number, writes the reason to the error output and exits 1.
+## alarms check retries
+
+`alarms check retries` prints one number: how often a refused call was asked again, or went by with no alarm. The goal is 0. It reads the outbound log in the database and changes nothing.
+
+Every timed call goes out through one place (`src/outbound.mjs`). When GitHub or another host refuses it (a 403 with no limit sign, or a 404 for a thing the settings name), the place writes one row: the call's name, its target, the name of the sign-in (never its value), the answer and the time. The first good answer of that call and target after a refusal writes one more. Each time the guard allows a call again, it writes a row with what allowed it: an engine start, a change of the settings or of the sign-in, the engine's own change of the thing named, or Try again. A 404 that a caller reads as an answer, a 401 (a lost sign-in), a limit and a 5xx write no row. A log that cannot be written never stops the call; one line goes to the engine log. Rows older than 7 days are dropped, except the last refusal of a call that is still refused.
+
+The number adds three parts.
+
+| Part | Adds |
+| --- | --- |
+| Asked again | 1 for each refused answer past the first, for each call, target and sign-in, since the call's last allowed retry or good answer. One attempt may try each sign-in once. A 401 is never counted. |
+| No alarm | 1 for each call that is still refused (no good answer since) when no standing alarm names the call and the answer. |
+| No planted refusal | 1 when no planted refusal in the last hour was stopped on its second try. A paused engine runs none, so the command then prints at least 1. |
+
+Every 30 minutes the engine sends one made-up call, answered 403 with no network, through the live guard twice, and logs whether the second try was stopped. It raises no alarm and sends no alert.
+
+A call that goes around the guard shows here: its second refused answer adds 1, and so does its refusal when no alarm stands.
 
 Back to the [README](../../README.md) · [all commands](./)

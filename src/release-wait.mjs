@@ -2,7 +2,7 @@
 // version). A blocked agent whose question asks how a version of such a tool reaches its machine is not asked: its step waits for
 // the next updater pass. The serve timer reads each waited version (checkReleases); when the read version reaches the wanted one,
 // the run gets a 'release-wait' entry and goes on. A tool taken off the list ends its waits the same way, with no read version.
-import { execFile } from 'node:child_process';
+import { run as outboundRun, allowed } from '../adapters/outbound.mjs';
 import { time } from './until.mjs';
 import { isShortFault } from './error-kind.mjs';
 
@@ -38,12 +38,14 @@ export function compareVersions(a, b) {
 
 // The installed version a row's command prints, or null when it prints none. A failed command rejects with its cause: the HTTP
 // status its output names (`status`) and its last words, so the pass can tell a refusal from a short fault.
-export function readVersion(command, { timeout = 30_000 } = {}) {
-  return new Promise((ok, no) => execFile('/bin/sh', ['-c', command], { timeout }, (e, out, err) => {
-    if (!e) return ok(VERSION.exec(String(out))?.[1] ?? null);
-    const said = `${err ?? ''}\n${out ?? ''}`.trim(), status = Number(/\bHTTP[ /]*(?:\d\.\d )?([1-5]\d\d)\b/i.exec(said)?.[1]) || undefined;
-    no(Object.assign(new Error(`${command.split(/\s+/)[0]} failed${status ? ` with HTTP ${status}` : ''}: ${(said || e.message).split('\n').pop().slice(0, 200)}`), { status, timedOut: e.killed || undefined, code: e.code }));
-  }));
+export async function readVersion(command, { timeout = 30_000, target = command.split(/\s+/)[0] } = {}) {
+  try {
+    const out = await outboundRun({ call: 'release-read', target, named: true }, '/bin/sh', ['-c', command], { timeout });
+    return VERSION.exec(String(out))?.[1] ?? null;
+  } catch (e) {
+    const said = `${e?.err ?? ''}\n${e?.out ?? ''}`.trim(), status = Number(/\bHTTP[ /]*(?:\d\.\d )?([1-5]\d\d)\b/i.exec(said)?.[1]) || undefined;
+    throw Object.assign(new Error(`${command.split(/\s+/)[0]} failed${status ? ` with HTTP ${status}` : ''}: ${(said || e.message).split('\n').pop().slice(0, 200)}`), { status, timedOut: e.timedOut || undefined, code: e.code });
+  }
 }
 
 // A call the server refused (a 4xx that is no lost login and no rate limit): another try sends the same request.
@@ -61,7 +63,7 @@ export async function checkReleases(db, updaters = [], { read = readVersion } = 
     if (row) {
       const key = `release-read:${r.id}`;
       try {
-        try { got = await read(row.version); } catch (e) { if (!refused(e)) throw e; got = await read(row.version); } // a refused call is tried once more
+        try { got = await read(row.version); } catch (e) { if (!refused(e)) throw e; allowed({ db, call: 'release-read', target: row.version.split(/\s+/)[0] }, 'the one second try of a refused read'); got = await read(row.version); } // a refused call is tried once more, and the log says so
         db.clearAlarm(key);
       } catch (e) {
         if (!refused(e)) { if (!isShortFault(e)) db.alarm({ key, ticket: r.ticket, text: `the read of ${want.tool} on ${want.machine} failed: ${e?.message ?? e}` }); continue; } // a short fault: the next pass reads again

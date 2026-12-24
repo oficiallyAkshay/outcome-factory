@@ -12,6 +12,9 @@
 //  - A main that was red before the engine looked (a restart, or runs that ended before this code was live) is read once at start and
 //    when a merge is refused because main is red (lookMain, at most once in LOOK_GAP_MS): with no open repair ticket it files one at once.
 //    A ticket a person filed by hand with the role main-repair counts as that ticket: the record names it and no second one is filed.
+//  - The culprit answer (OSS-4736): the workflow culprit.yml names the commit that broke main in an annotation of its run. The repair is
+//    filed at once and never waits for it. When the answer is there (at filing, at the run's event, or at a look) its paragraph becomes
+//    the first paragraph of the ticket's text, once; a newer failed commit's answer replaces it (hub.culpritAnswer, writeAnswer).
 //  - While main is red the engine takes the automatic merge off its own open pull requests, except the repair's (the hold on a new
 //    merge is adapters/github.mjs merge, which lets the repair through); the merge waits arm them again once main passes.
 import { guarded, SKIPPED } from './refused-call.mjs';
@@ -75,6 +78,12 @@ export async function readMain(ctx, ev) {
   if (ev?.type !== 'check.finished' || p.prs?.length || String(p.repo).toLowerCase() !== String(hub.slug).toLowerCase() || !(await checksOf(hub)).length) return;
   // The newest finished result on the branch, whether or not newer commits are waiting. An event of any other commit changes nothing:
   // a run of an older commit than that result is no news, and a newer commit's own event reads it.
+  // A finished run of the culprit workflow reads no main: it brings the answer for the failed commit the record holds.
+  if (p.name === 'culprit') {
+    const s = load(db, hub.slug);
+    if (await writeAnswer(ctx, s).catch(() => false)) save(db, hub.slug, s);
+    return;
+  }
   const res = await hub.mainRun();
   if (!res || (p.sha && p.sha !== res.sha)) return;
   const s = load(db, hub.slug), now = (ctx.now ?? Date.now)();
@@ -153,7 +162,7 @@ export async function lookMain(ctx) {
     const seen = res.run ? await hub.runFailures(res.run) : { tests: [], log: '' };
     s.tests = seen.tests;
     await fileRepair(ctx, s, { sha: res.sha, url: res.url, tests: seen.tests, log: seen.log, lead: 'The required check was already failing on main when the engine first looked.' });
-  }
+  } else await writeAnswer(ctx, s).catch(() => false); // a look also brings an answer no event told about
   save(db, hub.slug, s);
   return s.ticket;
 }
@@ -178,7 +187,13 @@ export async function bringUp(ctx, tests) {
   return done;
 }
 
+// The repair as today, then the culprit answer when one is there. A read that fails adds nothing and never stops the filing.
 async function fileRepair(ctx, s, info) {
+  await fileRepairText(ctx, s, info);
+  if (info.sha === s.sha) await writeAnswer(ctx, s).catch(() => false);
+}
+
+async function fileRepairText(ctx, s, info) {
   const { db, hub, tracker, into } = ctx, slug = hub.slug;
   const pass = await hub.lastPassed?.(info.sha).catch(() => null);
   const merges = pass ? await hub.mergesSince(pass, info.sha).catch(() => []) : [];
@@ -199,8 +214,53 @@ async function fileRepair(ctx, s, info) {
   const roles = [ENGINE_ROLE, REPAIR_ROLE];
   const { refused: _r, unmapped: _u, stage: _s, ...made } = await tracker.create({ title, body, parent: under, ...(ctx.repoKey ? { repo: ctx.repoKey } : {}), job: tracker.defaultJob ?? 'build', roles, priority: 1, key: `mainred:${slug}:${info.sha}` });
   db.tx(() => {
-    if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, line: engineLine(db, under), roles, priority: 1, source: tracker.name ?? made.source ?? 'local' });
+    if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, line: engineLine(db, under), roles, priority: 1, source: tracker.name ?? made.source ?? 'local' }, { by: 'engine' });
     s.ticket = made.id;
     db.upsertTicket({ id: made.id, source: db.ticket(made.id).source, priority: 1 }); // the tracker's own Urgent comes back with its next read
   });
+}
+
+// ---- the culprit answer ----
+const ANSWER_LEAD = /^(Broken by:|The failure did not repeat:|The culprit run gave no answer:)/;
+
+// The first paragraph an answer gives, and the key that tells one answer from another (the same key is written once).
+export function answerText(a, prefix = 'of/') {
+  if (a.none) return { key: `none:${a.url}`, text: `The culprit run gave no answer: ${a.url}.` };
+  if (a.culprit === 'did not repeat') return { key: `repeat:${a.url}`, text: `The failure did not repeat: ${a.url}.` };
+  const pull = a.pr?.number ?? a.pull, ticket = a.pr ? ticketOf(prefix)(a.pr.branch, a.pr.title) : null;
+  const who = [pull ? `pull request ${pull}` : null, `commit ${a.culprit}`, ticket ? `ticket ${ticket}` : null].filter(Boolean).join(', ');
+  return { key: `by:${a.culprit}:${pull ?? ''}`, text: `Broken by: ${who}. Fix or revert that merge first.` };
+}
+
+// The ticket's text with `lead` as its first paragraph: an earlier answer's paragraph is replaced, anything else is kept below it.
+export const withLead = (body, lead) => {
+  const parts = String(body ?? '').split(/\n\n/);
+  if (ANSWER_LEAD.test(parts[0])) parts.shift();
+  return [lead, ...parts].filter(Boolean).join('\n\n');
+};
+
+// Reads the answer for the commit the red record holds and writes it on the open repair ticket, in the tracker and on the board. True when
+// it wrote. The record (`s.answer`, { sha, key }) is saved by the caller; an answer already written, or one with nothing new, writes nothing.
+export async function writeAnswer(ctx, s) {
+  const { db, hub, tracker } = ctx;
+  if (!hub.culpritAnswer || !s.sha || !s.ticket) return false;
+  const t = db.ticket(s.ticket);
+  if (!t || ended(t)) return false;
+  const a = await hub.culpritAnswer(s.sha);
+  if (!a) return false;
+  const { key, text } = answerText(a, ctx.prefix ?? 'of/');
+  if (s.answer?.sha === s.sha && s.answer.key === key) return false;
+  const body = withLead(t.body, text);
+  if (tracker?.updateBody) await tracker.updateBody(t.id, body);
+  if (db.ticket(t.id)?.body !== body) db.upsertTicket({ id: t.id, source: t.source, body });
+  s.answer = { sha: s.sha, key };
+  return true;
+}
+
+// Whether the poll should list the culprit runs of a repository: its main is red, or its open repair ticket has no answer yet.
+export function wantsCulprit(db, slug) {
+  const s = load(db, slug);
+  if (s.red) return true;
+  const t = s.ticket && db.ticket(s.ticket);
+  return !!t && !ended(t) && !s.answer;
 }

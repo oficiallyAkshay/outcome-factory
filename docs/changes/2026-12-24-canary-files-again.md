@@ -1,0 +1,1 @@
+The proof canary files its outcome again after each engine update: its `off` line, whose proof is set later in the stream-off check, now carries the short reason the filing rule asks for, and a test files the canary's outcome through the same check as `POST /api/goals`, so a later filing rule it breaks fails in CI.
