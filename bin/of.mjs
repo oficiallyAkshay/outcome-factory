@@ -223,7 +223,12 @@ const servingApi = async (method, path, body) => {
   let engine = null;
   for (let i = 0; !engine && i < 90; i++) if (!(engine = await running({ timeout: 10_000 }))) await new Promise(ok => setTimeout(ok, 2000));
   if (!engine) throw new Error('no engine serves here');
-  const r = await fetch(`${engine.url}${path}`, { method, headers: { 'content-type': 'application/json', ...(engine.token && { authorization: `Bearer ${engine.token}` }) }, ...(body && { body: JSON.stringify(body) }) });
+  // A call that never reached the engine (fetch failed: a restart, a busy moment) is tried again; an answer, even an error, is not.
+  let r = null;
+  for (let i = 0; !r; i++) {
+    try { r = await fetch(`${engine.url}${path}`, { method, headers: { 'content-type': 'application/json', ...(engine.token && { authorization: `Bearer ${engine.token}` }) }, ...(body && { body: JSON.stringify(body) }) }); }
+    catch (e) { if (i >= 4) throw e; await new Promise(ok => setTimeout(ok, 3000 * (i + 1))); }
+  }
   const answer = await r.json().catch(() => null);
   if (!r.ok) throw new Error(`${method} ${path}: ${answer?.error ?? r.status}`);
   return answer;
