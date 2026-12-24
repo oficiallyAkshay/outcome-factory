@@ -154,7 +154,8 @@ export function liveGoal(repo, repoName, stream, base, stamp) {
   const names = [...WAKES.map(([k]) => k), 'off'];
   const source = { type: 'judged-text', text: `releases of ${repo}`, question: 'How many releases are published?', evidence: FRESH };
   const proofOf = trigger => ({ target: trigger.event === 'ci-finished' ? { comparison: '>=', number: 0, unit: 'count' } : 'yes', window: null, trigger,
-    source: trigger.event === 'ci-finished' ? ciSource(repo, base) : source, readOn: trigger.event === 'ci-finished' ? 'anywhere' : ENGINE_MACHINE });
+    source: trigger.event === 'ci-finished' ? ciSource(repo, base) : source, readOn: trigger.event === 'ci-finished' ? 'anywhere' : ENGINE_MACHINE,
+    ...(trigger.event === 'ci-finished' ? {} : { measure: 'the test repository has a published release, read from the releases page and the fresh evidence' }) });
   const lineOf = k => names.indexOf(k) + 1;
   const goal = { key: `canary:${stamp}`, repo: repoName, stream,
     text: `Parent: proof canary ${new Date(stamp).toISOString().slice(0, 16)}\n\n## Done when\n${names.map(k => `- The ${k} canary is read [${k}]`).join('\n')}`,
