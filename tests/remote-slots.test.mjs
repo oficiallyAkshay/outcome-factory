@@ -22,20 +22,12 @@ import { layoutOf } from '../src/lanes.mjs';
 import { pictured } from '../src/pictures.mjs';
 import { runJob } from '../src/runner.mjs';
 import { remember, forget, MASK } from '../src/secrets.mjs';
+import { noHooks } from './fixtures/no-hooks.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-remote-test-'));
 // The fixture's repositories are throwaway ones in a temp folder. A push hook the machine sets for real work (it refuses every
 // branch but the one a job owns) must not judge them: git there reads no hooks folder but an empty one, and nothing else changes.
-// Set when the file's tests start and put back when they end, so a file that shares the process with this one never sees it.
-const NO_HOOKS = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath' };
-const hadEnv = {};
-before(() => {
-  for (const k of [...Object.keys(NO_HOOKS), 'GIT_CONFIG_VALUE_0']) hadEnv[k] = process.env[k];
-  Object.assign(process.env, NO_HOOKS, { GIT_CONFIG_VALUE_0: mkdtempSync(join(tmpdir(), 'of-no-hooks-')) });
-});
-after(() => {
-  for (const [k, v] of Object.entries(hadEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
-});
+noHooks({ before, after });
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex'); // a picture's first bytes: enough to keep
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
 // A job runner's own brief check: a job may push only its own branch, so a `git push` command in the brief to any other branch
