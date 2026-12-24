@@ -31,7 +31,7 @@ test('the Linear adapter turns issues into events and never reads their comments
 
 test('the agent adapter starts from the index file and reads the result line', async () => {
   let seen;
-  const run = async (cmd, args, opts) => { seen = { cmd, input: opts.input }; return 'work\nRESULT: branch-x\n'; };
+  const run = async (cmd, args, opts) => { seen = { cmd, input: opts.input }; return 'work\nRESULT: {"status":"done","result":"branch-x"}\n'; };
   const out = await cliAgent({ run, output: 'text' }).run({ index: 'index/build.md', ticket: { id: 'T-1' }, outputs: {} });
   assert.equal(seen.cmd, 'claude');
   assert.match(seen.input, /index\/build\.md/);

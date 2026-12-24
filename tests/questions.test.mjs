@@ -175,11 +175,11 @@ test('the chat Web API reports a Slack error as not ok', async () => {
 
 test('the CLI agent passes instructions in its prompt and has a reply method', async () => {
   const prompts = [];
-  const run = async (_c, _a, opts) => { prompts.push(opts.input); return 'RESULT: done'; };
+  const run = async (_c, _a, opts) => { prompts.push(opts.input); return 'RESULT: {"status":"done","result":"done"}'; };
   const a = cliAgent({ run, output: 'text' });
   await a.run({ index: 'i.md', ticket: { id: 'a' }, outputs: {}, instructions: ['skip the tests'] });
   assert.match(prompts[0], /skip the tests/);
-  assert.equal(await a.reply({ ticket: { id: 'a' }, text: 'why?', question: null }), 'RESULT: done');
+  assert.equal(await a.reply({ ticket: { id: 'a' }, text: 'why?', question: null }), 'RESULT: {"status":"done","result":"done"}');
 });
 
 test('a note that fails to read does not stop the tick: later events apply, work starts, and with a question open the note is taken as the answer', async () => {
