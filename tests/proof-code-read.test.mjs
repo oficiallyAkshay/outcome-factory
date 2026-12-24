@@ -154,6 +154,16 @@ test('a command source that names outcome-factory runs this engine, not an older
   } finally { process.env.PATH = was; }
 });
 
+test('a shim the system swept from its folder is written again, so the older copy on the PATH never answers', async () => {
+  const { ownCommandDir } = await import('../src/proof-code-read.mjs');
+  const { existsSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = ownCommandDir();
+  rmSync(join(dir, 'outcome-factory'));
+  const again = ownCommandDir();
+  assert.ok(existsSync(join(again, 'outcome-factory')) && existsSync(join(again, 'of')), 'both shims exist after the sweep');
+});
+
 test('a command source that names outcome-factory reads the engine\'s config, not one in the home folder', async () => {
   const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
   const { mkdtempSync } = await import('node:fs');
