@@ -839,6 +839,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const held = writeLimiter(db).settle(String(kind), String(key), error ? new Error(String(error)) : null);
       json(res, 200, { ok: true, ...(held && { at: held.retryAt }) });
     } },
+    // A repository a job made public that a second audit found a leak in: the job made it private again; the owner is told by an alarm (src/spillproof.mjs).
+    { method: 'POST', path: '/api/spillproof/found', handler: async ({ req, res }) => {
+      const { slug, line } = await body(req);
+      if (!/^[\w.-]+\/[\w.-]+$/.test(String(slug))) throw httpError(400, 'slug is required');
+      db.alarm({ key: `spillproof:${slug}`, text: `${slug} was made public and Spillproof found a leak in it. It was made private again. ${String(line ?? '').slice(0, 300)} Remove the leak, then ask for the switch again.` });
+      json(res, 200, { ok: true });
+    } },
     { method: 'GET', path: '/api/statuses', handler: async ({ res }) => json(res, 200, await statusesNow()) },
     { method: 'PUT', path: '/api/statuses', handler: async ({ req, res }) => {
       if (!tracker?.statuses) throw httpError(501, 'this tracker has no statuses to map');
@@ -1377,7 +1384,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         const sent = Buffer.from(String(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : '')));
         const want = Buffer.from(`Bearer ${token}`);
         // A job's own token (src/api.mjs, jobToken) opens only the two limiter routes: a job's gh write asks for a turn there.
-        const job = token && req.method === 'POST' && /^\/api\/limiter\/(turn|settle)$/.test(p) && (jobWant => sent.length === jobWant.length && timingSafeEqual(sent, jobWant))(Buffer.from(`Bearer ${jobToken(token)}`));
+        const job = token && req.method === 'POST' && /^\/api\/(limiter\/(turn|settle)|spillproof\/found)$/.test(p) && (jobWant => sent.length === jobWant.length && timingSafeEqual(sent, jobWant))(Buffer.from(`Bearer ${jobToken(token)}`));
         if (token && !job && !(blob || picture || (req.method === 'GET' && p === '/api/version')) && !(sent.length === want.length && timingSafeEqual(sent, want))) return fail(res, httpError(401, 'token missing or wrong'));
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
         const guard = guards.get(`${hit.r.method} ${hit.r.path}`);

@@ -14,6 +14,7 @@ import * as platform from '../adapters/platform/index.mjs';
 import { loadConfig, DEFAULTS } from './config.mjs';
 import { checkConfig } from './workflows.mjs';
 import { screenState } from './screen.mjs';
+import { spillproofOn, SPILLPROOF_LINE } from './spillproof.mjs';
 import { DatabaseSync } from 'node:sqlite';
 
 // The reason the last boot failed (a bad migration, a bad runbook, a port in use) sits in a file beside the database, where
@@ -161,6 +162,14 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
     line('signed-in browser', b.ok || idle, b.ok ? `Chrome on its own profile folder at ${b.cdpUrl}` : idle ? `not running; the engine starts ${set.app} on its own profile folder before the first run that needs it` : b.reason, set.app ? 'check that app, port and profileDir are right, and that the profile is signed in' : 'set "app" (the program that made the profile) so the engine starts the browser itself');
   }
   else if (cfg) line('signed-in browser', true, NO_BROWSER);
+  // Spillproof guards the switch to public. On by default; off means no line at all. Missing, setup offers it and installs nothing.
+  if (cfg && spillproofOn(cfg.spillproof)) {
+    const cmd = cfg.spillproof?.command || 'spillproof';
+    let has = true;
+    try { await run(cmd, ['--version']); } catch { has = false; }
+    line('spillproof', true, has ? `${cmd} is installed. ${SPILLPROOF_LINE}` : `${cmd} is not installed. ${SPILLPROOF_LINE}`,
+      has ? '' : 'install Spillproof from https://github.com/oficiallyAkshay/spillproof, or turn it off; until then a job cannot make a repository public');
+  }
   if (cfg) { const faults = engineFaults(cfg.db); line('engine faults', !faults.length, faults.join('; ') || 'none recorded', 'fix what the line says, then restart the engine'); }
   const port = cfg?.port ?? DEFAULTS.port;
   line('port', await portFree(port), `127.0.0.1:${port}`, `stop what holds port ${port}, or set "port" to a free one`);

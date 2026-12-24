@@ -9,3 +9,5 @@ Checks the config, the links and the tools, one line each. The `engine faults` l
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
+
+The `spillproof` line appears while the setting is on (the default). Spillproof is a separate open-source tool from the same maker: before a job makes a repository public, it audits the exact commit for leaked secrets and private words. The line says whether the program is installed and offers where to get it; doctor installs nothing. To turn it off, set `"spillproof": { "enabled": false }` in the config: the line and every audit then go away. `privateList` names your private list file and `command` names the program (default `spillproof`).

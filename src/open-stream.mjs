@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { validate } from './schema.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { write, writeKind, refuseSkipped } from './github-write.mjs';
+import { audit, spillproofOn } from './spillproof.mjs';
 
 export const SEED = join(dirname(fileURLToPath(import.meta.url)), '..', 'seed');
 export const GATE = 'gate';
@@ -38,7 +39,8 @@ export function addToConfig(raw, { name, id, slug, path, slots, isPublic }) {
   return { raw: out, notes };
 }
 
-export async function openStream({ name, stream, github, dir, config, tracker = null, run = exec, slots = 1, isPublic = false, limiter = null } = {}) {
+export async function openStream({ name, stream, github, dir, config, tracker = null, run = exec, slots = 1, isPublic = false, limiter = null, spillproof = {}, audited = audit } = {}) {
+  const guardPublic = isPublic && spillproofOn(spillproof); // a new public repository is made private, audited with its first commit, then switched
   if (!NAME.test(name ?? '')) throw new Error('give the repository name, for example: outcome-factory open-stream my-app');
   const id = stream ?? name, file = resolve(config), base = dirname(file), raw = JSON.parse(readFileSync(file, 'utf8')), repos = raw.adapters?.repos ?? {};
   const first = Object.values(repos)[0];
@@ -59,7 +61,7 @@ export async function openStream({ name, stream, github, dir, config, tracker = 
     let seen;
     try { seen = (await gh(['repo', 'view', slug, '--json', 'defaultBranchRef', '--jq', '.defaultBranchRef.name'])).trim(); }
     catch (e) { if (!/could not resolve|not found|404/i.test(String(e.message))) throw e; seen = null; }
-    if (seen === null) { await gh(['repo', 'create', slug, isPublic ? '--public' : '--private']); row('repository', 'done', `${slug} made${isPublic ? '' : ', private'}`); }
+    if (seen === null) { await gh(['repo', 'create', slug, isPublic && !guardPublic ? '--public' : '--private']); row('repository', 'done', `${slug} made${isPublic && !guardPublic ? '' : ', private'}`); }
     else row('repository', 'already', `${slug} exists`);
     if (seen) branch = seen;
   });
@@ -103,6 +105,15 @@ export async function openStream({ name, stream, github, dir, config, tracker = 
     if (have) await gh(['api', '-X', 'PATCH', `${api}/required_status_checks`, '--input', '-'], { input: JSON.stringify({ strict: have.strict ?? false, checks }) });
     else await gh(['api', '-X', 'PUT', api, '--input', '-'], { input: JSON.stringify({ required_status_checks: { strict: false, checks }, enforce_admins: false, required_pull_request_reviews: null, restrictions: null }) });
     row('protection', 'done', `${branch} requires ${GATE}`);
+  });
+
+  // The switch to public: Spillproof audits the exact commit first; a find, or an audit that cannot run, stops it with one line.
+  await step('public', async () => {
+    if (!guardPublic) return;
+    const a = await audited({ dir: path, slug, command: spillproof.command || 'spillproof', privateList: spillproof.privateList || null });
+    if (!a.ok) { todo.push(a.line); return row('public', 'not done', a.line); }
+    await gh(['repo', 'edit', slug, '--visibility', 'public', '--accept-visibility-change-consequences']);
+    row('public', 'done', `${slug} is public after Spillproof audited ${a.sha.slice(0, 12)}`);
   });
 
   await step('labels', async () => {
