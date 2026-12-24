@@ -36,7 +36,9 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
   if (!same.length) return ok(runs.length ? 'new job' : 'first');
   const last = same.filter(r => ENDED_RUN.includes(r.state)).at(-1);
   if (!last || last.inputs == null) return ok('first');
-  const kept = last.state === 'done' && last.end_reason === 'keep_open'; // a review that filed work or asked: the ticket stayed open, so nothing reopened it
+  // a review that filed work or asked: the ticket stayed open, so nothing reopened it. A watched outcome (its own clock and wake events, src/watch.mjs watchHold)
+  // and a review that went stale (src/router.mjs staleLeft) start again by their own rule, so they are never held here.
+  const kept = last.state === 'done' && last.end_reason === 'keep_open' && !db.lines(t.id).some(l => l.state === 'wait') && !db.entries(t.id, 'note').some(e => e.key === `stale:${last.id}`);
   if (last.state === 'done' && !kept) return ok('f'); // a ticket that finished and starts again was reopened
   if (!kept && (last.end_reason !== 'withdrawn' || !last.withdrawn_by)) return ok('c'); // a restart, a crash, a time limit, an unreachable machine
   let now;
