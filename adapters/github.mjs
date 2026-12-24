@@ -173,6 +173,9 @@ function newest(rollup) {
   }
   return rollup.filter(c => !of(c) || (live.has(flow(c)) ? of(c) === live.get(flow(c)) : of(c) === top.get(key(c))));
 }
+// The runs that hold a cancelled job. A required check that failed beside them (the aggregate of a run a newer push cut off) is no verdict
+// on the branch, though the cancelled jobs are not required checks themselves: the run is named so it runs again (OSS-4707, pull request 876).
+const cancelledOf = rollup => (rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => runUrlOf(c.detailsUrl));
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: classifyError(e) }) : e);
 
 // A moved lease or remote is transient (the next try reads it again); a hook, a protected branch or no access is refused.
@@ -703,7 +706,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const rollup = await gated(p.statusCheckRollup, p.baseRefName);
       const { failing, pending } = summarizeChecks(rollup);
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND',
-        checks: { failing, pending, cancelled: [...new Set((rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => runUrlOf(c.detailsUrl)))] }, branch: p.headRefName, head: p.headRefOid,
+        checks: { failing, pending, cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid,
         // Whether the host still holds an armed merge, and how many files differ from the base: undefined when the host did not say.
         ...('autoMergeRequest' in p && { armed: !!p.autoMergeRequest }), ...(Number.isInteger(p.changedFiles) && { changed: p.changedFiles }) };
     },
