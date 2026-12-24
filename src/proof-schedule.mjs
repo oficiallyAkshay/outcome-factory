@@ -234,6 +234,7 @@ export function listReads(db, tickets, lines) {
   for (const t of tickets) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
   const PREFIXES = ['proofsched:', 'proofwhy:', 'proofunread:open:', 'proofprint:'];
   let kv, checkIns, events, released, runs, from;
+  const byPrefix = new Map();
   const kvAll = () => (kv ??= new Map(PREFIXES.flatMap(x => [...db.kvPrefixed(x)])));
   const kvOf = name => kvAll().get(name) ?? null;
   // The earliest last check of an event proof: no event before it can wake one (-Infinity when one was never checked).
@@ -245,14 +246,16 @@ export function listReads(db, tickets, lines) {
     children: id => kids.get(id) ?? [],
     kv: name => (PREFIXES.some(x => name.startsWith(x)) ? kvOf(name) : db.kv(name)),
     // The filing records of the proof's own fixes (src/proof-look.mjs ownFixes), from the one read of the whole board.
-    kvPrefixed: prefix => new Map([...kvAll()].filter(([k]) => k.startsWith(prefix))),
+    // One map for each prefix, shared by every line of the list: a reader does not change it.
+    kvPrefixed: prefix => byPrefix.get(prefix) ?? byPrefix.set(prefix, new Map([...kvAll()].filter(([k]) => k.startsWith(prefix)))).get(prefix),
     checkIns: (outcome, line, opts) => { const l = lines.get(outcome)?.find(x => x.line === line); return l ? (checkIns ??= db.allCheckIns())(outcome, l, opts) : []; },
     eventsOf: (ids, since = -Infinity) => {
       if (!ids) return (released ??= db.eventsOf(null, floor())).filter(e => e.at > since);
       const want = new Set(ids);
       return (events ??= db.eventsOf(proofIds(), floor())).filter(e => e.at > since && want.has(e.ticket));
     },
-    runsOf: id => (runs ??= db.runsEndedSince(Number.isFinite(floor()) ? floor() : -1)).filter(r => r.ticket === id),
+    // Grouped by ticket once: a proof line asks for each ticket under it, and each ask went through every ended run.
+    runsOf: id => (runs ??= Map.groupBy(db.runsEndedSince(Number.isFinite(floor()) ? floor() : -1), r => r.ticket)).get(id) ?? [],
   };
 }
 
