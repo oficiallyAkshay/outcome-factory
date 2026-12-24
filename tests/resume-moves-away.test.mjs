@@ -80,3 +80,15 @@ test('a ticket marked for this Mac that waits behind a busy local slot is no ala
   assert.equal(db.run(r).state, 'waiting');
   assert.deepEqual(db.alarms().filter(a => a.key.startsWith('nolocal:')), [], JSON.stringify(db.alarms()));
 });
+
+test('files the outbound screen stops keep the run here with a log line and no alarm, and clear an old alarm', async () => {
+  const db = open(':memory:', { now: clock() });
+  const w = rig(db, () => { throw Object.assign(new Error('1 edited file(s) hold text the outbound screen stops, so they stay on this machine'), { stays: true }); });
+  const r = w.waiting('c1');
+  db.alarm({ key: `handoff:${r}`, ticket: 'c1', text: 'old' });
+  await w.ctl.tick();
+  assert.equal(db.run(r).state, 'waiting');
+  assert.equal(db.kv(`${PLACE}${r}`), null);
+  assert.equal(db.alarms().some(a => a.key === `handoff:${r}`), false, JSON.stringify(db.alarms()));
+  assert.ok(w.logs.some(l => l.startsWith(`${r} stays: 1 edited file(s)`)), w.logs.join('\n'));
+});

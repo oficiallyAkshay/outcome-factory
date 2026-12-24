@@ -738,8 +738,13 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     async handOff({ run: runId, ticket, db }) {
       if (!wt || !runId || !existsSync(wt.path(runId))) return true; // no worktree: no work only here
       const dir = wt.path(runId), branch = wt.branch(runId, ticket?.id);
-      await wt.save(runId);
-      if (String(await farGit(dir, 'status', '--porcelain', '--untracked-files=no')).trim()) throw new Error('the edits of the worktree could not be committed');
+      const saved = await wt.save(runId);
+      const left = String(await farGit(dir, 'status', '--porcelain', '--untracked-files=no')).split('\n').map(l => l.slice(3).trim()).filter(Boolean);
+      // A file the outbound screen stopped is copied, never committed or pushed: it is work only here, so the run stays here. That is
+      // the screen doing its job, not a fault: the controller logs it and raises no alarm. Any other uncommitted edit is a fault.
+      const held = new Set((saved?.files ?? []).filter(f => f.why === 'screen').map(f => f.path));
+      if (left.length && left.every(p => held.has(p))) throw Object.assign(new Error(`${left.length} edited file(s) hold text the outbound screen stops, so they stay on this machine`), { stays: true });
+      if (left.length) throw new Error('the edits of the worktree could not be committed');
       await farSync(dir, branch, { push: true, db, ticket });
       return true;
     },
