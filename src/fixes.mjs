@@ -78,6 +78,18 @@ export const FIXES = {
       f.machineCause ? `The cause is in the machine ${f.machine}, not in a repository: a checkout that is behind or dirty, a script in no branch, or a source read on another machine.` : 'Find why the source cannot be read and fix that.',
       'The proof is read again after a longer wait each time, up to a day, and at once when the cause clears.', '', 'Done when:', `- The proof check of line ${f.l.line} reads its source again on ${f.machine}.`].join('\n'),
   },
+  // An alarm of the fix class that repeats (src/alarm-fix.mjs): one ticket for its cause while one is open.
+  alarm: {
+    trigger: 'a standing alarm of the fix class raised at least 3 times in its episode',
+    under: f => f.under,
+    line: () => null,
+    causes: f => [`alarmfix:open:${f.alarm.cause ?? f.alarm.key}`.slice(0, 400)],
+    key: f => `alarmfix:${f.alarm.key}:${f.alarm.first}`,
+    repo: () => null,
+    title: f => `Fix the alarm that repeats: ${f.alarm.cause ?? f.alarm.key}`,
+    body: f => [`The alarm ${f.alarm.key} stands and was raised ${f.alarm.count} times.`, `Cause: ${f.alarm.cause ?? 'none given'}`, `Text: ${String(f.alarm.text).slice(0, 1000)}`,
+      'Done when:\n- A test shows the cause is gone, and the alarm does not stand again.'].join('\n\n'),
+  },
   // The owner's Fix it on a watch's finding question (src/watch.mjs). One for each finding while its fix is open.
   watcher: {
     trigger: 'the owner answered Fix it on a watch\'s finding question',
