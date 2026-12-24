@@ -33,6 +33,7 @@ import { closeFailureAsks } from './retry-close.mjs';
 import { cleared, settleRepicks, settleUnneeded, settleScreenAsks } from './questions.mjs';
 import { backfillPickLabels, mendCutPicks, reaskForPairs, backfillBodies } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
+import { remoteDoor } from './remote-door.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { dropWrongStays } from '../adapters/agent/cells.mjs';
 import { remoteOf } from '../adapters/agent/remote.mjs';
@@ -399,5 +400,7 @@ export async function allSteps(cfg, adapters, rules = {}) {
 
 export default async function engine({ config, db }) {
   process.env.OF_CONFIG ??= resolve(config);
-  return buildEngine(loadConfig(config, { job: true }), { db });
+  const built = await buildEngine(loadConfig(config, { job: true }), { db });
+  built.adapters.door ??= remoteDoor(); // a job holds no API server: its plans go to the serving engine's door (src/remote-door.mjs)
+  return built;
 }
