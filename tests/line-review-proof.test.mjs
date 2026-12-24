@@ -1,5 +1,6 @@
 // A line with a proof is the proof check's, never a line review's. A run that still names one (the line took its proof after the
 // run began) takes its state from the engine and never misses it; a line review with only such lines ends with no question.
+import { askFailure } from '../src/failure.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -65,6 +66,9 @@ test('a review held on its question for a line that now has a proof goes on by i
   const { db, c } = world(() => ({ status: 'done', result: 'r', verdict: 'wait', lines: [{ ...WAIT_3, line: 1 }] }));
   await c.tick(); await c.settle();
   await c.tick(); await c.settle();
+  assert.equal(db.openQuestion('G'), null, 'a held failure asks no one');
+  // The held failure used to be asked; it is now held with an alarm. A question of the old kind is recreated, to test what settles it.
+  { const r = db.runsOf('G').find(x => x.state === 'waiting'), h = db.waitingStep(r.id); await askFailure(db, { ticket: 'G', run: r.id, sid: h.id, ...h.output.failure, class: 'owner' }); }
   assert.ok(db.openQuestion('G'), 'the owner was asked');
   assert.match(db.waitingStep(db.runsOf('G').at(-1).id).output.failure.error, /did not judge line 3/);
   assert.equal(settleProofLineAsks(db), 0, 'line 3 has no proof yet: the question stays');

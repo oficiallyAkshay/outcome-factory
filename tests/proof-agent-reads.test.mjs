@@ -22,20 +22,22 @@ function world() {
 const ago = h => T0 - h * HOUR;
 const read = (db, line, h, more = {}) => db.addCheckIns('G', line, [{ value: 1, made: ago(h), began: ago(h), ...more }]);
 
-test('typed: agent reads of typed sources, typed lines due, and 1 when code read nothing', () => {
+test('typed: agent reads of typed sources, a judged line that was typed, and 1 when code read nothing', () => {
   const { db } = world();
-  read(db, 1, 3); read(db, 1, 2); read(db, 3, 1); read(db, 1, 30);
-  // two typed reads in 24 hours; the web line is due within the hour (+1); no command line read in 24 hours (+1)
-  assert.equal(typedCount(db, 24), 2 + 1 + 1);
-  read(db, 2, 1);
-  assert.equal(typedCount(db, 24), 2 + 1, 'code read the command line, so there is no extra 1');
+  read(db, 3, 3, { source: 'judged-text the page is clear' }); read(db, 1, 30);
+  assert.equal(typedCount(db, 24), 1, 'no code read in 24 hours: the extra 1; a judged read of its own words is no typed read');
+  read(db, 1, 1);
+  assert.equal(typedCount(db, 24), 0, 'code read the web line, and a typed source is never an agent read');
+  read(db, 3, 2, { source: 'web-page https://example.test/a' }); read(db, 3, 1, { source: 'command echo 1 number on engine Mac' });
+  assert.equal(typedCount(db, 24), 2, 'a proof moved from a typed source to judged-text counts one for each agent read');
+  assert.equal(typedCount(db, 1.5), 1, 'only the read inside the window');
 });
 
-test('typed: a due line whose last check-in is unread is out of reach and adds nothing', () => {
+test('typed: an unread check-in on a due typed line is not an agent read', () => {
   const { db } = world();
   read(db, 2, 1);
   db.addCheckIns('G', 1, [{ unread: true, reason: 'the page gave 503', made: ago(1), began: ago(1) }]);
-  assert.equal(typedCount(db, 24), 1, 'the unread check-in is one read; the line is not also counted as due');
+  assert.equal(typedCount(db, 24), 0, 'code read the source and could not: no agent read, and the board is not idle');
 });
 
 test('unchanged: a judged read that gave the same value, source and words as the one before', () => {
@@ -47,8 +49,8 @@ test('unchanged: a judged read that gave the same value, source and words as the
 
 test('unread repeats: reads sooner than twice the wait, and a repeated cause with no single open fix ticket', () => {
   const { db } = world();
-  const down = h => db.addCheckIns('G', 1, [{ unread: true, reason: 'the page gave 503', made: ago(h), began: ago(h) }]);
-  down(10); down(9); // a gap of 1 h is under twice the 1 h clock: a sooner read
+  const down = h => db.addCheckIns('G', 3, [{ unread: true, reason: 'the page gave 503', made: ago(h), began: ago(h) }]);
+  down(10); down(9); // a gap of 1 h is under twice the 1 h clock (the judged line): a sooner read
   down(6);           // a gap of 3 h is on time
   down(5);           // a gap of 1 h is under twice 3 h: a sooner read
   assert.equal(unreadRepeatsCount(db, 24), 2 + 1, 'two sooner reads, and the repeated cause has no open fix ticket');

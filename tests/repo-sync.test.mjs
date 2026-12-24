@@ -56,7 +56,7 @@ test('readDue: a checkout that cannot be synced gives an unread check-in with th
   const clock = { now: Date.UTC(2026, 11, 20, 15) }, db = open(':memory:', { now: () => clock.now });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'G', body: '## Done when\n- Count stays above 5 [n]' });
   db.setTypedProof('G', 1, { target: { comparison: '>=', number: 5, unit: '' }, window: null, trigger: { type: 'clock', every: 10, unit: 'minutes' },
-    source: { type: 'command', command: cmd }, readOn: 'engine Mac' });
+    source: { type: 'command', command: cmd, select: 'number' }, readOn: 'engine Mac' });
   scheduleProofs(db); clock.now += 3_600_000; scheduleProofs(db);
   let ran = false;
   const out = await readDue(db, db.ticket('G'), { run: async () => { ran = true; return '7'; }, sync: async () => 'the tools checkout has uncommitted changes' });
@@ -71,7 +71,7 @@ test('checkNow: a checkout that cannot be synced stores a manual unread check-in
   const db = open(':memory:', { now: () => Date.UTC(2026, 11, 20, 15) });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'G', body: '## Done when\n- Count stays above 5 [n]' });
   db.setTypedProof('G', 1, { target: { comparison: '>=', number: 5, unit: '' }, window: null, trigger: { type: 'clock', every: 10, unit: 'minutes' },
-    source: { type: 'command', command: cmd }, readOn: 'engine Mac' });
+    source: { type: 'command', command: cmd, select: 'number' }, readOn: 'engine Mac' });
   let ran = false;
   const got = await checkNow(db, 'G', db.lines('G')[0], { run: async () => { ran = true; return '7'; }, sync: async () => 'the tools checkout has uncommitted changes' });
   assert.deepEqual(got, { read: 'code' });
