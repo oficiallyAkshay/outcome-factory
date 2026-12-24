@@ -913,7 +913,7 @@ async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, ad
     if (found.kind === 'no-rebase') return null; // no build to send it to: the owner is asked, with the cause
     // A pull request that still conflicts after the send-back is no engine fault: main moved on while the build resolved. The step is
     // held for a growing wait and gets fresh resolve rounds, CONFLICT_HOLDS times, before it files a fix (OSS-4702, pull request 855).
-    if (found.kind === 'update-conflict' && step && to && handledSince(db, ticket, sid, 'conflict-hold').length < CONFLICT_HOLDS) {
+    if (found.kind === 'update-conflict' && /^merge conflict on pull request \d+/i.test(String(error ?? '')) && step && to && handledSince(db, ticket, sid, 'conflict-hold').length < CONFLICT_HOLDS) {
       const n = recordHandled(db, { ticket, sid }, 'conflict-hold', { run });
       const retryAt = db.now() + backoff(n);
       db.addEntry({ ticket, kind: 'instruction', key: `redo:${run}:${sid}:retry:conflict${n}`, body: { text: `Main moved on while the branch was resolved, and the pull request conflicts again. ${MERGE_TEXT} and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.`, conflict: true } });
