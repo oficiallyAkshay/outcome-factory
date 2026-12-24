@@ -859,6 +859,14 @@ function holdTransient(db, { run, sid, prior, e, policy = {} }) {
 export const CONFLICT_ROUNDS = 3;
 // How often a conflict that outlives its rounds and its diagnosed send-back is held and given fresh rounds before an engine fix is filed.
 export const CONFLICT_HOLDS = 3;
+// A conflict whose rounds keep pushing a new head is main moving faster than the build resolves, not a build that cannot resolve it
+// (OSS-4724): it is held on up to this many times while each round moved the head.
+export const CONFLICT_HOLDS_MOVING = 12;
+// True when the last two conflict rounds of the step found the branch at different heads: the build pushed in between.
+function movingConflict(db, ticket, run, sid) {
+  const heads = db.entries(ticket, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`) && x.body?.conflict && x.body.head).map(x => x.body.head);
+  return heads.length >= 2 && heads.at(-1) !== heads.at(-2);
+}
 
 function failStep(db, run, sid, e, classes) {
   const error = String(e?.message ?? e), kind = kindOf(e), cls = classOf(e?.class, classes), failed = e?.failed;
@@ -924,7 +932,7 @@ async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, ad
     if (found.kind === 'no-rebase') return null; // no build to send it to: the owner is asked, with the cause
     // A pull request that still conflicts after the send-back is no engine fault: main moved on while the build resolved. The step is
     // held for a growing wait and gets fresh resolve rounds, CONFLICT_HOLDS times, before it files a fix (OSS-4702, pull request 855).
-    if (found.kind === 'update-conflict' && /^merge conflict on pull request \d+/i.test(String(error ?? '')) && step && to && handledSince(db, ticket, sid, 'conflict-hold').length < CONFLICT_HOLDS) {
+    if (found.kind === 'update-conflict' && /^merge conflict on pull request \d+/i.test(String(error ?? '')) && step && to && (() => { const held = handledSince(db, ticket, sid, 'conflict-hold').length; return held < CONFLICT_HOLDS || (held < CONFLICT_HOLDS_MOVING && movingConflict(db, ticket, run, sid)); })()) {
       const n = recordHandled(db, { ticket, sid }, 'conflict-hold', { run });
       const retryAt = db.now() + backoff(n);
       db.addEntry({ ticket, kind: 'instruction', key: `redo:${run}:${sid}:retry:conflict${n}`, body: { text: `Main moved on while the branch was resolved, and the pull request conflicts again. ${MERGE_TEXT} and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.`, conflict: true } });
