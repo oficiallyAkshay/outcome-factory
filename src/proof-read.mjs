@@ -128,7 +128,12 @@ export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx } = {
       // A judged proof is read by an agent only when the fingerprint of its evidence changed (src/proof-print.mjs); a skipped read stores nothing.
       const l = lines.find(x => x.line === p.line), print = await fingerprint(p.source, { ...context(run, ctx), onEngine: p.readOn === ENGINE_MACHINE });
       if (print) prints[p.line] = print;
-      if (!manual && l && !decideRead(db, ticket.id, l, print).read) { skipped.push(p.line); continue; }
+      const d = !manual && l ? decideRead(db, ticket.id, l, print) : { read: true };
+      if (!d.read) {
+        // A proof read at most once a day says so on its line, with the next read (it is the line's last look, not a check-in).
+        if (d.next) noteLook(db, ticket.id, l, { at: db.now(), result: `not read now: ${d.why}; the next read is ${new Date(d.next).toISOString()}`, refusals: [], next: d.next });
+        skipped.push(p.line); continue;
+      }
       rest.push(p); continue;
     }
     const c = await codeRead(p, { run, sync, ctx }), stays = c.code === BOARD_CAUSE ? stayReason(db, ticket.id, lines.find(x => x.line === p.line), p) : null;

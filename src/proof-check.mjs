@@ -116,6 +116,24 @@ export function judgedNumbers(db, { parentJob = 'review' } = {}) {
   return { ...n, total: n.still + n.converted + n.judged, rows };
 }
 
+// The judged proofs that name no evidence (`proof audit --no-evidence`): a judged-text proof (target "yes") with no `source.evidence` is read
+// at most once a day (src/proof-print.mjs decideRead). Over the open, waiting and met lines of open outcomes, read by shape. A line whose
+// reason names evidence is listed on the repair ticket and is an exception. rows: { outcome, line, hold } and the counts.
+export function noEvidence(db, { parentJob = 'review' } = {}) {
+  const rows = [];
+  for (const o of openOutcomes(db, { parentJob })) {
+    const why = reasonsOf(db, o.id);
+    for (const l of db.lines(o.id)) {
+      const p = l.proof;
+      if (!p || !['open', 'wait', 'met'].includes(l.state) || p.source?.type !== 'judged-text' || p.target !== 'yes') continue;
+      if (Array.isArray(p.source.evidence) && p.source.evidence.length) continue;
+      if (/(?<![\w-])evidence(?![\w-])/i.test(why.get(reasonKey(l.text)) ?? '')) continue;
+      rows.push({ outcome: o.id, line: l.line, hold: lockOn(db, o.id, l).open > 0 });
+    }
+  }
+  return { total: rows.length, held: rows.filter(r => r.hold).length, rows };
+}
+
 // One line for each fault (outcome, line, fault, fix), then one line for each bare line (`open`, outcome, line, title, fix), then the
 // count of faults alone on the last line.
 export function auditLines(faults, bare = []) {
