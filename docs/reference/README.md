@@ -27,6 +27,7 @@ One page per command of the `outcome-factory` CLI.
 | [report](report.md) | Writes the done report of one closed outcome again; lists and backfills the closed outcomes with no report. |
 | [stops](stops.md) | Prints one number: how often a ticket started again with nothing changed. |
 | [alarms](alarms.md) | Prints one number: how many repositories the runner watch has not read back lately, plus 1 while a refused read stands. |
+| [faults](faults.md) | Prints one number: how many fault records, fix tickets and events lack their type or evidence. |
 | [questions](questions.md) | Prints one number: how often one cause raised more than one question. |
 | [stops](stops.md) | Prints one number: the stops that name no cause. |
 | [proof](proof.md) | Checks every proof of every open outcome and prints one line for each fault, with the fault count last; `proof agent-reads` counts the agent's reads of proofs. |

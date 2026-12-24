@@ -437,8 +437,11 @@ export function hereFirst(db, L, { held } = {}) {
   return { urgent, count: L.seat ? picks.filter(p => !p.over && urgent.has(p.ticket.id) && L.seat.only(p.ticket)).length : 0 };
 }
 
+export function idealPlan(db, L) {
+  return planState(db, L, { fresh: true });
+}
 export function ideal(db, L) {
-  return planState(db, L, { fresh: true }).picks;
+  return idealPlan(db, L).picks;
 }
 
 // What holdReason reads for many tickets at once, read once: every ticket by id, each ticket's children, the open questions,
