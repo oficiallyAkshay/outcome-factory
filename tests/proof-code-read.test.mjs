@@ -177,3 +177,11 @@ test('a command source that names outcome-factory reads the engine\'s config, no
     assert.equal(got.value, 1); // the error names the engine's config path, so the command looked there
   } finally { if (was === undefined) delete process.env.OF_CONFIG; else process.env.OF_CONFIG = was; }
 });
+
+test('a command the engine copy does not know the option of is unread with the code option-unreleased', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error("/bin/sh exited 1: TypeError [ERR_PARSE_ARGS_UNKNOWN_OPTION]: Unknown option '--new-flag'"), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'x --new-flag' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.unread, true);
+  assert.equal(r.code, 'option-unreleased');
+});
