@@ -160,6 +160,16 @@ test('a command that prints a report names its first line in the reason', async 
   assert.throws(() => selectValue('number', ''), /anything but one number: nothing/);
 });
 
+test('a shim the system swept from its folder is written again, so the older copy on the PATH never answers', async () => {
+  const { ownCommandDir } = await import('../src/proof-code-read.mjs');
+  const { existsSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = ownCommandDir();
+  rmSync(join(dir, 'outcome-factory'));
+  const again = ownCommandDir();
+  assert.ok(existsSync(join(again, 'outcome-factory')) && existsSync(join(again, 'of')), 'both shims exist after the sweep');
+});
+
 test('a command source that names outcome-factory reads the engine\'s config, not one in the home folder', async () => {
   const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
   const { mkdtempSync } = await import('node:fs');
@@ -172,4 +182,12 @@ test('a command source that names outcome-factory reads the engine\'s config, no
     const got = await readByCode({ readOn: 'engine Mac', source: { type: 'command', command: `outcome-factory status 2>&1 | grep -c '${missing}'`, select: 'number' } }, defaultContext({ machine: 'engine Mac' }));
     assert.equal(got.value, 1); // the error names the engine's config path, so the command looked there
   } finally { if (was === undefined) delete process.env.OF_CONFIG; else process.env.OF_CONFIG = was; }
+});
+
+test('a command the engine copy does not know the option of is unread with the code option-unreleased', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error("/bin/sh exited 1: TypeError [ERR_PARSE_ARGS_UNKNOWN_OPTION]: Unknown option '--new-flag'"), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'x --new-flag' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.unread, true);
+  assert.equal(r.code, 'option-unreleased');
 });

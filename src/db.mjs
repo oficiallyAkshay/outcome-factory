@@ -20,6 +20,7 @@ import { dueOf } from './due.mjs';
 import { readAfter, checkAfter } from './after.mjs';
 import { proofChanges, sourceText } from './proof-typed.mjs';
 import { untilFault } from './until.mjs';
+import { thingOf } from './thing.mjs';
 import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS } from './alarm-classes.mjs';
 import { isShortFault } from './error-kind.mjs';
 
@@ -1441,6 +1442,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     setStep(run, id, state, output, epoch) {
       const no = state === 'waiting' ? untilFault(output?.until) : null;
       if (no) throw Object.assign(new Error(`step ${id} of run ${run} is not written as waiting: ${no}`), { kind: 'fatal' });
+      // Each wait also names its thing, typed (src/thing.mjs): the one the writer gave, else the one its `until` names.
+      if (state === 'waiting') {
+        const ticket = st('SELECT ticket FROM runs WHERE id=?').get(run)?.ticket ?? null;
+        const { thing: _was, ...rest } = output ?? {}, thing = thingOf(output, { ticket }, { repoOf: t => api.ticket(t)?.repo ?? '', pr: api.pr(run) });
+        output = thing ? { ...rest, thing } : rest;
+      }
       // A step that goes from running to failed adds one handled event in the same write (the second source of src/fault-record.mjs).
       const failing = state === 'failed' && st('SELECT state FROM steps WHERE run=? AND id=?').get(run, id)?.state === 'running';
       const write = () => {
