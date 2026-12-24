@@ -15,7 +15,7 @@ import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs'
 import { budgetHold, budgetOver } from './actions-budget.mjs';
 import { mergeTurn, releaseTurn, TURN_LOOK_MS } from './merge-turn.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
-import { prLimitHold, prLimitSettle } from './pr-limit.mjs';
+import { prLimitHold, prLimitSettle, rankOf } from './pr-limit.mjs';
 import { fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mjs';
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
@@ -208,7 +208,7 @@ export function builtins(adapters, rules = {}) {
       if (gap) throw Object.assign(new Error(gap), { faultCause: 'note-refused', sendBack: `The pull request was not opened or updated: the gate check would refuse its release note. ${gap} Give a note that passes in your result, with the same "prKind", "title", "note", "picture" and "steps" fields, and end again.` });
       // GitHub's limit on new pull requests holds this step alone, on one shared wait with one try at a time (src/pr-limit.mjs).
       // New ones also go out at a steady pace; a run whose pull request is open only updates it, so it takes no turn.
-      const limited = prLimitHold(db, run, { paced: !db.pr(run) });
+      const limited = prLimitHold(db, run, { paced: !db.pr(run), rank: rankOf(db, ticket) });
       if (limited) throw limited;
       let url;
       try { url = await hub(ticket).openPr({ ...pr, ticket: ticket.id, turnTaken: true }); } // the turn was taken above
