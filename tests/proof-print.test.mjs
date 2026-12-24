@@ -12,6 +12,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
 import { PROOF_JOB, PROOF_RUNBOOK } from '../src/proof-read.mjs';
 import { fingerprint, normalize } from '../src/proof-print.mjs';
+import { lastLook } from '../src/proof-look.mjs';
 import { proofFaults } from '../src/proof-typed.mjs';
 import { proofsFaults, writeProofs } from '../src/proof-write.mjs';
 import { shapeFaults } from '../src/watch.mjs';
@@ -90,6 +91,10 @@ test('an old judged proof with no named evidence is read at most once a day', as
   await w.pass(T0 + 5 * HOUR);
   await w.pass(T0 + 20 * HOUR);
   assert.equal(w.calls.length, 1, 'a day has not passed');
+  const look = lastLook(w.db, 'G', w.db.lines('G')[0]);
+  assert.match(look.result, /read at most once a day/);
+  assert.equal(look.next, look.next && new Date(look.result.split('next read is ')[1]).getTime(), 'the line gives the next read');
+  assert.ok(look.next > T0 + 20 * HOUR && look.next <= T0 + 26 * HOUR);
   await w.pass(T0 + 26 * HOUR);
   assert.equal(w.calls.length, 2, 'a day later it is read again');
 });

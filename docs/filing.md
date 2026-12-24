@@ -211,6 +211,13 @@ compares it with every open build ticket of the whole outcome, not only of its o
 session names it in `covered`, or the new title is a near-copy of its title), nothing new is filed and that ticket takes the line too. While a fix ticket for the same cause is open, a new finding joins it and files
 no copy. To add a fix kind, add an entry to the index.
 
+A line with an open build ticket under it wakes no proof-check agent for a bad reading alone: the work is on its way. The line goes to the
+why step once for each build ticket that lands and still leaves a miss, and once when a proof that had held breaks. The step gets each open
+ticket under the line (its id, title, stage and text, cut to a shared size) and the ids of the fixes already done. A `work` pick on such a line
+gives `read` (every open ticket under the line) and `gap` (what none of them covers); the engine sends the answer back when an id is missing
+or `gap` is empty. With a stated gap, one ticket for that gap is filed also while the proof's earlier fix is open, and the same gap on the
+next wake files nothing. The outcome review follows the same rule: it reads the fixes already filed first, then files only the difference.
+
 An engine fault is filed under the outcome of the ticket that broke (its nearest open outcome, or the ticket itself when it is the
 outcome), on that ticket's own line, in the repository of `filing.alarms.repo`. The ticket waits on it with a plain ticket link, so no
 outcome waits on another. Each outcome files its own fix, so two outcomes with the same fault file two tickets; inside one outcome an
