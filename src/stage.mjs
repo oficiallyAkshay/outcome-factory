@@ -10,7 +10,7 @@ export const faultOf = error => String(error ?? '').toLowerCase().replace(/\b[a-
 // Every cause a cancelled run may store in runs.withdrawn_by (db.moveRun's `by`). There is no `other`: a cancel with no cause
 // stores none, and the stops count reads it (docs/reference/stops.md). The last row is the hold codes holdReason (src/router.mjs) returns.
 export const CAUSES = ['heat', 'order', 'pause', 'restart', 'person', 'ended', 'renumbered', 'sign', 'blocker', 'outcome', 'waits', 'moved', 'fix', 'parked', 'settled',
-  'stage', 'tracker', 'intent', 'gate', 'tworepos', 'unknownrepo', 'nojob', 'norepo', 'unfiled', 'kids', 'billing', 'question', 'fixes', 'watch'];
+  'stage', 'tracker', 'intent', 'gate', 'tworepos', 'unknownrepo', 'nojob', 'norepo', 'unfiled', 'kids', 'billing', 'question', 'fixes', 'watch', 'age'];
 // The causes a caller of POST /api/runs/:id/cancel may name.
 export const CANCEL_CAUSES = ['pause', 'restart', 'order', 'heat'];
 export const OPEN_RUN = ['running', 'interrupted', 'cancelling', 'waiting'];
