@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
-import { exec } from '../adapters/exec.mjs';
+import { run as outboundRun } from './outbound.mjs';
 import { scratch } from './proof-scenarios.mjs';
 import { ENGINE_MACHINE } from './proof-typed.mjs';
 import { githubPoll } from './github-poll.mjs';
@@ -23,7 +23,7 @@ export const WAKES = [
 ];
 
 // The GitHub side of the canary, through `gh`: a merged pull request (which starts the CI run) and a release.
-export function canaryRepo(repo, { run = exec, now = () => Date.now(), sleep = pause } = {}) {
+export function canaryRepo(repo, { run = (c, a, o) => outboundRun({ call: 'canary', target: repo }, c, a, o), now = () => Date.now(), sleep = pause } = {}) {
   const gh = async (...a) => JSON.parse((await run('gh', ['api', ...a], { timeout: 60_000 })) || 'null');
   const at = `repos/${repo}`;
   const put = (path, text, branch) => gh('-X', 'PUT', `${at}/contents/${path}`, '-f', `message=canary ${path}`, '-f', `content=${Buffer.from(text).toString('base64')}`, '-f', `branch=${branch}`);

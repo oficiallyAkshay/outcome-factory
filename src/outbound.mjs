@@ -1,0 +1,76 @@
+// The one way a timed pass makes an HTTP call or runs `gh`, `git` or another command (a leaf: it reads the error kinds and the
+// command runner only). Each call goes out as it always did; the answer is read on the way back. A refused answer (isStopFault)
+// writes one row to the board database: the call's name, its target, the sign-in's name (never its value), the answer and the time.
+// The first good answer of that call and target after a refusal writes one more. A 404 the caller reads as an answer, a 401 (a lost
+// sign-in), a rate limit, a 5xx and a timeout are no refusal and write nothing. `src/refused-call.mjs` writes the 'allowed' rows.
+// A row that cannot be written never stops the call: one line goes to the engine log.
+import { isStopFault } from './error-kind.mjs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { exec } from '../adapters/exec.mjs';
+
+export const KEEP_MS = 7 * 24 * 3600_000;
+let sink = null; // the board database of this engine process; none in a command line process, which writes no rows
+export const attach = db => { sink = db ?? null; };
+// A call made inside the guard (src/refused-call.mjs) is logged under the guard's name and target, so its rows and its alarm
+// name the same thing.
+const inside = new AsyncLocalStorage();
+export const within = (ctx, fn) => inside.run(ctx, fn);
+const dbOf = meta => meta?.db ?? sink;
+
+// The row, written once; a log that cannot be written leaves one line and nothing else.
+export function record(meta, row, log = m => console.error(m)) {
+  const db = dbOf(meta);
+  if (!db?.outboundLog) return false;
+  try { const g = inside.getStore(); db.outboundLog({ call: g?.name ?? row.call ?? meta.call, target: g?.target ?? row.target ?? meta.target, signIn: row.signIn ?? meta.signIn ?? 'login', ...row }); return true; }
+  catch (e) { try { log(`outbound log not written (${row.call ?? meta.call}): ${e?.message ?? e}`); } catch {} return false; }
+}
+const lastState = (db, call, target) => {
+  try { return db.outboundLogs({ call }).filter(r => r.target === String(target) && ['refused', 'good', 'allowed'].includes(r.event)).at(-1)?.event ?? null; } catch { return null; }
+};
+
+// An answer read: `status` is the HTTP status; `limited` marks a rate or write limit; `named` says the caller reads a thing the settings name.
+export function answered(meta, { status, limited = false, named = meta?.named ?? false, error = null } = {}) {
+  const db = dbOf(meta);
+  if (!db?.outboundLog) return;
+  const s = Number(status);
+  if (!Number.isFinite(s) || s <= 0) return;
+  if (s < 400 || s === 304) {
+    if (lastState(db, inside.getStore()?.name ?? meta.call, inside.getStore()?.target ?? meta.target) === 'refused') record(meta, { event: 'good', answer: String(s) });
+    return;
+  }
+  if (s === 401 || s === 429) return;
+  const e = Object.assign(error instanceof Error ? error : new Error(`HTTP ${s}`), { status: s, limited, named });
+  if (isStopFault(e, { named })) record(meta, { event: 'refused', answer: String(s) });
+}
+
+// fetch, with the call's timeout, and its answer read. `meta`: { call, target, signIn, named, fetch, timeout, db }.
+export async function http(meta, url, init = {}) {
+  const f = meta.fetch ?? globalThis.fetch, res = await f(url, { ...init, signal: init.signal ?? AbortSignal.timeout(meta.timeout ?? 20_000) });
+  const h = res?.headers?.get?.bind(res.headers);
+  answered(meta, { status: res?.status, limited: !!h && (h('x-ratelimit-remaining') === '0' || !!h('retry-after')) });
+  return res;
+}
+
+// The HTTP status a command's words name ("HTTP 403", "returned error: 403"), or undefined.
+export const statusIn = text => Number(/\bHTTP[ /]*(?:\d\.\d )?([1-5]\d\d)\b|returned error: ([1-5]\d\d)\b/i.exec(String(text ?? ''))?.slice(1).find(Boolean)) || undefined;
+
+// A command, through the process-group runner (adapters/exec.mjs), its answer read. Resolves with its output as the runner does.
+export async function run(meta, cmd, args, opts) {
+  const signIn = meta.signIn ?? (opts?.env && ('GH_TOKEN' in opts.env || 'GITHUB_TOKEN' in opts.env) ? 'lent' : 'login');
+  const m = { ...meta, signIn };
+  try {
+    const out = await (meta.runner ?? exec)(cmd, args, opts);
+    answered(m, { status: 200 });
+    return out;
+  } catch (e) {
+    const status = Number(e?.status) || statusIn(`${e?.err ?? ''}\n${e?.out ?? ''}\n${e?.message ?? ''}`);
+    if (status) answered(m, { status, limited: !!e?.limited || /rate limit|retry-after/i.test(String(e?.message ?? '')), error: e });
+    throw e;
+  }
+}
+
+// The guard allowed a call again: a row with what allowed it ('engine start', 'settings', 'sign-in', 'forgotten', 'lent sign-in').
+export const allowed = (meta, why) => record(meta, { event: 'allowed', why: String(why).slice(0, 80) });
+// The planted check's own row: how its second try ended ('stopped' or 'tried again').
+export const planted = (meta, answer) => record({ call: 'planted-refusal', target: 'self-check', ...meta }, { event: 'planted', answer });
+export const prune = (db, now = Date.now()) => { try { return db.outboundPrune(now - KEEP_MS); } catch (e) { console.error(`outbound log not pruned: ${e?.message ?? e}`); return 0; } };

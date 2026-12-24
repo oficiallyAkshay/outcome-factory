@@ -9,7 +9,7 @@
 import { existsSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { homedir } from 'node:os';
-import { execFile } from 'node:child_process';
+import { run as outboundRun, http } from './outbound.mjs';
 import { proofFaults, withEngine, selectFault } from './proof-typed.mjs';
 import { lockOn, lookMethod } from './proof-look.mjs';
 import { byCode } from './proof-read.mjs';
@@ -128,7 +128,7 @@ export function reachOf({ repos = {}, fetch = globalThis.fetch, exists = existsS
     const s = p.source;
     try {
       if (s.type === 'web-page') {
-        const r = await fetch(s.url, { signal: AbortSignal.timeout(15_000) });
+        const r = await http({ call: 'proof-reach', target: new URL(s.url).host, fetch, timeout: 15_000 }, s.url);
         return r.status >= 500 ? `${s.url} answered ${r.status}` : null;
       }
       if (s.type === 'file') return exists(local(s.path)) ? null : `no file at ${s.path}`;
@@ -151,4 +151,4 @@ export function reachOf({ repos = {}, fetch = globalThis.fetch, exists = existsS
     } catch (e) { return String(e.message ?? e).split('\n')[0]; }
   };
 }
-const ghRead = path => new Promise(res => execFile('gh', ['api', path, '--silent'], { timeout: 20_000 }, (e, _out, err) => res(e ? String(err || e.message).trim().split('\n')[0] : null)));
+const ghRead = path => outboundRun({ call: 'proof-reach', target: path, named: true }, 'gh', ['api', path, '--silent'], { timeout: 20_000 }).then(() => null, e => String(e.err || e.message).trim().split('\n')[0]);
