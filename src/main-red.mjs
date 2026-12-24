@@ -271,12 +271,13 @@ async function clearIfNoRepeat(ctx, s) {
   return true;
 }
 
-const ANSWER_LEAD = /^(Broken by:|The failure did not repeat:|The culprit run gave no answer:)/;
+const ANSWER_LEAD = /^(Broken by:|The failure did not repeat:|The failure is repaired:|The culprit run gave no answer:)/;
 
 // The first paragraph an answer gives, and the key that tells one answer from another (the same key is written once).
 export function answerText(a, prefix = 'of/') {
   if (a.none) return { key: `none:${a.url}`, text: `The culprit run gave no answer: ${a.url}.` };
   if (a.culprit === 'did not repeat') return { key: `repeat:${a.url}`, text: `The failure did not repeat: ${a.url}.` };
+  if (a.culprit === 'repaired') return { key: `repaired:${a.url}`, text: `The failure is repaired: a newer commit of main passed the gate. ${a.url}.` };
   const pull = a.pr?.number ?? a.pull, ticket = a.pr ? ticketOf(prefix)(a.pr.branch, a.pr.title) : null;
   const who = [pull ? `pull request ${pull}` : null, `commit ${a.culprit}`, ticket ? `ticket ${ticket}` : null].filter(Boolean).join(', ');
   return { key: `by:${a.culprit}:${pull ?? ''}`, text: `Broken by: ${who}. Fix or revert that merge first.` };
