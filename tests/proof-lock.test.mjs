@@ -46,7 +46,7 @@ test('a build ticket filed under a fixes outcome on the line locks it too', () =
   db.upsertTicket({ id: 'F', source: 's', parent: 'G', job: 'review', intent: 'open', title: 'Fixes', line: 1 });
   assert.equal(lockOn(db, 'G', line1(db)).locked, false);
   db.upsertTicket({ id: 'D', source: 's', parent: 'F', job: 'build', intent: 'open', title: 'Build D', line: 3 });
-  assert.deepEqual(lockOn(db, 'G', line1(db)), { locked: true, waitsFor: 1, open: 1 });
+  assert.deepEqual(lockOn(db, 'G', line1(db)), { locked: true, waitsFor: 1, open: 1, holding: 1 });
   finish(db, 'D');
   assert.equal(lockOn(db, 'G', line1(db)).locked, false);
 });
@@ -54,7 +54,7 @@ test('a build ticket filed under a fixes outcome on the line locks it too', () =
 test('a line with no build tickets under it is unlocked at once', async () => {
   const { db, clock, adapters } = world();
   build(db, 'X', 2);
-  assert.deepEqual(lockOn(db, 'G', line1(db)), { locked: false, waitsFor: 0, open: 0 }, 'a ticket under another line does not lock it');
+  assert.deepEqual(lockOn(db, 'G', line1(db)), { locked: false, waitsFor: 0, open: 0, holding: 0 }, 'a ticket under another line does not lock it');
   scheduleProofs(db);
   clock.now = T0 + HOUR;
   assert.deepEqual(scheduleProofs(db).map(d => d.lines), [[1]], 'its proof is due on its clock');
@@ -148,7 +148,7 @@ test('a met line a new ticket opens again forgets the old mark: the old readings
   build(db, 'X');
   await proveLines(db, 'G');
   assert.equal(line1(db).state, 'open', 'the new ticket opens the line');
-  assert.deepEqual(record(db), { locked: true, waitsFor: 1, open: 1, state: 'locked' });
+  assert.deepEqual(record(db), { locked: true, waitsFor: 1, open: 1, holding: 1, state: 'locked' });
   finish(db, 'X');
   await proveLines(db, 'G');
   assert.notEqual(line1(db).mark.state, 'met', 'it waits for a new reading');
