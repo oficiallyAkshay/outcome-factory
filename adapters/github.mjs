@@ -976,7 +976,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // minutes after this adapter first saw the head is taken as left out by its path filter.
       const rollup = p?.statusCheckRollup ?? [];
       const { state } = summarizeChecks(await gated(rollup, p?.baseRefName, true));
-      const unreported = names.some(n => !rollup.some(c => (c.name ?? c.context) === n));
+      const unreportedNames = names.filter(n => !rollup.some(c => (c.name ?? c.context) === n)), unreported = unreportedNames.length > 0;
       let waiting = rollup.some(c => classify(c) === 'pending');
       const expected = await prWorkflows(ours);
       if (firstSeen.size > 500) firstSeen.clear();
@@ -997,7 +997,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         } else missing = state === 'none';
       }
       if (waiting || missing || runRed || unreported || (state === 'none' ? names.length > 0 : state !== 'pass'))
-        refuse(`the checks of ${ours} ${state === 'none' || missing || unreported ? 'have not reported yet' : waiting ? 'still run' : `are ${runRed && state === 'pass' ? 'failing' : state}`}`, { kind: 'transient', notGreen: true });
+        refuse(`the checks of ${ours} ${state === 'none' || missing || unreported ? `have not reported yet${unreported ? ` (required: ${unreportedNames.join(', ')})` : ''}` : waiting ? 'still run' : `are ${runRed && state === 'pass' ? 'failing' : state}`}`, { kind: 'transient', notGreen: true });
       // A squash commit is the title and number only: GitHub's default message adds the pull request text and every
       // commit message, which can carry a tracker id into a public history.
       const msg = method === 'squash' ? ['--subject', p.title ? `${p.title} (#${number})` : `Pull request #${number}`, '--body', ''] : [];
