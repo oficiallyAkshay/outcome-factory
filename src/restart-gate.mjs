@@ -8,8 +8,8 @@
 //   b          what the run waited for ended: a ticket it waited on closed after the run ended
 //   c          what stopped the run from outside cleared: order, heat, a hold, a restart, a crash, a time limit
 //   d, e       a retry time came, a new release came: both resume the waiting run under its own id, which is no new start
-//   f          the owner answered, chose Try again, restarted or reopened the ticket
-// Only a run the engine withdrew is judged: any other end (a crash, a time limit, an unreachable machine, a finished run) clears at once.
+//   f          the owner answered, chose Try again, restarted or reopened the ticket (a run that ended keep_open reopened nothing: only his input counts)
+// Only a run the engine withdrew, or a review that ended keep_open, is judged: any other end (a crash, a time limit, an unreachable machine, a finished run) clears at once.
 // Proof checks, watcher looks, reports and filing runs run on their own clocks and are never judged.
 import { inputsOf, partsOf } from './inputs.mjs';
 
@@ -36,8 +36,9 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
   if (!same.length) return ok(runs.length ? 'new job' : 'first');
   const last = same.filter(r => ENDED_RUN.includes(r.state)).at(-1);
   if (!last || last.inputs == null) return ok('first');
-  if (last.state === 'done') return ok('f'); // a ticket that finished and starts again was reopened
-  if (last.end_reason !== 'withdrawn' || !last.withdrawn_by) return ok('c'); // a restart, a crash, a time limit, an unreachable machine
+  const kept = last.state === 'done' && last.end_reason === 'keep_open'; // a review that filed work or asked: the ticket stayed open, so nothing reopened it
+  if (last.state === 'done' && !kept) return ok('f'); // a ticket that finished and starts again was reopened
+  if (!kept && (last.end_reason !== 'withdrawn' || !last.withdrawn_by)) return ok('c'); // a restart, a crash, a time limit, an unreachable machine
   let now;
   try { now = inputsOf(db, t.id, { runbook: db.kv(`${RUNBOOK}${t.job}`) ?? last.runbook_hash }); }
   catch { return ok('first'); } // a hash that cannot be computed holds nothing (db.noteEnd raised the alarm)
@@ -45,7 +46,7 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
   if (was.owner !== is.owner) return ok('f');
   if (was.core !== is.core) return ok('a');
   const stop = db.entries(t.id, 'stopped').find(e => e.body.run === last.id)?.body ?? null;
-  const by = last.withdrawn_by;
+  const by = kept ? 'kept' : last.withdrawn_by;
   const hold = (cause, quiet = false) => ({ ok: false, cause, run: last.id, quiet });
   if (by === 'waits' || by === 'fix') {
     const named = stop?.on?.length ? stop.on : (db.runSteps(last.id).flatMap(s => s.output?.waitsOn ?? []));
@@ -58,6 +59,7 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
     if (placed && (!open.length || open.length <(stop.on ?? []).length || (cap != null && stop.slots != null && cap > stop.slots) || (t.rank ?? 0) !== (stop.rank ?? t.rank ?? 0) || (t.priority ?? 0) !== (stop.priority ?? t.priority ?? 0))) return ok('c');
     return hold(`its last run was stopped for order, and ${open.length} run${open.length === 1 ? '' : 's'} still hold the ${stop.slots ?? 'same'} slot${stop.slots === 1 ? '' : 's'} it could use`, true); // it says what it waits for: a wait, never a fault
   }
+  if (by === 'kept') return hold('its last run kept the ticket open, and no person or outside event changed anything since it ended');
   if (by === 'heat') {
     const heat = db.heat();
     if (!heat || stop?.cap == null || heat.total > stop.cap) return ok('c');
@@ -83,9 +85,10 @@ export function noteClears(db, side = []) {
     const last = db.recordOf(t.id, t.job);
     if (!last) continue;
     const prior = db.kv(`${CLEARED}${t.id}`);
-    if (prior && JSON.parse(prior).run === last.id) continue;
     let g; try { g = restartCheck(db, t, { side }); } catch { continue; }
-    if (g.ok && /^[b-f]$/.test(g.rule)) db.kv(`${CLEARED}${t.id}`, JSON.stringify({ run: last.id, rule: g.rule, at: now }));
+    const clear = g.ok && /^[b-f]$/.test(g.rule);
+    if (prior && JSON.parse(prior).run === last.id) { if (!clear) db.kvDelete(`${CLEARED}${t.id}`); continue; } // a cause the rule no longer bears out is no cause: its entry would count the ticket as overdue for ever
+    if (clear) db.kv(`${CLEARED}${t.id}`, JSON.stringify({ run: last.id, rule: g.rule, at: now }));
   }
 }
 

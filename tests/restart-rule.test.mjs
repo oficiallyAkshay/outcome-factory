@@ -6,7 +6,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { holdReason } from '../src/router.mjs';
-import { restartCheck, recordStop } from '../src/restart-gate.mjs';
+import { restartCheck, recordStop, noteClears, CLEARED } from '../src/restart-gate.mjs';
 
 function factory({ slots = 1 } = {}) {
   const db = open(':memory:');
@@ -186,4 +186,35 @@ test('replay: a ticket stopped for order while 6 runs hold its 10 slots is held,
   assert.match(holdReason(db, db.ticket('H6')).text, /stopped for order, and 6 runs still hold the 10 slots/);
   assert.equal(alarms(db).length, 0, 'no fault, no question');
   assert.equal(db.entries('H6', 'finding').filter(e => /restart-unchanged|nothing changed/.test(JSON.stringify(e.body))).length, 0, 'no fix ticket');
+});
+
+test('a review that ended keep_open starts again only on a person\'s input, never on what the engine wrote', async () => {
+  const { db, ctl } = factory();
+  put(db, 'K');
+  await ctl.tick();
+  const first = open1(db);
+  db.moveRun(first.id, ['running'], 'done', { reason: 'keep_open' });
+  // What the engine writes after the end: a stage line, a proof line and a status note.
+  db.addEntry({ ticket: 'K', kind: 'note', key: 'status:K:1', body: { text: 'engine status' } });
+  db.addEntry({ ticket: 'K', kind: 'answer', round: 1, key: 'a:K:1', body: { choice: 'x', note: 'engine decided it' } });
+  for (let i = 0; i < 4; i++) await ctl.tick();
+  assert.equal(db.runsOf('K').length, 1, 'no new start');
+  const g = restartCheck(db, db.ticket('K'), {});
+  assert.equal(g.ok, false);
+  assert.match(g.cause, /kept the ticket open/);
+  db.addEntry({ ticket: 'K', kind: 'answer', round: 2, key: 'a:K:2', body: { choice: 'Try again', text: '' } });
+  for (let i = 0; i < 2; i++) await ctl.tick();
+  assert.equal(db.runsOf('K').length, 2, 'his answer starts it once');
+  assert.equal(db.runsOf('K')[1].allowed, 'f');
+});
+
+test('a cleared cause the rule no longer bears out is dropped from the overdue count', async () => {
+  const { db, ctl } = factory();
+  put(db, 'K');
+  await ctl.tick();
+  const first = open1(db);
+  db.moveRun(first.id, ['running'], 'done', { reason: 'keep_open' });
+  db.kv(`${CLEARED}K`, JSON.stringify({ run: first.id, rule: 'f', at: db.now() - 7200000 }));
+  noteClears(db, []);
+  assert.equal(db.kv(`${CLEARED}K`), null, 'the stale entry is cleared');
 });
