@@ -213,9 +213,10 @@ async function replay(load, outcomes, jobs = 1, live = false) {
       timers.push(setTimeout(() => { step(); timers.push(setInterval(step, 30_000)); }, 3000 + j * 10_000));
     });
     // An engine too busy to answer within 5 s of the window's end counts as busy the whole window.
-    const measured = Promise.race([reply(), new Promise(ok => setTimeout(ok, WINDOW_MS + 5000, { busy: 1, cpuMs: WINDOW_MS, calibMs: 1, ticks: 'unknown', builds: Infinity }))]);
+    let tooBusy;
+    const measured = Promise.race([reply(), new Promise(ok => { tooBusy = setTimeout(ok, WINDOW_MS + 5000, { busy: 1, cpuMs: WINDOW_MS, calibMs: 1, ticks: 'unknown', builds: Infinity }); })]);
     child.send({ measure: WINDOW_MS });
-    const { busy, cpuMs, calibMs, ticks, builds, writes } = await measured;
+    const { busy, cpuMs, calibMs, ticks, builds, writes } = await measured.finally(() => clearTimeout(tooBusy));
     const waiting = job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='waiting'`).get().n + job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='running'`).get().n - jobs;
     return { busy, units: cpuMs / calibMs, cpuMs, calibMs, ticks, waiting, builds, steps, writes };
   } finally {
