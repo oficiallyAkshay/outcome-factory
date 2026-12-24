@@ -8,7 +8,7 @@ import { runCanary, runLiveCanary, canaryAfterUpdate, canaryLines } from '../src
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const on = (event, repo) => ({ target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'event', event },
-  source: { type: 'web-page', url: `https://github.com/${repo}`, read: 'releases' }, readOn: 'anywhere' });
+  source: { type: 'judged-text', text: `https://github.com/${repo}`, question: 'How many releases are published?' }, readOn: 'anywhere' });
 
 // A fake GitHub: each repository's lists, answering 304 while a list is unchanged.
 function github() {

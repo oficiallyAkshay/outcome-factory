@@ -168,7 +168,7 @@ session never writes a fix itself. At most one open ticket filed by a proof is u
 files nothing. A work pick is also compared with every open build ticket of the whole outcome (each red proof lists them in
 `outcomeOpen`): one that already covers the cause (the pick names it in `covered`, by its id or by the line of another pick of the
 answer, or its title is a near-copy) takes the line, and nothing new is filed. A why answer the engine cannot read goes back to the session twice; then each red proof waits for its next trigger.
-The proof check runs on the cheapest model (`models.check`, else Claude's small model; a judged-text source uses `models.judge`, else
+Code reads every typed proof; the proof check's session reads only judged-text proofs, on the cheapest model (`models.check`, else Claude's small model; a judged-text source uses `models.judge`, else
 the configured model), is told each proof's source, where it is read and the method of its last good check-in, and changes nothing.
 An open owner question holds only the proofs of the lines it names (`watch`). An answer the engine cannot read goes back to the same
 session with the reason, twice; then each proof gets an unread check-in with that reason, and the owner is never asked. A met proof
@@ -250,8 +250,8 @@ days, always with its reason. `trigger` is a clock (`{ type: "clock", every, uni
 event the engine hears (`{ type: "event", event }`, the event one of `ticket-done`, `pr-merged`, `ci-finished`, `release-published`,
 `run-ended`, `report-landed`, `proof-met`; `proof-met` also names its `line`). `source` is `{ type, ... }` with the fields of its type:
 `pull-request` (repo, number), `ci-check` (repo, workflow, branch), `github-query` (repo or owner, query: `owner` is a user or organisation for a search with no repository), `web-page` (url,
-read), `file` (path, read), `command` (command, read), `board-query` (query), `metric` (provider, name) or `judged-text` (text, question). `readOn` is
-`anywhere` or a named machine: `engine Mac` (`ENGINE_MACHINE`, the Mac the engine runs on, always one) or a machine of `filing.machines`; a file or command source needs a machine. `proofFaults(proof, { machines, repos })`
+read), `file` (path, read), `command` (command, read), `board-query` (query), `metric` (provider, name) or `judged-text` (text, question). Every type but `judged-text` also has `select`, the selector code runs on what the source gives (src/proof-select.mjs): `number` (a command that prints one number), `field:<path>` (a JSON field; `field:<path>=<text>` is 1 when it equals the text), `count:<path>` (the length of a JSON list) or `match:<regex>` (the number of lines that match). Every proof door (`proofsFaults`, an `addProof`, the edit route) refuses a typed proof with no valid `select`, naming `source.select`. A typed proof is read by code (src/proof-code-read.mjs) with no model session, on the engine Mac or whatever machine can read it; a source code cannot read then (a file on another machine, a page that is down, no value at the path) stores an unread check-in with the reason and starts no session and no why step. A proof moved from a typed source to `judged-text` loosens it (the owner's edit only). `readOn` is
+`anywhere` or a named machine: `engine Mac` (`ENGINE_MACHINE`, the Mac the engine runs on, always one) or a machine of `filing.machines`; a file or command source needs a machine. `proofFaults(proof, { machines, repos, select })` (`select: true` at the doors)
 returns each missing or wrong field by name (with `repos` given, a bare repository name not among them is refused), `[{ field, reason }]`. A check-in is `{ value, made }` (yes, no or a number; a stored 1
 or 0 of a `"yes"` proof reads as yes or no), `{ skipped: <reason>, made }` or `{ unread: <reason>, made }`; `checkInOf` also reads a
 stored sample row. `proofState(proof, checkIns, now, { locked, due })` gives `locked`, `waiting`, `met` or `not met`: with no window
@@ -285,9 +285,7 @@ Each edit is kept on the line in `edits`: `[{ by, at, changes: [{ field, from, t
 engine's live count, `lock` is `{ locked, waitsFor }`, and each check-in is `{ kind, value?, reason?, made, source?, counts }`,
 `reason` naming why a check-in was `skipped` or `unread`. A look stores a skipped check-in as `{ skipped: <reason> }`.
 
-**Check a proof now.** `POST /api/tickets/:id/lines/:line/check` reads one unmet, unlocked proof at once. A command proof with a
-number target read on the engine Mac is run by code: 200 with `{ read: "code", proof }`, the new check-in the last of `proof.checkIns`. Any other proof (or a command that
-prints no number) is queued, and the next tick starts the proof check run for it, in a paused or full work stream too: 202 with
+**Check a proof now.** `POST /api/tickets/:id/lines/:line/check` reads one unmet, unlocked proof at once. A typed proof is read by code: 200 with `{ read: "code", proof }`, the new check-in (a value, or unread with the reason) the last of `proof.checkIns`. A judged-text proof is queued, and the next tick starts the proof check run for it, in a paused or full work stream too: 202 with
 `{ read: "queued", proof }`, its `next` `{ kind: "running", manual: true }`. The check-in is stored manual (`manual: true`, `counts:
 false`): it is shown, but it never counts for or against the target, files no why step or ticket, and moves no schedule. A line the
 outcome's pending check already holds is read by that check and counts as usual: 202 with `read: "queued"`, and code reads nothing. A queued check whose run ends with no reading (it
