@@ -110,3 +110,13 @@ test('a failing check the host does not require sends the run to a fix round, no
   s.later(11);
   await assert.rejects((w.check ?? w)(ctx), e => e.checksFailed && e.kind === 'checks-failed');
 });
+
+test('a held alarm goes when the pull request now conflicts or fails its checks, since it goes back to its build', async () => {
+  for (const view of [{ conflicting: true }, { checks: { failing: ['gate'], pending: [], cancelled: [] } }]) {
+    const s = setup(view, 'unused');
+    s.db.alarm({ key: 'merge-stuck:T', ticket: 'T', text: 'pull request 7 has not merged in 60 minutes: the checks are fail', cause: 'held' });
+    assert.equal(s.db.alarms('T').length, 1);
+    await assert.rejects(s.look('armed'));
+    assert.equal(s.db.alarms('T').length, 0, JSON.stringify(view));
+  }
+});
