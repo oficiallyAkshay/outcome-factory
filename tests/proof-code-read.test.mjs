@@ -215,3 +215,12 @@ test('a command the engine copy does not know at all is option-unreleased, also 
   const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'outcome-factory instructions check' } }, { machine: 'm', shell: async () => { throw err; } });
   assert.equal(r.code, 'option-unreleased');
 });
+
+test('the usage line of a release that knew only the wait form is option-unreleased', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error('/bin/sh exited 1: usage: status --github-limit wait [--hours n] [--least n]'), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'outcome-factory status --github-limit refused' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.code, 'option-unreleased');
+  const { causeOf } = await import('../src/proof-unread.mjs');
+  assert.equal(causeOf({ reason: err.message }), 'option-unreleased');
+});
