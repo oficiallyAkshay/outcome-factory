@@ -41,6 +41,7 @@ const ALLOWED = {
   'src/open-stream.mjs': 'sets up a stream on the owner\'s order: no timer reaches it',
   'src/page-source.mjs': 'reads a page\'s source from the local checkout: ' + LOCAL,
   'src/phone.mjs': 'asks the local Tailscale command on a 5 minute timer: ' + LOCAL + ' (the command talks to the daemon on this machine)',
+  'src/preview.mjs': 'starts the preview server and the setup of a repository, on the owner\'s request from the API: ' + LOCAL + '; no timer starts one',
   'src/proc-start.mjs': 'reads a process start time: ' + LOCAL,
   'src/proof-code-read.mjs': 'a proof\'s own shell command, run on the order of the proof; its gh and fetch calls go through the leaf',
   'src/proof-scenarios.mjs': 'calls a scratch engine on 127.0.0.1: no remote answer',

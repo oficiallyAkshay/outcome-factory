@@ -151,16 +151,32 @@ test('POST /api/alarms/:key/retry makes the next pass call once, and GET /api/st
   } finally { api.close(); }
 });
 
-test('alarms check runner adds 1 while a refused runner-watch alarm stands, however many repositories it holds', async () => {
+test('alarms check runner leaves out a repository whose runner-watch read is refused, however many repositories it holds', async () => {
   const { unreadRunnerCount, READ_KEY } = await import('../src/runner-fallback.mjs');
   const db = open(':memory:'), c = calls(), now = Date.now();
   const repos = { a: { github: 'o/a' }, b: { github: 'o/b' } };
   db.kv(READ_KEY + 'o/a', String(now)); db.kv(READ_KEY + 'o/b', String(now));
   assert.equal(unreadRunnerCount(db, repos, now), 0);
   for (const t of ['o/a', 'o/b']) await guarded(db, { name: 'runner-watch', target: t, settings: 1, ...quiet }, c.refused);
-  assert.equal(unreadRunnerCount(db, repos, now), 1);
-  db.kvDelete(READ_KEY + 'o/a'); // the skipped repository stamps no read: it counts as unread, and the refusal adds 1
-  assert.equal(unreadRunnerCount(db, repos, now), 2);
+  assert.equal(unreadRunnerCount(db, repos, now), 0);
+  db.kvDelete(READ_KEY + 'o/a'); // the skipped repository stamps no read, yet its one alarm names it: it never holds the count
+  assert.equal(unreadRunnerCount(db, repos, now), 0);
   forget(db, 'runner-watch', 'o/a'); db.clearAlarm(refusedKey('runner-watch', 'o/a')); db.clearAlarm(refusedKey('runner-watch', 'o/b'));
   assert.equal(unreadRunnerCount(db, repos, now), 1);
+});
+
+test('a gh GraphQL not found is made once, and a call made again after an engine start adds nothing to the alarm count', async () => {
+  const db = open(':memory:'), key = refusedKey('screen-status', 'o/gone');
+  const notFound = () => new Error("GraphQL: Could not resolve to a Repository with the name 'o/gone'. (repository)");
+  assert.ok(isStopFault(notFound(), { named: true }));
+  let n = 0;
+  const run = start => guarded(db, { name: 'screen-status', target: 'o/gone', settings: { a: 1 }, named: true, start, ...quiet }, async () => { n++; throw notFound(); });
+  for (let i = 0; i < 5; i++) assert.equal(await run('s1'), SKIPPED);
+  assert.equal(n, 1);
+  assert.equal(db.alarmed(key).count, 1);
+  for (const s of ['s2', 's3', 's4']) { assert.equal(await run(s), SKIPPED); assert.equal(await run(s), SKIPPED); }
+  assert.equal(n, 4, 'one call for each engine start');
+  assert.equal(db.alarmed(key).count, 1, 'the count stays 1');
+  assert.ok(retryRefused(db, key)); await run('s4');
+  assert.equal(db.alarmed(key).count, 2, 'Try again counts');
 });

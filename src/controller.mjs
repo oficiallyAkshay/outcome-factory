@@ -14,13 +14,14 @@ import { fileURLToPath } from 'node:url';
 import { budgetPass } from './actions-budget.mjs';
 import { createHash } from 'node:crypto';
 import { recordStop as stopped, noteClears, restartCheck, RUNBOOK } from './restart-gate.mjs';
-import { SIDE_JOBS, slotOrder, markSlotWait, SLOT_WAIT, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
+import { SIDE_JOBS, slotOrder, markSlotWait, SLOT_WAIT, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, noRoomRecheck, WANT } from './burst.mjs';
 import { PLACE, HERE, STAYS, repoMarkOf, releaseRepoMarks } from '../adapters/agent/remote.mjs';
 import { noteVersions, runnerVersion } from '../adapters/agent/here.mjs';
 import { macSeen, engineBound } from './seen-build.mjs';
-import { cellGone, leaveFar, isAway } from '../adapters/agent/cells.mjs';
+import { cellGone, leaveFar, isAway, burstCells } from '../adapters/agent/cells.mjs';
+import { askSheets, repoKeysAlarm, repoNamesOf, ASK_NOW, ASK_EVERY_MS } from './sheets.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { buildJobOf, mendHung } from './hung-build.mjs';
@@ -36,7 +37,7 @@ import { takeNote, repost, answer, ask, settleUnneeded, trackerCause } from './q
 import { parkInTracker } from './status-write.mjs';
 import { askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { fileFix } from './diagnose.mjs';
-import { recordFail, clearStuckAlarms, clearEndedMergeAlarms } from './step-fails.mjs';
+import { recordFail, clearStuckAlarms, clearEndedMergeAlarms, releaseOldLookHolds } from './step-fails.mjs';
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
@@ -136,7 +137,9 @@ export function createController(db, cfg) {
   const listFault = t => { if (!listFaulted) { listFaulted = true; log(`${t}: tickets kept here for an unknown repository stay`); } };
   let repoRead = 0; // when the job service's repository list was last read for a kept mark
   let farWas = null; // the other machine's last hold, logged when it changes
+  const mayAnswers = new Map(); // run id -> what mayGo answered it in the last pass (nextDue reads it, and plans nothing of its own)
   const leftSaid = new Map(); // ticket -> the last 'leaves a free slot' state said for it, so the line comes once for each ticket and state
+  let sheetAt = 0, sheetBusy = false, sheetSig = null, runnerVer = null; // the last ask of the sheets (src/sheets.mjs), whether one runs now, the remote settings it saw, the job runner's version
   let runnerAt = 0; // when the job runner's version was last read: every 10 minutes (adapters/agent/here.mjs)
   // The first pass after a start must not wait for slow reads: a read that is not done after FIRST_PASS_MS goes on beside the tick, and
   // the resumes and starts go ahead from the stored state (OSS-4916). The same call is never made twice at once: a later tick waits for
@@ -151,8 +154,10 @@ export function createController(db, cfg) {
       slowOpen.set(name, p); p.catch(() => {});
     }
     if (passes > 1) return p;
+    // One budget for the whole first pass, counted from the start: 50 reads of 1 s each must not add up to 50 s.
+    const left = Math.max(0, FIRST_PASS_MS - (Date.now() - startedAt));
     let timer;
-    return Promise.race([p, new Promise(ok => { timer = setTimeout(ok, FIRST_PASS_MS); timer.unref?.(); })]).finally(() => clearTimeout(timer));
+    return Promise.race([p, new Promise(ok => { timer = setTimeout(ok, left); timer.unref?.(); })]).finally(() => clearTimeout(timer));
   };
   const sayFirst = what => {
     if (firstLogged) return; firstLogged = true;
@@ -570,6 +575,7 @@ export function createController(db, cfg) {
     const key = `handoff:${r.id}`;
     try { await adapters.agent.handOff({ run: r.id, ticket: t, db }); }
     catch (e) {
+      if (e?.stays) { if (db.alarms().some(a => a.key === key)) db.clearAlarm(key); log(`${r.id} stays: ${e.message}`); return 'kept'; }
       const text = `${r.ticket} cannot move to another machine: its work could not be saved on its branch (${String(e?.message ?? e).slice(0, 200)}), so it stays here and waits for a local slot.`;
       if (db.alarms().find(a => a.key === key)?.text !== text) { db.alarm({ key, ticket: r.ticket, text }); log(`${r.id} stays: ${text}`); }
       return 'kept';
@@ -849,13 +855,14 @@ export function createController(db, cfg) {
 
   async function tick() {
     passes++;
+    mayAnswers.clear();
     if (!paused) disarmedHold.clear();
     sharedWatcher();
     if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
     for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await slow(`look ${h.slug}`, () => look(h, true)); }
     // Once an hour: the writes GitHub shows against the turns the limiter gave (src/write-audit.mjs).
-    try { await auditWrites({ db, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix }); } catch (e) { log(`write audit: ${e.message ?? e}`); }
+    try { await slow('write-audit', () => auditWrites({ db, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix })); } catch (e) { log(`write audit: ${e.message ?? e}`); }
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();
     holdAdopted();
@@ -985,8 +992,20 @@ export function createController(db, cfg) {
     // that hangs or fails holds nothing.
     const far = adapters.agent?.remoteSlots ?? null;
     if (far) { // a ticket kept on this machine for the runner or the engine's data is tried once more after a new version of that part
-      if (db.now() - runnerAt > 600_000) { runnerAt = db.now(); noteVersions(db, { runner: await runnerVersion(far.cmd) }); }
+      if (db.now() - runnerAt > 600_000) { runnerAt = db.now(); noteVersions(db, { runner: runnerVer = await runnerVersion(far.cmd) }); }
       noteVersions(db, { engine: VERSION, repos: far.repos ?? [], has: [...(far.has?.tools ?? []).map(x => `tool:${x}`), ...(far.has?.skills ?? []).map(x => `skill:${x}`), ...(far.has?.signins ?? []).map(x => `signin:${x}`)] });
+    }
+    // The sheets of the machines (src/sheets.mjs): asked at the start, when the remote settings change, when a cell turns healthy or a
+    // remote call fails (ASK_NOW), and every 10 minutes. The ask runs beside the tick with a 30 second limit for each machine, so a slow
+    // machine never delays a start.
+    if (far) repoKeysAlarm(db, far, Object.keys(cfg.repoMap ?? {}));
+    else db.clearAlarm?.('sheet:repos');
+    const sig = JSON.stringify(far ?? null);
+    if (!sheetBusy && adapters.agent?.sheetAsk && (sheetAt === 0 || sig !== sheetSig || db.kv(ASK_NOW) !== null || db.now() - sheetAt >= ASK_EVERY_MS)) {
+      sheetSig = sig; sheetAt = db.now(); sheetBusy = true; db.kvDelete(ASK_NOW);
+      const keys = Object.keys(cfg.repoMap ?? {});
+      askSheets(db, { far, repoKeys: keys, repoNames: repoNamesOf(cfg.repoMap), version: VERSION, runner: runnerVer, runnerRepos: () => adapters.agent.repoList().catch(() => null), cells: burstCells(db) }, host => adapters.agent.sheetAsk(host))
+        .catch(e => log(`sheets not read: ${e.message ?? e}`)).finally(() => { sheetBusy = false; });
     }
     const farHeld = far?.guard && farMeter ? remoteHold(farMeter, far.guard, db.now()) : null; // read at the start of the tick (readFar)
     if (farHeld !== farWas) log(farHeld ? 'the other machine is over its guard: no new run goes there' : 'the other machine is under its guard again');
@@ -1024,6 +1043,7 @@ export function createController(db, cfg) {
       overRuns.delete(r.id);
       if (!ended(r, held)) continue;
       const may = mayGo(r, held, dead);
+      mayAnswers.set(r.id, may); // nextDue reads the answer of this pass
       // 'cell': ready, and no free cell of its kind. It is kept in `lacking` like any run without a cell, with its mark of when it began
       // to wait, so a slot that frees up after this walk goes to it, not to a new build (live, 2026-12-23, OSS-4412). Any other no is not.
       if (may === 'cell') { const w = db.ticket(r.ticket) ?? { id: r.ticket }; lack(r, w, longestOf(r)); continue; }
@@ -1053,6 +1073,7 @@ export function createController(db, cfg) {
     const known = new Set(db.alarms().filter(a => a.key.startsWith('stuck:')).map(a => a.key));
     for (const [id, [ticket, why]] of dead) if (!known.delete(`stuck:${id}`)) db.alarm({ key: `stuck:${id}`, ticket, text: `The run of ${ticket} cannot go on: ${why}. Give the ticket a repository or a job, or cancel the run.` });
     for (const key of known) db.clearAlarm(key);
+    releaseOldLookHolds(db); // a hold from the old look-again shape fault ends now
     clearStuckAlarms(db); // a held step's alarm goes when the step passes or the ticket ends
     clearEndedMergeAlarms(db); // a merge-stuck alarm goes when its ticket ends, whatever way it ended
     // A run that ended asks nothing more: the alarm that its failure could not be asked goes.
@@ -1313,7 +1334,7 @@ export function createController(db, cfg) {
   // true: it may go on. 'far': it holds a place on the other machine with no free slot there (the caller places it again, placedBack). 'cell': it keeps its place here and has no free local cell (the caller keeps it in `lacking`). false: any other reason.
   function mayGo(r, held, dead) {
     if (r.job === FILING_JOB || r.job === REPORT_JOB || r.job === PROOF_JOB || !resumesIntoWork(db, r, held)) return true;
-    const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
+    const why = readyHold(db, db.ticket(r.ticket) ?? { id: r.ticket });
     if (!why) {
       // The same free places as the start pass, made fresh for each ask: a ready ticket with no place uses no slot here either, and this
       // run is asked for the place it holds (the other machine, or here).
@@ -1461,7 +1482,7 @@ export function createController(db, cfg) {
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || !moves(r)) continue;
       const held = db.waitingStep(r.id);
-      if (mayGo(r, held) !== true) continue;
+      if ((mayAnswers.has(r.id) ? mayAnswers.get(r.id) : mayGo(r, held)) !== true) continue;
       if (Number.isFinite(waitAt(held))) at.push(waitAt(held));
     }
     return at.length ? Math.max(0, Math.min(...at) - now) : null;

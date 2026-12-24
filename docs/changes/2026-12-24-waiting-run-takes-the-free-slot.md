@@ -1,0 +1,1 @@
+A run that waits to go on where it is now takes a free slot on this machine before a new build that is not more urgent. Before, the plan put it behind new builds of a higher stream while those builds left the slot to it, so free slots stayed empty when the other machine was too busy to take work.

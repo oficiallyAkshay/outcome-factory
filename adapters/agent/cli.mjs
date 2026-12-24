@@ -6,7 +6,7 @@ import { PRESETS, childEnv } from './presets.mjs';
 import { denyArgs } from './deny.mjs';
 import { findClaude, putOnPath, sideKeys, authLost } from './claude-env.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, ARCHIVED_TEXT } from '../../src/error-kind.mjs';
-import { parseStream, actWatcher } from './stream.mjs';
+import { parseStream, actWatcher, assistantTexts } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
@@ -17,7 +17,7 @@ import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
 import { markHere } from './here.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
-import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT } from './remote.mjs';
+import { jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { ghEnv } from './job-gh.mjs';
 import { tmpdir } from 'node:os';
@@ -397,6 +397,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     get remoteSlots() { return far; },
     // The repositories the job service holds now (null: not read), for a mark kept because it did not know one (src/controller.mjs).
     repoList: () => (far ? jobRepos({ cmd: far.cmd, cwd: far.homeDir ?? cwd }) : Promise.resolve(null)),
+    // The job runner's `sheet` for the other Mac or, with a host, a cell (src/sheets.mjs): { code, out } or null.
+    sheetAsk: host => (far ? jobSheet({ cmd: far.cmd, host, cwd: far.homeDir ?? cwd }) : Promise.resolve(null)),
     setRemote: r => { far = remoteOf(r); },
     setLimiter: l => { jobLimit = l; },
     // A config reload (and PUT /api/config/models) sets the models again: the next call names the new one. A call already made keeps its own.
@@ -641,7 +643,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         if (cutAt && !said) {
           const prev = newestResumed(db, ticket.id, runId);
           const fresh = !!handover && prev?.body.handover === handover; // the entry resumeStart just wrote for this start
-          const text = handover ?? handoverText({ saved: { cause: 'the step was cut off', at: db.now() }, changed: { instructions }, last: db.kv?.(`lastmsg:${runId}`) ?? null });
+          const text = handover ?? handoverText({ saved: { cause: 'the step was cut off', at: db.now() }, changed: { instructions, ticket, ticketChanged: !!(ticket.updated && ticket.updated > (db.entries(ticket.id, 'session').find(e => e.body.sessionId === cutAt.sessionId)?.at ?? Infinity)) }, last: db.kv?.(`lastmsg:${runId}`) ?? null });
           let how = 'handover', why = away ? 'the step runs on another machine' : !spec.resume ? 'the agent preset has no resume flag' : null;
           const write = () => {
             const patch = { how, session: cutAt.sessionId, ...(why && { why }) };
@@ -685,7 +687,16 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof, ...(lost ? { claudeAuth: true, kind: 'transient' } : broke ? { claudeCredit: true, kind: 'transient' } : apiStatus ? { status: apiStatus } : stopped ? { kind: 'fatal' } : {}) });
             }
           }
-          try { r = parseResult(text, { build: isBuild }); break; }
+          try {
+            try { r = parseResult(text, { build: isBuild }); }
+            catch (e) {
+              // No RESULT line in the final text: an earlier message of the same stream may hold it (the last turn had no words).
+              if (!/^agent gave no RESULT line/.test(e.message) || !stream) throw e;
+              for (const t of assistantTexts(raw).slice(0, 5)) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch {} }
+              if (!r) throw e;
+            }
+            break;
+          }
           catch (e) {
             const session = stream?.sessionId;
             if (resends >= RESULT_RESENDS || !spec.resume || !session) throw Object.assign(e, { kind: 'fatal', shape: true, ...(proof ? { proof } : {}) });
@@ -710,7 +721,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           throw Object.assign(new Error(`the work of the other machine conflicts with the branch ${away.branch}, which moved while it ran: ${what}`), { kind: 'fatal', proof,
             sendBack: `Your step ran on another machine, and the branch ${away.branch} moved while it ran. Its commits conflict with the branch, so they were not pushed. The conflict: ${what}. This worktree holds the branch as it is now: build the change on top of it, keep the intent of the commits the branch already holds, never drop one, and commit.` });
         }
-        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'waiting' ? { waiting: { on: [r.waitsOn ?? []].flat(), reason: r.result ?? '', ...(r.waitsFor != null && { condition: r.waitsFor }), ...(r.lookIn != null && { lookIn: r.lookIn }), ...(r.background === true && { background: true }), ...((r.watches ?? r.watch) != null && { watches: r.watches ?? r.watch }) } } : {}), ...(r.status === 'moved' ? { moved: { repo: typeof r.repo === 'string' ? r.repo.trim() : '', reason: r.result ?? '' } } : {}), ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, ...(typeof r.body === 'string' && r.body.trim() ? { body: r.body } : {}), choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.undoable === true ? { undoable: true } : {}), ...(r.needsOwner === true ? { needsOwner: true } : {}), ...(r.multi ? { multi: true } : {}), ...(Array.isArray(r.withdrawn) && r.withdrawn.length ? { withdrawn: r.withdrawn } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), ...(r.page && typeof r.page.path === 'string' && r.page.path.trim() ? { page: { path: r.page.path.trim(), title: typeof r.page.title === 'string' ? r.page.title : '' } } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
+        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'waiting' ? { waiting: { on: [r.waitsOn ?? []].flat(), reason: r.result ?? '', ...(r.waitsFor != null && { condition: r.waitsFor }), ...(r.lookIn != null && { lookIn: r.lookIn }), ...(r.background === true && { background: true }), ...((r.watches ?? r.watch) != null && { watches: r.watches ?? r.watch }) } } : {}), ...(r.status === 'moved' ? { moved: { repo: typeof r.repo === 'string' ? r.repo.trim() : '', reason: r.result ?? '' } } : {}), ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, ...(typeof r.body === 'string' && r.body.trim() ? { body: r.body } : {}), choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.undoable === true ? { undoable: true } : {}), ...(r.needsOwner === true ? { needsOwner: true } : {}), ...(r.multi ? { multi: true } : {}), ...(Array.isArray(r.withdrawn) && r.withdrawn.length ? { withdrawn: r.withdrawn } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), ...(r.preview && typeof r.preview.commit === 'string' && /^[0-9a-f]{7,40}$/i.test(r.preview.commit.trim()) ? { preview: { commit: r.preview.commit.trim() } } : {}), ...(r.page && typeof r.page.path === 'string' && r.page.path.trim() ? { page: { path: r.page.path.trim(), title: typeof r.page.title === 'string' ? r.page.title : '' } } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
         const left = moved !== null && !r.noChange ? await farHeld(dir, r, moved, away.branch, took?.now, builds(r), t => { try { db?.noteAct(runId, t); } catch {} }) : null;
         if (left) db.kv(`${LEFT}${runId}`, String(left).slice(0, 300));
         if (left) throw Object.assign(new Error(`agent done, but ${left}`), { kind: 'fatal', final: true, proof, failed: { reason: left, tried: 'the step ran on the other machine, and the engine fetched the branch back after it', suggestion: 'Make the push from the other machine possible for this repository (its push rules), or run the ticket on this machine, then try again.' } });
@@ -738,8 +749,13 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     async handOff({ run: runId, ticket, db }) {
       if (!wt || !runId || !existsSync(wt.path(runId))) return true; // no worktree: no work only here
       const dir = wt.path(runId), branch = wt.branch(runId, ticket?.id);
-      await wt.save(runId);
-      if (String(await farGit(dir, 'status', '--porcelain', '--untracked-files=no')).trim()) throw new Error('the edits of the worktree could not be committed');
+      const saved = await wt.save(runId);
+      const left = String(await farGit(dir, 'status', '--porcelain', '--untracked-files=no')).split('\n').map(l => l.slice(3).trim()).filter(Boolean);
+      // A file the outbound screen stopped is copied, never committed or pushed: it is work only here, so the run stays here. That is
+      // the screen doing its job, not a fault: the controller logs it and raises no alarm. Any other uncommitted edit is a fault.
+      const held = new Set((saved?.files ?? []).filter(f => f.why === 'screen').map(f => f.path));
+      if (left.length && left.every(p => held.has(p))) throw Object.assign(new Error(`${left.length} edited file(s) hold text the outbound screen stops, so they stay on this machine`), { stays: true });
+      if (left.length) throw new Error('the edits of the worktree could not be committed');
       await farSync(dir, branch, { push: true, db, ticket });
       return true;
     },

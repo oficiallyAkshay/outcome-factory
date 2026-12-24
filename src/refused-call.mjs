@@ -45,9 +45,11 @@ export function pruneRefused(db, name, targets) {
 // that target as not read. Any other error is thrown as before.
 export async function guarded(db, { name, target, settings = null, signIn = 'login', lender = false, named = false, start = START_ID, quiet = false, log = m => console.error(m) }, call) {
   const id = `${name}:${target}`, store = `${STORE}${id}`, parts = { settings: digest(settings ?? null), start: digest(start), signIn: digest(signIn) }, hash = digest({ settings, start, signIn });
+  let retried = false; // a refusal was held and the inputs differ: this is the same call made again
   try {
     const held = db.kv(store);
     if (held === hash) return SKIPPED;
+    retried = held != null;
     // A refusal is held and the inputs differ: the call is allowed again, and the log says what allowed it.
     if (held != null && !quiet) {
       const was = JSON.parse(db.kv(`${PARTS}${id}`) ?? 'null');
@@ -67,7 +69,10 @@ export async function guarded(db, { name, target, settings = null, signIn = 'log
         const untried = lender && e.signIn === 'login' && !e.lentTried, answer = String(e.message ?? e).slice(0, 300);
         try {
           db.kv(store, hash); db.kv(`${PARTS}${id}`, JSON.stringify(parts));
-          if (!quiet) db.alarm({ key: refusedKey(name, target), text: `${name} of ${target} was refused: ${answer}. ${untried ? 'The engine holds another sign-in for this kind of call that was not tried. ' : ''}Give the permission or fix the setting. The engine asks again after a settings change, its next start or Try again.` });
+          const text = `${name} of ${target} was refused: ${answer}. ${untried ? 'The engine holds another sign-in for this kind of call that was not tried. ' : ''}Give the permission or fix the setting. The engine asks again after a settings change, its next start or Try again.`;
+          // The same answer to a call made again (an engine start, a settings change) is no new refusal: the alarm that stands keeps its count.
+          const same = retried && db.alarms().some(a => a.key === refusedKey(name, target) && a.text === text);
+          if (!quiet && !same) db.alarm({ key: refusedKey(name, target), text });
         } catch (w) { log(`refused call ${id} not stored: ${w.message}`); throw e; }
         return SKIPPED;
       }

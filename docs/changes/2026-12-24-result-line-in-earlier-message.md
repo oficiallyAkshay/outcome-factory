@@ -1,0 +1,1 @@
+A step whose last turn held no words, so its final text was empty, no longer ends on "agent gave no RESULT line". The engine now reads the RESULT line from the newest earlier message of the same session that holds one, before it asks the agent to send it again. A session with no such line in any message still goes back for a resend as before.
