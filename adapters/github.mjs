@@ -849,6 +849,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       return { tip, prs };
     },
     async deleteBranch(branch) {
+      // A branch that is already gone takes no turn: one read tells, and only a branch that is there is deleted.
+      try { await json('api', `${api}/git/ref/heads/${branch}`); }
+      catch (e) { if (/HTTP 404|Not Found/i.test(String(e.message))) return; throw e; }
       try { await put('branch.delete', `delete:${branch}`, () => gh('api', '-X', 'DELETE', `${api}/git/refs/heads/${branch}`)); }
       catch (e) { if (!/reference does not exist|HTTP 422|HTTP 404/i.test(String(e.message))) throw e; }
     },

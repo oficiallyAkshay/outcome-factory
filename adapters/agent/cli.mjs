@@ -628,6 +628,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             catch (e) {
               if (e?.kind === 'fatal') { db.kvDelete(kept); throw e; }
               db.kv(kept, JSON.stringify({ text: got.text, before }));
+              if (e?.retryAt) throw e; // a turn of the write limiter names its own time and words: a wait of this run, no fault that holds the others
               throw Object.assign(new Error(`the work of the step on the other machine did not come back: ${String(e?.message ?? e).slice(0, 300)}`), { kind: 'transient', transfer: true });
             }
             moved = was && !('before' in was) ? was.moved ?? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim() !== before;

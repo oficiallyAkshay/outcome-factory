@@ -236,6 +236,9 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
   // screen.status on every open pull request, whoever pushed it (a desktop session, a person): a head that does not carry the
   // context yet is screened like a push and gets success when clean, failure when the screen stops it (the stop's lines stay
   // here, never in the public status). Without it a required check only the engine posts never comes.
+  // A head whose status failed is not posted again until the head changes or an hour passes: a write that fails the same way (a fork's
+  // head GitHub cannot find) took a turn at every tick and never a pass.
+  const failedStatus = new Map(), STATUS_RETRY = 60 * 60_000;
   const screenOpen = async () => {
     const done = [];
     for (const g of (adapters.githubs ?? [adapters.github]).filter(x => x?.prHeads && x.status)) {
@@ -244,13 +247,15 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
       if (heads === SKIPPED) continue;
       for (const pr of heads) {
         if (pr.contexts.includes(screen.status)) continue;
+        const fk = `${g.slug ?? ''}#${pr.number}@${pr.commit}`, was = failedStatus.get(fk);
+        if (was && Date.now() - was < STATUS_RETRY) continue;
         try {
           await g.fetchPr?.(pr.number);
           const { stops } = await stopsOf(g, pr, () => pr.commit);
           const clean = !stops.length;
           await g.status({ ...pr, context: screen.status, state: clean ? 'success' : 'failure', description: clean ? 'clean (Outcome Factory outbound screen)' : 'the outbound screen stopped this head; run it from the engine' });
           done.push({ repo: g.slug, number: pr.number, clean });
-        } catch (e) { console.error(`screen status: ${g.slug ?? 'repository'} pull request ${pr.number}: ${e.message}`); }
+        } catch (e) { failedStatus.set(fk, Date.now()); console.error(`screen status: ${g.slug ?? 'repository'} pull request ${pr.number}: ${e.message}`); }
       }
     }
     return done;
