@@ -4,7 +4,7 @@
 outcome-factory faults --hours <n> --untyped|--unknown [--config <file>]
 ```
 
-`faults --untyped` prints one number: how many records of broken steps, fix tickets and events lack their type or their evidence. The goal is 0. It reads the database and changes nothing. `--hours` is the window.
+`faults --untyped` prints one number: how many records of broken steps, fix tickets and events lack their type or their evidence. The goal is 0. It reads the database and changes nothing. `--hours` is the window; with no number it is 24.
 
 The number adds four parts.
 
