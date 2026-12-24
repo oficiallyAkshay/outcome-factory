@@ -1,0 +1,1 @@
+A fix alarm that is raised three times and has no action now gets one fix ticket from the fix index and is marked acted. The new command alarms check unacted prints how many such alarms are still without an action; the goal is 0.

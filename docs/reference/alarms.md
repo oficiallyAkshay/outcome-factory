@@ -21,4 +21,16 @@ A refused alarm clears when the read succeeds. Give the permission, then use Try
 
 If the database cannot be read, the command prints no number, writes the reason to the error output and exits 1.
 
+## alarms check unacted
+
+```bash
+outcome-factory alarms check unacted [--config <file>]
+```
+
+Prints one number: how many standing alarms of the class `fix` were raised 3 times or more in this episode and had no action. The goal is 0. It reads the database and changes nothing.
+
+Each tick the engine files one fix ticket for such an alarm through the fix index, under the outcome of `filing.alarms`, and marks the alarm acted. The engine files no second ticket for the key while the first is open. An alarm of the class `owner` or `wait` is never counted. With no open outcome under `filing.alarms`, nothing is filed and the alarm stays in the count. A new episode starts the count again.
+
+If the database cannot be read, the command prints no number, writes the reason to the error output and exits 1.
+
 Back to the [README](../../README.md) · [all commands](./)
