@@ -179,7 +179,7 @@ async function profiler(file) {
 // API's base address and the job's own database handle, and returns its stop function.
 // A replay that runs past its test's 60 s is stopped here, so the test fails with the reason: left running, the engine process and the
 // job timers kept the test file alive after its timeout, and the CI leg ran to its 15 minute limit with no failure shown.
-const REPLAY_LIMIT_MS = 55_000;
+const REPLAY_LIMIT_MS = 300_000; // a hang guard only: with every core busy the board alone takes 100 s to build
 async function replay(load, outcomes, jobs = 1, live = false) {
   const began = Date.now();
   const dir = mkdtempSync(join(tmpdir(), 'of-replay-'));
@@ -213,9 +213,10 @@ async function replay(load, outcomes, jobs = 1, live = false) {
       timers.push(setTimeout(() => { step(); timers.push(setInterval(step, 30_000)); }, 3000 + j * 10_000));
     });
     // An engine too busy to answer within 5 s of the window's end counts as busy the whole window.
-    const measured = Promise.race([reply(), new Promise(ok => setTimeout(ok, WINDOW_MS + 5000, { busy: 1, cpuMs: WINDOW_MS, calibMs: 1, ticks: 'unknown', builds: Infinity }))]);
+    let tooBusy;
+    const measured = Promise.race([reply(), new Promise(ok => { tooBusy = setTimeout(ok, WINDOW_MS + 5000, { busy: 1, cpuMs: WINDOW_MS, calibMs: 1, ticks: 'unknown', builds: Infinity }); })]);
     child.send({ measure: WINDOW_MS });
-    const { busy, cpuMs, calibMs, ticks, builds, writes } = await measured;
+    const { busy, cpuMs, calibMs, ticks, builds, writes } = await measured.finally(() => clearTimeout(tooBusy));
     const waiting = job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='waiting'`).get().n + job.raw.prepare(`SELECT count(*) n FROM runs WHERE state='running'`).get().n - jobs;
     return { busy, units: cpuMs / calibMs, cpuMs, calibMs, ticks, waiting, builds, steps, writes };
   } finally {

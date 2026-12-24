@@ -5,7 +5,7 @@
 function closeApi(api, ms = 5000) {
   return new Promise(ok => {
     const t = setTimeout(() => { try { api.closeAllConnections?.(); } catch {} ok(); }, ms);
-    api.close(() => { clearTimeout(t); ok(); });
+    try { api.close(() => { clearTimeout(t); ok(); }); } catch (e) { clearTimeout(t); throw e; } // a close that throws leaves no timer behind
     api.closeIdleConnections?.();
   });
 }

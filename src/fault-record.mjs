@@ -13,6 +13,21 @@ import { VERSION } from './update.mjs';
 export const CODES = JSON.parse(readFileSync(new URL('./fault-codes.json', import.meta.url), 'utf8')).codes;
 // An outbound screen stop the owner answered Stop: no retry, no fix.
 export const OWNER_STOP = /^outbound screen refused: [\s\S]*the owner refused/;
+// The kinds of error the engine raises itself and names on the thrown error (`faultCause`): each has its own code in src/fault-codes.json.
+// A rule reads that flag, never the words of the error.
+export const RAISED = {
+  'agent-killed': 'The agent process was killed by a signal and the runner exited with no code',
+  'behind-base': 'The pull request fell behind its base again and again, however often it was brought up to date',
+  'branch-parted': 'The branch on the remote and the worktree parted and their work conflicted',
+  'base-moved': 'The base branch moved during an agent step with a commit that no merged pull request made',
+  'head-moved': 'The pull request head is not the commit the engine pushed',
+  'diff-unreadable': 'The diff of a push could not be read for the outbound screen',
+  'audit-no-findings': 'An audit ended with no findings list the engine can read',
+  'no-filing-door': 'The build gave a filing plan and this engine has no ticket door',
+  'remote-main-unread': 'The remote main could not be read, so nothing was pushed',
+  'worktree-branch': 'The run worktree is on a branch other than its own',
+  'note-refused': 'The release note still broke the writing rules after every send-back',
+};
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
 
 let commit;

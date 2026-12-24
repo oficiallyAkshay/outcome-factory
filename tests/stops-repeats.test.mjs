@@ -6,9 +6,12 @@ import { unrecorded, unbacked, loops, overdue, repeats } from '../src/stops.mjs'
 import { CLEARED, recordStop } from '../src/restart-gate.mjs';
 
 const DAY = 24 * 3600_000;
-const make = () => { const db = open(':memory:'); db.upsertTicket({ id: 'W', source: 'local', title: 'W', job: 'build', intent: 'open', blockers: [] }); return db; };
-const run = (db, id, { allowed, end = ['cancelled', { reason: 'withdrawn', by: 'waits' }], job = 'build', ticket = 'W' } = {}) => {
+// A clock that moves a millisecond each read: the order of a run's end, a stop and a start never ties, however fast the machine.
+const tick = () => { let t = 1_000_000_000_000; return () => ++t; };
+const make = () => { const db = open(':memory:', { now: tick() }); db.upsertTicket({ id: 'W', source: 'local', title: 'W', job: 'build', intent: 'open', blockers: [] }); return db; };
+const run = (db, id, { allowed, end = ['cancelled', { reason: 'withdrawn', by: 'waits' }], job = 'build', ticket = 'W', on } = {}) => {
   db.startRun({ id, ticket, job, allowed });
+  if (on) recordStop(db, { id, ticket }, 'waits', on); // the stop is written before the move, as the runner does; the move then adds none
   if (end) db.moveRun(id, ['running'], end[0], end[1]);
 };
 const since = db => db.now() - DAY;
@@ -26,11 +29,10 @@ test('a rule the stored facts do not bear out counts', () => {
   db.upsertTicket({ id: 'D', source: 'local', title: 'D', job: 'build', intent: 'open' });
   run(db, 'W#1', { allowed: 'first' });
   recordStop(db, db.run('W#1'), 'waits', ['D']);
-  run(db, 'W#2', { allowed: 'b' }); // D never closed
+  run(db, 'W#2', { allowed: 'b', on: ['D'] }); // D never closed
   assert.equal(unbacked(db, since(db)), 1, 'b is not borne out');
   db.upsertTicket({ id: 'D', source: 'local', intent: 'closed' });
   run(db, 'W#3', { allowed: 'b' });
-  recordStop(db, db.run('W#2'), 'waits', ['D']);
   assert.equal(unbacked(db, since(db)), 1, 'D closed before W#2 ended, so a later b is judged on its own run');
   run(db, 'W#4', { allowed: 'f' }); // nobody answered
   assert.equal(unbacked(db, since(db)), 2);
