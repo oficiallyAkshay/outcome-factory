@@ -205,3 +205,37 @@ test('a cell whose cancel is not answered is not removed before the job limit an
     assert.ok(!s.services.has(a), 'removed once the wait is over');
   } finally { await s.close(); }
 });
+
+// A removed Railway service takes its disk with it (the stop is a serviceDelete): an edit no commit holds, or one not pushed, is gone.
+// So the engine removes a cell only after the edits are on the remote, and the test reads the remote at the moment of the removal.
+test('the edits of a stopped cell are on the remote when Railway removes it, and not before the save is answered', async () => {
+  const s = await standIn();
+  const root = mkdtempSync(join(tmpdir(), 'of-cell-disk-'));
+  try {
+    const origin = join(root, 'origin.git'), disk = join(root, 'cell-disk');
+    sh(root, 'init', '-q', '--bare', '-b', 'main', origin);
+    sh(root, 'clone', '-q', origin, disk);
+    writeFileSync(join(disk, 'a.txt'), 'a\n');
+    sh(disk, 'add', '.'); sh(disk, 'commit', '-q', '-m', 'first'); sh(disk, 'push', '-q', 'origin', 'HEAD:main');
+    writeFileSync(join(disk, 'half-done.txt'), 'no commit holds this\n'); // the edit that lives only on the cell's disk
+    const onRemote = () => sh(root, '--git-dir', origin, 'ls-tree', '-r', '--name-only', 'main').includes('half-done.txt');
+    const { db, burst, tick } = burstWorld();
+    const p = railwayCells({ settings: { ...RAILWAY, api: s.url, upMinutes: 10 }, vaults: ['Builds'], reader: async () => TOKEN, log: () => {} });
+    db.kv(WANT, 1);
+    await p.tick(db, burst); tick(30_000); await p.tick(db, burst);
+    const id = [...s.services.keys()].find(x => x !== 'svc-template');
+    assert.ok(id, 'a cell is up');
+    const seen = [];
+    s.onStop = sid => { if (sid === id) seen.push(onRemote()); };
+    db.kv(`burst:cell:${id}`, JSON.stringify({ ...JSON.parse(db.kv(`burst:cell:${id}`)), state: 'dead', run: null, why: 'its job was stopped here' }));
+    db.kv(`${CELLSAVE}${id}`, JSON.stringify({ until: db.now() + 30 * 60_000 }));
+    await p.tick(db, burst);
+    assert.deepEqual(seen, [], 'no removal is asked while the save is not answered');
+    assert.ok(s.services.has(id));
+    sh(disk, 'add', '-A'); sh(disk, 'commit', '-q', '-m', 'of: unfinished'); sh(disk, 'push', '-q', 'origin', 'HEAD:main'); // the job service saves
+    db.kvDelete(`${CELLSAVE}${id}`); // the cancel is answered
+    await p.tick(db, burst);
+    assert.deepEqual(seen, [true], 'the removal is asked once, with the edit already on the remote');
+    assert.ok(!s.services.has(id));
+  } finally { await s.close(); }
+});
