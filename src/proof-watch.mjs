@@ -6,7 +6,8 @@
 // src/proof-look.mjs lockOn) }. A locked line is never due; once unlocked, its count starts from that moment, and check-ins made
 // before it never count. A line with a proof waits for another line's proof by its proof-met trigger, never by an After row.
 import { proofState, countedOf, sourceText } from './proof-typed.mjs';
-import { lockOn } from './proof-look.mjs';
+import { lockOn, ticketsUnder } from './proof-look.mjs';
+import { fixesDone, meets, valueOf, checkInOf } from './proof-typed.mjs';
 import { PROOF_MET } from './proof-schedule.mjs';
 import { tickMet } from './outcomes.mjs';
 import { heldUntil } from './due.mjs';
@@ -18,6 +19,8 @@ export function stateOf(db, outcome, l, lock, now) {
   const held = heldUntil(l.text, now);
   const s = l.state === 'met' && !held ? { state: 'met', reason: l.mark?.state === 'met' ? l.mark.reason : 'a review met the line' }
     : proofState(l.proof, countedOf(l, db.checkIns(outcome, l.line)), now, { due: l.due });
+  // A proof met while build tickets are open waits at the close gate (closeMet); it keeps being read, and a miss sets its count to 0.
+  if (s.state === 'met' && l.state !== 'met' && lock.waitsFor > 0) return { ...s, reason: `${s.reason}; the line closes when its ${lock.waitsFor} build ticket${lock.waitsFor > 1 ? 's are' : ' is'} done` };
   // A line that runs until a date is never met before it: a good check-in keeps it at wait, a bad one shows as it does.
   return held && s.state === 'met' ? { state: 'waiting', reason: `the line runs until ${new Date(held).toISOString().slice(0, 10)}; ${s.reason}` } : s;
 }
@@ -36,21 +39,27 @@ export async function proveLines(db, outcome) {
   for (const l of db.lines(outcome)) {
     if (!l.proof) continue;
     const lock = lockOn(db, outcome, l), s = stateOf(db, outcome, l, lock, now);
-    // A locked line counts no check-in: each one made before the unlock never counts, also one a proof read while locked stored
-    // (src/proof-typed.mjs readsLocked), so a locked line is never met and never closed. Its count begins when its last build ticket
-    // is done.
-    const made = db.checkIns(outcome, l.line).map(x => x.made).filter(Number.isFinite);
-    const from = lock.locked && made.length ? Math.max(...made, l.mark?.from ?? -Infinity) : l.mark?.from ?? null;
-    const since = lock.locked ? l.mark?.since ?? now : l.mark?.lock ? now : l.mark?.since ?? now;
-    const mark = { state: s.state, reason: s.reason, since, ...(from != null ? { from } : {}), ...(lock.locked ? { lock: lock.waitsFor } : {}) };
+    // An open build ticket never stops, hides or restarts the count (owner, 2026-12-24): `from` and `since` move only when the proof's
+    // source or machine changes, or a met line opens again, never when a ticket opens or closes. `lock` is the count of open tickets.
+    const from = l.mark?.from ?? null, since = l.mark?.since ?? now;
+    const mark = { state: s.state, reason: s.reason, since, ...(from != null ? { from } : {}), ...(lock.waitsFor > 0 ? { lock: lock.waitsFor } : {}) };
     if (JSON.stringify(mark) !== JSON.stringify(l.mark)) db.markLine(outcome, l.line, mark);
   }
+}
+
+// The close gate (owner, 2026-12-24): a met proof closes its line only when no build ticket under it is open and one good reading
+// (a counted check-in that meets the target) was made after the last merge under the line.
+export function atGate(db, outcome, l) {
+  if (lockOn(db, outcome, l).open > 0) return false;
+  const under = ticketsUnder(db, outcome, l.line), merged = Math.max(-Infinity, ...fixesDone(under, l.line).map(t => t.updated).filter(Number.isFinite));
+  if (merged === -Infinity) return true;
+  return countedOf(l, db.checkIns(outcome, l.line)).some(x => { const c = checkInOf(x); return c?.kind === 'value' && c.made > merged && meets(l.proof.target, valueOf(l.proof.target, c.value)); });
 }
 
 // Closes each line of an outcome whose proof is met: the line's state (db.judgeLines), and the "proof met" event. `lines` limits it to
 // those line numbers, `saw` gives what the reader of a line saw. Returns the closed line numbers.
 export function closeMet(db, id, run, { lines = null, saw = () => null } = {}) {
-  const closing = db.lines(id).filter(l => l.proof && l.mark?.state === 'met' && l.state !== 'met' && (!lines || lines.includes(l.line)));
+  const closing = db.lines(id).filter(l => l.proof && l.mark?.state === 'met' && l.state !== 'met' && (!lines || lines.includes(l.line)) && atGate(db, id, l));
   if (!closing.length) return [];
   db.tx(() => {
     db.judgeLines(id, run, closing.map(l => {
