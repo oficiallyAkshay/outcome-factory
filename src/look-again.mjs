@@ -22,9 +22,18 @@ export const lookUntil = (db, ms) => time(db.now() + ms);
 // A look after the merge (src/runner.mjs lookAfterMerge) says the change is merged, and how a fault found then goes out.
 export const lookCame = l => l.lost ? `The machine that held your background work was lost before look ${l.n}, so that work ended and its output is gone${l.reason ? ` (${l.reason})` : ''}. Only the files committed on your branch came along: run git status and git log to see which. Start the work again where it needs to be, run it in the foreground when it fits in the step, and end done when it is finished.` : `${l.merged ? 'Your change is merged. ' : ''}It is time for look ${l.n}: you waited for what still ran${l.reason ? ` (${l.reason})` : ''}. Look at it now. When it has ended, finish the work and end done.${l.merged ? ' When what you see is wrong, start from the newest main (git fetch origin, then git reset --hard origin/main: your commits are on main), commit the fix and end done: it goes out as a second change on this ticket.' : ''} When it still runs, end with "status":"waiting", "waitsFor":"${LOOK}", "lookIn": the minutes until the next look and "watches": what it watches, as {"type":"ticket","id":".."}, {"type":"pull-request","repo":"..","number":..}, {"type":"release","tool":".."} or {"type":"process","pid":..}; when only time must pass and none of those ends the wait, {"type":"time","at":<the end time, within 24 hours, as a date or milliseconds>} with the reason in "result".`;
 
+// A wait for time alone, on a ticket whose Done when line has a proof: the proof reads a number over time, so the ticket's own wait
+// repeats it (live, 2026-12-23: a merged fix waited 720 minutes for "over 12 hours", and the proof's count started again after it).
+export const timeOnly = (db, ticket, watch) => {
+  if (watch?.thing?.type !== 'time' || !ticket?.parent) return false;
+  const have = db.lines(ticket.parent);
+  return [].concat(ticket.line ?? []).some(n => have.find(l => l.line === n)?.proof);
+};
+export const TIME_BACK = `You ended with a wait for time to pass, and this ticket's Done when line has a proof, which reads a number over time. Waiting here repeats the proof's own check and holds the line. When all that is left is to read a number over time, end done: the proof reads it. When real work is left to do, send the same wait again and it stands. Send the whole RESULT line again.`;
+
 // The send-back of a result whose `leftOut` has a part in state running or own (or a new part that copies the ticket).
 export const LOOK_BACK = (runs, own) => [
-  runs.length && `Your result names as open only that something still runs: ${runs.map(p => `"${p.slice(0, 300)}"`).join('; ')}. That is no part to file as a new ticket: this ticket waits for it.`,
+  runs.length && `Your result names as open only that something still runs: ${runs.map(p => `"${p.slice(0, 300)}"`).join('; ')}. That is no part to file as a new ticket: this ticket waits for it, unless it is only a number read over time on a line with a proof: the proof reads that, so end done.`,
   own.length && `These open parts say the same as this ticket's own Done when: ${own.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Filed, each would be a copy of this ticket, so the engine files none of them and this ticket stays open.`,
   `Build what can be built now. When the rest needs time, end with "status":"waiting", "waitsFor":"${LOOK}", "lookIn": the minutes until it is worth a look again and "watches": what it watches, as {"type":"ticket","id":".."}, {"type":"pull-request","repo":"..","number":..}, {"type":"release","tool":".."} or {"type":"process","pid":..}; when only time must pass and none of those ends the wait, {"type":"time","at":<the end time, within 24 hours, as a date or milliseconds>} with the reason in "result". The engine holds no slot while it waits and starts this ticket again then. Send the whole RESULT line again.`,
 ].filter(Boolean).join(' ');
