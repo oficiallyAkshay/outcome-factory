@@ -309,7 +309,7 @@ test('every path that writes a question goes through the one writer and its repe
   const { ask } = await import('../src/questions.mjs');
   const db = open(':memory:');
   const run = start(db, 'Q-2', build);
-  const q = { text: 'Use the export file?', choices: [{ label: 'Yes', description: 'The work uses it.' }, { label: 'No', description: 'Nothing changes.' }], suggestion: 'Yes', evidence: ['e'] };
+  const q = { need: { kind: 'ticket' }, text: 'Use the export file?', choices: [{ label: 'Yes', description: 'The work uses it.' }, { label: 'No', description: 'Nothing changes.' }], suggestion: 'Yes', evidence: ['e'] };
   assert.equal(ask(db, 'Q-2', q), 1);
   assert.ok(answer(db, 'Q-2', { round: 1, choice: 'Yes' }));
   const raw = { ticket: 'Q-2', kind: 'question', round: 2, key: 'q:Q-2:2', body: { text: q.text, choices: q.choices, suggestion: 'Yes', evidence: ['e'], class: 'other' } };
@@ -317,9 +317,9 @@ test('every path that writes a question goes through the one writer and its repe
   assert.equal(db.addEntry(raw), false, 'a write to the store is refused the same way');
   assert.equal(db.forRun(run, db.run(run).epoch ?? 0).addEntry(raw), false, 'and a write through a run');
   assert.equal(db.entries('Q-2', 'question').length, 1);
-  assert.equal(ask(db, 'Q-2', { ...q, text: 'Use the import file?' }), 2, 'another question is asked');
+  assert.equal(ask(db, 'Q-2', { need: { kind: 'ticket' }, ...q, text: 'Use the import file?' }), 2, 'another question is asked');
   assert.ok(answer(db, 'Q-2', { round: 2, text: 'not sure, which file is newer?' }));
-  assert.equal(ask(db, 'Q-2', { ...q, text: 'Use the import file?' }), 3, 'an answer in his own words is no choice: the question may come again');
+  assert.equal(ask(db, 'Q-2', { need: { kind: 'ticket' }, ...q, text: 'Use the import file?' }), 3, 'an answer in his own words is no choice: the question may come again');
 });
 
 // OSS-3451: a conflict at the merge step is routine build work. Two runs sat on "This keeps breaking: merge conflict on pull request

@@ -19,6 +19,18 @@
     "agent-failed":  { "place": "none", "checks": false, "engine": false },
     "owner-stop":    { "place": "none", "checks": false, "engine": false },
     "owner-class":   { "place": "none", "checks": false, "engine": false },
-    "result-field":  { "place": "none", "checks": false, "engine": true }
+    "result-field":  { "place": "none", "checks": false, "engine": true },
+    "agent-killed":  { "place": "code", "checks": false, "engine": true },
+    "behind-base":   { "place": "code", "checks": false, "engine": true },
+    "branch-parted": { "place": "code", "checks": false, "engine": true },
+    "base-moved": { "place": "code", "checks": false, "engine": true },
+    "head-moved": { "place": "code", "checks": false, "engine": true },
+    "diff-unreadable": { "place": "code", "checks": false, "engine": true },
+    "audit-no-findings": { "place": "code", "checks": false, "engine": true },
+    "no-filing-door": { "place": "code", "checks": false, "engine": true },
+    "remote-main-unread": { "place": "code", "checks": false, "engine": true },
+    "worktree-branch": { "place": "code", "checks": false, "engine": true },
+    "note-refused": { "place": "code", "checks": false, "engine": true },
+    "not-a-work-tree": { "place": "code", "checks": false, "engine": true }
   }
 }

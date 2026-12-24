@@ -122,9 +122,9 @@ export async function fileChild(db, adapters, parent, spec) {
   // The ticket row and the 'made' record go in together, so a retry finds the record or finds neither.
   db.tx(() => {
     const stored = db.ticket(made.id);
-    if (!stored) db.upsertTicket({ title: t.title, body: t.body ?? null, parent: place, blockers: t.blockers ?? [], job: t.job ?? null, ...made, line, ...(roles.length ? { roles: [...new Set([...(made.roles ?? []), ...roles])] } : {}), source: adapters.tracker.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' });
+    if (!stored) db.upsertTicket({ title: t.title, body: t.body ?? null, parent: place, blockers: t.blockers ?? [], job: t.job ?? null, ...made, line, ...(roles.length ? { roles: [...new Set([...(made.roles ?? []), ...roles])] } : {}), source: adapters.tracker.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' }, { by: 'engine' });
     else if ((line !== null && stored.line == null) || (engine && !(stored.roles ?? []).includes(ENGINE_ROLE)))
-      db.upsertTicket({ id: stored.id, source: stored.source, ...(line !== null && stored.line == null ? { line } : {}), ...(engine ? { roles: [...new Set([...(stored.roles ?? []), ENGINE_ROLE])] } : {}) });
+      db.upsertTicket({ id: stored.id, source: stored.source, ...(line !== null && stored.line == null ? { line } : {}), ...(engine ? { roles: [...new Set([...(stored.roles ?? []), ENGINE_ROLE])] } : {}) }, { by: 'engine' });
     for (const error of rings) db.addEntry({ ticket: made.id, kind: 'finding', key: `ring:${made.id}:${error}`, body: { error } });
     if (key && parent && !db.entries(parent, 'made').some(e => e.key === key)) db.addEntry({ ticket: parent, kind: 'made', key, body: { id: made.id } });
   });
@@ -135,7 +135,7 @@ export async function fileChild(db, adapters, parent, spec) {
       if (p.problem) { db.addEntry({ ticket: made.id, kind: 'finding', key: `ring:${made.id}:${p.link.waiter}:${p.link.blocker}`, body: { error: `${p.link.waiter} not linked to wait on ${p.link.blocker}: ${p.problem}` } }); continue; }
       if (p.move) await applyMove(db, adapters.tracker, p.move, `${p.link.waiter} waits on ${p.link.blocker}`);
       await adapters.tracker.block?.(p.link.blocker, p.link.waiter);
-      db.upsertTicket({ id: at.id, source: at.source, blockers: [...(at.blockers ?? []), p.link.blocker] });
+      db.upsertTicket({ id: at.id, source: at.source, blockers: [...(at.blockers ?? []), p.link.blocker] }, { by: 'engine' });
       continue;
     }
     const cur = db.ticket(l.waiter);
@@ -143,7 +143,7 @@ export async function fileChild(db, adapters, parent, spec) {
     const ring = ringOf(db.tickets(), l.waiter, l.blocker);
     if (ring) { db.addEntry({ ticket: made.id, kind: 'finding', key: `ring:${made.id}:${l.waiter}:${l.blocker}`, body: { error: `${l.waiter} not linked to wait on ${l.blocker}: ${ringText(ring)}` } }); continue; }
     await adapters.tracker.block?.(l.blocker, l.waiter);
-    db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] });
+    db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] }, { by: 'engine' });
   }
   return made.id;
 }

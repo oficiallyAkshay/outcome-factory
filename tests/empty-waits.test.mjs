@@ -8,7 +8,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { shapeFaults, withoutEmpty, watchHold } from '../src/watch.mjs';
-import { settleEmptyWaitsAsks } from '../src/questions.mjs';
+import { settleUnneeded } from '../src/questions.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -66,10 +66,10 @@ test('a review held on its question for an empty "waits" is closed at the update
   // The held failure used to be asked; it is now held with an alarm. A question of the old kind is recreated, to test what settles it.
   { const r = db.runsOf('G').find(x => x.state === 'waiting'), h = db.waitingStep(r.id); await askFailure(db, { ticket: 'G', run: r.id, sid: h.id, ...h.output.failure, class: 'owner' }); }
   assert.ok(db.openQuestion('G'), 'the owner was asked');
-  assert.equal(settleEmptyWaitsAsks(db), 0, 'another fault keeps its question');
+  assert.equal(settleUnneeded(db), 0, 'another fault keeps its question');
   const run = db.runsOf('G').find(r => r.state === 'waiting'), held = db.waitingStep(run.id);
   db.setStep(run.id, held.id, 'waiting', { ...held.output, failure: { ...held.output.failure, error: 'the review\'s answer has the wrong shape: line entry 1 (line 1) has "waits" []: give the numbers of the other lines it waits on, or "owner"' } });
-  assert.equal(settleEmptyWaitsAsks(db), 1);
+  assert.equal(settleUnneeded(db), 1);
   assert.equal(db.openQuestion('G'), null, 'the question is closed');
-  assert.equal(settleEmptyWaitsAsks(db), 0, 'safe at every start');
+  assert.equal(settleUnneeded(db), 0, 'safe at every start');
 });

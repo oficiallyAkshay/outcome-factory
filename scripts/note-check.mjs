@@ -193,7 +193,7 @@ export function cardFaults(f, width) {
 export { chromePath };
 
 // Headless Chrome driven over its debugging socket (Node's own WebSocket): load the page, then read measure() at each width.
-export async function render(html, steps, { chrome = chromePath(), widths = WIDTHS, actions = appActions().actions } = {}) {
+export async function render(html, steps, { chrome = chromePath(), widths = WIDTHS, actions = appActions().actions, startTimeout = 30000 } = {}) {
   if (!chrome) throw new Error('no Chrome found: set CHROME to its path');
   const dir = mkdtempSync(join(tmpdir(), 'note-check-'));
   const file = join(dir, 'page.html');
@@ -201,14 +201,19 @@ export async function render(html, steps, { chrome = chromePath(), widths = WIDT
   // Ubuntu 24.04 runners refuse Chrome's own sandbox; the page is a local file with the picture's scripts taken out.
   const flags = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--hide-scrollbars', '--remote-debugging-port=0',
     `--user-data-dir=${join(dir, 'profile')}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : []), 'about:blank'];
-  const proc = spawn(chrome, flags, { stdio: ['ignore', 'ignore', 'pipe'] });
+  // A browser that gives no debugging address in time is stopped and started once more; a second failure is the error.
+  let proc;
+  const start = () => new Promise((ok, fail) => {
+    let err = '';
+    const p = proc = spawn(chrome, flags, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const t = setTimeout(() => fail(new Error(`Chrome did not start: ${err.slice(-300)}`)), startTimeout);
+    p.stderr.on('data', d => { err += d; const m = /DevTools listening on (ws:\/\/\S+)/.exec(err); if (m) { clearTimeout(t); ok(m[1]); } });
+    p.on('exit', c => { clearTimeout(t); fail(new Error(`Chrome exited ${c}: ${err.slice(-300)}`)); });
+  });
+  const stop = async p => { if (p.exitCode === null) await new Promise(r => { p.once('exit', r); p.kill(); setTimeout(r, 5000).unref(); }); };
   try {
-    const browser = await new Promise((ok, fail) => {
-      let err = '';
-      const t = setTimeout(() => fail(new Error(`Chrome did not start: ${err.slice(-300)}`)), 30000);
-      proc.stderr.on('data', d => { err += d; const m = /DevTools listening on (ws:\/\/\S+)/.exec(err); if (m) { clearTimeout(t); ok(m[1]); } });
-      proc.on('exit', c => { clearTimeout(t); fail(new Error(`Chrome exited ${c}: ${err.slice(-300)}`)); });
-    });
+    let browser;
+    try { browser = await start(); } catch { await stop(proc); browser = await start(); }
     const port = new URL(browser).port;
     let tab = null;
     for (let i = 0; i < 50 && !tab; i++) {
@@ -240,7 +245,7 @@ export async function render(html, steps, { chrome = chromePath(), widths = WIDT
     return result;
   } finally {
     // Chrome writes its profile until it has exited, so the folder goes after the exit.
-    if (proc.exitCode === null) await new Promise(r => { proc.once('exit', r); proc.kill(); setTimeout(r, 5000).unref(); });
+    if (proc) await stop(proc);
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* a temporary folder the system clears */ }
   }
 }

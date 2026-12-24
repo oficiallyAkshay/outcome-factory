@@ -29,7 +29,7 @@ function broken(db, ticket, { cls = 'other', error = 'gh exited 1', failed = nul
   const failure = { error, kind: 'fatal', class: cls, ...(failed ? { failed } : {}) };
   let out;
   if (joins) { joinHold(db, ticket, joins, 'joins'); out = { failure, joins, until: question(joins.ticket, joins.round) }; }
-  else { const round = ask(db, ticket, { text, choices: CHOICES, class: 'other', suggestion: 'Try again', evidence: ['e'] }); out = { failure, asked: round, until: question(ticket, round, { answer: true }) }; }
+  else { const round = ask(db, ticket, { text, choices: CHOICES, class: 'other', need: { kind: 'step', step: SID }, suggestion: 'Try again', evidence: ['e'] }); out = { failure, asked: round, until: question(ticket, round, { answer: true }) }; }
   db.setStep(run, SID, 'waiting', out);
   db.moveRun(run, [db.runsOf(ticket).find(r => r.id === run).state], 'waiting', {});
   return { run, round: out.asked };
@@ -140,4 +140,14 @@ test('the command prints one number, and a database it cannot read prints none a
   const missing = join(dir, 'none.json');
   writeFileSync(missing, JSON.stringify({ db: 'none.db' }));
   assert.equal(run(missing).status, 1);
+});
+
+test('a failed step with a later hold and no retry counts 0, and one with nothing later still counts 1', () => {
+  const db = world();
+  db.kv(RULE_SINCE, String(db.now() - 1000));
+  recordHandled(db, { ticket: 'A-3', sid: SID }, 'retry', {});
+  recordFail(db, { ticket: 'A-1', run: 'x', sid: SID, class: 'other', error: 'boom' });
+  assert.equal(retryCount(db, 24), 1, 'nothing answers the failure');
+  recordHandled(db, { ticket: 'A-1', sid: SID }, 'hold', { n: 1 });
+  assert.equal(retryCount(db, 24), 0, 'a later hold handles it');
 });

@@ -3,6 +3,7 @@
 // and nine minutes later that ticket did the same. Each pass took a slot and an agent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { runJob } from '../src/runner.mjs';
@@ -10,7 +11,7 @@ import { workingRuns, explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
-import { LOOK, LOOK_BASE_MS } from '../src/look-again.mjs';
+import { LOOK, LOOK_BASE_MS, LOOK_BACK, lookCame } from '../src/look-again.mjs';
 import { builtins } from '../src/steps.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] };
@@ -48,7 +49,7 @@ test('a build whose only open part is "the job still runs" waits with a next loo
   await s.turn();
   assert.equal(s.starts['W-1'], 2, 'sent back once for the wait, then it named the part again');
   assert.match(s.told[1], /names as open only that something still runs: "the job still runs, about 10 hours in all"/);
-  assert.match(s.told[1], /"waitsFor":"look-again" and "lookIn"/);
+  assert.match(s.told[1], /"waitsFor":"look-again", "lookIn": the minutes until it is worth a look again and "watches"/);
   const held = s.held();
   assert.ok(held, 'the ticket waits on its step');
   assert.equal(held.output.until.kind, 'time');
@@ -85,7 +86,7 @@ test('each look the engine sets itself is longer than the one before', async () 
 });
 
 test('a build that ends waiting with "look-again" and "lookIn" looks again after those minutes', async () => {
-  const wait = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs until about 22:00' } }); };
+  const wait = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs until about 22:00', watches: { type: 'process', pid: process.pid } } }); };
   const s = world([wait, 'The export job ended. Tests: export 6/6.']), { db } = s;
   await s.turn();
   assert.equal(s.starts['W-1'], 1, 'nothing is sent back');
@@ -97,11 +98,50 @@ test('a build that ends waiting with "look-again" and "lookIn" looks again after
   assert.deepEqual(s.filed(), []);
 });
 
+test('a look-again with no typed thing is sent back once with the field to give, then the engine sets the look itself', async () => {
+  const bare = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs', watches: 'the export job' } }); };
+  const s = world([bare, bare, 'The export job ended. Tests: export 6/6.']), { db } = s;
+  await s.turn();
+  assert.equal(s.starts['W-1'], 2, 'sent back once');
+  assert.match(s.told[1], /Give "watches": what the look is for/);
+  assert.ok(!s.held()?.output.failure, 'the second bare answer is no fault');
+  assert.equal(s.held().output.thing.type, 'time', 'the engine names the time');
+  assert.equal(s.held().output.until.at, db.now() + 90 * 60_000, 'held for the minutes the build gave');
+  s.add(90 * 60_000 + 1);
+  await s.turn();
+  assert.equal(db.runsOf('W-1')[0].state, 'done', 'the run ends without the fault and asks nothing');
+  assert.deepEqual(s.filed(), []);
+});
+
+test('a look-again on a process that has already ended is refused with the news', async () => {
+  const gone = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs', watches: { type: 'process', pid: 2147483000 } } }); };
+  const s = world([gone, 'The job had ended. Tests: export 6/6.']);
+  await s.turn();
+  assert.equal(s.starts['W-1'], 2);
+  assert.match(s.told[1], /what you watch has ended: process 2147483000 has already ended/);
+  assert.equal(s.db.runsOf('W-1')[0].state, 'done');
+});
+
 test('the RESULT line takes the look, and the prompt says when to use it', () => {
   const r = parseResult('RESULT: {"status":"waiting","result":"the job runs","waitsFor":"look-again","lookIn":120}');
   assert.equal(r.waitsFor, LOOK);
   assert.equal(r.lookIn, 120);
-  assert.match(CONTRACT, /When the only part left is that something still runs .*"waitsFor": "look-again" and "lookIn"/);
+  assert.match(CONTRACT, /When the only part left is that something still runs .*"waitsFor": "look-again", "lookIn": the minutes until the next look, and "watches"/);
+});
+
+test('the typed thing a look watches, and the background mark, come through the RESULT line', () => {
+  const r = parseResult('RESULT: {"status":"waiting","result":"needs the release","waitsFor":"look-again","lookIn":60,"background":true,"watches":{"type":"release","tool":"outcome-factory"}}');
+  assert.deepEqual(r.watches, { type: 'release', tool: 'outcome-factory' });
+  assert.equal(r.background, true);
+});
+
+test('every field the agent adapter reads from a result that is not done is in the schema, so none is dropped', () => {
+  const src = readFileSync(new URL('../adapters/agent/cli.mjs', import.meta.url), 'utf8');
+  const line = src.split('\n').find(l => l.includes('new Error(`agent ${r.status}: ${r.result}`)'));
+  const read = new Set([...line.matchAll(/\br\.(\w+)/g)].map(m => m[1]));
+  const known = JSON.parse(readFileSync(new URL('../schemas/result.json', import.meta.url), 'utf8')).properties;
+  assert.ok(read.has('watches'));
+  assert.deepEqual([...read].filter(k => !(k in known)), []);
 });
 
 // A ticket the engine filed from a part left undone: its title and Done when are that part.
@@ -142,7 +182,7 @@ test('a part that is other work is still filed beside a part that still runs, an
 // its build step for a release or a job that could only move once its own change merged, and the merge comes after that step.
 const SHIPS = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'push', kind: 'code', run: 'github.push' },
   { id: 'pr', kind: 'code', run: 'github.pr.open' }, { id: 'merged', kind: 'wait', until: 'github.pr.merged' }] };
-const lookWait = (lookIn, reason) => () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn, reason } }); };
+const lookWait = (lookIn, reason) => () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn, reason, watches: { type: 'process', pid: process.pid } } }); };
 function shipping(answers, { commits = true } = {}) {
   let t = 1_000_000_000;
   const db = open(':memory:', { now: () => t });
@@ -233,4 +273,55 @@ test('a result whose words say a part is not done closes when its list is empty'
   const s = shipping([{ result: 'The new code is in. The report page of the other ticket is not done; it is filed as its own work.', leftOut: [] }]);
   assert.equal((await s.go()).state, 'done');
   assert.equal(s.starts, 1, 'no send-back');
+});
+
+// Live, 2026-12-24: a build that waited only for the engine's next code readings had no ticket, pull request, release or process to
+// name, so its look-again failed as "names no typed thing it watches" (four runs in 5 minutes). A wait for time names the end time.
+const timeWait = (at, reason = 'the engine makes its next code readings by then') => () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, reason, watches: { type: 'time', at } } }); };
+
+test('a build that waits only for time is held until that time, does not fail and is asked nothing', async () => {
+  const s = world([() => timeWait(s.db.now() + 45 * 60_000)(), 'The readings are in. Tests: export 6/6.']), { db } = s;
+  await s.turn();
+  assert.equal(s.starts['W-1'], 1, 'nothing is sent back');
+  assert.equal(s.held().output.until.at, db.now() + 45 * 60_000, 'held until the named time');
+  assert.equal(s.held().output.thing.type, 'time');
+  assert.ok(!s.held().output.failure, 'no fault');
+  s.add(45 * 60_000 - 1000);
+  await s.turn();
+  assert.equal(s.starts['W-1'], 1, 'not before that time');
+  s.add(2000);
+  await s.turn();
+  assert.equal(db.runsOf('W-1')[0].state, 'done');
+  assert.deepEqual(s.filed(), []);
+});
+
+test('a wait for time with no reason, a time past or a time more than a day away is sent back, then fails as a wrong shape', async () => {
+  for (const [name, mk, why] of [
+    ['no reason', db => timeWait(db.now() + 60_000, ''), /gives no reason/],
+    ['past', db => timeWait(db.now() - 1), /already passed/],
+    ['too far', db => timeWait(db.now() + 25 * 3600_000), /more than a day away/],
+    ['no time', () => timeWait('soon'), /no end time/],
+  ]) {
+    let s; const a = () => mk(s.db)(); s = world([a, a]);
+    await s.turn();
+    assert.equal(s.starts['W-1'], 2, `${name}: sent back once`);
+    assert.match(s.told[1], why, name);
+    assert.match(s.held()?.output.failure?.error ?? '', /names no typed thing it watches/, name);
+  }
+});
+
+test('a redo of the run gives the look-again send-back once more, so the redo\'s own bare look is sent back, not failed', async () => {
+  const bare = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs', watches: 'the export job' } }); };
+  const redone = () => { db.addEntry({ ticket: 'W-1', kind: 'instruction', key: `redo:${db.runsOf('W-1')[0].id}:build/merged:1`, body: { text: "The pull request's checks failed." } }); return bare(); };
+  const good = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs', watches: { type: 'process', pid: process.pid } } }); };
+  const s = world([bare, redone, good]), { db } = s;
+  await s.turn();
+  assert.equal(s.starts['W-1'], 3, 'the redo\'s bare look was sent back again');
+  assert.ok(!s.held()?.output.failure, 'the run did not stop');
+  assert.ok(s.held()?.output.until, 'the look is set');
+});
+
+test('both look-again instructions name a time watch, so an agent that only waits for time gives a typed thing', () => {
+  assert.match(lookCame({ n: 1 }), /"type":"time","at"/);
+  assert.match(LOOK_BACK([], []).join ? LOOK_BACK([], []).join(' ') : String(LOOK_BACK([], [])), /"type":"time","at"/);
 });

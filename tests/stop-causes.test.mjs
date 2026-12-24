@@ -54,7 +54,8 @@ for (const cause of ['pause', 'restart', 'order', 'heat']) {
     const none = ticketRun(db, 'C-2', 'waiting');
     cancelRun(db, none);
     assert.equal(db.run(none).withdrawn_by, null);
-    assert.equal(db.ticket('C-2').stage, 'stopped');
+    assert.equal(db.ticket('C-2').stage, 'new', 'a cancel with no cause parks the ticket: it is no stop');
+    assert.equal(db.ticket('C-2').intent, 'held');
   });
 }
 
@@ -64,7 +65,8 @@ test('a running withdrawal in flight keeps its cause when a person cancels it', 
   assert.ok(db.moveRun(id, ['running'], 'cancelling', { reason: 'withdrawn', by: 'heat' }));
   cancelRun(db, id, { person: true });
   assert.equal(db.run(id).withdrawn_by, 'heat');
-  assert.equal(db.run(id).end_reason, null);
+  assert.equal(db.run(id).end_reason, 'withdrawn', 'it ends withdrawn and keeps its own cause; the ticket is parked');
+  assert.equal(db.ticket('D-1').intent, 'held');
 });
 
 test('a renumbered ticket stores its cause too', () => {
@@ -165,7 +167,7 @@ test('a person\'s cancel stores `person` with its action record', async t => {
   assert.equal(db.run(id).withdrawn_by, 'person');
   const e = db.entries('H-1', 'person').find(x => x.key === `person:${id}`);
   assert.equal(e.body.source, 'api');
-  assert.equal(db.ticket('H-1').stage, 'stopped', 'what a person\'s cancel does to the ticket is unchanged');
+  assert.equal(db.ticket('H-1').stage, 'new', 'a person\'s cancel parks the ticket: it is no stop');
 });
 
 test('a ticket a person cancelled in the tracker stores `person` with a record; a close stores `ended`', async () => {

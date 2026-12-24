@@ -64,7 +64,7 @@ test('an open labelled pick question in the older wording is no longer rewritten
   const db = open(':memory:');
   db.upsertTicket({ id: 'A-2', source: 'test', title: 'Audit', job: 'build', intent: 'open' });
   const q = pickQuestion(findings);
-  ask(db, 'A-2', { ...q, text: q.text.replace('things to fix. Pick the ones to fix, or pick none.', 'things. Pick each one to file as a ticket, or pick none.') });
+  ask(db, 'A-2', { need: { kind: 'ticket' }, ...q, text: q.text.replace('things to fix. Pick the ones to fix, or pick none.', 'things. Pick each one to file as a ticket, or pick none.') });
   assert.equal(backfillPickLabels(db), 0);
   assert.match(db.openQuestion('A-2').body.text, /Pick each one to file as a ticket/);
 });

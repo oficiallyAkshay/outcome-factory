@@ -1,0 +1,113 @@
+// `outcome-factory proof convert [--apply]`: the one pass over the old proofs of open outcomes (src/proof-check.mjs judgedNumbers lists
+// them). It reuses the code reader of src/proof-read.mjs (codeRead), never a new reader. For each counted typed proof it reads the
+// source by code once and compares the number with the last agent reading:
+//   - the two agree (or no agent read it): the code reading is stored, so the line counts as converted;
+//   - they differ on a source that has a selector to choose (not a command): the selector is rewritten to one that gives the agent's
+//     number from the same text, then read again and stored. With none, the line's reason says so;
+//   - code cannot read the source, or a command's number differs: the line's reason is recorded on its outcome, naming the source
+//     type or the selector it lacks, so the audit lists the line as an exception.
+// A judged-text proof that stays and has no `measure` gets one, in the words of its line.
+// Without `apply` nothing is written: the pass only reports what it would do.
+import { judgedNumbers } from './proof-check.mjs';
+import { codeRead } from './proof-read.mjs';
+import { sourceText, ENGINE_MACHINE } from './proof-typed.mjs';
+import { selectValue } from './proof-select.mjs';
+import { reasonsOf, reasonKey } from './proof-write.mjs';
+import { readsLocked } from './proof-look.mjs';
+import { syncCheckouts } from './repo-sync.mjs';
+import { lockOn } from './proof-watch.mjs';
+import { READERS, defaultContext } from './proof-code-read.mjs';
+
+const MAX_DEPTH = 4, MAX_TEXT = 40, MEASURE_MAX = 120;
+
+// Every selector a JSON text can give a number for, with its value: count of the whole list and of each list at a path, each number
+// or yes-or-no field, and each short text as `field:<path>=<text>` (1 for the text it holds). Paths use array index 0 only.
+export function candidates(text) {
+  let json;
+  try { json = JSON.parse(text); } catch { return []; }
+  const out = [];
+  if (Array.isArray(json)) out.push({ select: 'count:', value: json.length });
+  const walk = (v, path, depth) => {
+    if (Array.isArray(v)) { if (path) out.push({ select: `count:${path}`, value: v.length }); if (v.length && depth < MAX_DEPTH) walk(v[0], path ? `${path}.0` : '0', depth + 1); return; }
+    if (v && typeof v === 'object') { if (depth < MAX_DEPTH) for (const [k, x] of Object.entries(v)) if (!/[.=]/.test(k)) walk(x, path ? `${path}.${k}` : k, depth + 1); return; }
+    if (typeof v === 'number' && Number.isFinite(v)) out.push({ select: `field:${path}`, value: v });
+    else if (typeof v === 'boolean') out.push({ select: `field:${path}`, value: Number(v) }, { select: `field:${path}=${v}`, value: 1 });
+    else if (typeof v === 'string' && v && v.length <= MAX_TEXT && !v.includes('\n')) out.push({ select: `field:${path}=${v}`, value: 1 });
+  };
+  walk(json, '', 0);
+  return out;
+}
+
+// The selector among the candidates that gives `want`, best first: the same kind as the stored selector, a last path word the agent's
+// own words use, then the shorter path.
+export function chooseSelector(text, want, { was = '', saw = '' } = {}) {
+  const kind = s => s.split(':')[0], last = s => (s.split(':')[1] ?? '').split('=')[0].split('.').filter(x => !/^\d+$/.test(x)).at(-1) ?? '';
+  const score = c => (kind(c.select) === kind(was) ? 4 : 0) + (last(c.select) && saw.toLowerCase().includes(last(c.select).toLowerCase().replace(/_/g, ' ')) ? 2 : 0) - c.select.length / 1000;
+  const hit = candidates(text).filter(c => String(c.value) === String(want)).sort((a, b) => score(b) - score(a))[0];
+  return hit?.select ?? null;
+}
+
+// The measure of a judged proof that stays: the claim of its line, in plain words (a "yes" target reads the measure as the whole claim).
+export function judgedMeasure(title) {
+  const t = String(title ?? '').split('\n')[0].replace(/\s*\\?\[[a-z0-9][a-z0-9-]*\\?\]\s*$/, '').trim().replace(/[.:]+$/, '');
+  return t ? `${t[0].toLowerCase()}${t.slice(1)}`.slice(0, MEASURE_MAX) : null;
+}
+
+const agentRead = (db, o, n) => db.checkIns(o, n).filter(c => c.unread !== true && typeof c.skipped !== 'string' && c.value != null && c.saw).at(-1);
+const codeReading = (db, o, n, p) => db.checkIns(o, n).filter(c => c.unread !== true && typeof c.skipped !== 'string' && c.value != null && !c.saw && c.source === sourceText(p)).at(-1);
+
+// Records the line's reason on its outcome, keyed by the line's title: it replaces an older reason of the same line.
+function reasonFor(db, outcome, title, reason) {
+  const have = reasonsOf(db, outcome);
+  have.set(reasonKey(title), reason);
+  db.kv(`lineReasons:${outcome}`, JSON.stringify(Object.fromEntries(have)));
+}
+
+// The pass. opts: apply (write), ctx and run/sync (passed to codeRead), parentJob, log (one line each). Returns the counts and the lines.
+export async function convertOldProofs(db, { apply = false, run, sync = syncCheckouts, ctx, parentJob, log = () => {} } = {}) {
+  const before = judgedNumbers(db, { parentJob }), out = { stored: 0, rewritten: 0, reasoned: 0, measured: 0, locked: 0, before: before.total, lines: [] };
+  const note = (r, what) => { out.lines.push({ outcome: r.outcome, line: r.line, what }); log(`${r.outcome}\tline ${r.line}\t${what}`); };
+  for (const r of before.rows) {
+    const l = db.lines(r.outcome).find(x => x.line === r.line);
+    if (!l?.proof) continue;
+    const p = l.proof, title = String(l.text ?? '').split('\n')[0];
+    if (r.part === 'judged') {
+      const measure = judgedMeasure(title);
+      if (!measure) continue;
+      if (apply) db.setTypedProof(r.outcome, r.line, { ...p, measure }, 'engine');
+      out.measured++; note(r, `measure "${measure}"`);
+      continue;
+    }
+    if (r.part !== 'converted') continue;
+    if (lockOn(db, r.outcome, l).locked && !readsLocked(p)) { out.locked++; note(r, 'locked: left for the next pass'); continue; }
+    const type = p.source.type, say = why => { if (apply) reasonFor(db, r.outcome, title, why); out.reasoned++; note(r, `reason: ${why}`); };
+    let c = await codeRead(p, { run, sync, ctx });
+    const agent = agentRead(db, r.outcome, r.line);
+    let proof = p;
+    // A source that gives text but not the agent's number (or whose selector fails on it) gets the selector that gives it. A command's
+    // number is its whole output: it has no selector to choose.
+    if (type !== 'command' && agent && (c.unread || String(agent.value) !== String(c.value))) {
+      const text = await READERS[type](p.source, ctxOf({ run, ctx })).catch(() => null);
+      const select = text == null ? null : chooseSelector(text, agent.value, { was: p.source.select ?? '', saw: String(agent.saw ?? '') });
+      if (select) {
+        proof = { ...p, source: { ...p.source, select } };
+        if (apply) db.setTypedProof(r.outcome, r.line, proof, 'engine');
+        out.rewritten++; note(r, `selector ${p.source.select} -> ${select}`);
+        c = { value: selectValue(select, text), method: `${type} ${select}` };
+      } else if (!c.unread) { say(`No selector code can run on this ${type} source gives the agent's reading ${agent.value} (code reads ${c.value} with ${p.source.select}).`); continue; }
+    }
+    if (c.unread) { say(`Code cannot read this ${type} source now, so an agent's reading stays: ${String(c.reason).replace(/\s+/g, ' ').slice(0, 240)}`); continue; }
+    if (type === 'command' && agent && String(agent.value) !== String(c.value)) { say(`The command source gives ${c.value} by code and the agent read ${agent.value}; the command has no selector to change.`); continue; }
+    if (apply) {
+      const now = db.now();
+      db.addCheckIns(r.outcome, r.line, [{ value: c.value, method: c.method, source: sourceText(proof), made: now, began: now }]);
+    }
+    out.stored++;
+    if (!out.lines.some(x => x.outcome === r.outcome && x.line === r.line)) note(r, `code reads ${c.value}`);
+  }
+  out.after = apply ? judgedNumbers(db, { parentJob }).total : null;
+  return out;
+}
+
+// The context a reader needs, as codeRead builds it.
+const ctxOf = ({ run, ctx }) => defaultContext({ machine: ENGINE_MACHINE, ...(run ? { shell: run } : {}), ...(ctx ?? {}) });

@@ -1,0 +1,1 @@
+The timed engine tests no longer fail on a fast machine: a calibration loop shorter than 20 ms counts as 20 ms, so the same engine work that reads 50 loops on a Mac no longer reads 62 on a quick CI runner and fails the bar of 60 (OSS-4772).

@@ -32,6 +32,10 @@ When the image build of a new ref fails (the cell ends FAILED, or a path is miss
 
 A copy that gets no address or no code is removed. The engine never deletes the cell service itself: a cell record that names it is dropped on the next tick, and no run takes it.
 
+## When the Claude logins have no room
+
+All Railway cells share the same Claude logins. When one cell refuses a job because no login has room ("no lane with room", "has no headroom"), the engine puts every Railway cell on hold, not that cell: the cell stays up and is not marked dead. While the hold lasts, no new cell starts and no job goes to Railway, and waiting jobs take a free slot on either Mac. The hold ends at the reset time the refusal names, or after 15 minutes when it names none. Then one cell takes one job as a recheck, and the hold is gone when a job there answers. `GET /api/cells` gives `burstNoRoomUntil` and `burstNoRoomReason` while it lasts. A refusal for another reason (a cell that is old or unreachable) still affects only its own cell.
+
 ## When Railway limits the calls
 
 Railway limits the calls of one token: 1000 calls an hour on the Hobby plan ([Railway's API page](https://docs.railway.com/integrations/api)). When Railway answers 429 Too Many Requests, the engine holds every Railway call, of the tick and of `burst stop`, until the time Railway names. When Railway names no time, the hold is 1 minute, then 2, 4 and up to 60 minutes while the next call gets 429 too. The hold outlives a restart of the engine. It has one log line, and `GET /api/cells` gives `burstHeldUntil` and `burstHeldReason` while it lasts. When the hold ends, the stops go first, then the starts.
@@ -54,7 +58,7 @@ Railway bills what an instance uses, each minute: $0.000463 for one vCPU and $0.
 
 | Setting | Value | Meaning |
 | --- | --- | --- |
-| `cells` | 4 | The cells the burst may run. |
+| `cells` | 4 | The cells the burst may run. After the first start this is the `railway` slot count in the change record ([slots](slots.md)): `PUT /api/cells/limits` and `outcome-factory slots set railway <n>` write it, 0 to `maxCells`, and a hand edit of the file does not apply. |
 | `maxCells` | 4 | The most cells alive at once, whatever asks. |
 | `endsAt` | `2027-01-03T19:00:00-05:00` | Jan 3 2027, 7 PM Eastern: every cell stops and no burst opens after it. |
 | `idleMinutes` | 20 | A cell with no run for 20 minutes stops. |

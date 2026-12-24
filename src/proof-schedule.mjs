@@ -171,6 +171,11 @@ function silent(db, outcome, l, event) {
 export function spent(db, outcome, l) {
   const t = triggerOf(l);
   if (t?.event === 'proof-met') return heard(db, outcome, [outcome], t, -Infinity, l);
+  // A report no one has posted for STUCK_DAYS: the report may already be there, so the line is read once a day instead of never.
+  if (t?.event === 'report-landed') {
+    const unlock = num(db.kv(UNLOCK + lid(outcome, l))), now = db.now();
+    return unlock != null && now - unlock >= STUCK_DAYS * DAY && !heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, now - STUCK_DAYS * DAY, l);
+  }
   return !!t?.event && silent(db, outcome, l, t.event);
 }
 
@@ -331,8 +336,9 @@ export function tellStuckProofs(db, now = db.now(), { paused = () => false } = {
   }
   const text = found.length ? `No event has woken ${found.length === 1 ? 'this proof' : 'these proofs'} for ${STUCK_DAYS} days: ${found.slice(0, 10).join(', ')}${found.length > 10 ? ` and ${found.length - 10} more` : ''}. Check what each waits for.` : null;
   const had = db.alarms().find(a => a.key === 'proofs-stuck');
-  if (had && had.text !== text) db.clearAlarm('proofs-stuck');
-  if (text && had?.text !== text) db.alarm({ key: 'proofs-stuck', text });
+  // A changed list or wording updates the standing alarm in place: clearing it first logged a recovery each time and raised it again.
+  if (!text) { if (had) db.clearAlarm('proofs-stuck'); }
+  else if (had?.text !== text) db.alarm({ key: 'proofs-stuck', text });
 }
 
 // The scheduler's output: each outcome with a pending check, [{ outcome, at, lines }], oldest first.

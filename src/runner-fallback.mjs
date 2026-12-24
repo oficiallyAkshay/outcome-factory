@@ -8,6 +8,8 @@
 // and the last body is judged again by its age, so the limit still works while the list is unchanged. Only a repository that can use a
 // Railway runner (the variable, or a workflow with the label) is read at each pass; that set is read again once an hour. The pass stops
 // while the token in hand has fewer than STOP_BELOW calls left, as the GitHub poll does.
+import { guarded, pruneRefused, forget, SKIPPED } from './refused-call.mjs';
+import { http } from '../adapters/outbound.mjs';
 // The variable itself is read again for every configured repository once its last read is over VAR_MS old, with the ETag of the last
 // answer, and the time of each read that answered is kept in work.db (`runner-read:<repo>`), where `alarms check runner` reads it.
 // A read the lent token is refused (403 with no rate-limit sign) is asked once with the login, and that kind of read of that
@@ -17,23 +19,25 @@ export const READ_KEY = 'runner-read:', READ_BACK_MS = 10 * 60_000;
 const slugsOf = repos => [...new Set(Object.values(repos ?? {}).filter(r => r?.github).map(r => r.github))];
 
 // The number `outcome-factory alarms check runner` prints: configured repositories whose variable was not read back in the last
-// 10 minutes, 1 while engine:ci-runner stands, 1 when no repository is configured. Reads only.
+// 10 minutes, 1 while engine:ci-runner stands, 1 when no repository is configured, 1 while a refused alarm of the watch
+// (engine:refused:runner-watch:<repository>) stands. A repository the guard skips stamps no read, so it counts as unread. Reads only.
 export function unreadRunnerCount(db, repos, now = Date.now()) {
   const slugs = slugsOf(repos);
   const unread = slugs.filter(r => !(now - Number(db.kv(READ_KEY + r) ?? -Infinity) < READ_BACK_MS)).length;
-  return unread + (db.alarmed('engine:ci-runner').count > 0 ? 1 : 0) + (slugs.length ? 0 : 1);
+  const refused = (db.alarms?.() ?? []).some(a => a.key.startsWith('engine:refused:runner-watch:'));
+  return unread + (db.alarmed('engine:ci-runner').count > 0 ? 1 : 0) + (slugs.length ? 0 : 1) + (refused ? 1 : 0);
 }
 
 export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetch, token = async () => '', api = 'https://api.github.com',
   now = () => Date.now(), log = () => {}, waitMs = WAIT_MS, lend } = {}) {
-  let auth = null, until = 0;
-  const seen = new Map(), eligible = new Map(), vars = new Map(), withLogin = new Set(); // path -> { etag, body }; repo -> { at, yes }; repo -> { at, yes, etag }; `repo kind`
+  let auth = null, until = 0, forceLogin = false; // forceLogin: the guard's second try of a refused read, with the login
+  const mine = new Map(), seen = new Map(), eligible = new Map(), vars = new Map(), withLogin = new Set(); // path -> { etag, body }; repo -> { at, yes }; repo -> { at, yes, etag }; `repo kind`
   const refused = res => res.status === 403 && res.headers.get('x-ratelimit-remaining') !== '0' && !res.headers.get('retry-after');
   async function call(method, path, { quiet = false, read = false, etag } = {}) {
     const key = `${path.split('/').slice(1, 3).join('/')} ${path.split('?')[0].split('/').slice(3, 5).join('/')}`; // repository and kind of read
-    const lent = read && lend && !withLogin.has(key) ? (await lend().catch(() => null))?.token : null;
+    const lent = read && lend && !forceLogin && !withLogin.has(key) ? (await lend().catch(() => null))?.token : null;
     if (!lent) auth ??= await token();
-    const send = bearer => fetch(`${api}/${path}`, { method, signal: AbortSignal.timeout(20_000),
+    const send = bearer => http({ call: 'runner-watch', target: path.split('/').slice(1, 3).join('/'), signIn: bearer === lent ? 'lent' : 'login', named: !quiet, fetch }, `${api}/${path}`, { method,
       headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${bearer}`, 'user-agent': 'outcome-factory', ...(etag && { 'if-none-match': etag }) } });
     let res = await send(lent ?? auth), usedLent = !!lent;
     if (usedLent && refused(res)) { // the lent token may not read this: once with the login, and the login from then on
@@ -44,7 +48,7 @@ export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetc
       if (left < STOP_BELOW) until = Math.max(reset, now() + 60_000);
     }
     if (res.status === 401 && !usedLent) auth = null;
-    if (!res.ok && res.status !== 304 && !(quiet && res.status === 404)) throw Object.assign(new Error(`GitHub answered ${res.status} for ${method} ${path}`), { status: res.status });
+    if (!res.ok && res.status !== 304 && !(quiet && res.status === 404)) throw Object.assign(new Error(`GitHub answered ${res.status} for ${method} ${path}`), { status: res.status, signIn: usedLent ? 'lent' : 'login', lentTried: withLogin.has(key), limited: res.headers.get('x-ratelimit-remaining') === '0' || !!res.headers.get('retry-after') });
     return res;
   }
   // A list read: the last answer's ETag goes with it, and a 304 gives that answer again.
@@ -56,10 +60,19 @@ export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetc
     if (etag) seen.set(path, { etag, body }); else seen.delete(path);
     return body;
   }
+  async function canWrite(repo) {
+    const body = await (await call('GET', `repos/${repo}`, { read: true })).json().catch(() => ({}));
+    const yes = body.permissions ? !!(body.permissions.push || body.permissions.admin) : true; // no answer about rights: ask the variable
+    mine.set(repo, { at: now(), yes });
+    return yes;
+  }
   // Whether a repository can use a Railway runner: its variable is set, or a workflow names the label. Read once an hour.
   async function usesRunner(repo) {
     let v = vars.get(repo);
     if (!v || now() - v.at >= VAR_MS) {
+      // A repository the sign-in cannot write to has no variable to read or remove: the watch has nothing to do there, and GitHub would refuse the read.
+      const own = mine.get(repo);
+      if (own && now() - own.at < ELIGIBLE_MS ? !own.yes : !(await canWrite(repo))) { db.kv?.(READ_KEY + repo, now()); return false; }
       const res = await call('GET', `repos/${repo}/actions/variables/${VARIABLE}`, { quiet: true, read: true, etag: v?.etag });
       const yes = res.status === 304 && v ? v.yes : res.ok;
       v = { at: now(), yes, etag: res.status === 304 ? v?.etag : res.headers.get('etag') ?? undefined };
@@ -95,6 +108,7 @@ export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetc
     // The variable goes first: a rerun that still named the Railway runner would wait again.
     const had = (await call('DELETE', `repos/${repo}/actions/variables/${VARIABLE}`, { quiet: true })).ok;
     vars.delete(repo);
+    if (had) forget(db, 'runner-watch', repo); // the engine's own write changed the variable the reads depend on: the next pass reads once more
     for (const run of stuck) {
       await call('POST', `repos/${repo}/actions/runs/${run.id}/cancel`);
       await settled(repo, run.id);
@@ -116,9 +130,18 @@ export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetc
   return {
     async pass() {
       let moved = 0, failed = null;
-      for (const slug of slugsOf(repos())) {
+      const slugs = slugsOf(repos());
+      pruneRefused(db, 'runner-watch', slugs);
+      for (const slug of slugs) {
         if (now() < until) break;
-        try { if (await usesRunner(slug)) moved += await repoPass(slug); } catch (e) { failed ??= e; }
+        // A repository whose read is refused is read once, then skipped while the settings, the engine start and the sign-in stay the same.
+        try {
+          const n = await guarded(db, { name: 'runner-watch', target: slug, settings: repos(), lender: !!lend, named: true }, async o => {
+            forceLogin = o.login;
+            try { return (await usesRunner(slug)) ? await repoPass(slug) : 0; } finally { forceLogin = false; }
+          });
+          if (n !== SKIPPED) moved += n;
+        } catch (e) { failed ??= e; }
       }
       if (failed) throw failed;
       return moved;

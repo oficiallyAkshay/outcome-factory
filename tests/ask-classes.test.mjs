@@ -72,7 +72,7 @@ test('"Stop" at the review round cap with words is no stop', () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'O', source: 's', title: 'O', intent: 'open' });
   const cap = text => {
-    const round = ask(db, 'O', { text: 'Go on, or stop?', choices: ['Go on', 'Stop'], suggestion: 'Go on', evidence: ['e'], cap: true });
+    const round = ask(db, 'O', { need: { kind: 'ticket' }, text: 'Go on, or stop?', choices: ['Go on', 'Stop'], suggestion: 'Go on', evidence: ['e'], cap: true });
     answer(db, 'O', { round, choice: 'Stop', text });
     return capDecision(db, 'O');
   };
@@ -149,7 +149,7 @@ test('an agent run pushes its own and review branches, screened, and never the d
       // The word reaches the push only past the commit hooks (src/agent-commit.mjs refuses it when made).
       writeFileSync(join(cwd, 'c.txt'), 'zebracorn\n'); git('add', '.'); git('commit', '--no-verify', '-qm', 'more');
       push('word', 'refs/heads/review/T-1');
-      return 'RESULT: done';
+      return 'RESULT: {"status":"done","result":"done"}';
     } });
   await agent.run({ run: 'T-1#1', ticket: { id: 'T-1', body: 'Show the fixes of X-9 on review/X-9.' } });
   assert.equal(results.own, 'pushed');

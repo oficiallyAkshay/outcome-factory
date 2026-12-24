@@ -4,15 +4,17 @@
 // mark). After the second unread read for one cause, exactly one open fix ticket names the cause and the machine, also when the cause
 // is the machine and not the repository. A cause that clears (clearUnread) makes each line it held due at once.
 import { faultOf } from './stage.mjs';
+import { OPTION_REFUSED } from './option-refused.mjs';
 import { writeFix } from './fixes.mjs';
 import { recheckOn } from './proof-look.mjs';
+import { reasonsOf, reasonKey } from './proof-write.mjs';
 
 const DAY = 86_400_000;
 export const UNREAD_FIX_AFTER = 2;
 // The reason codes of the causes in the machine and its checkouts, not in a repository.
-export const MACHINE_CODES = new Set(['other-machine', 'checkout-dirty', 'checkout-behind', 'script-missing']);
+export const MACHINE_CODES = new Set(['other-machine', 'checkout-dirty', 'checkout-behind', 'script-missing', 'option-unreleased']);
 const unreadOf = c => c.unread === true || typeof c.unread === 'string';
-export const causeOf = c => c.code ?? faultOf(c.reason ?? c.unread);
+export const causeOf = c => c.code ?? (OPTION_REFUSED.test(String(c.reason ?? c.unread)) ? 'option-unreleased' : faultOf(c.reason ?? c.unread));
 const readOf = ins => ins.filter(c => typeof c.skipped !== 'string' && !c.manual);
 
 // The newest run of unread check-ins that share one cause: { cause, n, last } (last: when the newest was read), or null.
@@ -43,12 +45,37 @@ export function clearUnread(db, cause) {
   }
 }
 
+// The reason code that is one cause for the whole board: its fix covers every outcome and line (src/fixes.mjs unread).
+export const BOARD_CAUSE = 'no-selector';
+const COVERS = id => `proofunread:covers:${id}`;
+// A reason of the outcome names the proof's source type or the selector it lacks (the same rule as the proof audit's judged numbers).
+export const names = (reason, p) => [p.source.type, 'select', 'selector'].some(w => new RegExp(`(?<![\\w-])${w}(?![\\w-])`, 'i').test(reason));
+// Why a line stays without a selector, or null: the reason its outcome records for it, when it names the source type or the selector.
+export function stayReason(db, outcome, l, p = l.proof) {
+  const reason = reasonsOf(db, outcome).get(reasonKey(l.text)) ?? '';
+  return reason && p?.source && names(reason, p) ? reason : null;
+}
+// The lines one board-wide fix covers: [{ outcome, line, text }], kept with the ticket.
+export const coversOf = (db, id) => JSON.parse(db.kv(COVERS(id)) ?? '[]');
+const coverLine = (o, l) => `- ${o} line ${l.line}: ${String(l.text ?? '').split('\n')[0].slice(0, 120)}`;
+
 // After the second unread read of one cause: one open fix ticket for the cause and the machine, filed under the outcome. Returns its id
 // or null (the run is shorter, or the line is not under an open check).
-export async function fileUnreadFix(db, adapters, outcome, l, run, machine) {
+export async function fileUnreadFix(db, adapters, outcome, l, run, machine, into = null) {
   const u = unreadRun(db.checkIns(outcome, l.line));
   if (!u || u.n < UNREAD_FIX_AFTER) return null;
   const last = readOf(db.checkIns(outcome, l.line)).at(-1), machineCause = MACHINE_CODES.has(u.cause);
-  const { id } = await writeFix(db, adapters, 'unread', { outcome, l, run, cause: u.cause, machine, machineCause, reason: last.reason ?? String(last.unread) });
+  // A line whose record says why it stays without a selector waits for its conversion: no fix ticket (its check says so on the line).
+  if (u.cause === BOARD_CAUSE && stayReason(db, outcome, l)) return null;
+  const board = u.cause === BOARD_CAUSE, covers = board ? [{ outcome, line: l.line, text: String(l.text ?? '').split('\n')[0].slice(0, 120) }] : [];
+  const { id, reused } = await writeFix(db, adapters, 'unread', { outcome, l, run, cause: u.cause, machine, machineCause, reason: last.reason ?? String(last.unread), into, board, covers });
+  if (board) {
+    // The one board-wide ticket lists the outcomes and lines it covers: a later line joins it with one comment.
+    const have = coversOf(db, id);
+    if (!have.some(c => c.outcome === outcome && c.line === l.line)) {
+      db.kv(COVERS(id), JSON.stringify([...have, ...covers]));
+      if (reused && adapters.tracker?.comment) { try { await adapters.tracker.comment(id, `Also covers:\n${coverLine(outcome, l)}`, `unreadjoin:${id}:${outcome}:${l.line}`); } catch { /* the join stands without the comment */ } }
+    }
+  }
   return id;
 }

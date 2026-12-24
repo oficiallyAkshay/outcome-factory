@@ -1,0 +1,1 @@
+A merge-stuck alarm raised before the repair ticket of a red main was filed now also clears when the pull request is behind main: that wait returned before the clear, so the alarm stayed up while the card showed the repair ticket.

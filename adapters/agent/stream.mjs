@@ -47,12 +47,20 @@ export function actOf(name, input = {}) {
 }
 
 // A stdout listener for a stream-json run: calls onAct(text) at most once in 1.5 seconds with the newest tool call.
-export function actWatcher(onAct, { gap = 1500, now = () => Date.now() } = {}) {
+// onText(text): the text of each assistant message, as it comes (the last one is what a later start reads).
+// onInit({ sessionId, model }): the session's first (init) line, so a session that is killed later still has its id on record.
+export function actWatcher(onAct, { gap = 1500, now = () => Date.now(), onText, onInit } = {}) {
   let buf = '', last = -Infinity;
   return chunk => {
     buf += chunk; let i;
     while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      if (onText && line.includes('"assistant"') && line.includes('"text"')) {
+        try { const m = JSON.parse(line), t = m.type === 'assistant' && (m.message?.content ?? []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim(); if (t) onText(t); } catch {}
+      }
+      if (onInit && line.includes('"init"')) {
+        try { const m = JSON.parse(line); if (m.type === 'system' && m.subtype === 'init' && m.session_id) onInit({ sessionId: String(m.session_id), model: m.model ?? null }); } catch {}
+      }
       if (!line.includes('tool_use')) continue;
       try {
         const m = JSON.parse(line);

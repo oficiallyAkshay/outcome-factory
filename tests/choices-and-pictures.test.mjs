@@ -66,7 +66,7 @@ test('a picture address over the limit is left out, never a failed run', async (
 test('a question with an approval, a pictured choice, multi and picks is stored', () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'A', source: 's', job: 'build', intent: 'open' });
-  ask(db, 'A', { text: 'Merge it?', suggestion: 'Yes', evidence: ['e'], approval: 'pr:1', multi: true,
+  ask(db, 'A', { need: { kind: 'ticket' }, text: 'Merge it?', suggestion: 'Yes', evidence: ['e'], approval: 'pr:1', multi: true,
     choices: [{ label: 'Yes', description: 'It goes live.', image: 'data:image/png;base64,AA', visible: true }],
     picks: [{ key: 'k', label: 'Yes', title: 't', text: 'x', image: 'a'.repeat(64), picture: { hash: 'a'.repeat(64), name: 'a.png', type: 'image/png' } }] });
   const q = db.openQuestion('A').body;

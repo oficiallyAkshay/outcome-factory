@@ -1,6 +1,7 @@
 // Remote slots (adapters.agent.remoteSlots): a run placed on another machine sends its agent steps through one plugged-in command,
 // and its work comes back over the ticket branch. A job that was not taken, a stop and a dead job process lose no work.
-import { test } from 'node:test';
+import { test, before, after } from 'node:test';
+import { diagnose } from '../src/diagnose.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from 'node:fs';
@@ -21,11 +22,12 @@ import { layoutOf } from '../src/lanes.mjs';
 import { pictured } from '../src/pictures.mjs';
 import { runJob } from '../src/runner.mjs';
 import { remember, forget, MASK } from '../src/secrets.mjs';
+import { noHooks } from './fixtures/no-hooks.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-remote-test-'));
 // The fixture's repositories are throwaway ones in a temp folder. A push hook the machine sets for real work (it refuses every
 // branch but the one a job owns) must not judge them: git there reads no hooks folder but an empty one, and nothing else changes.
-Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: mkdtempSync(join(tmpdir(), 'of-no-hooks-')) });
+noHooks({ before, after });
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex'); // a picture's first bytes: enough to keep
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
 // A job runner's own brief check: a job may push only its own branch, so a `git push` command in the brief to any other branch
@@ -712,7 +714,7 @@ test('holds for a short outage raise no alarm, however many: a hold once it has 
     rig.db.kv(`${PLACE}T-1#1`, 'remote');
     assert.equal((await rig.go()).result, 'added made-there.txt');
     assert.equal(downAlarms(rig.db).length, 0, 'a finished step there closes the alarm');
-    assert.equal(JSON.parse(rig.db.kv("recover:engine:remote-down")).at.length, 1, "one recovery is kept: the line that says it is back");
+    assert.equal(JSON.parse(rig.db.alarmRows().find(a => a.key === "engine:remote-down").recovered_at).length, 1, "one recovery is kept: the line that says it is back");
     assert.equal(rig.db.kv(OUT), null);
   } finally { rig.done(); }
 });
@@ -1174,6 +1176,17 @@ test('a push the remote refused because the branch moved is a fault of that tick
     assert.match(e.message, /its commit [0-9a-f]{12} is not on it/);
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the run keeps its place');
   } finally { rig.done(); }
+});
+
+test('a push refused because the branch moved carries the cause branch-parted, and a rewrite does not', async () => {
+  for (const [mode, cause] of [['refused', 'branch-parted'], ['rewrote', undefined]]) {
+    const rig = agentRig(world(), mode);
+    try {
+      const e = await rig.go().catch(x => x);
+      assert.equal(e.faultCause, cause, mode);
+      if (cause) assert.equal(diagnose(rig.db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error: e.message, kind: e.kind, cause: e.faultCause }).kind, cause);
+    } finally { rig.done(); }
+  }
 });
 
 test('a refused push to a branch that did not move says the job rewrote the branch, and the next try runs here', async () => {

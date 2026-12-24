@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { runJob } from '../src/runner.mjs';
-import { answer, giveInstructions, settleMergeAsks, takeNote } from '../src/questions.mjs';
+import { answer, giveInstructions, settleUnneeded, takeNote } from '../src/questions.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'arm', kind: 'code', run: 'github.pr.arm' }] };
@@ -127,7 +127,7 @@ const waiting = async ({ q = PICK, text = BOTH } = {}) => {
 
 test('a merge question already open for a pick closes with a note and the run merges, with no answer written for him', async () => {
   const w = await waiting();
-  assert.equal(settleMergeAsks(w.db), 1);
+  assert.equal(settleUnneeded(w.db), 1);
   assert.equal(w.db.openQuestion('T'), null);
   assert.deepEqual(w.db.openQuestionIds(), []);
   assert.equal(w.db.entries('T', 'answer').length, 1);
@@ -136,12 +136,12 @@ test('a merge question already open for a pick closes with a note and the run me
   const out = await w.go();
   assert.equal(out.state, 'done');
   assert.deepEqual(w.armed, [7]);
-  assert.equal(settleMergeAsks(w.db), 0);
+  assert.equal(settleUnneeded(w.db), 0);
 });
 
 test('a merge question stays open when the pick before it carried a change he asked for', async () => {
   const w = await waiting({ text: `${BOTH}\nFix the phone view.` });
-  assert.equal(settleMergeAsks(w.db), 0);
+  assert.equal(settleUnneeded(w.db), 0);
   assert.equal(w.db.openQuestion('T').round, 2);
 });
 

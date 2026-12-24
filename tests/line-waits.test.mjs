@@ -119,7 +119,7 @@ test('a line whose ticket is left out for an open owner pick waits on the owner'
   const { code } = builtins({ tracker: local({ db }) });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY });
   db.upsertTicket({ id: 'AUD', source: 's', parent: 'G', job: 'build', intent: 'open' });
-  ask(db, 'AUD', { text: 'The audit found 1 thing. Pick the ones to fix.', multi: true, picks: [{ key: 'a', label: 'A', text: 'x' }], choices: ['A', 'None of these'], suggestion: 'A', evidence: ['e'] });
+  ask(db, 'AUD', { need: { kind: 'ticket' }, text: 'The audit found 1 thing. Pick the ones to fix.', multi: true, picks: [{ key: 'a', label: 'A', text: 'x' }], choices: ['A', 'None of these'], suggestion: 'A', evidence: ['e'] });
   const review = { verdict: 'more', lines: [notMet(1), notMet(2), { line: 3, result: 'met' }],
     tickets: [{ title: 'Write the page', line: 1 }, { title: 'Fix what the owner picks', line: 2, blockedBy: ['AUD'] }] };
   const out = await code['outcome.apply']({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review } });

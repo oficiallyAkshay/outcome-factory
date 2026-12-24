@@ -13,6 +13,9 @@ const TABLE = {
   'private-words': ['none', false, true], 'no-rebase': ['code', false, false], 'not-on-main': ['code', false, false], 'update-conflict': ['code', false, false],
   archived: ['none', false, false], 'repeat-ask': ['none', false, true], 'start-fail': ['code', false, true], unknown: ['code', false, true],
   loop: ['none', false, true], stuck: ['none', false, true], idle: ['none', false, true], 'agent-failed': ['none', false, false], 'owner-stop': ['none', false, false], 'owner-class': ['none', false, false], 'result-field': ['none', false, true],
+  'agent-killed': ['code', false, true], 'behind-base': ['code', false, true], 'branch-parted': ['code', false, true], 
+  'base-moved': ['code', false, true], 'head-moved': ['code', false, true], 'diff-unreadable': ['code', false, true], 'audit-no-findings': ['code', false, true],
+  'no-filing-door': ['code', false, true], 'remote-main-unread': ['code', false, true], 'worktree-branch': ['code', false, true], 'note-refused': ['code', false, true], 'not-a-work-tree': ['code', false, true],
 };
 
 const rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run: 'make' }] };

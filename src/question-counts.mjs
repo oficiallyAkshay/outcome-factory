@@ -38,7 +38,7 @@ export function duplicatesCount(db, hours = 24) {
 
 // `outcome-factory questions count --retry [--hours N]`: one number for whether the engine still waits on the owner to retry a failed step.
 // It counts only records made since the engine first started with the retry rule (kv `retry-rule-since`, src/retry-close.mjs). Four parts:
-//   a. failed steps of the last N hours with no later retry, pass, linked fix ticket, dated next run or owner-class question of the stored class;
+//   a. failed steps of the last N hours with no later retry, hold, pass, linked fix ticket, dated next run or owner-class question of the stored class;
 //   b. ticket steps retried more than limits.unknownTries times before a fix ticket or a wait;
 //   c. open questions, and questions asked in the last N hours, on a failed step of no owner class (found from the step, whatever the choices say);
 //   d. 1 until one failed step has been retried by rule since that time.
@@ -46,6 +46,8 @@ export function duplicatesCount(db, hours = 24) {
 import { RULE_SINCE } from './retry-close.mjs';
 import { ownerClass, OWNER_STOP, lastPass } from './step-fails.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
+import { needOfQuestion, needEnded, asksRound, UNNEEDED_FIRST, UNNEEDED_LAST } from './questions.mjs';
+import { holdsOf } from './holds.mjs';
 
 export function retryCount(db, hours = 24, policy = DEFAULT_POLICY) {
   const now = db.now(), since = Number(db.kv(RULE_SINCE)) || 0, from = Math.max(since, now - hours * HOUR);
@@ -60,7 +62,7 @@ export function retryCount(db, hours = 24, policy = DEFAULT_POLICY) {
     const later = handled.filter(h => h.ticket === e.ticket && h.step === step && h.at >= at);
     const dated = db.runsOf(e.ticket).some(r => { const s = db.runSteps(r.id).find(x => x.id === step); return s?.state === 'waiting' && s.output?.until?.kind === 'time' && s.output.until.at > now; });
     const owner = ownerClass(f.class) && db.entries(e.ticket, 'question').some(q => (q.at ?? 0) >= at && q.body?.class === f.class);
-    if (!later.some(h => h.how === 'retry' || h.how === 'fix') && !dated && !owner && lastPass(db, e.ticket, step) <= at) n++;
+    if (!later.some(h => h.how === 'retry' || h.how === 'fix' || h.how === 'hold') && !dated && !owner && lastPass(db, e.ticket, step) <= at) n++;
   }
   // b. A step retried more than the limit before one fix ticket or one wait.
   const byStep = new Map();
@@ -85,5 +87,52 @@ export function retryCount(db, hours = 24, policy = DEFAULT_POLICY) {
   n += seen.size;
   // d. No failed step has been retried by rule yet.
   if (!handled.some(h => h.how === 'retry' && h.at >= since)) n += 1;
+  return n;
+}
+
+// `outcome-factory questions` prints one row for each open question, then the count (docs/reference/questions.md). Read at the call, never kept.
+// A row: { ticket, round, title, held (tickets it holds), hours (age) }.
+export function openRows(db) {
+  const now = db.now();
+  return db.openQuestionIds().map(ticket => {
+    const q = db.openQuestion(ticket);
+    return { ticket, round: q.round, title: db.questionView(ticket, q.round)?.text ?? q.body?.text ?? '', held: holdsOf(db, ticket, q.round, { live: true }).length, hours: Math.max(0, Math.floor((now - (q.at ?? now)) / HOUR)) };
+  });
+}
+// The same rows from the pages of `GET /api/questions?state=open`.
+export const rowsOfApi = (list, now = Date.now()) => list.map(r => ({ ticket: r.ticket, round: r.round, title: r.text ?? '', held: Array.isArray(r.holds) ? r.holds.length : 1, hours: Math.max(0, Math.floor((now - (r.at ?? now)) / HOUR)) }));
+export const formatRows = rows => [...rows.map(r => [r.ticket, r.round, String(r.title).replace(/\s+/g, ' ').trim(), r.held, r.hours].join('\t')), String(rows.length)].join('\n');
+
+// `outcome-factory questions count --unneeded`: one number for the open questions nothing needs. The goal is 0. Read only. Five parts:
+//   1. open questions with no stored need;
+//   2. open questions of need `ticket` that a failed or blocked step, or an unstick marker, names (their need is a step or a rule);
+//   3. open questions asked over 10 minutes ago whose need is over now (`needEnded`, the test the closing pass uses);
+//   4. owner-class questions closed with no answer in the last 24 hours (a `settled:` note) whose need still holds, not counting one
+//      whose ticket another open question holds;
+//   5. 1 when the closing pass did not run in the last 10 minutes, or no question asked since it first ran stores a need.
+const TEN_MIN = 600_000;
+export function unneededCount(db) {
+  const now = db.now(), open = db.openQuestionIds().map(t => ({ t, q: db.openQuestion(t) }));
+  let n = 0;
+  for (const { t, q } of open) {
+    const need = needOfQuestion(db, t, q);
+    if (!need) { n++; continue; } // 1
+    const named = need.kind === 'ticket' && (db.keyed(`unstick:${t}:${q.round}:`).length > 0
+      || db.runsOf(t).some(r => db.runSteps(r.id).some(s => asksRound(s.output, q.round) && (['failed', 'blocked'].includes(s.state) || s.output?.failure))));
+    if (named) { n++; continue; } // 2
+    if (now - (q.at ?? now) > TEN_MIN && needEnded(db, t, q, need)) n++; // 3
+  }
+  // 4. Closed with no answer, owner class, and the need still holds.
+  const held = new Set(open.flatMap(({ t, q }) => holdsOf(db, t, q.round)));
+  for (const e of db.keyed('settled:')) {
+    if (e.at < now - 24 * HOUR || held.has(e.ticket)) continue;
+    const round = Number(e.key.split(':').at(-1)), q = db.entries(e.ticket, 'question').find(x => x.round === round);
+    if (!q || !ownerClass(q.body?.class) || db.entries(e.ticket, 'answer').some(a => a.round === round)) continue;
+    const need = needOfQuestion(db, e.ticket, q);
+    if (need && !needEnded(db, e.ticket, q, need)) n++;
+  }
+  // 5. The pass did not run lately, or no question since it first ran stores a need.
+  const first = Number(db.kv(UNNEEDED_FIRST)), last = Number(db.kv(UNNEEDED_LAST));
+  if (!(first > 0) || !(last > 0) || now - last > TEN_MIN || !db.keyed('q:').some(e => e.at >= first && e.body?.need)) n++;
   return n;
 }

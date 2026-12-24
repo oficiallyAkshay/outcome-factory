@@ -19,6 +19,21 @@
       }
     },
     "schemas": {
+      "WaitForTurn": {
+        "type": "object",
+        "description": "A wait for a turn to open a pull request, as fields, beside the words of `explain`. A wait, never a fault or blocked work. Left out when the ticket waits for no turn.",
+        "required": ["turn", "service", "kind", "since", "until", "ms", "problem", "cause"],
+        "properties": {
+          "turn": { "type": "boolean", "description": "Always true: the wait is for a turn." },
+          "service": { "type": "string", "description": "The service whose pace holds the step, such as `github`." },
+          "kind": { "type": "string", "description": "The kind of write that waits, such as `pr.new`." },
+          "since": { "type": "integer", "description": "When the wait began, in ms." },
+          "until": { "type": "integer", "description": "When the next try is, in ms." },
+          "ms": { "type": "integer", "description": "The length of the wait, until minus since." },
+          "problem": { "type": "boolean", "description": "True when the wait is over 30 minutes." },
+          "cause": { "type": ["string", "null"], "enum": ["queue", "refusal", null], "description": "Set only on a problem: `queue` (the engine's own pace) or `refusal` (the service's limit)." }
+        }
+      },
       "MachineSlots": {
         "type": "object",
         "required": ["settings", "total"],
@@ -311,6 +326,7 @@
             "type": "string",
             "description": "In lists: one plain line on why the ticket is not starting, or that it starts next."
           },
+          "wait": { "$ref": "#/components/schemas/WaitForTurn" },
           "heldBy": {
             "type": "array",
             "description": "In lists: the tickets that hold this one, each with the work stream it sits in, so a graph draws a holder from another stream: its open blockers (by blocker) and the ticket whose question a waiting run of it joined (by question).",
@@ -406,6 +422,9 @@
             ],
             "description": "Why the run ended, when the state alone does not say: withdrawn (cancelled because other work ranks ahead, not stopped) or keep_open (a review that wrote more work or asked)."
           },
+          "inputs": { "type": ["string", "null"], "description": "The record of what the run was started on, taken when it ended (the restart rule: a ticket starts the same job again only when something changed). Null before the rule." },
+          "inputs_until": { "type": ["integer", "null"], "description": "The time after which a person's words were left out of the record." },
+          "allowed": { "type": ["string", "null"], "description": "The rule that let the run start: first, new job, or a to f. Null before the rule." },
           "withdrawn_by": { "type": ["string", "null"], "description": "Which rule withdrew the run: heat, order, pause, sign, blocker, outcome, waits, moved, fix, parked, settled, or the code of another hold. Null when the run was not withdrawn." },
           "claim_until": {
             "type": [
@@ -1135,6 +1154,16 @@
   },
   "security": [{ "bearer": [] }],
   "paths": {
+    "/api/alarms/{key}/retry": {
+      "post": {
+        "summary": "Try again on a refused call: forgets the refusal, so the next timed pass calls once. The key is the whole alarm key (engine:refused:<name>:<target>), URL-encoded.",
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "The refusal is forgotten.", "content": { "application/json": { "schema": { "type": "object", "required": ["key", "retry"], "properties": { "key": { "type": "string" }, "retry": { "type": "boolean" } } } } } },
+          "404": { "description": "No refused alarm with that key stands.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/update": {
       "get": {
         "summary": "Whether a newer engine is out, and whether the engine installs updates on its own. A good check is kept 5 minutes.",
@@ -1408,7 +1437,8 @@
                     "explain": {
                       "type": "string",
                       "description": "The same line as why."
-                    }
+                    },
+                    "wait": { "$ref": "#/components/schemas/WaitForTurn" }
                   }
                 }
               }
@@ -2875,6 +2905,68 @@
         }
       }
     },
+    "/api/limiter/turn": {
+      "post": {
+        "summary": "A job's GitHub write asks for its turn from the one limiter. Answers { go: true }, or { go: false, at, error } with the time of the next try. A job's own token, derived from the API token, opens only this route and /api/limiter/settle.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["kind", "key"],
+                "properties": {
+                  "kind": { "type": "string" },
+                  "key": { "type": "string" },
+                  "error": { "type": ["string", "null"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Answered.",
+            "content": { "application/json": { "schema": { "type": "object" } } }
+          },
+          "401": {
+            "description": "No token or a wrong one.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/limiter/settle": {
+      "post": {
+        "summary": "A job tells the limiter how its GitHub write ended: error null for a pass, else the error text (a refusal by GitHub sets the shared wait).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["kind", "key"],
+                "properties": {
+                  "kind": { "type": "string" },
+                  "key": { "type": "string" },
+                  "error": { "type": ["string", "null"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Answered.",
+            "content": { "application/json": { "schema": { "type": "object" } } }
+          },
+          "401": {
+            "description": "No token or a wrong one.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
     "/api/statuses": {
       "get": {
         "summary": "Each status of the connected tracker with its meaning (open, held, closed, cancelled, or null when nothing maps it) now and by default, the status each write moves a ticket to, the saved overrides (own), and an ask for each write that two or more statuses fit in a team, with none picked. While an ask is open the engine moves no ticket to that write's status.",
@@ -3169,6 +3261,14 @@
                     "burstHeldReason": {
                       "type": "string",
                       "description": "Set with burstHeldUntil: why no Railway call goes, and when the next one goes."
+                    },
+                    "burstNoRoomUntil": {
+                      "type": "integer",
+                      "description": "With a burst block, set only while every Claude login of the Railway cells is near its limit: the time (ms) when the hold ends. No cell starts and no job goes to Railway before it."
+                    },
+                    "burstNoRoomReason": {
+                      "type": "string",
+                      "description": "Set with burstNoRoomUntil: why the Railway cells are on hold, and when the hold ends."
                     },
                     "burstCells": {
                       "type": "array",
@@ -4207,6 +4307,9 @@
                     },
                     "factory": {
                       "type": "object",
+                      "properties": {
+                        "turns": { "type": "array", "description": "Each ticket that waits for a turn: its `ticket` id and the fields of a ticket's `wait`.", "items": { "type": "object", "required": ["ticket"], "properties": { "ticket": { "type": "string" } }, "additionalProperties": true } }
+                      },
                       "description": "hours (without the owner), add (the hours his answers add), work, freed, n, open, held, queued (agent-hours), parked { n, hours }, heldBy (agent-hours by reason), pace { added, done, addedN, doneN, hours, ratio }, units and credit (each null with no meter source): points, refills, expires (credit; each with told), uses, out."
                     }
                   }
@@ -4241,7 +4344,7 @@
                     "alarms": {
                       "type": "array",
                       "description": "Engine-wide alarms that need a person, newest first: key (engine:claude-login, engine:outage ...) and text in plain words.",
-                      "items": { "type": "object", "properties": { "key": { "type": "string" }, "text": { "type": "string" } } }
+                      "items": { "type": "object", "properties": { "key": { "type": "string" }, "text": { "type": "string" }, "retry": { "type": "boolean", "description": "True on a refused call (engine:refused:*): POST /api/alarms/{key}/retry makes the next pass call once." } } }
                     },
                     "stopped": {
                       "type": "array",
@@ -5422,6 +5525,26 @@
       }
     },
     "/api/config/slots": {
+      "get": {
+        "summary": "The slot counts the engine uses now (total, other-mac, railway) and every change row of the slot count table, oldest first. `outcome-factory slots check --counts` reads it.",
+        "responses": {
+          "200": {
+            "description": "The counts in use and the change record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["used", "changes"],
+                  "properties": {
+                    "used": { "type": "object", "description": "The counts the engine uses: total, other-mac and railway, each only when the config has it." },
+                    "changes": { "type": "array", "items": { "type": "object", "required": ["at", "name", "old", "new", "source"], "properties": { "at": { "type": "integer" }, "name": { "type": "string", "enum": ["total", "other-mac", "railway"] }, "old": { "type": ["integer", "null"] }, "new": { "type": "integer" }, "source": { "type": "string", "enum": ["app or API", "command", "first start"] } } } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "put": {
         "summary": "Set the machine total (config key slots) and the remote cells (adapters.agent.remoteSlots.slots) in one write. The placing rule and GET /api/cells take them at once, with no restart; a lower remote count stops no run on the other machine.",
         "requestBody": {

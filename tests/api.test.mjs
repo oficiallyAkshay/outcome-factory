@@ -135,7 +135,18 @@ test('stats carry the engine-wide alarms a person must act on, such as a lost Cl
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }] });
   try {
     const s = await (await fetch(`${base}/api/stats`)).json();
-    assert.deepEqual(s.alarms, [{ key: 'engine:claude-login', text: 'Claude is not signed in.' }]);
+    assert.deepEqual(s.alarms, [{ key: 'engine:claude-login', text: 'Claude is not signed in.', todo: 'Sign in to Claude again: run outcome-factory claude login.' }]);
+  } finally { srv.close(); }
+});
+
+test('stats list an owner alarm that is not keyed engine: with its todo, and no fix alarm', async () => {
+  const db = open(':memory:');
+  db.alarm({ key: 'capacity', text: 'Every account is spent.' });
+  db.alarm({ key: 'stuck:X', ticket: 'X', text: 'X is stuck' });
+  const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }] });
+  try {
+    const s = await (await fetch(`${base}/api/stats`)).json();
+    assert.deepEqual(s.alarms, [{ key: 'capacity', text: 'Every account is spent.', todo: 'Add an account or credit, or wait: new runs start again at the time the alarm names.' }]);
   } finally { srv.close(); }
 });
 
@@ -423,7 +434,7 @@ test('every openapi operation needs the bearer token unless it says security: []
 test('a typed answer is recorded through the answer route with no agent in between', async () => {
   const db = open();
   db.upsertTicket({ id: 'A-1', source: 't' });
-  ask(db, 'A-1', { suggestion: 'yes', evidence: 'a test', text: 'Which colour?', choices: ['Blue', { label: 'Green', description: 'darker' }] });
+  ask(db, 'A-1', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Which colour?', choices: ['Blue', { label: 'Green', description: 'darker' }] });
   const { srv, base } = await serve(db, { token: 's' });
   const post = (id, body) => fetch(`${base}/api/tickets/${id}/answer`, { method: 'POST', headers: { authorization: 'Bearer s' }, body: JSON.stringify(body) });
   assert.equal((await post('NO', { round: 1, choice: 'Blue' })).status, 404);
@@ -973,7 +984,7 @@ test('the stream sends a config event then board after a pause, a lane edit or a
     const run = await readStream(base, {}, t => count(t, 'board') >= 1, { act: () => db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' }) });
     assert.match(run, /event: run\n/);
     assert.match(run, /event: board\n/);
-  } finally { srv.close(); }
+  } finally { srv.closeAllConnections(); srv.close(); }
 });
 
 test('the events door namespaces its key and refuses a ticket.upsert that sets tracker truth or a payload of the wrong shape', async () => {
@@ -1066,7 +1077,7 @@ test('a question or billing entry alone sends a board signal; a plain note entry
     assert.match(b, /event: board\n/);
     const n = await readStream(base, {}, t => count(t, 'entry') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'note', key: 'n1', body: {} }) });
     assert.doesNotMatch(n, /event: board\n/);
-  } finally { srv.close(); }
+  } finally { srv.closeAllConnections(); srv.close(); }
 });
 
 

@@ -1,5 +1,5 @@
 // The test run, made light for a machine that runs many sessions at once; CI runs it too, one shard a leg. Test files run
-// in one shared Node process, which saves a process start and a module load for each file; the files in tests/isolated.txt
+// in one shared Node process (scripts/test-shared.mjs, which fails a test or a file that leaves it changed), which saves a process start and a module load for each file; the files in tests/isolated.txt
 // change state the process shares or hang when shared, so they run in their own processes, at most 4 at once. Also: below
 // normal priority, the files in tests/timed.txt last and one at a time, one temp folder deleted at the end, compiled code
 // kept between runs, and no repeat of a run that passed on the same code.
@@ -9,9 +9,10 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, constants, homedir, setPriority, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const MAX_PROCESSES = 4;
+const SHARED_ENTRY = fileURLToPath(new URL('./test-shared.mjs', import.meta.url));
 // The longest one test may run, in milliseconds; a test that passes it fails, so a hung test never holds a run. OF_TEST_TIMEOUT sets another.
 export const TEST_TIMEOUT_MS = 120_000;
 export const timeoutMs = (env = process.env) => (Number(env.OF_TEST_TIMEOUT) > 0 ? Number(env.OF_TEST_TIMEOUT) : TEST_TIMEOUT_MS);
@@ -77,16 +78,16 @@ export async function runTests(files) {
     process.exit(1);
   };
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, stop);
-  const node = args => new Promise(done => {
-    child = spawn(process.execPath, ['--no-warnings', `--test-timeout=${timeoutMs()}`, '--test-force-exit', ...args], { stdio: 'inherit', env, detached: process.platform !== 'win32' });
+  const node = (args, more = {}) => new Promise(done => {
+    child = spawn(process.execPath, ['--no-warnings', `--test-timeout=${timeoutMs()}`, '--test-force-exit', ...args], { stdio: 'inherit', env: { ...env, ...more }, detached: process.platform !== 'win32' });
     child.on('close', code => { end('SIGKILL'); done(code ?? 1); });
   });
   try {
     const slots = Math.max(1, Math.min(MAX_PROCESSES, availableParallelism() - 1));
     const timedSet = readList(TIMED), timed = files.filter(f => timedSet.has(f));
     const { shared, alone } = splitTests(files.filter(f => !timedSet.has(f)), readList(ISOLATED));
-    // A file that leaves a timer or a socket open would keep the shared process alive after its tests end.
-    let code = shared.length ? await node(['--test', '--experimental-test-isolation=none', ...shared]) : 0;
+    // One entry loads the shared files in turn and checks that no test and no file leaves the process changed (scripts/test-guard.mjs).
+    let code = shared.length ? await node(['--test', '--experimental-test-isolation=none', SHARED_ENTRY], { OF_TEST_FILES: JSON.stringify(shared) }) : 0;
     if (alone.length) code = (await node(['--test', `--test-concurrency=${slots}`, ...alone])) || code;
     if (timed.length) code = (await node(['--test', '--test-concurrency=1', ...timed])) || code;
     if (!code && passed) { mkdirSync(join(cache, 'passed'), { recursive: true }); writeFileSync(passed, ''); }

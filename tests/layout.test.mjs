@@ -103,7 +103,9 @@ test('an open stream gets a layout event naming the work stream within 2 seconds
       while (!ok()) {
         const left = end - Date.now();
         assert.ok(left > 0, `no layout event within ${ms} ms; saw ${JSON.stringify(seen)}`);
-        const got = await Promise.race([reader.read(), new Promise(r => setTimeout(r, left, null))]);
+        let cut;
+        const got = await Promise.race([reader.read(), new Promise(r => { cut = setTimeout(r, left, null); })]);
+        clearTimeout(cut);
         if (!got || got.done) continue;
         buf += new TextDecoder().decode(got.value);
         const parts = buf.split('\n\n'); buf = parts.pop();

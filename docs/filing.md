@@ -193,6 +193,14 @@ it then files one. When you file the repair yourself, give its plan ticket `"rol
 ticket and files no second one, and its pull request merges while main is red. A ticket without the role is held like any other.
 `why` of a held merge says that main is red, since when, and the repair ticket.
 
+The first paragraph of a repair ticket is the answer of the workflow `culprit.yml`, when the repository has one: "Broken by: pull request
+<n>, commit <sha>, ticket <id>. Fix or revert that merge first.", or "The failure did not repeat: <run link>.", or "The culprit run gave
+no answer: <run link>." The repair is filed at once and never waits for it. The engine reads the answer (the annotation `broken-by` of the
+job `culprit` in the run `culprit of <sha>`) when it files, when the run ends, and at a look at main, and writes the paragraph in the
+tracker and on the board once; the same answer read twice writes nothing, and the answer for a newer failed commit replaces the
+paragraph. The changed text reaches a build that is already running as any changed text does. A repository with no `culprit.yml` keeps
+the text as it was, and a read that fails adds nothing.
+
 ## Fix tickets the engine files
 
 The engine files some fix tickets by itself: an engine fault that stopped a step, a red proof whose proof check found work missing
@@ -207,6 +215,19 @@ An engine fault is filed under the outcome of the ticket that broke (its nearest
 outcome), on that ticket's own line, in the repository of `filing.alarms.repo`. The ticket waits on it with a plain ticket link, so no
 outcome waits on another. Each outcome files its own fix, so two outcomes with the same fault file two tickets; inside one outcome an
 open fix is reused. The outcome `filing.alarms.under` holds a fix only for a ticket under no open outcome; with none configured, the engine files no such fix and asks.
+
+An alarm that keeps coming back is one more kind (`alarm` in the fix index), one ticket for each cause, whatever the tickets and
+repositories it was raised on. The cause is the alarm family plus what failed, with no ticket, pull request, run, count or time in
+it, and the ticket is called `Fix the recurring alarm <cause>`. It is filed under the nearest open outcome of the alarm's ticket, else
+under `filing.alarms.under`, on that ticket's line, else the outcome's first unmet line, in the repository of `filing.alarms.repo`.
+One pass in each tick files it when a cause of class `fix` holds 3 raises in its open episodes together, recovered 3 times in 24 hours
+together, or has a row that stood for 1 hour. A `wait` alarm acts only on the 3 recoveries; an `owner` alarm never files a ticket. When an
+open ticket of the outcome already covers the cause, the alarm names it and nothing is filed. An alarm raised on that fix ticket joins
+its cause and files nothing. Nothing more is filed until the cause changes or the ticket ends: a canceled ticket keeps its cause quiet; after a
+done ticket, counting starts again at the next engine start, and a cause raised again gets one new ticket that names the finished one.
+The ticket that raised the alarm does not wait on the fix. With no tracker or no open outcome the alarm becomes an `owner` alarm that
+says so; a refused filing is held and tried again after a growing wait. `outcome-factory alarms check unacted` counts what the pass left
+(docs/reference/alarms.md).
 
 That outcome holds small fixes and never takes an outcome link. When a wait the engine writes would cross two outcomes and one end
 sits under it, the ticket under it moves to the other end's outcome: its parent, its Done-when line and the line key in its title
@@ -225,7 +246,7 @@ A `new` part is sent back once to carry on, and a part it still lists is then fi
 build's line, with "Left undone by" and the build's id; the build's done comment names each filed ticket before it closes. An entry
 that an open ticket already holds is `{"part", "ticket"}` and is not filed. A `new` part whose text equals the build's title or one
 of its Done-when lines exactly is never filed: a ticket never files itself. For a `running` or `own` part the build is asked once to
-end with `"status":"waiting"`, `"waitsFor":"look-again"` and `"lookIn"` (the minutes to its next look). A build that lists the
+end with `"status":"waiting"`, `"waitsFor":"look-again"`, `"lookIn"` (the minutes to its next look) and `"watches"` (the ticket, pull request, release or process it watches, typed; one with no typed thing goes back once). A build that lists the
 part again waits too: its first look is in 30 minutes, and each next one is twice as far, up to a day. The ticket stays open, its run
 holds no slot while it waits, and the same run looks again at that time. A build whose branch holds commits not on main does not wait
 in its build step: the look may need its own merge. Its run goes on through push, checks and merge first, then waits, and the look

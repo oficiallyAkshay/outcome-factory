@@ -27,7 +27,7 @@ export async function budgetHold(db, { ticket, pr, rerun, adapters, rules }) {
   db.alarm({ key: BUDGET_KEY, ticket: s.waiting[0].ticket, text: text(s.waiting.length) });
   if (s.round === null) {
     s.asked = ticket.id;
-    s.round = await raise(db, ticket.id, { quoted: true, text: 'Is the Actions budget of the code host fixed?', body: `GitHub starts no check in the private repositories: the Actions budget of the account is used up. ${s.waiting.length} pull request${s.waiting.length === 1 ? '' : 's'} wait for their checks, with no fault. The engine tries one check again every 15 minutes and starts the others when it runs. Answer once the budget is fixed, or leave it: the engine finds out by itself.`, choices: [{ label: ANSWER, description: 'The waiting pull requests run their checks again now.' }], class: 'money', suggestion: 'Raise the budget or fix the payment, then answer Budget fixed', evidence: BUDGET_WORDS }, adapters, rules);
+    s.round = await raise(db, ticket.id, { need: { kind: 'budget' }, quoted: true, text: 'Is the Actions budget of the code host fixed?', body: `GitHub starts no check in the private repositories: the Actions budget of the account is used up. ${s.waiting.length} pull request${s.waiting.length === 1 ? '' : 's'} wait for their checks, with no fault. The engine tries one check again every 15 minutes and starts the others when it runs. Answer once the budget is fixed, or leave it: the engine finds out by itself.`, choices: [{ label: ANSWER, description: 'The waiting pull requests run their checks again now.' }], class: 'money', suggestion: 'Raise the budget or fix the payment, then answer Budget fixed', evidence: BUDGET_WORDS }, adapters, rules);
   }
   let soon = BUDGET_LOOK_MS;
   if (!s.probe && now - s.last >= BUDGET_LOOK_MS) {
@@ -87,7 +87,7 @@ export async function budgetOver(db, { ticket, rerun }) {
   for (const w of s.waiting) db.addEvent({ key: `engine:${BUDGET_OVER}:${w.ticket}:${db.now()}`, source: 'engine', type: BUDGET_OVER, ticket: w.ticket, payload: {} }, { handled: true });
   db.clearAlarm(BUDGET_KEY);
   if (s.round !== null && s.asked && !db.entries(s.asked, 'answer').some(x => x.round === s.round)) {
-    db.addEntry({ ticket: s.asked, kind: 'answer', round: s.round, body: { choice: ANSWER } });
+    db.addEntry({ ticket: s.asked, kind: 'answer', round: s.round, body: { choice: ANSWER, note: 'closed by the Actions budget hold' } }); // an engine write: the note keeps it from counting as his answer (src/inputs.mjs fromOwner)
   }
   write(db, { waiting: kept, probe: null, last: kept.length ? db.now() : null, round: null });
   return true;

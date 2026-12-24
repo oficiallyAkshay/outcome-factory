@@ -1,8 +1,9 @@
 # proof
 
 ```bash
-outcome-factory proof audit [--judged-numbers]
+outcome-factory proof audit [--judged-numbers [--list]]
 outcome-factory proof scenarios
+outcome-factory proof convert [--apply]
 outcome-factory proof shape [--fix]
 outcome-factory proof agent-reads --hours <n> (--typed | --unchanged | --unread-repeats)
 outcome-factory proof canary --use <repo>
@@ -11,10 +12,10 @@ outcome-factory proof canary --repo <owner/name> [--live [--stream <id>]]
 
 Checks every proof of every open outcome, in every work stream, and prints one line for each fault. It reads the engine's store and each proof's source. It changes nothing and starts nothing, so a proof in a paused work stream is checked from its definition and its reach, the same as any other.
 
-With `--judged-numbers` it prints one number and nothing else: the old proofs that still need an agent, on the lines of open outcomes that are open, waiting or met. Each line counts once, by the proof's shape and never by the words of the line. The number adds three parts:
+With `--judged-numbers --list` it prints one tab-split row for each counted line instead (outcome, line, part, source type), so the lines can be worked through. With `--judged-numbers` alone it prints one number and nothing else: the old proofs that still need an agent, on the lines of open outcomes that are open, waiting or met. Each line counts once, by the proof's shape and never by the words of the line. The number adds three parts:
 
 - **Still read:** code cannot read the proof yet. It is `judged-text` with a number target, or a typed source with no `select` that code can run (see the selector list in [filing](../filing.md)). An exception leaves it out: the line's reason counts only when it names the source type or the selector that code lacks.
-- **Converted:** code reads the proof (a typed source with a selector), but no check-in its command made equals the last check-in the agent made.
+- **Converted:** code reads the proof (a typed source with a selector), but no code reading equals the last check-in the agent made. A line whose reason names the source type or the selector (see `proof convert`) is an exception and does not count. A code reading is the newest check-in with no `saw` that was made for the proof's current source (compared by source type and fields, never by the words of a stored method).
 - **Judged, no evidence:** a `judged-text` proof that stays and has no `measure`, the words that name its evidence.
 
 The check changes nothing and starts nothing.
@@ -32,6 +33,18 @@ It also lists each open line of an open outcome that has neither a typed proof n
 Each fault line has four parts, split by tabs: the outcome, the line, the fault and its fix. The last line is the count of faults alone, so a proof can read it: `0` when every proof is clean. The exit code is 0 when the check ran, whatever the count.
 
 The proof check run (`proof-check`, `index/proof-check.md`) is the only reader of a proof. Its first step runs a command proof with a number target that is read on `engine Mac` itself: when the command prints one number (`42` or `42%`), that number is the check-in and no model reads it. So a live limit (free disk, memory, CPU) can be read every few minutes at no model cost. Its why step (`index/proof-why.md`) is the only one that files for a red proof: see the outcome section of the template README.
+
+## proof convert
+
+The one pass over the old proofs of open outcomes. It reuses the code reader of the proof check run, never a new reader. For each line that `proof audit --judged-numbers` counts as converted, it reads the typed source by code once and compares the number with the last agent reading:
+
+- They agree, or no agent read the line: the code reading is stored, so the line stops counting.
+- They differ on a source that has a selector to choose: the selector is rewritten to one that gives the agent's number from the same text (a count of a list, a JSON field, or a field equal to a text), and the line is read again. A rewrite is a proof edit by the engine, so the count of that line restarts. A command has no selector to choose: its reason is recorded.
+- Code cannot read the source, or no selector gives the agent's number: the line's reason is recorded on its outcome. It names the source type or the selector it lacks, so the audit lists the line as an exception.
+- A line locked by an open build ticket is left for the next pass.
+- A `judged-text` proof that stays and has no `measure` gets one, in the words of its line.
+
+Without `--apply` it writes nothing and prints what it would do: one row for each line, then a summary row with the counts and the audit number before (and after, with `--apply`).
 
 ## proof shape
 

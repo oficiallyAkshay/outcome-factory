@@ -14,7 +14,7 @@ test('commandsOf keeps a list as it is; a single `command` string is no longer r
 
 test('ask stores the commands as a list and takes them out of the title', () => {
   const db = mk();
-  const round = ask(db, 'T-1', { text: 'Run `npm dist-tag add a@1 latest` and `npm dist-tag ls a` to point latest at 1.', commands: ['npm dist-tag add a@1 latest', 'npm dist-tag ls a'], suggestion: 'I will run the commands', evidence: ['npm shows latest at 0'], choices: ['I will run the commands'] });
+  const round = ask(db, 'T-1', { need: { kind: 'ticket' }, text: 'Run `npm dist-tag add a@1 latest` and `npm dist-tag ls a` to point latest at 1.', commands: ['npm dist-tag add a@1 latest', 'npm dist-tag ls a'], suggestion: 'I will run the commands', evidence: ['npm shows latest at 0'], choices: ['I will run the commands'] });
   const q = db.openQuestion('T-1').body;
   assert.equal(round, 1);
   assert.deepEqual(q.commands, ['npm dist-tag add a@1 latest', 'npm dist-tag ls a']);
@@ -25,7 +25,7 @@ test('ask stores the commands as a list and takes them out of the title', () => 
 
 test('rewriting an open question gives it a commands list and a plain title, and does not answer it', () => {
   const db = mk();
-  ask(db, 'T-1', { text: 'Run npm dist-tag add a@1 latest && npm dist-tag ls a', commands: ['npm dist-tag add a@1 latest', 'npm dist-tag ls a'], suggestion: 'Run them', evidence: ['e'], choices: ['I will run the commands'] });
+  ask(db, 'T-1', { need: { kind: 'ticket' }, text: 'Run npm dist-tag add a@1 latest && npm dist-tag ls a', commands: ['npm dist-tag add a@1 latest', 'npm dist-tag ls a'], suggestion: 'Run them', evidence: ['e'], choices: ['I will run the commands'] });
   rewriteQuestion(db, 'T-1', { round: 1, text: 'Point the latest tag at version 1. Run these commands in a terminal.', choices: ['I will run the commands'], commands: ['npm dist-tag add a@1 latest', 'npm dist-tag ls a'] });
   const v = db.questionView('T-1', 1);
   assert.deepEqual(v.commands, ['npm dist-tag add a@1 latest', 'npm dist-tag ls a']);

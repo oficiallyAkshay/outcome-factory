@@ -65,6 +65,7 @@ test('base-guard: an agent step that pushes to the base with --no-verify stops t
   assert.equal(res.state, 'failed');
   assert.equal(res.kind, 'fatal');
   assert.match(res.error, /base branch moved during agent step code without a merged pull request/);
+  assert.equal(res.cause, 'base-moved', 'the cause code, not unknown');
   assert.ok(db.alarms('T-1').some(a => /without a merged pull request/.test(a.text)), 'a fault is raised on the ticket');
 });
 
@@ -97,6 +98,16 @@ test('base-guard: a merge commit GitHub has not linked to its pull request yet i
     return null;
   });
   assert.deepEqual(await g.strayOnBase('aaa', 'm3'), ['m2', 'm3']);
+});
+
+test('base-guard: a commit that is the merge commit of a merged pull request is no fault, though its link and message do not say so', async () => {
+  const { g } = adapter(mkdtempSync(join(tmpdir(), 'of-base-guard-')), line => {
+    if (line.includes('/compare/')) return { status: 'ahead', commits: [{ sha: 'r1', commit: { message: 'Rebased, no number' } }, { sha: 'r2', commit: { message: 'straight to main' } }] };
+    if (/\/commits\/\w+\/pulls/.test(line)) return []; // not linked yet
+    if (line.includes('/pulls?state=closed')) return [{ number: 7, merged_at: '2026-12-24T01:00:00Z', merge_commit_sha: 'r1' }, { number: 8, merged_at: null, merge_commit_sha: 'r2' }];
+    return null;
+  });
+  assert.deepEqual(await g.strayOnBase('aaa', 'r2'), ['r2']);
 });
 
 test('base-guard: a force-push or a deleted base is stray as a whole', async () => {
@@ -223,7 +234,7 @@ test('base-guard: a changed merge under a clean update of the branch is still re
   const head = tip('refs/heads/of/T-1');
   const { g } = adapter(engine, line => (line.includes('title,state,headRefName')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
-  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
+  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
 });
 
 // Anywhere on the way from the head down to the engine's push: under the updates, between them or on top of them.
@@ -251,7 +262,7 @@ for (const way of [
   const head = tip('refs/heads/of/T-1');
   const { g, calls } = adapter(engine, line => (line.includes('title,state,headRefName')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
-  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
+  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
   assert.equal(calls.some(c => c.includes('pr merge')), false, 'no merge was asked for');
 });
 
@@ -272,7 +283,7 @@ test('base-guard: a head that is no clean update of the engine\'s push is still 
   const head = tip('refs/heads/of/T-1');
   const { g } = adapter(engine, line => (line.includes('title,state,headRefName')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
-  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
+  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
 });
 
 test('base-guard: where only rebase merges are allowed, a pull request behind main is rebased, never merged, and that head merges', async () => {

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { ask, answer, reviewYes, settleMergeAsks, pickedBefore } from '../src/questions.mjs';
+import { ask, answer, reviewYes, settleUnneeded, pickedBefore } from '../src/questions.mjs';
 import { builtins } from '../src/steps.mjs';
 import { runJob } from '../src/runner.mjs';
 import { local } from '../adapters/tracker/local.mjs';
@@ -15,7 +15,7 @@ const world = () => {
   return db;
 };
 const pick = (db, ticket, text, image = pic) => {
-  ask(db, ticket, { text: 'Which of these fixes do I merge?', multi: true, picks: null, quoted: true, choices: ['One', 'Two', 'Three'].map(label => ({ label, ...(image ? { image } : {}) })), suggestion: 'One', evidence: ['e'] });
+  ask(db, ticket, { need: { kind: 'ticket' }, text: 'Which of these fixes do I merge?', multi: true, picks: null, quoted: true, choices: ['One', 'Two', 'Three'].map(label => ({ label, ...(image ? { image } : {}) })), suggestion: 'One', evidence: ['e'] });
   answer(db, ticket, { round: db.openQuestion(ticket).round, text });
 };
 
@@ -40,7 +40,7 @@ test('"skip" to more fixes leaves the earlier pick standing, and a no to a merge
   pick(db, 'P', 'One. The others are broken, fix them');
   pick(db, 'P', 'None of them. Skip');
   assert.deepEqual(reviewYes(db, 'M')?.picked, ['One']);
-  ask(db, 'M', { text: 'Merge it?', choices: ['Merge it', 'Do not merge'], suggestion: 'Do not merge', evidence: ['e'], approval: 'merge:M:1' });
+  ask(db, 'M', { need: { kind: 'ticket' }, text: 'Merge it?', choices: ['Merge it', 'Do not merge'], suggestion: 'Do not merge', evidence: ['e'], approval: 'merge:M:1' });
   answer(db, 'M', { round: db.openQuestion('M').round, choice: 'Do not merge' });
   assert.equal(reviewYes(db, 'M'), null);
 });
@@ -49,10 +49,10 @@ test('an open merge question the review already answered closes at the next star
   const db = world();
   pick(db, 'P', 'Three');
   db.startRun({ id: 'r', ticket: 'M', job: 'build' });
-  const round = ask(db, 'M', { text: 'Merge it?', choices: ['Merge it', 'Do not merge'], suggestion: 'Do not merge', evidence: ['e'], approval: 'merge:M:1' });
+  const round = ask(db, 'M', { need: { kind: 'ticket' }, text: 'Merge it?', choices: ['Merge it', 'Do not merge'], suggestion: 'Do not merge', evidence: ['e'], approval: 'merge:M:1' });
   db.setStep('r', 'arm', 'waiting', { asked: round, until: { kind: 'question', ticket: 'M', round } });
   db.moveRun('r', ['running'], 'waiting');
-  assert.equal(settleMergeAsks(db), 1);
+  assert.equal(settleUnneeded(db), 1);
   assert.equal(db.openQuestion('M'), null);
 });
 
@@ -60,7 +60,7 @@ test('an old "do not merge" note is not sent back after a later pick of his', as
   const db = world();
   db.startRun({ id: 'r', ticket: 'M', job: 'build' });
   db.setPr('r', 1);
-  ask(db, 'M', { text: 'Merge it?', choices: ['Merge it', 'Do not merge'], suggestion: 'Do not merge', evidence: ['e'], approval: 'merge:M:1' });
+  ask(db, 'M', { need: { kind: 'ticket' }, text: 'Merge it?', choices: ['Merge it', 'Do not merge'], suggestion: 'Do not merge', evidence: ['e'], approval: 'merge:M:1' });
   answer(db, 'M', { round: 1, choice: 'Do not merge', text: 'Give me one choice for each fix.' });
   pick(db, 'M', 'One, Two');
   let armed = 0;
@@ -100,10 +100,10 @@ test('after his pick, findings the agent lists again make no second pick and the
 // OSS-2533 (2026-12-12): he picked look B from three pictures with a note, then answered a follow-up about that look with a
 // choice, and was still asked "This change is for your look. Merge it?".
 const lookPick = (db, id, { words = 'B. Show the editing too', follow = { choice: 'Fit' } } = {}) => {
-  ask(db, id, { text: 'Which look should frames use?', choices: ['A', 'B', 'C'].map(label => ({ label, image: pic, description: `Frames drawn as look ${label}.` })), suggestion: 'A', evidence: ['e'] });
+  ask(db, id, { need: { kind: 'ticket' }, text: 'Which look should frames use?', choices: ['A', 'B', 'C'].map(label => ({ label, image: pic, description: `Frames drawn as look ${label}.` })), suggestion: 'A', evidence: ['e'] });
   answer(db, id, { round: db.openQuestion(id).round, choice: 'B', text: words });
   if (!follow) return;
-  ask(db, id, { text: 'Frames in look B: fit their cards, or drawn by hand?', choices: [{ label: 'Fit', description: 'A frame fits its cards.' }, { label: 'Hand', description: 'You draw each frame.' }], suggestion: 'Fit', evidence: ['e'] });
+  ask(db, id, { need: { kind: 'ticket' }, text: 'Frames in look B: fit their cards, or drawn by hand?', choices: [{ label: 'Fit', description: 'A frame fits its cards.' }, { label: 'Hand', description: 'You draw each frame.' }], suggestion: 'Fit', evidence: ['e'] });
   answer(db, id, { round: db.openQuestion(id).round, ...follow });
 };
 
@@ -128,7 +128,7 @@ test('a look pick whose words are not settled, or a follow-up with words, still 
 // OSS-2390 (2026-12-18): he picked pictured looks, then answered a money question about the Actions budget with "ive raised the
 // budget", and was asked "This change is for your look. Merge it?" again. Only a question about the look holds or settles that yes.
 const WORDS = 'ive raised the budget';
-const plain = (text, cls, choices, extra = {}) => ({ text, class: cls, quoted: true, suggestion: choices[0], evidence: ['e'], choices: choices.map(label => ({ label, description: `${label} is done.` })), ...extra });
+const plain = (text, cls, choices, extra = {}) => ({ text, class: cls, quoted: true, need: { kind: 'ticket' }, suggestion: choices[0], evidence: ['e'], choices: choices.map(label => ({ label, description: `${label} is done.` })), ...extra });
 const ASIDE = {
   approval: [plain('This change is for your look. Merge it?', 'brand', ['Merge it', 'Do not merge'], { approval: 'merge:M:7' })],
   cap: [plain('Go on with more review rounds, or stop?', 'other', ['Go on', 'Stop'], { cap: true })],

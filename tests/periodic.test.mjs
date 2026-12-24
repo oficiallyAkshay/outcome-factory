@@ -40,7 +40,9 @@ test('a slow periodic task does not hold the others', async () => {
     strays: { hours: () => 1, run: () => { strays++; } },
   }, { now: () => t });
   t = 2 * H;
-  const ran = await Promise.race([due(), new Promise(ok => setTimeout(() => ok('held'), 500))]);
+  let giveUp;
+  const ran = await Promise.race([due(), new Promise(ok => { giveUp = setTimeout(ok, 500, 'held'); })]);
+  clearTimeout(giveUp);
   release();
   assert.deepEqual(ran, ['learn', 'strays']);
   assert.equal(strays, 1);

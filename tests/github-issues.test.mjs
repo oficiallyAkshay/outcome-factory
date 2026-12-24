@@ -97,16 +97,19 @@ test('closed as completed is done, as not planned or duplicate is cancelled', as
   assert.deepEqual(intents, ['open', 'held', 'closed', 'cancelled', 'cancelled']);
 });
 
-test('a stop posts its reason as a comment and closes the issue as not planned; the pull never asks for comments', async () => {
+test('a stop because a run failed posts its reason as a comment and leaves the issue open; a person\'s cancel closes it as not planned; the pull never asks for comments', async () => {
   const b = board();
   b.api.add({ title: 'Do a thing', labels: ['for-of'] });
   b.db.upsertTicket({ id: 'GH-1', source: 'github-issues', job: 'build', intent: 'open' });
-  b.db.addEntry({ ticket: 'GH-1', kind: 'finding', body: { error: 'the build broke', kind: 'fatal' } });
-  b.db.addEntry({ ticket: 'GH-1', kind: 'stage', body: { stage: 'stopped' } });
+  b.db.addEntry({ ticket: 'GH-1', kind: 'finding', body: { error: 'the build broke', kind: 'fatal', step: 'build' } });
+  b.db.addEntry({ ticket: 'GH-1', kind: 'stage', body: { stage: 'stopped', cause: 'failed' } });
   await b.tracker.push(b.db); await b.tracker.push(b.db);
   const said = b.api.find(1).comments.map(c => c.body);
-  assert.equal(said.filter(x => /stopped work on this ticket \(fatal\): the build broke/.test(x)).length, 1, 'posted once');
+  assert.equal(said.filter(x => /stopped work on this ticket \(fatal\): the step build failed: the build broke/.test(x)).length, 1, 'posted once');
   assert.match(said[0], /^<!-- outcome-factory:[0-9a-f-]+ -->\n\[outcome-factory\] /);
+  assert.notEqual(b.api.find(1).stateReason, 'NOT_PLANNED', 'a failed run keeps the issue as it is');
+  b.db.addEntry({ ticket: 'GH-1', kind: 'stage', body: { stage: 'stopped', cause: 'person', by: 'answer:GH-1:1' } });
+  await b.tracker.push(b.db);
   assert.equal(b.api.find(1).stateReason, 'NOT_PLANNED');
   assert.ok(!b.api.calls.some(q => /issues\(/.test(q) && /comments/.test(q)), 'no pull reads a comment');
 });

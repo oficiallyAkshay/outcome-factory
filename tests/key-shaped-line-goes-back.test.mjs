@@ -102,12 +102,12 @@ test('an answered key-shaped question with the old labels still reads', () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 's', title: 't', job: 'build', intent: 'open' });
   const stops = [{ rule: 'secret', lines: [{ path: 'src/a.mjs', sign: '+', text: 'masked' }] }];
-  const round = ask(db, 'T-1', { text: 'Let this change go out?', choices: [OLD_LABELS.approve, OLD_LABELS.remove, OLD_LABELS.refuse], screen: approvalKey(stops), class: 'security', suggestion: OLD_LABELS.remove, evidence: 'secret (1 line)' });
+  const round = ask(db, 'T-1', { need: { kind: 'ticket' }, text: 'Let this change go out?', choices: [OLD_LABELS.approve, OLD_LABELS.remove, OLD_LABELS.refuse], screen: approvalKey(stops), class: 'security', suggestion: OLD_LABELS.remove, evidence: 'secret (1 line)' });
   answer(db, 'T-1', { round, choice: OLD_LABELS.approve });
   assert.doesNotThrow(() => cleared(db, 'T-1', stops));
   const db2 = open(':memory:');
   db2.upsertTicket({ id: 'T-1', source: 's', title: 't', job: 'build', intent: 'open' });
-  const r2 = ask(db2, 'T-1', { text: 'Let this change go out?', choices: [OLD_LABELS.approve, OLD_LABELS.remove, OLD_LABELS.refuse], screen: approvalKey(stops), class: 'security', suggestion: OLD_LABELS.remove, evidence: 'secret (1 line)' });
+  const r2 = ask(db2, 'T-1', { need: { kind: 'ticket' }, text: 'Let this change go out?', choices: [OLD_LABELS.approve, OLD_LABELS.remove, OLD_LABELS.refuse], screen: approvalKey(stops), class: 'security', suggestion: OLD_LABELS.remove, evidence: 'secret (1 line)' });
   answer(db2, 'T-1', { round: r2, choice: OLD_LABELS.remove });
   assert.throws(() => cleared(db2, 'T-1', stops), e => /Take the stopped lines out/.test(e.sendBack));
 });

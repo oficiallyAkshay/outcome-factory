@@ -1,0 +1,1 @@
+A proof whose source is a command that names outcome-factory now finds the engine's config however the engine was started. The config path was set only for the serve command, so an engine started by tick or learn still looked for outcome-factory.json in the home folder and its proof stayed unread on engine Mac. Every start of the engine now sets it.

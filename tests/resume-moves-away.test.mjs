@@ -12,9 +12,9 @@ const T = id => ({ id, source: 'test', job: 'build', repo: 'x' });
 const make = { id: 'make', kind: 'code', run: 'make' };
 const push = { id: 'push', kind: 'code', run: 'push' };
 const build = { id: 'build', steps: [make, push] };
-const remote = remoteOf({ cmd: ['runner'], slots: 2, repos: ['x'] }), total = 2; // 2 remote cells, 0 local cells
+const remote = remoteOf({ cmd: ['runner'], slots: 2, repos: ['x'] }); // 2 remote cells; the total less 2 are local
 
-function rig(db, handOff) {
+function rig(db, handOff, total = 2) {
   const pushes = [], logs = [], saved = [];
   const code = { make: () => ({ ok: true }), push: ctx => { pushes.push(ctx.ticket.id); return { ok: true }; } };
   const agent = { remoteSlots: remote, handOff: async ({ run }) => { saved.push(run); return handOff(run); } };
@@ -67,4 +67,16 @@ test('a ticket marked for this Mac stays, and the board says it waits for a loca
   assert.deepEqual(w.saved, [], 'nothing was moved or saved');
   const said = db.alarms().find(a => a.key === `nolocal:${r}`);
   assert.ok(said && /waits for a local slot/.test(said.text) && /must run on this Mac/.test(said.text) && /no local slot is set \(0 of 0\)/.test(said.text), JSON.stringify(db.alarms()));
+});
+
+test('a ticket marked for this Mac that waits behind a busy local slot is no alarm: the slot frees by itself', async () => {
+  const db = open(':memory:', { now: clock() });
+  const w = rig(db, () => true, 3); // 1 local cell
+  db.upsertTicket(T('h1'));
+  assert.ok(db.startRun({ id: 'h1#1', ticket: 'h1', job: 'build', lane: 'x', ttl: 60_000, runbook: build })); // holds the one local cell
+  const r = w.waiting('c1');
+  db.kv(`${HERE}c1`, 'its job runner refused the step');
+  await w.ctl.tick();
+  assert.equal(db.run(r).state, 'waiting');
+  assert.deepEqual(db.alarms().filter(a => a.key.startsWith('nolocal:')), [], JSON.stringify(db.alarms()));
 });

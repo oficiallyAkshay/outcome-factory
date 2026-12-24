@@ -8,6 +8,7 @@ import { choiceFaults, engineAct } from './choice-rules.mjs';
 import { time } from './until.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
 import { holdsOf } from './holds.mjs';
+import { streamOf } from './lanes.mjs';
 import { oldConflict, REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
 
 // The owner's classes: only a question of one of these reaches him ('other' is settled by the engine, settleChoice below).
@@ -99,7 +100,9 @@ export function titled(q) {
 // quoted: the engine wrote the question and its text quotes other words (an error, a title); `choiceFaults` does not read it.
 // reports: the raw reports under a watch question (src/watch.mjs), kept apart from its body so the app can fold them away.
 // A pick, screen, approval or round-cap question is the engine's own too. Any other must give one choice for each thing.
-export function ask(db, ticket, { text, choices = [], suggestion = null, undoable = false, needsOwner = false, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, commands = null, watch = null, missed = null, status = null, change = null, reports = null, page = null, preview = null, cause = null, class: cls, classes }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, undoable = false, needsOwner = false, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, commands = null, watch = null, missed = null, status = null, change = null, reports = null, page = null, preview = null, cause = null, need = null, class: cls, classes }) {
+  const unneeded = needFault(need);
+  if (unneeded) throw Object.assign(new Error(`a question needs its need: ${unneeded}`), { kind: 'fatal' });
   const detail = typeof body === 'string' ? body.replace(/\r/g, '').trim().slice(0, QUESTION_CHARS) : '';
   const cmds = commandsOf({ commands });
   if (cmds.length) text = plainTitle(text, cmds);
@@ -128,7 +131,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, undoabl
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
     attachments = versioned(db, ticket, attachments, change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
-    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, ...(undoable === true ? { undoable: true } : {}), ...(needsOwner === true ? { needsOwner: true } : {}), evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(cause ? { cause } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}), ...(page?.id ? { page } : {}), ...(preview?.commit ? { preview: { commit: preview.commit } } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
+    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, ...(undoable === true ? { undoable: true } : {}), ...(needsOwner === true ? { needsOwner: true } : {}), evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(cause ? { cause } : {}), need: needOf(need), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}), ...(page?.id ? { page } : {}), ...(preview?.commit ? { preview: { commit: preview.commit } } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
     db.refreshStage(ticket);
     return round;
   });
@@ -232,6 +235,12 @@ async function toTracker(db, ticket, round, { tracker, base = '' }) {
     db.addEntry({ ticket, kind: 'note', round, body: { posted: 'tracker' }, key: `qt:${ticket}:${round}` });
     db.clearAlarm(`question:${ticket}:${round}`);
   } catch (e) {
+    // A request the tracker refuses (an argument error) is final: a retry sends the same request. Mark it settled, raise one alarm, stop.
+    if (refusedRequest(e) && !e?.blocked) {
+      db.addEntry({ ticket, kind: 'note', round, body: { posted: 'refused' }, key: `qt:${ticket}:${round}` });
+      db.alarm({ key: `question:${ticket}:${round}`, ticket, text: `question ${round} is not posted to the tracker: the tracker refused it and it is not sent again: ${String(e?.message ?? e).slice(0, 300)}`, ...raised(e, 'question') });
+      return;
+    }
     const tries = db.alarm({ key: `qf:${ticket}:${round}` });
     if (tries >= PUSH_TRIES || e?.blocked || e?.kind === 'refused')
       db.alarm({ key: `question:${ticket}:${round}`, ticket, text: `question ${round} is not posted to the tracker${e?.blocked || e?.kind === 'refused' ? '' : ` after ${tries} tries`}: ${String(e?.message ?? e).slice(0, 300)}`, ...raised(e, 'question') });
@@ -244,6 +253,8 @@ export async function repost(db, adapters, { base = '', skip = () => false } = {
   for (const ticket of db.openQuestionIds()) {
     if (skip(ticket)) continue;
     const round = db.openQuestion(ticket)?.round;
+    // A ticket that ended (closed or cancelled) owes its question no post: its alarm is out of date.
+    if (round && ['closed', 'cancelled'].includes(db.ticket(ticket)?.intent)) { db.clearAlarm(`question:${ticket}:${round}`); db.clearAlarm(`qf:${ticket}:${round}`); continue; }
     if (round && !db.keyed(`qt:${ticket}:${round}`).length) await toTracker(db, ticket, round, { tracker: adapters.tracker, base });
   }
   for (const owed of db.kvKeys(ANSWER_OWED)) await answerToTracker(db, owed, adapters.tracker);
@@ -410,7 +421,7 @@ export function trackerCause(db, run, intent) {
 const MOVED = { closed: 'closed', cancelled: 'cancelled', held: 'parked' };
 // Why a question can change nothing any more: the run that asked it ended, and the ticket is done or a run of the same job that
 // started after it finished. A question its run still waits on, or that no run asked, stays open. Null when it stays.
-const asksRound = (o, round) => o?.asked === round || o?.picks?.round === round || o?.picks?.repoAsk?.round === round;
+export const asksRound = (o, round) => o?.asked === round || o?.picks?.round === round || o?.picks?.repoAsk?.round === round;
 function overAsk(db, t, q) {
   const runs = db.runsOf(t.id);
   if (runs.some(r => OPEN_RUN.includes(r.state) && asksRound(db.waitingStep(r.id)?.output, q.round))) return null;
@@ -424,34 +435,170 @@ const endedRunTickets = db => {
   const read = () => new Set(db.runs().filter(r => !OPEN_RUN.includes(r.state)).map(r => r.ticket));
   return db.viewMemo ? db.viewMemo('endedRunTickets', ['runs'], read) : read();
 };
-export function settleClosedAsk(db, ticket) {
-  const t = db.board().byId.get(ticket);
-  // A ticket whose row is gone can change nothing: its question closes (live: one stayed open four days with nothing to end it).
-  if (!t && !db.ticket(ticket)) {
-    const q = db.openQuestion(ticket);
-    if (!q) return false;
-    db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the ticket is no longer on the board.` } });
-    return true;
-  }
-  // Only a tracker move or a run that ended can close it: a ticket with neither keeps its question without reading it (a tick asks
-  // this for every open question).
-  if (!t || (!MOVED[t.intent] && !endedRunTickets(db).has(ticket))) return false;
-  const q = db.openQuestion(ticket); // the shared row: read only here
-  if (!q || (q.body?.status && t.intent === 'held')) return false; // a status question asks about the hold itself (src/controller.mjs)
-  const why = MOVED[t.intent] && !(SHOWN[t.intent] && ownEnd(db, ticket, t.intent, q)) ? `the ticket was ${MOVED[t.intent]} in the tracker` : overAsk(db, t, q);
-  if (!why) return false;
-  db.tx(() => {
-    db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${why}.` } });
-    if (t.intent === 'held') {
-      for (const r of db.runsOf(ticket)) if (r.state === 'waiting') db.moveRun(r.id, ['waiting'], 'cancelled', { reason: 'withdrawn', by: 'parked' });
-      db.lift(ticket);
-    }
-    db.refreshStage(ticket);
-  });
-  return true;
+// ---- A question lives only while its answer matters (OSS-4698) ---------------------------------------------------------
+// Every ask gives `need`: a kind, and the ids that say what must stay true for the answer to matter. No flag is stored: `needEnded`
+// reads the steps, blockers and tickets as they are now.
+//   step: a failed or blocked step of the ticket ({ step: '<runbook>/<step>' }); holds while the ticket is open and no run of it has
+//     passed, been sent back, redone or dropped that step since the ask. A run only withdrawn (order, pause, heat, a stop sign, age)
+//     leaves the step as it was, so the need holds and the next run of the step waits on the same question.
+//   blocker ({ blocker }), parked ({ tickets }), repository, stream, budget, billing: as each rule of src/unstick.mjs,
+//     src/actions-budget.mjs and src/runner.mjs says.
+//   ticket: only the ticket staying open (approvals, picks, the outbound screen, watcher findings). A step's own question never takes it.
+export const NEEDS = ['step', 'blocker', 'parked', 'repository', 'stream', 'budget', 'billing', 'ticket'];
+export function needFault(need) {
+  if (!need || typeof need !== 'object' || !NEEDS.includes(need.kind)) return `give "need" with a kind: ${NEEDS.join(', ')}`;
+  if (need.kind === 'step' && !(typeof need.step === 'string' && need.step)) return 'a step need names its step';
+  if (need.kind === 'blocker' && !(typeof need.blocker === 'string' && need.blocker)) return 'a blocker need names its blocker';
+  if (need.kind === 'parked' && !(Array.isArray(need.tickets) && need.tickets.length)) return 'a parked need names its tickets';
+  return null;
 }
-// Every question open on a ticket he closed, cancelled or parked: closed once. Run at start and after each read of events.
-export const settleClosedAsks = db => db.openQuestionIds().filter(id => settleClosedAsk(db, id)).length;
+export const needOf = need => ({ kind: need.kind, ...(need.step ? { step: need.step } : {}), ...(need.blocker ? { blocker: need.blocker } : {}), ...(need.tickets ? { tickets: [...need.tickets] } : {}), ...(need.repo !== undefined ? { repo: need.repo } : {}) });
+const NEED_KEY = (ticket, round) => `need:${ticket}:${round}`;
+// The need of an open question: the one it was asked with, or the one the first start gave it (kv, since an entry is never rewritten).
+export function needOfQuestion(db, ticket, q) {
+  if (q?.body?.need) return q.body.need;
+  try { return JSON.parse(db.kv(NEED_KEY(ticket, q.round)) ?? 'null'); } catch { return null; }
+}
+
+const PROOF_MISS = /the line review did not judge lines? ([\d, ]+)/;
+const EMPTY_WAITS = /has "waits" (\[\]|null|"\s*"): give the numbers/;
+// The waiting run that holds this question on a step of its own, with the reasons its question is wrong now: { run, held, why }.
+function premiseEnded(db, ticket, q) {
+  if (q.body?.approval?.startsWith(`merge:${ticket}:`)) {
+    const run = db.runsOf(ticket).find(r => r.state === 'waiting' && db.waitingStep(r.id)?.output?.asked === q.round);
+    const yes = run && (pickedYes(db, run.id, ticket) ?? reviewYes(db, ticket));
+    if (yes) return { run, why: `your pick on ${yes.ticket ? `${yes.ticket} ` : ''}question ${yes.round} (${yes.picked.join(', ')}) is your yes to this merge`, resume: false };
+  }
+  for (const r of db.runsOf(ticket).filter(r => r.state === 'waiting')) {
+    const held = db.waitingStep(r.id), out = held?.output ?? {};
+    if (out.asked !== q.round || out.joins) continue;
+    const error = String(out.failure?.error ?? '');
+    if (EMPTY_WAITS.test(error)) return { run: r, held, why: 'an empty "waits" in a review line reads as not given now, so the review goes on', resume: true };
+    const named = error.match(PROOF_MISS)?.[1].split(',').map(Number).filter(Number.isInteger);
+    if (!named?.length) continue;
+    const proven = new Set(db.lines(ticket).filter(l => l.proof).map(l => l.line));
+    if (named.every(n => proven.has(n))) return { run: r, held, why: `line${named.length > 1 ? 's' : ''} ${named.join(', ')} ${named.length > 1 ? 'have' : 'has'} a proof, which the proof check reads, so the review goes on`, resume: true };
+  }
+  return null;
+}
+
+// Why one ticket no longer needs the question, or null while it does.
+function endedFor(db, t, q, need, view) {
+  const id = t.id;
+  if (need.kind === 'ticket') {
+    if (!MOVED[t.intent] && !endedRunTickets(db).has(id)) return null;
+    if (q.body?.status && t.intent === 'held') return null; // a status question asks about the hold itself (src/controller.mjs)
+    return MOVED[t.intent] && !(SHOWN[t.intent] && ownEnd(db, id, t.intent, q)) ? `the ticket was ${MOVED[t.intent]} in the tracker` : overAsk(db, t, q);
+  }
+  if (t.intent !== 'open') return `the ticket was ${MOVED[t.intent] ?? 'closed'} in the tracker`;
+  switch (need.kind) {
+    case 'step': {
+      const passed = db.runsOf(id).some(r => db.runSteps(r.id).some(s => s.id === need.step && s.at > q.at && (['done', 'redo'].includes(s.state) || (s.state === 'failed' && s.output?.dropped))));
+      const finished = db.runsOf(id).some(r => r.state === 'done' && r.started >= q.at && need.step.startsWith(`${r.job}/`)); // a run of its job came through
+      return passed || finished ? 'a later run passed, sent back, redid or dropped the step' : overAsk(db, t, q); // or the ticket is done with the asking run ended
+    }
+    case 'blocker': {
+      const b = view.byId.get(need.blocker);
+      const last = db.runsOf(need.blocker).filter(r => !OPEN_RUN.includes(r.state)).sort((x, y) => (x.ended ?? 0) - (y.ended ?? 0)).at(-1); // only a failure holds it
+      return b && b.stage === 'stopped' && b.intent !== 'cancelled' && last?.state === 'failed' && (t.blockers ?? []).includes(need.blocker) ? null : `${need.blocker} no longer holds it`;
+    }
+    case 'parked': {
+      const held = need.tickets.filter(x => { const p = view.byId.get(x); return p && p.intent === 'held'; });
+      return held.length ? null : 'none of the parked tickets is parked now';
+    }
+    case 'repository': {
+      const n = view.kids.get(id)?.length ?? 0;
+      return t.repo ? `the ticket now has the repo:${t.repo} label` : n ? `it now has ${n} child ticket${n === 1 ? '' : 's'}, so it is an outcome and its children name the repositories` : null;
+    }
+    case 'stream': {
+      const s = streamOf(t);
+      return s ? `the outcome is in the ${s} work stream now` : t.repo ? `the ticket now has the repo:${t.repo} label` : null;
+    }
+    case 'budget': {
+      let s = null;
+      try { s = JSON.parse(db.kv('budget:actions') ?? 'null'); } catch { /* an unreadable state holds nothing */ }
+      return (s?.waiting ?? []).length ? null : 'the Actions budget holds no pull request now';
+    }
+    default: return null;
+  }
+}
+
+// Why a question's need is over, or null while it holds. A question joined by other tickets stays while any of them needs it.
+export function needEnded(db, ticket, q = db.openQuestion(ticket), need = q && needOfQuestion(db, ticket, q)) {
+  if (!q || !need) return null;
+  const view = db.board(), t = view.byId.get(ticket);
+  if (!t) return db.ticket(ticket) ? null : 'the ticket is no longer on the board';
+  const why = endedFor(db, t, q, need, view) ?? (need.kind === 'ticket' || need.kind === 'step' ? premiseEnded(db, ticket, q)?.why ?? null : null);
+  if (!why) return null;
+  const others = holdsOf(db, ticket, q.round).filter(x => x !== ticket);
+  return others.some(x => { const o = view.byId.get(x); return o && o.intent === 'open' && !['done', 'stopped'].includes(o.stage); }) ? null : why;
+}
+
+const TICK_MS = 60_000;
+export const UNNEEDED_FIRST = 'unneeded:first', UNNEEDED_LAST = 'unneeded:last';
+// The pass last run for each database, with the read view it saw (values that are new objects when a ticket, a run, a question or a
+// stored value changes, and when a step is written). A step a job writes changes no ticket, run or question, and can end only the
+// question of a ticket that has a run: such a write makes the pass read those tickets only, until the next minute.
+const lastPass = new WeakMap();
+function scope(db, now) {
+  if (!db.viewMemo) return null;
+  const seen = db.viewMemo('unneededSeen', ['tickets', 'runs', 'entries', 'intake', 'question_views', 'lines'], () => ({}));
+  const steps = db.viewMemo('unneededSteps', ['steps'], () => ({}));
+  const before = lastPass.get(db);
+  lastPass.set(db, before?.seen === seen && now - before.at < TICK_MS ? { ...before, steps } : { seen, steps, at: now });
+  if (before?.seen !== seen || now - before.at >= TICK_MS) return null;
+  if (before.steps === steps) return [];
+  const run = db.viewMemo('ticketsWithRuns', ['runs'], () => new Set(db.runs().map(r => r.ticket)));
+  return db.openQuestionIds().filter(t => run.has(t));
+}
+// One pass over the open questions: each whose need is over closes with `settled:<ticket>:<round>` and its reason. Safe at every
+// tick and every start; a repeat writes no entry. ids: only these tickets' questions. Returns how many closed.
+export function settleUnneeded(db, ids = null) {
+  const now = db.now();
+  if (db.kv(UNNEEDED_FIRST) === null) { giveNeeds(db); db.kv(UNNEEDED_FIRST, String(now)); }
+  const last = db.kv(UNNEEDED_LAST);
+  if (!ids && (last === null || now - Number(last) >= TICK_MS)) db.kv(UNNEEDED_LAST, String(now));
+  const only = ids ?? scope(db, now);
+  let settled = 0;
+  for (const ticket of only ?? db.openQuestionIds()) {
+    const q = db.openQuestion(ticket), why = q && needEnded(db, ticket, q);
+    if (!why) continue;
+    const t = db.board().byId.get(ticket), premise = premiseEnded(db, ticket, q);
+    db.tx(() => {
+      db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${why}.` } });
+      if (t?.intent === 'held') {
+        for (const r of db.runsOf(ticket)) if (r.state === 'waiting') db.moveRun(r.id, ['waiting'], 'cancelled', { reason: 'withdrawn', by: 'parked' });
+        db.lift(ticket);
+      } else if (premise?.resume) {
+        const { asked: _a, until: _u, ...rest } = premise.held.output;
+        db.setStep(premise.run.id, premise.held.id, 'waiting', { ...rest, until: time(db.now()) });
+      }
+      db.refreshStage(ticket);
+    });
+    settled++;
+  }
+  return settled;
+}
+
+// The first start: each open question with no need takes one from what holds it: the step of a run that names its round, or the
+// marker of an unstick rule (src/unstick.mjs); else `ticket`, which closes it only as a closed ticket always did.
+function giveNeeds(db) {
+  for (const ticket of db.openQuestionIds()) {
+    const q = db.openQuestion(ticket);
+    if (!q || needOfQuestion(db, ticket, q)) continue;
+    let need = null;
+    const mark = db.keyed(`unstick:${ticket}:${q.round}:`).find(e => /:(repo|stream|parked|blocker)$/.test(e.key));
+    if (mark) {
+      const what = mark.key.split(':').at(-1), set = String(mark.body?.text ?? '').split(': ')[1] ?? '';
+      need = what === 'repo' ? { kind: 'repository' } : what === 'stream' ? { kind: 'stream' } : what === 'parked' ? { kind: 'parked', tickets: set.split(',').filter(Boolean) } : set ? { kind: 'blocker', blocker: set } : null;
+    } else {
+      const run = db.runsOf(ticket).find(r => r.state === 'waiting' && asksRound(db.waitingStep(r.id)?.output, q.round) && !db.waitingStep(r.id).output?.picks);
+      const step = run && db.waitingStep(run.id);
+      if (step && !q.body?.approval && !q.body?.screen) need = { kind: 'step', step: step.id };
+    }
+    db.kv(NEED_KEY(ticket, q.round), JSON.stringify(needOf(need ?? { kind: 'ticket' })));
+  }
+}
 
 // ---- His pick is his yes (owner, 2026-12-09) -------------------------------------------------------------------------
 // A question that asks him, in a sentence that is a question, which changes to merge.
@@ -531,73 +678,6 @@ export function reviewYes(db, id) {
   // His own later instruction on this ticket asks for something the pick never showed.
   if (!held || pending || db.entries(id, 'instruction').some(e => e.key.startsWith(`n:${id}:`) && e.at >= held.at)) return null;
   return { ticket: held.ticket, round: held.round, picked: held.picked };
-}
-
-// A merge question that is still open although his pick already said yes closes with a note, and its run goes on. No answer is
-// written in his name. Safe to run at every start.
-export function settleMergeAsks(db) {
-  let settled = 0;
-  for (const ticket of db.openQuestionIds()) {
-    const q = db.openQuestion(ticket);
-    if (!q.body?.approval?.startsWith(`merge:${ticket}:`)) continue;
-    const run = db.runsOf(ticket).find(r => r.state === 'waiting' && db.waitingStep(r.id)?.output?.asked === q.round);
-    const yes = run && (pickedYes(db, run.id, ticket) ?? reviewYes(db, ticket));
-    if (!yes) continue;
-    db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: your pick on ${yes.ticket ? `${yes.ticket} ` : ''}question ${yes.round} (${yes.picked.join(', ')}) is your yes to this merge.` } });
-    db.refreshStage(ticket);
-    settled++;
-  }
-  return settled;
-}
-
-// A failed line review held on its question only because it named a line with a proof ("the line review did not judge line 3"):
-// such a line is the proof check's now (src/steps.mjs applyReview), so no answer can be wrong. The question closes with a note and
-// the step runs again by itself. Safe at every start.
-const PROOF_MISS = /the line review did not judge lines? ([\d, ]+)/;
-export function settleProofLineAsks(db) {
-  let settled = 0;
-  for (const ticket of db.openQuestionIds()) {
-    const q = db.openQuestion(ticket);
-    for (const r of db.runsOf(ticket).filter(r => r.state === 'waiting')) {
-      const held = db.waitingStep(r.id), out = held?.output ?? {};
-      const named = String(out.failure?.error ?? '').match(PROOF_MISS)?.[1].split(',').map(Number).filter(Number.isInteger);
-      if (out.asked !== q.round || out.joins || !named?.length) continue;
-      const proven = new Set(db.lines(ticket).filter(l => l.proof).map(l => l.line));
-      if (!named.every(n => proven.has(n))) continue;
-      const { asked: _a, until: _u, ...rest } = out;
-      db.tx(() => {
-        db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: line${named.length > 1 ? 's' : ''} ${named.join(', ')} ${named.length > 1 ? 'have' : 'has'} a proof, which the proof check reads, so the review goes on.` } });
-        db.setStep(r.id, held.id, 'waiting', { ...rest, until: time(db.now()) });
-        db.refreshStage(ticket);
-      });
-      settled++;
-      break;
-    }
-  }
-  return settled;
-}
-
-// A review held on its question only because a line gave an empty "waits" (src/watch.mjs withoutEmpty: an empty one reads as not given
-// now): no answer can be wrong, so the question closes with a note and the step runs again by itself. Safe at every start.
-const EMPTY_WAITS = /has "waits" (\[\]|null|"\s*"): give the numbers/;
-export function settleEmptyWaitsAsks(db) {
-  let settled = 0;
-  for (const ticket of db.openQuestionIds()) {
-    const q = db.openQuestion(ticket);
-    for (const r of db.runsOf(ticket).filter(r => r.state === 'waiting')) {
-      const held = db.waitingStep(r.id), out = held?.output ?? {};
-      if (out.asked !== q.round || out.joins || !EMPTY_WAITS.test(String(out.failure?.error ?? ''))) continue;
-      const { asked: _a, until: _u, ...rest } = out;
-      db.tx(() => {
-        db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: an empty "waits" in a review line reads as not given now, so the review goes on.` } });
-        db.setStep(r.id, held.id, 'waiting', { ...rest, until: time(db.now()) });
-        db.refreshStage(ticket);
-      });
-      settled++;
-      break;
-    }
-  }
-  return settled;
 }
 
 // The one reader of an answer that may stop work, for every kind of question. entry: the question entry; go: the choices that let the

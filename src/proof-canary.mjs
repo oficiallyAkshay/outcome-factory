@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
-import { exec } from '../adapters/exec.mjs';
+import { run as outboundRun } from '../adapters/outbound.mjs';
 import { scratch } from './proof-scenarios.mjs';
 import { ENGINE_MACHINE } from './proof-typed.mjs';
 import { githubPoll } from './github-poll.mjs';
@@ -23,7 +23,7 @@ export const WAKES = [
 ];
 
 // The GitHub side of the canary, through `gh`: a merged pull request (which starts the CI run) and a release.
-export function canaryRepo(repo, { run = exec, now = () => Date.now(), sleep = pause } = {}) {
+export function canaryRepo(repo, { run = (c, a, o) => outboundRun({ call: 'canary', target: repo }, c, a, o), now = () => Date.now(), sleep = pause } = {}) {
   const gh = async (...a) => JSON.parse((await run('gh', ['api', ...a], { timeout: 60_000 })) || 'null');
   const at = `repos/${repo}`;
   const put = (path, text, branch) => gh('-X', 'PUT', `${at}/contents/${path}`, '-f', `message=canary ${path}`, '-f', `content=${Buffer.from(text).toString('base64')}`, '-f', `branch=${branch}`);
@@ -66,7 +66,7 @@ export function canaryRepo(repo, { run = exec, now = () => Date.now(), sleep = p
 // The CI proof is a ci-check, so a finished check wakes it (src/proof-schedule.mjs); code reads it by its selector, never a session.
 // A judged canary proof names evidence that is new on every read, so its fingerprint changes and the wake under test reads it (src/proof-print.mjs).
 const FRESH = [{ type: 'command', command: 'od -An -N8 -tx1 /dev/urandom', read: 'a new value on every read', select: 'number' }];
-const ciSource = (repo, branch) => ({ type: 'ci-check', repo, workflow: 'canary', branch, select: 'field:workflow_runs.0.conclusion=success' });
+const ciSource = (repo, branch) => ({ type: 'ci-check', repo, workflow: 'canary.yml', branch, select: 'field:workflow_runs.0.conclusion=success' });
 
 export async function runCanary(repo, { github = canaryRepo(repo), poll = githubPoll, every = EVERY_MS, limit = LIMIT_MS, patience = 6, log = () => {}, sleep = pause } = {}) {
   const base = await github.ready();
@@ -148,20 +148,29 @@ export async function runCanary(repo, { github = canaryRepo(repo), poll = github
 // release's and merge's times on GitHub, the run's end) to when the engine stored the reading: a check-in's `made` is the time of the
 // data it read, so the event's own time. The test outcome goes to Backlog on every exit, a failed one too.
 export const LIVE_LIMIT_MS = 120_000;
+// The body of the live canary's POST /api/goals. Each line has a typed proof; the off line's proof is set later, during the stream-off
+// check, so it carries the short reason the filing rule asks for.
+export function liveGoal(repo, repoName, stream, base, stamp) {
+  const names = [...WAKES.map(([k]) => k), 'off'];
+  const source = { type: 'judged-text', text: `releases of ${repo}`, question: 'How many releases are published?', evidence: FRESH };
+  const proofOf = trigger => ({ target: trigger.event === 'ci-finished' ? { comparison: '>=', number: 0, unit: 'count' } : 'yes', window: null, trigger,
+    source: trigger.event === 'ci-finished' ? ciSource(repo, base) : source, readOn: trigger.event === 'ci-finished' ? 'anywhere' : ENGINE_MACHINE,
+    ...(trigger.event === 'ci-finished' ? {} : { measure: 'the test repository has a published release, read from the releases page and the fresh evidence' }) });
+  const lineOf = k => names.indexOf(k) + 1;
+  const goal = { key: `canary:${stamp}`, repo: repoName, stream,
+    text: `Parent: proof canary ${new Date(stamp).toISOString().slice(0, 16)}\n\n## Done when\n${names.map(k => `- The ${k} canary is read [${k}]`).join('\n')}`,
+    proofs: WAKES.map(([k, trigger]) => ({ line: lineOf(k), proof: proofOf(trigger) })),
+    reasons: [{ line: lineOf('off'), reason: 'The check turns the work stream off and gets its proof by a later write, so the proof stays unread when the outcome is filed.' }] };
+  return { names, goal, proofOf, lineOf };
+}
 export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System', github = canaryRepo(repo), every = 10_000, limit = LIVE_LIMIT_MS, patience = 45 * 60_000, now = () => Date.now(), log = () => {}, sleep = pause, restart = true } = {}) {
   const base = await github.ready();
   // A stream that is off builds nothing and skips every check: say so before anything is filed.
   const lane = (await api('GET', '/api/lanes')).lanes?.find(l => l.id === stream);
   if (lane?.mode !== 'live') throw new Error(`work stream ${stream} is ${lane ? 'off' : 'not there'}: turn it on, or name another with --stream`);
-  const names = [...WAKES.map(([k]) => k), 'off'];
-  const source = { type: 'judged-text', text: `releases of ${repo}`, question: 'How many releases are published?', evidence: FRESH };
-  const proofOf = trigger => ({ target: trigger.event === 'ci-finished' ? { comparison: '>=', number: 0, unit: 'count' } : 'yes', window: null, trigger,
-    source: trigger.event === 'ci-finished' ? ciSource(repo, base) : source, readOn: trigger.event === 'ci-finished' ? 'anywhere' : ENGINE_MACHINE });
-  const lineOf = k => names.indexOf(k) + 1;
   const stamp = now();
-  const made = await api('POST', '/api/goals', { key: `canary:${stamp}`, repo: repoName, stream,
-    text: `Parent: proof canary ${new Date(stamp).toISOString().slice(0, 16)}\n\n## Done when\n${names.map(k => `- The ${k} canary is read [${k}]`).join('\n')}`,
-    proofs: WAKES.map(([k, trigger]) => ({ line: lineOf(k), proof: proofOf(trigger) })) });
+  const { names, goal, proofOf, lineOf } = liveGoal(repo, repoName, stream, base, stamp);
+  const made = await api('POST', '/api/goals', goal);
   const id = made.id, armed = now();
   log(`canary outcome ${id}`);
   try { return await liveChecks(); }
@@ -188,11 +197,18 @@ export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System',
 
     const merged = await github.mergedAt(child);
     const ran = Math.max(0, ...((await api('GET', `/api/tickets/${child}`)).runs ?? []).filter(r => r.state === 'done').map(r => r.ended)) || null;
-    const results = [], one = async (name, k, since) => {
-      const got = await readings(k), after = got.length && since ? Math.max(0, (got[0].got ?? got[0].made) - since) : null;
+    const results = [], at = c => c.got ?? c.made;
+    // One reading for the event: a later reading of a line that is still unmet (its own clock, a check again after a fix) is no second reading of it.
+    const one = async (name, k, since) => {
+      const all = await readings(k), got = all.filter(c => at(c) - at(all[0]) <= limit), after = got.length && since ? Math.max(0, at(got[0]) - since) : null;
       results.push({ name, ok: got.length === 1 && after != null && after <= limit, readings: got.length, seconds: after == null ? null : Math.round(after / 1000) });
     };
-    await one('clock every minute', 'clock', armed + 60_000);
+    // A clock line falls due again every minute: its first reading counts, as in the scratch canary.
+    const clock = async () => {
+      const got = await readings('clock'), after = got.length ? Math.max(0, at(got[0]) - (armed + 60_000)) : null;
+      results.push({ name: 'clock every minute', ok: after != null && after <= limit, readings: got.length, seconds: after == null ? null : Math.round(after / 1000) });
+    };
+    await clock();
     await one('ticket done', 'ticket', ran);
     await one('run ended', 'run', ran);
     await one('report landed (posted twice)', 'report', noted);
@@ -230,7 +246,7 @@ const eventTime = (record, field, now) => Date.parse(record?.[field] ?? '') || n
 
 // The canary once after each engine update ("proofCanary" in the config): no restart, its outcome parked, an alarm names what
 // failed. A stream that is off is recorded as a skip and tried again (see canaryWatch), because the version stays unset.
-export const VERSION_KEY = 'proofcanary:version', FIRST_KEY = 'proofcanary:first', OVERDUE_MS = 60 * 60_000;
+export const VERSION_KEY = 'proofcanary:version', TRIES_KEY = 'proofcanary:tries:', FIRST_KEY = 'proofcanary:first', OVERDUE_MS = 60 * 60_000;
 const record = (db, now, version, ok, error, results = []) => db.kv(LAST, JSON.stringify({ version, at: new Date(now()).toISOString(), ok, error, results }));
 // A skip: the last record names the version and the reason, never a pass.
 export const canarySkip = (db, version, reason, now = () => Date.now()) => record(db, now, version, false, `The proof canary was skipped on ${version}: ${reason}.`, [{ name: 'canary', result: 'skip', readings: 0, seconds: null }]);
@@ -239,13 +255,17 @@ export async function canaryAfterUpdate(db, { repo, stream = 'OF-System' }, vers
   if (db.kv(VERSION_KEY) === version) return null;
   const lane = (await api('GET', '/api/lanes')).lanes?.find(l => l.id === stream);
   if (lane?.mode !== 'live') { canarySkip(db, version, `work stream ${stream} is ${lane ? 'off' : 'not there'}; it is tried again when the stream is live`, now); return 'skipped'; }
-  db.kv(VERSION_KEY, version); // once for each version, also when it fails
-  let text = null, results = [];
+  // Once for each version, also when it fails. A run that threw before it read anything (a lost connection) is tried again, up to 3 times.
+  const tries = Number(db.kv(TRIES_KEY + version) ?? 0) + 1;
+  db.kv(TRIES_KEY + version, String(tries));
+  const settle = () => db.kv(VERSION_KEY, version);
+  let text = null, results = [], threw = false;
   try {
     results = await run(repo, { api, repoName, stream, log, restart: false });
     const bad = results.filter(r => !r.ok && !r.skipped);
-    if (bad.length) text = `The proof canary failed after the update to ${version}: ${bad.map(r => r.name).join(', ')}.`;
-  } catch (e) { text = `The proof canary did not run after the update to ${version}: ${String(e.message ?? e).slice(0, 200)}`; }
+    if (bad.length) text = `The proof canary failed after the update to ${version}: ${bad.map(r => `${r.name} (${r.readings ?? 0} reading${r.readings === 1 ? '' : 's'}${r.seconds == null ? '' : `, ${r.seconds} s`})`).join(', ')}.`;
+  } catch (e) { text = `The proof canary did not run after the update to ${version}: ${String(e.message ?? e).slice(0, 200)}`; threw = true; }
+  if (!threw || tries >= 3) settle();
   // The last run, a pass too: silence is then a canary that never ran.
   record(db, now, version, !text, text, results.map(r => ({ name: r.name, result: r.skipped ? 'skip' : r.ok ? 'pass' : 'fail', readings: r.readings ?? 0, seconds: r.seconds ?? null })));
   db.clearAlarm('proof-canary');

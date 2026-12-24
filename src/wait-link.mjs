@@ -59,7 +59,7 @@ export async function applyMove(db, tracker, { id, to, from, line, beside = [] }
   const key = line == null ? null : db.lines(to).find(l => l.line === line)?.key ?? null;
   const title = titleKeys(t.title).length || key ? withKey(t.title, key) : t.title;
   if (title !== t.title) await tracker.setTitle?.(id, title);
-  db.upsertTicket({ id, source: t.source, parent: to, ...(t.outcome != null ? { outcome: to } : {}), line, title });
+  db.upsertTicket({ id, source: t.source, parent: to, ...(t.outcome != null ? { outcome: to } : {}), line, title }, { by: 'engine' });
   db.addEntry({ ticket: id, kind: 'note', key: `moved-nit:${id}:${to}`, body: { text: `Moved from ${from ?? 'no outcome'} to ${to}${line == null ? '' : `, line ${line}`}: ${why}. It no longer sits under the fix outcome, which never takes an outcome link.` } });
   for (const s of beside) await applyMove(db, tracker, { id: s, to, from, line }, `it is linked to ${id}, which moved there`);
   return db.ticket(id);

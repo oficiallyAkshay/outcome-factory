@@ -8,7 +8,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { holdReason, finishedLines } from '../src/router.mjs';
-import { settleProofLineAsks } from '../src/questions.mjs';
+import { settleUnneeded } from '../src/questions.mjs';
 import { typedProof } from './fixtures/proof.mjs';
 
 const REVIEW = { id: 'review', steps: [
@@ -71,12 +71,12 @@ test('a review held on its question for a line that now has a proof goes on by i
   { const r = db.runsOf('G').find(x => x.state === 'waiting'), h = db.waitingStep(r.id); await askFailure(db, { ticket: 'G', run: r.id, sid: h.id, ...h.output.failure, class: 'owner' }); }
   assert.ok(db.openQuestion('G'), 'the owner was asked');
   assert.match(db.waitingStep(db.runsOf('G').at(-1).id).output.failure.error, /did not judge line 3/);
-  assert.equal(settleProofLineAsks(db), 0, 'line 3 has no proof yet: the question stays');
+  assert.equal(settleUnneeded(db), 0, 'line 3 has no proof yet: the question stays');
   db.setTypedProof('G', 3, typedProof());
-  assert.equal(settleProofLineAsks(db), 1);
+  assert.equal(settleUnneeded(db), 1);
   assert.equal(db.openQuestion('G'), null, 'the question is closed');
   for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); }
   assert.equal(db.runsOf('G').find(r => r.state === 'waiting'), undefined, 'the run no longer waits');
   assert.equal(db.openQuestion('G'), null, 'nothing is asked again');
-  assert.equal(settleProofLineAsks(db), 0, 'safe at every start');
+  assert.equal(settleUnneeded(db), 0, 'safe at every start');
 });

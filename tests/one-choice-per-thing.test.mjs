@@ -10,7 +10,7 @@ import { builtins } from '../src/steps.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 
 // The question the owner got, as asked.
-const BAD = { text: 'Which of the eight Unpoll Gmail site faults do you want fixed?', choices: ['Fix all 8', 'Fix the numbers I name', 'Fix none'], suggestion: 'Fix all 8', evidence: ['a review'] };
+const BAD = { need: { kind: 'ticket' }, text: 'Which of the eight Unpoll Gmail site faults do you want fixed?', choices: ['Fix all 8', 'Fix the numbers I name', 'Fix none'], suggestion: 'Fix all 8', evidence: ['a review'] };
 const EIGHT = Array.from({ length: 8 }, (_, i) => ({ label: `Fault ${i + 1}`, description: `Part ${i + 1} of the page reads wrong today.`, image: 'data:image/png;base64,AA' }));
 const GOOD = { ...BAD, multi: true, choices: [...EIGHT, { label: 'Fix none', description: 'The page stays as it is.' }], suggestion: 'Fault 1' };
 

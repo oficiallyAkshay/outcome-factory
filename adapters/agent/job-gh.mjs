@@ -1,0 +1,19 @@
+// What a job's environment gets so that its `gh` writes ask the engine's limiter (adapters/agent/gh-shim.mjs): a folder with a `gh`
+// that runs the shim, first on PATH, and the limiter's address and its narrow token. The token opens only POST /api/limiter/turn and
+// /settle (src/api.mjs), never the rest of the API.
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
+import { delimiter, join } from 'node:path';
+import { SHIM_FILE } from './gh-shim.mjs';
+
+export const jobToken = apiToken => createHmac('sha256', String(apiToken)).update('limiter').digest('hex');
+
+// `folder`: a folder of the engine's own; `limiter`: { url, token } (token: the job token). Returns the variables to add to a job's env.
+export function ghEnv({ folder, limiter, env = process.env, node = process.execPath }) {
+  if (!limiter?.url) return {};
+  mkdirSync(folder, { recursive: true });
+  const q = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
+  writeFileSync(join(folder, 'gh'), `#!/bin/sh\nexec ${q(node)} --no-warnings ${q(SHIM_FILE)} "$@"\n`);
+  chmodSync(join(folder, 'gh'), 0o755);
+  return { OF_LIMITER_URL: limiter.url, OF_LIMITER_TOKEN: limiter.token, OF_GH_SHIM_DIR: folder, PATH: [folder, ...String(env.PATH ?? '').split(delimiter).filter(p => p && p !== folder)].join(delimiter) };
+}

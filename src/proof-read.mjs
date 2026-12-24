@@ -28,7 +28,7 @@ import { lookMethod, noteLook, staleMethod, readsLocked } from './proof-look.mjs
 import { tickMet } from './outcomes.mjs';
 import { WHY_INDEX, redOf } from './proof-why.mjs';
 import { fingerprint, decideRead, noteRead } from './proof-print.mjs';
-import { fileUnreadFix, clearUnread, MACHINE_CODES } from './proof-unread.mjs';
+import { fileUnreadFix, clearUnread, stayReason, BOARD_CAUSE, MACHINE_CODES } from './proof-unread.mjs';
 
 export const PROOF_JOB = 'proof-check';
 export const PROOF_INDEX = 'index/proof-check.md';
@@ -113,7 +113,7 @@ export function numberOf(out) {
 }
 const context = (run, extra = {}) => defaultContext({ machine: ENGINE_MACHINE, ...(run ? { shell: run } : {}), ...extra });
 // The check-in of one proof by code, with the checkout sync a command source needs first (src/repo-sync.mjs).
-async function codeRead(p, { run, sync, ctx }) {
+export async function codeRead(p, { run, sync, ctx }) {
   const fault = {}, stale = p.source.type === 'command' ? await sync(p.source.command, { fault }) : null;
   return stale ? { unread: true, ...(fault.code ? { code: fault.code } : {}), reason: stale } : readByCode(p, context(run, ctx));
 }
@@ -131,7 +131,9 @@ export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx } = {
       if (!manual && l && !decideRead(db, ticket.id, l, print).read) { skipped.push(p.line); continue; }
       rest.push(p); continue;
     }
-    const c = await codeRead(p, { run, sync, ctx });
+    const c = await codeRead(p, { run, sync, ctx }), stays = c.code === BOARD_CAUSE ? stayReason(db, ticket.id, lines.find(x => x.line === p.line), p) : null;
+    // A line whose record says why it stays without a selector says so on the line and waits for the conversion.
+    if (stays) c.reason = `the line stays without a selector (${stays}); it waits for the conversion`;
     coded.push({ ...p, checkIn: { ...c, made: db.now() } });
   }
   return { ...due, proofs: rest, coded, skipped, prints, stronger: rest.some(p => p.source?.type === 'judged-text') };
@@ -183,7 +185,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
       const l = lines.find(x => x.line === p.line);
       if (!l?.proof || older.has(p.line) || lockOn(db, id, l).locked) continue;
       if (p.checkIn.unread !== true) { if (p.source.type === 'command') for (const code of MACHINE_CODES) clearUnread(db, code); continue; }
-      await fileUnreadFix(db, adapters, id, l, run, p.readOn ?? l.proof.readOn);
+      await fileUnreadFix(db, adapters, id, l, run, p.readOn ?? l.proof.readOn, rules.filing?.alarms);
     }
   }
   if (!manual) {

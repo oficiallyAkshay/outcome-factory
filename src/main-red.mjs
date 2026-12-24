@@ -12,11 +12,16 @@
 //  - A main that was red before the engine looked (a restart, or runs that ended before this code was live) is read once at start and
 //    when a merge is refused because main is red (lookMain, at most once in LOOK_GAP_MS): with no open repair ticket it files one at once.
 //    A ticket a person filed by hand with the role main-repair counts as that ticket: the record names it and no second one is filed.
+//  - The culprit answer (OSS-4736): the workflow culprit.yml names the commit that broke main in an annotation of its run. The repair is
+//    filed at once and never waits for it. When the answer is there (at filing, at the run's event, or at a look) its paragraph becomes
+//    the first paragraph of the ticket's text, once; a newer failed commit's answer replaces it (hub.culpritAnswer, writeAnswer).
 //  - While main is red the engine takes the automatic merge off its own open pull requests, except the repair's (the hold on a new
 //    merge is adapters/github.mjs merge, which lets the repair through); the merge waits arm them again once main passes.
+import { guarded, SKIPPED } from './refused-call.mjs';
 import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
 import { ended } from './board-facts.mjs';
 import { ticketOf } from '../adapters/github.mjs';
+import { writeStatus, STOP_WHY } from './status-write.mjs';
 
 export const REPAIR_ROLE = 'main-repair';
 export const FLAKY = Object.freeze({ count: 3, days: 7 });
@@ -34,7 +39,8 @@ export async function watchRequired(db, hubs) {
   const off = [];
   for (const hub of hubs ?? []) {
     if (!hub?.slug) continue;
-    try { if (!(hub.requiredRead ? await hub.requiredRead() : await checksOf(hub)).length) off.push(String(hub.slug)); } catch { /* unread: not named */ }
+    // A repository whose read is refused is read once, then skipped while the settings and the engine start stay the same (src/refused-call.mjs); unread is not named.
+    try { const got = await guarded(db, { name: 'required-checks', target: String(hub.slug), settings: hub.slug, named: true }, () => (hub.requiredRead ? hub.requiredRead() : checksOf(hub))); if (got !== SKIPPED && !got.length) off.push(String(hub.slug)); } catch { /* unread: not named */ }
   }
   db.kv(OFF, JSON.stringify(off.sort()));
   return off;
@@ -61,8 +67,11 @@ async function closeRepair(ctx, s, res, why, { builtStays }) {
     const open = new Set(((await hub.openPrs?.(ctx.prefix ?? 'of/').catch(() => null)) ?? []).map(x => Number(x?.number ?? x)));
     if (runs.some(r => { const n = db.pr(r.id); return n && (hub.openPrs ? open.has(Number(n)) : true); })) return;
   }
-  try { await ctx.tracker?.comment?.(t.id, why, `mainred:close:${t.id}:${res.sha}`); } catch {}
-  try { await ctx.tracker?.moveTo?.(t.id, 'Canceled'); } catch {}
+  // A listed close: nothing left to do, because main passes again. The write posts its comment first, once; a tracker with no status write gets the comment alone.
+  if (ctx.tracker?.moveTo) {
+    try { await writeStatus({ db, tracker: ctx.tracker, id: t.id, status: 'Canceled', cause: 'nothing left', text: why, ref: res.sha, current: await ctx.tracker.read?.(t.id) }); } catch {}
+  } else { try { await ctx.tracker?.comment?.(t.id, why, `mainred:close:${t.id}:${res.sha}`); } catch {} }
+  db.kv(`${STOP_WHY}${t.id}`, JSON.stringify({ cause: 'nothing left', text: why }));
   db.upsertTicket({ id: t.id, source: t.source, intent: 'cancelled' });
 }
 
@@ -73,9 +82,18 @@ export async function readMain(ctx, ev) {
   if (ev?.type !== 'check.finished' || p.prs?.length || String(p.repo).toLowerCase() !== String(hub.slug).toLowerCase() || !(await checksOf(hub)).length) return;
   // The newest finished result on the branch, whether or not newer commits are waiting. An event of any other commit changes nothing:
   // a run of an older commit than that result is no news, and a newer commit's own event reads it.
+  // A finished run of the culprit workflow reads no main: it brings the answer for the failed commit the record holds.
+  if (p.name === 'culprit') {
+    const s = load(db, hub.slug);
+    if (await clearIfNoRepeat(ctx, s).catch(() => false) || await writeAnswer(ctx, s).catch(() => false)) save(db, hub.slug, s);
+    return;
+  }
+  const s = load(db, hub.slug), now = (ctx.now ?? Date.now)();
+  hub.setCleared?.(s.cleared);
   const res = await hub.mainRun();
   if (!res || (p.sha && p.sha !== res.sha)) return;
-  const s = load(db, hub.slug), now = (ctx.now ?? Date.now)();
+  // A failed run of a cleared commit that is newer than the one cleared removes the mark: main is read as failed again.
+  if (s.cleared && !PASSED.has(res.conclusion) && res.sha === s.cleared.sha) { s.cleared = null; hub.setCleared?.(null); }
   if (PASSED.has(res.conclusion)) {
     const reran = s.rerun?.sha === res.sha;
     if (reran) {
@@ -92,19 +110,7 @@ export async function readMain(ctx, ev) {
       await fileRepair(ctx, s, { sha: res.sha, url: res.url, tests: often, log: '', lead: `These tests failed on main and passed on a rerun ${FLAKY.count} times in ${FLAKY.days} days:\n${links.join('\n')}` });
       s.flaky = s.flaky.filter(f => !often.includes(f.test));
     }
-    if (s.red) {
-      // The hold ends when a newer commit passes or when a rerun of the commit it is held on passes.
-      const rerunOfHeld = res.sha === s.sha;
-      s.red = false;
-      s.since = null;
-      s.sha = null;
-      if (rerunOfHeld) await closeRepair(ctx, s, res, 'The failure did not repeat on a rerun: main passes, so this ticket closes itself.', { builtStays: false });
-      else await closeRepair(ctx, s, res, 'Main passes again before the build started: this ticket closes itself.', { builtStays: true });
-      // A pull request whose own check failed only on tests that failed on main too is brought up to date: its check runs again.
-      const tests = s.tests ?? [];
-      s.tests = [];
-      await bringUp(ctx, tests);
-    }
+    if (s.red) await clearRed(ctx, s, res);
     return save(db, hub.slug, s);
   }
   // Failed. The first failure runs its failed jobs again; the next failed result is the second: a rerun of it, or a newer commit's.
@@ -115,6 +121,7 @@ export async function readMain(ctx, ev) {
   const seen = res.run ? await hub.runFailures(res.run) : { tests: [], log: '' };
   if (!s.red) { s.red = true; s.since = now; await ctx.disarm?.(hub.slug); }
   s.sha = res.sha;
+  s.failId = res.id ?? null;
   s.last = key;
   if (seen.tests.length) s.tests = seen.tests;
   if (!second && res.run) {
@@ -142,16 +149,24 @@ export async function lookMain(ctx) {
   if (!(await checksOf(hub)).length) return null;
   if (!ctx.first && now - Number(db.kv(key) ?? 0) < LOOK_GAP_MS) return null;
   db.kv(key, String(now));
-  const res = await hub.mainRun();
-  if (!res || PASSED.has(res.conclusion)) return null;
   const s = load(db, hub.slug);
+  hub.setCleared?.(s.cleared);
+  const res = await hub.mainRun();
+  if (!res) return null;
+  if (PASSED.has(res.conclusion)) {
+    // The newest result passed and the mark is still red: the event that ends the hold was missed, so the look ends it as the event does.
+    if (s.red) { await clearRed(ctx, s, res); save(db, hub.slug, s); }
+    return null;
+  }
+  if (s.cleared && res.sha === s.cleared.sha) { s.cleared = null; hub.setCleared?.(null); }
   if (!s.red) { s.red = true; s.since = now; await ctx.disarm?.(hub.slug); }
   s.sha = res.sha;
+  s.failId = res.id ?? null;
   if (!openRepair(db, s, ctx.repoKey)) {
     const seen = res.run ? await hub.runFailures(res.run) : { tests: [], log: '' };
     s.tests = seen.tests;
     await fileRepair(ctx, s, { sha: res.sha, url: res.url, tests: seen.tests, log: seen.log, lead: 'The required check was already failing on main when the engine first looked.' });
-  }
+  } else if (!(await clearIfNoRepeat(ctx, s).catch(() => false))) await writeAnswer(ctx, s).catch(() => false); // a look also brings an answer no event told about
   save(db, hub.slug, s);
   return s.ticket;
 }
@@ -176,7 +191,29 @@ export async function bringUp(ctx, tests) {
   return done;
 }
 
+// The hold ends when a newer commit passes or when a rerun of the commit it is held on passes; the caller saves the record.
+async function clearRed(ctx, s, res) {
+  const rerunOfHeld = res.sha === s.sha;
+  s.red = false;
+  s.since = null;
+  s.sha = null;
+  s.rerun = null;
+  s.last = null;
+  if (rerunOfHeld) await closeRepair(ctx, s, res, 'The failure did not repeat on a rerun: main passes, so this ticket closes itself.', { builtStays: false });
+  else await closeRepair(ctx, s, res, 'Main passes again before the build started: this ticket closes itself.', { builtStays: true });
+  // A pull request whose own check failed only on tests that failed on main too is brought up to date: its check runs again.
+  const tests = s.tests ?? [];
+  s.tests = [];
+  await bringUp(ctx, tests);
+}
+
+// The repair as today, then the culprit answer when one is there. A read that fails adds nothing and never stops the filing.
 async function fileRepair(ctx, s, info) {
+  await fileRepairText(ctx, s, info);
+  if (info.sha === s.sha) await writeAnswer(ctx, s).catch(() => false);
+}
+
+async function fileRepairText(ctx, s, info) {
   const { db, hub, tracker, into } = ctx, slug = hub.slug;
   const pass = await hub.lastPassed?.(info.sha).catch(() => null);
   const merges = pass ? await hub.mergesSince(pass, info.sha).catch(() => []) : [];
@@ -197,8 +234,83 @@ async function fileRepair(ctx, s, info) {
   const roles = [ENGINE_ROLE, REPAIR_ROLE];
   const { refused: _r, unmapped: _u, stage: _s, ...made } = await tracker.create({ title, body, parent: under, ...(ctx.repoKey ? { repo: ctx.repoKey } : {}), job: tracker.defaultJob ?? 'build', roles, priority: 1, key: `mainred:${slug}:${info.sha}` });
   db.tx(() => {
-    if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, line: engineLine(db, under), roles, priority: 1, source: tracker.name ?? made.source ?? 'local' });
+    if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, line: engineLine(db, under), roles, priority: 1, source: tracker.name ?? made.source ?? 'local' }, { by: 'engine' });
     s.ticket = made.id;
     db.upsertTicket({ id: made.id, source: db.ticket(made.id).source, priority: 1 }); // the tracker's own Urgent comes back with its next read
   });
+}
+
+// ---- the culprit answer ----
+// The answer "did not repeat" for the commit main is held on ends the hold as a pass does: the commit is recorded as cleared (the hub then
+// reads its failed runs up to the one seen as passed), merges arm again, its failing tests count as flaky, the pull requests that failed only
+// on them are brought up, and the repair ticket closes with the link to the culprit run (a started build keeps it only with an open pull
+// request). An answer for another commit, or one read twice, changes nothing. A release still needs a passed gate. True when it cleared.
+async function clearIfNoRepeat(ctx, s) {
+  const { db, hub } = ctx;
+  if (!s.red || !s.sha || s.cleared?.sha === s.sha || !hub.culpritAnswer) return false;
+  const a = await hub.culpritAnswer(s.sha);
+  if (!a || a.none || a.failed !== s.sha || a.culprit !== 'did not repeat') return false;
+  const now = (ctx.now ?? Date.now)();
+  s.cleared = { sha: s.sha, id: s.failId ?? null, url: a.url };
+  hub.setCleared?.(s.cleared);
+  const url = s.rerun?.url ?? a.url;
+  for (const test of (s.tests ?? []).length ? s.tests : ['(no test named)']) s.flaky.push({ test, at: now, url: a.url ?? url });
+  s.flaky = s.flaky.filter(f => now - f.at <= FLAKY.days * 86_400_000);
+  const counts = {};
+  for (const f of s.flaky) counts[f.test] = (counts[f.test] ?? 0) + 1;
+  const often = Object.keys(counts).filter(t => counts[t] >= FLAKY.count);
+  const tests = s.tests ?? [], sha = s.sha;
+  s.red = false; s.since = null; s.sha = null; s.rerun = null; s.last = null; s.tests = [];
+  if (often.length) {
+    const links = s.flaky.filter(f => often.includes(f.test)).map(f => `- ${f.test}: ${f.url}`);
+    await fileRepair(ctx, s, { sha, url: a.url, tests: often, log: '', lead: `These tests failed on main and passed on a rerun ${FLAKY.count} times in ${FLAKY.days} days:\n${links.join('\n')}` }).catch(() => {});
+    s.flaky = s.flaky.filter(f => !often.includes(f.test));
+  }
+  await closeRepair(ctx, s, { sha }, `The failure did not repeat: the failed check passed when run again on the failed commit. Culprit run: ${a.url}`, { builtStays: false });
+  await bringUp(ctx, tests);
+  return true;
+}
+
+const ANSWER_LEAD = /^(Broken by:|The failure did not repeat:|The culprit run gave no answer:)/;
+
+// The first paragraph an answer gives, and the key that tells one answer from another (the same key is written once).
+export function answerText(a, prefix = 'of/') {
+  if (a.none) return { key: `none:${a.url}`, text: `The culprit run gave no answer: ${a.url}.` };
+  if (a.culprit === 'did not repeat') return { key: `repeat:${a.url}`, text: `The failure did not repeat: ${a.url}.` };
+  const pull = a.pr?.number ?? a.pull, ticket = a.pr ? ticketOf(prefix)(a.pr.branch, a.pr.title) : null;
+  const who = [pull ? `pull request ${pull}` : null, `commit ${a.culprit}`, ticket ? `ticket ${ticket}` : null].filter(Boolean).join(', ');
+  return { key: `by:${a.culprit}:${pull ?? ''}`, text: `Broken by: ${who}. Fix or revert that merge first.` };
+}
+
+// The ticket's text with `lead` as its first paragraph: an earlier answer's paragraph is replaced, anything else is kept below it.
+export const withLead = (body, lead) => {
+  const parts = String(body ?? '').split(/\n\n/);
+  if (ANSWER_LEAD.test(parts[0])) parts.shift();
+  return [lead, ...parts].filter(Boolean).join('\n\n');
+};
+
+// Reads the answer for the commit the red record holds and writes it on the open repair ticket, in the tracker and on the board. True when
+// it wrote. The record (`s.answer`, { sha, key }) is saved by the caller; an answer already written, or one with nothing new, writes nothing.
+export async function writeAnswer(ctx, s) {
+  const { db, hub, tracker } = ctx;
+  if (!hub.culpritAnswer || !s.sha || !s.ticket) return false;
+  const t = db.ticket(s.ticket);
+  if (!t || ended(t)) return false;
+  const a = await hub.culpritAnswer(s.sha);
+  if (!a) return false;
+  const { key, text } = answerText(a, ctx.prefix ?? 'of/');
+  if (s.answer?.sha === s.sha && s.answer.key === key) return false;
+  const body = withLead(t.body, text);
+  if (tracker?.updateBody) await tracker.updateBody(t.id, body);
+  if (db.ticket(t.id)?.body !== body) db.upsertTicket({ id: t.id, source: t.source, body });
+  s.answer = { sha: s.sha, key };
+  return true;
+}
+
+// Whether the poll should list the culprit runs of a repository: its main is red, or its open repair ticket has no answer yet.
+export function wantsCulprit(db, slug) {
+  const s = load(db, slug);
+  if (s.red) return true;
+  const t = s.ticket && db.ticket(s.ticket);
+  return !!t && !ended(t) && !s.answer;
 }

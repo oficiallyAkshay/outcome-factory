@@ -168,13 +168,17 @@ test('a 403 that carries a rate-limit sign is not a refusal of the token', async
   }
 });
 
-test('a repository refused by both sign-ins throws with the status, and the others are still read', async () => {
-  const gh = refusing({ loginRefuses: true }), kv = new Map();
-  const d = { alarm() {}, kv: (k, v) => v === undefined ? kv.get(k) ?? null : kv.set(k, v) };
+test('a repository refused by both sign-ins is held by the guard with its status, and the others are still read', async () => {
+  const gh = refusing({ loginRefuses: true }), kv = new Map(), raised = [];
+  const d = { alarm: a => raised.push(a), kv: (k, v) => v === undefined ? kv.get(k) ?? null : kv.set(k, v) };
   const fb = runnerFallback(d, { repos: () => ({ a: { github: 'o/a' }, b: { github: 'o/b' } }), fetch: gh.fetch, token: async () => 'login', now: () => 10 * MIN });
-  await assert.rejects(fb.pass(), e => e.status === 403 && /GET repos\/o\/a\/actions\/variables\/CI_RUNNER/.test(e.message));
+  await fb.pass(); // the refusal stops the call for o/a; it does not throw
+  assert.ok(raised.some(a => a.key === 'engine:refused:runner-watch:o/a' && /403/.test(a.text)));
   assert.ok(gh.calls.some(c => c.path.startsWith('repos/o/b/')));
   assert.equal(kv.has('runner-read:o/a') || kv.has('runner-read:o/b'), false); // no read answered
+  const n = gh.calls.filter(c => c.path.startsWith('repos/o/a/')).length;
+  await fb.pass();
+  assert.equal(gh.calls.filter(c => c.path.startsWith('repos/o/a/')).length, n); // not asked again
 });
 
 test('the variable is read again after 5 minutes with the ETag, for a repository that does not use a runner too', async () => {
@@ -211,4 +215,19 @@ test('alarms check runner: the count of unread repositories, a standing alarm an
   assert.equal(unreadRunnerCount(d, {}, now), 2); // empty list, alarm standing
   standing.count = 0;
   assert.equal(unreadRunnerCount(d, {}, now), 1);
+});
+
+test('a repository the sign-in cannot write to is not read for a variable, and counts as read', async () => {
+  const calls = [], kv = new Map();
+  const fetch = async (url, { method }) => {
+    const path = url.replace('https://api.github.com/', '');
+    calls.push(`${method} ${path}`);
+    if (path === 'repos/o/x') return new Response(JSON.stringify({ permissions: { push: false, admin: false } }), { status: 200 });
+    return new Response('{}', { status: 403 });
+  };
+  const store = { alarm() {}, kv: (k, v) => v === undefined ? kv.get(k) ?? null : kv.set(k, v), kvKeys: () => [], kvDelete: () => false, clearAlarm() {} };
+  const w = runnerFallback(store, { repos: () => ({ x: { github: 'o/x' } }), fetch, token: async () => 't', now: () => 10 * MIN });
+  assert.equal(await w.pass(), 0);
+  assert.deepEqual(calls, ['GET repos/o/x']);
+  assert.equal(kv.get('runner-read:o/x'), 10 * MIN);
 });

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { FILES_LEG_LIMIT, MAC_SHARDS, SHARDS, changedTests, legs, macChanged } from '../scripts/gate-legs.mjs';
+import { FILES_LEG_LIMIT, MAC_SHARDS, SHARDS, changedTests, legs, macChanged, stages } from '../scripts/gate-legs.mjs';
 
 const dir = fileURLToPath(new URL('../.github/workflows/', import.meta.url));
 const gate = readFileSync(dir + 'gate.yml', 'utf8');
@@ -23,7 +23,9 @@ test('ci-gate: the gate job needs every other job of gate.yml and fails unless e
   const g = block(gate, 'gate');
   const needs = g.match(/needs:\s*\[([^\]]*)\]/)?.[1].split(',').map((s) => s.trim()) ?? [];
   assert.deepEqual([...needs].sort(), [...others].sort(), 'a job outside needs would not block a merge');
-  for (const j of others) assert.match(g, new RegExp(`needs\\.${j}\\.result \\}\\}" = success`), `gate must check ${j} succeeded`);
+  // test-mac is skipped when the pull request gets no macOS leg or a Linux leg failed (which the test result then reports).
+  for (const j of others) assert.match(g, new RegExp(`needs\\.${j}\\.result \\}\\}" = (?:success|skipped)`), `gate must check ${j} succeeded`);
+  assert.match(g, /needs\.test\.result \}\}" = success/, 'a Linux leg that did not pass fails the gate');
 });
 
 test('ci-gate: the gate job always reports, so a failed or skipped job can never leave the required check missing', () => {
@@ -38,6 +40,10 @@ test('ci-gate: gate.yml runs on every pull request and every push to main, with 
 
 test('ci-gate: a newer push cancels an older pull request run, never a run on main', () => {
   assert.match(gate, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
+});
+
+test('ci-gate: a description edit and a push do not cancel each other, and each push to main has its own group', () => {
+  assert.match(gate, /group: gate-\$\{\{ github\.event_name == 'push' && github\.sha \|\| github\.ref \}\}-\$\{\{ github\.event\.action == 'edited' && 'edit' \|\| 'code' \}\}/);
 });
 
 test('ci-gate: no other workflow names a job gate, so only gate.yml can report the required check', () => {
@@ -114,4 +120,22 @@ test('ci-gate: Spillproof runs as one step of the pack job, pinned to a full com
   assert.ok(!jobsOf(gate).some((j) => /spill/i.test(j)), 'no job of its own');
   assert.doesNotMatch(gate, /secrets\./, 'no secret, so no private word list in CI');
   assert.doesNotMatch(gate, /LEAK_WORDS/);
+});
+
+test('ci-gate: a pull request starts its macOS legs only after the Linux legs passed; a push to main starts both together', () => {
+  const mac = block(gate, 'test-mac');
+  assert.match(mac, /needs: \[scope, test\]/, 'macOS waits for the Linux job');
+  assert.match(mac, /if: needs\.test\.result == 'success'/, 'a failed Linux leg leaves macOS unstarted');
+  assert.match(mac, /fromJSON\(needs\.scope\.outputs\.mac\)/);
+  assert.match(block(gate, 'test'), /fromJSON\(needs\.scope\.outputs\.legs\)/);
+  assert.match(block(gate, 'scope'), /mac: \$\{\{ steps\.legs\.outputs\.mac \}\}/);
+  assert.ok(!jobsOf(gate).some((j) => /^test-mac-/.test(j)), 'one job holds the macOS legs');
+  const pr = stages('pull_request', true), tests = stages('pull_request', false, ['tests/a.test.mjs']);
+  assert.deepEqual(names(pr.first), LINUX);
+  assert.deepEqual(names(pr.after), ['macos-latest 24 1/3', 'macos-latest 24 2/3', 'macos-latest 24 3/3']);
+  assert.deepEqual(names(tests.after), ['macos-latest 24 1/1']);
+  assert.deepEqual(stages('pull_request', false), { first: legs('pull_request', false), after: [] });
+  const push = stages('push', false);
+  assert.deepEqual(names(push.first), [...LINUX, 'macos-latest 22 1/1', 'macos-latest 24 1/1']);
+  assert.deepEqual(push.after, []);
 });

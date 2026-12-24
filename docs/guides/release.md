@@ -1,6 +1,17 @@
 # The release workflow
 
-Starts when the gate finishes green on main for a commit that changes the engine: a file under `src/`, `bin/`, `adapters/`, `template/` or `schemas/`, or `package.json`, `scripts/next-version.mjs`, `scripts/pr-kind.mjs` or the workflow itself. You can also start it by hand from the Actions tab. You never bump `package.json` yourself: the workflow picks the next version (below), writes it into the package, tags `v<version>` and makes a GitHub release that installed engines pick up. A re-run on a commit that already has a tag does nothing. The release runs no test suite itself: it waits for the gate of the same commit, whose macOS legs run the whole suite, so a version goes out only after the suite passed on macOS at that commit. A red or cancelled gate means no release.
+Starts when the `gate` workflow finishes on main, and by hand from the Actions tab. You never bump `package.json` yourself: the workflow picks the next version (below), writes it into the package, tags `v<version>` and makes a GitHub release that installed engines pick up. The release runs no test suite itself: it waits for the gate, whose macOS legs run the whole suite, so a version goes out only after the suite passed on macOS at that commit. A run started by a red or cancelled gate does nothing and does not enter the `release` concurrency group (the group is on the job, after its `if`), so it never takes the place of a waiting release of a green commit. Releases run one at a time.
+
+Which commit is released is decided by `scripts/release-scope.mjs`, which the workflow runs first, on a checkout of the full history and the tags. It reads the newest release tag `v<x.y.z>`, never the parent of one commit, because a newer push to main replaces a waiting gate run and the commit that carries an engine change may never get its own verdict:
+
+- after a gate run, the commit is that run's head commit; on a hand start it is the newest commit on main whose `gate` check passed (not the tip while the tip still waits or is red);
+- it is released only when its `gate` check passed, it is ahead of the commit of the newest release tag (a descendant: not the same commit, not an older one), and a path of `RELEASE_PATHS` differs between the two. These are the files under `src/`, `bin/`, `adapters/`, `template/` or `schemas/`, `package.json`, and the release scripts, the workflow itself and the note pictures. A commit that differs from the newest release only in tests or notes is not released;
+- with no release tag yet, a commit that passed is released;
+- merges that arrive while a gate runs go out together at the next passed run, in one release at the last commit; there is no time window and no setting;
+- a second run on a released commit does nothing, and a release that failed part way is made good by the next passed commit, since the scope is read from the newest tag;
+- a gate result that cannot be read releases nothing and fails the run with the reason.
+
+`outcome-factory releases check --shipped` prints how many engine changes that passed the gate are not in a release (see [releases](../reference/releases.md)).
 
 Each release carries three files:
 

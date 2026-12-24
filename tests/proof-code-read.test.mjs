@@ -136,3 +136,91 @@ test('the engine\'s own readers run a command and read a file on this machine', 
   assert.match((await readByCode({ readOn: 'engine Mac', source: { type: 'file', path: `${file}.gone`, select: 'match:x' } }, ctx)).reason, /could not be read/);
   assert.match((await readByCode({ readOn: 'anywhere', source: { type: 'nothing' } }, ctx)).reason, /no code reader/);
 });
+
+test('a command source that names outcome-factory runs this engine, not an older copy first on the PATH', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const { VERSION } = await import('../src/update.mjs');
+  const { mkdtempSync, writeFileSync, chmodSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'old-copy-'));
+  writeFileSync(join(dir, 'outcome-factory'), '#!/bin/sh\necho "Unknown option" >&2\nexit 1\n');
+  chmodSync(join(dir, 'outcome-factory'), 0o755);
+  const was = process.env.PATH;
+  process.env.PATH = `${dir}:${was}`;
+  try {
+    const got = await readByCode({ readOn: 'engine Mac', source: { type: 'command', command: 'outcome-factory version | tr -d .', select: 'number' } }, defaultContext({ machine: 'engine Mac' }));
+    assert.equal(got.value, Number(VERSION.replace(/\./g, '')));
+  } finally { process.env.PATH = was; }
+});
+
+test('a command that prints a report names its first line in the reason', async () => {
+  const { selectValue } = await import('../src/proof-select.mjs');
+  assert.throws(() => selectValue('number', 'usage: stops --repeats\nmore'), /anything but one number: "usage: stops --repeats" and more lines/);
+  assert.throws(() => selectValue('number', ''), /anything but one number: nothing/);
+});
+
+test('a shim the system swept from its folder is written again, so the older copy on the PATH never answers', async () => {
+  const { ownCommandDir } = await import('../src/proof-code-read.mjs');
+  const { existsSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = ownCommandDir();
+  rmSync(join(dir, 'outcome-factory'));
+  const again = ownCommandDir();
+  assert.ok(existsSync(join(again, 'outcome-factory')) && existsSync(join(again, 'of')), 'both shims exist after the sweep');
+});
+
+test('a command source that names outcome-factory reads the engine\'s config, not one in the home folder', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const missing = join(mkdtempSync(join(tmpdir(), 'cfg-')), 'outcome-factory.json');
+  const was = process.env.OF_CONFIG;
+  process.env.OF_CONFIG = missing;
+  try {
+    const got = await readByCode({ readOn: 'engine Mac', source: { type: 'command', command: `outcome-factory status 2>&1 | grep -c '${missing}'`, select: 'number' } }, defaultContext({ machine: 'engine Mac' }));
+    assert.equal(got.value, 1); // the error names the engine's config path, so the command looked there
+  } finally { if (was === undefined) delete process.env.OF_CONFIG; else process.env.OF_CONFIG = was; }
+});
+
+test('a command the engine copy does not know the option of is unread with the code option-unreleased', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error("/bin/sh exited 1: TypeError [ERR_PARSE_ARGS_UNKNOWN_OPTION]: Unknown option '--new-flag'"), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'x --new-flag' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.unread, true);
+  assert.equal(r.code, 'option-unreleased');
+});
+
+test('an option refusal whose head is cut off is still option-unreleased', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error("/bin/sh exited 1: nt starting with a '-', place it at the end of the command after '--', as in '-- \"--new-flag\"'\n    at checkOptionUsage (node:internal/util/parse_args/parse_args:102:13)"), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'x --new-flag' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.code, 'option-unreleased');
+});
+
+test('a ci-check names the workflow by its file: a bare name gets .yml', async () => {
+  const { READERS, workflowFile } = await import('../src/proof-code-read.mjs');
+  assert.equal(workflowFile('canary'), 'canary.yml');
+  assert.equal(workflowFile('gate.yaml'), 'gate.yaml');
+  assert.equal(workflowFile('1234'), '1234');
+  let path;
+  await READERS['ci-check']({ repo: 'o/a', workflow: 'canary', branch: 'main' }, { gh: async p => { path = p; return '{}'; } });
+  assert.match(path, /actions\/workflows\/canary\.yml\/runs\?branch=main/);
+});
+
+test('a command the engine copy does not know at all is option-unreleased, also when only the end of its usage text is kept', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error('/bin/sh exited 1: d|--unread-repeats | proof canary --use <repo> | lanes | lane <id> <live|off> |\nunknown command: instructions'), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'outcome-factory instructions check' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.code, 'option-unreleased');
+});
+
+test('the usage line of a release that knew only the wait form is option-unreleased', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error('/bin/sh exited 1: usage: status --github-limit wait [--hours n] [--least n]'), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'outcome-factory status --github-limit refused' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.code, 'option-unreleased');
+  const { causeOf } = await import('../src/proof-unread.mjs');
+  assert.equal(causeOf({ reason: err.message }), 'option-unreleased');
+});

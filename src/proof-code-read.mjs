@@ -1,13 +1,20 @@
 // The code readers of the typed proof sources (src/proof-select.mjs holds the selector grammar): the text each source type gives, then
 // the number its selector takes from it. No agent session is started for a typed source (owner, 2026-12-23).
 import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { join, delimiter } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { runTree } from '../adapters/exec.mjs';
+import { http, run as outboundRun } from '../adapters/outbound.mjs';
+import { OPTION_REFUSED } from './option-refused.mjs';
 import { selectFault, selectValue } from './proof-select.mjs';
 
 // The text of each source type, as the selector reads it. `ctx`: run (gh), fetch, read, shell, slug (a repository name to owner/name),
 // adapters.boardQuery and adapters.metric (the providers the engine has). A reader throws with the reason it cannot read the source.
 const gh = (ctx, path) => ctx.gh(path);
+// GitHub names a workflow by its file name (or number), never by the name inside the file: a bare name is the file name without its extension.
+export const workflowFile = w => (/\.ya?ml$/i.test(w) || /^\d+$/.test(w) ? w : `${w}.yml`);
 function repoOf(ctx, s) {
   const slug = s.repo.includes('/') ? s.repo : ctx.slug?.(s.repo);
   if (!slug) throw new Error(`the repository "${s.repo}" is not one this engine can name as owner/name`);
@@ -15,7 +22,7 @@ function repoOf(ctx, s) {
 }
 export const READERS = {
   'pull-request': (s, ctx) => gh(ctx, `repos/${repoOf(ctx, s)}/pulls/${s.number}`),
-  'ci-check': (s, ctx) => gh(ctx, `repos/${repoOf(ctx, s)}/actions/workflows/${encodeURIComponent(s.workflow)}/runs?branch=${encodeURIComponent(s.branch)}&per_page=1`),
+  'ci-check': (s, ctx) => gh(ctx, `repos/${repoOf(ctx, s)}/actions/workflows/${encodeURIComponent(workflowFile(s.workflow))}/runs?branch=${encodeURIComponent(s.branch)}&per_page=1`),
   'github-query': (s, ctx) => gh(ctx, s.repo ? `repos/${repoOf(ctx, s)}/${s.query.replace(/^\//, '')}` : `users/${s.owner}/${s.query.replace(/^\//, '')}`),
   'web-page': async (s, ctx) => {
     const r = await ctx.fetch(s.url);
@@ -35,11 +42,25 @@ export const READERS = {
 };
 
 export const CODE_TIMEOUT = 60_000;
+// A command source that names `outcome-factory` (or `of`) runs this engine's own copy, not the first one on the shell's PATH: an older
+// copy there does not know a newer option and ends with a parse error. The shims sit first on the PATH of the command.
+const OWN_BIN = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
+// The folder can outlive its files (the system sweeps old temporary files): a missing shim means the older copy on the PATH answers.
+const NAMES = ['outcome-factory', 'of'];
+let shims;
+export function ownCommandDir() {
+  if (shims && NAMES.every(n => existsSync(join(shims, n)))) return shims;
+  shims = mkdtempSync(join(tmpdir(), 'of-own-'));
+  const q = s => `'${s.replace(/'/g, `'\\''`)}'`;
+  for (const name of NAMES) writeFileSync(join(shims, name), `#!/bin/sh\nexec ${q(process.execPath)} ${q(OWN_BIN)} "$@"\n`, { mode: 0o755 });
+  return shims;
+}
+
 export const defaultContext = (extra = {}) => ({
-  gh: path => runTree('gh', ['api', path], { timeout: CODE_TIMEOUT }),
-  fetch: url => fetch(url, { signal: AbortSignal.timeout(CODE_TIMEOUT) }),
+  gh: path => outboundRun({ call: 'proof-read', target: path, named: true }, 'gh', ['api', path], { timeout: CODE_TIMEOUT }),
+  fetch: url => http({ call: 'proof-read', target: new URL(url).host, timeout: CODE_TIMEOUT }, url),
   read: path => readFile(path.startsWith('~/') ? homedir() + path.slice(1) : path, 'utf8'),
-  shell: command => runTree('/bin/sh', ['-c', command], { cwd: homedir(), timeout: CODE_TIMEOUT }),
+  shell: command => runTree('/bin/sh', ['-c', command], { cwd: homedir(), timeout: CODE_TIMEOUT, env: { PATH: `${ownCommandDir()}${delimiter}${process.env.PATH ?? ''}` } }),
   ...extra,
 });
 
@@ -52,6 +73,6 @@ export async function readByCode(p, ctx) {
   if (why) return { unread: true, code: 'no-selector', reason: `the proof has no selector code can run: ${why}` };
   if (['file', 'command'].includes(s.type) && p.readOn !== ctx.machine) return { unread: true, code: 'other-machine', reason: `the source is read on ${p.readOn}, not on this machine (${ctx.machine})` };
   let text;
-  try { text = await reader(s, ctx); } catch (e) { return { unread: true, ...(e?.code === 127 || /: not found|No such file or directory/.test(String(e?.err ?? '')) ? { code: 'script-missing' } : {}), reason: `the source could not be read: ${String(e?.message ?? e).slice(0, 300)}` }; }
+  try { text = await reader(s, ctx); } catch (e) { return { unread: true, ...(OPTION_REFUSED.test(`${e?.err ?? ''}${e?.message ?? ''}`) ? { code: 'option-unreleased' } : e?.code === 127 || /: not found|No such file or directory/.test(String(e?.err ?? '')) ? { code: 'script-missing' } : {}), reason: `the source could not be read: ${String(e?.message ?? e).slice(0, 300)}` }; }
   try { return { value: selectValue(select, text), method: s.type === 'command' ? s.command : `${s.type} ${select}` }; } catch (e) { return { unread: true, reason: e.message }; }
 }

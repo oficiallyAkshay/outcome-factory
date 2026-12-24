@@ -7,6 +7,7 @@ import { exec } from '../adapters/exec.mjs';
 import { takenOut, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
 import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
+import { recordFault } from './fault-record.mjs';
 import { refuseCut } from './runner.mjs';
 import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { keep, isRef } from './pictures.mjs';
@@ -14,7 +15,7 @@ import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs'
 import { budgetHold, budgetOver } from './actions-budget.mjs';
 import { mergeTurn, releaseTurn, TURN_LOOK_MS } from './merge-turn.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
-import { prLimitHold, prLimitSettle } from './pr-limit.mjs';
+import { prLimitHold, prLimitSettle, rankOf } from './pr-limit.mjs';
 import { fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mjs';
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
@@ -104,6 +105,8 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
 }
 
 const REPORT_ROOM = 30_000; // characters of the children's reports a review reads, in all
+// A held-merge alarm raised before the repair ticket of a red main was filed: the wait is on the card now, so the alarm goes.
+const clearHeldAlarm = (db, ticket) => { if (db.alarms(ticket.id).some(a => a.key === `merge-stuck:${ticket.id}` && a.cause === 'merge-stuck:held')) db.clearAlarm(`merge-stuck:${ticket.id}`); };
 const REARM_TRIES = 3, MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60, MERGE_SOON_MS = 60_000;
 const CANCEL_RERUNS = 3; // reruns of one cancelled run before its cancelled checks count as failed
 
@@ -128,7 +131,7 @@ export function builtins(adapters, rules = {}) {
   };
   const code = {
     'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim(),
-    'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, body: step.body, choices: step.choices, class: step.class, suggestion: step.suggestion, evidence: step.evidence }, adapters, rules),
+    'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { need: { kind: 'ticket' }, text: step.text ?? `Is ${ticket.id} ready to go on?`, body: step.body, choices: step.choices, class: step.class, suggestion: step.suggestion, evidence: step.evidence }, adapters, rules),
     'repo.check': async ({ run, ticket, step }) => {
       const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
       return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim().slice(-2000);
@@ -204,13 +207,13 @@ export function builtins(adapters, rules = {}) {
       if (mended) fixed = fixed.replace(`Note: ${was}`, `Note: ${mended}`);
       if (shorter) fixed = fixed.replace(`Title: ${held0.title}`, `Title: ${shorter}`);
       if (fixed !== pr.body && !noteGap(fixed)) { pr.body = fixed; gap = null; }
-      if (gap) throw Object.assign(new Error(gap), { sendBack: `The pull request was not opened or updated: the gate check would refuse its release note. ${gap} Give a note that passes in your result, with the same "prKind", "title", "note", "picture" and "steps" fields, and end again.` });
+      if (gap) throw Object.assign(new Error(gap), { faultCause: 'note-refused', sendBack: `The pull request was not opened or updated: the gate check would refuse its release note. ${gap} Give a note that passes in your result, with the same "prKind", "title", "note", "picture" and "steps" fields, and end again.` });
       // GitHub's limit on new pull requests holds this step alone, on one shared wait with one try at a time (src/pr-limit.mjs).
       // New ones also go out at a steady pace; a run whose pull request is open only updates it, so it takes no turn.
-      const limited = prLimitHold(db, run, { paced: !db.pr(run) });
+      const limited = prLimitHold(db, run, { paced: !db.pr(run), rank: rankOf(db, ticket) });
       if (limited) throw limited;
       let url;
-      try { url = await hub(ticket).openPr({ ...pr, ticket: ticket.id }); }
+      try { url = await hub(ticket).openPr({ ...pr, ticket: ticket.id, turnTaken: true }); } // the turn was taken above
       catch (e) { throw prLimitSettle(db, run, e) ?? e; }
       prLimitSettle(db, run, null);
       // The run's one pull request fact: later steps and the controller read it, never an output.
@@ -311,7 +314,7 @@ export function builtins(adapters, rules = {}) {
         return true;
       }
       if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
-      if (conflicting) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
+      if (conflicting) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict', head });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
       // A cancelled check (a lost runner, a newer push) runs again up to CANCEL_RERUNS times per run before it counts as failed:
       // a cancel again after the first rerun is no fault of the branch, and the fix rounds cannot cure it (OSS-4325).
@@ -344,6 +347,13 @@ export function builtins(adapters, rules = {}) {
         // The failing log goes too: a check that names no test (coverage, a lint) is fixed from its log alone (OSS-3372).
         let failedLog = '';
         try { failedLog = String((await hub(ticket, run).failedLog?.(n)) ?? ''); } catch { failedLog = ''; }
+        // A gate that failed only because its test legs were cancelled (a newer push or a lost runner cut them off, and the cancel
+        // reruns above are spent) says nothing about the branch: a fix round cannot cure it. The jobs run again and the step holds
+        // as a transient fault, which has its own limit (OSS-4807).
+        if (!failedTests.length && /gate failed:[^\n]*=cancelled/.test(failedLog)) {
+          await hub(ticket, run).rerunFailed?.(n);
+          throw Object.assign(new Error(`the checks of pull request ${n} were cancelled before they ended: ${checks.failing.join(', ')}`), { kind: 'transient' });
+        }
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failing: checks.failing, failedTests, failedLog });
       }
       // The run's own record says the merge is armed; GitHub's answer decides (OSS-4417: GitHub turned an armed merge off on a branch it
@@ -384,8 +394,20 @@ export function builtins(adapters, rules = {}) {
         // One pull request of the repository has the turn to be brought up to date: the others wait for it (src/merge-turn.mjs).
         const turn = mergeTurn(db, run, ticket);
         if (!turn.mine) { ctx.said = { pr: n, on: 'turn', ahead: turn.ahead }; ctx.soon = TURN_LOOK_MS; return false; }
+        // A red main merges nothing, so an update would start a macOS job for a pull request that cannot merge. It waits; the repair is no exception.
+        if (!isRepair(ticket)) {
+          await adapters.lookMain?.(hub(ticket, run));
+          const red = redWhy(db, hub(ticket, run).slug);
+          if (red) { if (/the repair ticket is /.test(red)) clearHeldAlarm(db, ticket); ctx.said = { pr: n, on: 'main', why: red }; ctx.soon = TURN_LOOK_MS; return false; }
+        }
         const done = db.alarm({ key: `behind:${run}` });
-        if (done > (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} keeps falling behind its base: other merges keep moving it, and it is brought up to date each time`, cause: 'behind-base' });
+        if (done > (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) {
+          const text = `pull request ${n} keeps falling behind its base: other merges keep moving it, and it is brought up to date each time`;
+          db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text, cause: 'behind-base' });
+          // One typed record for the run and step; the pull request goes on, so no step breaks and no fix is filed here.
+          const sid = ctx.key?.slice(run.length + 1) || 'merge';
+          recordFault(db, { code: 'behind-base', ticket: ticket.id, run, sid, e: Object.assign(new Error(text), { faultCause: 'behind-base', notThrown: true }), key: `fault:${run}:${sid}:behind`, source: 'behind-base' });
+        }
         await hub(ticket, run).updateBranch?.(n);
         ctx.said.on = 'checks'; // the update starts the checks again
         return false;
@@ -406,13 +428,19 @@ export function builtins(adapters, rules = {}) {
         try { const said = await hub(ticket, run).mergeIfReady?.(n, { repair: isRepair(ticket) }); if (said && said !== 'merged') why = said; }
         catch (e) { if (e.kind === 'transient' || e.noRebase) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
       }
+      // A required check that never started is named: the host only says the merge is blocked.
+      if (checks.missing?.length) why = `required check never started on the head: ${checks.missing.join(', ')}`;
       // A merge held by a red main says so: since when, and the repair ticket. The engine looks at main once when none is known (src/main-red.mjs).
+      // A red main with an open repair ticket is already on the board: the wait is said on the card, not as an alarm.
+      let repairFiled = false;
       if (Object.values(outputs).includes(MERGE_LATER) && !isRepair(ticket)) {
         await adapters.lookMain?.(hub(ticket, run));
         const red = redWhy(db, hub(ticket, run).slug);
-        if (red) { why = red; ctx.said = { ...ctx.said, why: red }; }
+        if (red) { why = red; repairFiled = /the repair ticket is /.test(red); ctx.said = { ...ctx.said, why: red }; }
       }
-      if (past(`held:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}`, cause: 'held' });
+      // An alarm raised before the repair ticket was filed stays up otherwise: the wait is on the card now, so the alarm goes.
+      if (repairFiled) clearHeldAlarm(db, ticket);
+      if (!repairFiled && past(`held:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}`, cause: 'held' });
       return false;
     }),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {
@@ -645,7 +673,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       if (!ok || !plan.ask) continue;
       const key = `asked:${run}:${i}`;
       if (db.entries(ticket.id, 'note').some(e => e.key === key)) continue;
-      await raise(db, ticket.id, { ...split({ text: plan.ask.text, body: plan.ask.body }), choices: plan.ask.choices ?? [], suggestion: plan.ask.suggestion, evidence: plan.ask.evidence, multi: plan.ask.multi === true, class: 'other' }, adapters, rules);
+      await raise(db, ticket.id, { need: { kind: 'ticket' }, ...split({ text: plan.ask.text, body: plan.ask.body }), choices: plan.ask.choices ?? [], suggestion: plan.ask.suggestion, evidence: plan.ask.evidence, multi: plan.ask.multi === true, class: 'other' }, adapters, rules);
       db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text: `Asked the owner instead of filing: ${(plan.ask.covers ?? []).join(', ') || plan.ask.text.slice(0, 80)}` } });
     } };
     const target = picksTarget(rules, db, ticket.id, pending);
@@ -654,7 +682,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       // open outcome above. None: the picks are marked refused with the reason on the holder and the audit, so no run tries again.
       const at = picksHolder(db, ticket.id, { parentJob: adapters.tracker?.parentJob ?? 'review' });
       if (at.refused) return refusePicks(db, adapters, ticket.id, pending, at.refused);
-      if (at.reopen) db.reopenDone(at.id, adapters.tracker?.name);
+      if (at.reopen) db.reopenDone(at.id, adapters.tracker?.name, { by: 'engine' });
       // Moved up: the lines the picks name are the holder's, so they serve the fix line of the outcome that takes them.
       const picksAt = at.moved ? pending.map(({ line: _l, ...p }) => ({ ...p, findings: p.findings.map(({ line: _f, ...f }) => f) })) : pending;
       const line = at.moved ? await fixLineOf(db, adapters, at.id) : target.line ?? (pending.length ? await fixLineOf(db, adapters, ticket.id) : null);
@@ -735,7 +763,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const long = [...titleFaults(q.text ?? r.result), ...readingFaults({ text: q.text ?? r.result, body: q.body })];
     if (long.length && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
       throw reask(`the review's question was refused: ${long.join('; ')}`, `${ASK_TITLE(long).replace('"result"', '"question.text"').replace('"body"', '"question.body"')} Your question was: ${String(q.text ?? r.result).slice(0, 1500)}`);
-    await raise(db, ticket.id, { ...split({ text: q.text ?? r.result, body: q.body }), choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, commands: q.commands, change: q.change ?? null, ...(attachments.length ? { attachments } : {}), ...(page ? { page } : {}) }, adapters, rules);
+    await raise(db, ticket.id, { need: { kind: 'ticket' }, ...split({ text: q.text ?? r.result, body: q.body }), choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, commands: q.commands, change: q.change ?? null, ...(attachments.length ? { attachments } : {}), ...(page ? { page } : {}) }, adapters, rules);
     return { verdict: 'ask', keepOpen: true };
   }
   if (r.verdict === 'wait') return watchLook(db, run, ticket, judged, now, adapters, rules);
@@ -765,7 +793,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (!unmet.length && redo && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
       throw reask('the review said more with no ticket and every line met', 'Your verdict is "more" but you named no ticket, and every line you judged is met. A line that still waits on work outside this outcome (a ticket of another outcome, a running proof) is "wait", with "next", "value" and "method"; a line that needs new work is "not met" with a ticket. When every line holds, the verdict is met. Send the whole RESULT line again.');
     if (!unmet.length) {
-      await raise(db, ticket.id, { quoted: true, text: 'Review this outcome again?', body: `The review says more work is needed but names none, and every Done-when line reads met. It said: ${String(r.result ?? '').slice(0, 600)}`,
+      await raise(db, ticket.id, { need: { kind: 'ticket' }, quoted: true, text: 'Review this outcome again?', body: `The review says more work is needed but names none, and every Done-when line reads met. It said: ${String(r.result ?? '').slice(0, 600)}`,
         choices: [{ label: 'Review again', description: 'One more review run. No ticket is filed until it names one.' }], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);
       return { verdict: 'ask', keepOpen: true };
     }
@@ -790,7 +818,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (!made && worn.length) {
     const next = r.tickets.map(t => t.title).filter(Boolean).slice(0, 5).join('; ');
     const who = worn.includes(null) ? 'This outcome has' : `Done-when line${worn.length > 1 ? 's' : ''} ${worn.join(', ')} of this outcome ${worn.length > 1 ? 'have' : 'has'}`;
-    await raise(db, ticket.id, { ...titleBody(`${who} had ${rounds} review rounds and ${worn.length > 1 ? 'are' : 'is'} not met yet. The review wants more work: ${next}. Go on with more rounds, or stop?`, 'Go on with more review rounds, or stop?'),
+    await raise(db, ticket.id, { need: { kind: 'ticket' }, ...titleBody(`${who} had ${rounds} review rounds and ${worn.length > 1 ? 'are' : 'is'} not met yet. The review wants more work: ${next}. Go on with more rounds, or stop?`, 'Go on with more review rounds, or stop?'),
       choices: [{ label: 'Go on', description: 'The wanted work is filed and the review rounds count again from zero.' }, { label: 'Stop', description: 'No more tickets are filed. The review run ends.' }], suggestion: 'Go on', evidence: [`${rounds} review rounds`, `work it wants next: ${next}`], cap: true }, adapters, rules);
     return { verdict: 'ask', capped: rounds, keepOpen: true };
   }
@@ -993,7 +1021,7 @@ async function watchLook(db, run, ticket, judged, now, adapters, rules) {
   const waiting = judged.filter(l => l.state === 'wait'), late = waiting.filter(l => l.due <= now);
   if (late.length) {
     const n = late.map(l => l.line), s = late.length > 1 ? 's' : '';
-    await raise(db, ticket.id, { ...titleBody(`Done-when line${s} ${n.join(', ')} ${late.length > 1 ? 'have' : 'has'} reached ${late.length > 1 ? 'their' : 'its'} date and ${late.length > 1 ? 'are' : 'is'} still not there. Watch 30 more days, or stop watching?`, 'Watch the late Done-when lines 30 more days, or stop watching?'),
+    await raise(db, ticket.id, { need: { kind: 'ticket' }, ...titleBody(`Done-when line${s} ${n.join(', ')} ${late.length > 1 ? 'have' : 'has'} reached ${late.length > 1 ? 'their' : 'its'} date and ${late.length > 1 ? 'are' : 'is'} still not there. Watch 30 more days, or stop watching?`, 'Watch the late Done-when lines 30 more days, or stop watching?'),
       choices: [{ label: WATCH_MORE, description: `The date of line${s} ${n.join(', ')} moves 30 days out. The engine looks again by itself and files no work.` },
         { label: WATCH_STOP, description: `Line${s} ${n.join(', ')} read not met. The next review files work for ${late.length > 1 ? 'them' : 'it'}, or asks you.` }],
       suggestion: WATCH_MORE, evidence: late.map(l => `line ${l.line} "${l.text}": now ${l.value ?? 'no value'}, measured by ${l.method ?? 'no method'}`), watch: n, class: 'owner' }, adapters, rules);
