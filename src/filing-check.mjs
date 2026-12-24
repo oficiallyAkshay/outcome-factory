@@ -230,10 +230,13 @@ const NO_TICKET = /\bno tickets? (?:builds?|serves?|is filed)\b/i;
 
 // The open goals whose lines no open or done ticket serves, each with its lines: [{ goal, lines: [{ line, text }] }]. A goal with
 // an open question (a ruling still out) is left out: it waits on the owner, not on filing. `open` tests a ticket as an open goal.
+// The live proof canary's test outcome (src/proof-canary.mjs liveGoal) is left out: its lines are read by wakes, not served by tickets,
+// and one the canary left open (a run that ended early) raised an alarm for each of its lines every pass.
+const CANARY_GOAL = /^(Parent: )?proof canary \d{4}-\d\d-\d\dT\d\d:\d\d/i;
 export function unservedGoals(db, { open, asked = () => false }) {
   const out = [];
   for (const t of db.tickets?.() ?? []) {
-    if (!open(t) || asked(t.id)) continue;
+    if (!open(t) || asked(t.id) || CANARY_GOAL.test(t.title ?? '')) continue;
     const rows = doneWhenDetail(t.body), lines = db.lines(t.id);
     const missing = unservedLines(lines, db.children(t.id)).map(n => ({ line: n, text: rows[n - 1]?.text ?? '', detail: rows[n - 1]?.detail ?? '' }))
       .filter(l => !NO_TICKET.test(`${l.text} ${l.detail}`)).map(({ line, text }) => ({ line, text }));
