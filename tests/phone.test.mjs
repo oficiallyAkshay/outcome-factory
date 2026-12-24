@@ -1,6 +1,6 @@
 // The phone address: `phone on | off | status` and the three routes, against a fake Tailscale command that keeps its Serve and
 // Funnel entries in a file. A machine with entries of other services keeps each of them as it was.
-import { test } from 'node:test';
+import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,6 +28,11 @@ const HOST = 'box.tailnet.example';
 const OTHER = { TCP: { 443: { HTTPS: true }, 8443: { HTTPS: true } },
   Web: { [`${HOST}:443`]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:3000' } } }, [`${HOST}:8443`]: { Handlers: { '/docs': { Proxy: 'http://127.0.0.1:9000' } } } },
   AllowFunnel: { [`${HOST}:443`]: true } };
+
+// setup() points the engine at a made-up tailscale; the process is put back after each test, as the shared test process requires.
+const was = { state: process.env.OF_FAKE_TS, bin: process.env.OF_TAILSCALE };
+const put = (k, v) => { if (v === undefined) delete process.env[k]; else process.env[k] = v; };
+afterEach(() => { put('OF_FAKE_TS', was.state); put('OF_TAILSCALE', was.bin); });
 
 function setup({ serve = OTHER, backend = 'Running', proxy, port = 7420 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'of-phone-'));
