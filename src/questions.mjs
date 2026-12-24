@@ -235,6 +235,12 @@ async function toTracker(db, ticket, round, { tracker, base = '' }) {
     db.addEntry({ ticket, kind: 'note', round, body: { posted: 'tracker' }, key: `qt:${ticket}:${round}` });
     db.clearAlarm(`question:${ticket}:${round}`);
   } catch (e) {
+    // A request the tracker refuses (an argument error) is final: a retry sends the same request. Mark it settled, raise one alarm, stop.
+    if (refusedRequest(e) && !e?.blocked) {
+      db.addEntry({ ticket, kind: 'note', round, body: { posted: 'refused' }, key: `qt:${ticket}:${round}` });
+      db.alarm({ key: `question:${ticket}:${round}`, ticket, text: `question ${round} is not posted to the tracker: the tracker refused it and it is not sent again: ${String(e?.message ?? e).slice(0, 300)}`, ...raised(e, 'question') });
+      return;
+    }
     const tries = db.alarm({ key: `qf:${ticket}:${round}` });
     if (tries >= PUSH_TRIES || e?.blocked || e?.kind === 'refused')
       db.alarm({ key: `question:${ticket}:${round}`, ticket, text: `question ${round} is not posted to the tracker${e?.blocked || e?.kind === 'refused' ? '' : ` after ${tries} tries`}: ${String(e?.message ?? e).slice(0, 300)}`, ...raised(e, 'question') });
@@ -247,6 +253,8 @@ export async function repost(db, adapters, { base = '', skip = () => false } = {
   for (const ticket of db.openQuestionIds()) {
     if (skip(ticket)) continue;
     const round = db.openQuestion(ticket)?.round;
+    // A ticket that ended (closed or cancelled) owes its question no post: its alarm is out of date.
+    if (round && ['closed', 'cancelled'].includes(db.ticket(ticket)?.intent)) { db.clearAlarm(`question:${ticket}:${round}`); db.clearAlarm(`qf:${ticket}:${round}`); continue; }
     if (round && !db.keyed(`qt:${ticket}:${round}`).length) await toTracker(db, ticket, round, { tracker: adapters.tracker, base });
   }
   for (const owed of db.kvKeys(ANSWER_OWED)) await answerToTracker(db, owed, adapters.tracker);
