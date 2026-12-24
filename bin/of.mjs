@@ -103,6 +103,7 @@ async function standDown({ except = [] } = {}) {
 }
 
 async function boot() {
+  process.env.OF_CONFIG = resolve(o.config); // every command that starts the engine (serve, tick, learn): a proof command run from the home folder (src/proof-code-read.mjs) finds this engine's config
   const cfg0 = loadConfig(o.config);
   mkdirSync(dirname(cfg0.db), { recursive: true });
   try { const b = await bootOne(cfg0); bootWorked(cfg0.db); return b; } catch (e) { bootFailed(cfg0.db, e); throw e; }
@@ -373,7 +374,6 @@ const commands = {
     // Engine faults to PostHog (src/faults.mjs), only with usage sharing on: a hard exit leaves a crash marker, sent at the next start.
     const faults = createFaults({ log: m => console.error(m) });
     const fatal = e => { console.error(`serve failed: ${e?.message ?? e}`); faults.crashed(e); try { bootFailed(loadConfig(o.config).db, e); } catch {} release(); process.exit(1); };
-    process.env.OF_CONFIG = resolve(o.config); // a proof command run from the home folder (src/proof-code-read.mjs) finds this engine's config
     if (o.port) process.env.OF_PORT = String(o.port); // loadConfig reads it: the engine's own links and the job processes see the override
     let b;
     try { b = await boot(); } catch (e) { faults.crashed(e); throw e; }
