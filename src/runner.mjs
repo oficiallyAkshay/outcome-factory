@@ -9,6 +9,7 @@ import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, 
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct } from './choice-rules.mjs';
+import { keepPage, PAGE_BACK, PAGE_BYTES } from './pages.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, commitOnMain, branchFor } from '../adapters/agent/worktree.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
@@ -677,7 +678,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     db.setStep(run, sid, 'waiting', { held: cause, error: why, until: time(at) });
     return { state: 'waiting', step: sid, held: cause, retryAt: at };
   }
-  const { files = [], attachments: kept = [], lost = [], withdrawn, ...q } = e.question;
+  const { files = [], attachments: kept = [], lost = [], withdrawn, page: pageAsked = null, ...q } = e.question;
   const first = step.kind === 'agent' ? choicesHeld() : null;
   if (first && q.choices?.length && q.choices.every(c => first.some(h => labelOf(h) === labelOf(c)))) q.choices = memo.choices = keepHeld(first, q.choices, withdrawnOf({ withdrawn })).list;
   // A report is kept with its title. One that is named and cannot be kept goes back to the agent: a question without it is no review.
@@ -686,6 +687,16 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   if (missing.length && step.kind === 'agent') {
     if (refuse(`ask-report:${at}`, `${lostDocument(missing)} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
     return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's report is not there: ${missing.join(', ')}`), { kind: 'fatal', shape: true }), rules.classes);
+  }
+  // A page is kept with every local file it uses, before the folder goes. One that cannot be kept goes back to the agent once, with the names.
+  let kept_page = null;
+  if (pageAsked?.path && step.kind === 'agent') {
+    const got = keepPage(db, await dirOf() ?? process.cwd(), pageAsked, { limit: rules.pageBytes ?? PAGE_BYTES });
+    if (got.faults) {
+      if (refuse(`ask-page:${at}`, `${PAGE_BACK(got.faults, rules.pageBytes ?? PAGE_BYTES)} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
+      return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's page cannot be kept: ${JSON.stringify(got.faults).slice(0, 400)}`), { kind: 'fatal', shape: true }), rules.classes);
+    }
+    kept_page = got.page;
   }
   const attached = [...kept, ...read.filter(a => !a.lost)];
   // A choice names its picture: an attached file by its name (the page draws it), or a file of the worktree, which is kept.
@@ -783,7 +794,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     return j;
   });
   if (joins) return { state: 'waiting', step: sid, joins };
-  const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments, ...(bk ? { cause: bk } : {}) }, adapters, rules);
+  const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments, ...(kept_page ? { page: kept_page } : {}), ...(bk ? { cause: bk } : {}) }, adapters, rules);
   if (cause) db.kv(causeKey(ticket.id, round), cause);
   db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), ...(bk?.kind === 'browser' ? { browser: bk.key } : {}), until: question(ticket.id, round) });
   return { state: 'waiting', step: sid, asked: round };

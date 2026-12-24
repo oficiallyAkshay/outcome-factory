@@ -189,7 +189,7 @@ export const CASES = [
       await w.later(HOUR);
       expect(w.db.checkIns('G', 1).at(-1)?.unread === true, 'no unread check-in');
       expect(w.filedWork().length === 0, 'the first unread filed a ticket');
-      await w.later(HOUR);
+      await w.later(2 * HOUR); // an unread read waits twice its clock
       expect(w.filedWork().length === 1, 'the repeated reason did not file one ticket');
       return w;
     } },
