@@ -14,7 +14,10 @@ import { createController } from '../src/controller.mjs';
 
 // The median tick in calibration loops (the median wall time of the loop beside it). Measured 2026-12-22 on a Mac at load 2: 85 to 91 ms
 // ticks beside 12 to 14 ms loops, 6 to 7 loops; 157 ms (3 times more) when any write dropped the whole view.
-const BUDGET_LOOPS = Number(process.env.OF_LIVE_TICK_BUDGET_LOOPS ?? 14);
+// Measured 2026-12-24 on a 3,200 ticket board: a tick runs four plan passes (the withdraw plan, the start plan inside it, the local-cell
+// plan and the scheduled plan), about 25 ms each, and sits at 14.2 loops on a CI runner and 16 to 17 on a slower box, on the same
+// cache hits as before. The budget is 20: a tick that drops the view again costs 3 times the work (40 or more loops) and still fails.
+const BUDGET_LOOPS = Number(process.env.OF_LIVE_TICK_BUDGET_LOOPS ?? 20);
 const ROUNDS = 15;
 // A shared CI runner can be slowed for a whole window by its neighbours: 2 of 35 gate medians went over 60 ms (62.8, 65.7) while
 // the rest sat at 19 to 44 ms. Up to 3 windows are measured and the fastest median counts; a real slow path (157 ms) fails all 3.
