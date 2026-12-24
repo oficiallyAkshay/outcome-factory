@@ -392,6 +392,12 @@ export function builtins(adapters, rules = {}) {
         // One pull request of the repository has the turn to be brought up to date: the others wait for it (src/merge-turn.mjs).
         const turn = mergeTurn(db, run, ticket);
         if (!turn.mine) { ctx.said = { pr: n, on: 'turn', ahead: turn.ahead }; ctx.soon = TURN_LOOK_MS; return false; }
+        // A red main merges nothing, so an update would start a macOS job for a pull request that cannot merge. It waits; the repair is no exception.
+        if (!isRepair(ticket)) {
+          await adapters.lookMain?.(hub(ticket, run));
+          const red = redWhy(db, hub(ticket, run).slug);
+          if (red) { ctx.said = { pr: n, on: 'main', why: red }; ctx.soon = TURN_LOOK_MS; return false; }
+        }
         const done = db.alarm({ key: `behind:${run}` });
         if (done > (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) {
           const text = `pull request ${n} keeps falling behind its base: other merges keep moving it, and it is brought up to date each time`;
