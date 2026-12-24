@@ -102,6 +102,7 @@ test('a check the public scan refused sends the build to make one clean commit, 
   const b2 = board();
   await drive(b2.db, b2.run, e2);
   assert.doesNotMatch(plain[1], /one commit of the same tree/);
+  assert.match(plain[1], /together with the newest main.*merge origin\/main into this branch/s, 'CI tests the branch merged with main, so the round starts from that tree');
   assert.equal(b2.db.entries('S-1', 'instruction').find(x => x.key.startsWith('redo:')).body.rewrites, undefined);
 });
 
