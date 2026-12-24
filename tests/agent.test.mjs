@@ -293,7 +293,7 @@ test('a worktree the agent moved to another branch stops the run, and with no wo
   const { repo } = gitRepo();
   const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
   const moved = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => { execFileSync('git', ['-C', o.cwd, 'checkout', '-q', '-b', 'production']); return sample; } });
-  await assert.rejects(moved.run({ run: 'T-9#1-1', index: 'i.md', ticket: { id: 'T-9', title: 'Do it' }, outputs: {} }), e => /not its own branch of\/T-9/.test(e.message) && e.kind === 'fatal');
+  await assert.rejects(moved.run({ run: 'T-9#1-1', index: 'i.md', ticket: { id: 'T-9', title: 'Do it' }, outputs: {} }), e => /not its own branch of\/T-9/.test(e.message) && e.kind === 'fatal' && e.faultCause === 'worktree-branch');
   // No worktree: the agent's RESULT names a branch; only the engine's own name for the ticket is kept.
   const named = branch => sample.replaceAll('of/T-1', branch);
   const plain = branch => cliAgent({ run: async () => named(branch) }).run({ run: 'r', index: 'i.md', ticket: { id: 'T-9' }, outputs: {} });

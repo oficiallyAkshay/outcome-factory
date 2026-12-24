@@ -87,6 +87,23 @@ test('a ticket the engine stopped for order starts again only when a holder ends
   assert.equal(db.runsOf('T')[1].allowed, 'c');
 });
 
+test('a ticket stopped for order is not held by runs that no longer hold a slot', async () => {
+  // Replay of a refused start: the stop named runs that held the slots; some now only wait, so the plan has a free slot and nothing it named holds one.
+  const { db, ctl } = factory({ slots: 3 });
+  put(db, 'H1'); put(db, 'H2'); put(db, 'T');
+  await ctl.tick();
+  const runs = db.runsIn('running');
+  const t = runs.find(r => r.ticket === 'T');
+  const holders = runs.filter(r => r.ticket !== 'T');
+  assert.equal(holders.length, 2);
+  withdraw(db, t, 'order', holders.map(r => r.id), { slots: 3, rank: 0, priority: 0 });
+  db.moveRun(holders[1].id, ['running'], 'waiting');
+  await ctl.tick(); await ctl.tick();
+  assert.equal(db.runsOf('T').length, 2, 'it starts once: a run that waits holds no slot');
+  assert.equal(db.runsOf('T')[1].allowed, 'c');
+  assert.equal(alarms(db).length, 0, 'and nothing is reported');
+});
+
 test('each cleared cause lets the ticket start', async () => {
   // A run that ends by a restart, a crash, a time limit, an unreachable machine, a retry or a new release is no withdrawal: it clears at once.
   for (const state of ['failed', 'cancelled', 'superseded']) {

@@ -56,7 +56,7 @@ test('a remote main that cannot be read stops the push', async () => {
   git(w.clone, 'checkout', '-q', '-B', 'of/OSS-3', 'origin/main'); w.commit(w.clone, 'g', 'work');
   git(w.clone, 'remote', 'set-url', 'origin', join(w.root, 'missing.git'));
   await assert.rejects(hub(w).push({ branch: 'of/OSS-3' }));
-  await assert.rejects(checkRoots(gitIn(w.clone), { branch: 'of/OSS-3', commit: 'HEAD', main: 'refs/remotes/origin/nothing' }), e => e.kind === 'refused' && /cannot be read/.test(e.message));
+  await assert.rejects(checkRoots(gitIn(w.clone), { branch: 'of/OSS-3', commit: 'HEAD', main: 'refs/remotes/origin/nothing' }), e => e.kind === 'refused' && e.faultCause === 'remote-main-unread' && /cannot be read/.test(e.message));
 });
 
 test('the clone moves its old branches out of refs/heads and refs/remotes, and keeps the new ones', async () => {
