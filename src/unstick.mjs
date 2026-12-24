@@ -183,7 +183,7 @@ function repoRule(db, L, B, idx, adapters, rules, todo) {
 function unknownRepoRule(db, all, repos, info) {
   const bad = new Set();
   for (const t of all) {
-    if (t.job || !t.repo || repos.includes(t.repo) || isGate(t) || !open(t) || repoLabels(t).length !== 1) continue;
+    if (!t.repo || repos.includes(t.repo) || isGate(t) || !open(t) || repoLabels(t).length !== 1) continue;
     // A ticket the engine filed itself gets the repository its name stands for (a GitHub name), else its parent's.
     const right = (t.roles ?? []).includes(ENGINE_ROLE) ? knownRepo(t.repo, repos, info, db.ticket(t.parent)?.repo) : null;
     if (right) {
