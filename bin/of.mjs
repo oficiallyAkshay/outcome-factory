@@ -80,6 +80,7 @@ import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/cl
 import { noteRunnerFile } from '../src/caller.mjs';
 import * as phone from '../src/phone.mjs';
 import { createAlerts } from '../src/push.mjs';
+import { messagesCount } from '../src/owner-alerts.mjs';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -723,13 +724,13 @@ const commands = {
   // `proof scenarios`: every proof case on a scratch engine (src/proof-scenarios.mjs), one line each, then yes or no (exit 1 on no).
   // One number: the repositories whose CI_RUNNER variable was not read back lately (docs/reference/alarms.md). Read only.
   async alarms([sub, what]) {
-    if (sub !== 'check' || !['runner', 'unacted', 'retries'].includes(what)) return console.log('usage: alarms check runner|unacted|retries');
+    if (sub !== 'check' || !['runner', 'unacted', 'retries', 'messages'].includes(what)) return console.log('usage: alarms check runner|unacted|retries|messages');
     let n;
     try {
       const cfg = loadConfig(o.config);
       if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
       const db = open(cfg.db);
-      try { n = what === 'retries' ? retriesCount(db, { paused: !!cfg.paused }) : what === 'unacted' ? unactedCount(db) : unreadRunnerCount(db, cfg.adapters?.repos); } finally { db.close(); }
+      try { n = what === 'retries' ? retriesCount(db, { paused: !!cfg.paused }) : what === 'unacted' ? unactedCount(db) : what === 'messages' ? messagesCount(db) : unreadRunnerCount(db, cfg.adapters?.repos); } finally { db.close(); }
     } catch (e) { console.error(`alarms check ${what}: ${e.message}`); process.exitCode = 1; return; }
     console.log(n);
   },
