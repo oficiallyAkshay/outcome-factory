@@ -197,6 +197,9 @@ export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System',
 
     const merged = await github.mergedAt(child);
     const ran = Math.max(0, ...((await api('GET', `/api/tickets/${child}`)).runs ?? []).filter(r => r.state === 'done').map(r => r.ended)) || null;
+    // A build ticket that has not ended a run and merged its pull request yet (it waits behind other work) gave the checks no event to
+    // time: that is a canary not finished, not a failed wake. It is tried again later (see canaryAfterUpdate).
+    if (!merged || !ran) return [{ name: 'build ticket finished', ok: false, skipped: true, pending: true, readings: 0, seconds: null }];
     const results = [], at = c => c.got ?? c.made;
     // One reading for the event: a later reading of a line that is still unmet (its own clock, a check again after a fix) is no second reading of it.
     const one = async (name, k, since) => {
@@ -263,6 +266,7 @@ export async function canaryAfterUpdate(db, { repo, stream = 'OF-System' }, vers
   try {
     results = await run(repo, { api, repoName, stream, log, restart: false });
     const bad = results.filter(r => !r.ok && !r.skipped);
+    if (results.some(r => r.pending)) threw = true; // the build had not finished: tried again, up to 3 times, with no alarm
     if (bad.length) text = `The proof canary failed after the update to ${version}: ${bad.map(r => `${r.name} (${r.readings ?? 0} reading${r.readings === 1 ? '' : 's'}${r.seconds == null ? '' : `, ${r.seconds} s`})`).join(', ')}.`;
   } catch (e) { text = `The proof canary did not run after the update to ${version}: ${String(e.message ?? e).slice(0, 200)}`; threw = true; }
   if (!threw || tries >= 3) settle();
