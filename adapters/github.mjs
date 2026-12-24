@@ -390,21 +390,21 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
   // Whether `head` is exactly GitHub's update of `ours`: a merge of ours (first parent) with a commit the base already holds,
   // whose tree is what git's own merge of the two gives. A branch that fell behind more than once has one such merge on top
   // of the other: each one down to ours must be that. Anything else (a commit pushed on top, a changed merge) is not.
-  const updatedFrom = async (ours, head, base = baseName) => {
+  // `lowest` answers the commit the walk ends on when a step is no clean update of the one below it (null: not a pure chain).
+  const updatedFrom = async (ours, head, base = baseName, lowest = false) => {
     const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
     try {
       const b = bare(base ?? 'HEAD', cfgRemote);
       await git('fetch', '--quiet', cfgRemote, head, `+${b === 'HEAD' ? 'HEAD' : `refs/heads/${b}`}:refs/remotes/${cfgRemote}/${b}`);
       for (let at = head; at !== ours;) {
         const parents = String(await git('rev-parse', `${at}^@`)).trim().split(/\s+/);
-        if (parents.length !== 2) return false;
-        await git('merge-base', '--is-ancestor', parents[1], `refs/remotes/${cfgRemote}/${b}`);
-        const tree = String(await git('merge-tree', '--write-tree', parents[0], parents[1])).trim().split('\n')[0];
-        if (!tree || tree !== String(await git('rev-parse', `${at}^{tree}`)).trim()) return false;
+        const step = parents.length === 2 && await git('merge-base', '--is-ancestor', parents[1], `refs/remotes/${cfgRemote}/${b}`).then(() => true, () => false);
+        const tree = step && String(await git('merge-tree', '--write-tree', parents[0], parents[1])).trim().split('\n')[0];
+        if (!step || !tree || tree !== String(await git('rev-parse', `${at}^{tree}`)).trim()) return lowest ? at : false;
         at = parents[0];
       }
-      return true;
-    } catch { return false; }
+      return lowest ? ours : true;
+    } catch { return lowest ? null : false; }
   };
   // A pull request brought up to date by a rebase (updateBranch where only rebase merges are allowed) has GitHub's replay of our
   // commits on the base as its head: the same changes as ours, in a straight line on a base commit, with no merge commit.
@@ -418,6 +418,12 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       const mine = (await lines(onto, ours)).filter(l => l.startsWith('+')), theirs = await lines(ours, head, onto);
       return !!theirs.length && theirs.length === mine.length && theirs.every(l => l.startsWith('-'));
     } catch { return false; }
+  };
+  // A branch rebased by one update and brought up to date by a merge after it (or the other way round, when the allowed methods changed
+  // between two looks): clean merge updates on top, then a replay of our commits below them.
+  const updatedAfterRebase = async (ours, head, base = baseName) => {
+    const low = await updatedFrom(ours, head, base, true);
+    return !!low && low !== head && low !== ours && await rebasedFrom(ours, low, base);
   };
   let methods;
   // The merge methods are read with the login: GitHub shows them only to a token that may push.
@@ -832,7 +838,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (p?.changedFiles === 0) refuse('it changes no files');
       let ours = String(await run('git', ['rev-parse', '--verify', `refs/heads/${p?.headRefName}`], cwd ? { cwd } : undefined).catch(() => '')).trim();
       // A pull request brought up to date (updateBranch) has GitHub's merge of the base as its head: that head is ours too.
-      if (ours && p?.headRefOid && ours !== p.headRefOid && (await updatedFrom(ours, p.headRefOid, p.baseRefName) || await rebasedFrom(ours, p.headRefOid, p.baseRefName))) ours = p.headRefOid;
+      if (ours && p?.headRefOid && ours !== p.headRefOid && (await updatedFrom(ours, p.headRefOid, p.baseRefName) || await rebasedFrom(ours, p.headRefOid, p.baseRefName) || await updatedAfterRebase(ours, p.headRefOid, p.baseRefName))) ours = p.headRefOid;
       if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`);
       // Held while the required check's newest run on the base branch failed: a merge would land on a red main.
       const names = await requiredChecks(p?.baseRefName);
