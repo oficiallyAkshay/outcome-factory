@@ -34,10 +34,10 @@ const KNOWN = [['runs', 'state', 'run state', `${OPEN},${ENDED}`], ['steps', 'st
 const ABORT = (name, on, table, when, text) =>
   `CREATE TRIGGER ${name} BEFORE ${on} ON ${table} ${when ? `WHEN ${when} ` : ''}BEGIN SELECT RAISE(ABORT, '${text}'); END;`;
 const RUN_ENDED = `EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN (${ENDED}))`, STEP_OPEN = 'a step is written only while its run is open';
-// A repeat of an alarm with the same cause and text changes only count, last and until: that is no change, so the row keeps its number.
-const ALARM_REPEAT = `AND (NEW.text IS NOT OLD.text OR NEW.text = '' OR NEW.cause IS NOT OLD.cause OR NEW.class IS NOT OLD.class OR NEW.first IS NOT OLD.first
-      OR NEW.ticket IS NOT OLD.ticket OR (NEW.count > 0) IS NOT (OLD.count > 0) OR NEW.acted IS NOT OLD.acted OR NEW.action IS NOT OLD.action
-      OR NEW.acted_at IS NOT OLD.acted_at OR NEW.recovered_at IS NOT OLD.recovered_at)`;
+// A repeat of an alarm (same text, same episode, count one higher) changes only count, last and until: that is no change, so the row keeps
+// its number. It reads base columns only, so the late alarm columns can be added or dropped with the trigger in place; db.alarm itself
+// writes a repeat only when the cause and text match, and every other write (a new cause, an acted mark, a clear) fails this test.
+const ALARM_REPEAT = `AND NOT (OLD.count > 0 AND NEW.count = OLD.count + 1 AND NEW.text = OLD.text AND NEW.text <> '' AND NEW.first IS OLD.first AND NEW.ticket IS OLD.ticket)`;
 const changeTriggers = t => [['INSERT', ''], ['UPDATE', `WHEN NEW.change IS OLD.change${t === 'alarms' ? ` ${ALARM_REPEAT}` : ''}${t !== 'runs' ? '' : ` AND NOT (NEW.claim_until IS NOT OLD.claim_until
       AND NEW.state IS OLD.state AND NEW.owner IS OLD.owner AND NEW.epoch IS OLD.epoch AND NEW.ended IS OLD.ended)`}`]].map(([on, when]) =>
     `CREATE TRIGGER ${t}_change_${on.toLowerCase()} AFTER ${on} ON ${t} ${when} BEGIN
@@ -144,7 +144,7 @@ function addExtras(db) {
   }
   // A database from before the change keeps the old change trigger of the alarms table: swap it for the one that lets a repeat pass quietly.
   const trig = db.prepare(`SELECT sql FROM sqlite_master WHERE type='trigger' AND name='alarms_change_update'`).get();
-  if (trig && !trig.sql.includes('NEW.cause')) {
+  if (trig && !trig.sql.includes('OLD.count + 1')) {
     db.exec('DROP TRIGGER alarms_change_update');
     db.exec(changeTriggers('alarms')[1]);
   }
