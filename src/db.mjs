@@ -1410,7 +1410,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     heat: () => JSON.parse(api.meta('heat') ?? 'null'),
     setHeat(h) { const v = h ? JSON.stringify(h) : null; if (v !== api.meta('heat')) { api.meta('heat', v); changed('gate'); } },
     pr: run => Number(api.meta(`pr:${run}`)) || null,
-    setPr: (run, n) => api.meta(`pr:${run}`, n),
+    setPr(run, n) { api.meta(`pr:${run}`, n); if (n != null && api.meta(`prat:${run}`) == null) api.meta(`prat:${run}`, now()); },
+    // When the run opened its pull request (ms): the time it was stored, for a number stored before this was kept, the run's start.
+    prOpened: run => (Number(api.meta(`prat:${run}`)) || api.run(run)?.started) ?? null,
     bumpChange() {
       st(`UPDATE meta SET value=value+1 WHERE key='change'`).run();
       return Number(st(`SELECT value FROM meta WHERE key='change'`).get().value);
