@@ -1,0 +1,76 @@
+// The one pass over the old proofs (src/proof-convert.mjs): code reads each counted typed proof once, rewrites a selector that differs
+// from the last agent reading, records a reason where code cannot read, and writes the measure of a judged proof that stays.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { ENGINE_MACHINE } from '../src/proof-typed.mjs';
+import { judgedNumbers } from '../src/proof-check.mjs';
+import { convertOldProofs, chooseSelector, candidates, judgedMeasure } from '../src/proof-convert.mjs';
+
+const trig = { type: 'clock', every: 5, unit: 'minutes' };
+const num = { comparison: '>=', number: 0, unit: 'count' };
+const gh = (select = 'count:') => ({ target: num, window: null, trigger: trig, source: { type: 'github-query', repo: 'acme/widgets', query: 'releases', select }, readOn: 'anywhere' });
+const cmd = { target: num, window: null, trigger: trig, source: { type: 'command', command: 'echo 2', read: 'the number' }, readOn: ENGINE_MACHINE };
+const judged = { target: 'yes', window: null, trigger: trig, source: { type: 'judged-text', text: 'the page', question: 'Is it fine?' }, readOn: 'anywhere' };
+
+function board(proofs) {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: `## Done when\n${proofs.map((_, i) => `- Line ${i + 1}`).join('\n')}` });
+  proofs.forEach((p, i) => db.setTypedProof('G', i + 1, p));
+  return db;
+}
+const ctx = body => ({ gh: async () => body, slug: r => r, machine: ENGINE_MACHINE });
+const shell = out => async () => out;
+
+test('a code reading that equals the agent reading is stored, and the line no longer counts', async () => {
+  const db = board([gh()]);
+  db.addCheckIns('G', 1, [{ value: 3, made: 1000, saw: 'three' }]);
+  const r = await convertOldProofs(db, { apply: true, ctx: ctx('[1,2,3]') });
+  assert.equal(r.stored, 1);
+  assert.equal(judgedNumbers(db).total, 0);
+});
+
+test('a dry run writes nothing', async () => {
+  const db = board([gh()]);
+  db.addCheckIns('G', 1, [{ value: 3, made: 1000, saw: 'three' }]);
+  const r = await convertOldProofs(db, { ctx: ctx('[1,2,3]') });
+  assert.equal(r.stored, 1);
+  assert.equal(judgedNumbers(db).total, 1);
+});
+
+test('a selector that differs from the agent reading is rewritten to the one that gives it', async () => {
+  const db = board([gh('count:')]);
+  db.addCheckIns('G', 1, [{ value: 2, made: 1000, saw: 'the open ones: 2' }]);
+  const r = await convertOldProofs(db, { apply: true, ctx: ctx('{"total_count":2,"items":[1,2,3]}') });
+  assert.equal(r.rewritten, 1);
+  assert.match(db.lines('G')[0].proof.source.select, /^(field:total_count|count:items)$/);
+  assert.equal(judgedNumbers(db).total, 0);
+});
+
+test('where code cannot read, or no selector gives the agent number, the line reason names the source type or the selector', async () => {
+  const db = board([gh(), gh(), cmd]);
+  for (const n of [1, 2, 3]) db.addCheckIns('G', n, [{ value: 7, made: 1000, saw: 'seven' }]);
+  const bad = { ...ctx('[1]'), gh: async () => { throw new Error('gh exited 1'); } };
+  let r = await convertOldProofs(db, { apply: true, ctx: bad, sync: async () => null, run: shell('1\n') });
+  assert.equal(r.reasoned, 3);
+  assert.equal(judgedNumbers(db).total, 0, 'each reason is an exception');
+  const same = await convertOldProofs(board([gh()]), { ctx: ctx('[1]') });
+  assert.equal(same.stored, 1);
+  assert.match(r.lines[2].what, /command/);
+});
+
+test('a judged proof that stays gets a measure from its line', async () => {
+  const db = board([judged]);
+  const r = await convertOldProofs(db, { apply: true });
+  assert.equal(r.measured, 1);
+  assert.equal(db.lines('G')[0].proof.measure, 'line 1');
+  assert.equal(judgedNumbers(db).total, 0);
+});
+
+test('selector candidates', () => {
+  assert.equal(chooseSelector('{"a":{"b":4},"list":[1,2]}', 2), 'count:list');
+  assert.equal(chooseSelector('{"runs":[{"conclusion":"success"}]}', 1, { was: 'field:runs.0.conclusion=success' }), 'field:runs.0.conclusion=success');
+  assert.equal(chooseSelector('not json', 1), null);
+  assert.ok(candidates('[1,2]').some(c => c.select === 'count:' && c.value === 2));
+  assert.equal(judgedMeasure('The clock canary is read [x-y]'), 'the clock canary is read');
+});
