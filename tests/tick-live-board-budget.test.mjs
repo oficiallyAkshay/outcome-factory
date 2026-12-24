@@ -19,6 +19,10 @@ const ROUNDS = 15;
 // A shared CI runner can be slowed for a whole window by its neighbours: 2 of 35 gate medians went over 60 ms (62.8, 65.7) while
 // the rest sat at 19 to 44 ms. Up to 3 windows are measured and the fastest median counts; a real slow path (157 ms) fails all 3.
 const WINDOWS = 3;
+// The fixed loop is quick and its time depends on how warm the machine's code cache is: on a CI runner it ran in 3.7 ms where it runs 8 to
+// 14 ms elsewhere, so a tick of 56 ms read as 15.4 loops, over the bar of 14. A loop faster than the ones that set the bar earns no
+// tighter bar: the loop counts as at least CALIB_MIN_MS long. A tick that drops the view (157 ms) still reads about 20 loops.
+const CALIB_MIN_MS = 8;
 
 // 160 outcomes with 19 tickets under each: 3,200 tickets. 40 runs are open: 20 running, 20 waiting a day. 600 tickets have an open
 // question. The engine and the job each hold their own connection to one database file, as on the live Mac.
@@ -81,7 +85,7 @@ test(`one engine tick on 3,200 tickets, 600 open questions and 40 open runs, wit
         await ctl.tick();
         times.push(performance.now() - s);
       }
-      medians.push(median(times) / median(beside)); loops.push(median(beside));
+      medians.push(median(times) / Math.max(median(beside), CALIB_MIN_MS)); loops.push(median(beside));
     }
     const units = Math.min(...medians);
     console.log(`live-size tick median ${units.toFixed(2)} calibration loops over ${ROUNDS} ticks (windows ${medians.map(m => m.toFixed(2)).join(', ')}; loop ${median(loops).toFixed(2)} ms; budget ${BUDGET_LOOPS} loops)`);
