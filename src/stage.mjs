@@ -11,6 +11,11 @@ export const faultOf = error => String(error ?? '').toLowerCase().replace(/\b[a-
 // stores none, and the stops count reads it (docs/reference/stops.md). The last row is the hold codes holdReason (src/router.mjs) returns.
 export const CAUSES = ['heat', 'order', 'pause', 'restart', 'person', 'ended', 'renumbered', 'sign', 'blocker', 'outcome', 'waits', 'moved', 'fix', 'parked', 'settled',
   'stage', 'tracker', 'intent', 'gate', 'tworepos', 'unknownrepo', 'nojob', 'norepo', 'unfiled', 'kids', 'billing', 'question', 'fixes', 'watch', 'age'];
+// A withdrawn run that is a deliberate hand-off, not the engine stopping and starting work again: the agent ended behind blockers or in
+// another repository, a fix ticket took over, a person or a pause stopped it, or the run was renumbered or settled. The withdrawn alarm
+// counts the other withdrawals only (heat, order, sign, holds).
+export const HAND_OFFS = ['pause', 'waits', 'moved', 'fix', 'person', 'renumbered', 'settled', 'ended', 'parked', 'restart'];
+export const churned = runs => runs.filter(r => r.end_reason === 'withdrawn' && !HAND_OFFS.includes(r.withdrawn_by));
 // The causes a caller of POST /api/runs/:id/cancel may name.
 export const CANCEL_CAUSES = ['pause', 'restart', 'order', 'heat'];
 export const OPEN_RUN = ['running', 'interrupted', 'cancelling', 'waiting'];
