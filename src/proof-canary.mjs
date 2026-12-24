@@ -66,7 +66,7 @@ export function canaryRepo(repo, { run = (c, a, o) => outboundRun({ call: 'canar
 // The CI proof is a ci-check, so a finished check wakes it (src/proof-schedule.mjs); code reads it by its selector, never a session.
 // A judged canary proof names evidence that is new on every read, so its fingerprint changes and the wake under test reads it (src/proof-print.mjs).
 const FRESH = [{ type: 'command', command: 'od -An -N8 -tx1 /dev/urandom', read: 'a new value on every read', select: 'number' }];
-const ciSource = (repo, branch) => ({ type: 'ci-check', repo, workflow: 'canary', branch, select: 'field:workflow_runs.0.conclusion=success' });
+const ciSource = (repo, branch) => ({ type: 'ci-check', repo, workflow: 'canary.yml', branch, select: 'field:workflow_runs.0.conclusion=success' });
 
 export async function runCanary(repo, { github = canaryRepo(repo), poll = githubPoll, every = EVERY_MS, limit = LIMIT_MS, patience = 6, log = () => {}, sleep = pause } = {}) {
   const base = await github.ready();
@@ -154,7 +154,8 @@ export function liveGoal(repo, repoName, stream, base, stamp) {
   const names = [...WAKES.map(([k]) => k), 'off'];
   const source = { type: 'judged-text', text: `releases of ${repo}`, question: 'How many releases are published?', evidence: FRESH };
   const proofOf = trigger => ({ target: trigger.event === 'ci-finished' ? { comparison: '>=', number: 0, unit: 'count' } : 'yes', window: null, trigger,
-    source: trigger.event === 'ci-finished' ? ciSource(repo, base) : source, readOn: trigger.event === 'ci-finished' ? 'anywhere' : ENGINE_MACHINE });
+    source: trigger.event === 'ci-finished' ? ciSource(repo, base) : source, readOn: trigger.event === 'ci-finished' ? 'anywhere' : ENGINE_MACHINE,
+    ...(trigger.event === 'ci-finished' ? {} : { measure: 'the test repository has a published release, read from the releases page and the fresh evidence' }) });
   const lineOf = k => names.indexOf(k) + 1;
   const goal = { key: `canary:${stamp}`, repo: repoName, stream,
     text: `Parent: proof canary ${new Date(stamp).toISOString().slice(0, 16)}\n\n## Done when\n${names.map(k => `- The ${k} canary is read [${k}]`).join('\n')}`,

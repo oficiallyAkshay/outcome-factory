@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
-import { github, rateGuard, failedLogTail, MAX_LOG } from '../adapters/github.mjs';
+import { github, rateGuard, failedLogTail, failedTestsIn, MAX_LOG } from '../adapters/github.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
 // Live shape: the failed-jobs log of a pull request whose coverage check failed on changed lines no test runs
@@ -83,6 +83,27 @@ test('a failed check starts a fix round with the failing log in the agent prompt
   assert.match(prompts[1], /The pull request's checks failed/);
   assert.equal(db.entries('S-1', 'question').length, 0, 'no question');
   assert.equal(db.openQuestion('S-1'), null);
+});
+
+test('a check the public scan refused sends the build to make one clean commit, since a commit on top never clears it', async () => {
+  const { db, run } = board();
+  const prompts = [];
+  let checked = 0;
+  const scan = () => Object.assign(red(), { failedLog: 'pack\nspillproof ci: refused: hostname x10' });
+  const engine = { runbooks: { build }, rules, waits: { merged: () => { if (++checked === 1) throw scan(); return true; } },
+    adapters: { tracker: local({ db }), agent: { run: async ({ instructions }) => { prompts.push(instructions.join('\n')); return { status: 'done', result: 'ok' }; } } } };
+  await drive(db, run, engine);
+  assert.match(prompts[1], /make the branch one commit of the same tree/);
+  assert.match(prompts[1], /git push --force-with-lease/);
+  // The squash needs a force push, which a job on another machine refuses: the round stays here, so the build never joins the old head back.
+  assert.equal(db.entries('S-1', 'instruction').find(x => x.key.startsWith('redo:')).body.rewrites, true);
+  const plain = [];
+  const e2 = { ...engine, waits: { merged: (() => { let n = 0; return () => { if (++n === 1) throw red(); return true; }; })() }, adapters: { ...engine.adapters, agent: { run: async ({ instructions }) => { plain.push(instructions.join('\n')); return { status: 'done', result: 'ok' }; } } } };
+  const b2 = board();
+  await drive(b2.db, b2.run, e2);
+  assert.doesNotMatch(plain[1], /one commit of the same tree/);
+  assert.match(plain[1], /together with the newest main.*merge origin\/main into this branch/s, 'CI tests the branch merged with main, so the round starts from that tree');
+  assert.equal(b2.db.entries('S-1', 'instruction').find(x => x.key.startsWith('redo:')).body.rewrites, undefined);
 });
 
 test('after the fix rounds run out, the diagnosis files a fix and the ticket waits on it: no "Try again or drop it" question', async () => {
@@ -486,6 +507,15 @@ test('a gate that fails once on a head no fix round touched passes on the rerun:
   assert.equal(db.tickets().filter(t => /^Fix the engine fault/.test(t.title)).length, 0, 'no fix ticket');
 });
 
+// The pack check says what kind it refused and how often, never which line: the round is told how to find the lines (a repeating alarm).
+test('a pack refusal with a count and no line gets a hint to find the lines', () => {
+  const log = 'pack\tRun\t2026-12-24T02:34:40.7162969Z spillproof ci: refused: hostname x10\npack\tRun\t2026-12-24T02:34:40.7205377Z ##[error]Process completed with exit code 1.';
+  const out = failedLogTail(log);
+  assert.match(out, /refused: hostname x10/);
+  assert.match(out, /git diff origin\/main\.\.\.HEAD/);
+  assert.doesNotMatch(failedLogTail('pack\tRun\tplain failure'), /git diff origin/);
+});
+
 // Replay of a live run (pull request 868): two fix rounds cured two real failures, then the third head failed on one timing-sensitive
 // test of another change and passed when its failed jobs ran again. The rounds were spent, so the engine filed a fault. It now runs the
 // failed jobs again once on the head the last round made, so the run ends with no fault, no fix ticket and no question.
@@ -509,4 +539,10 @@ test('a gate that fails on the head of the last fix round passes on the rerun: n
   assert.equal(reruns, 2, 'one rerun of the untouched head and one of the last round\'s head');
   assert.equal(db.entries('S-1', 'question').length, 0, 'no question');
   assert.equal(db.tickets().filter(t => /^Fix the engine fault/.test(t.title)).length, 0, 'no fix ticket');
+});
+
+test('a linter summary line in a failed log is no failed test, so the fix round is not told to run a test that does not exist', () => {
+  const log = ['lint\tRun\tx eslint...Failed', 'lint\tRun\t✖ 1 problem (1 error, 0 warnings)', 'lint\tRun\t  1 error and 0 warnings potentially fixable with the `--fix` option.', 'lint\tRun\t✖ 3 problems (3 errors, 0 warnings)'].join('\n');
+  assert.deepEqual(failedTestsIn(log), []);
+  assert.deepEqual(failedTestsIn('✖ real test name (1.2ms)').map(t => t.name), ['real test name']);
 });

@@ -203,6 +203,9 @@ const REQUIRED_KEPT_MS = 86_400_000;
 const PASSED_RUN = new Set(['success', 'neutral', 'skipped']);
 // How long a workflow's missing run is waited for after the head was first seen (a path filter starts none).
 const MISSING_RUN_MS = 3 * 60_000;
+// When each head was first seen, for the whole process: the engine builds a new adapter for each look (githubFor), so a map held
+// by one adapter would start the 3 minutes again at every look and a path-filtered workflow would hold the merge for ever.
+const firstSeen = new Map();
 
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
@@ -381,8 +384,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (/\bpull_request/.test(String(await git('show', `${sha}:${f}`)))) found.push(f);
     return found;
   };
-  // When this adapter first looked at each head: a workflow whose run is still missing 3 minutes later is taken as left out by its path filter.
-  const firstSeen = new Map();
+  // firstSeen (above): a workflow whose run is still missing 3 minutes after the head was first seen is taken as left out by its path filter.
   // The workflow runs of a head, newest of each workflow file: null when they cannot be read (then only the checks speak).
   const runsOf = async sha => {
     const list = (await spentAsNone(() => json('api', `${api}/actions/runs?head_sha=${sha}&per_page=100`)))?.workflow_runs;
@@ -651,6 +653,29 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     },
     async findPr(branch) {
       return (await json('pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url,body', '--limit', '1'))?.[0] ?? null;
+    },
+    // What GitHub shows this repository got since a time (ms): new pull requests, issues, comments and releases, by whoever made them.
+    // Each is { type, id, at, mark }; mark names what made it when it carries the factory's mark (a pull request on a factory branch,
+    // a text with the factory's hidden mark), else '' (a person's write in a browser). Four small listings, newest first.
+    async recentWrites(since, { prefix = 'of/' } = {}) {
+      const iso = new Date(since).toISOString(), at = x => Date.parse(x), page = p => `${api}/${p}${p.includes('?') ? '&' : '?'}per_page=100`;
+      const hidden = t => /<!-- outcome-factory:[^>]*-->/.test(t ?? '');
+      const list = async p => (await json('api', page(p))) ?? [];
+      const out = [];
+      for (const p of await list('pulls?state=all&sort=created&direction=desc')) {
+        if (at(p.created_at) < since) break;
+        const head = p.head?.ref ?? '';
+        out.push({ type: 'pr', id: p.number, at: at(p.created_at), mark: head.startsWith(prefix) || head.startsWith('review/') ? `branch ${head}` : '' });
+      }
+      for (const i of await list('issues?state=all&sort=created&direction=desc')) {
+        if (at(i.created_at) < since) break;
+        if (!i.pull_request) out.push({ type: 'issue', id: i.number, at: at(i.created_at), mark: hidden(i.body) ? 'a factory-marked issue' : '' });
+      }
+      for (const c of await list(`issues/comments?since=${iso}&sort=created&direction=desc`)) {
+        if (at(c.created_at) >= since) out.push({ type: 'comment', id: c.id, at: at(c.created_at), mark: hidden(c.body) ? 'a factory-marked comment' : '' });
+      }
+      for (const r of await list('releases')) if (at(r.created_at) >= since) out.push({ type: 'release', id: r.id, at: at(r.created_at), mark: '' });
+      return out;
     },
     async openPrs(prefix) {
       return ((await json('pr', 'list', '--state', 'open', '--json', 'number,headRefName', '--limit', '1000')) ?? [])
@@ -959,7 +984,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const unreported = names.some(n => !rollup.some(c => (c.name ?? c.context) === n));
       let waiting = rollup.some(c => classify(c) === 'pending');
       const expected = await prWorkflows(ours);
-      if (!firstSeen.has(ours)) firstSeen.set(ours, Date.now());
+      if (firstSeen.size > 500) firstSeen.clear();
+      const seenKey = `${repo}@${ours}`;
+      if (!firstSeen.has(seenKey)) firstSeen.set(seenKey, Date.now());
       let missing = false, runRed = false;
       if (expected.length) {
         const runs = await runsOf(ours);
@@ -968,7 +995,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
             if (String(r.status).toLowerCase() !== 'completed') waiting = true;
             else if (!PASSED_RUN.has(String(r.conclusion).toLowerCase()) && String(r.conclusion).toLowerCase() !== 'cancelled') runRed = true;
           }
-          missing = expected.some(f => !runs.has(f)) && Date.now() - firstSeen.get(ours) < MISSING_RUN_MS;
+          // The head's own first run is the clock when there is one: the engine restarts after each of its merges and a map held in memory
+          // starts the 3 minutes again, so a path-filtered workflow would hold a merge for ever on a restart that came every few minutes.
+          const started = Math.min(...[...runs.values()].map(r => Date.parse(r.created_at)).filter(Number.isFinite), firstSeen.get(seenKey));
+          missing = expected.some(f => !runs.has(f)) && Date.now() - started < MISSING_RUN_MS;
         } else missing = state === 'none';
       }
       if (waiting || missing || runRed || unreported || (state === 'none' ? names.length > 0 : state !== 'pass'))
@@ -1097,6 +1127,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const c = await json('api', `${api}/compare/${from}...${to}`);
       if (c?.status !== 'ahead') return [to];
       const stray = [];
+      // The merged pull requests read once, newest first: a merge commit is named in its pull request the moment it merges, while
+      // the commit's own pull request list, and a message that names the number (a rebase merge keeps the commit's own message), may not say so.
+      let closed;
+      const mergedAs = async sha => (closed ??= (await json('api', `${api}/pulls?state=closed&sort=updated&direction=desc&per_page=50`).catch(() => null)) ?? []).some(p => p?.merged_at && p.merge_commit_sha === sha);
       for (const { sha, commit } of c.commits ?? []) {
         if (directPaths?.length && !own.includes(sha)) {
           const files = (await json('api', `${api}/commits/${sha}`).catch(() => null))?.files;
@@ -1106,7 +1140,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         if (prs.some(p => p?.merged_at)) continue;
         const named = /\(#(\d+)\)$|^Merge pull request #(\d+) /.exec(String(commit?.message ?? '').split('\n')[0].trim());
         const pr = named && await json('api', `${api}/pulls/${named[1] ?? named[2]}`).catch(() => null);
-        if (!(pr?.merged_at && pr.merge_commit_sha === sha)) stray.push(sha);
+        if (!(pr?.merged_at && pr.merge_commit_sha === sha) && !(await mergedAs(sha))) stray.push(sha);
       }
       return stray;
     },
@@ -1144,7 +1178,7 @@ export function failedTestsIn(log) {
     let at = null;
     const fail = /^(?:FAIL|✕)\s+(\S+)/.exec(t);
     if (fail && !name) { name = fail[1]; at = file.exec(fail[1])?.[1] ?? null; }
-    if (!name || /^failing tests:?$/i.test(name) || /^\d+\s+(?:tests?\s+)?failed/i.test(name)) return;
+    if (!name || /^failing tests:?$/i.test(name) || /^\d+\s+(?:tests?\s+)?failed/i.test(name) || /^\d+\s+problems?\b/i.test(name)) return; // a linter's "✖ 1 problem (1 error, 0 warnings)" summary is no test
     at ??= file.exec(name)?.[1] ?? lines.slice(i + 1, i + 8).map(x => /\btest at (\S+?)(?::\d+)*$/.exec(x.trim())?.[1] ?? null).find(Boolean)?.replace(/^file:\/\/.*?\/(?=tests?\/)/, '') ?? null;
     out.push({ name: name.slice(0, 300), file: at });
   });
@@ -1155,6 +1189,9 @@ export function failedTestsIn(log) {
 export const LOG_LINES = 40, MAX_LOG = 6000, CAUSE_LINES = 8;
 const CAUSE_LINE = /(?:^\s*(?:FAIL\b|[✖✕×])|^not ok \d+|\b(?:assist|lint|format)\/[\w/]+|━━|AssertionError|\berror TS\d+|^Error:|##\[error\])/;
 const PLAIN_EXIT = /Process completed with exit code/;
+// The pack check names the kind it refused and a count, never a line ("refused: hostname x10"): the round is told where to look.
+const PACK_REFUSAL = /refused: ([a-z][\w -]*?) x\d+/i;
+const packHint = kind => `The pack check refused "${kind}" and names no line. Read the lines your branch adds (git diff origin/main...HEAD) for that kind: a "hostname" is a word, a dot and a word in code, a comment or a test (a property read, or a file name), so write the dot escaped or rename it. Then run PR_BODY="..." npm run prepush.`;
 export function failedLogTail(log) {
   const jobs = new Map();
   for (const raw of String(log ?? '').split('\n')) {
@@ -1177,7 +1214,9 @@ export function failedLogTail(log) {
     if (head.length + lead.length + body.length > share) body = body.slice(-Math.max(share - head.length - lead.length, 0));
     return head + lead + body;
   }).join('\n');
-  return text.length > MAX_LOG ? text.slice(-MAX_LOG) : text;
+  const kind = PACK_REFUSAL.exec(text)?.[1];
+  const cut = text.length > MAX_LOG ? text.slice(-MAX_LOG) : text;
+  return kind ? `${cut}\n${packHint(kind)}` : cut;
 }
 function dedupeTests(list) {
   const seen = new Map();

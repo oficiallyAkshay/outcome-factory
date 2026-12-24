@@ -12,6 +12,8 @@ import { selectFault, selectValue } from './proof-select.mjs';
 // The text of each source type, as the selector reads it. `ctx`: run (gh), fetch, read, shell, slug (a repository name to owner/name),
 // adapters.boardQuery and adapters.metric (the providers the engine has). A reader throws with the reason it cannot read the source.
 const gh = (ctx, path) => ctx.gh(path);
+// GitHub names a workflow by its file name (or number), never by the name inside the file: a bare name is the file name without its extension.
+export const workflowFile = w => (/\.ya?ml$/i.test(w) || /^\d+$/.test(w) ? w : `${w}.yml`);
 function repoOf(ctx, s) {
   const slug = s.repo.includes('/') ? s.repo : ctx.slug?.(s.repo);
   if (!slug) throw new Error(`the repository "${s.repo}" is not one this engine can name as owner/name`);
@@ -19,7 +21,7 @@ function repoOf(ctx, s) {
 }
 export const READERS = {
   'pull-request': (s, ctx) => gh(ctx, `repos/${repoOf(ctx, s)}/pulls/${s.number}`),
-  'ci-check': (s, ctx) => gh(ctx, `repos/${repoOf(ctx, s)}/actions/workflows/${encodeURIComponent(s.workflow)}/runs?branch=${encodeURIComponent(s.branch)}&per_page=1`),
+  'ci-check': (s, ctx) => gh(ctx, `repos/${repoOf(ctx, s)}/actions/workflows/${encodeURIComponent(workflowFile(s.workflow))}/runs?branch=${encodeURIComponent(s.branch)}&per_page=1`),
   'github-query': (s, ctx) => gh(ctx, s.repo ? `repos/${repoOf(ctx, s)}/${s.query.replace(/^\//, '')}` : `users/${s.owner}/${s.query.replace(/^\//, '')}`),
   'web-page': async (s, ctx) => {
     const r = await ctx.fetch(s.url);
@@ -42,12 +44,14 @@ export const CODE_TIMEOUT = 60_000;
 // A command source that names `outcome-factory` (or `of`) runs this engine's own copy, not the first one on the shell's PATH: an older
 // copy there does not know a newer option and ends with a parse error. The shims sit first on the PATH of the command.
 const OWN_BIN = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
+// The folder can outlive its files (the system sweeps old temporary files): a missing shim means the older copy on the PATH answers.
+const NAMES = ['outcome-factory', 'of'];
 let shims;
 export function ownCommandDir() {
-  if (shims && existsSync(shims)) return shims;
+  if (shims && NAMES.every(n => existsSync(join(shims, n)))) return shims;
   shims = mkdtempSync(join(tmpdir(), 'of-own-'));
   const q = s => `'${s.replace(/'/g, `'\\''`)}'`;
-  for (const name of ['outcome-factory', 'of']) writeFileSync(join(shims, name), `#!/bin/sh\nexec ${q(process.execPath)} ${q(OWN_BIN)} "$@"\n`, { mode: 0o755 });
+  for (const name of NAMES) writeFileSync(join(shims, name), `#!/bin/sh\nexec ${q(process.execPath)} ${q(OWN_BIN)} "$@"\n`, { mode: 0o755 });
   return shims;
 }
 
@@ -68,6 +72,6 @@ export async function readByCode(p, ctx) {
   if (why) return { unread: true, code: 'no-selector', reason: `the proof has no selector code can run: ${why}` };
   if (['file', 'command'].includes(s.type) && p.readOn !== ctx.machine) return { unread: true, code: 'other-machine', reason: `the source is read on ${p.readOn}, not on this machine (${ctx.machine})` };
   let text;
-  try { text = await reader(s, ctx); } catch (e) { return { unread: true, ...(e?.code === 127 || /: not found|No such file or directory/.test(String(e?.err ?? '')) ? { code: 'script-missing' } : {}), reason: `the source could not be read: ${String(e?.message ?? e).slice(0, 300)}` }; }
+  try { text = await reader(s, ctx); } catch (e) { return { unread: true, ...(/ERR_PARSE_ARGS_UNKNOWN_OPTION|Unknown option '--|place it at the end of the command after '--'|at parseArgs \(node:/.test(`${e?.err ?? ''}${e?.message ?? ''}`) ? { code: 'option-unreleased' } : e?.code === 127 || /: not found|No such file or directory/.test(String(e?.err ?? '')) ? { code: 'script-missing' } : {}), reason: `the source could not be read: ${String(e?.message ?? e).slice(0, 300)}` }; }
   try { return { value: selectValue(select, text), method: s.type === 'command' ? s.command : `${s.type} ${select}` }; } catch (e) { return { unread: true, reason: e.message }; }
 }

@@ -4,8 +4,9 @@
 // A service is one row of settings, and a new service is only a new row:
 //   perMinute, perHour  the most turns the service gets in a minute and in an hour, all its kinds of writes together
 //   slow                a slower pace for the kinds that need one: { kind: { gap, max, carry, min } } (ms apart; after a refusal the gap
-//                       grows by half, up to max, and each pass brings it back a little; carry: how much of a quiet stretch's unused
-//                       time the next turns may use, so a small crowd after quiet goes out at once, never closer than min apart)
+//                       grows by half, up to max, and each pass brings it back a little, but never below one step slower than the gap
+//                       that was refused (that floor falls one step for each 6 hours with no refusal); carry: how much of a quiet
+//                       stretch's unused time the next turns may use, so a small crowd after quiet goes out at once, never closer than min apart)
 //   rank                a run asks with a rank: 'urgent' takes the first turn still ahead, 'bulk' goes after the others that ask
 //                       within BULK_LATE (it waits only for those, so it never stops); every other run goes in the order it asked
 //   wait                after a refusal no write goes out until a wait ends: { first, max } (ms), doubled on each refusal;
@@ -19,12 +20,17 @@ export const SERVICES = {
     // 96 s apart is 37 an hour; carrying 3 turns over a quiet stretch keeps the most in any hour at 40, under the 44 it refused at.
     slow: { 'pr.new': { gap: 96_000, max: 4 * 60_000, carry: 3 * 96_000, min: 10_000 } },
     wait: { first: 5 * 60_000, max: 30 * 60_000 },
+    // A job that has taken `after` turns in the hour goes behind the others: each turn past that waits `step` ms more, up to `max`.
+    // It is only later, never stopped, and a job's key is `job:<run>:<id>` (adapters/agent/gh-shim.mjs): the run is its crowd.
+    crowd: { after: 20, step: 2_000, max: 60_000 },
   },
 };
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
 // A turn its run did not take in this time is given up (the run was stopped).
 const TURN_STALE = HOUR;
+// A refused gap is forgotten one step at a time, each after this long with no refusal.
+const CALM = 6 * HOUR;
 // How soon a run that waits for the trying run looks again, and how long a try counts before its run is taken to be lost.
 export const LOOK = 30_000, TRIAL_STALE = 5 * MINUTE;
 
@@ -36,7 +42,7 @@ const key = service => `limiter:${service}`;
 const row = (rows, service) => { const r = rows[service]; if (!r) throw new Error(`No limiter row for the service ${service}`); return r; };
 function read(db, service) {
   let s; try { s = JSON.parse(db.kv(key(service))); } catch { /* none yet */ }
-  return { wait: 0, until: 0, trial: null, gaps: {}, next: {}, last: {}, turns: {}, stamps: [], ...s };
+  return { wait: 0, until: 0, trial: null, gaps: {}, floor: {}, next: {}, last: {}, turns: {}, stamps: [], ...s };
 }
 const write = (db, service, s) => db.kv(key(service), JSON.stringify(s));
 const gapOf = (r, s, kind) => s.gaps[kind] ?? r.slow?.[kind]?.gap ?? 0;
@@ -58,6 +64,7 @@ function fit(r, stamps, from) {
 }
 
 // This run's turn: null when it is now, else { kind: 'pace', at } to wait until then. A run keeps the turn it was given.
+const crowdOf = run => /^job:([^:]+):/.exec(String(run))?.[1] ?? null;
 // A clock that went back leaves times far ahead of now: none stands for longer than the longest wait or the hour of the caps.
 function mend(r, s, now) {
   const far = now + HOUR;
@@ -74,14 +81,20 @@ const turn = (db, service, r, kind, run, rank = 'normal') => db.tx(() => {
   mend(r, s, now);
   for (const [id, t] of Object.entries(s.turns)) if (now - t.at > TURN_STALE) delete s.turns[id];
   s.stamps = s.stamps.filter(x => x > now - HOUR);
+  for (const [c, xs] of Object.entries(s.crowds ?? {})) if (!xs.some(x => x > now - HOUR)) delete s.crowds[c];
   let at = s.turns[run]?.at;
   if (at === undefined) {
+    const crowd = r.crowd && crowdOf(run), made = crowd ? (s.crowds?.[crowd]?.filter(x => x > now - HOUR).length ?? 0) : 0;
+    const late = made >= (r.crowd?.after ?? Infinity) ? Math.min(r.crowd.max, (made - r.crowd.after + 1) * r.crowd.step) : 0;
     // The unused time of a quiet stretch carries over, a little: the turn may come `carry` before the pace says, never before now
-    // and never less than `min` after the last one.
+    // and never less than `min` after the last one. A crowd's late turn goes after all of that.
     const tat = s.next[kind] ?? 0;
-    at = fit(r, s.stamps, Math.max(now, tat - (slow?.carry ?? 0), (s.last[kind] ?? 0) + (slow?.min ?? 0)));
-    s.next[kind] = Math.max(tat, at) + gapOf(r, s, kind);
-    s.last[kind] = Math.max(s.last[kind] ?? 0, at);
+    at = fit(r, s.stamps, Math.max(now, tat - (slow?.carry ?? 0), (s.last[kind] ?? 0) + (slow?.min ?? 0)) + late);
+    if (crowd) { s.crowds = { ...s.crowds }; s.crowds[crowd] = [...(s.crowds[crowd] ?? []).filter(x => x > now - HOUR), now]; }
+    if (!late) { // a crowd's late turn leaves the pace of the others alone
+      s.next[kind] = Math.max(tat, at) + gapOf(r, s, kind);
+      s.last[kind] = Math.max(s.last[kind] ?? 0, at);
+    }
     s.stamps.push(at); s.stamps.sort((a, b) => a - b);
     s.turns[run] = { at, kind, asked: now, rank };
     if (slow) db.limitAsk(service, kind, run, now);
@@ -125,7 +138,13 @@ export function settle(db, service, kind, run, result, { rows = SERVICES, after 
       record(db, service, kind, 'pass');
       if (slow) db.limitOpened(service, kind, run);
       if (s.wait) { s.wait = 0; s.until = 0; s.trial = null; if (slow) s.next[kind] = Math.max(s.next[kind] ?? 0, now + gapOf(r, s, kind) + (slow.carry ?? 0)); } // the try that passed was a turn too
-      if (slow && gapOf(r, s, kind) > slow.gap) s.gaps[kind] = Math.max(slow.gap, gapOf(r, s, kind) * .95);
+      if (slow) {
+        // The gap never goes below one step (1.5x) slower than the gap that was refused. The floor steps down one step for each long run without a refusal.
+        const f = s.floor[kind];
+        if (f && now - f.at >= CALM) { f.gap /= 1.5; f.at = now; if (f.gap < slow.gap) delete s.floor[kind]; }
+        const low = Math.max(slow.gap, s.floor[kind] ? Math.min(slow.max, s.floor[kind].gap * 1.5) : 0);
+        if (gapOf(r, s, kind) > low) s.gaps[kind] = Math.max(low, gapOf(r, s, kind) * .95);
+      }
       write(db, service, s);
       return null;
     }
@@ -140,8 +159,9 @@ export function settle(db, service, kind, run, result, { rows = SERVICES, after 
     const next = { ...s, wait, until, trial: null };
     // Once for each refusal that sets a wait: the pace of every slow kind is half as slow again, and every turn is taken back, so no crowd goes out when the wait ends.
     if (!s.wait || s.trial?.run === run) {
-      for (const [k, v] of Object.entries(r.slow ?? {})) next.gaps[k] = Math.min(v.max, gapOf(r, s, k) * 1.5);
-      next.next = Object.fromEntries(Object.entries(r.slow ?? {}).map(([k, v]) => [k, until + (v.carry ?? 0)])); next.last = {}; next.turns = {}; // no turn is carried over a refusal next.stamps = s.stamps.filter(x => x <= now);
+      next.floor = { ...s.floor };
+      for (const [k, v] of Object.entries(r.slow ?? {})) { next.floor[k] = { gap: gapOf(r, s, k), at: now }; next.gaps[k] = Math.min(v.max, gapOf(r, s, k) * 1.5); }
+      next.next = Object.fromEntries(Object.entries(r.slow ?? {}).map(([k, v]) => [k, until + (v.carry ?? 0)])); next.last = {}; next.turns = {}; // no turn is carried over a refusal
     }
     write(db, service, next);
     return { kind: 'wait', at: until };
