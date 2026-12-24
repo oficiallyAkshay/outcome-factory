@@ -66,3 +66,8 @@ test('a repo flag with no name before the next flag is not refused as ambiguous'
   assert.doesNotMatch(r.stderr, /ambiguous|parse_args/);
   assert.match(r.stderr, /^releases check: /);
 });
+
+test('a config flag with no file before the next flag is not refused as ambiguous', () => {
+  const r = cli('stops', '--config', '--canceled');
+  assert.doesNotMatch(r.stderr, /ambiguous|parse_args/);
+});

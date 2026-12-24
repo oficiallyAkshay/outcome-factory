@@ -31,7 +31,7 @@ const attempt = async (work, { setup, words: listed } = {}) => {
       const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', ...a], { cwd, env, stdio: 'pipe' }).toString();
       try { work(git, cwd); said = { text: 'committed', log: git('log', '--format=%s') }; } catch (e) { said = { text: String(e.stderr), log: git('log', '--format=%s') }; }
       said.marks = existsSync(join(p.root, 'marks')) ? readFileSync(join(p.root, 'marks'), 'utf8') : '';
-      return 'RESULT: done';
+      return 'RESULT: {"status":"done","result":"done"}';
     } });
   try { await agent.run({ run: 'T-1#1', ticket: { id: 'T-1', body: 'x' } }); } finally { rmSync(p.root, { recursive: true, force: true }); }
   return said;

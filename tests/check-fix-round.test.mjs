@@ -85,6 +85,22 @@ test('a failed check starts a fix round with the failing log in the agent prompt
   assert.equal(db.openQuestion('S-1'), null);
 });
 
+test('a check the public scan refused sends the build to make one clean commit, since a commit on top never clears it', async () => {
+  const { db, run } = board();
+  const prompts = [];
+  let checked = 0;
+  const scan = () => Object.assign(red(), { failedLog: 'pack\nspillproof ci: refused: hostname x10' });
+  const engine = { runbooks: { build }, rules, waits: { merged: () => { if (++checked === 1) throw scan(); return true; } },
+    adapters: { tracker: local({ db }), agent: { run: async ({ instructions }) => { prompts.push(instructions.join('\n')); return { status: 'done', result: 'ok' }; } } } };
+  await drive(db, run, engine);
+  assert.match(prompts[1], /make the branch one commit of the same tree/);
+  const plain = [];
+  const e2 = { ...engine, waits: { merged: (() => { let n = 0; return () => { if (++n === 1) throw red(); return true; }; })() }, adapters: { ...engine.adapters, agent: { run: async ({ instructions }) => { plain.push(instructions.join('\n')); return { status: 'done', result: 'ok' }; } } } };
+  const b2 = board();
+  await drive(b2.db, b2.run, e2);
+  assert.doesNotMatch(plain[1], /one commit of the same tree/);
+});
+
 test('after the fix rounds run out, the diagnosis files a fix and the ticket waits on it: no "Try again or drop it" question', async () => {
   const { db, run } = board();
   let rounds = 0;
