@@ -978,7 +978,7 @@ async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, ad
     const back = to && redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, conflict: !noRebase, rewrites: noRebase || rebaseOnly, owner: noRebase ? (found.owner ?? noRebaseKey(run)) : `diagnosed:${run}:${sid}:${found.kind}`,
       text: noRebase ? `The step "${step.id}" broke. Cause: ${found.cause}. ${ONE_COMMIT} ${SCOPED_TESTS} Fix what fails before you push.`
         : `The step "${step.id}" broke. Cause: ${found.cause}. ${rebaseOnly ? REBASE_TEXT : MERGE_TEXT} and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.` });
-    if (back) return back;
+    if (back) { recordHandled(db, { ticket, sid }, 'send-back', { run }); return back; }
     if (found.kind === 'no-rebase') return null; // no build to send it to: the owner is asked, with the cause
     // A pull request that still conflicts after the send-back is no engine fault: main moved on while the build resolved. The step is
     // held for a growing wait and gets fresh resolve rounds, CONFLICT_HOLDS times, before it files a fix (OSS-4702, pull request 855).
