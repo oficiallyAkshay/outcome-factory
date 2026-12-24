@@ -472,3 +472,28 @@ test('a gate that fails once on a head no fix round touched passes on the rerun:
   assert.equal(db.entries('S-1', 'question').length, 0, 'no question');
   assert.equal(db.tickets().filter(t => /^Fix the engine fault/.test(t.title)).length, 0, 'no fix ticket');
 });
+
+// Replay of a live run (pull request 868): two fix rounds cured two real failures, then the third head failed on one timing-sensitive
+// test of another change and passed when its failed jobs ran again. The rounds were spent, so the engine filed a fault. It now runs the
+// failed jobs again once on the head the last round made, so the run ends with no fault, no fix ticket and no question.
+test('a gate that fails on the head of the last fix round passes on the rerun: no fault, no fix ticket, no question', async () => {
+  const { db, run } = board();
+  let prompts = 0, reruns = 0, round = 0, flaky = true;
+  const engine = { runbooks: { build }, rules,
+    waits: { merged: () => {
+      if (round < 2 || flaky) throw Object.assign(new Error('checks failed on pull request 868: gate'), { checksFailed: true, kind: 'checks-failed', pr: 868, head: `h${round}`, failedTests: [], failedLog: '' });
+      return true; } },
+    adapters: { tracker: local({ db }), github: { rerunFailed: async () => { reruns++; if (round >= 2) flaky = false; } },
+      agent: { run: async () => { prompts++; if (prompts > 1) round++; return { status: 'done', result: 'ok' }; } } } };
+  // The first failure reruns once on its untouched head and still fails (a real fault), then two fix rounds; the third head fails again.
+  let res;
+  for (let i = 0; i < 12; i++) {
+    res = await executeRun(db, run, engine);
+    if (res.state === 'done' || !db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 })) break;
+  }
+  assert.equal(res.state, 'done');
+  assert.equal(prompts, 3, 'the build and two fix rounds');
+  assert.equal(reruns, 2, 'one rerun of the untouched head and one of the last round\'s head');
+  assert.equal(db.entries('S-1', 'question').length, 0, 'no question');
+  assert.equal(db.tickets().filter(t => /^Fix the engine fault/.test(t.title)).length, 0, 'no fix ticket');
+});
