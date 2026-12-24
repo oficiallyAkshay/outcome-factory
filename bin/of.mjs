@@ -70,7 +70,7 @@ import { proofWaits } from '../src/proof-schedule.mjs';
 import { duplicatesCount, retryCount } from '../src/question-counts.mjs';
 import { unsavedCount } from '../src/stops-unsaved.mjs';
 import { repeats } from '../src/stops.mjs';
-import { noCauseCount } from '../src/stops-count.mjs';
+import { noCauseCount, canceledCount } from '../src/stops-count.mjs';
 import { typedCount, unchangedCount, unreadRepeatsCount } from '../src/proof-reads.mjs';
 import { untypedCount } from '../src/fault-untyped.mjs';
 import { installFilingHooks } from '../src/filing-hook.mjs';
@@ -81,11 +81,12 @@ import { createAlerts } from '../src/push.mjs';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-// A window flag with no number before the next flag (`stops --hours --repeats`) takes its default, as `stops --repeats` does: parseArgs refuses it as ambiguous.
-const argv = process.argv.slice(2).filter((a, i, all) => !(a === '--hours' && all[i + 1]?.startsWith('-')));
+// A value flag with no value before the next flag (`stops --hours --repeats`, `releases check --repo --culprits`) takes its default, as without it: parseArgs refuses it as ambiguous.
+const VALUE_FLAGS = new Set(['--hours', '--repo', '--team', '--since', '--dir', '--github', '--stream', '--use', '--slots', '--port', '--https', '--schema', '--mark', '--every', '--param']);
+const argv = process.argv.slice(2).filter((a, i, all) => !(VALUE_FLAGS.has(a) && all[i + 1]?.startsWith('-')));
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ args: argv, allowPositionals: true, options: {
   config: { type: 'string', default: process.env.OUTCOME_FACTORY_CONFIG || 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  untyped: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
+  untyped: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, canceled: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 // The one start guard for a controller (serve and tick): a probe of the claim, then the O_EXCL lock, which also catches an engine that is
@@ -752,11 +753,12 @@ const commands = {
   // One number per flag. --repeats: the restart rule (src/stops.mjs). --unsaved: stops whose work is not known to be kept (src/stops-unsaved.mjs). --no-cause: stops that name no cause (docs/reference/stops.md). Read only.
   async stops() {
     const hours = o.hours === undefined ? 24 : Number(o.hours);
-    if (!(o.repeats || o.unsaved || o['no-cause']) || !(hours > 0)) return console.log('usage: stops --repeats|--unsaved|--no-cause [--hours <n>]');
+    if (!(o.repeats || o.unsaved || o['no-cause'] || o.canceled) || !(hours > 0)) return console.log('usage: stops --repeats|--unsaved|--no-cause|--canceled [--hours <n>]');
     let db;
     try {
       const cfg = loadConfig(o.config);
       db = open(cfg.db);
+      if (o.canceled) return console.log(canceledCount(db, hours));
       if (o.unsaved) return console.log(unsavedCount(db, hours));
       if (o['no-cause']) return console.log(noCauseCount(db, hours));
       const placed = new Set(schedule(db, layoutOf(cfg.lanes ?? [], cfg.slots ?? 1, cfg.pools ?? [])).map(p => p.ticket.id));
