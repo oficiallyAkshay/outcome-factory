@@ -35,6 +35,7 @@ import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey,
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
+import { lookThing, readersOf } from './moot.mjs';
 import { LOOK, lookMs, lookUntil, lookCame, LOOK_BACK, BACKGROUND_MAX_MS } from './look-again.mjs';
 import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs';
 import { walkEndChecks, mergeTargets, branchMoved, noteProof } from './end-checks.mjs';
@@ -244,10 +245,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // The run waits for its next look and holds no slot: a waiting run is no working run (src/router.mjs workingRuns).
     // background: the run waits for a command it started on its own machine; that machine is kept for the look, up to 2 hours
     // (adapters/agent/cells.mjs backgroundOn).
-    const lookLater = (minutes, reason, background = false) => {
+    const lookLater = (minutes, reason, background = false, thing = null) => {
       const l = { n: (look?.n ?? 0) + 1, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), ...(background && { background: true }) }, ms = Math.min(lookMs(minutes, l.n), background ? BACKGROUND_MAX_MS : Infinity);
       db.addEntry({ ticket: ticket.id, kind: 'note', key: `looks-again:${run}:${sid}:${l.n}`, body: { text: `Waits to look again in ${Math.round(ms / 60_000)} minutes${l.reason ? `: ${l.reason}` : ''}. It holds no slot while it waits, and nothing is filed.${background ? ' Its background work keeps its machine up until then.' : ''}` } });
-      db.setStep(run, sid, 'waiting', { look: l, until: lookUntil(db, ms) });
+      db.setStep(run, sid, 'waiting', { look: l, ...(thing ? { thing } : {}), until: lookUntil(db, ms) });
       return { state: 'waiting', step: sid, look: l };
     };
     // A look while the branch holds commits not on main comes after the merge (live, 2026-12-22: two finished builds stood still for
@@ -255,7 +256,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // done with the look marked, the run goes on through push, checks and merge, and then waits (lookAfterMerge below).
     const pushLater = runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push');
     const mergesFirst = async o => !scope && !!pushLater && (await branchMoved(adapters, db.ticket(ticket.id) ?? ticket, o ?? {}, pushLater)) === true;
-    const lookAfter = (minutes, reason) => ({ lookIn: Number.isFinite(minutes) ? minutes : null, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), n: (look?.n ?? 0) + 1 });
+    const lookAfter = (minutes, reason, thing = null) => ({ ...(thing ? { thing } : {}), lookIn: Number.isFinite(minutes) ? minutes : null, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), n: (look?.n ?? 0) + 1 });
     let tries = 0;
     const dirOf = async () => adapters.agent?.dir?.({ run, ticket });
     // Findings held while the agent was asked for their pictures: a second pass that fails or reports none never loses them.
@@ -367,8 +368,21 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // The agent waits for a condition, not for tickets (src/quiet-wait.mjs): this run alone is held and looks again by itself.
         // The tickets it may also name get no link.
         if (e?.waiting?.condition === LOOK && step.kind === 'agent') {
-          if (!(await mergesFirst(e.waiting))) return lookLater(Number(e.waiting.lookIn), e.waiting.reason, e.waiting.background === true);
-          const o = { status: 'done', result: String(e.waiting.reason ?? ''), lookAfter: lookAfter(Number(e.waiting.lookIn), e.waiting.reason) };
+          // A look-again names what it watches as a typed thing (src/thing.mjs): one without it goes back once with the field to give, then
+          // fails as a wrong shape. A thing that has ended is refused with its state and where its result is (as a closed-ticket wait is).
+          const watch = await lookThing(db, e.waiting.watches, { readers: readersOf({ db, adapters, rules }), ticket: db.ticket(ticket.id) ?? ticket });
+          if (watch.fault) {
+            if (refuse(`wait-watch:${at}`, `You ended with "waitsFor":"${LOOK}", but ${watch.fault}. Give "watches": what the look is for, as {"type":"ticket","id":"<id>"}, {"type":"pull-request","repo":"<owner/name>","number":<n>}, {"type":"release","tool":"<tool>"} or {"type":"process","pid":<pid>} (a job you started in the background is a process). Words are never the thing. Send the whole RESULT line again.`)) continue;
+            return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again and names no typed thing it watches: ${watch.fault}`), { kind: 'fatal', shape: true }), rules.classes);
+          }
+          if (watch.gone) {
+            const prs = watch.thing.type === 'ticket' ? db.eventsOf([watch.thing.id]).filter(x => x.type === 'pr.merged').map(x => x.payload?.number).filter(Boolean) : [];
+            const where = prs.length ? `its result is in merged pull request ${prs.join(', ')}` : 'find its result on the main branch and in the repository';
+            if (refuse(`wait-gone:${at}`, `You ended with "waitsFor":"${LOOK}", but what you watch has ended: ${watch.gone}. A look would find nothing new. ${where}. Read that result and go on with the work, or end with the real fault. Send the whole RESULT line again.`)) continue;
+            return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again at something that has ended: ${watch.gone}`), { kind: 'fatal', shape: true }), rules.classes);
+          }
+          if (!(await mergesFirst(e.waiting))) return lookLater(Number(e.waiting.lookIn), e.waiting.reason, e.waiting.background === true, watch.thing);
+          const o = { status: 'done', result: String(e.waiting.reason ?? ''), lookAfter: lookAfter(Number(e.waiting.lookIn), e.waiting.reason, watch.thing) };
           db.setStep(run, sid, 'done', o); outputs[step.id] = o;
           break;
         }
@@ -820,12 +834,12 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
 function lookAfterMerge(db, { run, runbook, ticket, outputs }) {
   const step = runbook.steps.find(s => s.kind === 'agent' && outputs[s.id]?.lookAfter);
   if (!step) return null;
-  const { lookIn, reason, n } = outputs[step.id].lookAfter, sid = `${runbook.id}/${step.id}`;
+  const { lookIn, reason, n, thing } = outputs[step.id].lookAfter, sid = `${runbook.id}/${step.id}`;
   const l = { n, reason, merged: true }, ms = lookMs(lookIn, n);
   db.tx(() => {
     for (const s of runbook.steps.slice(runbook.steps.indexOf(step))) db.setStep(run, `${runbook.id}/${s.id}`, 'redo'); // a done step moves only to redo
     db.addEntry({ ticket: ticket.id, kind: 'note', key: `looks-again:${run}:${sid}:${n}`, body: { text: `The change is merged. Looks again in ${Math.round(ms / 60_000)} minutes${reason ? `: ${reason}` : ''}. It holds no slot while it waits.` } });
-    db.setStep(run, sid, 'waiting', { look: l, until: lookUntil(db, ms) });
+    db.setStep(run, sid, 'waiting', { look: l, ...(thing ? { thing } : {}), until: lookUntil(db, ms) });
   });
   return { state: 'waiting', step: sid, look: l };
 }

@@ -236,6 +236,22 @@ test('a proof read every day still alarms after 4 hourly passes of days, and one
   w.db.close();
 });
 
+test('a report-landed proof no report woke for 3 days is read once a day', async () => {
+  const w = scratch({ proofs: { 1: on('report-landed', 'o/a') }, read: () => ({ value: 0 }) });
+  await w.pass();
+  w.clock.now += 2 * DAY;
+  await w.pass();
+  const before = w.reads().length;
+  w.clock.now += 2 * DAY;
+  await w.pass();
+  assert.ok(w.reads().length > before, 'read after 3 quiet days');
+  const mid = w.reads().length;
+  w.clock.now += DAY + HOUR;
+  await w.pass();
+  assert.ok(w.reads().length > mid, 'read again a day later');
+  w.db.close();
+});
+
 test('the canary passes against a fake GitHub', { timeout: 120_000 }, async () => {
   const gh = github();
   let id = 0;
