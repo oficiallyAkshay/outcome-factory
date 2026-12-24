@@ -532,17 +532,19 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
     try {
       await git('fetch', '--quiet', cfgRemote, p.headRefOid);
-      // Down from the head, each commit is a pictures commit or the saver's "of: unfinished" commit (one parent): the chain must end on ours.
+      // Down from the head, each commit is a pictures commit or the saver's "of: unfinished" commit (one parent). The chain ends on ours, or
+      // on GitHub's update of it (a merge or a replay of the base): the branch goes back to that commit, and the merge waits for its checks.
       let at = p.headRefOid, steps = 0;
       for (; at !== ours && steps < 10; steps++) {
         const pics = await picturesCommit(a => run('git', a), cwd ?? '.', at);
         if (pics) { at = pics.parent; continue; }
         const [subject, parents = ''] = String(await git('log', '-1', '--format=%s%x00%P', at)).replace(/\n$/, '').split('\0');
-        if (subject !== UNFINISHED_MARK || !/^\S+$/.test(parents.trim())) return false;
+        if (subject !== UNFINISHED_MARK || !/^\S+$/.test(parents.trim())) break;
         at = parents.trim();
       }
-      if (at !== ours || !steps) return false;
-      await put('git.push', `restore:${p.headRefName}:${p.headRefOid}`, () => git('push', '-q', `--force-with-lease=refs/heads/${p.headRefName}:${p.headRefOid}`, cfgRemote, `${ours}:refs/heads/${p.headRefName}`));
+      if (!steps || at === p.headRefOid) return false;
+      if (at !== ours && !(await updatedFrom(ours, at, p.baseRefName) || await rebasedFrom(ours, at, p.baseRefName) || await updatedAfterRebase(ours, at, p.baseRefName))) return false;
+      await put('git.push', `restore:${p.headRefName}:${p.headRefOid}`, () => git('push', '-q', `--force-with-lease=refs/heads/${p.headRefName}:${p.headRefOid}`, cfgRemote, `${at}:refs/heads/${p.headRefName}`));
       return true;
     } catch { return false; }
   };
@@ -1089,7 +1091,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // The pictures commit of a step on another machine (./agent/remote.mjs) is lifted off the branch when the engine fetches it. One
       // still on top (that fetch came after this pull request was opened, or its push back was lost) is no foreign commit: the branch
       // goes back to the engine's own tip, and the merge waits for the checks of that head.
-      if (ours && p?.headRefOid && ours !== p.headRefOid && await picturesOnTop(ours, p)) refuse(`its head ${p.headRefOid} held only the pictures of a step on top of the engine's push: the branch is back on ${ours}, and the merge waits for its checks`, { kind: 'transient', notGreen: true });
+      if (ours && p?.headRefOid && ours !== p.headRefOid && await picturesOnTop(ours, p)) refuse(`its head ${p.headRefOid} held only the pictures of a step on top of the engine's push: the branch is back on the commit under them, and the merge waits for its checks`, { kind: 'transient', notGreen: true });
       if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`, { kind: 'refused', faultCause: 'head-moved' });
       // Held while the required check's newest run on the base branch failed: a merge would land on a red main. With no required
       // check named, a red test check on the base branch holds it the same way.
