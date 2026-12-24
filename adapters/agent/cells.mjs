@@ -136,6 +136,7 @@ export function cellGone(db, runId) {
 export function farLost(db, runId, e, downSec, ticketId = null) {
   const at = String(placeOf(db, runId) ?? ''), lost = db.kv(`${LOST}${runId}`);
   if (!e?.remoteDown && lost === null) return null;
+  db.kv('sheets:ask', '1'); // a remote step call failed: the machines are asked for their sheets again (src/sheets.mjs)
   leaveFar(db, runId);
   db.kvDelete(`${LOST}${runId}`);
   // A call the command does not accept (exit 2) is refused again as it is: the ticket's later runs stay here.
@@ -188,6 +189,7 @@ export function farUp(db) {
 // connection that timed out as a job that may have started, exit 5), not to farLost.
 export const REPLAYED = /an identical request settled/i;
 export function farFailed(db, runId, e, downSec, branch = null) {
+  if (e?.remote) db.kv('sheets:ask', '1'); // a remote step call failed: the machines are asked for their sheets again (src/sheets.mjs)
   // An answer the job runner gave again from its store (the same request, sent again) says nothing of the machine or the link.
   if (!e?.remote || e.pushRefused || e.limitHit || REPLAYED.test(String(e.message ?? '')) || String(placeOf(db, runId) ?? '').startsWith('burst:')) return;
   const words = (branch ? String(e.message ?? e).split(branch).join('') : String(e.message ?? e)).replace(/\b[0-9a-f]{7,64}\b|\d+/gi, '#').slice(0, 300);

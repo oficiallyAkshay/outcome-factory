@@ -143,6 +143,14 @@ export function prunePins(file, keep) {
   } catch {}
 }
 
+// A remoteSlots.repos key that names no repository of adapters.repos cannot be written (src/sheets.mjs).
+// A key the file already held is left to the alarm (src/sheets.mjs repoKeysAlarm): a save that changes nothing there is not refused for it.
+export function refuseRepoKeys(raw, was = {}) {
+  const far = raw.adapters?.agent?.remoteSlots, had = new Set(was.adapters?.agent?.remoteSlots?.repos ?? []);
+  const bad = (far?.repos ?? []).filter(k => !had.has(k) && !(k in (raw.adapters?.repos ?? {})));
+  if (bad.length) throw httpError(400, `remoteSlots.repos names no repository of adapters.repos: ${bad.join(', ')}`);
+}
+
 export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
 export function settings(file) {
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
@@ -156,6 +164,7 @@ export function saveSettings(file, change) {
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
   const next = { ...raw, ...change, ...(change.companions && { companions: { ...raw.companions, ...change.companions } }) };
   try { assertValid('config', next); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
+  refuseRepoKeys(next, raw);
   writeConfig(file, next);
   return settings(file);
 }
