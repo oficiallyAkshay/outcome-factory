@@ -87,7 +87,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const VALUE_FLAGS = new Set(['--hours', '--repo', '--team', '--since', '--dir', '--github', '--stream', '--use', '--slots', '--port', '--https', '--schema', '--mark', '--every', '--param', '--github-limit', '--least']);
 const argv = process.argv.slice(2).filter((a, i, all) => !(VALUE_FLAGS.has(a) && (all[i + 1] === undefined || all[i + 1].startsWith('-'))));
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ args: argv, allowPositionals: true, options: {
-  config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
+  config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
   untyped: { type: 'boolean' }, unknown: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
@@ -343,6 +343,7 @@ const commands = {
     // Engine faults to PostHog (src/faults.mjs), only with usage sharing on: a hard exit leaves a crash marker, sent at the next start.
     const faults = createFaults({ log: m => console.error(m) });
     const fatal = e => { console.error(`serve failed: ${e?.message ?? e}`); faults.crashed(e); try { bootFailed(loadConfig(o.config).db, e); } catch {} release(); process.exit(1); };
+    process.env.OF_CONFIG = resolve(o.config); // a proof command run from the home folder (src/proof-code-read.mjs) finds this engine's config
     if (o.port) process.env.OF_PORT = String(o.port); // loadConfig reads it: the engine's own links and the job processes see the override
     let b;
     try { b = await boot(); } catch (e) { faults.crashed(e); throw e; }
