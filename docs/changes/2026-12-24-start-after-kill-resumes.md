@@ -1,0 +1,1 @@
+A start after an engine shutdown or kill always writes its resumed record: it gives a reason while a cut session is still unused, and it names the saved stop even when that stop has no head or commits.
