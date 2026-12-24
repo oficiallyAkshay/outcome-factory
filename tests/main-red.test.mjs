@@ -583,3 +583,9 @@ test('after an engine restart the cleared commit holds nothing and files nothing
   assert.equal(JSON.parse(db.kv('mainred:o/r')).red, false);
   assert.equal((await ctx2.hub.mainRun()).conclusion, 'success');
 });
+
+test('a "repaired" answer is written as a repaired failure, never as a culprit', () => {
+  const t = answerText({ failed: SHA(1), culprit: 'repaired', url: 'https://example.test/run/9' });
+  assert.match(t.text, /^The failure is repaired:/);
+  assert.equal(withLead('Broken by: commit x.\n\nrest', t.text), `${t.text}\n\nrest`);
+});
