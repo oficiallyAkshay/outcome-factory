@@ -144,18 +144,19 @@ export function farLost(db, runId, e, downSec, ticketId = null) {
   // stops once idle (older, behind), and the ticket is placed again, not kept here (live, 2026-12-23: two tickets kept for one old cell).
   // The logins have no room: every Railway cell is on hold, not this one (src/burst.mjs noRoomHold). The cell is sound, so it is not
   // marked dead, and no job goes to Railway nor a new cell starts until the hold ends.
+  let reach = null; // a refusal of the job runner is a lack of the machine, for the ticket (src/tries.mjs)
   const noRoom = lost === null && at.startsWith('burst:') && (e?.noRoom || NO_ROOM.test(String(e?.reason ?? e?.message ?? ''))) && !e?.refused;
   const oldCell = !noRoom && e?.refused && lost === null && at.startsWith('burst:') && /repo must be one of/i.test(String(e.refused)) ? burstCells(db).find(x => x.id === at.slice('burst:'.length)) : null;
   if (noRoom) {
     const reset = resetOf(e.reason ?? e.message), now = db.now();
     db.kv(NOROOM, JSON.stringify({ until: reset && reset > now ? reset : now + NOROOM_RECHECK_MS, ...(reset && reset > now && { reset: true }), why: String(e.reason ?? e.message).slice(0, 400) }));
   } else if (oldCell) db.kv(`${CELL}${oldCell.id}`, JSON.stringify({ ...oldCell, run: null, older: true, behind: true }));
-  else if (e?.refused && lost === null) { if (ticketId) markHere(db, ticketId, `its job runner refused the step (${e.refused})`.slice(0, 500), 'runner'); }
+  else if (e?.refused && lost === null) { reach = 'ticket'; if (ticketId) markHere(db, ticketId, `its job runner refused the step (${e.refused})`.slice(0, 500), 'runner'); }
   else if (at.startsWith('burst:')) {
     const c = burstCells(db).find(x => x.id === at.slice('burst:'.length));
     if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why: 'it did not take the job' }));
   } else if (lost === null) farHold(db, downSec, e.reason ?? e.message, !!e?.noRoom && !e?.refused);
-  return Object.assign(new Error(lost !== null ? `the burst cell ${lost} went down while it held the run: ${e?.message ?? 'no words'}` : e.message), { kind: 'transient', remote: true, retryAt: db.now() });
+  return Object.assign(new Error(lost !== null ? `the burst cell ${lost} went down while it held the run: ${e?.message ?? 'no words'}` : e.message), { kind: 'transient', remote: true, retryAt: db.now(), ...(reach && { lacked: { reach, why: String(e.refused).slice(0, 300) } }) });
 }
 
 // A hold of the production host keeps its reason line (GET /api/cells remoteDownReason). OUT keeps when the first hold with no

@@ -4,6 +4,7 @@
 outcome-factory slots set <total|other-mac|railway> <n>
 outcome-factory slots check --counts
 outcome-factory slots check --sheets
+outcome-factory slots check --unnamed
 ```
 
 The slot counts are three numbers: `total` (the machine total, the config key `slots`), `other-mac` (the slots on the other Mac, `adapters.agent.remoteSlots.slots`) and `railway` (the Railway cells, `adapters.agent.burst.cells`). The engine Mac count is `total` less `other-mac`. One table on the board keeps every change: the time, the name, the old value, the new value and the source (`app or API`, `command` or `first start`). The newest row of a name is the count in force. A write of the value already in force adds no row.
@@ -19,3 +20,5 @@ At the first start the engine seeds the table from what is in force (a board ove
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
+
+`slots check --unnamed` prints one number, 0 when every try names its machine and sheet. It adds up the agent steps sent in the last 24 hours (a stored prompt) with no try that names the machine and a sheet hash, the tries whose machine is not the engine Mac, the other Mac or a cell the engine knows, or whose sheet hash the engine did not keep for that machine, the tries of an ended or dead run with no `ended` value, the runs that hold a slot their row does not name, and 1 when no agent step was sent in that time. See [the API](../api.md#runs).

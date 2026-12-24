@@ -35,6 +35,8 @@ import { needsEngineBrowser, startedEnv, markUsed, macLack } from '../../src/sig
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
+import { openTry, closeTry, endOf, lackedTry, machineOf, needsFor, ENGINE, OTHER, cellName } from '../../src/tries.mjs';
+import { createHash } from 'node:crypto';
 import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, cutSessionOf, patchResumed, newestResumed, setNotesHow, notesHow, ensureResumed, UNBEGUN } from './resume.mjs';
 
 export { PRESETS };
@@ -479,10 +481,14 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // The rule files the runbook names by their place on this machine (the pins folder): filled here and sent with the job
       // (./pack.mjs). A step whose files cannot be given there is placed here from the start, with no try there first.
       const pack = canGo && namesPins(text) ? await buildPack({ repoUrl: await farGit(dir ?? far.homeDir ?? repo, 'remote', 'get-url', remote ?? 'origin').then(u => String(u).trim(), () => null), extra: far.files ?? [], ...(packRun && { run: packRun }) }) : null;
-      if (pack?.reason) { stayHere(db, runId); if (db && runId) { try { db.noteAct(runId, `This step runs on the engine machine: ${pack.reason}`); } catch {} } }
+      // The machine this send was meant for, and the facts of the try it opens (src/tries.mjs).
+      const meant = at === 'remote' ? OTHER : at.startsWith('burst:') ? cellName(at.slice('burst:'.length)) : null;
+      const tryFacts = () => { try { const sheet = db.sheetRows().find(r => r.machine === ENGINE); const keys = sheet ? JSON.parse(sheet.body).repos.filter(k => k !== 'none') : []; const answers = db.entries?.(ticket.id, 'answer') ?? []; return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null, needs: needsFor({ repo: ticket?.repo, repoKeys: keys, job: db.run(runId)?.job, text: `${ticket?.title ?? ''}\n${ticket?.body ?? ''}`, longestMs: limitMs(step) }), hash: createHash('sha1').update(JSON.stringify([ticket?.title, ticket?.body, answers.map(a => a.body)])).digest('hex').slice(0, 16) }; } catch { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null }; } };
+      const lackedSend = (reach, why) => { if (db && runId && meant) lackedTry(db, { ...tryFacts(), machine: meant, reach, why }); };
+      if (pack?.reason) { lackedSend('run', pack.reason); stayHere(db, runId); if (db && runId) { try { db.noteAct(runId, `This step runs on the engine machine: ${pack.reason}`); } catch {} } }
       // The kept text notes of the saved work go in the prompt, never through git; a kept file that cannot (not text, too large) keeps the step here.
       const notes = canGo && !pack?.reason && was ? keptNotes({ saved: was, dir, room: PACK_MAX - (pack?.files ?? []).reduce((n, f) => n + Buffer.byteLength(f.text), 0) }) : null;
-      if (notes?.reason) stayHere(db, runId), why(db, runId, ticket, notes.reason);
+      if (notes?.reason) lackedSend('run', notes.reason), stayHere(db, runId), why(db, runId, ticket, notes.reason);
       const placed = canGo && !pack?.reason && !notes?.reason;
       // A burst cell (adapters/agent/railway.mjs): the same job runner sends the job to that cell's address (--host).
       const host = placed && at.startsWith('burst:') ? burstCells(db).find(c => c.id === at.slice('burst:'.length))?.url ?? null : null;
@@ -496,8 +502,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A repository archived on GitHub is read only: its branch can never go out, so the step runs here, and so does every later
       // run of the ticket (live, 2026-12-22: an outcome review broke 4 times alike on the refused push).
       const ready = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id), { db, ticket }).catch(e => {
-        if (e?.stayHere) { stayHere(db, runId); why(db, runId, ticket, e.message); return false; }
+        if (e?.stayHere) { lackedSend('run', e.message); stayHere(db, runId); why(db, runId, ticket, e.message); return false; }
         if (!ARCHIVED_TEXT.test(String(e?.message ?? e))) throw e;
+        lackedSend('ticket', 'its repository is archived on GitHub, so its branch cannot go to the other machine');
         stayHere(db, runId);
         if (ticket?.id) markHere(db, ticket.id, 'its repository is archived on GitHub, so its branch cannot go to the other machine', 'other');
         return false;
@@ -519,7 +526,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // An answer of a build that ends done, names no commit and does not say `noChange`.
       const unnamed = text => { try { const r = parseResult(text); return r.status === 'done' && !r.noChange && builds(r) && commitOf(r) === undefined; } catch { return false; } };
       if (!away && db && runId) db.kvDelete?.(kept);
-      return env(async (vars, account) => {
+      const tried = db && runId ? openTry(db, { ...tryFacts(), machine: machineOf(away, at.slice('burst:'.length)) }) : null;
+      const inTry = async (vars, account) => {
         const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...(runId && !away && runTmpVars({ dir: makeRunTmp(runId), shims: shimFolder, env: { PATH: limiterVars().PATH ?? process.env.PATH } })), ...guard, ...granted, ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ...(away && { away: { ...away, ...(Object.keys({ ...granted, ...farVars() }).length && { secrets: { ...granted, ...farVars() } }) } }), onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
           // The session's id is on record from its first line, so a session killed later can be continued (./resume.mjs cutSession).
           onInit: db && runId && ticket?.id && !away ? ({ sessionId }) => { try { recordSession(db, { ticket: ticket.id, run: runId, step: step.id ?? '', sessionId, machine: hostname(), account: account?.name ?? null, folder: dir ?? own ?? null }); } catch {} } : undefined };
@@ -583,6 +591,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
                 } else if (tip === before) {
                   stayHere(db, runId);
                   e.retryAt = db.now();
+                  e.lacked = 'run';
                   e.message = `the push of the other machine to the branch ${away.branch} was refused: the job rewrote the branch. The branch still holds ${tip.slice(0, 12)}, the commit the job started from, and a rewritten branch needs a force push, which the other machine never makes. The next try runs on this machine. ${e.message}`;
                 } else { e.faultCause = 'branch-parted'; e.message = `the push of the other machine to the branch ${away.branch} was refused: the branch moved to ${tip.slice(0, 12)} while the job ran, and its commit ${mine ? mine.slice(0, 12) : '(not named)'} is not on it. ${e.message}`; }
               }
@@ -598,6 +607,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               if (e?.limitHit) {
                 const n = away.bare ? 0 : Number(String(await farGit(dir, 'rev-list', '--count', `${before}..HEAD`).catch(() => '')).trim()) || 0;
                 stayHere(db, runId);
+                e.lacked = 'ticket';
                 if (ticket?.id) markHere(db, ticket.id, `its job there was stopped at the ${e.minutes}-minute limit of the step, and its checkout there was removed; this worktree holds the commits it made${saved ? ` and, ${saved.edits ? 'with no commit' : 'in the commit it made after them'}, the edits it had not committed` : ''}`, 'limit');
                 e.retryAt = db.now();
                 const edits = saved ? `the edits it had not committed ${Math.round(saveLead(e.minutes) / 60)} minutes before the stop are in this worktree, ${saved.edits ? 'with no commit' : 'in the commit it made after them'}` : 'edits it had not committed are lost with its checkout there';
@@ -616,6 +626,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
                 const why = e.reason ?? e.message;
                 if (n >= NO_ANSWERS) {
                   stayHere(db, runId);
+                  e.lacked = 'run';
                   e.message = `the other machine gave no answer ${n} times, so the next try runs here: ${why}`;
                 } else e.message = `the other machine gave no answer, so the next try asks if its job is still there: ${why}`;
               }
@@ -731,7 +742,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           // A lack found on a Railway cell keeps the ticket off Railway cells only: the other machine may have it. A lack found on the other machine, or an answer naming the engine, keeps it here.
           const why = String(r.result ?? '').trim().slice(0, 500) || 'it needs the engine machine';
           if (away.host && (r.needs !== 'engine' || macLack(why))) db.kv(`${NOCELL}${ticket.id}`, why); else markHere(db, ticket.id, why);
-          throw Object.assign(new Error(`the other machine lacks what this step needs: ${r.result ?? ''}`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now(), proof });
+          throw Object.assign(new Error(`the other machine lacks what this step needs: ${r.result ?? ''}`), { kind: 'transient', remote: true, lacks: true, lacked: 'ticket', retryAt: db.now(), proof });
         }
         // Its commits conflict with the branch, which moved while it ran: the run goes back to its build here, in the worktree that
         // now holds the moved branch, with the conflict named. The same job is not run again there.
@@ -754,7 +765,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         } else if (r.branch !== branchFor(ticket?.id, branchPrefix)) delete r.branch;
         if (Object.keys(cut).length) r.cut = cut;
         return proof ? { ...r, proof } : r; // the proof entry: the runner writes it, here and on a failed step (error.proof)
-      });
+      };
+      return env(inTry).then(out => (closeTry(db, tried, endOf(null)), out), e => { closeTry(db, tried, endOf(e, { aborted: !!signal?.aborted })); throw e; });
     },
     dir: ({ run: runId }) => (wt && runId ? wt.path(runId) : folderOf(runId) ?? cwd ?? repo ?? null),
     // A push was refused for old history: the run's worktree goes, and every branch of the old history leaves refs/heads and refs/remotes,
