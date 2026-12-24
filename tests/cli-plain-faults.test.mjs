@@ -46,3 +46,28 @@ test('a window flag with no number before the next flag is not refused as ambigu
   assert.doesNotMatch(r.stderr, /ambiguous|parse_args/);
   assert.match(r.stderr, /^stops: /);
 });
+
+test('faults with no window number takes the 24 hour default and does not print the usage', () => {
+  for (const args of [['faults', '--hours', '--untyped'], ['faults', '--untyped']]) {
+    const r = cli(...args);
+    assert.doesNotMatch(r.stdout + r.stderr, /usage: faults|ambiguous|parse_args/, args.join(' '));
+    assert.match(r.stderr, /outcome-factory\.json not found/, args.join(" "));
+  }
+});
+
+test('a window flag at the end of the command is not refused as missing its number', () => {
+  const r = cli('stops', '--repeats', '--hours');
+  assert.doesNotMatch(r.stderr, /argument missing|parse_args/);
+  assert.match(r.stderr, /^stops: /);
+});
+
+test('a repo flag with no name before the next flag is not refused as ambiguous', () => {
+  const r = cli('releases', 'check', '--repo', '--culprits');
+  assert.doesNotMatch(r.stderr, /ambiguous|parse_args/);
+  assert.match(r.stderr, /^releases check: /);
+});
+
+test('a config flag with no file before the next flag is not refused as ambiguous', () => {
+  const r = cli('stops', '--config', '--canceled');
+  assert.doesNotMatch(r.stderr, /ambiguous|parse_args/);
+});

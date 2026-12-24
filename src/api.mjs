@@ -2,6 +2,8 @@
 import { pageOf, rangeOf, typeOfPage } from './pages.mjs';
 import * as phone from './phone.mjs';
 import * as push from './push.mjs';
+import { ownerAlarms } from './owner-alerts.mjs';
+import { todoOf } from './alarm-classes.mjs';
 import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
@@ -49,6 +51,7 @@ import { fileFiling, planTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
 import { heldRows } from './held-rows.mjs';
 import { holdsOf } from './holds.mjs';
+import { writeStatus } from './status-write.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -583,7 +586,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const [state, intent] = b.signed ? ['Backlog', 'held'] : [started ? 'In Progress' : 'Todo', 'open'];
       if (tracker?.moveTo && tracked(t, tracker.name)) {
         let took;
-        try { took = await tracker.moveTo(t.id, state); }
+        try { took = await writeStatus({ db, tracker, id: t.id, status: state, cause: 'sign' }); }
         catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
         if (!took) throw httpError(502, `the tracker has no ${state} state for ${t.id}`);
       }
@@ -1172,7 +1175,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       // The heat cap: the Settings total, the total new starts may fill now, and why it is lower ('hot', or null).
       heat: (h => ({ settings: L.total, total: h ? Math.min(h.total, L.total) : L.total, reason: h?.reason ?? null }))(db.heat()),
       // What the engine says needs a person (a lost Claude login, an outage): the Mac app shows these with their fix.
-      alarms: db.alarms().filter(a => a.key.startsWith('engine:')).map(a => ({ key: a.key, text: a.text, ...(a.key.startsWith('engine:refused:') && { retry: true }) })),
+      alarms: [...db.alarms().filter(a => a.key.startsWith('engine:')).map(a => ({ key: a.key, text: a.text, ...(a.class === 'owner' && { todo: todoOf(a.key) }), ...(a.key.startsWith('engine:refused:') && { retry: true }) })), ...ownerAlarms(db)],
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
       totals: totals(db, L.lanes.filter(l => !l.catchAll).length),
       stopped: db.stoppedIds().map(id => {

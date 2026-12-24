@@ -22,7 +22,7 @@ test('a ticket keeps its body through the database, also across a stage change',
 
 test('the agent prompt carries the ticket body', async () => {
   let prompt;
-  const agent = cliAgent({ run: async (cmd, args, opts) => { prompt = opts.input; return '{"type":"result","subtype":"success","result":"RESULT: done"}\n'; } });
+  const agent = cliAgent({ run: async (cmd, args, opts) => { prompt = opts.input; return '{"type":"result","subtype":"success","result":"RESULT: {\\\"status\\\":\\\"done\\\",\\\"result\\\":\\\"done\\\"}"}\n'; } });
   await agent.run({ run: 'r', step: { id: 's' }, index: '/abs/build.md', ticket: { id: 'T-1', title: 'Fix it', body: 'Current: x. Expected: y.' }, outputs: {} });
   assert.match(prompt, /Current: x\. Expected: y\./);
 });
@@ -390,7 +390,7 @@ test('a conflicting pull request does not fail the arm step; the merged wait sen
   assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(33), MERGE_LATER);
 });
 
-test('Linear write-back: by default a finished ticket moves to Done, a started one to In Progress and a stopped one to Canceled, with no comment per stage', async () => {
+test('Linear write-back: by default a finished ticket moves to Done, a started one to In Progress, and a ticket whose run failed keeps its status with one stop comment', async () => {
   const calls = [];
   const fetchImpl = async (url, init) => {
     const body = JSON.parse(init.body); calls.push(body);
@@ -412,7 +412,7 @@ test('Linear write-back: by default a finished ticket moves to Done, a started o
   const moves = muts.filter(c => /issueUpdate/.test(c.query)).map(c => `${c.variables.i}>${c.variables.s}`);
   assert.equal(moves[0], 'T-1>s-prog');
   assert.equal(moves.filter(m => m.startsWith('T-1>')).at(-1), 'T-1>s-done');
-  assert.deepEqual(moves.filter(m => m.startsWith('T-2>')), ['T-2>s-prog', 'T-2>s-cancel']); // its run started, then failed
+  assert.deepEqual(moves.filter(m => m.startsWith('T-2>')), ['T-2>s-prog']); // its run started, then failed: it keeps its status, never Canceled
   const comments = muts.filter(c => /commentCreate/.test(c.query)).map(c => `${c.variables.i}: ${c.variables.b}`);
   assert.equal(comments.length, 1);
   assert.match(comments[0], /^T-2: .*stopped/);
