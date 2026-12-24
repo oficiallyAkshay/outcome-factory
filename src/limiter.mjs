@@ -126,10 +126,10 @@ export function hold(db, service, kind, run, { paced = true, rows = SERVICES, ra
   return null;
 }
 
-// After the write, with its result: 'pass', 'refused' (the service's limit) or 'other' (any other fault).
+// After the write, with its result: 'pass', 'refused' (the service's limit) or 'other' (any other fault: recorded with its kind and `cause`).
 // A refusal returns { kind: 'wait', at } to hold the step; the rest return null.
 // after: the wait in ms the service itself named (Retry-After); the wait is never shorter than that, and never longer than the row's longest.
-export function settle(db, service, kind, run, result, { rows = SERVICES, after = 0 } = {}) {
+export function settle(db, service, kind, run, result, { rows = SERVICES, after = 0, cause = '' } = {}) {
   const r = row(rows, service);
   return db.tx(() => {
     const s = read(db, service), now = db.now(), slow = r.slow?.[kind];
@@ -148,6 +148,7 @@ export function settle(db, service, kind, run, result, { rows = SERVICES, after 
       write(db, service, s);
       return null;
     }
+    if (result === 'other') db.limitFault(service, kind, run, cause || 'unknown');
     if (result !== 'refused') { if (s.trial?.run === run) write(db, service, { ...s, trial: null }); return null; }
     record(db, service, kind, 'refusal');
     // The wait doubles only on the refusal of the run that tried after it ended; a late refusal of a run that asked before the first one came back changes nothing.

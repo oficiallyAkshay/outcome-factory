@@ -19,6 +19,8 @@ export function namedWait(e) {
   const m = /(?:retry|try again)[^0-9]{0,20}(\d+)\s*(second|minute|sec|min)/i.exec(String(e?.message ?? ''));
   return m ? Number(m[1]) * (/^min/i.test(m[2]) ? 60_000 : 1000) : 0;
 }
+// What a failed write says, for the limiter's fault record: the HTTP status when there is one, then the first line of the words.
+export const causeOf = e => { const m = String(e?.message ?? e ?? ''), h = /HTTP (\d{3})/.exec(m); return `${h ? `http ${h[1]}: ` : ''}${m.split('\n')[0]}`.slice(0, 200); };
 const refused = e => isPrLimit(e) || REFUSED.test(String(e?.message ?? e));
 
 // Before the call: null when this run may ask GitHub, else the error that holds the step (its words are the card).
@@ -35,7 +37,7 @@ export const prLimitSettle = (db, run, error) => words(settle(db, SERVICE, KIND,
 // The limiter an adapter takes its turn from (adapters/github.mjs, `limiter`): one for each write kind, keyed by the write itself.
 export const writeLimiter = db => ({
   hold: (kind, key, { paced = true } = {}) => words(hold(db, SERVICE, kind, key, { paced }), kind),
-  settle: (kind, key, error) => words(settle(db, SERVICE, kind, key, !error ? 'pass' : refused(error) ? 'refused' : 'other', { after: error ? namedWait(error) : 0 }), kind),
+  settle: (kind, key, error) => words(settle(db, SERVICE, kind, key, !error ? 'pass' : refused(error) ? 'refused' : 'other', { after: error ? namedWait(error) : 0, cause: error ? causeOf(error) : '' }), kind),
   // The run ended or was lost: its turn goes back.
   giveBack: key => release(db, SERVICE, key),
 });
