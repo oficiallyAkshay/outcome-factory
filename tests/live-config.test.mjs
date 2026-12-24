@@ -67,7 +67,7 @@ async function write(p, file, text, kept = true) {
 }
 const edit = (p, file, cfg) => write(p, file, JSON.stringify(cfg, null, 2));
 
-const stop = async (p, ...dirs) => { p.kill('SIGTERM'); await Promise.race([p.exited, new Promise(r => setTimeout(r, 5000))]); p.kill('SIGKILL'); for (const d of dirs) rmSync(d, { recursive: true, force: true }); };
+const stop = async (p, ...dirs) => { p.kill('SIGTERM'); let giveUp; await Promise.race([p.exited, new Promise(r => { giveUp = setTimeout(r, 5000); })]); clearTimeout(giveUp); p.kill('SIGKILL'); for (const d of dirs) rmSync(d, { recursive: true, force: true }); };
 const restartAlarms = async call => (await call('GET', '/api/stats')).body.alarms.filter(a => a.key.startsWith('engine:restart:')).map(a => a.text).sort();
 
 test('a repository added to adapters.repos on a running engine takes its first ticket with no restart', async () => {
