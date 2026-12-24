@@ -99,7 +99,7 @@ export function titled(q) {
 // quoted: the engine wrote the question and its text quotes other words (an error, a title); `choiceFaults` does not read it.
 // reports: the raw reports under a watch question (src/watch.mjs), kept apart from its body so the app can fold them away.
 // A pick, screen, approval or round-cap question is the engine's own too. Any other must give one choice for each thing.
-export function ask(db, ticket, { text, choices = [], suggestion = null, undoable = false, needsOwner = false, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, commands = null, watch = null, missed = null, status = null, change = null, reports = null, cause = null, class: cls, classes }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, undoable = false, needsOwner = false, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, commands = null, watch = null, missed = null, status = null, change = null, reports = null, page = null, cause = null, class: cls, classes }) {
   const detail = typeof body === 'string' ? body.replace(/\r/g, '').trim().slice(0, QUESTION_CHARS) : '';
   const cmds = commandsOf({ commands });
   if (cmds.length) text = plainTitle(text, cmds);
@@ -128,7 +128,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, undoabl
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
     attachments = versioned(db, ticket, attachments, change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
-    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, ...(undoable === true ? { undoable: true } : {}), ...(needsOwner === true ? { needsOwner: true } : {}), evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(cause ? { cause } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
+    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, ...(undoable === true ? { undoable: true } : {}), ...(needsOwner === true ? { needsOwner: true } : {}), evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(cause ? { cause } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}), ...(page?.id ? { page } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
     db.refreshStage(ticket);
     return round;
   });
@@ -247,6 +247,14 @@ export async function repost(db, adapters, { base = '', skip = () => false } = {
     if (round && !db.keyed(`qt:${ticket}:${round}`).length) await toTracker(db, ticket, round, { tracker: adapters.tracker, base });
   }
   for (const owed of db.kvKeys(ANSWER_OWED)) await answerToTracker(db, owed, adapters.tracker);
+  for (const owed of db.kvKeys('retry-post:')) await retryToTracker(db, owed, adapters.tracker);
+}
+
+// The note that a failure question closed because the engine retries by rule (src/retry-close.mjs): one comment on the ticket, kept until it lands.
+async function retryToTracker(db, owed, tracker) {
+  const [ticket, round] = [owed.slice('retry-post:'.length, owed.lastIndexOf(':')), Number(owed.slice(owed.lastIndexOf(':') + 1))], t = db.ticket(ticket);
+  if (!t || t.intent === 'cancelled' || db.offTracker(t)) return db.kvDelete(owed);
+  try { await tracker.comment(ticket, `Question ${round} on ${ticket} is closed: the engine retries this by rule now. The step runs again.`, `retry-close:${ticket}:${round}`); db.kvDelete(owed); } catch (e) { if (refusedRequest(e)) db.kvDelete(owed); }
 }
 
 // Every answer (the app, chat, the API) goes to the tracker ticket as a comment under its question, as a record (owner, 2026-12-10:

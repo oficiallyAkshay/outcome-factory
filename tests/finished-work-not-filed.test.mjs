@@ -8,7 +8,7 @@ import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { findingsOf } from '../src/picks.mjs';
-import { undoneParts } from '../src/build-findings.mjs';
+import { undoneEntries } from '../src/build-findings.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
 // The shape of a build's done report: a numbered list of what the run made, one open item.
@@ -16,7 +16,7 @@ const MADE = 'Design review of the board page at 1440, 1000 and 390 px. New in t
 const OPEN = { key: 'top-bar-390', title: 'The top bar scrolls sideways at 390 px', problem: 'Current: at 390 px the top bar is wider than the screen. Result: the page scrolls sideways. Expected: the bar fits the screen.' };
 // The shape of a build's done report that points to its leftOut list in a "Not built:" sentence.
 const POINTS = 'Asked the 12 sites for their feed and stored 9 answers. Not built: the sites that gave no answer on the first day were asked again today and still gave none, so they are in leftOut. Tests: feeds 9/9.';
-const LEFT = ['hand: ask the 3 sites that gave no answer for their feed address'];
+const LEFT = [{ part: 'hand: ask the 3 sites that gave no answer for their feed address', state: 'new', repo: 'desk' }];
 
 function setup(make) {
   const db = open(':memory:');
@@ -85,8 +85,8 @@ test('the reader of findings takes the findings list and nothing in the words', 
 });
 
 test('a leftOut entry files a ticket and the sentence that points to leftOut files none', async () => {
-  assert.deepEqual(undoneParts({ status: 'done', result: POINTS, leftOut: LEFT }), LEFT);
-  assert.equal(undoneParts({ status: 'done', result: POINTS }).length, 0, 'prose names no part');
+  assert.deepEqual(undoneEntries({ status: 'done', result: POINTS, leftOut: LEFT }).map(e => e.part), LEFT.map(e => e.part));
+  assert.equal(undoneEntries({ status: 'done', result: POINTS }).length, 0, 'prose names no part');
   const { go, filed } = setup(() => ({ status: 'done', result: POINTS, leftOut: LEFT }));
   assert.equal((await go('B-1#1')).state, 'done');
   const kids = filed();
@@ -96,7 +96,7 @@ test('a leftOut entry files a ticket and the sentence that points to leftOut fil
 });
 
 test('a label a report only quotes names no undone part', () => {
-  const said = result => undoneParts({ status: 'done', result });
+  const said = result => undoneEntries({ status: 'done', result });
   assert.deepEqual(said(`A 'Not built:' sentence that only points to leftOut.`), []);
   assert.deepEqual(said('Not built: "Export now" on the small screen.'), []);
 });

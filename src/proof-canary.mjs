@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { exec } from '../adapters/exec.mjs';
 import { scratch } from './proof-scenarios.mjs';
+import { ENGINE_MACHINE } from './proof-typed.mjs';
 import { githubPoll } from './github-poll.mjs';
 
 const WORKFLOW = '.github/workflows/canary.yml';
@@ -63,6 +64,8 @@ export function canaryRepo(repo, { run = exec, now = () => Date.now(), sleep = p
 }
 
 // The CI proof is a ci-check, so a finished check wakes it (src/proof-schedule.mjs); code reads it by its selector, never a session.
+// A judged canary proof names evidence that is new on every read, so its fingerprint changes and the wake under test reads it (src/proof-print.mjs).
+const FRESH = [{ type: 'command', command: 'od -An -N8 -tx1 /dev/urandom', read: 'a new value on every read', select: 'number' }];
 const ciSource = (repo, branch) => ({ type: 'ci-check', repo, workflow: 'canary', branch, select: 'field:workflow_runs.0.conclusion=success' });
 
 export async function runCanary(repo, { github = canaryRepo(repo), poll = githubPoll, every = EVERY_MS, limit = LIMIT_MS, patience = 6, log = () => {}, sleep = pause } = {}) {
@@ -71,9 +74,9 @@ export async function runCanary(repo, { github = canaryRepo(repo), poll = github
   const clock = { get now() { return Date.now(); } };
   const reads = new Map(WAKES.map(([k]) => [k, []]));
   const lines = WAKES.map(([k]) => `The ${k} canary is read [${k}]`);
-  const source = { type: 'judged-text', text: `https://github.com/${repo}`, question: 'Did the canary run?' };
-  const proofs = Object.fromEntries(WAKES.map(([, trigger], i) => [i + 1, { target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger,
-    source: trigger.event === 'ci-finished' ? ciSource(repo, base) : source, readOn: 'anywhere' }]));
+  const source = { type: 'judged-text', text: `https://github.com/${repo}`, question: 'Did the canary run?', evidence: FRESH };
+  const proofs = Object.fromEntries(WAKES.map(([, trigger], i) => [i + 1, { target: trigger.event === 'ci-finished' ? { comparison: '>=', number: 1, unit: 'count' } : 'yes', window: null, trigger,
+    source: trigger.event === 'ci-finished' ? ciSource(repo, base) : source, readOn: trigger.event === 'ci-finished' ? 'anywhere' : ENGINE_MACHINE }]));
   // The stub agent reads a value that never meets the target, except the ticket line's, which the chained line waits on.
   const read = (a, n, line) => { const key = WAKES[line - 1][0]; reads.get(key).push(Date.now()); return { value: key === 'ticket' ? 1 : 0 }; };
   let w = null, p = null;
@@ -151,9 +154,9 @@ export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System',
   const lane = (await api('GET', '/api/lanes')).lanes?.find(l => l.id === stream);
   if (lane?.mode !== 'live') throw new Error(`work stream ${stream} is ${lane ? 'off' : 'not there'}: turn it on, or name another with --stream`);
   const names = [...WAKES.map(([k]) => k), 'off'];
-  const source = { type: 'judged-text', text: `releases of ${repo}`, question: 'How many releases are published?' };
-  const proofOf = trigger => ({ target: { comparison: '>=', number: 0, unit: 'count' }, window: null, trigger,
-    source: trigger.event === 'ci-finished' ? ciSource(repo, base) : source, readOn: 'anywhere' });
+  const source = { type: 'judged-text', text: `releases of ${repo}`, question: 'How many releases are published?', evidence: FRESH };
+  const proofOf = trigger => ({ target: trigger.event === 'ci-finished' ? { comparison: '>=', number: 0, unit: 'count' } : 'yes', window: null, trigger,
+    source: trigger.event === 'ci-finished' ? ciSource(repo, base) : source, readOn: trigger.event === 'ci-finished' ? 'anywhere' : ENGINE_MACHINE });
   const lineOf = k => names.indexOf(k) + 1;
   const stamp = now();
   const made = await api('POST', '/api/goals', { key: `canary:${stamp}`, repo: repoName, stream,
