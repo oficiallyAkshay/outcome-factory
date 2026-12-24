@@ -442,9 +442,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   // nextCheckOf), `nextCheck` (that check's time in ms, or null), and `locked` and `waitsFor` (src/proof-look.mjs lockOn). `r` is the
   // store, or the list's reader (listReads), which reads each kind once for the whole list.
   const proofView = (r, id, l, now) => {
-    const lock = lockOn(r, id, l), next = nextCheckOf(r, id, l, { locked: lock.locked, now });
-    const v = { ...l, ...lock, live: stateOf(r, id, l, lock, now), samples: r.checkIns(id, l.line, { manual: true }) };
-    return { nextCheck: next?.at ?? null, ...lock, typedProof: { ...typedView(v, now), next } };
+    const lock = lockOn(r, id, l), next = nextCheckOf(r, id, l, { lock, now }), { locked, waitsFor } = lock;
+    const v = { ...l, locked, waitsFor, live: stateOf(r, id, l, lock, now), samples: r.checkIns(id, l.line, { manual: true }) };
+    return { nextCheck: next?.at ?? null, locked, waitsFor, typedProof: { ...typedView(v, now), next } };
   };
   // Each line of an outcome with its proof in one shape (GET /api/tickets/:id): proofView's fields, and `parents` (the numbers of the
   // lines its After row names). A line with no proof gives them empty, its `nextCheck` the stored next look of a line at wait.
