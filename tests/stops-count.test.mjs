@@ -1,7 +1,7 @@
 // The count of stops whose work was not saved (src/stops-unsaved.mjs): each cut is written apart from the save, and the number rises for each cut with no whole save.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync } from 'node:fs';
+import { mkdtempSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
@@ -95,7 +95,9 @@ test('a broken save fails the test stop, raises one alarm and raises the number'
 
 test('a test stop that cannot make its folder counts as not passed', async () => {
   const { db } = rig();
-  const r = await selfTest(db, { scratch: '/proc/none/self' });
+  const file = join(mkdtempSync(join(tmpdir(), 'of-stops-t-')), 'plain'); // a file where a folder must go: mkdir fails with ENOTDIR (a path under /proc spins Node 22's recursive mkdir)
+  writeFileSync(file, 'x');
+  const r = await selfTest(db, { scratch: join(file, 'self') });
   assert.equal(r.whole, false);
   assert.equal(unsavedCount(db, 24), 1);
 });
