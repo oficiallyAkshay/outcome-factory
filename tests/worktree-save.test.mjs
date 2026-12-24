@@ -55,7 +55,7 @@ test('save pushes the saved head to the run branch before it counts as whole', a
   writeFileSync(join(path, 'a.txt'), 'work\n');
   const saved = await wt.save('T-3#1', 'T-3');
   assert.equal(saved.whole, true);
-  assert.deepEqual(pushes, [['-q', 'origin', 'HEAD:refs/heads/of/T-3']]);
+  assert.deepEqual(pushes, [['-q', 'origin', 'HEAD:refs/heads/of/b-ad567e4e8cd1']]);
   assert.equal(g(path, 'rev-parse', 'HEAD').trim(), saved.head);
 });
 
@@ -63,5 +63,5 @@ test('save is not whole when the push of the saved head is refused', async () =>
   const { wt } = withRemote(async () => { throw new Error('push refused'); });
   const path = await wt.open('T-4#1', 'T-4');
   writeFileSync(join(path, 'a.txt'), 'work\n');
-  await assert.rejects(() => wt.save('T-4#1', 'T-4'), e => e.saved?.whole === false && /branch of\/T-4 could not be saved/.test(e.message));
+  await assert.rejects(() => wt.save('T-4#1', 'T-4'), e => e.saved?.whole === false && /branch of\/b-e51a27ff6c90 could not be saved/.test(e.message));
 });

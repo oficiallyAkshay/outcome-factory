@@ -10,6 +10,8 @@ import { run as outboundRun } from '../adapters/outbound.mjs';
 import { scratch } from './proof-scenarios.mjs';
 import { ENGINE_MACHINE } from './proof-typed.mjs';
 import { githubPoll } from './github-poll.mjs';
+import { branchFor } from '../adapters/agent/worktree.mjs';
+import { recordPull } from './pull-record.mjs';
 
 const WORKFLOW = '.github/workflows/canary.yml';
 const YAML = 'name: canary\non:\n  push:\n    branches: [main]\njobs:\n  canary:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n';
@@ -40,7 +42,7 @@ export function canaryRepo(repo, { run = (c, a, o) => outboundRun({ call: 'canar
       return info.default_branch;
     },
     async merge(ticket, base) {
-      const branch = `of/${ticket}`, stamp = now();
+      const branch = branchFor(ticket), stamp = now();
       const head = (await gh(`${at}/git/ref/heads/${base}`)).object.sha;
       try { await gh('-X', 'DELETE', `${at}/git/refs/heads/${branch}`); } catch { /* none left over */ }
       await gh(`${at}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${head}`);
@@ -56,7 +58,7 @@ export function canaryRepo(repo, { run = (c, a, o) => outboundRun({ call: 'canar
     release: () => gh(`${at}/releases`, '-f', `tag_name=canary-${now()}`),
     // When the pull request of `ticket`'s branch merged, or null.
     async mergedAt(ticket) {
-      const prs = await gh(`${at}/pulls?state=closed&head=${repo.split('/')[0]}:of/${ticket}`);
+      const prs = await gh(`${at}/pulls?state=closed&head=${repo.split('/')[0]}:${branchFor(ticket)}`);
       const t = prs?.find(p => p.merged_at)?.merged_at;
       return t ? Date.parse(t) : null;
     },
@@ -99,6 +101,7 @@ export async function runCanary(repo, { github = canaryRepo(repo), poll = github
     await step();
     const armed = Date.now();
     const pr = await github.merge('CANARY-s1', base);
+    recordPull(w.db, { ticket: 'CANARY-s1', repo, branch: branchFor('CANARY-s1'), number: pr }); // the branch holds no ticket number: the record does
     const merged = Date.now();
     await github.release();
     const released = Date.now();
