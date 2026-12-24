@@ -1,0 +1,1 @@
+A pull request whose repository has a workflow with a path filter no longer waits again for that workflow after an engine restart: the 3 minutes now count from the first run of the head on GitHub, so a pull request with all checks green merges on the first look of a new engine process.
