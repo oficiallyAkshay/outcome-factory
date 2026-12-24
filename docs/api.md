@@ -484,10 +484,25 @@ Each accepted write or delete sends a `layout` event on `GET /api/stream` that n
 A question entry's `body` is a typed record:
 
 ```
-{ "text": "Which logo?", "class": "brand", "suggestion": "Round", "evidence": ["the mark is round"],
+{ "text": "Which logo?", "class": "brand", "need": { "kind": "ticket" }, "suggestion": "Round", "evidence": ["the mark is round"],
   "choices": [{ "label": "Round" }, { "label": "Square", "description": "sharp corners" }],
   "attachments": [{ "hash": "<sha-256>", "name": "logo.png", "type": "image/png" }] }
 ```
+
+`need` says what must stay true for the answer to matter, and every question has one: the engine refuses a question with none. Its `kind` is one of:
+
+| kind | ids | the answer matters while |
+|---|---|---|
+| `step` | `step` (`<runbook>/<step>`) | the ticket is open and no run of it has passed, been sent back, redone or dropped that step since the ask. A run that was only withdrawn (order, pause, heat, a stop sign, age) leaves the need holding, and the next run of the step waits on the same question. A question a step failed or blocked on never takes `ticket`. |
+| `blocker` | `blocker` | the blocker is stopped (not cancelled) and still holds the ticket |
+| `parked` | `tickets` | any of the parked tickets it names is still parked |
+| `repository` | none | the ticket has no repo label and no child tickets |
+| `stream` | none | the outcome has no stream label and no repository |
+| `budget` | none | the Actions budget still holds a waiting pull request |
+| `billing` | `repo` | the ticket is open |
+| `ticket` | none | the ticket stays open: approvals, picks, the outbound screen and watcher findings |
+
+No flag is stored. `needEnded` computes from the steps, blockers and tickets as they are now whether a need is over. One pass, `settleUnneeded`, runs at start, after each read of events and in each unstick pass. It closes each open question whose need is over with the note `settled:<ticket>:<round>` and the reason, which goes to the tracker ticket as any note does. A question with joined tickets stays while any of them needs it. A pause or a restart changes no need, and a repeat of the pass writes nothing. The pass keeps the time it first ran and the time it last ran (`unneeded:first`, `unneeded:last`). An answer that arrives after the close is kept as a note. The outbound screen question keeps its own settle function and has need `ticket`. A question has no age limit. At the first start each open question without a need takes one from what holds it (the step of a run that names its round, or the marker of an unstick rule), else `ticket`.
 
 A question from the outbound screen also holds `screen`: the hash of the exact lines it stopped, with choices
 `Send them` (the lines go out as they are), `Take them out` (the agent deletes them from the change and sends it again)

@@ -19,7 +19,7 @@
 import { board, holdReason, mayMove, isGate, settled, cancelled, repoLabels, NO_REPO, NO_REPO_TEXT, NOT_FILED, UNKNOWN_REPO } from './router.mjs';
 import { unservedLines } from './filing-check.mjs';
 import { modeOf, streamOf, withStream } from './lanes.mjs';
-import { raise, titleBody } from './questions.mjs';
+import { raise, titleBody, settleUnneeded } from './questions.mjs';
 import { openCause, joinHold, labelsOf } from './cause.mjs';
 import { holdsOf } from './holds.mjs';
 import { repoFrom } from './child.mjs';
@@ -38,7 +38,7 @@ export function unstick(db, L, adapters = {}, rules = {}) {
   const moving = applyAnswers(db, L, adapters, rules, todo);
   const all = db.tickets(), { byId, kids } = db.board(); // the board view of this ticket list: shared, read only
   const B = board(db, L, all);
-  settleRepoAsks(db, byId, kids);
+  settleUnneeded(db); // a question whose repository, stream, blocker or parked tickets changed closes before the rules look at it
   if (rules.repos?.length) { repoRule(db, L, B, { byId, kids, all, moving }, adapters, rules, todo); unknownRepoRule(db, all, rules.repos); }
   streamRule(db, L, B, { byId, kids }, adapters, rules, todo);
   parkedRule(db, L, B, { byId, kids, all }, adapters, rules, todo);
@@ -109,15 +109,7 @@ function streamRule(db, L, B, idx, adapters, rules, todo) {
   const asks = id => db.keyed(`unstick:${id}:`).filter(e => e.key.endsWith(':stream')).map(e => Number(e.key.split(':').at(-2)));
   for (const p of B.place.values()) {
     const t = idx.byId.get(p.id), q = t && db.openQuestion(t.id);
-    // Placed since it was asked (a label or a repository added in the tracker): the question closes with no answer needed.
-    if (p.lane !== catchAll) {
-      if (q && asks(t.id).includes(q.round)) db.tx(() => {
-        db.addEntry({ ticket: t.id, kind: 'note', round: q.round, key: `settled:${t.id}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the outcome is in the ${p.lane} work stream now.` } });
-        db.addEntry({ ticket: t.id, kind: 'note', key: `unstuck:${t.id}:${q.round}`, body: { text: `Settled: ${p.lane}` } });
-        db.refreshStage(t.id);
-      });
-      continue;
-    }
+    if (p.lane !== catchAll) continue; // placed since it was asked: its question's need is over (src/questions.mjs needEnded)
     // An outcome: a head with children, or one filed to be reviewed. A loose work ticket is asked for its repository instead (rule 1).
     if (!t || p.done || !open(t) || t.intent === 'held' || isGate(t) || !(idx.kids.has(t.id) || t.job === (adapters.tracker?.parentJob ?? 'review'))) continue;
     // Asked once: an open question waits, and an answer that named no stream is his to stand by.
@@ -142,21 +134,6 @@ export const namedRepos = (t, repos) => {
   const at = r => text.search(new RegExp(`(^|[^\\w.-])${escape(r)}(?![\\w-])`, 'i'));
   return repos.filter(r => at(r) >= 0).sort((a, b) => at(a) - at(b));
 };
-
-// An open "which repository" question on a ticket that now has a repository, or child tickets (an outcome, whose children carry the
-// repositories), closes with a note saying why: its cause is gone.
-function settleRepoAsks(db, byId, kids) {
-  for (const id of db.openQuestionIds()) {
-    const t = byId.get(id), n = kids.get(id)?.length ?? 0, q = t?.repo || n ? db.openQuestion(id) : null;
-    if (!q || !db.keyed(`unstick:${id}:${q.round}:repo`).length) continue;
-    const why = t.repo ? `the ticket now has the repo:${t.repo} label` : `it now has ${n} child ticket${n === 1 ? '' : 's'}, so it is an outcome and its children name the repositories`;
-    db.tx(() => {
-      db.addEntry({ ticket: id, kind: 'note', round: q.round, key: `settled:${id}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${why}.` } });
-      db.addEntry({ ticket: id, kind: 'note', key: `unstuck:${id}:${q.round}`, body: { text: `Settled: ${t.repo ? `repo:${t.repo}` : 'children'}` } });
-      db.refreshStage(id);
-    });
-  }
-}
 
 function repoRule(db, L, B, idx, adapters, rules, todo) {
   const parentJob = adapters.tracker?.parentJob ?? 'review';
@@ -279,13 +256,6 @@ function parkedRule(db, L, B, idx, adapters, rules, todo) {
 // A question whose blocker moved on before he answered (cancelled, reopened, done) needs no answer and is closed.
 const stuckOn = x => !!x && x.stage === 'stopped' && !cancelled(x);
 function blockerRule(db, idx, adapters, rules, todo) {
-  for (const e of db.keyed('unstick:')) {
-    if (!e.key.endsWith(':blocker')) continue;
-    const round = Number(e.key.split(':').at(-2)), q = db.openQuestion(e.ticket);
-    if (q?.round !== round || stuckOn(idx.byId.get(setOf(e))) && (idx.byId.get(e.ticket)?.blockers ?? []).includes(setOf(e))) continue;
-    db.addEntry({ ticket: e.ticket, kind: 'note', round, key: `settled:${e.ticket}:${round}`, body: { text: `Question ${round} is closed with no answer needed: ${setOf(e)} no longer holds it.` } });
-    db.refreshStage(e.ticket);
-  }
   for (const t of idx.all) {
     if (!t.blockers?.length || !['new', 'ready'].includes(t.stage) || !open(t) || t.intent === 'held' || db.openQuestion(t.id)) continue;
     const b = (t.blockers ?? []).find(id => stuckOn(idx.byId.get(id)) && !db.keyed(`unstick:${t.id}:`).some(e => e.key.endsWith(':blocker') && setOf(e) === id));
@@ -318,6 +288,7 @@ const setOf = e => e.body.text.split(': ')[1] ?? '';
 // cause an earlier answer settled as "Keep waiting", with the blocker unchanged since, takes that answer. Nothing is asked then.
 // The look and the ask run in one tick with no wait between them, so waiters met together make one question.
 async function put(db, ticket, what, set, q, adapters, rules, cause = null) {
+  const need = { kind: { repo: 'repository', stream: 'stream', parked: 'parked', blocker: 'blocker' }[what], ...(what === 'parked' ? { tickets: set.split(',') } : {}), ...(what === 'blocker' ? { blocker: set } : {}) };
   if (db.openQuestion(ticket)) return;
   const mark = round => db.addEntry({ ticket, kind: 'note', key: `unstick:${ticket}:${round}:${what}`, body: { text: `Asked about a stopped blocker: ${set}` } });
   const joined = cause && db.tx(() => {
@@ -330,7 +301,7 @@ async function put(db, ticket, what, set, q, adapters, rules, cause = null) {
     return true;
   });
   if (joined) return;
-  const round = await raise(db, ticket, { quoted: true, class: 'other', ...q, ...(cause ? { cause } : {}) }, adapters, rules);
+  const round = await raise(db, ticket, { quoted: true, class: 'other', need, ...q, ...(cause ? { cause } : {}) }, adapters, rules);
   db.addEntry({ ticket, kind: 'note', key: `unstick:${ticket}:${round}:${what}`, body: { text: what === 'blocker' ? `Asked about a stopped blocker: ${set}` : set ? `Asked about parked tickets: ${set}` : what === 'stream' ? 'Asked which work stream' : 'Asked which repository' } });
 }
 
@@ -419,7 +390,7 @@ export async function unfiledPass(db, adapters = {}, rules = {}) {
   const n = named.length, list = named.slice(0, 20).map(x => `- ${x.t.id} "${x.t.title ?? ''}": line${x.lines.length > 1 ? 's' : ''} ${x.lines.join(', ')}`);
   const label = 'I will file their tickets';
   await raise(db, named[0].t.id, {
-    quoted: true, class: 'owner',
+    quoted: true, class: 'owner', need: { kind: 'ticket' },
     text: `File the session tickets for ${n === 1 ? 'this open outcome' : `${n} open outcomes`} with an empty line?`,
     body: [`The engine no longer writes an outcome's first tickets. ${n === 1 ? 'This outcome has' : 'These outcomes have'} a Done-when line with no session ticket, so ${n === 1 ? 'it starts' : 'they start'} nothing and ${n === 1 ? 'reads' : 'read'} "${NOT_FILED}":`, ...list, ...(n > 20 ? [`- and ${n - 20} more`] : [])].join('\n'),
     choices: [{ label, description: `Each one stays "${NOT_FILED}" and starts no run until a session files a ticket for each empty line.` }],

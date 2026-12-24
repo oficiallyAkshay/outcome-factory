@@ -38,7 +38,7 @@ const CASES = {
   kids: db => { goal(db, 'G'); kid(db, 'K', 'G'); return db.ticket('G'); },
   billing: db => { goal(db, 'G'); kid(db, 'K', 'G'); db.addEntry({ ticket: 'G', kind: 'finding', key: 'billing:r:1', body: { repo: 'r', round: 1, error: 'billing' } }); return db.ticket('K'); },
   tracker: db => { goal(db, 'G'); kid(db, 'K', 'G'); db.setTracker('linear'); return db.ticket('K'); }, // not in the connected tracker: src/off-tracker.mjs files it
-  question: db => { goal(db, 'G'); kid(db, 'K', 'G'); ask(db, 'K', { suggestion: 'yes', evidence: 'a test', text: 'which?' }); return { ...db.ticket('K'), stage: 'ready' }; }, // as a run sent back reads it
+  question: db => { goal(db, 'G'); kid(db, 'K', 'G'); ask(db, 'K', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'which?' }); return { ...db.ticket('K'), stage: 'ready' }; }, // as a run sent back reads it
   watch: db => {
     goal(db, 'G', { body: BODY }); kid(db, 'K', 'G', { line: 1, intent: 'closed' });
     db.judgeLines('G', null, [{ line: 1, state: 'wait', next: db.now() + DAY }]);

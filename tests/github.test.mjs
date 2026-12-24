@@ -959,7 +959,7 @@ test('a ticket with its own open question about the budget joins the hold', asyn
   const c = budgetCtx(db, 'T-9');
   db.startRun({ id: 'T-9#1', ticket: 'T-9', job: 'build' });
   const { raise } = await import('../src/questions.mjs');
-  await raise(db, 'T-9', { text: 'Is the Actions budget fixed?', body: 'Checks fail with the Actions budget message.', choices: [{ label: 'Try again', description: 'Run the checks again.' }, { label: 'Drop it', description: 'Stop.' }], class: 'money', suggestion: 'Try again', evidence: 'x' }, {}, {});
+  await raise(db, 'T-9', { need: { kind: 'ticket' }, text: 'Is the Actions budget fixed?', body: 'Checks fail with the Actions budget message.', choices: [{ label: 'Try again', description: 'Run the checks again.' }, { label: 'Drop it', description: 'Stop.' }], class: 'money', suggestion: 'Try again', evidence: 'x' }, {}, {});
   assert.ok(db.openQuestion('T-9'));
   await budgetPass(db, { rerun: async () => {}, view: async () => 'running' });
   assert.equal(db.openQuestion('T-9'), null, 'its question closes');
