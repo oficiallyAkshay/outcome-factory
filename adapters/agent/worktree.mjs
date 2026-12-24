@@ -93,6 +93,9 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
   const keptFor = (id, ticket) => join(dirname(root), 'kept', name(ticket ?? ticketOf(id)), name(id));
   async function commitWip(path, id, ticket) {
     await dropIndexLock(path, 60_000);
+    // A worktree made before the bare-clone repair, and never reopened, still inherits core.bare=true: every save there died with "this operation must be run in a work tree".
+    await run('git', ['-C', path, 'config', 'extensions.worktreeConfig', 'true']).catch(() => {});
+    await workTree(path).catch(() => {});
     const who = [`user.name=${BOARD_NAME}`, `user.email=${BOARD_EMAIL}`, 'commit.gpgsign=false'];
     const wip = (...a) => run('git', ['-C', path, ...who.flatMap(c => ['-c', c]), ...a]);
     let made;
@@ -100,6 +103,13 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       let started = 0; try { started = statSync(join(path, '.git')).mtimeMs; } catch {}
       made = await saveWork({ path, git: wip, words, copy, started, kept: keptFor(id ?? basename(path), ticket) });
     } catch (e) { throw Object.assign(new Error(`the worktree ${path} was kept: its edits could not be saved (${e?.message ?? e})`), { kind: 'transient' }); }
+    // The saved head goes to the run's own branch before the save counts as whole, so a whole entry's branch holds the edit. A
+    // repository with no remote has no branch to push to. A branch that moved apart is not forced: the save is not whole and is tried again.
+    const at = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim();
+    if (at && made.commits.length && await ok(run('git', ['-C', path, 'remote', 'get-url', remote]))) {
+      const sent = await pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout })).then(() => null, e => String(e?.message ?? e).slice(0, 200));
+      if (sent) { made.whole = false; made.files.push({ path: `branch ${at}`, where: 'failed', why: `push refused: ${sent}` }); }
+    }
     if (!made.whole) throw Object.assign(new Error(`the worktree ${path} was kept: ${made.files.filter(f => f.where === 'failed').map(f => f.path).join(', ')} could not be saved`), { kind: 'transient', saved: made });
     return made;
   }

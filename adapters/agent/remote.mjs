@@ -12,6 +12,10 @@
 //     A command that refuses --steps or --caller as an unknown argument (exit 2) gets the same job again without it (remoteCall).
 //   <cmd...> cancel <id>
 //     stops that job on the other machine.
+//   <cmd...> sheet [--host <address>]
+//     prints one JSON line: what that machine can host, the fields of checkSheet (src/needs.mjs): os, repos (the names the command
+//     uses), minutes, browser, board, rewrite, vault, build. --host names a burst cell, as for run. A command that does not know
+//     the verb exits with another code than 0 or prints no JSON line: the engine then composes a sheet (src/sheets.mjs).
 // The engine keeps the ticket's branch on the remote before the step and fast-forwards its own worktree after it, so every later
 // step (the checks, the push, the pull request) reads the work as if the agent had run here.
 import { write } from '../../src/github-write.mjs';
@@ -299,6 +303,23 @@ export function jobRepos({ cmd, cwd, env = process.env, spawner = spawn, waitMs 
       c.stdout.on('data', d => { out += d; });
       c.on('error', () => end(null));
       c.on('close', code => { const names = out.split(/[\s,]+/).filter(Boolean); end(code === 0 && names.length ? names : null); });
+    } catch { end(null); }
+  });
+}
+// The sheet of a machine (src/sheets.mjs): asks the command (`sheet [--host <address>]`, one JSON line with the fields of checkSheet).
+// { code, out }, or null for no answer in 30 seconds or a command that did not start. A command that does not know the verb gives a
+// code other than 0 or no JSON line, and the engine composes the sheet (src/sheets.mjs).
+export function jobSheet({ cmd, host, cwd, env = process.env, spawner = spawn, waitMs = 30_000 }) {
+  return new Promise(resolve => {
+    let out = '', timer;
+    const end = v => { clearTimeout(timer); resolve(v); };
+    try {
+      const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
+      const c = spawner(cmd[0], [...cmd.slice(1), 'sheet', ...(host ? ['--host', host] : [])], { ...(cwd && { cwd }), env: clean, stdio: ['ignore', 'pipe', 'ignore'] });
+      timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(null); }, waitMs);
+      c.stdout.on('data', d => { out += d; });
+      c.on('error', () => end(null));
+      c.on('close', code => end({ code, out }));
     } catch { end(null); }
   });
 }

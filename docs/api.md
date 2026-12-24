@@ -582,6 +582,16 @@ long as the question does. `GET /api/questions/:ticket/:round/page` (token as ev
 only its own files). Only a request from the engine machine with no proxy header opens it; it is never public and its address holds no secret. Videos answer
 range requests with 206. `GET /api/blobs/:hash` is as before: HTML downloads and never shows.
 
+A question can ask for a preview of its commit: `preview: { commit }` (a commit sha of 7 to 40 hexadecimal characters; an agent gives it in its RESULT line beside `page`).
+`POST /api/questions/:ticket/:round/preview` starts it, `GET` reads its state and `DELETE` stops it; all need the engine's token. The engine makes a clean worktree at
+the commit, runs the repository's setup (`install`), starts the server on a free port of 127.0.0.1 and answers `ready` with its `url` only when the page answers.
+The state is `starting`, `ready` (with `url`) or `failed` (with `error` and `output`, the last 20 lines of the server's output). A second `POST` returns the running
+preview. `GET` and `POST` count as use: a preview with no request for 30 minutes stops, and so does one whose question is answered, and the engine's stop stops all.
+At most 3 run at once, and a new one stops the oldest unused one. The command, its folder and its setup come only from the repository's `preview` setting
+(`adapters.repos.<name>.preview`), never from a question, a ticket or the page, and the server's environment holds no engine token or secret. `409` means the
+repository has no preview command (the question's check says so, so the agent gives a page), `400` means the question names no commit, `503` means
+this machine is hot and none starts now. A preview takes no build slot.
+
 A research or plan result is a **document**: a Markdown file (`.md`, at most 2 MB) that the agent writes at
 `.report/<name>.md` and never commits. Its attachment is `{ "hash", "name", "type": "text/markdown", "title" }`, `title` being
 its first heading. Read or save it from `GET /api/blobs/:hash?name=<name>`, which answers `text/markdown; charset=utf-8` with
@@ -824,6 +834,17 @@ at least 1 and `remote` from 0 to `total`; a body that breaks a rule answers 400
 with no `adapters.agent.remoteSlots` in the config, or a total the lanes' own slots do not add up to (only lanes by label share
 the machine total), answer 409 with the reason. The placing rule and `GET /api/cells` take the counts at once, with no restart. A
 lower remote count stops no run on the other machine: no new run goes there until fewer run than the count.
+
+Every slot count is written through one function and kept in one table on the board, `slot_counts`: one row for each change, with
+the time, the name (`total`, `other-mac`, `railway`), the old value, the new value and the source (`app or API`, `command` or
+`first start`). The old value of a row is the new value of the row before it, and the newest row of a name is the count in force. A
+write of the value already in force adds no row. `total` is 1 to 1000, `other-mac` is 0 to `total` and `railway` is 0 to
+`burst.maxCells`; a refused write changes nothing and names the fault. `PUT /api/config/slots`, `PUT /api/cells/limits` (its
+`remote` is `other-mac` and its `burst` is `railway`; `null` goes back to the value in the settings file and records that change) and
+`outcome-factory slots set <name> <n>` all call it, and it writes the settings file too, so the file shows the same numbers. The
+engine reads the counts from the table. A hand edit of a count in the file changes nothing and is never recorded: one alarm names
+both numbers and the command to run. The engine Mac count is `total` less `other-mac`. `GET /api/config/slots` answers
+`{ used, changes }`: the counts the engine uses and every row, oldest first.
 
 `GET /api/config/models` answers `{ "models" }`: the model of each kind of job. `PUT /api/config/models` with
 `{ "build": "sonnet", "review": "opus" }` changes the ones it names and answers the same shape. The jobs are `build` (every ticket

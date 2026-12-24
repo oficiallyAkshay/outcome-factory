@@ -216,3 +216,33 @@ test('alarms check runner: the count of unread repositories, a standing alarm an
   standing.count = 0;
   assert.equal(unreadRunnerCount(d, {}, now), 1);
 });
+
+test('a repository the sign-in cannot write to is not read for a variable, and counts as read', async () => {
+  const calls = [], kv = new Map();
+  const fetch = async (url, { method }) => {
+    const path = url.replace('https://api.github.com/', '');
+    calls.push(`${method} ${path}`);
+    if (path === 'repos/o/x') return new Response(JSON.stringify({ permissions: { push: false, admin: false } }), { status: 200 });
+    return new Response('{}', { status: 403 });
+  };
+  const store = { alarm() {}, kv: (k, v) => v === undefined ? kv.get(k) ?? null : kv.set(k, v), kvKeys: () => [], kvDelete: () => false, clearAlarm() {} };
+  const w = runnerFallback(store, { repos: () => ({ x: { github: 'o/x' } }), fetch, token: async () => 't', now: () => 10 * MIN });
+  assert.equal(await w.pass(), 0);
+  assert.deepEqual(calls, ['GET repos/o/x']);
+  assert.equal(kv.get('runner-read:o/x'), 10 * MIN);
+});
+
+test('a repository GitHub cannot resolve holds the count at 0 once its one alarm stands', async () => {
+  const { unreadRunnerCount, READ_KEY } = await import('../src/runner-fallback.mjs');
+  const kv = new Map(), rows = [];
+  const d = { kv: k => kv.get(k) ?? null, alarmed: () => ({ count: 0 }), alarms: () => rows };
+  const repos = { a: { github: 'o/a' }, gone: { github: 'o/gone' } };
+  const now = 100 * MIN;
+  kv.set(READ_KEY + 'o/a', String(now - MIN));
+  assert.equal(unreadRunnerCount(d, repos, now), 1); // the bad slug is unread, no alarm yet
+  rows.push({ key: 'engine:refused:runner-watch:o/gone', count: 1 });
+  assert.equal(unreadRunnerCount(d, repos, now), 0); // one alarm names it: it is left out
+  kv.set(READ_KEY + 'o/a', String(now - 11 * MIN));
+  assert.equal(unreadRunnerCount(d, repos, now), 1); // the others still count
+  assert.equal(unreadRunnerCount(d, { gone: { github: 'o/gone' } }, now), 0); // all refused: not the empty-list 1
+});

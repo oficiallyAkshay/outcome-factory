@@ -66,7 +66,7 @@ export function redOf(db, outcome, got) {
     // A clock proof is compared over its own interval, so the extra readings between (MAX_GAP) neither hide a break nor make one.
     const before = every > MAX_GAP ? values.filter(x => x.made <= values.at(-1)?.made - every * 0.9).at(-1) : values.at(-2);
     const broke = c.unread !== true && values.length > 1 && !hit(values.at(-1)) && !!before && hit(before);
-    const missed = c.unread !== true && c.value != null && !hit(c) && spent(db, outcome, l);
+    const missed = c.unread !== true && c.value != null && !hit(c) && (spent(db, outcome, l) || fixedAndRed(db, outcome, l));
     // Extra readings do not bring "never met" forward: the misses must span the intervals the proof names.
     const never = c.unread !== true && c.value != null && !!clock && values.length >= NEVER_MET && values.at(-1).made - values[0].made >= (NEVER_MET - 1) * every * 0.9
       && !values.some(hit) && !openProofTicket(db, outcome, l);
@@ -76,7 +76,8 @@ export function redOf(db, outcome, got) {
     if (!state) continue;
     out.push({ line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, state,
       reason: state === 'unread' ? c.reason ?? 'the source could not be read' : state === 'broke' ? `the check-in gave ${values.at(-1).value} after an earlier one met the target`
-        : state === 'missed' ? `the check-in gave ${c.value}, which misses the target, and its trigger ("proof met" of ${l.proof.trigger.line}) cannot come again`
+        : state === 'missed' ? (spent(db, outcome, l) ? `the check-in gave ${c.value}, which misses the target, and its trigger ("proof met" of ${l.proof.trigger.line}) cannot come again`
+          : `the check-in gave ${c.value}, which misses the target, and every fix ticket under the line is done, so nothing will wake this event proof again`)
         : state === 'never met' ? `the last ${NEVER_MET} check-ins gave ${values.slice(-NEVER_MET).map(x => x.value).join(', ')}, and no check-in has met the target` : l.mark.reason,
       source: sourceText(l.proof), proof: l.proof,
       checkIns: ins.slice(-6).map(x => ({ ...(x.unread ? { unread: true, reason: x.reason ?? null } : { value: x.value }), made: new Date(x.made).toISOString() })) });
@@ -84,6 +85,14 @@ export function redOf(db, outcome, got) {
   // The open build tickets of the whole outcome go with each red proof: a fix one of them covers is never filed again under this line.
   const all = out.length ? openIn(db, outcome).map(({ id, title, lines }) => ({ id, title, lines })) : [];
   return out.map(r => ({ ...r, outcomeOpen: all }));
+}
+
+// An event proof whose check-in misses while every build ticket under its line is done: no fix is open, and the event that
+// woke the proof has come, so the line would wait for an event that may never come. It goes to the why step once.
+export function fixedAndRed(db, outcome, l) {
+  if (!triggerOf(l)?.event || triggerOf(l).event === 'proof-met') return false;
+  const under = ticketsUnder(db, outcome, l.line);
+  return fixesDone(under, l.line).length > 0 && !lockOf(under, l.line).locked;
 }
 
 // The open build tickets under line `l`, as { id, title }: the work a new fix must not repeat.

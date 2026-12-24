@@ -34,9 +34,10 @@ process.stdout.write('RESULT: {"status":"done","result":"made there","commit":nu
   const w = { root, origin, repo, db, jobs: () => (existsSync(seen) ? readFileSync(seen, 'utf8').split('---job---').filter(s => s.trim()) : []), here: [], extra };
   return w;
 }
-// The stop of an earlier run through the real save, and the entry the controller writes.
+// The stop of an earlier run through the real save, and the entry the controller writes. The save here runs with no push of the
+// head (a remote of another name): the push of a save is tested in worktree-save.test.mjs.
 async function stop(w, files) {
-  const wt = worktrees({ repo: w.repo, dir: join(w.root, 'wt'), base: 'origin/main' });
+  const wt = worktrees({ repo: w.repo, dir: join(w.root, 'wt'), base: 'origin/main', remote: 'nowhere' });
   const path = await wt.open('T-1#0', 'T-1');
   for (const [f, text] of Object.entries(files)) { mkdirSync(join(path, f, '..'), { recursive: true }); writeFileSync(join(path, f), text); }
   const saved = await wt.close('T-1#0', { ticket: 'T-1' });

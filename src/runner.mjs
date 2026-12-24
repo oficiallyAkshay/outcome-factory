@@ -10,7 +10,9 @@ import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, 
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct } from './choice-rules.mjs';
-import { keepPage, PAGE_BACK, PAGE_BYTES } from './pages.mjs';
+import { keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
+import { run as outboundRun } from '../adapters/outbound.mjs';
+import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, commitOnMain, branchFor } from '../adapters/agent/worktree.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
@@ -35,7 +37,7 @@ import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey,
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
-import { lookThing, readersOf } from './moot.mjs';
+import { lookThing, readersOf, NO_THING, PAST_TIME } from './moot.mjs';
 import { LOOK, lookMs, lookUntil, lookCame, LOOK_BACK, BACKGROUND_MAX_MS } from './look-again.mjs';
 import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs';
 import { walkEndChecks, mergeTargets, branchMoved, noteProof } from './end-checks.mjs';
@@ -215,6 +217,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (step.kind !== 'workflow' && prior?.state === 'running' && prior.attempts >= limit) {
       const error = `step cut off ${prior.attempts} times`;
       db.setStep(run, sid, 'failed', { error });
+      // The record of this failure too (src/fault-record.mjs): the step failed from the engine's own count, so no error was thrown.
+      recordFailedStep(db, { ticket: ticket.id, run, sid, e: error, found: null });
       return { state: 'failed', step: sid, error };
     }
     // A ticket the tracker already closed stays done while the run finishes.
@@ -340,7 +344,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             const way = hub?.directPaths?.length ? ` (a commit only under ${hub.directPaths.join(', ')} is allowed: repository setting directPaths)` : ' (the repository setting directPaths names paths a job may push straight to the base)';
             const text = `the base branch moved during agent step ${step.id} without a merged pull request (${baseAt} to ${baseNow ?? 'deleted'}): ${stray.slice(0, 5).join(', ')}${way}`;
             db.alarm({ key: `base-moved:${run}:${sid}`, ticket: ticket.id, text });
-            return failStep(db, run, sid, Object.assign(new Error(text), { kind: 'fatal', faultCause: 'base-moved' }), rules.classes);
+            return failStep(db, run, sid, Object.assign(new Error(text), { kind: 'fatal', faultCause: 'base-moved', notThrown: true }), rules.classes);
           }
           if (threw) throw threw;
           for (const text of Array.isArray(out?.lessons) ? out.lessons : []) if (typeof text === 'string' && text.trim())
@@ -373,10 +377,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (e?.waiting?.condition === LOOK && step.kind === 'agent') {
           // A look-again names what it watches as a typed thing (src/thing.mjs): one without it goes back once with the field to give, then
           // fails as a wrong shape. A thing that has ended is refused with its state and where its result is (as a closed-ticket wait is).
-          const watch = await lookThing(db, e.waiting.watches, { readers: readersOf({ db, adapters, rules }), ticket: db.ticket(ticket.id) ?? ticket, reason: e.waiting.reason });
+          let watch = await lookThing(db, e.waiting.watches, { readers: readersOf({ db, adapters, rules }), ticket: db.ticket(ticket.id) ?? ticket, reason: e.waiting.reason });
           if (watch.fault) {
             if (refuse(`wait-watch:${at}${redoTag()}`, `You ended with "waitsFor":"${LOOK}", but ${watch.fault}. Give "watches": what the look is for, as {"type":"ticket","id":"<id>"}, {"type":"pull-request","repo":"<owner/name>","number":<n>}, {"type":"release","tool":"<tool>"} or {"type":"process","pid":<pid>} (a job you started in the background is a process). A wait only for time to pass is {"type":"time","at":<the end time, within 24 hours>} with its reason in "result". Words are never the thing. Send the whole RESULT line again.`)) continue;
-            return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again and names no typed thing it watches: ${watch.fault}`), { kind: 'fatal', shape: true }), rules.classes);
+            // A look that names a time already past is the same: nothing to wait for, so the engine sets the look. A look that names no thing at all, still bare after its send-back (the redo of a run gets the send-back again), is no reason to stop
+            // the run: the engine sets the time of the look itself, as it does for a part left undone, longer at each look.
+            if (watch.fault !== NO_THING && watch.fault !== PAST_TIME) return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again and names no typed thing it watches: ${watch.fault}`), { kind: 'fatal', shape: true }), rules.classes);
+            const ms = lookMs(Number(e.waiting.lookIn), (look?.n ?? 0) + 1);
+            watch = { thing: { type: 'time', at: db.now() + ms }, ms };
           }
           if (watch.gone) {
             const prs = watch.thing.type === 'ticket' ? db.eventsOf([watch.thing.id]).filter(x => x.type === 'pr.merged').map(x => x.payload?.number).filter(Boolean) : [];
@@ -743,6 +751,12 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     }
     kept_page = got.page;
   }
+  // A preview comes from the repository's own settings. A repository with none says so here, so the agent gives a page instead.
+  const noPreview = q.preview && step.kind === 'agent' ? previewLack(rules.repoInfo, ticket.repo) : null;
+  if (noPreview) {
+    if (refuse(`ask-preview:${at}`, `${noPreview} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
+    delete q.preview;
+  }
   const attached = [...kept, ...read.filter(a => !a.lost)];
   // A choice names its picture: an attached file by its name (the page draws it), or a file of the worktree, which is kept.
   // A choice may carry several labeled screens in `images`, each drawn the same way, in order.
@@ -820,8 +834,10 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   }
   const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
   const bare = q.multi ? unpictured(shown.filter(isThing)) : [];
-  if (loose.length || bare.length || doubt.length) {
-    const text = [loose.length && askAgain(q.text, loose), doubt.length && `${ASK_SHOWS(doubt.map(c => c.label))} Your question was: ${q.text.slice(0, 1500)}`, bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(shown, bare, { ...CHOICES, show: ({ label, description }) => ({ label, description }) })}`].filter(Boolean).join(' ');
+  // A question about a page or a site names a page or a preview the owner can open: it goes back with the pictures check, once.
+  const aboutPage = step.kind === 'agent' ? pageLack({ ...q, page: kept_page ?? pageAsked }, { html: (await changedHtml(await dirOf(), (cwd, a) => outboundRun({ call: 'page-question', target: 'git diff' }, 'git', a, { cwd, timeout: 20_000 }))).length > 0 }) : [];
+  if (loose.length || bare.length || doubt.length || aboutPage.length) {
+    const text = [aboutPage.length && PAGE_ASK(aboutPage, q.text), loose.length && askAgain(q.text, loose), doubt.length && `${ASK_SHOWS(doubt.map(c => c.label))} Your question was: ${q.text.slice(0, 1500)}`, bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(shown, bare, { ...CHOICES, show: ({ label, description }) => ({ label, description }) })}`].filter(Boolean).join(' ');
     if (refuse(`ask-pictures:${at}:${db.entries(ticket.id, 'question').length}`, text, { note: JSON.stringify({ choices: given }) })) return AGAIN;
   }
   // A question is a short whole title and a plain short body: one that is not goes back once; then a long title is split.
@@ -972,6 +988,17 @@ async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, ad
       db.addEntry({ ticket, kind: 'instruction', key: `redo:${run}:${sid}:retry:conflict${n}`, body: { text: `Main moved on while the branch was resolved, and the pull request conflicts again. ${MERGE_TEXT} and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.`, conflict: true } });
       db.setStep(run, sid, 'waiting', { retryAt, kind: 'retry', retry: n, error: String(error ?? ''), until: time(retryAt) });
       return { state: 'waiting', step: sid, retryAt, kind: 'retry' };
+    }
+    // A branch that still does not build on main after the send-back is main moving on while the build merged: it is sent back with fresh
+    // rounds, CONFLICT_HOLDS times, each after a growing wait, before an engine fix is filed (OSS-4943, run record of OSS-4927).
+    if (found.kind === 'not-on-main' && to) {
+      const held = handledSince(db, ticket, sid, 'not-on-main-hold').length;
+      if (held < CONFLICT_HOLDS) {
+        const n = recordHandled(db, { ticket, sid }, 'not-on-main-hold', { run });
+        const again = redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, conflict: true, rewrites: rebaseOnly, owner: `diagnosed:${run}:${sid}:not-on-main:${n}`,
+          text: `The step "${step.id}" broke again: main moved on while the branch was brought up to date. Fetch origin first. ${rebaseOnly ? REBASE_TEXT : MERGE_TEXT} and resolve the conflicts, then push at once. ${SCOPED_TESTS} Fix what fails before you commit.` });
+        if (again) return again;
+      }
     }
     found ={ ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };
   }

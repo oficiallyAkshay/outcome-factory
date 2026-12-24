@@ -1,0 +1,1 @@
+A proof whose command meets the usage line of a release that knew only `status --github-limit wait` is now unread with the cause `option-unreleased`, and is read again at once when the engine starts on a new version.

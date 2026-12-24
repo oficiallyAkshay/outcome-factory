@@ -28,7 +28,7 @@ import { plan as throughputPlan, pace as throughputPace, ratesOf, unitsAhead, cr
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
 import { VERSION, notesSince } from './update.mjs';
-import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setSlotCounts, setModelChoices, modelsOf, saveStates } from './config.mjs';
+import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setModelChoices, modelsOf, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleUnneeded } from './questions.mjs';
@@ -48,9 +48,11 @@ import { nextCheckOf, listReads, proofWaits } from './proof-schedule.mjs';
 import { lockOn } from './proof-look.mjs';
 import { checkNow } from './proof-read.mjs';
 import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
+import { setCounts, putSlots, rowsOf, inForce } from './slot-counts.mjs';
 import { callerOf, noteRunnerChange, runnerChanges, SESSION_REFUSAL } from './caller.mjs';
 import { fileFiling, planTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
+import { createPreviews } from './preview.mjs';
 import { heldRows } from './held-rows.mjs';
 import { holdsOf } from './holds.mjs';
 import { writeStatus } from './status-write.mjs';
@@ -238,6 +240,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     try { v = JSON.parse(raw); } catch { throw httpError(400, 'body is not JSON'); }
     if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
     return v;
+  };
+  // A preview of a site at a question's commit (src/preview.mjs): its command comes from the repository settings only.
+  const previews = createPreviews({ repos, ticketRepo: id => db.ticket(id)?.repo ?? null, answered: (t, r) => db.entries(t, 'answer').some(e => e.round === r), hot: async () => (await machine.read().catch(() => ({}))).thermal?.state === 'hot', log });
+  const previewOf = params => {
+    if (!db.ticket(params.ticket)) throw httpError(404, 'no ticket');
+    const round = Number(params.round), q = db.entries(params.ticket, 'question').find(e => e.round === round)?.body;
+    if (!q) throw httpError(404, 'no question in that round');
+    return { round, commit: q.preview?.commit };
   };
   const labelOf = labeler(db); // a step's runbook label
   const record = id => { const r = db.runRecord(id); return r && { ...r, steps: r.steps.map(x => ({ ...x, label: labelOf(x.run, x.id) })) }; };
@@ -723,6 +733,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
       json(res, 200, { title: q.page.title, entry: q.page.entry, files: q.page.count, bytes: q.page.bytes, url: `http://${q.page.id}.page.localhost${port ? `:${port}` : ''}/${q.page.entry.split('/').map(encodeURIComponent).join('/')}` });
     } },
+    // A preview of the question's site at its commit. POST starts it (a second start gives the running one), GET reads its state
+    // (starting, ready with its address, failed with the last lines of its output), DELETE stops it and removes its worktree.
+    { method: 'POST', path: '/api/questions/:ticket/:round/preview', handler: async ({ params, res }) => { const { round, commit } = previewOf(params); json(res, 200, await previews.start(params.ticket, round, commit)); } },
+    { method: 'GET', path: '/api/questions/:ticket/:round/preview', handler: ({ params, res }) => { const { round } = previewOf(params); json(res, 200, previews.read(params.ticket, round)); } },
+    { method: 'DELETE', path: '/api/questions/:ticket/:round/preview', handler: ({ params, res }) => { const { round } = previewOf(params); json(res, 200, previews.stop(params.ticket, round)); } },
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 200);
       const { rows, total } = db.page('runs', { limit, offset });
@@ -781,7 +796,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     // go back to the settings (remoteSlots.slots, burst.cells). It applies on the next tick, with no restart; a lower limit lets
     // running work finish. The burst limit is never above burst.maxCells.
     { method: 'PUT', path: '/api/cells/limits', handler: async ({ req, res }) => {
-      if (!agent?.remoteSlots) throw httpError(409, 'remote slots are off');
+      if (!agent?.remoteSlots && inForce(db, 'other-mac') === null) throw httpError(409, 'remote slots are off'); // a count of 0 turns them off but they stay set
       const b = await body(req);
       await fromApp(req, 'cell limits', b);
       for (const [k, v] of Object.entries(b ?? {})) {
@@ -790,13 +805,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         if (v !== null && !(Number.isInteger(v) && v >= 0)) throw httpError(400, `${k} must be a whole number of 0 or more, or null`);
         if (k === 'burst' && v > agent.burst.maxCells) throw httpError(400, `burst is over maxCells (${agent.burst.maxCells})`);
       }
-      for (const [k, v] of Object.entries(b ?? {})) {
-        const was = db.kv(`${LIMIT}${k}`);
-        if (v === null) db.kvDelete(`${LIMIT}${k}`); else db.kv(`${LIMIT}${k}`, v);
-        noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was === null ? null : Number(was), to: v }, log);
+      if (Object.keys(b ?? {}).length) {
+        const was = { remote: limitOf(db, 'remote', agent.remoteSlots?.slots ?? 0), burst: agent.burst ? limitOf(db, 'burst', agent.burst.cells) : null };
+        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [k === 'remote' ? 'other-mac' : 'railway', v])), 'app or API', { log, raw: { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } } });
+        for (const k of Object.keys(b)) noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was[k], to: k === 'remote' ? r['other-mac'] : r.railway }, log);
+        agent.setRemote?.(r.remoteSlots);
+        placeMemo = null;
+        watcher.config();
       }
-      const held = agent.remoteSlots.guard ? remoteHold(await machine.remote?.().catch(() => null), agent.remoteSlots.guard, db.now()) : null;
-      json(res, 200, { ...cellView(db, { remote: agent.remoteSlots, total: L.total, burst: agent.burst, held }), heat: heatView() });
+      const far = agent.remoteSlots ?? null;
+      const held = far?.guard ? remoteHold(await machine.remote?.().catch(() => null), far.guard, db.now()) : null;
+      json(res, 200, { ...cellView(db, { remote: far, total: L.total, burst: agent.burst, held }), heat: heatView() });
     } },
     // The owner's off switch for a burst (`outcome-factory burst stop`): the open burst closes and every Railway cell stops now, each
     // stop confirmed with Railway (adapters/agent/railway.mjs stopNow). Answers { closed, cells: [{ id, gone }] }. No burst opens
@@ -1041,12 +1060,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     } },
     // The machine total and the remote slots, set together: the placing rule and GET /api/cells take them at once, with no restart.
     // A lower remote count stops no run there: its cells empty as runs end.
+    // The counts the engine uses now and every change row (src/slot-counts.mjs); `outcome-factory slots check --counts` reads it.
+    { method: 'GET', path: '/api/config/slots', handler: ({ res }) => json(res, 200, {
+      used: { total: L.total, ...(agent?.remoteSlots && { 'other-mac': agent.remoteSlots.slots }), ...(agent?.burst && { railway: limitOf(db, 'burst', agent.burst.cells) }) },
+      changes: rowsOf(db) }) },
     { method: 'PUT', path: '/api/config/slots', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
       const b = await body(req);
       await fromApp(req, 'machine total and remote slots', b);
       const was = JSON.parse(await readFile(configFile, 'utf8')).adapters?.agent?.remoteSlots ?? null;
-      const r = setSlotCounts(configFile, b);
+      const r = putSlots(db, configFile, b, 'app or API', log);
       L = r.layout;
       if (JSON.stringify(was) !== JSON.stringify(r.remoteSlots)) noteRunnerChange(db, { what: 'remoteSlots', by: 'the API', from: was, to: r.remoteSlots }, log);
       agent?.setRemote?.(r.remoteSlots);
@@ -1322,6 +1345,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   server.configure = next => { L = layoutOf(next.lanes ?? [], next.machineSlots ?? next.slots, next.pools ?? []); order = next.laneOrder ?? []; machine.configure(next.meters, next.guard); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
-  server.close = cb => { watcher.close(); return close(cb); };
+  server.close = cb => { watcher.close(); previews.stopAll(); return close(cb); };
   return server;
 }

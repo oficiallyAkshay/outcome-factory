@@ -43,3 +43,17 @@ test('a kept worktree of a bare clone that still inherits core.bare is repaired 
   assert.equal(await wt.open('T-1#1', 'T-1'), path, 'the worktree is kept');
   assert.equal(g(path, 'status', '--porcelain').trim(), '', 'git works in the folder again');
 });
+
+test('saving a kept worktree of a bare clone that lost its core.bare repair works without a reopen', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'of-tree-'));
+  const src = join(root, 'src'), bare = join(root, 'repo.git');
+  mkdirSync(src);
+  g(src, 'init', '-q', '-b', 'main');
+  g(src, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '--allow-empty', '-m', 'start');
+  g(root, 'clone', '-q', '--bare', src, bare);
+  const wt = worktrees({ repo: bare, dir: join(bare, '.worktrees'), base: 'HEAD' });
+  const path = await wt.open('T-1#1', 'T-1');
+  g(path, 'config', '--worktree', '--unset', 'core.bare');
+  writeFileSync(join(path, 'a.txt'), 'work\n');
+  assert.ok((await wt.save('T-1#1')).whole, 'the edits are saved');
+});

@@ -1,6 +1,6 @@
 // The work database, SQLite in WAL mode. Every write takes a unique key, so a retried write changes nothing.
 import { release } from './limiter.mjs';
-import { inputsOf } from './inputs.mjs';
+import { inputsOf, ENGINE_OPENED } from './inputs.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -139,6 +139,10 @@ function addExtras(db) {
   // Which rule withdrew the run (moveRun's `by`): heat, order, pause, sign, blocker, outcome, waits, moved, fix, parked, settled or
   // another hold code. Null on every other run, and on a withdrawal from before the column.
   if (!has('runs', 'withdrawn_by')) db.exec('ALTER TABLE runs ADD COLUMN withdrawn_by TEXT');
+  // The slot counts (src/slot-counts.mjs): one row for each change of the machine total, the other Mac count or the Railway count.
+  db.exec(`CREATE TABLE IF NOT EXISTS slot_counts (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, name TEXT NOT NULL, old INTEGER, new INTEGER NOT NULL, source TEXT NOT NULL)`);
+  // The sheets of the machines (src/sheets.mjs): one row for each machine and hash of the needs fields and build; the same hash moves `at`.
+  db.exec(`CREATE TABLE IF NOT EXISTS machine_sheets (id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL, hash TEXT NOT NULL, body TEXT NOT NULL, sent INTEGER NOT NULL, at INTEGER NOT NULL)`);
   // What the run was started on (src/inputs.mjs, src/restart-gate.mjs): `inputs` is taken when the run ends (and moved by the engine's own later
   // writes to the ticket, rebaseRecord), `inputs_until` the time after which a person's words were left out of it; `allowed` is the rule
   // that let the run start: first, new job, or a to f.
@@ -696,6 +700,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const m = { rank: 0, priority: 0, blockers: [], closedBlockers: [], labels: [], roles: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
       const intent = t.intent ?? cur.intent ?? 'open';
       const opened = cur.intent && cur.intent !== 'open' && intent === 'open' ? now() : cur.opened ?? null;
+      if (opened !== (cur.opened ?? null) && opts.by === 'engine') api.kv(`${ENGINE_OPENED}${t.id}`, String(opened)); // the engine opened it: no person did (src/inputs.mjs ownerInputAfter)
       // The creation time is written once: the tracker's when it gives one, else the first time the board stores the ticket.
       const created = t.created ?? cur.created ?? (cur.id ? null : now());
       // A new ticket's first stage is derived as it is stored; it is no change, so it writes no stage entry.
@@ -847,7 +852,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const t = api.ticket(id);
       if (intent === 'cancelled' && why) api.kv(`${STOP_WHY}${id}`, JSON.stringify(why));
       if (tracked(t, tracker)) { if (t.intent !== intent) api.kv(`${OWED_INTENT}${id}`, intent); }
-      else if (t) api.upsertTicket({ id, source: t.source, intent });
+      else if (t) api.upsertTicket({ id, source: t.source, intent }, { by: 'engine' }); // setIntent is the engine's own write: a person's change comes in by the tracker read or the API
       return api.ticket(id)?.stage ?? null;
     },
     reopen(id, tracker = null) {
@@ -861,13 +866,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       });
     },
     // A finished ticket the engine takes back (findings that still wait for the owner's picks): open again, now. False when it is not done.
-    reopenDone(id, tracker = null) {
+    reopenDone(id, tracker = null, { by = null } = {}) {
       return api.tx(() => {
         const t = api.ticket(id);
         if (t?.stage !== 'done') return false;
-        const owed = tracked(t, tracker);
+        const owed = tracked(t, tracker), at = now();
         if (owed && t.intent !== 'open') api.kv(`${OWED_INTENT}${id}`, 'open');
-        st(`UPDATE tickets SET intent=CASE WHEN ?=0 THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(owed ? 1 : 0, now(), id);
+        st(`UPDATE tickets SET intent=CASE WHEN ?=0 THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(owed ? 1 : 0, at, id);
+        if (by === 'engine') api.kv(`${ENGINE_OPENED}${id}`, String(at)); // the engine took it back: no person reopened it
         api.refreshStage(id);
         return true;
       });
@@ -876,7 +882,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     lift(id) {
       return api.tx(() => {
         if (api.ticket(id)?.intent !== 'held') return null;
-        st('UPDATE tickets SET opened=? WHERE id=?').run(now(), id);
+        const at = now();
+        st('UPDATE tickets SET opened=? WHERE id=?').run(at, id);
+        api.kv(`${ENGINE_OPENED}${id}`, String(at)); // the engine lifts the park when the question it waited on ended: no person opened it
         return api.refreshStage(id);
       });
     },
@@ -1254,6 +1262,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       });
     },
     runInputs: run => st('SELECT step, role, hash, at FROM run_inputs WHERE run=? ORDER BY rowid').all(run),
+    // The agent steps with an index file of the runs started since `since` (they recorded their rules), each with the hash of the last
+    // record of what their instruction text held (role 'instructions'), or null (src/instructions.mjs, `instructions check`).
+    instructionSteps: since => st(`SELECT i."run", i.step, (SELECT hash FROM run_inputs x WHERE x."run"=i."run" AND x.step=i.step AND x.role='instructions' ORDER BY rowid DESC LIMIT 1) AS record
+      FROM run_inputs i JOIN runs ON runs."id"=i."run" WHERE i.role='rules' AND runs.started>=? GROUP BY i."run", i.step`).all(since),
     runRecord(id) {
       const r = api.run(id);
       if (!r) return null;
@@ -1426,7 +1438,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
+        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))
@@ -1560,6 +1572,18 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
     },
+    // The slot counts (src/slot-counts.mjs): the newest value of a name, all rows oldest first, and one new row.
+    slotCount: name => st('SELECT new FROM slot_counts WHERE name=? ORDER BY id DESC LIMIT 1').get(name)?.new ?? null,
+    slotRows: () => st('SELECT at, name, old, new, source FROM slot_counts ORDER BY id').all(),
+    // The sheet rows (src/sheets.mjs). sheetPut adds a row for a new hash and moves the time of a row with the same hash; rows older than 30 days go.
+    sheetRows: () => st('SELECT machine, hash, body, sent, at FROM machine_sheets ORDER BY at DESC, id DESC').all().map(r => ({ ...r, sent: !!r.sent })),
+    sheetPut: ({ machine, hash, body, sent }) => {
+      const t = now(), same = st('SELECT id FROM machine_sheets WHERE machine=? AND hash=? AND sent=?').get(machine, hash, sent ? 1 : 0);
+      if (same) st('UPDATE machine_sheets SET at=?, body=? WHERE id=?').run(t, body, same.id);
+      else st('INSERT INTO machine_sheets (machine,hash,body,sent,at) VALUES (?,?,?,?,?)').run(machine, hash, body, sent ? 1 : 0, t);
+      st('DELETE FROM machine_sheets WHERE at<?').run(t - 30 * 86_400_000);
+    },
+    slotAdd: ({ name, old, value, source }) => { st('INSERT INTO slot_counts (at,name,old,new,source) VALUES (?,?,?,?,?)').run(now(), name, old ?? null, value, source); },
     kvDelete: name => st('DELETE FROM intake WHERE name=?').run(name).changes === 1,
     kvKeys: prefix => st(`SELECT name FROM intake WHERE substr(name,1,?)=? ORDER BY name`).all(prefix.length, prefix).map(x => x.name),
     // The names and values under a prefix in one read: Map name -> value.

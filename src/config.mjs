@@ -78,21 +78,21 @@ export function loadConfig(file, { job = false } = {}) {
   const cfg = assertValid('config', parsed);
   const runbooks = readDir(join(base, cfg.runbooks ?? 'runbooks'), 'runbook', job);
   if (!runbooks[FILING_RUNBOOK.id]) runbooks[FILING_RUNBOOK.id] = structuredClone(FILING_RUNBOOK); // the filing-only run of an outcome with picks waiting (src/filing.mjs)
-  // The PostHog watcher's look (src/posthog-watch.mjs); its group step reads the config's index/group.md, else the engine's own copy.
-  if (!runbooks[POSTHOG_RUNBOOK.id]) {
-    const rb = runbooks[POSTHOG_RUNBOOK.id] = structuredClone(POSTHOG_RUNBOOK), own = join(base, GROUP_INDEX);
-    rb.steps.find(s => s.kind === 'agent').index = existsSync(own) ? own : fileURLToPath(new URL(`../template/${GROUP_INDEX}`, import.meta.url));
+  // The PostHog watcher's look (src/posthog-watch.mjs); its group step reads index/group.md: the engine's shipped file and the config's own lines (src/instructions.mjs).
+  if (!runbooks[POSTHOG_RUNBOOK['id']]) {
+    const rb = runbooks[POSTHOG_RUNBOOK['id']] = structuredClone(POSTHOG_RUNBOOK);
+    rb.steps.find(s => s.kind === 'agent').index = join(base, GROUP_INDEX);
   }
-  // The done report of a closed outcome (src/report.mjs): the config's index/report.md, else the engine's own copy.
-  if (!runbooks[REPORT_RUNBOOK.id]) {
-    const rb = runbooks[REPORT_RUNBOOK.id] = structuredClone(REPORT_RUNBOOK), own = join(base, REPORT_INDEX);
-    rb.steps.find(s => s.kind === 'agent').index = existsSync(own) ? own : fileURLToPath(new URL(`../template/${REPORT_INDEX}`, import.meta.url));
+  // The done report of a closed outcome (src/report.mjs): index/report.md, the same way.
+  if (!runbooks[REPORT_RUNBOOK['id']]) {
+    const rb = runbooks[REPORT_RUNBOOK['id']] = structuredClone(REPORT_RUNBOOK);
+    rb.steps.find(s => s.kind === 'agent').index = join(base, REPORT_INDEX);
   }
-  // The proof check of an outcome's due proofs (src/proof-read.mjs): each agent step reads the config's index file
-  // (index/proof-check.md, index/proof-why.md), else the engine's own copy.
+  // The proof check of an outcome's due proofs (src/proof-read.mjs): each agent step reads its index file
+  // (index/proof-check.md, index/proof-why.md), the same way.
   if (!runbooks[PROOF_RUNBOOK.id]) {
     const rb = runbooks[PROOF_RUNBOOK.id] = structuredClone(PROOF_RUNBOOK);
-    for (const s of rb.steps.filter(x => x.kind === 'agent')) { const own = join(base, s.index); s.index = existsSync(own) ? own : fileURLToPath(new URL(`../template/${s.index}`, import.meta.url)); }
+    for (const s of rb.steps.filter(x => x.kind === 'agent')) s.index = join(base, s.index);
   }
   for (const rb of Object.values(runbooks)) for (const s of rb.steps) if (s.kind === 'agent' && s.index) s.index = resolve(base, s.index);
   const workflows = readDir(join(base, cfg.workflows ?? 'workflows'), 'workflow', job, runbooks);
@@ -143,6 +143,14 @@ export function prunePins(file, keep) {
   } catch {}
 }
 
+// A remoteSlots.repos key that names no repository of adapters.repos cannot be written (src/sheets.mjs).
+// A key the file already held is left to the alarm (src/sheets.mjs repoKeysAlarm): a save that changes nothing there is not refused for it.
+export function refuseRepoKeys(raw, was = {}) {
+  const far = raw.adapters?.agent?.remoteSlots, had = new Set(was.adapters?.agent?.remoteSlots?.repos ?? []);
+  const bad = (far?.repos ?? []).filter(k => !had.has(k) && !(k in (raw.adapters?.repos ?? {})));
+  if (bad.length) throw httpError(400, `remoteSlots.repos names no repository of adapters.repos: ${bad.join(', ')}`);
+}
+
 export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
 export function settings(file) {
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
@@ -156,6 +164,7 @@ export function saveSettings(file, change) {
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
   const next = { ...raw, ...change, ...(change.companions && { companions: { ...raw.companions, ...change.companions } }) };
   try { assertValid('config', next); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
+  refuseRepoKeys(next, raw);
   writeConfig(file, next);
   return settings(file);
 }
@@ -198,32 +207,6 @@ export function setLaneSlots(file, id, slots) {
   lane.slots = slots;
   writeConfig(path, raw);
   return layoutOf(raw.lanes, raw.slots ?? DEFAULTS.slots, raw.pools ?? []);
-}
-
-// PUT /api/config/slots { total, remote }: the machine total and the remote slots (adapters.agent.remoteSlots.slots), checked
-// together and written in one write. The config reload brings both to the placing rule with no restart. A refused body writes
-// nothing. Answers the new counts and the remote settings as written (null with none).
-export function setSlotCounts(file, body) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, 'body must be an object');
-  const other = Object.keys(body).filter(k => !['total', 'remote'].includes(k));
-  if (other.length) throw httpError(400, `unknown key: ${other.join(', ')}`);
-  const { total, remote } = body;
-  if (!Number.isInteger(total) || !Number.isInteger(remote)) throw httpError(400, 'total and remote must be whole numbers');
-  if (total < 1 || total > 1000) throw httpError(400, 'total must be 1 to 1000');
-  if (remote < 0) throw httpError(400, 'remote must be 0 or more');
-  if (remote > total) throw httpError(400, 'remote must be at most total');
-  const path = resolve(file);
-  const raw = JSON.parse(readFileSync(path, 'utf8'));
-  const far = raw.adapters?.agent?.remoteSlots;
-  if (remote > 0 && !far) throw httpError(409, 'the config names no remote slots (adapters.agent.remoteSlots with its cmd)');
-  // Lanes with slots of their own set the total by their sum; only lanes by label share the machine total this writes.
-  const layout = layoutOf(withLanes(raw.lanes), total, raw.pools ?? []);
-  if (layout.total !== total) throw httpError(409, `the lanes' own slots set the machine total to ${layout.total}: change them (POST /api/lanes/:id), or send total ${layout.total}`);
-  raw.slots = total;
-  if (far) far.slots = remote;
-  try { assertValid('config', raw); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
-  writeConfig(path, raw);
-  return { total, remote: far ? remote : 0, local: total - (far ? remote : 0), layout, remoteSlots: far ?? null };
 }
 
 // PUT /api/config/models { build, review, check, judge, plan, interpret, default }: the model of each kind of job

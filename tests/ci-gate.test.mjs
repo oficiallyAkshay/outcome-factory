@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { FILES_LEG_LIMIT, MAC_SHARDS, SHARDS, changedTests, legs, macChanged, stages } from '../scripts/gate-legs.mjs';
+import { FILES_LEG_LIMIT, MAIN_MAC_LIMIT, MAC_SHARDS, SHARDS, changedTests, legs, macChanged, stages } from '../scripts/gate-legs.mjs';
 
 const dir = fileURLToPath(new URL('../.github/workflows/', import.meta.url));
 const gate = readFileSync(dir + 'gate.yml', 'utf8');
@@ -65,6 +65,13 @@ test('ci-gate: a pull request runs Linux in five shards on both Node versions, a
   assert.deepEqual(names(legs('pull_request', false)), LINUX);
   assert.deepEqual(names(legs('pull_request', true)), [...LINUX, 'macos-latest 24 1/3', 'macos-latest 24 2/3', 'macos-latest 24 3/3']);
   assert.deepEqual(names(legs('push', false)), [...LINUX, 'macos-latest 22 1/1', 'macos-latest 24 1/1']);
+});
+
+test('ci-gate: main\'s whole macOS legs get 25 minutes, and the Linux legs keep the limit of the job', () => {
+  const rows = legs('push', false);
+  assert.deepEqual(rows.filter((r) => r.os === 'macos-latest').map((r) => r.limit), [MAIN_MAC_LIMIT, MAIN_MAC_LIMIT]);
+  assert.equal(MAIN_MAC_LIMIT, 25);
+  assert.ok(rows.filter((r) => r.os !== 'macos-latest').every((r) => r.limit === undefined));
 });
 
 test('ci-gate: a pull request that changes tests gets one macOS leg with only those files and a 5 minute limit; a platform change gets today\'s legs and no extra one; no test change gets none', () => {

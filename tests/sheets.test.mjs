@@ -1,0 +1,111 @@
+// The sheets of the machines: a fake job runner sends them, the engine stores, maps and checks them, and counts the machines that sent none.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { open } from '../src/db.mjs';
+import { jobSheet } from '../adapters/agent/remote.mjs';
+import { CELL } from '../src/burst.mjs';
+import { askSheets, sheetFor, checkSheets, repoKeysAlarm, ENGINE, OTHER, RAILWAY, NO_FRESH, FRESH_MS, cellName } from '../src/sheets.mjs';
+
+const HOUR = FRESH_MS;
+const clock = { t: 1_800_000_000_000 };
+const mk = () => open(':memory:', { now: () => clock.t });
+const far = { cmd: ['runner'], slots: 2, repos: ['alpha', 'beta'], timeoutMin: 90, home: 'alpha' };
+const ctx = (over = {}) => ({ far, repoKeys: ['alpha', 'beta', 'gamma'], repoNames: { alpha: ['alpha', 'alpha-repo'], beta: ['beta'] }, version: '1.2.3', runner: 'runner 9', cells: [], runnerRepos: async () => null, ...over });
+const good = (over = {}) => ({ os: 'linux', repos: ['alpha-repo', 'beta', 'unmapped'], minutes: 120, browser: false, board: true, rewrite: false, vault: false, build: 'r1', ...over });
+const answer = body => async () => ({ code: 0, out: `${JSON.stringify(body)}\n` });
+const cell = (db, id, state = 'up') => db.kv(`${CELL}${id}`, JSON.stringify({ id, state, url: `https://${id}.example.test` }));
+
+test('the sheet of the other Mac and of a cell is stored, names map to keys, a wrong field is refused whole with one alarm', async () => {
+  const db = mk(); cell(db, 'c1');
+  const c = ctx({ cells: [{ id: 'c1', state: 'up', url: 'https://c1.example.test' }] });
+  const hosts = [];
+  await askSheets(db, c, async host => { hosts.push(host); return answer(good({ os: host ? 'linux' : 'mac' }))(); });
+  assert.deepEqual(hosts.map(String).sort(), ['https://c1.example.test', 'undefined']);
+  const other = sheetFor(db, OTHER, c), c1 = sheetFor(db, cellName('c1'), c);
+  assert.equal(other.sent, true);
+  assert.deepEqual(other.sheet.repos, ['alpha', 'beta', 'none'], 'the unmapped name is left out, none is added for the other Mac');
+  assert.equal(other.sheet.minutes, 90, 'minutes stay at timeoutMin or less');
+  assert.deepEqual(c1.sheet.repos, ['alpha', 'beta'], 'a cell never gets none');
+  assert.equal(sheetFor(db, ENGINE, c).sheet.os === 'mac' || sheetFor(db, ENGINE, c).sheet.os === 'linux', true);
+  assert.deepEqual(sheetFor(db, ENGINE, c).sheet.repos, ['alpha', 'beta', 'gamma', 'none']);
+  // the same hash moves the time, a new hash adds a row
+  const rows = () => db.sheetRows().filter(r => r.machine === OTHER).length;
+  clock.t += 1000; await askSheets(db, c, answer(good({ os: 'mac' }))); assert.equal(rows(), 1);
+  clock.t += 1000; await askSheets(db, c, answer(good({ os: 'mac', browser: true }))); assert.equal(rows(), 2);
+  // a wrong field: refused whole, one alarm, the last good sheet stays
+  for (let i = 0; i < 2; i++) await askSheets(db, c, answer(good({ os: 'mac', vault: 'yes' })));
+  const alarm = db.alarms().filter(a => a.key === 'sheet:other Mac');
+  assert.equal(alarm.length, 1);
+  assert.match(alarm[0].text, /"vault"/);
+  assert.equal(sheetFor(db, OTHER, c).sheet.browser, true);
+});
+
+test('a runner that does not know sheet gets a composed sheet marked as not sent; after one sent sheet it never gets one again', async () => {
+  const db = mk(), c = ctx({ runnerNames: ['alpha'] });
+  await askSheets(db, c, async () => ({ code: 2, out: '' }));
+  const first = sheetFor(db, OTHER, c);
+  assert.equal(first.sent, false);
+  assert.deepEqual(first.sheet, { os: 'mac', repos: ['alpha', 'none'], minutes: 90, browser: false, board: false, rewrite: false, vault: false, build: 'runner 9' });
+  assert.equal(sheetFor(db, cellName('x'), c).sheet.os, 'linux');
+  assert.equal(db.sheetRows().find(r => r.machine === OTHER).sent, false);
+  await askSheets(db, c, answer(good({ os: 'mac' })));
+  assert.equal(sheetFor(db, OTHER, c).sent, true);
+  clock.t += HOUR + 1000;
+  assert.deepEqual(sheetFor(db, OTHER, c), { ok: false, why: NO_FRESH });
+  await askSheets(db, c, async () => ({ code: 2, out: '' }));
+  assert.equal(db.sheetRows().filter(r => r.machine === OTHER && !r.sent).length, 1, 'no new composed sheet is stored');
+  assert.equal(sheetFor(db, OTHER, c).ok, false);
+});
+
+test('a Railway slot with no running cell reads the newest cell sheet whatever its age', async () => {
+  const db = mk(); cell(db, 'c1');
+  const c = ctx({ cells: [{ id: 'c1', state: 'up', url: 'https://c1.example.test' }] });
+  assert.equal(sheetFor(db, RAILWAY, c).sent, false, 'no cell sent one: composed');
+  await askSheets(db, c, async host => (host ? answer(good({ browser: true }))() : { code: 2, out: '' }));
+  clock.t += 5 * HOUR;
+  assert.equal(sheetFor(db, cellName('c1'), c).why, NO_FRESH);
+  const r = sheetFor(db, RAILWAY, c);
+  assert.equal(r.ok, true); assert.equal(r.sent, true); assert.equal(r.sheet.browser, true);
+});
+
+test('slots check --sheets counts a cell that is up and never sent a sheet', async () => {
+  const db = mk();
+  db.slotAdd({ name: 'total', old: null, value: 4, source: 'first start' });
+  db.slotAdd({ name: 'other-mac', old: null, value: 1, source: 'first start' });
+  cell(db, 'c1'); cell(db, 'c2', 'starting');
+  assert.equal(checkSheets(db), 3, 'the engine Mac has not written one, the other Mac and the cell sent none');
+  const c = ctx({ cells: [{ id: 'c1', state: 'up', url: 'https://c1.example.test' }] });
+  await askSheets(db, c, async host => (host ? { code: 2, out: '' } : answer(good())()));
+  assert.equal(checkSheets(db), 1, 'a composed sheet does not count as sent');
+  await askSheets(db, c, async () => answer(good())());
+  assert.equal(checkSheets(db), 0);
+  clock.t += HOUR + 1;
+  assert.equal(checkSheets(db), 3);
+  db.slotAdd({ name: 'other-mac', old: 1, value: 0, source: 'command' });
+  assert.equal(checkSheets(db), 2, 'the other Mac is not expected at a count of 0');
+  assert.equal(checkSheets(open(':memory:')), 2 + 0, 'no counts: 1 for the unreadable counts, 1 for the engine Mac with no sheet');
+});
+
+test('a remoteSlots key that names no repository raises one alarm; the job runner verb passes --host', async () => {
+  const db = mk();
+  assert.deepEqual(repoKeysAlarm(db, { repos: ['alpha', 'nope'] }, ['alpha']), ['nope']);
+  repoKeysAlarm(db, { repos: ['alpha', 'nope'] }, ['alpha']);
+  assert.equal(db.alarms().filter(a => a.key === 'sheet:repos').length, 1);
+  repoKeysAlarm(db, { repos: ['alpha'] }, ['alpha']);
+  assert.equal(db.alarms().filter(a => a.key === 'sheet:repos').length, 0);
+  const seen = [];
+  const spawner = (cmd, args) => { seen.push([cmd, ...args]); const c = new EventEmitter(); c.stdout = new EventEmitter(); setImmediate(() => { c.stdout.emit('data', '{}\n'); c.emit('close', 0); }); return c; };
+  const a = await jobSheet({ cmd: ['runner', '--x'], host: 'https://h.example.test', spawner });
+  assert.deepEqual(seen[0], ['runner', '--x', 'sheet', '--host', 'https://h.example.test']);
+  assert.equal(a.code, 0);
+});
+
+
+test('a new remoteSlots key that names no repository is refused when settings are saved; a key the file already held is not', async () => {
+  const { refuseRepoKeys } = await import('../src/config.mjs');
+  const was = { adapters: { repos: { alpha: {} }, agent: { remoteSlots: { repos: ['alpha', 'old'] } } } };
+  assert.doesNotThrow(() => refuseRepoKeys(was, was));
+  const next = { adapters: { ...was.adapters, agent: { remoteSlots: { repos: ['alpha', 'old', 'nope'] } } } };
+  assert.throws(() => refuseRepoKeys(next, was), /nope/);
+});

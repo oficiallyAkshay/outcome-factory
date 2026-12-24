@@ -77,3 +77,9 @@ test('a repo flag with no name at the end of the line is not refused either', ()
   assert.doesNotMatch(r.stderr, /argument missing|parse_args/);
   assert.match(r.stderr, /^releases check: /);
 });
+
+test('an unknown command names itself again on the last line of stderr', () => {
+  const r = cli('stauts');
+  assert.match(r.stderr, /\nunknown command: stauts\n$/);
+  assert.match(r.stderr, /instructions check/);
+});

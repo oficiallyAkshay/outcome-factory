@@ -75,6 +75,9 @@ const NOT_THIS_TOKEN = /HTTP 40[134]|not accessible by integration|bad credentia
 const hide = (e, token) => { for (const k of ['message', 'out', 'err']) if (typeof e?.[k] === 'string' && e[k].includes(token)) e[k] = e[k].split(token).join('***'); return e; };
 const touchesWorkflows = files => (files ?? []).some(f => /^\.github\/workflows\//.test(String(f?.path ?? f)));
 
+// The most bytes of paths one compare command takes: far under the limit of a command line.
+const PATH_BATCH_BYTES = 60_000;
+
 // A read token lent by a pool (config adapters.github.readToken; Pool Shark's `lend` and `report` commands fit). GitHub gives each
 // GitHub App installation its own hourly budget, apart from the login's: the engine's REST reads spend that one, and the login's
 // budget is left for the writes and for the people and agents who share the login. `lend` is a command that prints one JSON line
@@ -211,7 +214,7 @@ const firstSeen = new Map();
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
-export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'local'), cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, directPaths, ownRootBranches, readToken, mergeToken, onNote, limiter } = {}) {
+export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'local'), cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, directPaths, ownRootBranches, settleMs = 5000, readToken, mergeToken, onNote, limiter } = {}) {
   // limiter: { hold, settle } (src/pr-limit.mjs writeLimiter): every write below takes its turn from it through write() (src/github-write.mjs).
   // A write that goes round write() is refused, and its error names the limiter. With no limiter (a tool with no database) a write is marked only.
   const put = (kind, key, fn, o) => write(limiter, kind, `${repo ?? ''}:${key}`, fn, o);
@@ -724,7 +727,20 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         await run('git', ['fetch', '--quiet', cfgRemote, `+refs/heads/${branch}:${at}`], opt);
         const later = merged.headRefOid ? String(await run('git', ['diff', '--name-only', `${merged.headRefOid}...${at}`], opt)).split('\n').filter(Boolean) : [];
         const files = [...new Set([...(merged.files ?? []).map(f => f.path), ...later])];
-        return await run('git', ['diff', '--quiet', `refs/remotes/${cfgRemote}/${b}`, at, '--', ...files], opt).then(() => false, e => { if (e?.code === 1) return true; throw e; });
+        // The paths go in batches under a byte cap (a branch of thousands of files overflows one command line: E2BIG), each as a
+        // literal name, and the first batch that differs ends the compare.
+        const batches = [[]];
+        let size = 0;
+        for (const f of files) {
+          const p = `:(literal)${f}`;
+          if (size + p.length + 1 > PATH_BATCH_BYTES && batches.at(-1).length) { batches.push([]); size = 0; }
+          batches.at(-1).push(p); size += p.length + 1;
+        }
+        for (const part of batches) {
+          const same = await run('git', ['diff', '--quiet', `refs/remotes/${cfgRemote}/${b}`, at, '--', ...part], opt).then(() => true, e => { if (e?.code === 1) return false; throw e; });
+          if (!same) return true;
+        }
+        return false;
       } catch (e) { throw Object.assign(new Error(`the pushed branch ${branch} could not be compared with ${b}: ${String(e?.message ?? e).slice(0, 200)}`), { kind: 'transient' }); }
     },
     async closePr(number, comment) { await put('pr.close', `close:${number}`, () => gh('pr', 'close', String(number), '--comment', comment)); },
@@ -764,8 +780,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (!p) return p;
       const rollup = await gated(p.statusCheckRollup, p.baseRefName);
       const { failing, pending } = summarizeChecks(rollup);
+      // A required check with no entry at the head never started: it is in neither list, so the wait names it here.
+      const seen = new Set((p.statusCheckRollup ?? []).map(c => c.name ?? c.context));
+      const missing = (await requiredChecks(p.baseRefName)).filter(n => !seen.has(n));
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND',
-        checks: { failing, pending, cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid,
+        checks: { failing, pending, ...(missing.length && { missing }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid,
         // Whether the host still holds an armed merge, and how many files differ from the base: undefined when the host did not say.
         ...('autoMergeRequest' in p && { armed: !!p.autoMergeRequest }), ...(Number.isInteger(p.changedFiles) && { changed: p.changedFiles }) };
     },
@@ -1149,16 +1168,39 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // the commit's own pull request list, and a message that names the number (a rebase merge keeps the commit's own message), may not say so.
       let closed;
       const mergedAs = async sha => (closed ??= (await json('api', `${api}/pulls?state=closed&sort=updated&direction=desc&per_page=50`).catch(() => null)) ?? []).some(p => p?.merged_at && p.merge_commit_sha === sha);
-      for (const { sha, commit } of c.commits ?? []) {
+      const held = async ({ sha, commit }) => {
         if (directPaths?.length && !own.includes(sha)) {
           const files = (await json('api', `${api}/commits/${sha}`).catch(() => null))?.files;
-          if (files?.length && files.every(f => [f.filename, f.previous_filename].filter(Boolean).every(n => directPaths.some(d => n === d || n.startsWith(d.endsWith('/') ? d : `${d}/`))))) continue;
+          if (files?.length && files.every(f => [f.filename, f.previous_filename].filter(Boolean).every(n => directPaths.some(d => n === d || n.startsWith(d.endsWith('/') ? d : `${d}/`))))) return true;
         }
         const prs = (await json('api', `${api}/commits/${sha}/pulls`)) ?? [];
-        if (prs.some(p => p?.merged_at)) continue;
+        if (prs.some(p => p?.merged_at)) return true;
         const named = /\(#(\d+)\)$|^Merge pull request #(\d+) /.exec(String(commit?.message ?? '').split('\n')[0].trim());
         const pr = named && await json('api', `${api}/pulls/${named[1] ?? named[2]}`).catch(() => null);
-        if (!(pr?.merged_at && pr.merge_commit_sha === sha) && !(await mergedAs(sha))) stray.push(sha);
+        return !!((pr?.merged_at && pr.merge_commit_sha === sha) || (await mergedAs(sha)));
+      };
+      let loose = [];
+      for (const k of c.commits ?? []) if (!(await held(k))) loose.push(k);
+      // A pull request merged by rebase is linked to its first commits late (live, 2026-12-24: AST-3623 failed with base-moved for one):
+      // the commits left over are read once more after a short wait, and only those still held by no merged pull request are stray.
+      if (loose.length && settleMs > 0) {
+        await new Promise(r => setTimeout(r, settleMs));
+        closed = undefined;
+        const again = [];
+        for (const k of loose) if (!(await held(k))) again.push(k);
+        loose = again;
+      }
+      for (const k of loose) stray.push(k.sha);
+      // A rebase merge of a pull request with several commits writes each as a new commit; only the last is the pull request's
+      // merge commit, and GitHub may not link the earlier ones yet. A stray commit whose first line is one of the commits of a
+      // pull request that merged as another commit of this same move is that merge's own, no push.
+      if (stray.length) {
+        const inRange = new Map((c.commits ?? []).map(x => [x.sha, x]));
+        const merged = ((await mergedAs(null), closed) ?? []).filter(p => p?.merged_at && inRange.has(p.merge_commit_sha));
+        const subjects = new Set();
+        for (const p of merged) for (const x of (await json('api', `${api}/pulls/${p.number}/commits?per_page=100`).catch(() => null)) ?? [])
+          subjects.add(String(x?.commit?.message ?? '').split('\n')[0].trim());
+        return stray.filter(sha => { const t = String(inRange.get(sha)?.commit?.message ?? '').split('\n')[0].trim(); return !t || !subjects.has(t); });
       }
       return stray;
     },
