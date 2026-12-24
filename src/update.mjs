@@ -33,11 +33,14 @@ export function compare(a, b) {
   return pa < pb ? -1 : 1;
 }
 
+// An answer that carries a rate or write limit sign (x-ratelimit-remaining 0, retry-after) is no refusal.
+const limitSign = res => res.headers?.get?.('x-ratelimit-remaining') === '0' || !!res.headers?.get?.('retry-after');
+
 export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
   if (!repo) return null;
   const res = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`the release answer was ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`the release answer was ${res.status}`), { status: res.status, ...(limitSign(res) && { limited: true }) });
   const rel = await res.json();
   const asset = (rel.assets ?? []).find(a => /^outcome-factory-.*\.tgz$/.test(a.name));
   return asset ? { version: String(rel.tag_name).replace(/^v/, ''), tarball: asset.browser_download_url, ...(/^sha256:[0-9a-f]{64}$/.test(asset.digest) && { digest: asset.digest.slice(7) }) } : null;
@@ -177,7 +180,7 @@ export function linkCommand(home, dir = commandDir()) {
 // `db` is the live work database: the check opens a copy of it with the new code. `bin` (app-managed only): link the command there.
 export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, bin = null, exec = run, fetchImpl = fetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe, db = null } = {}) {
   let rel;
-  try { rel = await latest({ repo, fetchImpl }); } catch (e) { return { state: 'failed', error: `check: ${e.message ?? e}` }; }
+  try { rel = await latest({ repo, fetchImpl }); } catch (e) { return { state: 'failed', error: `check: ${e.message ?? e}`, ...(e.status && { status: e.status, ...(e.limited && { limited: true }) }) }; }
   if (!rel || compare(rel.version, current) <= 0) return { state: 'current', version: current };
   if (install && managed) {
     try {

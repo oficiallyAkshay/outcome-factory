@@ -1,5 +1,6 @@
 // Build what a job needs from an install's config: runbooks, adapters, code steps and wait checks.
 // The controller and every job process build it the same way, so a job runs the same in either.
+import { guarded, SKIPPED } from './refused-call.mjs';
 import { factsText } from './facts.mjs';
 import { trialGuard, trialFile } from './trial.mjs';
 import { join, dirname } from 'node:path';
@@ -18,7 +19,7 @@ import { github, visibilities, lender } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize, identityHits, pictureFolders, refusalLines } from './screen.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from '../adapters/agent/worktree.mjs';
-import { mask, opReader, grantOf } from './secrets.mjs';
+import { mask, scrub, opReader, grantOf } from './secrets.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { runTree } from '../adapters/exec.mjs';
 import { restoreLookClocks } from './watch.mjs';
@@ -234,7 +235,10 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
   const screenOpen = async () => {
     const done = [];
     for (const g of (adapters.githubs ?? [adapters.github]).filter(x => x?.prHeads && x.status)) {
-      for (const pr of await g.prHeads()) {
+      // A repository whose list is refused is read once, then skipped while the settings and the engine start stay the same (src/refused-call.mjs).
+      const heads = db ? await guarded(db, { name: 'screen-status', target: g.slug ?? 'repository', settings: screen, named: true }, () => g.prHeads()) : await g.prHeads();
+      if (heads === SKIPPED) continue;
+      for (const pr of heads) {
         if (pr.contexts.includes(screen.status)) continue;
         try {
           await g.fetchPr?.(pr.number);
@@ -303,8 +307,8 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
   // A comment and a chat post carry a secret value masked (src/secrets.mjs). A copy of the tracker over another database is wrapped too.
   const general = async t => (screen.tracker === false || t == null ? t : generalize(t, await listed()));
   const tracked = t => wrap(t, {
-    async comment(go, ticket, text, key) { return go(ticket, await general(mask(text)), key); },
-    async create(go, spec) { return go({ ...spec, title: await general(spec.title), ...(spec.body != null && { body: await general(spec.body) }) }); },
+    async comment(go, ticket, text, key) { return go(ticket, await general(scrub(text)), key); },
+    async create(go, spec) { return go({ ...spec, title: await general(scrub(spec.title)), ...(spec.body != null && { body: await general(scrub(spec.body)) }) }); },
     forDb: (go, h) => tracked(go(h)),
   });
   return {
