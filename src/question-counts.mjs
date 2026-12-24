@@ -35,3 +35,55 @@ export function duplicatesCount(db, hours = 24) {
   if (!(since > 0) || !db.keyed('q:').some(e => e.at >= since && e.body?.cause)) n += 1;
   return n;
 }
+
+// `outcome-factory questions count --retry [--hours N]`: one number for whether the engine still waits on the owner to retry a failed step.
+// It counts only records made since the engine first started with the retry rule (kv `retry-rule-since`, src/retry-close.mjs). Four parts:
+//   a. failed steps of the last N hours with no later retry, pass, linked fix ticket, dated next run or owner-class question of the stored class;
+//   b. ticket steps retried more than limits.unknownTries times before a fix ticket or a wait;
+//   c. open questions, and questions asked in the last N hours, on a failed step of no owner class (found from the step, whatever the choices say);
+//   d. 1 until one failed step has been retried by rule since that time.
+// A ticket a person cancelled and a Stop on the outbound screen count nothing.
+import { RULE_SINCE } from './retry-close.mjs';
+import { ownerClass, OWNER_STOP, lastPass } from './step-fails.mjs';
+import { DEFAULT_POLICY } from './policy.mjs';
+
+export function retryCount(db, hours = 24, policy = DEFAULT_POLICY) {
+  const now = db.now(), since = Number(db.kv(RULE_SINCE)) || 0, from = Math.max(since, now - hours * HOUR);
+  const max = policy?.unknownTries ?? DEFAULT_POLICY.unknownTries;
+  const stopped = t => db.ticket(t)?.intent === 'cancelled';
+  const handled = db.keyed('stephandled:').map(e => ({ ...e.body, ticket: e.ticket }));
+  let n = 0;
+  // a. A failed step nothing has answered.
+  for (const e of db.keyed('stepfail:')) {
+    const f = e.body ?? {}, step = f.step, at = f.at ?? 0;
+    if (at < from || stopped(e.ticket) || OWNER_STOP.test(String(f.error ?? ''))) continue;
+    const later = handled.filter(h => h.ticket === e.ticket && h.step === step && h.at >= at);
+    const dated = db.runsOf(e.ticket).some(r => { const s = db.runSteps(r.id).find(x => x.id === step); return s?.state === 'waiting' && s.output?.until?.kind === 'time' && s.output.until.at > now; });
+    const owner = ownerClass(f.class) && db.entries(e.ticket, 'question').some(q => (q.at ?? 0) >= at && q.body?.class === f.class);
+    if (!later.some(h => h.how === 'retry' || h.how === 'fix') && !dated && !owner && lastPass(db, e.ticket, step) <= at) n++;
+  }
+  // b. A step retried more than the limit before one fix ticket or one wait.
+  const byStep = new Map();
+  for (const h of handled) if (h.at >= since && !stopped(h.ticket)) (byStep.get(`${h.ticket}\n${h.step}`) ?? byStep.set(`${h.ticket}\n${h.step}`, []).get(`${h.ticket}\n${h.step}`)).push(h);
+  for (const list of byStep.values()) {
+    list.sort((a, b) => a.at - b.at);
+    const end = list.findIndex(h => h.how === 'fix' || h.how === 'hold');
+    if (list.slice(0, end < 0 ? list.length : end).filter(h => h.how === 'retry').length > max) n++;
+  }
+  // c. A question on a failed step of no owner class: open now, or asked in the last N hours.
+  const seen = new Set();
+  for (const r of db.runsIn('waiting')) {
+    const o = db.waitingStep(r.id)?.output, f = o?.failure;
+    const at = o?.joins ?? (o?.asked != null ? { ticket: r.ticket, round: o.asked } : null);
+    if (f && at && !ownerClass(f.class) && !OWNER_STOP.test(String(f.error ?? '')) && !stopped(r.ticket) && db.openQuestion(at.ticket)?.round === at.round) seen.add(`${at.ticket}:${at.round}`);
+  }
+  for (const e of db.keyed('q:')) {
+    if (e.at < from || stopped(e.ticket) || seen.has(`${e.ticket}:${e.round}`)) continue;
+    const found = db.runsOf(e.ticket).some(r => db.runSteps(r.id).some(s => { const o = s.output, f = o?.failure; return f && o.asked === e.round && !o.joins && !ownerClass(f.class) && !OWNER_STOP.test(String(f.error ?? '')); }));
+    if (found) seen.add(`${e.ticket}:${e.round}`);
+  }
+  n += seen.size;
+  // d. No failed step has been retried by rule yet.
+  if (!handled.some(h => h.how === 'retry' && h.at >= since)) n += 1;
+  return n;
+}
