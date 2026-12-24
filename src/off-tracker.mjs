@@ -4,9 +4,9 @@
 // with a note that names the new ticket. Closed ones stay as history. Until this has run, the copy starts nothing (src/router.mjs).
 // It runs at start (bin/of.mjs) and after each tracker read (src/intake.mjs pullAndTick). A ticket the tracker refuses raises one
 // alarm that names it and the reason, and is tried again after RETRY_MS. A refusal no try clears (a stop fault) is made once instead:
-// it is skipped until the settings, the engine start or Try again changes it (src/engine-alarm.mjs).
+// it is skipped until the settings, the engine start or Try again changes it (src/refused-call.mjs).
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { guarded, SKIPPED } from './engine-alarm.mjs';
+import { guarded, SKIPPED } from './refused-call.mjs';
 
 const RETRY_MS = 15 * 60_000;
 const CLOSED = ['closed', 'cancelled'];

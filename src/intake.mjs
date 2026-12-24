@@ -69,7 +69,8 @@ export function serial(onError = () => {}) {
 
 // The engine alarm pair and its recovery count live in a leaf, so an adapter can raise one (src/engine-alarm.mjs).
 export { fault, faultSoon, healed, RECUR } from './engine-alarm.mjs';
-import { fault, healed, RECUR, RECOVER, recoveries, guarded, SKIPPED } from './engine-alarm.mjs';
+import { fault, healed, RECUR, RECOVER, recoveries } from './engine-alarm.mjs';
+import { guarded, SKIPPED } from './refused-call.mjs';
 
 // Run once per tick, where the tracker is at hand. Returns the ids of the fix tickets it filed.
 // into: { under, repo }, the outcome (config `filing.alarms`) that holds these fix tickets. On a board with work streams a
@@ -173,7 +174,7 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
   const backedOff = wait > 0 && Date.now() - (pull.at ?? 0) < wait;
   // Near a rate limit the calls left are kept for answers and status moves: the fallback read a webhook already covers is dropped.
   const saving = hooked && !!adapters.tracker?.limit?.()?.low;
-  // A refused pull or push (a permission the tracker will not give) is made once, then skipped until the settings, the engine start or Try again changes it (src/engine-alarm.mjs).
+  // A refused pull or push (a permission the tracker will not give) is made once, then skipped until the settings, the engine start or Try again changes it (src/refused-call.mjs).
   const refusable = (name, call) => guarded(db, { name, target: adapters.tracker.name, settings: cfg.adapters?.tracker ?? null, named: true }, call);
   if (pulls && adapters.tracker && due && !backedOff && !saving) {
     // The read position moves in the transaction that stores the events, so a crash between the two replays or loses none.

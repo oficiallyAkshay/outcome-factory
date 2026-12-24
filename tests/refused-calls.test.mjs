@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { isStopFault } from '../src/error-kind.mjs';
-import { guarded, forget, retryRefused, pruneRefused, refusedKey, SKIPPED } from '../src/engine-alarm.mjs';
+import { guarded, forget, retryRefused, pruneRefused, refusedKey, SKIPPED } from '../src/refused-call.mjs';
 import { runnerFallback, LABEL } from '../src/runner-fallback.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
 import { createApi } from '../src/api.mjs';

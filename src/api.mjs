@@ -12,7 +12,7 @@ import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
 import { layoutOf, listed, modeOf, MODES } from './lanes.mjs';
 import { readLayout, writeItem } from './layout.mjs';
-import { retryRefused } from './engine-alarm.mjs';
+import { retryRefused } from './refused-call.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
 import { attach as attachFile, MAX_BYTES as ATTACH_BYTES } from './attachments.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
@@ -889,7 +889,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
     } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
-    // Try again on a refused call (src/engine-alarm.mjs guarded): the refusal is forgotten, so the next pass calls once.
+    // Try again on a refused call (src/refused-call.mjs guarded): the refusal is forgotten, so the next pass calls once.
     { method: 'POST', path: '/api/alarms/:key/retry', handler: ({ params, res }) => {
       if (!retryRefused(db, params.key)) throw httpError(404, 'no refused alarm with that key');
       json(res, 200, { key: params.key, retry: true });

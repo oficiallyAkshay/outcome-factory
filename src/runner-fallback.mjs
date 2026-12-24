@@ -8,7 +8,7 @@
 // and the last body is judged again by its age, so the limit still works while the list is unchanged. Only a repository that can use a
 // Railway runner (the variable, or a workflow with the label) is read at each pass; that set is read again once an hour. The pass stops
 // while the token in hand has fewer than STOP_BELOW calls left, as the GitHub poll does.
-import { guarded, pruneRefused, forget, SKIPPED } from './engine-alarm.mjs';
+import { guarded, pruneRefused, forget, SKIPPED } from './refused-call.mjs';
 export const LABEL = 'railway-ci', VARIABLE = 'CI_RUNNER', WAIT_MS = 3 * 60_000, STOP_BELOW = 500, ELIGIBLE_MS = 60 * 60_000;
 
 export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetch, token = async () => '', api = 'https://api.github.com',

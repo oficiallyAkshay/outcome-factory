@@ -3,8 +3,6 @@
 // that finds the counter, the badge and a good run clears it. Forks, archived and private repositories are not asked.
 // The repositories come from GitHub's list of the owner's public ones. The facts come from the hub (adapters/github.mjs counterFacts); this file only judges them.
 
-import { guarded, SKIPPED } from './engine-alarm.mjs';
-
 export const CLONOMETER_ACTION = 'oficiallyAkshay/clonometer';
 export const BADGE_FILE = 'badges/clones.json';
 export const alarmKey = slug => `clonometer:${String(slug).toLowerCase()}`;
@@ -34,7 +32,8 @@ export async function listPublic(owner, run) {
 // GitHub, not from the settings: a repository the engine does not list gets a reader from make(slug), a listed one keeps its hub.
 // A list that fails leaves every alarm as it was; a facts read that fails leaves that repository's alarm as it was. An alarm
 // of a repository that is no longer in the list (private, archived, gone) is cleared.
-export async function watchClonometer(db, hubs, { run, make } = {}) {
+// `guard(slug, settings, call)` (bin/of.mjs: src/refused-call.mjs guarded) makes a refused facts read once; it returns the call's value, or a marker that skips the repository.
+export async function watchClonometer(db, hubs, { run, make, guard = (_s, _x, call) => call() } = {}) {
   const known = new Map((hubs ?? []).filter(h => h?.slug).map(h => [String(h.slug).toLowerCase(), h]));
   const owners = [...new Set([...known.values()].map(h => String(h.slug).split('/')[0]))];
   const slugs = [];
@@ -49,8 +48,8 @@ export async function watchClonometer(db, hubs, { run, make } = {}) {
     if (!hub?.counterFacts) continue;
     let facts;
     // A repository whose facts read is refused is read once, then skipped while the settings and the engine start stay the same.
-    try { facts = await guarded(db, { name: 'clonometer', target: slug, settings: [...known.keys()], named: true }, () => hub.counterFacts()); } catch { continue; }
-    if (facts === SKIPPED) continue;
+    try { facts = await guard(slug, [...known.keys()], () => hub.counterFacts()); } catch { continue; }
+    if (typeof facts === 'symbol') continue; // refused before: not read this pass
     const why = judge(facts);
     if (why) { db.alarm({ key: alarmKey(slug), text: `${slug}: ${why}` }); raised.push(slug); }
     else db.clearAlarm(alarmKey(slug));

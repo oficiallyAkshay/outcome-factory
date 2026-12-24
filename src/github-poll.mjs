@@ -5,7 +5,7 @@
 // which the agents share, so the poll slows when the allowance runs low.
 import { exec } from '../adapters/exec.mjs';
 import { ticketOf, prEvent, runEvent, releaseEvent } from '../adapters/github.mjs';
-import { guarded, pruneRefused, SKIPPED } from './engine-alarm.mjs';
+import { guarded, pruneRefused, SKIPPED } from './refused-call.mjs';
 import { triggerOf, proofRepos, SKEW, countingFrom, repoNames, keepRepoNames, GITHUB_EVENTS, workflowNames } from './proof-schedule.mjs';
 
 export const SLOW_BELOW = 1500, STOP_BELOW = 500, SLOW_EVERY = 4, MAX_PAGES = 5;
@@ -157,7 +157,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
       pruneRefused(db, 'github-poll', lists.map(([id]) => id));
       for (const [id, since] of lists) {
         if (now() < until) break;
-        // A refused list is read once, then skipped while the settings, the engine start and the sign-in stay the same (src/engine-alarm.mjs).
+        // A refused list is read once, then skipped while the settings, the engine start and the sign-in stay the same (src/refused-call.mjs).
         try { const n = await guarded(db, { name: 'github-poll', target: id, settings, lender: !!lend, named: true }, o => list(id, since, o)); if (n !== SKIPPED) added += n; } catch (e) { failed ??= e; }
       }
       if (failed) throw failed;

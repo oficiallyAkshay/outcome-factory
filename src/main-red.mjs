@@ -13,7 +13,7 @@
 //    A ticket a person filed by hand with the role main-repair counts as that ticket: the record names it and no second one is filed.
 //  - While main is red the engine takes the automatic merge off its own open pull requests, except the repair's (the hold on a new
 //    merge is adapters/github.mjs merge, which lets the repair through); the merge waits arm them again once main passes.
-import { guarded, SKIPPED } from './engine-alarm.mjs';
+import { guarded, SKIPPED } from './refused-call.mjs';
 import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
 import { ended } from './board-facts.mjs';
 import { ticketOf } from '../adapters/github.mjs';
@@ -34,7 +34,7 @@ export async function watchRequired(db, hubs) {
   const off = [];
   for (const hub of hubs ?? []) {
     if (!hub?.slug) continue;
-    // A repository whose read is refused is read once, then skipped while the settings and the engine start stay the same (src/engine-alarm.mjs); unread is not named.
+    // A repository whose read is refused is read once, then skipped while the settings and the engine start stay the same (src/refused-call.mjs); unread is not named.
     try { const got = await guarded(db, { name: 'required-checks', target: String(hub.slug), settings: hub.slug, named: true }, () => (hub.requiredRead ? hub.requiredRead() : checksOf(hub))); if (got !== SKIPPED && !got.length) off.push(String(hub.slug)); } catch { /* unread: not named */ }
   }
   db.kv(OFF, JSON.stringify(off.sort()));
