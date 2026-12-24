@@ -309,14 +309,14 @@ test('the live canary files one outcome and one build ticket, and reads one read
     if (path === '/api/filing') { for (let n = 1; n <= 8; n++) read(n); return { receipt: { rows: [{ row: 'outcome', id: 'OF-1' }, { row: 'ticket', id: 'OF-2' }] } }; }
     if (path.endsWith('/proof') && method === 'GET') { const n = Number(path.split('/')[5]); return { checkIns: n === 9 ? [...off, ...lines.get(9) ?? []] : lines.get(n) ?? [] }; }
     if (path.endsWith('/proof')) { lines.set(100, true); return {}; }
-    if (path === '/api/tickets/OF-2') return { runs: [{ state: 'done', ended: t }] };
+    if (path === '/api/tickets/OF-2') return { stage: 'done', entries: [{ kind: 'status', body: { status: 'Done' }, at: t }], runs: [{ state: 'done', ended: t }] };
     if (path.startsWith('/api/runs')) return [];
     if (path.startsWith('/api/lanes/')) { mode = body.mode; if (mode === 'live' && off.length) read(9); }
     return {};
   };
   const results = await runLiveCanary('o/c', { api, repoName: 'c', github, every: 1, now: () => (t += 1), sleep: async () => {} });
   assert.equal(canaryLines(results).at(-1), 'yes', canaryLines(results).join('\n'));
-  assert.equal(results.length, 9);
+  assert.equal(results.length, 10);
   assert.ok(calls.includes('POST /api/engine/restart'));
   assert.equal(mode, 'live');
 });
@@ -347,7 +347,7 @@ test('a live canary delay runs from the source event to when the engine stored t
     // The reader gives the release's own time as `made`; the engine stored the reading 53 s after the release.
     if (path === '/api/filing') { for (let n = 1; n <= 8; n++) read(n); read(7, PUBLISHED, STORED); return { receipt: { rows: [{ row: 'ticket', id: 'OF-2' }] } }; }
     if (path.endsWith('/proof') && method === 'GET') return { checkIns: lines.get(Number(path.split('/')[5])) ?? [] };
-    if (path === '/api/tickets/OF-2') return { runs: [{ state: 'done', ended: t }] };
+    if (path === '/api/tickets/OF-2') return { stage: 'done', entries: [{ kind: 'status', body: { status: 'Done' }, at: t }], runs: [{ state: 'done', ended: t }] };
     if (path.startsWith('/api/runs')) return [{ state: 'running', lane: 'OF-System', ticket: 'OF-9' }];
     return {};
   };
