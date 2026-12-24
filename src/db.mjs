@@ -171,6 +171,8 @@ function addExtras(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS limiter_log (id INTEGER PRIMARY KEY AUTOINCREMENT, service TEXT NOT NULL, kind TEXT NOT NULL,
     event TEXT NOT NULL CHECK (event IN ('turn','pass','refusal')), at INTEGER NOT NULL)`);
   db.exec('CREATE INDEX IF NOT EXISTS limiter_log_at ON limiter_log (service, at)');
+  // Each write that took a turn and failed for a reason other than the service's own limit, with its kind and its cause (src/limiter.mjs settle).
+  db.exec(`CREATE TABLE IF NOT EXISTS limiter_faults (id INTEGER PRIMARY KEY AUTOINCREMENT, service TEXT NOT NULL, kind TEXT NOT NULL, run TEXT NOT NULL, cause TEXT NOT NULL, at INTEGER NOT NULL)`);
   // The run list in its own order (page): without it each page sorted every run (live 2026-12-24: 13,300 runs, 21 to 41 ms a page, about
   // six pages a second, a fifth of the engine's work).
   db.exec('CREATE INDEX IF NOT EXISTS runs_newest ON runs (started DESC, id)');
@@ -1567,6 +1569,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     limitOpened: (service, kind, run) => { st('UPDATE limiter_asks SET opened=? WHERE service=? AND run=? AND kind=? AND opened IS NULL').run(now(), service, run, kind); },
     limitUnask: (service, run) => { st('DELETE FROM limiter_asks WHERE service=? AND run=? AND opened IS NULL').run(service, run); },
     limitAsks: (service, kind, since = 0) => st('SELECT run, kind, asked, opened FROM limiter_asks WHERE service=? AND kind=? AND asked>=? ORDER BY asked').all(service, kind, since),
+    limitFault: (service, kind, run, cause) => { st('INSERT INTO limiter_faults (service,kind,run,cause,at) VALUES (?,?,?,?,?)').run(service, kind, run, String(cause).slice(0, 300), now()); },
+    // The failed writes, oldest first: { service, kind, run, cause, at }.
+    limitFaults: ({ service, kind, since = 0 } = {}) => st('SELECT service, kind, run, cause, at FROM limiter_faults WHERE at>=? ORDER BY id').all(since)
+      .filter(x => (!service || x.service === service) && (!kind || x.kind === kind)),
     // The limiter's record, oldest first: { service, kind, event, at }; narrowed by service, kind, event and a time to start from.
     limitLogs: ({ service, kind, event, since = 0 } = {}) => st('SELECT service, kind, event, at FROM limiter_log WHERE at>=? ORDER BY id').all(since)
       .filter(x => (!service || x.service === service) && (!kind || x.kind === kind) && (!event || x.event === event)),
