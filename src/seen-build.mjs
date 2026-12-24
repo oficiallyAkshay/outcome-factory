@@ -71,7 +71,7 @@ const NEGATED = /\b(?:no|not|never|without|nor)\b[^.;]{0,40}\b(?:signed[- ]in|si
 
 // A ticket that checks an app while signed in (a sign-in the owner did once, kept only in the engine machine's browser profile): a
 // sentence tells the build to open or check a page or app that is signed in or behind a sign-in, or names the browser it gets for that.
-const SIGNED = /\bsigned[- ]in (?:to|as|at|with)\b|\b(?:page|app|screen|browser|site|session)s? signed[- ]in\b|\bsigned-in (?:browser|session|page|app|account)\b|\bbehind a (?:sign-?in|login)\b/i;
+const SIGNED = /\bsigned[- ]in (?:to|as|at|with)\b|\b(?:while|when|once) signed[- ]in\b|\b(?:page|app|screen|browser|site|session)s? signed[- ]in\b|\bsigned-in (?:browser|session|page|app|account)\b|\bbehind a (?:sign-?in|login)\b/i;
 const LOOK = /\b(?:open|check|click|reach|visit|test|photograph|screenshot|compare|review|look at|walk through)\b/i;
 export const signedInSeen = text => /\bOF_BROWSER_(?:CDP|ERROR)\b/.test(String(text ?? '')) || sentences(text).some(l => SIGNED.test(l) && LOOK.test(l) && !NEGATED.test(l));
 
