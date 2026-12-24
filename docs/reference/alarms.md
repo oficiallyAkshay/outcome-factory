@@ -4,6 +4,7 @@
 outcome-factory alarms check runner [--config <file>]
 outcome-factory alarms check unacted [--config <file>]
 outcome-factory alarms check retries [--config <file>]
+outcome-factory alarms check messages [--config <file>]
 ```
 
 `alarms check runner` prints one number: how much of the runner watch is not reading. The goal is 0. It reads the config and the database and changes nothing.
@@ -32,6 +33,16 @@ A refused alarm clears when the read succeeds. Give the permission, then use Try
 | Wait without an end | 1 for each standing `wait` alarm with no end time, or over 10 minutes past it. |
 | Pass late | 1 when the pass did not run in the last 10 minutes. |
 | Never filed | 1 when the pass never filed or joined a fix ticket. |
+
+`alarms check messages` prints one number: how many alarms only you can clear were not told. The goal is 0. It reads the database and changes nothing.
+
+| Part | Adds |
+| --- | --- |
+| Not told | 1 for each `owner` cause first raised in the last 24 hours and over 5 minutes ago with no alert a phone accepted within 5 minutes of the first raise, or with more than 1 accepted alert. |
+| No todo | 1 for each standing `owner` alarm that `GET /api/stats` lists with no `todo`. |
+| Fix ticket | 1 for each open fix ticket filed for an `owner` cause. |
+| Pass late | 1 when the alert pass did not run in the last 10 minutes. |
+| No phone | 1 when no saved phone accepted any alert or test alert in the last 24 hours (also when none is saved). |
 
 A standing alarm last raised over 24 hours before is not counted until it is raised again. The repeat rule: the open episodes of a cause hold 3 raises together, or its rows recovered 3 times in 24 hours together, or a row has stood for 1 hour. A `wait` alarm acts only on the recoveries.
 

@@ -135,7 +135,18 @@ test('stats carry the engine-wide alarms a person must act on, such as a lost Cl
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }] });
   try {
     const s = await (await fetch(`${base}/api/stats`)).json();
-    assert.deepEqual(s.alarms, [{ key: 'engine:claude-login', text: 'Claude is not signed in.' }]);
+    assert.deepEqual(s.alarms, [{ key: 'engine:claude-login', text: 'Claude is not signed in.', todo: 'Sign in to Claude again: run outcome-factory claude login.' }]);
+  } finally { srv.close(); }
+});
+
+test('stats list an owner alarm that is not keyed engine: with its todo, and no fix alarm', async () => {
+  const db = open(':memory:');
+  db.alarm({ key: 'capacity', text: 'Every account is spent.' });
+  db.alarm({ key: 'stuck:X', ticket: 'X', text: 'X is stuck' });
+  const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }] });
+  try {
+    const s = await (await fetch(`${base}/api/stats`)).json();
+    assert.deepEqual(s.alarms, [{ key: 'capacity', text: 'Every account is spent.', todo: 'Add an account or credit, or wait: new runs start again at the time the alarm names.' }]);
   } finally { srv.close(); }
 });
 
