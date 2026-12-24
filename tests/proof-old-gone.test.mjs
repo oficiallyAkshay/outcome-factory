@@ -11,7 +11,7 @@ import { open } from '../src/db.mjs';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PLACES = ['src', 'bin', 'adapters', 'schemas', 'scripts', 'template', 'docs/openapi.json'];
 const files = p => (statSync(p).isDirectory() ? readdirSync(p).flatMap(f => files(join(p, f))) : /\.(mjs|js|json|md)$/.test(p) ? [p] : []);
-// What the old system was made of. A board copy's retired lines (src/instructions.mjs RETIRED) name the old forms they replace.
+// What the old system was made of. The list of every line a release ever shipped (template/index/shipped-lines.json) is history, so it is not scanned.
 const OLD = [
   [/\bProof:\s*(?:Happen|Reach|Hold|Match)\b/, 'a text proof row'],
   [/\b(?:Happen|Reach|Hold|Match)\s*(?:>=|<=|!=|=|<|>)\s*\d/, 'a text proof measure'],
@@ -28,7 +28,7 @@ test('no source file holds the old proof system', () => {
   for (const f of PLACES.flatMap(p => files(join(ROOT, p)))) {
     const rel = relative(ROOT, f), text = readFileSync(f, 'utf8');
     for (const [re, what] of OLD) {
-      const lines = text.split('\n').filter(l => re.test(l) && !(rel === 'src/instructions.mjs' && /\bold: /.test(l)));
+      const lines = text.split('\n').filter(l => re.test(l) && rel !== 'template/index/shipped-lines.json');
       for (const l of lines) found.push(`${rel}: ${what}: ${l.trim().slice(0, 120)}`);
     }
   }
