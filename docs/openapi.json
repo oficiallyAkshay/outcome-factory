@@ -2379,6 +2379,7 @@
                         ]
                       },
                       "evidence": {},
+                      "page": { "type": "object", "description": "A page to judge: its title, entry file, file count and bytes, and `files` (path to blob hash) of every local file it uses. See GET /api/questions/{ticket}/{round}/page." },
                       "attachments": {
                         "type": "array",
                         "items": {
@@ -2471,6 +2472,16 @@
         "responses": {
           "200": { "description": "The file's bytes with its content type. The bytes never change, so it may be cached.", "content": { "*/*": { "schema": { "type": "string", "format": "binary" } } } },
           "404": { "description": "No such blob.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/questions/{ticket}/{round}/page": {
+      "get": {
+        "summary": "The address a question's page opens at, on the engine machine only. It is another origin than the engine's, so the page's script cannot reach the token or the API.",
+        "parameters": [{ "name": "ticket", "in": "path", "required": true, "schema": { "type": "string" } }, { "name": "round", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "responses": {
+          "200": { "description": "The page: title, entry file, file count, bytes and the url. The url holds no secret; it answers only a request from the engine machine, with byte ranges for videos.", "content": { "application/json": { "schema": { "type": "object", "properties": { "title": { "type": "string" }, "entry": { "type": "string" }, "files": { "type": "integer" }, "bytes": { "type": "integer" }, "url": { "type": "string" } } } } } },
+          "404": { "description": "The question has no page.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
