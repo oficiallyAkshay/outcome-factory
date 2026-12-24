@@ -210,7 +210,7 @@ export function builtins(adapters, rules = {}) {
       const limited = prLimitHold(db, run, { paced: !db.pr(run) });
       if (limited) throw limited;
       let url;
-      try { url = await hub(ticket).openPr({ ...pr, ticket: ticket.id }); }
+      try { url = await hub(ticket).openPr({ ...pr, ticket: ticket.id, turnTaken: true }); } // the turn was taken above
       catch (e) { throw prLimitSettle(db, run, e) ?? e; }
       prLimitSettle(db, run, null);
       // The run's one pull request fact: later steps and the controller read it, never an output.
