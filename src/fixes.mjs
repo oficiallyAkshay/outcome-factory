@@ -50,6 +50,19 @@ export const FIXES = {
     title: f => f.title,
     body: f => f.body,
   },
+  // A proof code cannot read, twice for one cause (src/proof-unread.mjs): one open ticket for the cause and the machine.
+  unread: {
+    trigger: 'a proof code could not read, twice in a row for the same reason code',
+    under: f => f.outcome,
+    line: f => f.l.line,
+    causes: f => [`proofunread:open:${f.outcome}:${f.machine}:${f.cause}`],
+    key: f => `proofunread:${f.outcome}:${f.machine}:${f.cause}:${f.run}`,
+    repo: () => null,
+    title: f => `Fix: ${f.l.text}: its source cannot be read on ${f.machine}`,
+    body: f => [`The proof of line ${f.l.line} ("${f.l.text}") could not be read two times in a row for one cause (${f.cause}) on ${f.machine}: ${f.reason}.`,
+      f.machineCause ? `The cause is in the machine ${f.machine}, not in a repository: a checkout that is behind or dirty, a script in no branch, or a source read on another machine.` : 'Find why the source cannot be read and fix that.',
+      'The proof is read again after a longer wait each time, up to a day, and at once when the cause clears.', '', 'Done when:', `- The proof check of line ${f.l.line} reads its source again on ${f.machine}.`].join('\n'),
+  },
   // The owner's Fix it on a watch's finding question (src/watch.mjs). One for each finding while its fix is open.
   watcher: {
     trigger: 'the owner answered Fix it on a watch\'s finding question',

@@ -188,7 +188,7 @@ export const CASES = [
       await w.later(HOUR);
       expect(w.db.checkIns('G', 1).at(-1)?.unread === true, 'no unread check-in');
       expect(w.filedWork().length === 0, 'the first unread filed a ticket');
-      await w.later(HOUR);
+      await w.later(2 * HOUR); // an unread read waits twice its clock
       expect(w.filedWork().length === 1, 'the repeated reason did not file one ticket');
       return w;
     } },
@@ -200,7 +200,7 @@ export const CASES = [
       await w.later(HOUR);
       expect(w.line().proof.source.question === 'How many reads, counted the new way?' && w.line().edits.at(-1).by === 'proof-check', 'the corrected source was not saved by the proof check');
       expect(w.db.entries('G', 'question').length === 0, 'a tighter proof asked the owner');
-      await w.later(HOUR);
+      await w.later(2 * HOUR); // an unread read waits twice its clock
       const [q] = w.db.entries('G', 'question');
       expect(q && /Loosen the proof of line 1/.test(q.body.text), 'a looser target did not ask the owner');
       expect(w.line().proof.target.number === 4, 'the looser target was saved before the answer');
