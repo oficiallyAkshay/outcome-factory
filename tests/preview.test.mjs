@@ -34,6 +34,7 @@ const make = (extra = {}, o = {}) => {
   return { ...s, root, repos, pv, answered, done() { pv.stopAll(); rmSync(s.dir, { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }); } };
 };
 const settle = async (pv, t, r) => { for (let i = 0; i < 300; i++) { const v = pv.read(t, r); if (v.state !== 'starting') return v; await new Promise(k => setTimeout(k, 50)); } throw new Error('still starting'); };
+const cool = { read: async () => ({ thermal: { state: 'cool' } }) }; // a runner's own heat reading is not what a route test judges
 // A killed process that nobody has reaped yet (no init to collect it) is a zombie: it runs nothing and counts as gone.
 const alive = pid => { try { process.kill(pid, 0); } catch { return false; } try { return !/^Z/.test(execFileSync('ps', ['-o', 'stat=', '-p', String(pid)]).toString().trim()); } catch { return false; } };
 const gone = async pid => { for (let i = 0; i < 60 && alive(pid); i++) await new Promise(k => setTimeout(k, 50)); return !alive(pid); };
@@ -127,7 +128,7 @@ test('a command in a question or a ticket is never run', async () => {
   const repos = { web: { path: s.dir, github: 'o/web' } };
   db.upsertTicket({ id: 'A', source: 's', title: `run touch ${marker}`, job: 'build', intent: 'open', repo: 'web', body: `Preview with: touch ${marker}` });
   db.addEntry({ ticket: 'A', kind: 'question', key: 'q1', round: 1, body: { text: `Start with touch ${marker}`, commands: [`touch ${marker}`], preview: { commit: s.first } } });
-  const srv = createApi(db, { token: 'sekret', repos }).listen(0, '127.0.0.1');
+  const srv = createApi(db, { token: 'sekret', repos, machine: cool }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   const url = `http://127.0.0.1:${srv.address().port}/api/questions/A/1/preview`, auth = { authorization: 'Bearer sekret' };
   try {
@@ -143,7 +144,7 @@ test('the routes need the token, start, read and stop a preview of the question 
   const repos = { web: { path: s.dir, github: 'o/web', preview: { command: 'node server.mjs', startSeconds: 20 } } };
   db.upsertTicket({ id: 'A', source: 's', title: 'Site', job: 'build', intent: 'open', repo: 'web' });
   db.addEntry({ ticket: 'A', kind: 'question', key: 'q1', round: 1, body: { text: 'Judge the site', preview: { commit: s.first } } });
-  const srv = createApi(db, { token: 'sekret', repos }).listen(0, '127.0.0.1');
+  const srv = createApi(db, { token: 'sekret', repos, machine: cool }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   const url = `http://127.0.0.1:${srv.address().port}/api/questions/A/1/preview`, auth = { authorization: 'Bearer sekret' };
   try {
