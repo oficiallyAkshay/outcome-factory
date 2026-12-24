@@ -203,7 +203,9 @@ function staleLeft(db, t, kids) {
 export const billingKey = repo => `billing:${repo ?? ''}:`;
 export function billingHold(db, repo) {
   const a = db.keyed(billingKey(repo)).at(-1);
-  return a && !db.entries(a.ticket, 'answer').some(x => x.round === a.body.round) ? a : null;
+  // A repository that joined another ticket's question names the carrying ticket and round in `on`: that answer lifts its hold.
+  const at = a?.body.on?.ticket ?? a?.ticket;
+  return a && !db.entries(at, 'answer').some(x => x.round === a.body.round) ? a : null;
 }
 
 // The shortest loop of open blockers that leads from a ticket back to itself, or null.
