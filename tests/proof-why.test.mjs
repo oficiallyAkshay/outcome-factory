@@ -16,9 +16,9 @@ import { parseResult } from '../adapters/agent/result.mjs';
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15);
 const LINES = '## Done when\n- Posts have 3 reads [reads]\n- Errors stay at 0 [errors]';
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
-const SRC = { type: 'metric', provider: 'posthog', name: 'desk reads' };
+const SRC = { type: 'judged-text', text: 'the desk reads', question: 'How many reads?' };
 const typed = number => ({ target: { comparison: '>=', number, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'hours' }, source: SRC, readOn: 'anywhere' });
-const ERRORS = { target: { comparison: '<=', number: 0, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'hours' }, source: { type: 'metric', provider: 'posthog', name: 'desk errors' }, readOn: 'anywhere' };
+const ERRORS = { target: { comparison: '<=', number: 0, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'hours' }, source: { type: 'metric', provider: 'posthog', name: 'desk errors', select: 'field:count' }, readOn: 'anywhere' };
 
 // One open outcome; the read step reads line 1 as `read1` gives it (line 2 meets its target), and the why step answers `why`.
 function world({ read1, why }) {
@@ -116,25 +116,21 @@ test('cannot read: an unread check-in with the reason; a ticket only when the sa
   assert.match(t.body, /could not read it for the same reason/);
 });
 
-test('proof is wrong: a tighter source and target are saved through the edit route; a looser target is one question to the owner', async () => {
-  const better = { ...typed(4), source: { type: 'metric', provider: 'posthog', name: 'desk reads v2' } };
-  const w = world({ read1: down, why: (a, n) => [{ line: 1, pick: 'wrong', reason: n < 4 ? 'the metric was renamed' : 'the target is too high for a day', proof: n < 4 ? better : typed(1) }] });
+test('proof is wrong: a corrected judged-text proof must be a "yes", which cannot be compared, so it is one question to the owner', async () => {
+  const better = { ...typed(4), target: 'yes', source: { type: 'judged-text', text: 'the desk reads', question: 'Were the reads counted the new way enough?' } };
+  const w = world({ read1: down, why: () => [{ line: 1, pick: 'wrong', reason: 'the metric was renamed', proof: better }] });
   await w.pass();
   await w.hour();
-  const l = w.db.lines('G')[0];
-  assert.equal(l.proof.source.name, 'desk reads v2', 'the source is fixed');
-  assert.equal(l.proof.target.number, 4, 'a tighter target is saved');
-  assert.equal(l.edits.at(-1).by, 'proof-check', 'the edit names the proof check');
-  assert.equal(w.db.entries('G', 'question').length, 0, 'a tighter proof asks nothing');
-  await w.hour();
+  assert.equal(typeof w.db.lines('G')[0].proof.target, 'object', 'the old proof stays, unchanged');
   const qs = w.db.entries('G', 'question');
-  assert.equal(qs.length, 1, 'a looser target is one question');
+  assert.equal(qs.length, 1, 'a looser proof is one question');
   assert.match(qs[0].body.text, /Loosen the proof of line 1/);
-  assert.equal(w.db.lines('G')[0].proof.target.number, 4, 'and is not saved before his answer');
   answer(w.db, 'G', { round: qs[0].round, choice: LOOSEN });
   await w.pass(1);
-  assert.equal(w.db.lines('G')[0].proof.target.number, 1, 'his "Loosen it" saves it');
-  assert.equal(w.db.lines('G')[0].edits.at(-1).by, 'owner');
+  const l = w.db.lines('G')[0];
+  assert.equal(l.proof.target, 'yes', 'his "Loosen it" saves it');
+  assert.equal(l.proof.source.question, 'Were the reads counted the new way enough?');
+  assert.equal(l.edits.at(-1).by, 'owner');
 });
 
 test('a why answer the engine cannot read names its fault', () => {

@@ -92,7 +92,7 @@ test('a database with the old typed column takes it as the proof on the climb: t
     db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY });
     db.readLines('G', ['first', 'second', 'third']);
     db.close();
-    const typed = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 1 }, readOn: 'anywhere' };
+    const typed = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 1, select: 'field:count' }, readOn: 'anywhere' };
     const raw = new DatabaseSync(path);
     raw.exec('ALTER TABLE lines ADD COLUMN typed TEXT');
     const set = raw.prepare('UPDATE lines SET proof=?, typed=?, mark=? WHERE outcome=? AND line=?');
