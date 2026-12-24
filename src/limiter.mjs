@@ -3,8 +3,11 @@
 //
 // A service is one row of settings, and a new service is only a new row:
 //   perMinute, perHour  the most turns the service gets in a minute and in an hour, all its kinds of writes together
-//   slow                a slower pace for the kinds that need one: { kind: { gap, max } } (ms apart; after a refusal the gap
-//                       grows by half, up to max, and each pass brings it back a little)
+//   slow                a slower pace for the kinds that need one: { kind: { gap, max, carry, min } } (ms apart; after a refusal the gap
+//                       grows by half, up to max, and each pass brings it back a little; carry: how much of a quiet stretch's unused
+//                       time the next turns may use, so a small crowd after quiet goes out at once, never closer than min apart)
+//   rank                a run asks with a rank: 'urgent' takes the first turn still ahead, 'bulk' goes after the others that ask
+//                       within BULK_LATE (it waits only for those, so it never stops); every other run goes in the order it asked
 //   wait                after a refusal no write goes out until a wait ends: { first, max } (ms), doubled on each refusal;
 //                       then one run tries first and the others go on when it passes
 // The caps are a ceiling for the account, not the pace: the pace of a slow kind keeps the factory well under them.
@@ -13,7 +16,8 @@ export const SERVICES = {
   // all endpoints together, and less on some. Live, 2026-12-23: it refused after 44 in an hour, though 72 had passed before.
   github: {
     perMinute: 60, perHour: 400,
-    slow: { 'pr.new': { gap: 72_000, max: 4 * 60_000 } },
+    // 96 s apart is 37 an hour; carrying 3 turns over a quiet stretch keeps the most in any hour at 40, under the 44 it refused at.
+    slow: { 'pr.new': { gap: 96_000, max: 4 * 60_000, carry: 3 * 96_000, min: 10_000 } },
     wait: { first: 5 * 60_000, max: 30 * 60_000 },
   },
 };
@@ -24,11 +28,15 @@ const TURN_STALE = HOUR;
 // How soon a run that waits for the trying run looks again, and how long a try counts before its run is taken to be lost.
 export const LOOK = 30_000, TRIAL_STALE = 5 * MINUTE;
 
+// A bulk run's turn is ordered as if it asked this much later; an urgent run's as if it asked a day earlier (turns last an hour at most).
+export const BULK_LATE = 30 * MINUTE, URGENT_EARLY = 24 * HOUR;
+const orderKey = t => (t.asked ?? t.at) + (t.rank === 'urgent' ? -URGENT_EARLY : t.rank === 'bulk' ? BULK_LATE : 0);
+
 const key = service => `limiter:${service}`;
 const row = (rows, service) => { const r = rows[service]; if (!r) throw new Error(`No limiter row for the service ${service}`); return r; };
 function read(db, service) {
   let s; try { s = JSON.parse(db.kv(key(service))); } catch { /* none yet */ }
-  return { wait: 0, until: 0, trial: null, gaps: {}, next: {}, turns: {}, stamps: [], ...s };
+  return { wait: 0, until: 0, trial: null, gaps: {}, next: {}, last: {}, turns: {}, stamps: [], ...s };
 }
 const write = (db, service, s) => db.kv(key(service), JSON.stringify(s));
 const gapOf = (r, s, kind) => s.gaps[kind] ?? r.slow?.[kind]?.gap ?? 0;
@@ -55,24 +63,39 @@ function mend(r, s, now) {
   const far = now + HOUR;
   for (const [id, t] of Object.entries(s.turns)) if (t.at > far) delete s.turns[id];
   for (const k of Object.keys(s.next)) if (s.next[k] > far) s.next[k] = far;
+  for (const k of Object.keys(s.last)) if (s.last[k] > far) s.last[k] = now;
   s.stamps = s.stamps.filter(x => x <= far);
   if (s.until > now + r.wait.max) s.until = now + r.wait.max;
   if (s.trial && s.trial.at > now) s.trial = { ...s.trial, at: now };
 }
 
-const turn = (db, service, r, kind, run) => db.tx(() => {
-  const s = read(db, service), now = db.now();
+const turn = (db, service, r, kind, run, rank = 'normal') => db.tx(() => {
+  const s = read(db, service), now = db.now(), slow = r.slow?.[kind];
   mend(r, s, now);
   for (const [id, t] of Object.entries(s.turns)) if (now - t.at > TURN_STALE) delete s.turns[id];
   s.stamps = s.stamps.filter(x => x > now - HOUR);
   let at = s.turns[run]?.at;
   if (at === undefined) {
-    at = fit(r, s.stamps, Math.max(now, s.next[kind] ?? 0));
-    s.next[kind] = at + gapOf(r, s, kind);
+    // The unused time of a quiet stretch carries over, a little: the turn may come `carry` before the pace says, never before now
+    // and never less than `min` after the last one.
+    const tat = s.next[kind] ?? 0;
+    at = fit(r, s.stamps, Math.max(now, tat - (slow?.carry ?? 0), (s.last[kind] ?? 0) + (slow?.min ?? 0)));
+    s.next[kind] = Math.max(tat, at) + gapOf(r, s, kind);
+    s.last[kind] = Math.max(s.last[kind] ?? 0, at);
     s.stamps.push(at); s.stamps.sort((a, b) => a - b);
+    s.turns[run] = { at, kind, asked: now, rank };
+    if (slow) db.limitAsk(service, kind, run, now);
+    // The turns still ahead of this kind are given out again by rank, then by when they asked, over the same times:
+    // an urgent run takes the first, a bulk run the last.
+    const ahead = Object.entries(s.turns).filter(([, t]) => t.kind === kind && t.at > now);
+    if (ahead.length > 1 && ahead.some(([, t]) => t.rank && t.rank !== 'normal')) {
+      const times = ahead.map(([, t]) => t.at).sort((a, b) => a - b);
+      ahead.sort((a, b) => orderKey(a[1]) - orderKey(b[1]) || a[1].at - b[1].at).forEach(([id, t], i) => { s.turns[id] = { ...t, at: times[i] }; });
+      at = s.turns[run].at;
+    }
   }
   const go = at <= now;
-  if (go) delete s.turns[run]; else s.turns[run] = { at, kind };
+  if (go) delete s.turns[run];
   write(db, service, s);
   if (go) record(db, service, kind, 'turn');
   return go ? null : { kind: 'pace', at };
@@ -80,10 +103,10 @@ const turn = (db, service, r, kind, run) => db.tx(() => {
 
 // Before the write: null when this run may go, else { kind: 'wait'|'pace', at, why? } (the caller words the hold).
 // paced: false is a write that takes no turn (an update of what is already there); a shared wait still holds it.
-export function hold(db, service, kind, run, { paced = true, rows = SERVICES } = {}) {
+export function hold(db, service, kind, run, { paced = true, rows = SERVICES, rank = 'normal' } = {}) {
   const r = row(rows, service), s = read(db, service), now = db.now();
   mend(r, s, now);
-  if (!s.wait) return paced ? turn(db, service, r, kind, run) : null; // no refusal is on record
+  if (!s.wait) return paced ? turn(db, service, r, kind, run, rank) : null; // no refusal is on record
   if (now < s.until) return { kind: 'wait', at: s.until };
   if (s.trial && s.trial.run !== run && now - s.trial.at < TRIAL_STALE) return { kind: 'wait', at: now + LOOK, why: 'another run tries first' };
   write(db, service, { ...s, trial: { run, at: now } });
@@ -100,7 +123,8 @@ export function settle(db, service, kind, run, result, { rows = SERVICES, after 
     mend(r, s, now);
     if (result === 'pass') {
       record(db, service, kind, 'pass');
-      if (s.wait) { s.wait = 0; s.until = 0; s.trial = null; if (slow) s.next[kind] = Math.max(s.next[kind] ?? 0, now + gapOf(r, s, kind)); } // the try that passed was a turn too
+      if (slow) db.limitOpened(service, kind, run);
+      if (s.wait) { s.wait = 0; s.until = 0; s.trial = null; if (slow) s.next[kind] = Math.max(s.next[kind] ?? 0, now + gapOf(r, s, kind) + (slow.carry ?? 0)); } // the try that passed was a turn too
       if (slow && gapOf(r, s, kind) > slow.gap) s.gaps[kind] = Math.max(slow.gap, gapOf(r, s, kind) * .95);
       write(db, service, s);
       return null;
@@ -117,7 +141,7 @@ export function settle(db, service, kind, run, result, { rows = SERVICES, after 
     // Once for each refusal that sets a wait: the pace of every slow kind is half as slow again, and every turn is taken back, so no crowd goes out when the wait ends.
     if (!s.wait || s.trial?.run === run) {
       for (const [k, v] of Object.entries(r.slow ?? {})) next.gaps[k] = Math.min(v.max, gapOf(r, s, k) * 1.5);
-      next.next = {}; next.turns = {}; next.stamps = s.stamps.filter(x => x <= now);
+      next.next = Object.fromEntries(Object.entries(r.slow ?? {}).map(([k, v]) => [k, until + (v.carry ?? 0)])); next.last = {}; next.turns = {}; // no turn is carried over a refusal next.stamps = s.stamps.filter(x => x <= now);
     }
     write(db, service, next);
     return { kind: 'wait', at: until };
@@ -130,6 +154,7 @@ export function release(db, service, run, { rows = SERVICES } = {}) {
   const r = row(rows, service);
   return db.tx(() => {
     const s = read(db, service), t = s.turns[run];
+    db.limitUnask(service, run); // an ask that never opened is no wait to count
     if (!t) { if (s.trial?.run === run) write(db, service, { ...s, trial: null }); return false; }
     delete s.turns[run];
     const i = s.stamps.indexOf(t.at); if (i >= 0) s.stamps.splice(i, 1);
