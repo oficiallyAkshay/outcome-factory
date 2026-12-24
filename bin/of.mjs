@@ -65,6 +65,7 @@ import { readMemory, formatMemory } from '../src/memory.mjs';
 import { reading, append as logMemory, mark as markMemory, readLog, logFile, windowMax, overheadMax, EVERY_MS as MEMORY_EVERY_MS } from '../src/memory-log.mjs';
 import { trialGuard, trialFile } from '../src/trial.mjs';
 import { runJobsTrial } from '../src/trial-jobs.mjs';
+import { runChangesTrial } from '../src/trial-changes.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { receiptText } from '../src/filing-door.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
@@ -219,6 +220,12 @@ async function reportBackfill(ask) {
 
 // The jobs trial: one real job of each runbook with the board's denied servers left out (`trial run jobs`, and the engine at start
 // when an update left the switch on with a stale record).
+// The changes trial: real changes on a copy of the board, the window's held rows against a full read after each (`trial run changes`,
+// and the engine at start when an update touched src/held-rows.mjs).
+async function changesTrial(cfg, g, switchOn = true) {
+  return runChangesTrial({ guard: g, boardDir: dirname(resolve(cfg.db)), dbFile: cfg.db, lanes: cfg.lanes, switchOn });
+}
+
 async function jobsTrial(cfg, g, switchOn = true) {
   const agent = cliAgent({ ...(cfg.adapters?.agent ?? {}), repo: undefined, worktrees: undefined, denyOn: () => true }, { scratch: join(dirname(resolve(cfg.db)), 'trial-scratch') });
   const run = async kind => {
@@ -230,7 +237,7 @@ async function jobsTrial(cfg, g, switchOn = true) {
   return runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, switchOn, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
 }
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status [--github-limit wait|refused [--hours n] [--least n]] | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions [--json] | questions count --duplicates|--retry [--terms]|--unneeded [--hours n] | releases check --shipped|--culprits [--repo <owner/name>] | slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped|--unknown | proof audit [--judged-numbers [--list] | --no-evidence [--list]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | instructions check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status [--github-limit wait|refused [--hours n] [--least n]] | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions [--json] | questions count --duplicates|--retry [--terms]|--unneeded [--hours n] | releases check --shipped|--culprits [--repo <owner/name>] | slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped|--unknown | proof audit [--judged-numbers [--list] | --no-evidence [--list]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | instructions check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs|changes | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -396,7 +403,7 @@ const commands = {
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const api = createApi(b.db, { token, meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, reportCommands: b.cfg.adapters.reportCommands, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
-      changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
+      changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e), reading: r => g.reading('changes', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...b.hooks }, limits: b.cfg.apiLimits,
       updates: { status: () => updateStatus(), run: () => updateNow(), setAuto: on => (autoSwitch = on), notes: () => notesNow(), picture: (tag, name) => notePicture(tag, name), restart: () => restartOnce(VERSION) } });
@@ -420,6 +427,8 @@ const commands = {
     // An update that changed the jobs files leaves the switch on with a stale record: the old start runs while the trial runs again here, by itself.
     { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       work.track('jobs-trial', () => g.decide('jobs', async () => (await jobsTrial(b.cfg, g, false)).record).then(r => console.log(new Date().toISOString(), `jobs trial after update: ${r} way`), e => console.error(`jobs trial: ${e.message}`)))(); }
+    { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
+      work.track('changes-trial', () => g.decide('changes', async () => (await changesTrial(b.cfg, g, false)).record).then(r => console.log(new Date().toISOString(), `changes trial after update: ${r} way`), e => console.error(`changes trial: ${e.message}`)))(); }
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
     // reports, never sooner than 1 s so no condition can spin the loop; the --every beat is only the safety net (and the intake pull).
@@ -670,6 +679,15 @@ const commands = {
       try {
         const { record, on } = await jobsTrial(cfg, g);
         console.log(`${record.result}: ${record.kinds.join(', ')}; servers answered: ${record.servers.join(', ') || 'none'}${on ? '; on' : ''}`);
+        process.exitCode = record.result === 'passed' ? 0 : 1;
+      } catch (e) { console.error(e.message); process.exit(1); }
+      return;
+    }
+    if (sub === 'run' && change === 'changes') {
+      const cfg = loadConfig(o.config), g = trialGuard({ file: trialFile(cfg.db), root });
+      try {
+        const { record, on } = await changesTrial(cfg, g);
+        console.log(`${record.result}: ${record.checks} check(s), ${record.mismatches} difference(s)${on ? '; on' : ''}`);
         process.exitCode = record.result === 'passed' ? 0 : 1;
       } catch (e) { console.error(e.message); process.exit(1); }
       return;

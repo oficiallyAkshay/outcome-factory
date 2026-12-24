@@ -162,7 +162,15 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
     if (held && !on) held.stop();
     const texts = replay(kinds, from, now, on);
     if (on && !held.holding) { held.reset(); const c = Math.max(0, ...Object.values(now)); texts.push(frame(c, 'reset', { change: c })); }
-    else if (on) { const t = movedText(Math.max(0, ...Object.values(now))); if (t) texts.push(t); }
+    else if (on) {
+      const c = Math.max(0, ...Object.values(now)), t = movedText(c);
+      if (t) texts.push(t);
+      // The live reading: the state a client holds after these messages against a full read. A difference switches the change off and
+      // sends the whole read once, so no window keeps a wrong row.
+      const d = held.differences();
+      changes.reading?.({ ok: d === 0, detail: `${d} difference(s) between the held board and a full read` });
+      if (d) { texts.push(frame(c, 'board', { change: c })); changes.fault?.(new Error(`${d} difference(s) between the held board and a full read`)); }
+    }
     for (const text of texts) for (const c of clients) send(c, text);
     mark = { ...mark, ...Object.fromEntries(kinds.map(k => [k, now[k]])) };
     for (const k of kinds) dirty.delete(k);

@@ -7,14 +7,25 @@
 // reads the list again. A client that holds the full read and applies these messages holds the full read.
 export function heldRows({ rows }) {
   let held = null; // id -> [row, its JSON], the rows as last sent
+  let client = null; // id -> row: what a client that applies each message to the full read it started with holds
   return {
     // Start holding the list as it is now: no message, since a client that starts reads the full list itself.
-    reset() { held = new Map(rows().map(t => [t.id, [t, null]])); },
+    reset() { const all = rows(); held = new Map(all.map(t => [t.id, [t, null]])); client = new Map(all.map(t => [t.id, t])); },
     get holding() { return held !== null; },
-    stop() { held = null; },
+    stop() { held = null; client = null; },
+    // How many tickets the client's state and a full read of the list now differ by. A row the list no longer has, or has and the
+    // client lacks or holds in another form, counts once.
+    differences() {
+      if (!client) return 0;
+      const all = rows(), ids = new Set(all.map(t => t.id));
+      let n = [...client.keys()].filter(id => !ids.has(id)).length;
+      for (const t of all) { const c = client.get(t.id); if (c !== t && JSON.stringify(c) !== JSON.stringify(t)) n++; }
+      return n;
+    },
     // The rows that moved since the last call, and whether a row left the list.
     moved() {
       if (!held) { this.reset(); return { rows: [], gone: false }; }
+      if (!client) client = new Map([...held].map(([id, h]) => [id, h[0]]));
       const out = [], seen = new Set();
       for (const t of rows()) {
         seen.add(t.id);
@@ -27,6 +38,8 @@ export function heldRows({ rows }) {
       }
       let gone = false;
       for (const id of [...held.keys()]) if (!seen.has(id)) { held.delete(id); gone = true; }
+      for (const t of out) client.set(t.id, t);
+      if (gone) client = new Map(rows().map(t => [t.id, t])); // a `board` signal follows: the client reads the list again
       return { rows: out, gone };
     },
   };

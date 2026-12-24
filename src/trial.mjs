@@ -88,7 +88,8 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
     },
     // A live reading, kept with its time; readings older than a day go.
     reading(c, { ok, detail = '' }) {
-      edit(c, e => { const t = now(); e.readings = [...e.readings.filter(r => t - r.at < DAY_MS), { ok: !!ok, detail, at: t }]; });
+      // A clean reading that follows a clean one within a minute takes its place: a busy board writes one file a minute, not one a change.
+      edit(c, e => { const t = now(), rs = e.readings.filter(r => t - r.at < DAY_MS), last = rs.at(-1); if (ok && last?.ok && t - last.at < 60_000) rs.pop(); e.readings = [...rs, { ok: !!ok, detail, at: t }]; });
     },
     // `trial check <change>`: 1 only when on, valid and every reading of the last 24 hours is clean. No reading in that time is an error.
     check(c) {
