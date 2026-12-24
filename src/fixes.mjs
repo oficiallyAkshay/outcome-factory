@@ -38,6 +38,21 @@ export const FIXES = {
       `${f.ticket} waits on this ticket and runs again once it is done.`,
       'Done when:\n- A test replays this run record, and the run ends without this fault and without a question to the owner.'].join('\n\n'),
   },
+  // An agent that ended failed on every try (src/runner.mjs unknownFault): one fix ticket for the ticket and its step, under the outcome and
+  // line of the ticket. The cause is the ticket and the step, so a stop between filing and linking reuses the same ticket on the next pass.
+  unfinished: {
+    trigger: 'a step whose agent ended failed on every try',
+    under: f => f.under,
+    line: f => f.line ?? null,
+    causes: f => [`unfinished:${f.ticket}:${f.sid}`.slice(0, 400)],
+    key: f => `diagnose:${f.ticket}:${f.run}:${f.sid}:unfinished`,
+    repo: f => f.into?.repo ?? null,
+    title: f => `Unblock ${f.ticket}: its step could not finish`,
+    body: f => [`The agent could not finish a step of ${f.ticket} (run ${f.run}, step ${f.sid}) on any of its tries.`,
+      `Reason: ${String(f.failed?.reason ?? f.error ?? 'none given').slice(0, 1000)}`, `What it tried: ${String(f.failed?.tried ?? 'it did not say').slice(0, 1000)}`, `What it suggested: ${String(f.failed?.suggestion ?? 'nothing').slice(0, 1000)}`,
+      `${f.ticket} waits on this ticket and runs again once it is done.`,
+      'Done when:\n- The step of the ticket above can finish, and a test shows the cause is gone.'].join('\n\n'),
+  },
   // A red proof whose why step found work missing or broke (src/proof-why.mjs): one build ticket under its line, its text the
   // session's. One open at a time for a line: an open one is reused.
   proof: {
