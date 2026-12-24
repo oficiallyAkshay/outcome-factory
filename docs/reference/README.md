@@ -25,7 +25,9 @@ One page per command of the `outcome-factory` CLI.
 | [lane](lane.md) | Sets one lane's mode in the config. |
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
 | [report](report.md) | Writes the done report of one closed outcome again; lists and backfills the closed outcomes with no report. |
-| [alarms](alarms.md) | Prints one number: how many repositories the runner watch has not read back lately. |
+| [stops](stops.md) | Prints one number: how often a ticket started again with nothing changed. |
+| [alarms](alarms.md) | Prints one number: how many repositories the runner watch has not read back lately, plus 1 while a refused read stands. |
+| [faults](faults.md) | Prints one number: how many fault records, fix tickets and events lack their type or evidence. |
 | [questions](questions.md) | Prints one number: how often one cause raised more than one question. |
 | [releases](releases.md) | Prints one number: the failed gate runs of main with no right culprit answer. |
 | [stops](stops.md) | Prints one number: the stops that name no cause. |
