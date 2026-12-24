@@ -500,3 +500,71 @@ test('the hub reads the culprit answer from the run named for the failed commit,
   assert.equal(await hub({ notes: [{ title: 'broken-by', message: JSON.stringify({ ...body, failed: SHA(9) }) }] }).culpritAnswer(sha), null, 'an answer for another commit');
   assert.deepEqual(await hub({ runs: [{ ...runs[0], conclusion: 'failure' }] }).culpritAnswer(sha), { none: true, url: 'https://example.invalid/r/7' }, 'a culprit run that failed');
 });
+
+// ---- a failure that did not repeat lifts the hold (OSS-4737) ----
+const NOREPEAT = (failed, url = 'https://example.invalid/o/r/actions/runs/900') => ({ failed, culprit: 'did not repeat', pull: null, check: 'test', url, pr: null });
+// A failed commit c1 (failed twice, so the repair is filed) on a real adapter hub, a newer commit n1 still waiting.
+async function redOnAdapter(db, runs, answerOf) {
+  const g = mkg(history(['n1', 'c1'], runs)), reruns = [];
+  const ctx = { db, hub: { ...adapterHub(g, reruns), culpritAnswer: async sha => answerOf(sha) }, tracker: local({ db }), repoKey: 'r', now: () => 1_000_000, disarm: async () => {} };
+  await readMain(ctx, event('c1'));
+  runs.c1.push({ ...bad, id: 12 });
+  await readMain(ctx, event('c1', 2));
+  return { ctx, g };
+}
+const mergeHeld = async (runs, cleared) => {
+  const f = fake([plenty, head, ['commits?sha=main', [{ sha: 'n1' }, { sha: 'c1' }]], ['commits/n1/check-runs', { check_runs: runs.n1 }], ['commits/c1/check-runs', { check_runs: runs.c1 }], ...tail]);
+  const g = mkg(f); g.setCleared(cleared);
+  return g.armMerge(3);
+};
+
+test('a failed commit answered "did not repeat" ends the hold: a merge goes through, the repair ticket closes with the run link, the tests count as flaky', async () => {
+  const db = open(':memory:'), runs = { n1: [waiting], c1: [bad] };
+  const { ctx } = await redOnAdapter(db, runs, () => null);
+  const [t] = repairs(db);
+  assert.equal(await mergeHeld(runs, null), MERGE_LATER, 'held while main is red (and fails without the change)');
+  ctx.hub.culpritAnswer = async sha => NOREPEAT(sha);
+  await readMain(ctx, culpritEvent);
+  const s = JSON.parse(db.kv('mainred:o/r'));
+  assert.equal(s.red, false);
+  assert.equal(s.cleared.sha, 'c1');
+  assert.equal(db.ticket(t.id).intent, 'cancelled');
+  assert.match(JSON.stringify(db.entries(t.id, 'finding')), /did not repeat[\s\S]*runs\/900/);
+  assert.equal(s.flaky.filter(f => f.test === 'tests/a.test.mjs > adds').length, 1, 'recorded as flaky');
+  assert.equal(await mergeHeld(runs, s.cleared), 'armed', 'a merge goes through');
+  assert.equal((await ctx.hub.mainRun()).conclusion, 'success', 'the newest finished result counts as passed');
+  await readMain(ctx, culpritEvent); // the same answer twice acts once
+  assert.equal(JSON.parse(db.kv('mainred:o/r')).flaky.length, 1);
+  assert.equal(repairs(db).length, 1);
+  // A later failed run of the cleared commit removes the mark.
+  runs.c1.push({ ...bad, id: 40 });
+  await readMain(ctx, event('c1', 3));
+  assert.equal(JSON.parse(db.kv('mainred:o/r')).cleared, null);
+  assert.equal(JSON.parse(db.kv('mainred:o/r')).red, true);
+  assert.equal(await mergeHeld(runs, null), MERGE_LATER);
+});
+
+test('the same answer for an older failed commit leaves main red', async () => {
+  const db = open(':memory:'), runs = { n1: [waiting], c1: [bad] };
+  const { ctx } = await redOnAdapter(db, runs, () => null);
+  ctx.hub.culpritAnswer = async () => NOREPEAT('older'); // names a commit main is not held on
+  await readMain(ctx, culpritEvent);
+  const s = JSON.parse(db.kv('mainred:o/r'));
+  assert.equal(s.red, true);
+  assert.equal(s.cleared ?? null, null);
+  assert.notEqual(db.ticket(repairs(db)[0].id).intent, 'cancelled');
+  assert.equal(await mergeHeld(runs, null), MERGE_LATER);
+});
+
+test('after an engine restart the cleared commit holds nothing and files nothing', async () => {
+  const db = open(':memory:'), runs = { n1: [waiting], c1: [bad] };
+  const { ctx } = await redOnAdapter(db, runs, sha => NOREPEAT(sha));
+  await readMain(ctx, culpritEvent);
+  const before = db.tickets().length;
+  // A new engine: a new hub with no memory, the same database. Its first look and its merge read the record.
+  const g2 = mkg(history(['n1', 'c1'], runs)), ctx2 = { ...ctx, hub: { ...adapterHub(g2), culpritAnswer: async () => null }, first: true };
+  assert.equal(await lookMain(ctx2), null, 'the look finds main passed');
+  assert.equal(db.tickets().length, before, 'files nothing');
+  assert.equal(JSON.parse(db.kv('mainred:o/r')).red, false);
+  assert.equal((await ctx2.hub.mainRun()).conclusion, 'success');
+});
