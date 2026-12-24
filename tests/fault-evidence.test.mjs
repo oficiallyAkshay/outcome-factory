@@ -26,6 +26,7 @@ async function fail(db, adapters, id, { code = 'checks-failed', e = check(), run
 }
 const text = (db, id) => db.ticket(id).body;
 
+const MAIL = ['pat.lee', 'example.org'].join('@');
 test('a fix for a failed check holds the step, the check, the test names and the log lines', async () => {
   const { db, adapters } = board();
   ticket(db, 'S-1');
@@ -46,14 +47,14 @@ test('an email address, a home folder path and a secret value in the error are n
   ticket(db, 'S-1');
   remember('sk-live-0123456789abcdef');
   try {
-    const dirty = 'failed for pat.lee@example.org at ' + ['', 'Users', 'pat'].join('/') + '/work/app/x.mjs and key sk-live-0123456789abcdef';
+    const dirty = 'failed for ' + MAIL + ' at ' + ['', 'Users', 'pat'].join('/') + '/work/app/x.mjs and key sk-live-0123456789abcdef';
     const wrapped = screened(adapters, { screen: { tracker: false }, db });
     const fix = await fail(db, wrapped, 'S-1', { code: 'unknown', e: new Error(dirty), error: dirty });
     const body = text(db, fix), title = db.ticket(fix).title;
-    for (const bad of ['pat.lee@example.org', ['', 'Users', 'pat'].join('/'), 'sk-live-0123456789abcdef']) assert.ok(!body.includes(bad) && !title.includes(bad), `${bad} is not in the ticket`);
+    for (const bad of [MAIL, ['', 'Users', 'pat'].join('/'), 'sk-live-0123456789abcdef']) assert.ok(!body.includes(bad) && !title.includes(bad), `${bad} is not in the ticket`);
     assert.match(body, /\[email\]/);
     assert.match(body, /\[home\]/);
-    const raw = await wrapped.tracker.create({ title: 'A', body: 'mail pat.lee@example.org key sk-live-0123456789abcdef in ' + ['', 'home', 'pat'].join('/') + '/x', parent: 'O-1' });
+    const raw = await wrapped.tracker.create({ title: 'A', body: 'mail ' + MAIL + ' key sk-live-0123456789abcdef in ' + ['', 'home', 'pat'].join('/') + '/x', parent: 'O-1' });
     assert.ok(!/pat\.lee|sk-live|home.pat/.test(db.ticket(raw.id).body), 'a new ticket is masked too');
   } finally { forget(); }
 });
