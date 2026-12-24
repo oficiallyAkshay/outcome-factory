@@ -17,7 +17,7 @@ import { githubRefused } from '../src/limit-refused.mjs';
 import { sweepCodePictures } from '../src/pictures.mjs';
 import { checkSheets } from '../src/sheets.mjs';
 import { applyCounts, checkCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
-import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos, canaryTarget, setCanary } from '../src/config.mjs';
+import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
 import { createController, verdictFiles } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
@@ -31,7 +31,6 @@ import { railwayCells } from '../adapters/agent/railway.mjs';
 import { opReader } from '../src/secrets.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
-import { runCanary, runLiveCanary, canaryWatch, canaryLines, lastCanary } from '../src/proof-canary.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
 import { culpritCount } from '../src/culprit-count.mjs';
 import { github } from '../adapters/github.mjs';
@@ -75,7 +74,7 @@ import { auditProofs, judgedNumbers, noEvidence, auditLines, bareLines, reachOf 
 import { runScenarios, scenarioLines } from '../src/proof-scenarios.mjs';
 import { proofWaits } from '../src/proof-schedule.mjs';
 import { duplicatesCount, retryCount, unneededCount, openRows, rowsOfApi, formatRows } from '../src/question-counts.mjs';
-import { unsavedCount } from '../src/stops-unsaved.mjs';
+import { unsavedCount, selfTestSetting } from '../src/stops-unsaved.mjs';
 import { coldCount, coldRows, stopsTable } from '../src/stops-cold.mjs';
 import { mootCount } from '../src/stops-moot.mjs';
 import { oldWaitCount } from '../src/old-waits.mjs';
@@ -126,7 +125,7 @@ async function bootOne(cfg) {
   const problems = checkConfig(cfg, { code, waits });
   if (problems.length) throw new Error(`runbooks refused:\n${problems.join('\n')}`);
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
-  const ctl = createController(db, { repoMap: repos, selfTest: true, lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, workDir: resolve(cfg.adapters?.agent?.worktrees ?? join(dirname(cfg.db), 'worktrees.noindex')), runbooks: cfg.runbooks, code, waits, adapters, rules, policy: cfg.policy, process: proc,
+  const ctl = createController(db, { repoMap: repos, selfTest: selfTestSetting(cfg), lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, workDir: resolve(cfg.adapters?.agent?.worktrees ?? join(dirname(cfg.db), 'worktrees.noindex')), runbooks: cfg.runbooks, code, waits, adapters, rules, policy: cfg.policy, process: proc,
     onGate: () => b?.gate?.(), // the pause or a guard reason changed: the API tells its stream
     guard: () => platform.busy(b.cfg.guard), // read on use: a reload changes the limits
     heatFile: () => (b.cfg.guard?.verdict === undefined ? verdictFiles() : b.cfg.guard.verdict), // the heat verdict; null turns the heat cap off
@@ -218,23 +217,6 @@ async function reportBackfill(ask) {
   console.log(`${missing.length} outcome${missing.length === 1 ? '' : 's'} ${scope} with no report${invalid ? ` or an invalid one (${invalid} invalid)` : ''}${ask ? `; ${asked} asked for now` : ''}`);
 }
 
-// A call of the serving engine, for the live canary: it finds the engine again after a restart.
-const servingApi = async (method, path, body) => {
-  // A busy or restarting engine misses the health probe: wait for it.
-  let engine = null;
-  for (let i = 0; !engine && i < 90; i++) if (!(engine = await running({ timeout: 10_000 }))) await new Promise(ok => setTimeout(ok, 2000));
-  if (!engine) throw new Error('no engine serves here');
-  // A call that never reached the engine (fetch failed: a restart, a busy moment) is tried again; an answer, even an error, is not.
-  let r = null;
-  for (let i = 0; !r; i++) {
-    try { r = await fetch(`${engine.url}${path}`, { method, headers: { 'content-type': 'application/json', ...(engine.token && { authorization: `Bearer ${engine.token}` }) }, ...(body && { body: JSON.stringify(body) }) }); }
-    catch (e) { if (i >= 4) throw e; await new Promise(ok => setTimeout(ok, 3000 * (i + 1))); }
-  }
-  const answer = await r.json().catch(() => null);
-  if (!r.ok) throw new Error(`${method} ${path}: ${answer?.error ?? r.status}`);
-  return answer;
-};
-
 // The jobs trial: one real job of each runbook with the board's denied servers left out (`trial run jobs`, and the engine at start
 // when an update left the switch on with a stale record).
 async function jobsTrial(cfg, g, switchOn = true) {
@@ -248,7 +230,7 @@ async function jobsTrial(cfg, g, switchOn = true) {
   return runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, switchOn, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
 }
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status [--github-limit wait|refused [--hours n] [--least n]] | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions [--json] | questions count --duplicates|--retry|--unneeded [--hours n] | releases check --shipped|--culprits [--repo <owner/name>] | slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped|--unknown | proof audit [--judged-numbers [--list] | --no-evidence [--list]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | proof canary --use <repo> | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | instructions check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status [--github-limit wait|refused [--hours n] [--least n]] | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions [--json] | questions count --duplicates|--retry|--unneeded [--hours n] | releases check --shipped|--culprits [--repo <owner/name>] | slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped|--unknown | proof audit [--judged-numbers [--list] | --no-evidence [--list]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | instructions check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -533,13 +515,8 @@ const commands = {
     }));
     const pollEvery = b.cfg.githubPollSeconds ?? SCHEMAS.config.properties.githubPollSeconds.default;
     if (pollEvery > 0) { sched.interval(pollOne, pollEvery * 1000).unref(); sched.interval(runnerOne, pollEvery * 1000).unref(); sched.timeout(runnerOne, 30_000).unref(); }
-    // The live proof canary runs once after each update, a minute after start: "proofCanary" names its repository, or a repository
-    // of adapters.repos is marked "canary": true. With neither, the start log says it is off.
-    const target = canaryTarget(b.cfg), stamp = m => console.log(new Date().toISOString(), m);
-    if (!target) stamp('proof canary: off (no repository in adapters.repos is marked "canary": true, and the config has no proofCanary); recorded as a skip');
-    else if (!target.name) console.error(`proof canary: ${target.canary.repo} is not in adapters.repos; recorded as a skip`);
-    else stamp(`proof canary: scheduled for ${target.canary.repo} a minute after start, and tried again every 5 minutes until it has run`);
-    canaryWatch(b.db, target, VERSION, { api: servingApi, log: stamp, delay: Number(process.env.OF_CANARY_DELAY_MS) || 60_000 });
+    // The proof canary is gone: an alarm of its key that an older engine left open is cleared.
+    b.db.clearAlarm('proof-canary');
     // Tailscale Funnel on the engine's port makes the phone address public: an alarm that names it, every 5 minutes (src/phone.mjs).
     const phoneOne = serial(e => console.error(`phone: ${e.message}`))(() => phone.watch(b.db, { run: phone.tailscale(), enginePort: b.cfg.port }));
     const due = periodic({
@@ -858,33 +835,6 @@ const commands = {
       if (lines.at(-1) !== 'yes') process.exitCode = 1;
       return;
     }
-    if (sub === 'canary') {
-      if (o.use) {
-        // The one writer of the canary setting: the engine reloads it at its next start, where the canary is scheduled.
-        const name = setCanary(o.config, o.use), g = loadConfig(o.config).adapters.repos[name].github;
-        return console.log(`canary set to ${name} (${g}); the mark is cleared on every other repository. It runs once after the next engine start.`);
-      }
-      if (!o.repo?.[0]) {
-        // With no repository: the last run after an update (a pass too), or that none has run.
-        const db = open(loadConfig(o.config).db), last = lastCanary(db);
-        db.close();
-        console.log(last ? `last run after the update to ${last.version} at ${last.at}: ${last.ok ? 'pass' : 'fail'}${last.results.map(r => `\n${r.result}\t${r.name}`).join('')}${last.error ? `\n${last.error}` : ''}` : 'no canary has run after an update yet');
-      }
-      if (!o.repo?.[0]) return console.log('usage: proof canary --repo <owner/name of a private throwaway repository> [--live [--stream <id>]]');
-      const log = m => console.log(m);
-      let results;
-      if (!o.live) results = await runCanary(o.repo[0], { log });
-      else {
-        const repoName = Object.entries(loadConfig(o.config).adapters?.repos ?? {}).find(([, r]) => r?.github === o.repo[0])?.[0];
-        if (!repoName) throw new Error(`${o.repo[0]} is not in adapters.repos: add it before the live canary`);
-        const api = servingApi;
-        results = await runLiveCanary(o.repo[0], { api, repoName, stream: o.stream, log });
-      }
-      const lines = canaryLines(results);
-      console.log(lines.join('\n'));
-      if (lines.at(-1) !== 'yes') process.exitCode = 1;
-      return;
-    }
     if (sub === 'waits') {
       const db = open(loadConfig(o.config).db);
       let w;
@@ -912,7 +862,7 @@ const commands = {
       try { const r = await convertOldProofs(db, { apply: !!o.apply, parentJob: cfg.adapters?.tracker?.parentJob, log: x => console.log(x) }); console.log(`${o.apply ? 'done' : 'dry run'}\tstored ${r.stored}\trewritten ${r.rewritten}\treasons ${r.reasoned}\tmeasures ${r.measured}\tlocked ${r.locked}\tbefore ${r.before}${r.after == null ? '' : `\tafter ${r.after}`}`); } finally { db.close(); }
       return;
     }
-    if (sub !== 'audit') return console.log('usage: proof audit [--judged-numbers [--list] | --no-evidence [--list]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof canary | proof waits');
+    if (sub !== 'audit') return console.log('usage: proof audit [--judged-numbers [--list] | --no-evidence [--list]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits');
     const cfg = loadConfig(o.config), db = open(cfg.db);
     if (o['no-evidence']) { try { const r = noEvidence(db, { parentJob: cfg.adapters?.tracker?.parentJob }); console.log(o.list ? r.rows.map(x => `${x.outcome}\tline ${x.line}${x.hold ? '\thold' : ''}`).join('\n') : r.total); } finally { db.close(); } return; }
     if (o['judged-numbers']) { try { const r = judgedNumbers(db, { parentJob: cfg.adapters?.tracker?.parentJob }); console.log(o.list ? r.rows.map(x => `${x.outcome}\tline ${x.line}\t${x.part}\t${x.type}`).join('\n') : r.total); } finally { db.close(); } return; }

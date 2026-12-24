@@ -4479,10 +4479,6 @@
                         "max_ms": { "type": ["integer", "null"] }
                       }
                     },
-                    "proof_canary": {
-                      "type": "object",
-                      "description": "The last proof canary run after an engine update, a pass too: version, time, ok, the error text and each wake type's result (pass, fail or skip). Absent until one has run."
-                    },
                     "tracker_limit": {
                       "type": "object",
                       "description": "The tracker's rate limit: its end (ms, null when none holds), the calls left before its reset, and the calls of the last hour by kind, most first. Present when the tracker reports them (Linear).",
