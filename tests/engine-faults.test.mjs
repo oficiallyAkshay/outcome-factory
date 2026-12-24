@@ -9,7 +9,7 @@ import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { serial, fault, healed, tickFinished, tickProgress, tickAge, watchTick } from '../src/intake.mjs';
+import { serial, fault, healed, endingTick, tickFinished, tickProgress, tickAge, watchTick } from '../src/intake.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { watchConfig, droppedRepos } from '../src/config.mjs';
 import { bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
@@ -259,4 +259,15 @@ test('an outbound call of the tracker turn that ends moves the stalled clock, an
   const at = Number(db.meta('tick'));
   await late();
   assert.equal(Number(db.meta('tick')), at, 'a call made after the turn ended moves nothing');
+});
+
+test('a tick that throws has ended: it restarts the stalled clock and leaves only its own tick fault', async () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  tickFinished(db);
+  t += 9 * 60_000;
+  await serial(e => fault(db, 'tick', e))(() => endingTick(db, async () => { throw new Error('boom'); }))();
+  t += 2 * 60_000;
+  watchTick(db, 10 * 60_000);
+  assert.deepEqual(reasons(db), ['engine:tick']);
 });

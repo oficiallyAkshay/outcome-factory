@@ -104,6 +104,8 @@ export function restartNeeded(db, keys) {
 }
 export function tickFinished(db) { try { db.meta('tick', db.now()); } catch { return; } healed(db, 'tick'); healed(db, 'stalled'); }
 // A phase of a tick that finished moves the clock without clearing the alarm: a long tick that still makes progress is no hung tick.
+// A tick that ends by throwing has ended too: it is no hung tick, so the clock restarts and the throw is left to the fault record (engine:tick).
+export async function endingTick(db, fn) { try { return await fn(); } finally { tickFinished(db); } }
 export function tickProgress(db) { try { db.meta('tick', db.now()); } catch {} }
 export function tickAge(db) { const at = Number(db.meta('tick') ?? 0); return at ? db.now() - at : null; }
 // A watch that fires much later than its beat means the process was suspended (a sleeping Mac) or blocked, which is no hung tick:
