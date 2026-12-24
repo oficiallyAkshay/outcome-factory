@@ -258,5 +258,17 @@ export function unservedPass(db, opts) {
     if (db.alarms().find(a => a.key === key)?.text !== text) db.alarm({ key, ticket: g.goal, text });
   }
   for (const a of db.alarms()) if (a.key.startsWith('unserved:') && !keys.has(a.key)) db.clearAlarm(a.key);
+  clearFilingOwed(db);
   return now;
+}
+
+// The filing-owed alarm (src/end-checks.mjs filingOwed) is raised once and nothing cleared it: one raised before the owed rule was
+// narrowed stood for good. It clears when its ticket owes no filing by the rule now, or when its goal has no line left unserved.
+export function clearFilingOwed(db) {
+  for (const a of db.alarms()) {
+    if (!a.key.startsWith('filing-owed:')) continue;
+    const t = db.ticket(a.key.slice('filing-owed:'.length));
+    const goal = t?.parent ? db.ticket(t.parent) : null;
+    if (!t || !owesFiling(t) || (goal && !unservedLines(db.lines(goal.id), db.children(goal.id)).length)) db.clearAlarm(a.key);
+  }
 }
