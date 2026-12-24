@@ -10,6 +10,7 @@ import { logArgs, diffSplitter } from '../src/screen.mjs';
 import { foldSaved } from './agent/fold-saved.mjs';
 import { picturesCommit, UNFINISHED_MARK } from './agent/remote.mjs';
 import { write, refuseSkipped } from '../src/github-write.mjs';
+import { keptReads, isKept, notModified, plainFault } from '../src/kept-reads.mjs';
 import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, NO_REBASE_TEXT } from '../src/error-kind.mjs';
 
 export class RateLimited extends Error {
@@ -215,7 +216,9 @@ const firstSeen = new Map();
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
-export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'local'), cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, directPaths, ownRootBranches, settleMs = 5000, readToken, mergeToken, onNote, limiter } = {}) {
+export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'local'), cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, directPaths, ownRootBranches, settleMs = 5000, readToken, mergeToken, onNote, limiter, keepDir } = {}) {
+  // keepDir: a folder for the answers of reads that seldom change, asked again with their ETag (src/kept-reads.mjs). None: every read is whole.
+  const kept = keepDir ? keptReads(keepDir) : null;
   // limiter: { hold, settle } (src/pr-limit.mjs writeLimiter): every write below takes its turn from it through write() (src/github-write.mjs).
   // A write that goes round write() is refused, and its error names the limiter. With no limiter (a tool with no database) a write is marked only.
   const put = (kind, key, fn, o) => write(limiter, kind, `${repo ?? ''}:${key}`, fn, o);
@@ -248,6 +251,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         await lent.guard.before(lent.run, budget);
         return await lent.run('gh', args, cwd ? { cwd } : undefined);
       } catch (e) {
+        if (notModified(plainFault(e))) throw e; // an answer, not a refusal
         if (e?.rateLimited) lent.low();
         else if (isRateFault(e)) lent.spent();
         else if (!NOT_THIS_TOKEN.test(String(e?.message ?? e))) throw withKind(e);
@@ -256,6 +260,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     await guard.before(run, budget);
     try { return await run('gh', args, cwd ? { cwd } : undefined); }
     catch (e) {
+      if (notModified(plainFault(e))) throw e;
       if (isRateFault(e) && e && typeof e === 'object') Object.assign(e, { github: true, retryAt: e.retryAt ?? guard.exhausted(budget) });
       throw withKind(e);
     }
@@ -280,7 +285,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     }
     return gh(...args);
   };
-  const json = async (...a) => JSON.parse((await gh(...a)) || 'null');
+  const json = async (...a) => JSON.parse((kept && a.length === 2 && a[0] === 'api' && isKept(a[1]) ? await kept.read(a[1], args => gh(...args)) : await gh(...a)) || 'null');
   // An extra read of a merge that the login's spent REST budget refuses gives nothing: the merge goes by the checks it already holds.
   const spentAsNone = async read => { try { return await read(); } catch (e) { if (e?.rateLimited) return null; throw e; } };
   // A pull request as `gh pr view --json` shows it, read over REST: the lent token reads it, and the login's GraphQL budget is
@@ -305,11 +310,27 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       ],
     };
   };
-  // A pull request read (state, head, checks, merge commit): over REST where a token is lent, else by `gh pr view`; a spent GraphQL
-  // budget gives the read to REST, so a spent budget for writes never holds a read.
+  // One GraphQL read with the lent token, from that token's own GraphQL budget: its parsed answer, or null when there is no token, its
+  // budget is low or spent, or GitHub refuses it. Null is no fault: the caller then reads the same thing over REST.
+  const lentGraph = async args => {
+    const lent = lend ? await lend().catch(() => null) : null;
+    if (!lent) return null;
+    try {
+      await lent.guard.before(lent.run, 'graphql');
+      return JSON.parse((await lent.run('gh', args, cwd ? { cwd } : undefined)) || 'null');
+    } catch (e) {
+      if (isRateFault(e)) lent.guard.exhausted('graphql');
+      return null;
+    }
+  };
+  // A pull request read (state, head, checks, merge commit) is one `gh pr view`, a GraphQL call: with the lent token where there is one,
+  // else with the login. A GraphQL budget that is spent or refused gives the read to REST (three calls or more), so it never holds a read.
   const prView = async (number, fields) => {
     const rest = async () => { const p = await restPr(number, fields); return p && Object.fromEntries(fields.split(',').map(f => [f, p[f]])); };
-    if (lend) return rest();
+    if (lend) {
+      const seen = await lentGraph(['pr', 'view', String(number), '--json', fields, ...(repo ? ['--repo', repo] : [])]);
+      return seen && fields.split(',').every(f => f in seen) ? seen : rest();
+    }
     try { return await json('pr', 'view', String(number), '--json', fields); }
     catch (e) { if (e?.rateLimited || isRateFault(e)) return rest(); throw e; }
   };
@@ -341,12 +362,31 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     return known.list;
   };
   const requiredChecks = async branch => { try { return await requiredRead(branch); } catch { return known?.list ?? []; } };
+  const finishedOf = runs => runs.filter(r => String(r.status).toLowerCase() === 'completed' && String(r.conclusion).toLowerCase() !== 'cancelled').sort((a, b) => b.id - a.id)[0] ?? null;
   // The newest finished run of each named check at a commit (a cancelled run is no result): { name, run } for each, run null when none.
   const finishedAt = async (sha, names) => {
     const out = [];
     for (const name of names) {
       const runs = (await json('api', `${api}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&per_page=100`))?.check_runs ?? [];
-      out.push({ name, run: runs.filter(r => String(r.status).toLowerCase() === 'completed' && String(r.conclusion).toLowerCase() !== 'cancelled').sort((a, b) => b.id - a.id)[0] ?? null });
+      out.push({ name, run: finishedOf(runs) });
+    }
+    return out;
+  };
+  // The runs of the named checks at the newest 20 commits of a branch, in one GraphQL query with the lent token: [{ sha, runs }] with
+  // one list for each name, each run as the REST API shows it. Null when it cannot be read whole; the caller then asks for each
+  // commit and each check over REST, up to 21 calls for one check.
+  const mainRuns = async (branch, names) => {
+    if (!lend || !/^[^/]+\/[^/]+$/.test(repo ?? '')) return null;
+    const [owner, name] = repo.split('/'), q = JSON.stringify;
+    const checks = names.map((n, i) => `c${i}:checkRuns(first:50,filterBy:{checkName:${q(n)}}){pageInfo{hasNextPage} nodes{databaseId status conclusion permalink detailsUrl}}`).join(' ');
+    const got = await lentGraph(['api', 'graphql', '-f', `query=query{repository(owner:${q(owner)},name:${q(name)}){ref(qualifiedName:${q(`refs/heads/${branch}`)}){target{... on Commit{history(first:20){nodes{oid checkSuites(first:50){pageInfo{hasNextPage} nodes{${checks}}}}}}}}}}`]);
+    const nodes = got?.data?.repository?.ref?.target?.history?.nodes;
+    if (got?.errors || !Array.isArray(nodes) || !nodes.length) return null;
+    const out = [];
+    for (const c of nodes) {
+      const suites = c?.checkSuites;
+      if (!Array.isArray(suites?.nodes) || suites.pageInfo?.hasNextPage || suites.nodes.some(s => names.some((_, i) => !Array.isArray(s?.[`c${i}`]?.nodes) || s[`c${i}`].pageInfo?.hasNextPage))) return null;
+      out.push({ sha: c.oid, runs: names.map((_, i) => suites.nodes.flatMap(s => s[`c${i}`].nodes).map(r => ({ id: r.databaseId, status: r.status, conclusion: r.conclusion, html_url: r.permalink, details_url: r.detailsUrl }))) });
     }
     return out;
   };
@@ -355,10 +395,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // failed runs up to that id count as passed. A later failed run of it has a higher id and counts again (src/main-red.mjs).
   let clearedMain = null;
   const newestResult = async (branch, names) => {
-    const got20 = await json('api', `${api}/commits?sha=${encodeURIComponent(branch)}&per_page=20`), list = Array.isArray(got20) ? got20 : [];
+    const whole = await mainRuns(branch, names);
+    const got20 = whole ? whole.map(c => ({ sha: c.sha })) : await json('api', `${api}/commits?sha=${encodeURIComponent(branch)}&per_page=20`), list = Array.isArray(got20) ? got20 : [];
     const tip = list[0]?.sha;
-    for (const c of list.slice(0, 20)) {
-      const got = await finishedAt(c.sha, names);
+    for (const [i, c] of list.slice(0, 20).entries()) {
+      const got = whole ? names.map((name, n) => ({ name, run: finishedOf(whole[i].runs[n]) })) : await finishedAt(c.sha, names);
       const cleared = g => clearedMain?.sha === c.sha && (clearedMain.id == null || Number(g.run.id) <= Number(clearedMain.id));
       const bad = got.find(g => g.run && !PASSED_RUN.has(String(g.run.conclusion).toLowerCase()) && !cleared(g));
       const done = bad ? bad.run : got.every(g => g.run) ? got[0].run : null;
