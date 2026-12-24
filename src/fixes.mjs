@@ -23,6 +23,9 @@ export const rawBelow = (text, reports) => [text, '', 'Raw reports:', ...reports
 //  trigger: what files it. under(f): the ticket it is filed under. line(f): the Done-when line of that ticket it serves, or null.
 //  causes(f): what it fixes; an open fix ticket of one of them is reused. key(f): one filing, so the same finding files nothing twice.
 //  title(f), body(f): its text. repo(f): its repository, or null to take the one fileChild finds.
+// The line a fix filed with the cause unknown adds to its Done when: the error gets its own code (src/fault-codes.json).
+export const UNKNOWN_DONE = 'The error behind this ticket has its own cause code in src/fault-codes.json, with a test that raises it.';
+
 // The record of a fault the engine could not write (or has not yet): what the facts of the fix hold.
 const synthetic = f => ({ code: f.found?.kind, step: f.sid, ...(f.run && f.sid ? { lastRun: { run: f.run, try: 0 } } : {}) });
 const DAY = 24 * 3_600_000;
@@ -63,7 +66,7 @@ export const FIXES = {
     body: f => scrub([`The engine diagnosed a breaking step of ${f.ticket} (run ${f.run}, step ${f.sid}) from its run record.`,
       `Cause: ${f.found.cause}`, evidenceLines(f.record ?? synthetic(f)).join('\n'), `Error: ${String(f.error ?? '').slice(0, 1000)}`,
       `${f.ticket} waits on this ticket and runs again once it is done.`,
-      'Done when:\n- A test replays this run record, and the run ends without this fault and without a question to the owner.'].join('\n\n')),
+      `Done when:\n- A test replays this run record, and the run ends without this fault and without a question to the owner.${f.found.kind === 'unknown' ? `\n- ${UNKNOWN_DONE}` : ''}`].join('\n\n')),
   },
   // An agent that ended failed on every try (src/runner.mjs unknownFault): one fix ticket for the ticket and its step, under the outcome and
   // line of the ticket. The cause is the ticket and the step, so a stop between filing and linking reuses the same ticket on the next pass.
