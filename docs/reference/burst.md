@@ -81,6 +81,8 @@ Railway bills what an instance uses, each minute: $0.000463 for one vCPU and $0.
 
 When the last cell has stopped, the burst stays open: the next ticket that waits starts a cell.
 
+A cell that turns healthy is asked for its own sheet (`<cmd> sheet --host <cell address>`) before a step goes to it; a cell never holds `none`. A Railway slot with no running cell uses the newest sheet any cell sent, whatever its age. See [lanes](lanes.md#sheets).
+
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)

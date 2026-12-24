@@ -20,7 +20,8 @@ import { burstTick, openBurst, noRoomRecheck, WANT } from './burst.mjs';
 import { PLACE, HERE, STAYS, repoMarkOf, releaseRepoMarks } from '../adapters/agent/remote.mjs';
 import { noteVersions, runnerVersion } from '../adapters/agent/here.mjs';
 import { macSeen, engineBound } from './seen-build.mjs';
-import { cellGone, leaveFar, isAway } from '../adapters/agent/cells.mjs';
+import { cellGone, leaveFar, isAway, burstCells } from '../adapters/agent/cells.mjs';
+import { askSheets, repoKeysAlarm, repoNamesOf, ASK_NOW, ASK_EVERY_MS } from './sheets.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { buildJobOf, mendHung } from './hung-build.mjs';
@@ -138,6 +139,7 @@ export function createController(db, cfg) {
   let farWas = null; // the other machine's last hold, logged when it changes
   const mayAnswers = new Map(); // run id -> what mayGo answered it in the last pass (nextDue reads it, and plans nothing of its own)
   const leftSaid = new Map(); // ticket -> the last 'leaves a free slot' state said for it, so the line comes once for each ticket and state
+  let sheetAt = 0, sheetBusy = false, sheetSig = null, runnerVer = null; // the last ask of the sheets (src/sheets.mjs), whether one runs now, the remote settings it saw, the job runner's version
   let runnerAt = 0; // when the job runner's version was last read: every 10 minutes (adapters/agent/here.mjs)
   // The first pass after a start must not wait for slow reads: a read that is not done after FIRST_PASS_MS goes on beside the tick, and
   // the resumes and starts go ahead from the stored state (OSS-4916). The same call is never made twice at once: a later tick waits for
@@ -988,8 +990,20 @@ export function createController(db, cfg) {
     // that hangs or fails holds nothing.
     const far = adapters.agent?.remoteSlots ?? null;
     if (far) { // a ticket kept on this machine for the runner or the engine's data is tried once more after a new version of that part
-      if (db.now() - runnerAt > 600_000) { runnerAt = db.now(); noteVersions(db, { runner: await runnerVersion(far.cmd) }); }
+      if (db.now() - runnerAt > 600_000) { runnerAt = db.now(); noteVersions(db, { runner: runnerVer = await runnerVersion(far.cmd) }); }
       noteVersions(db, { engine: VERSION, repos: far.repos ?? [], has: [...(far.has?.tools ?? []).map(x => `tool:${x}`), ...(far.has?.skills ?? []).map(x => `skill:${x}`), ...(far.has?.signins ?? []).map(x => `signin:${x}`)] });
+    }
+    // The sheets of the machines (src/sheets.mjs): asked at the start, when the remote settings change, when a cell turns healthy or a
+    // remote call fails (ASK_NOW), and every 10 minutes. The ask runs beside the tick with a 30 second limit for each machine, so a slow
+    // machine never delays a start.
+    if (far) repoKeysAlarm(db, far, Object.keys(cfg.repoMap ?? {}));
+    else db.clearAlarm?.('sheet:repos');
+    const sig = JSON.stringify(far ?? null);
+    if (!sheetBusy && adapters.agent?.sheetAsk && (sheetAt === 0 || sig !== sheetSig || db.kv(ASK_NOW) !== null || db.now() - sheetAt >= ASK_EVERY_MS)) {
+      sheetSig = sig; sheetAt = db.now(); sheetBusy = true; db.kvDelete(ASK_NOW);
+      const keys = Object.keys(cfg.repoMap ?? {});
+      askSheets(db, { far, repoKeys: keys, repoNames: repoNamesOf(cfg.repoMap), version: VERSION, runner: runnerVer, runnerRepos: () => adapters.agent.repoList().catch(() => null), cells: burstCells(db) }, host => adapters.agent.sheetAsk(host))
+        .catch(e => log(`sheets not read: ${e.message ?? e}`)).finally(() => { sheetBusy = false; });
     }
     const farHeld = far?.guard && farMeter ? remoteHold(farMeter, far.guard, db.now()) : null; // read at the start of the tick (readFar)
     if (farHeld !== farWas) log(farHeld ? 'the other machine is over its guard: no new run goes there' : 'the other machine is under its guard again');

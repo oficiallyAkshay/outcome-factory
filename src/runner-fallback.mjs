@@ -15,17 +15,19 @@ import { http } from '../adapters/outbound.mjs';
 // A read the lent token is refused (403 with no rate-limit sign) is asked once with the login, and that kind of read of that
 // repository goes with the login until the engine starts again.
 export const LABEL = 'railway-ci', VARIABLE = 'CI_RUNNER', WAIT_MS = 3 * 60_000, STOP_BELOW = 500, ELIGIBLE_MS = 60 * 60_000, VAR_MS = 5 * 60_000;
+const REFUSED_HEAD = 'engine:refused:runner-watch:';
 export const READ_KEY = 'runner-read:', READ_BACK_MS = 10 * 60_000;
 const slugsOf = repos => [...new Set(Object.values(repos ?? {}).filter(r => r?.github).map(r => r.github))];
 
 // The number `outcome-factory alarms check runner` prints: configured repositories whose variable was not read back in the last
-// 10 minutes, 1 while engine:ci-runner stands, 1 when no repository is configured, 1 while a refused alarm of the watch
-// (engine:refused:runner-watch:<repository>) stands. A repository the guard skips stamps no read, so it counts as unread. Reads only.
+// 10 minutes, 1 while engine:ci-runner stands, 1 when no repository is configured. A repository with a refused alarm of the watch
+// (engine:refused:runner-watch:<repository>), such as a slug GitHub cannot resolve, is left out: that one alarm names it and the
+// setting is the owner's call, so it never holds the count above 0 for the others. Reads only.
 export function unreadRunnerCount(db, repos, now = Date.now()) {
-  const slugs = slugsOf(repos);
+  const refused = new Set((db.alarms?.() ?? []).filter(a => a.key.startsWith(REFUSED_HEAD) && a.count !== 0).map(a => a.key.slice(REFUSED_HEAD.length)));
+  const slugs = slugsOf(repos).filter(r => !refused.has(r));
   const unread = slugs.filter(r => !(now - Number(db.kv(READ_KEY + r) ?? -Infinity) < READ_BACK_MS)).length;
-  const refused = (db.alarms?.() ?? []).some(a => a.key.startsWith('engine:refused:runner-watch:'));
-  return unread + (db.alarmed('engine:ci-runner').count > 0 ? 1 : 0) + (slugs.length ? 0 : 1) + (refused ? 1 : 0);
+  return unread + (db.alarmed('engine:ci-runner').count > 0 ? 1 : 0) + (slugsOf(repos).length ? 0 : 1);
 }
 
 export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetch, token = async () => '', api = 'https://api.github.com',
