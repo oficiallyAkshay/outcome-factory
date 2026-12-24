@@ -828,7 +828,7 @@ const commands = {
   },
   // The count of untyped fault records, fix tickets and events (src/fault-untyped.mjs): read only, one number.
   async faults() {
-    const hours = Number(o.hours);
+    const hours = o.hours === undefined ? 24 : Number(o.hours);
     if (!o.untyped || !(hours > 0)) return console.log('usage: faults --hours <n> --untyped');
     const db = open(loadConfig(o.config).db);
     try { console.log(untypedCount(db, hours)); } finally { db.close(); }

@@ -46,3 +46,11 @@ test('a window flag with no number before the next flag is not refused as ambigu
   assert.doesNotMatch(r.stderr, /ambiguous|parse_args/);
   assert.match(r.stderr, /^stops: /);
 });
+
+test('faults with no window number takes the 24 hour default and does not print the usage', () => {
+  for (const args of [['faults', '--hours', '--untyped'], ['faults', '--untyped']]) {
+    const r = cli(...args);
+    assert.doesNotMatch(r.stdout + r.stderr, /usage: faults|ambiguous|parse_args/, args.join(' '));
+    assert.match(r.stderr, /outcome-factory\.json not found/, args.join(" "));
+  }
+});
