@@ -44,7 +44,7 @@ const world = { crashes: { 'crash-a': 3, 'crash-b': 2 }, version: '1.4.0', holds
 const saw = [];
 async function watcher(cmd, args, opts) {
   const id = /Work on ticket ([\w-]+):/.exec(opts.input)?.[1];
-  if (id !== 'W') return out({ status: 'done', result: `fixed, with key ${VALUE}`, prKind: 'feature', title: 'Stop the crash', note: `The board now stops the crash that key ${VALUE} showed.`, picture: '.github/notes/crash.svg', steps: [{ target: '.oc-card', text: 'The card shows the fix.' }] });
+  if (id !== 'W') return out({ status: 'done', result: `fixed, with key ${VALUE}`, leftOut: [], prKind: 'feature', title: 'Stop the crash', note: `The board now stops the crash that key ${VALUE} showed.`, picture: '.github/notes/crash.svg', steps: [{ target: '.oc-card', text: 'The card shows the fix.' }] });
   saw.push(opts.env[ITEM.env]);
   if (opts.env[ITEM.env] !== VALUE) return out({ status: 'failed', result: 'the test item was not read' });
   if (world.down) throw Object.assign(new Error(`the analytics source is down (key ${VALUE})`), { retryAt: clock.now });

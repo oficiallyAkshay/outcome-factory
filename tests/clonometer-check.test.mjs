@@ -22,14 +22,14 @@ test('the repositories come from the GitHub list: an unconfigured one is read, a
   const db = open(':memory:');
   let listed = ['o/Conf', 'o/Extra'], listFails = false;
   const calls = [];
-  const run = async (cmd, args) => { calls.push([cmd, ...args]); if (listFails) throw new Error('no'); return JSON.stringify(listed.map(nameWithOwner => ({ nameWithOwner }))); };
+  const run = async (cmd, args) => { calls.push([cmd, ...args]); if (args[0] === 'api') return 'o\n'; if (listFails) throw new Error('no'); return JSON.stringify(listed.map(nameWithOwner => ({ nameWithOwner }))); };
   const facts = { 'o/Conf': pub(), 'o/Extra': pub({ workflows: [] }) };
   const hubs = [{ slug: 'o/Conf', counterFacts: async () => facts['o/Conf'] }];
   const made = [];
   const make = slug => { made.push(slug); return { slug, counterFacts: async () => facts[slug] }; };
   assert.deepEqual(await watchClonometer(db, hubs, { run, make }), ['o/Extra']);
   assert.deepEqual(made, ['o/Extra']);
-  assert.deepEqual(calls[0].slice(0, 7), ['gh', 'repo', 'list', 'o', '--visibility', 'public', '--source']);
+  assert.deepEqual(calls[1].slice(0, 7), ['gh', 'repo', 'list', 'o', '--visibility', 'public', '--source']);
   assert.equal(db.alarmed(alarmKey('o/Extra')).count, 1);
   await watchClonometer(db, hubs, { run, make });
   assert.equal(db.alarms().length, 1, 'still one line');
@@ -49,12 +49,31 @@ test('the repositories come from the GitHub list: an unconfigured one is read, a
 test('a failed facts read leaves that repository alarm as it was', async () => {
   const db = open(':memory:');
   let fail = false;
-  const run = async () => JSON.stringify([{ nameWithOwner: 'o/R' }]);
+  const run = async (cmd, args) => args[0] === 'api' ? 'o' : JSON.stringify([{ nameWithOwner: 'o/R' }]);
   const hubs = [{ slug: 'o/R', counterFacts: async () => { if (fail) throw new Error('boom'); return pub({ workflows: [] }); } }];
   await watchClonometer(db, hubs, { run });
   fail = true;
   await watchClonometer(db, hubs, { run });
   assert.equal(db.alarmed(alarmKey('o/R')).count > 0, true);
+});
+
+test('only the signed-in user is listed: a hub of another account is not, and its old alarm is cleared', async () => {
+  const db = open(':memory:');
+  db.alarm({ key: alarmKey('x/Foreign'), text: 'x/Foreign: old' });
+  const calls = [];
+  const run = async (cmd, args) => { calls.push(args); return args[0] === 'api' ? 'o\n' : JSON.stringify([{ nameWithOwner: 'o/Mine' }]); };
+  const hubs = [{ slug: 'x/Foreign', counterFacts: async () => pub({ workflows: [] }) }];
+  const make = slug => ({ slug, counterFacts: async () => pub() });
+  assert.deepEqual(await watchClonometer(db, hubs, { run, make }), []);
+  assert.deepEqual(calls.filter(a => a[0] === 'repo').map(a => a[2]), ['o']);
+  assert.equal(db.alarms().length, 0);
+});
+
+test('no signed-in user leaves the alarms as they were', async () => {
+  const db = open(':memory:');
+  db.alarm({ key: alarmKey('o/R'), text: 'o/R: old' });
+  assert.deepEqual(await watchClonometer(db, [], { run: async () => { throw new Error('no'); } }), []);
+  assert.equal(db.alarms().length, 1);
 });
 
 // The adapter read, on a replayed GitHub: the shape the contents, runs and readme endpoints answer.

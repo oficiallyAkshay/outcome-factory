@@ -77,13 +77,13 @@ test('a blocked agent that bundles is asked again, and its multi question reache
   assert.equal(db.openQuestion('L-1').body.choices.length, 9);
 });
 
-test('a blocked agent that bundles twice fails the step: the owner never gets the bundled question, only Try again or Drop it', async () => {
+test('a blocked agent that bundles twice fails the step: the owner never gets the bundled question, and is asked nothing (the step is held with an alarm)', async () => {
   const { db, seen } = await build([BAD]);
   assert.equal(seen.length, 2);
-  const qs = db.entries('L-1', 'question');
-  assert.equal(qs.length, 1);
-  assert.match(qs[0].body.evidence.join('\n'), /refused twice/);
-  assert.deepEqual(qs[0].body.choices.map(c => c.label), ['Try again', 'Drop it']);
+  assert.equal(db.entries('L-1', 'question').length, 0, 'no question: a failure of no owner class is never asked');
+  const alarms = db.alarms().filter(a => a.key.startsWith('engine:stuck:L-1:'));
+  assert.equal(alarms.length, 1);
+  assert.match(alarms[0].text, /refused twice/);
   assert.notEqual(db.ticket('L-1').stage, 'stopped');
 });
 

@@ -38,6 +38,21 @@ export const FIXES = {
       `${f.ticket} waits on this ticket and runs again once it is done.`,
       'Done when:\n- A test replays this run record, and the run ends without this fault and without a question to the owner.'].join('\n\n'),
   },
+  // An agent that ended failed on every try (src/runner.mjs unknownFault): one fix ticket for the ticket and its step, under the outcome and
+  // line of the ticket. The cause is the ticket and the step, so a stop between filing and linking reuses the same ticket on the next pass.
+  unfinished: {
+    trigger: 'a step whose agent ended failed on every try',
+    under: f => f.under,
+    line: f => f.line ?? null,
+    causes: f => [`unfinished:${f.ticket}:${f.sid}`.slice(0, 400)],
+    key: f => `diagnose:${f.ticket}:${f.run}:${f.sid}:unfinished`,
+    repo: f => f.into?.repo ?? null,
+    title: f => `Unblock ${f.ticket}: its step could not finish`,
+    body: f => [`The agent could not finish a step of ${f.ticket} (run ${f.run}, step ${f.sid}) on any of its tries.`,
+      `Reason: ${String(f.failed?.reason ?? f.error ?? 'none given').slice(0, 1000)}`, `What it tried: ${String(f.failed?.tried ?? 'it did not say').slice(0, 1000)}`, `What it suggested: ${String(f.failed?.suggestion ?? 'nothing').slice(0, 1000)}`,
+      `${f.ticket} waits on this ticket and runs again once it is done.`,
+      'Done when:\n- The step of the ticket above can finish, and a test shows the cause is gone.'].join('\n\n'),
+  },
   // A red proof whose why step found work missing or broke (src/proof-why.mjs): one build ticket under its line, its text the
   // session's. One open at a time for a line: an open one is reused.
   proof: {
@@ -49,6 +64,19 @@ export const FIXES = {
     repo: f => f.repo ?? null,
     title: f => f.title,
     body: f => f.body,
+  },
+  // A proof code cannot read, twice for one cause (src/proof-unread.mjs): one open ticket for the cause and the machine.
+  unread: {
+    trigger: 'a proof code could not read, twice in a row for the same reason code',
+    under: f => f.outcome,
+    line: f => f.l.line,
+    causes: f => [`proofunread:open:${f.outcome}:${f.machine}:${f.cause}`],
+    key: f => `proofunread:${f.outcome}:${f.machine}:${f.cause}:${f.run}`,
+    repo: () => null,
+    title: f => `Fix: ${f.l.text}: its source cannot be read on ${f.machine}`,
+    body: f => [`The proof of line ${f.l.line} ("${f.l.text}") could not be read two times in a row for one cause (${f.cause}) on ${f.machine}: ${f.reason}.`,
+      f.machineCause ? `The cause is in the machine ${f.machine}, not in a repository: a checkout that is behind or dirty, a script in no branch, or a source read on another machine.` : 'Find why the source cannot be read and fix that.',
+      'The proof is read again after a longer wait each time, up to a day, and at once when the cause clears.', '', 'Done when:', `- The proof check of line ${f.l.line} reads its source again on ${f.machine}.`].join('\n'),
   },
   // The owner's Fix it on a watch's finding question (src/watch.mjs). One for each finding while its fix is open.
   watcher: {
