@@ -267,6 +267,28 @@ test('a stuck-proof alarm whose text changes updates in place and records no rec
   w.db.close();
 });
 
+test('a stuck-proof alarm stays up while its stream is paused and records no recovery', async () => {
+  const w = scratch({ proofs: { 1: on('report-landed', 'o/a') }, read: () => ({ value: 0 }) });
+  await w.pass();
+  w.clock.now += 3 * DAY;
+  tellStuckProofs(w.db);
+  const text = w.db.alarms().find(a => a.key === 'proofs-stuck').text;
+  tellStuckProofs(w.db, w.db.now(), { paused: () => true });
+  const row = w.db.alarms().find(a => a.key === 'proofs-stuck');
+  assert.equal(row.text, text);
+  assert.deepEqual(JSON.parse(row.recovered_at ?? '[]'), []);
+  w.db.close();
+});
+
+test('a paused stream raises no new stuck-proof alarm', async () => {
+  const w = scratch({ proofs: { 1: on('report-landed', 'o/a') }, read: () => ({ value: 0 }) });
+  await w.pass();
+  w.clock.now += 3 * DAY;
+  tellStuckProofs(w.db, w.db.now(), { paused: () => true });
+  assert.equal(w.db.alarms().find(a => a.key === 'proofs-stuck'), undefined);
+  w.db.close();
+});
+
 test('the canary passes against a fake GitHub', { timeout: 120_000 }, async () => {
   const gh = github();
   let id = 0;
