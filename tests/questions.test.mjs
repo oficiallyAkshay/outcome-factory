@@ -469,6 +469,21 @@ test('a question whose tracker post keeps failing leaves one alarm after the pus
   assert.equal(db.keyed(`qt:T-1:${round}`).length, 1);
 });
 
+test('a question the tracker refuses with an argument error is tried once, and its alarm clears when the ticket ends', async () => {
+  const db = fresh();
+  db.upsertTicket(T('T-3'));
+  let calls = 0;
+  const tracker = { comment: async () => { calls++; throw new Error('linear: Argument Validation Error'); } };
+  await raise(db, 'T-3', { need: { kind: 'ticket' }, text: 'Which?', choices: ['A'], suggestion: 'A', evidence: 'e' }, { tracker });
+  for (let i = 0; i < 5; i++) await repost(db, { tracker });
+  assert.equal(calls, 1, 'no retry of a refused request');
+  assert.equal(db.alarms().length, 1);
+  assert.match(db.alarms()[0].text, /not posted to the tracker: the tracker refused it/);
+  db.setIntent('T-3', 'cancelled');
+  await repost(db, { tracker });
+  assert.deepEqual(db.alarms(), []);
+});
+
 test('a question the outbound screen refuses to post leaves its alarm at once, not after retries', async () => {
   const db = fresh();
   db.upsertTicket(T('T-2'));
