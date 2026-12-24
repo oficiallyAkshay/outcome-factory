@@ -65,7 +65,7 @@ const turn = (db, service, r, kind, run) => db.tx(() => {
     const late = made >= (r.crowd?.after ?? Infinity) ? Math.min(r.crowd.max, (made - r.crowd.after + 1) * r.crowd.step) : 0;
     at = fit(r, s.stamps, Math.max(now, s.next[kind] ?? 0) + late);
     if (crowd) { s.crowds = { ...s.crowds }; s.crowds[crowd] = [...(s.crowds[crowd] ?? []).filter(x => x > now - HOUR), now]; }
-    s.next[kind] = at + gapOf(r, s, kind);
+    if (!late) s.next[kind] = at + gapOf(r, s, kind); // a crowd's late turn leaves the pace of the others alone
     s.stamps.push(at); s.stamps.sort((a, b) => a - b);
   }
   const go = at <= now;

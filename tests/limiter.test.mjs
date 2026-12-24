@@ -62,7 +62,7 @@ test('a job that makes many writes goes behind the others, later each time, and 
   for (let i = 0; i < 3; i++) assert.equal(go(`job:big:${i}`), null, 'the first turns of a job go at once');
   const waits = [];
   for (let i = 3; i < 9; i++) { const h = go(`job:big:${i}`); waits.push(h.at - f.now()); assert.equal(h.kind, 'pace', 'later, never refused'); }
-  assert.deepEqual(waits, [1000, 3000, 6000, 10000, 15000, 20000], 'each turn comes one step further after the one before it, up to the cap of the step');
+  assert.deepEqual(waits, [1000, 2000, 3000, 4000, 5000, 5000], 'each turn waits one step more, up to the cap');
   assert.equal(go('job:small:1'), null, 'another job is not held behind it');
   assert.equal(go('engine:pr'), null, 'a key that is no job is never crowded');
 });
