@@ -447,7 +447,13 @@ export function ideal(db, L) {
 // What holdReason reads for many tickets at once, read once: every ticket by id, each ticket's children, the open questions,
 // watches, fix outcomes, billed repositories and a stop-sign memo. Without it each ticket's reason queries the database again
 // and walks the stop-sign links from scratch, which on a full board keeps the engine busy enough to starve its tick.
+// The context of the board's own list is built once for each change of the database and every caller gets a copy of it: a tick makes four
+// plan passes and each one asked for the same reads again.
 export function holdContext(db, all = db.tickets()) {
+  const shared = db.viewMemo && db.board && all === db.tickets();
+  return shared ? { ...db.viewMemo('holdContext', [''], () => buildHoldContext(db, all)) } : buildHoldContext(db, all);
+}
+function buildHoldContext(db, all) {
   const view = db.board && all === db.tickets() ? db.board() : null; // the board view of this change, when the list is the board's
   const ctx = { byId: view?.byId ?? new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), fixes: fixOutcomes(db),
     // The stop-sign and finished-blocker memos read tickets only, so the board view keeps them until a ticket changes.
@@ -484,7 +490,6 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   const all = db.tickets();
   const ctx = holdContext(db, all);
   ctx.gate = 'plan';
-  ctx.judged = db.recordedTickets(true);
   // An open Urgent ticket's open blockers, and theirs, rank as Urgent too: the hold that keeps it waiting lifts first. So does its parent.
   // An outcome that is Urgent because a person marked it, or because it holds back an Urgent ticket (`source`), also lifts its open
   // work children and their blockers. One that is Urgent only because a child is Urgent does not lift its other children.
