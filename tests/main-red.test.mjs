@@ -500,3 +500,18 @@ test('the hub reads the culprit answer from the run named for the failed commit,
   assert.equal(await hub({ notes: [{ title: 'broken-by', message: JSON.stringify({ ...body, failed: SHA(9) }) }] }).culpritAnswer(sha), null, 'an answer for another commit');
   assert.deepEqual(await hub({ runs: [{ ...runs[0], conclusion: 'failure' }] }).culpritAnswer(sha), { none: true, url: 'https://example.invalid/r/7' }, 'a culprit run that failed');
 });
+
+test('main marked red, no event comes, the newest result passed: the next look clears the mark and the hold on merges ends', async () => {
+  const { db, h, ctx, at } = rig();
+  h.main = result('c1', 'failure');
+  await lookMain({ ...ctx, first: true });
+  assert.match(redWhy(db, 'o/r'), /main is red/);
+  assert.equal(repairs(db).length, 1);
+  const ticket = repairs(db)[0].id;
+  h.main = result('c2', 'success', 101); // the event for c2 never came
+  at(11 * 60_000);
+  assert.equal(await lookMain(ctx), null);
+  assert.equal(redWhy(db, 'o/r'), null, 'the merges that wait go on');
+  assert.equal(db.ticket(ticket).intent, 'cancelled', 'the repair ticket closes itself, as the event does');
+  assert.equal(JSON.parse(db.kv('mainred:o/r')).red, false);
+});
