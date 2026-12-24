@@ -448,3 +448,16 @@ test('a job stopped at its time limit has no log: its annotation and a hang hint
   assert.equal(await mk(() => { throw new Error('no notes'); }).failedLog(3), '');
   assert.equal(await mk(() => JSON.stringify([{ message: 'Process completed with exit code 1.' }])).failedLog(3), '');
 });
+
+test('behindBase reads whether the pull request branch lacks commits of its base', async () => {
+  for (const [behind_by, want] of [[3, true], [0, false]]) {
+    const run = async (cmd, args) => {
+      const line = [cmd, ...args].join(' ');
+      if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+      if (line.includes('pr view')) return JSON.stringify({ baseRefName: 'main', headRefOid: 'abc' });
+      if (line.includes('compare/main...abc')) return JSON.stringify({ behind_by });
+      return '';
+    };
+    assert.equal(await github({ repo: 'o/r', run, guard: rateGuard() }).behindBase(4), want);
+  }
+});

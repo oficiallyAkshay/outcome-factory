@@ -556,6 +556,20 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
         if (made === false) note({ error: 'not made: the branch moved since the check, or main conflicts' });
       } else note({ error: 'no checkout, or not a rebase-only repository' });
     }
+    // A red check on a branch that lacks the newest main is run again on the branch brought up to date, once for each run and step,
+    // before any fix round: a test that main has fixed since (a timing flake) cannot be cured by a round on this branch (OSS-4744).
+    // An update that fails (a conflict) goes on to the fix round, which resolves it.
+    if (e?.checksFailed && e.head && e.pr) {
+      const gh = adapters.githubFor?.(ticket) ?? adapters.github, key = `catchup:${run}:${sid}`;
+      if (!db.entrySeq(key) && await Promise.resolve(gh?.behindBase?.(e.pr)).catch(() => false)) {
+        const moved = await Promise.resolve(gh.updateBranch?.(e.pr)).then(() => true, () => false);
+        if (moved) {
+          db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { updated: e.pr, head: e.head } });
+          db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : {}), until: event(check.wake) });
+          return { state: 'waiting', step: sid };
+        }
+      }
+    }
     // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
     // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
     if (e?.checksFailed && e.head) {
