@@ -136,3 +136,20 @@ test('the engine\'s own readers run a command and read a file on this machine', 
   assert.match((await readByCode({ readOn: 'engine Mac', source: { type: 'file', path: `${file}.gone`, select: 'match:x' } }, ctx)).reason, /could not be read/);
   assert.match((await readByCode({ readOn: 'anywhere', source: { type: 'nothing' } }, ctx)).reason, /no code reader/);
 });
+
+test('a command source that names outcome-factory runs this engine, not an older copy first on the PATH', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const { VERSION } = await import('../src/update.mjs');
+  const { mkdtempSync, writeFileSync, chmodSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'old-copy-'));
+  writeFileSync(join(dir, 'outcome-factory'), '#!/bin/sh\necho "Unknown option" >&2\nexit 1\n');
+  chmodSync(join(dir, 'outcome-factory'), 0o755);
+  const was = process.env.PATH;
+  process.env.PATH = `${dir}:${was}`;
+  try {
+    const got = await readByCode({ readOn: 'engine Mac', source: { type: 'command', command: 'outcome-factory version | tr -d .', select: 'number' } }, defaultContext({ machine: 'engine Mac' }));
+    assert.equal(got.value, Number(VERSION.replace(/\./g, '')));
+  } finally { process.env.PATH = was; }
+});

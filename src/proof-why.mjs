@@ -213,6 +213,7 @@ async function fixProof(db, adapters, rules, outcome, run, l, w) {
   } catch (e) {
     if (e.code !== 'owner_only') throw e;
     const round = await raise(db, outcome, {
+  need: { kind: 'ticket' },
       text: `Loosen the proof of line ${l.line}?`,
       body: `Line ${l.line} of ${outcome} reads "${l.text}". Its proof check found the proof wrong: ${w.reason}. The fix loosens it: ${e.faults.join('; ')}. Only you loosen a proof.`,
       choices: [{ label: LOOSEN, description: `The engine saves the looser proof of line ${l.line} and counts its check-ins again.` },

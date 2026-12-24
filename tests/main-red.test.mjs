@@ -5,7 +5,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { github, rateGuard, MERGE_LATER } from '../adapters/github.mjs';
-import { readMain, isRepair, REPAIR_ROLE, FLAKY, watchRequired, offRepos, offLine } from '../src/main-red.mjs';
+import { readMain, answerText, withLead, wantsCulprit, isRepair, REPAIR_ROLE, FLAKY, watchRequired, offRepos, offLine } from '../src/main-red.mjs';
 
 const DAY = 86_400_000;
 // A fake hub: the newest required-check result on main is whatever `main` holds; it records the reruns.
@@ -400,4 +400,103 @@ test('a failed run older than the latest passing commit holds nothing and files 
   const real = adapterHub(g, reruns);
   assert.equal(await lookMain({ ...ctx, hub: real, first: true }), null);
   assert.deepEqual([reruns, disarmed, repairs(db).length], [[], [], 0]);
+});
+
+// ---- the culprit answer (OSS-4736) ----
+const SHA = n => String(n).repeat(40).slice(0, 40);
+const culpritEvent = { type: 'check.finished', payload: { repo: 'o/r', name: 'culprit', sha: 'd0', attempt: 1, branch: 'main', prs: [] } };
+const answer = (over = {}) => ({ failed: 'c1', culprit: SHA(2), pull: 42, check: 'test', url: 'https://example.invalid/o/r/actions/runs/900', pr: { number: 42, title: 'Change b', branch: 'of/T-42' }, ...over });
+const fail2 = async (ctx, h, sha = 'c1', run = 100) => { h.main = result(sha, 'failure', run); await readMain(ctx, event(sha)); await readMain(ctx, event(sha, 2)); };
+
+test('three merges, two runs cancelled, the third failed: the answer naming the second starts the repair ticket with its pull request and ticket', async () => {
+  const { db, h, ctx } = rig();
+  h.mergesSince = async () => [{ sha: SHA(1), number: 41, title: 'Change a', branch: 'of/T-41' }, { sha: SHA(2), number: 42, title: 'Change b', branch: 'of/T-42' }, { sha: SHA(3), number: 43, title: 'Change c', branch: 'of/T-43' }];
+  h.culpritAnswer = async () => answer();
+  await fail2(ctx, h);
+  const [t] = repairs(db);
+  assert.equal(t.body.split('\n\n')[0], `Broken by: pull request 42, commit ${SHA(2)}, ticket T-42. Fix or revert that merge first.`);
+  assert.match(t.body, /Merges since then:/, 'the rest of the text is kept below it');
+  assert.equal(repairs(db).length, 1);
+});
+
+test('a failure answered "did not repeat" puts that, with the run link, on the ticket', async () => {
+  const { db, h, ctx } = rig();
+  h.culpritAnswer = async () => answer({ culprit: 'did not repeat', pull: null, pr: null });
+  await fail2(ctx, h);
+  assert.equal(repairs(db)[0].body.split('\n\n')[0], 'The failure did not repeat: https://example.invalid/o/r/actions/runs/900.');
+});
+
+test('an answer that arrives after filing is written once, also when the run is read twice; a newer failure\'s answer replaces it', async () => {
+  const { db, h, ctx } = rig();
+  let given = null, reads = 0;
+  h.culpritAnswer = async sha => { reads++; return given && given.failed === sha ? given : null; };
+  await fail2(ctx, h);
+  const before = repairs(db)[0].body;
+  assert.match(before, /^The required check failed on main/, 'filed at once, with no answer');
+  assert.ok(wantsCulprit(db, 'o/r'), 'the poll asks for the culprit runs');
+  given = answer();
+  const writes = []; const real = ctx.tracker.updateBody; ctx.tracker.updateBody = async (id, b) => { writes.push(b); return real(id, b); };
+  await readMain(ctx, culpritEvent); await readMain(ctx, culpritEvent);
+  assert.equal(writes.length, 1, 'written once');
+  assert.ok(repairs(db)[0].body.startsWith('Broken by: pull request 42'));
+  assert.equal(repairs(db)[0].body.split('Broken by:').length, 2, 'one paragraph');
+  // A newer failed commit: its answer replaces the paragraph, and the old answer is not read back.
+  await fail2(ctx, h, 'c2', 200);
+  given = answer({ failed: 'c2', culprit: SHA(5), pull: 50, pr: { number: 50, title: 'Change e', branch: 'of/T-50' } });
+  await readMain(ctx, culpritEvent);
+  const body = repairs(db)[0].body;
+  assert.equal(body.split('Broken by:').length, 2);
+  assert.ok(body.startsWith(`Broken by: pull request 50, commit ${SHA(5)}, ticket T-50.`));
+  assert.ok(reads >= 3);
+});
+
+test('a culprit run that gave no answer is named; a repository with no culprit workflow, and a read that fails, keep today\'s text and the filing', async () => {
+  const none = rig();
+  none.h.culpritAnswer = async () => ({ none: true, url: 'https://example.invalid/o/r/actions/runs/901' });
+  await fail2(none.ctx, none.h);
+  assert.equal(repairs(none.db)[0].body.split('\n\n')[0], 'The culprit run gave no answer: https://example.invalid/o/r/actions/runs/901.');
+  const bare = rig(); // the hub has no culprit workflow: the read gives nothing
+  bare.h.culpritAnswer = async () => null;
+  await fail2(bare.ctx, bare.h);
+  assert.match(repairs(bare.db)[0].body, /^The required check failed on main/);
+  const old = rig(); // a hub with no such read at all
+  await fail2(old.ctx, old.h);
+  assert.match(repairs(old.db)[0].body, /^The required check failed on main/);
+  const broken = rig();
+  broken.h.culpritAnswer = async () => { throw new Error('HTTP 502'); };
+  await fail2(broken.ctx, broken.h);
+  assert.equal(repairs(broken.db).length, 1, 'the filing is not stopped');
+  assert.match(repairs(broken.db)[0].body, /^The required check failed on main/);
+});
+
+test('the answer paragraph is built from the answer, and replaces only an earlier answer paragraph', () => {
+  assert.equal(answerText(answer({ pr: null, pull: null })).text, `Broken by: commit ${SHA(2)}. Fix or revert that merge first.`);
+  assert.equal(withLead('Lead\n\nRest', 'New'), 'New\n\nLead\n\nRest');
+  assert.equal(withLead('Broken by: x.\n\nRest', 'New'), 'New\n\nRest');
+});
+
+test('the hub reads the culprit answer from the run named for the failed commit, and nothing when there is no workflow, run or annotation', async () => {
+  const sha = SHA(1), body = { failed: sha, culprit: SHA(2), pull: 42, check: 'x' };
+  const runs = [{ id: 7, display_title: `culprit of ${sha}`, conclusion: 'success', created_at: '2026-12-23T10:00:00Z', html_url: 'https://example.invalid/r/7' }];
+  const replies = (over = {}) => ({ runs, notes: [{ title: 'broken-by', message: JSON.stringify(body) }], missing: false, ...over });
+  const hub = o => {
+    const r = replies(o);
+    return github({ repo: 'o/r', guard: rateGuard(), base: 'main', run: async (_cmd, args) => {
+      const url = args.find(a => String(a).includes('/repos/') || String(a).startsWith('repos/')) ?? args.join(' ');
+      if (url.includes('workflows/culprit.yml')) { if (r.missing) throw new Error('gh: Not Found (HTTP 404)'); return JSON.stringify({ workflow_runs: r.runs }); }
+      if (url.includes('/jobs')) return JSON.stringify({ jobs: [{ id: 70, name: 'plan' }, { id: 71, name: 'culprit' }] });
+      if (url.includes('/annotations')) return JSON.stringify(r.notes);
+      if (url.includes('/pulls')) return JSON.stringify([{ number: 42, title: 'Change b', head: { ref: 'of/T-42' } }]);
+      throw new Error(`unexpected ${url}`);
+    } });
+  };
+  const got = await hub().culpritAnswer(sha);
+  assert.equal(got.culprit, SHA(2));
+  assert.deepEqual(got.pr, { number: 42, title: 'Change b', branch: 'of/T-42' });
+  assert.equal(got.url, 'https://example.invalid/r/7');
+  assert.equal(await hub({ missing: true }).culpritAnswer(sha), null, 'no culprit workflow');
+  assert.equal(await hub({ runs: [] }).culpritAnswer(sha), null, 'no run yet');
+  assert.equal(await hub({ notes: [] }).culpritAnswer(sha), null, 'no annotation');
+  assert.equal(await hub({ notes: [{ title: 'broken-by', message: JSON.stringify({ ...body, failed: SHA(9) }) }] }).culpritAnswer(sha), null, 'an answer for another commit');
+  assert.deepEqual(await hub({ runs: [{ ...runs[0], conclusion: 'failure' }] }).culpritAnswer(sha), { none: true, url: 'https://example.invalid/r/7' }, 'a culprit run that failed');
 });
