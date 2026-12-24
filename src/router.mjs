@@ -562,7 +562,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // The hold of each ticket is read once for the change of the board; a run that goes on is asked as a ready ticket.
   const holds = planMemo(db, timed(db, 'planHolds'), () => new Map(), HOLD_TABLES);
   const holdOf = (t, goes) => { const k = `${goes ? 'r' : 't'}:${t.id}`; if (!holds.has(k)) holds.set(k, holdReason(db, goes ? { ...t, stage: 'ready' } : t, ctx)); return holds.get(k); };
-  const can = t => (inc.has(t.id) ? holdOf(t, true) === null : !busy.has(t.id) && holdOf(t, false) === null);
+  const can = t => (inc.has(t.id) ? holdOf(t, true) === null : !settled(t) && !busy.has(t.id) && holdOf(t, false) === null); // a finished ticket is held by its stage: no hold is built for it
   const turn = byTurn(B, inc);
   const rankOf = t => Math.max(rank[B.route(t)], lent.get(t.id) ?? -Infinity);
   const seat = L.seat;

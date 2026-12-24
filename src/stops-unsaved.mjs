@@ -34,6 +34,9 @@ export const selfTestPassed = (db, ms = DAY) => { const r = selfTestRecord(db); 
 // The number the command prints: unsaved stops, plus 1 when no self-test saved whole in the last 24 hours (a quiet day is proven, never assumed).
 export const unsavedCount = (db, hours = 24) => unsavedStops(db, hours) + (selfTestPassed(db) ? 0 : 1);
 
+// The test stop's setting from the engine config: on unless the config says `selfTest: false`; an object passes its options to the test stop.
+export const selfTestSetting = config => (config?.selfTest === false ? false : config?.selfTest && typeof config.selfTest === 'object' ? config.selfTest : true);
+
 // A self-test is due when none ran in a day, or the last one failed more than an hour ago.
 export function selfTestDue(db) {
   const r = selfTestRecord(db);

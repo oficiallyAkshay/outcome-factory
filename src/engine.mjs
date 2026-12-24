@@ -347,6 +347,9 @@ export function routedAgent(repos, cfg) {
     if (!r) throw Object.assign(new Error(`no repo ${name ?? '(none)'} in adapters.repos`), { faultCause: 'unknown-repo' });
     return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github, ownRootBranches: r.ownRootBranches } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { grant: grantOf(cfg.repoSecrets, name), repoName: name }));
   };
+  // The done report of an outcome reads the board and writes a document: it needs no repository, so a label that names a repository
+  // the engine no longer lists (a retired one) never stops it. It runs in the plain folder of an outcome review.
+  const nameOf = ctx => (ctx.runbook?.id === 'report' && ctx.ticket?.repo && !repoOf(repos, ctx.ticket.repo) ? '' : ctx.ticket?.repo);
   let far = remoteOf(cfg.remoteSlots);
   return {
     name: cfg.preset ?? 'claude-code',
@@ -368,7 +371,7 @@ export function routedAgent(repos, cfg) {
       for (const a of Object.values(made)) a.setModels({ model, models });
     },
     forget: names => { for (const n of names) delete made[n]; }, // a repository whose entry changed gets a new agent at its next run
-    run: async ctx => forRepo(ctx.ticket?.repo).run(ctx),
+    run: async ctx => forRepo(nameOf(ctx)).run(ctx),
     dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),
     // The ticket's repository when it is known (a controller that never ran the job made no agent for it).
     finish: async ctx => {
