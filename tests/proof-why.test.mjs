@@ -238,7 +238,8 @@ test('a Clock proof that misses 3 check-ins in a row and never met is red; a wor
   assert.deepEqual(made.map(t => t.line), [2], 'one ticket under the line');
   assert.deepEqual(redOf(db, 'G', at(40, 0)), [], 'a locked line is not red');
   db.markLine('G', 2, { state: 'waiting', reason: 'no lock' });
-  assert.deepEqual(redOf(db, 'G', at(41, 0)), [], 'a line with an open proof ticket is not red');
+  assert.deepEqual(redOf(db, 'G', at(41, 0)).map(r => r.state), ['missed after fix'], 'a fix that landed under the line and still misses wakes it once');
+  assert.deepEqual(redOf(db, 'G', at(42, 0)), [], 'a line with an open proof ticket is not red again for the same landed fix');
   await explainRed(db, 'G#y', db.ticket('G'), { count: { red }, why: { why } }, { tracker: local({ db }) }, {}, 0);
   assert.equal(work(db).length, 1, 'a second work pick while the ticket is open files nothing more');
 });
@@ -294,4 +295,68 @@ test('a miss on an event proof whose fix tickets are all done is red, so a wrong
   assert.deepEqual(redOf(db, 'G', got), [], 'a fix is open: the line is locked, not red');
   db.upsertTicket({ id: 'G-f', source: 's', job: 'build', intent: 'closed', parent: 'G', line: 2, title: 'Fix' });
   assert.deepEqual(redOf(db, 'G', got).map(r => [r.line, r.state]), [[2, 'missed']], 'every fix is done and the check-in still misses');
+});
+
+// ---- Only the gap the open fixes leave -----------------------------------------------------------------------------------
+function gapWorld() {
+  const db = open(':memory:', { now: () => T0 });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
+  db.setTypedProof('G', 1, { ...typed(3), window: { count: 2, unit: 'hours', reason: 'reads must hold' } });
+  db.upsertTicket({ id: 'G-f', source: 's', job: 'build', intent: 'open', parent: 'G', line: 1, title: 'Bring back the reads route', body: 'The route is gone.\n\nDone when:\n- GET /api/reads answers' });
+  return db;
+}
+
+test('ten bad readings in a row with an open build ticket wake no agent and file nothing', async () => {
+  const { redOf } = await import('../src/proof-why.mjs');
+  const db = gapWorld();
+  db.addCheckIns('G', 1, [{ value: 4, made: T0 - 3 * HOUR }]);
+  for (let i = 0; i < 10; i++) {
+    db.addCheckIns('G', 1, [{ value: 1, made: T0 - 2 * HOUR + i * MIN }]);
+    const red = redOf(db, 'G', new Map([[1, { value: 1 }]]));
+    // The one break (the proof held, then missed) goes once; every reading after it is quiet.
+    assert.equal(red.length, i === 0 ? 1 : 0, `reading ${i + 1}`);
+  }
+  assert.equal(work(db).length, 1, 'only the open fix, nothing new');
+  // A reading that never held and misses ten times: nothing wakes.
+  const db2 = gapWorld();
+  for (let i = 0; i < 10; i++) { db2.addCheckIns('G', 1, [{ value: 1, made: T0 - 3 * HOUR + i * MIN }]); assert.deepEqual(redOf(db2, 'G', new Map([[1, { value: 1 }]])), []); }
+});
+
+test('a fix that lands and leaves a miss wakes the line once, with the open tickets and the fixes done', async () => {
+  const { redOf } = await import('../src/proof-why.mjs');
+  const db = gapWorld();
+  db.upsertTicket({ id: 'G-g', source: 's', job: 'build', intent: 'closed', parent: 'G', line: 1, title: 'Earlier fix' });
+  db.addCheckIns('G', 1, [{ value: 1, made: T0 - HOUR }]);
+  const [r, ...more] = redOf(db, 'G', new Map([[1, { value: 1 }]]));
+  assert.equal(more.length, 0);
+  assert.equal(r.state, 'missed after fix');
+  assert.deepEqual(r.open.map(t => t.id), ['G-f']);
+  assert.match(r.open[0].text, /The route is gone/);
+  assert.deepEqual(r.fixesDone, ['G-g']);
+  assert.deepEqual(redOf(db, 'G', new Map([[1, { value: 1 }]])), [], 'the same landed fix wakes nothing a second time');
+});
+
+test('a work pick that leaves out an open ticket under the line, or states no gap, is sent back', () => {
+  const red = [{ line: 1, state: 'broke', reason: 'x', open: [{ id: 'G-f', title: 'Fix' }, { id: 'G-h', title: 'Other' }] }];
+  const pick = extra => ({ why: [{ line: 1, pick: 'work', reason: 'r', ticket: { title: 'T', body: 'B' }, ...extra }] });
+  assert.throws(() => readWhy(pick({ read: ['G-f'], gap: 'the cache' }), red), /missing G-h/);
+  assert.throws(() => readWhy(pick({ gap: 'the cache' }), red), /missing G-f, G-h/);
+  assert.throws(() => readWhy(pick({ read: ['G-f', 'G-h'], gap: '  ' }), red), /no "gap"/);
+  const ok = readWhy(pick({ read: ['g-f', 'G-h'], gap: 'the cache' }), red).get(1);
+  assert.deepEqual([ok.read, ok.gap], [['G-f', 'G-h'], 'the cache']);
+  assert.doesNotThrow(() => readWhy(pick({}), [{ line: 1, state: 'broke', reason: 'x', open: [] }]), 'no open ticket: no reading to prove');
+});
+
+test('a stated gap files one ticket while an earlier fix is open, and the same gap on the next wake files nothing', async () => {
+  const db = gapWorld();
+  const red = [{ line: 1, state: 'broke', reason: 'x', source: 'desk', open: [{ id: 'G-f', title: 'Bring back the reads route' }] }];
+  const why = (gap, title) => ({ why: [{ line: 1, pick: 'work', reason: 'the route is back but the cache is cold', read: ['G-f'], gap, ticket: { title, body: 'The cache stays cold.\n\nDone when:\n- The first read after a restart is served from the cache' } }] });
+  const run = (n, gap, title) => explainRed(db, `G#${n}`, db.ticket('G'), { count: { red }, why: why(gap, title) }, { tracker: local({ db }) }, {}, 0);
+  const a = await run(1, 'the cache is cold after a restart', 'Warm the reads cache after a restart');
+  assert.ok(a.explained[0].filed, 'one ticket for the gap');
+  assert.equal(work(db).length, 2);
+  const b = await run(2, 'The cache is cold after a restart.', 'Stop the cold cache when the desk boots');
+  assert.equal(b.explained[0].filed, null, 'the same gap files nothing');
+  assert.equal(work(db).length, 2);
+  assert.match(notes(db).join('\n'), /already holds this gap/);
 });
