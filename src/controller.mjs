@@ -43,7 +43,7 @@ import { recordFail, clearStuckAlarms, clearEndedMergeAlarms, releaseOldLookHold
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
-import { intentOfStage, OPEN_RUN } from './stage.mjs';
+import { intentOfStage, OPEN_RUN, churned } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
@@ -642,7 +642,7 @@ export function createController(db, cfg) {
   // is no failure and counts nothing: the ticket is ready again, and its API data carries the stop as `stopped` until its next run starts (db.stops).
   // One alarm for a ticket withdrawn withdrawnAlarm times: raised once, never again for the same ticket while it stands.
   function noteWithdrawn(ticket) {
-    const n = db.runsOf(ticket).filter(r => r.end_reason === 'withdrawn' && r.withdrawn_by !== 'pause').length, key = `withdrawn:${ticket}`;
+    const n = churned(db.runsOf(ticket)).length, key = `withdrawn:${ticket}`;
     if (n < withdrawnAlarm || db.alarmed(key).count > 0) return;
     db.alarm({ key, ticket, text: `${ticket} was withdrawn ${n} times: the engine stops and starts it again and again, and each start spends agent time. Check why it is stopped (heat, a changed order or a hold).` });
   }

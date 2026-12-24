@@ -60,6 +60,8 @@ The number adds two parts:
 
 Once a day the engine makes a throwaway repository and run folder in its scratch space. It writes a tracked edit, an untracked file, an ignored file, a `.proof/` file and a file that holds a key shape built at run time. It stops that run through the save a real stop calls, reads each file back, records the result with its time and removes the throwaway. It starts no agent and uses no run slot. A failed test stop raises one alarm. A test stop that cannot make its folder counts as not passed. A test stop that a restart cut runs again and leaves no folder behind. A day with no stops prints 0 only when the test stop passed.
 
+The test stop runs by default, within an hour of the engine's start and then once a day. Set `selfTest: false` in the engine config to turn it off; the number then keeps its 1 until the test stop runs again.
+
 ## The start from saved work
 
 A ticket that starts again uses the newest `saved:` entry of the ticket. This holds for a new run and for an interrupted run that goes on under the same id.
