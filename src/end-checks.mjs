@@ -22,6 +22,7 @@ import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ER
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, needsOwner, undoneEntries, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
 import { LOOK_BACK } from './look-again.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
+import { owesFiling, unservedLines } from './filing-check.mjs';
 
 export const GO = Object.freeze({ go: true });
 export const back = (key, text, more = {}) => ({ back: { key, text, ...more } });
@@ -365,6 +366,23 @@ async function filePlan(c) {
   return GO;
 }
 
+// A ticket whose Done when owes filing (it files tickets after a ruling) never closes done with no tickets filed: the end holds a
+// filing receipt (filePlan above) or the result goes back once with that reason. The same fault again raises one alarm that names
+// the goal and its lines no ticket serves, and the step fails. A done that leaves a part in `leftOut` is the undone check's.
+const FILING_OWED = 'This ticket owes tickets: its Done when says it files them. Your result gave no filing plan and the engine filed nothing, so nothing serves the lines that wait for them. Send the whole RESULT line again with a "filing" plan (docs/filing.md), or with "status" blocked if the owner has not ruled yet.';
+async function filingOwed(c) {
+  if (!doneAgent(c) || c.required || c.found?.length || c.out.filingReceipt || c.out.undoneFiled || !owesFiling(nowTicket(c))) return GO;
+  const self = nowTicket(c), goal = self.parent ? c.db.ticket(self.parent) : null;
+  const lines = goal ? unservedLines(c.db.lines(goal.id), c.db.children(goal.id)) : [];
+  const key = `filing-owed:${c.at}`;
+  if (c.db.entries(c.ticket.id, 'instruction').some(x => x.key === key)) {
+    const text = `${self.id} ended done with tickets owed and none filed${goal ? `: goal ${goal.id} has ${lines.length ? `line${lines.length > 1 ? 's' : ''} ${lines.join(', ')}` : 'lines'} that no ticket serves` : ''}.`;
+    c.db.alarm({ key: `filing-owed:${self.id}`, ticket: self.id, text });
+    return fail(fatal(text, { shape: true }));
+  }
+  return back(key, FILING_OWED);
+}
+
 // The output is cut to its cap here. A build that returns a findings list and changed nothing is a read-only piece of work: its
 // findings are the owner's to pick, and with an empty list it ends. Neither has anything to push.
 async function capOut(c) {
@@ -440,7 +458,7 @@ async function buildFindings(c) {
 
 export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneFile,
-  filePlan, capOut, pickedOnce, questionShape, pickPictures, askPick, buildFindings];
+  filePlan, filingOwed, capOut, pickedOnce, questionShape, pickPictures, askPick, buildFindings];
 
 // Walk the list in order. The answer: { again } (a send-back was made: the agent runs again), { fail: error }, { end: result },
 // or { done } with the step's output in c.out.
