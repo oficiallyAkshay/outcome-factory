@@ -439,3 +439,24 @@ test('base-guard: the earlier commits of a rebase-merged pull request are no fau
   });
   assert.deepEqual(await g.strayOnBase('aaa', 'x1'), ['x1']);
 });
+
+// Replay of a stopped run: the pull request head was the engine's push plus the "of: pictures" commit of a step on another machine.
+test('base-guard: a head that is the engine\'s push plus a pictures commit is put back and the merge waits, with no fault', async () => {
+  const { clone, commit, tip } = repos();
+  const engine = clone('engine'), host = clone('host');
+  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  commit(engine, 'b.txt', '2\n', 'the work');
+  git(engine, 'push', '-q', 'origin', 'of/T-1');
+  const pushed = tip('refs/heads/of/T-1');
+  git(host, 'fetch', '-q', 'origin');
+  git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+  commit(host, 'shot.png', 'x\n', 'of: pictures');
+  git(host, 'push', '-q', 'origin', 'of/T-1');
+  const head = tip('refs/heads/of/T-1');
+  assert.notEqual(head, pushed);
+  const { g, calls } = adapter(engine, line => (line.includes('title,state,headRefName')
+    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 2, statusCheckRollup: [] } : null));
+  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'transient' && e.notGreen === true && !e.faultCause);
+  assert.equal(tip('refs/heads/of/T-1'), pushed, 'the branch is back on the engine\'s push');
+  assert.equal(calls.some(c => c.includes('pr merge')), false);
+});
