@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { judgedRows } from '../src/watch.mjs';
-import { lineStates } from '../src/proof-watch.mjs';
+import { lineStates, proveLines } from '../src/proof-watch.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { filed } from './fixtures/filed.mjs';
@@ -33,7 +33,7 @@ const REVIEW = { id: 'review', steps: [
   { id: 'apply', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
 
 test('a review that says wait on a proof line whose check-ins meet its target leaves the line met; a line with no proof keeps its verdict', async () => {
-  const db = open(':memory:', { now: () => T0 + DAY });
+  const clock = { now: T0 }, db = open(':memory:', { now: () => clock.now });
   const answer = { status: 'done', result: 'looked', verdict: 'wait', lines: [
     { line: 1, result: 'wait', next: 60, value: '16 merged', method: 'gh pr list' },
     { line: 2, result: 'met', value: 'shown', evidence: 'e' },
@@ -44,7 +44,9 @@ test('a review that says wait on a proof line whose check-ins meet its target le
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- 15 README PRs are merged [fifteen]\n- The page is shown\n- The count is read' });
   db.setTypedProof('G', 1, MERGED);
   filed(db, 'G');
-  db.addCheckIns('G', 1, [{ value: 16, made: T0, source: 'GitHub' }]);
+  await proveLines(db, 'G'); // the build tickets were done at T0, before the reading, so the gate is open
+  clock.now = T0 + DAY;
+  db.addCheckIns('G', 1, [{ value: 16, made: T0 + DAY, source: 'GitHub' }]);
   for (let i = 0; i < 4; i++) { await c.tick(); await c.settle(); }
   const lines = db.lines('G');
   assert.deepEqual(lines.map(l => l.state), ['met', 'met', 'wait']);
