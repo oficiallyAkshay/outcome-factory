@@ -93,6 +93,9 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
   const keptFor = (id, ticket) => join(dirname(root), 'kept', name(ticket ?? ticketOf(id)), name(id));
   async function commitWip(path, id, ticket) {
     await dropIndexLock(path, 60_000);
+    // A worktree made before the bare-clone repair, and never reopened, still inherits core.bare=true: every save there died with "this operation must be run in a work tree".
+    await run('git', ['-C', path, 'config', 'extensions.worktreeConfig', 'true']).catch(() => {});
+    await workTree(path).catch(() => {});
     const who = [`user.name=${BOARD_NAME}`, `user.email=${BOARD_EMAIL}`, 'commit.gpgsign=false'];
     const wip = (...a) => run('git', ['-C', path, ...who.flatMap(c => ['-c', c]), ...a]);
     let made;

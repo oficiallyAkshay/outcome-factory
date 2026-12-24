@@ -986,6 +986,17 @@ async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, ad
       db.setStep(run, sid, 'waiting', { retryAt, kind: 'retry', retry: n, error: String(error ?? ''), until: time(retryAt) });
       return { state: 'waiting', step: sid, retryAt, kind: 'retry' };
     }
+    // A branch that still does not build on main after the send-back is main moving on while the build merged: it is sent back with fresh
+    // rounds, CONFLICT_HOLDS times, each after a growing wait, before an engine fix is filed (OSS-4943, run record of OSS-4927).
+    if (found.kind === 'not-on-main' && to) {
+      const held = handledSince(db, ticket, sid, 'not-on-main-hold').length;
+      if (held < CONFLICT_HOLDS) {
+        const n = recordHandled(db, { ticket, sid }, 'not-on-main-hold', { run });
+        const again = redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, conflict: true, rewrites: rebaseOnly, owner: `diagnosed:${run}:${sid}:not-on-main:${n}`,
+          text: `The step "${step.id}" broke again: main moved on while the branch was brought up to date. Fetch origin first. ${rebaseOnly ? REBASE_TEXT : MERGE_TEXT} and resolve the conflicts, then push at once. ${SCOPED_TESTS} Fix what fails before you commit.` });
+        if (again) return again;
+      }
+    }
     found ={ ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };
   }
   const fix = await fileFix(db, { ticket, run, sid, error, found, failed }, adapters, rules);
