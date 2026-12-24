@@ -77,6 +77,14 @@ test('an alarm raised before the repair ticket was filed clears once it is open'
   assert.equal(s.db.alarms('T').length, 0);
 });
 
+test('a merge held for an hour by a required check that never started names that check in the alarm', async () => {
+  const s = setup({ checks: { failing: [], pending: [], missing: ['gate'], cancelled: [] } }, 'the host says blocked');
+  await s.look('armed');
+  s.later(61);
+  await s.look('armed');
+  assert.match(s.db.alarms('T')[0].text, /required check never started on the head: gate/);
+});
+
 test('a held alarm clears when the pull request is behind a red main with an open repair ticket', async () => {
   const s = setup({}, 'the host says blocked');
   s.db.kv('mainred:undefined', JSON.stringify({ red: true, ticket: null, since: 1_000_000 }));

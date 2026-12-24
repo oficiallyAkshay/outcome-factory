@@ -141,3 +141,13 @@ test('the command prints one number, and a database it cannot read prints none a
   writeFileSync(missing, JSON.stringify({ db: 'none.db' }));
   assert.equal(run(missing).status, 1);
 });
+
+test('a failed step with a later hold and no retry counts 0, and one with nothing later still counts 1', () => {
+  const db = world();
+  db.kv(RULE_SINCE, String(db.now() - 1000));
+  recordHandled(db, { ticket: 'A-3', sid: SID }, 'retry', {});
+  recordFail(db, { ticket: 'A-1', run: 'x', sid: SID, class: 'other', error: 'boom' });
+  assert.equal(retryCount(db, 24), 1, 'nothing answers the failure');
+  recordHandled(db, { ticket: 'A-1', sid: SID }, 'hold', { n: 1 });
+  assert.equal(retryCount(db, 24), 0, 'a later hold handles it');
+});
