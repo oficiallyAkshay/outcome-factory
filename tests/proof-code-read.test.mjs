@@ -153,3 +153,9 @@ test('a command source that names outcome-factory runs this engine, not an older
     assert.equal(got.value, Number(VERSION.replace(/\./g, '')));
   } finally { process.env.PATH = was; }
 });
+
+test('a command that prints a report names its first line in the reason', async () => {
+  const { selectValue } = await import('../src/proof-select.mjs');
+  assert.throws(() => selectValue('number', 'usage: stops --repeats\nmore'), /anything but one number: "usage: stops --repeats" and more lines/);
+  assert.throws(() => selectValue('number', ''), /anything but one number: nothing/);
+});
