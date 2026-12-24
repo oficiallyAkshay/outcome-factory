@@ -189,12 +189,13 @@ export function fatesOf(body) {
   return rows;
 }
 
-function fateFaults(outcome, tickets, beside, childrenOf, fault) {
+export function fateFaults(outcome, tickets, beside, childrenOf, fault, { draft = false } = {}) {
   const rows = fatesOf(outcome.body);
   for (const [id, r] of rows) if (!r.fate) fault(outcome.id, 'fate', `${id === '*' ? 'every other' : id}: no fate (one of ${FATES.join(', ')})`);
   const onLine = new Set(tickets.filter(c => linesOf(c).length).map(c => c.id.toUpperCase()));
   const folded = new Set();
   const fold = (id, r) => {
+    if (draft) return; // a draft has no tickets yet: its fold-ins are judged once it is filed
     for (const k of [...childrenOf(id).filter(c => c.intent !== 'cancelled' && c.kind !== 'gate').map(c => c.id), ...r.tickets]) {
       if (onLine.has(k.toUpperCase()) || folded.has(k)) continue;
       folded.add(k);
