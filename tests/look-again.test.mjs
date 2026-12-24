@@ -11,7 +11,7 @@ import { workingRuns, explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
-import { LOOK, LOOK_BASE_MS } from '../src/look-again.mjs';
+import { LOOK, LOOK_BASE_MS, LOOK_BACK, lookCame } from '../src/look-again.mjs';
 import { builtins } from '../src/steps.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] };
@@ -314,4 +314,9 @@ test('a redo of the run gives the look-again send-back once more, so the redo\'s
   assert.equal(s.starts['W-1'], 3, 'the redo\'s bare look was sent back again');
   assert.ok(!s.held()?.output.failure, 'the run did not stop');
   assert.ok(s.held()?.output.until, 'the look is set');
+});
+
+test('both look-again instructions name a time watch, so an agent that only waits for time gives a typed thing', () => {
+  assert.match(lookCame({ n: 1 }), /"type":"time","at"/);
+  assert.match(LOOK_BACK([], []).join ? LOOK_BACK([], []).join(' ') : String(LOOK_BACK([], [])), /"type":"time","at"/);
 });
