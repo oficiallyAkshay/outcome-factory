@@ -9,7 +9,7 @@
 import { existsSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { homedir } from 'node:os';
-import { run as outboundRun, http } from './outbound.mjs';
+import { run as outboundRun, http } from '../adapters/outbound.mjs';
 import { proofFaults, withEngine, selectFault } from './proof-typed.mjs';
 import { lockOn, lookMethod } from './proof-look.mjs';
 import { byCode } from './proof-read.mjs';

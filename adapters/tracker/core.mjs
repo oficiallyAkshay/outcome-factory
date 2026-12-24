@@ -6,7 +6,7 @@ import { intentOf as intentOfStage, OWED_INTENT, STAGE_OF_INTENT } from '../../s
 import { PUSH_TRIES } from '../../src/policy.mjs';
 import { signOf } from '../../src/sign.mjs';
 import { exec } from '../exec.mjs';
-import { http } from '../../src/outbound.mjs';
+import { http } from '../outbound.mjs';
 
 export const ADAPTER_STAGES = ['alpha', 'stable'];
 export const MAX_ADAPTER_LINES = 250; // an adapter longer than this has tracker-neutral code that belongs here

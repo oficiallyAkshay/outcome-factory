@@ -3,7 +3,7 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { runTree } from '../adapters/exec.mjs';
-import { http, run as outboundRun } from './outbound.mjs';
+import { http, run as outboundRun } from '../adapters/outbound.mjs';
 import { selectFault, selectValue } from './proof-select.mjs';
 
 // The text of each source type, as the selector reads it. `ctx`: run (gh), fetch, read, shell, slug (a repository name to owner/name),

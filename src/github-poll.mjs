@@ -5,7 +5,7 @@
 // which the agents share, so the poll slows when the allowance runs low.
 import { ticketOf, prEvent, runEvent, releaseEvent } from '../adapters/github.mjs';
 import { guarded, pruneRefused, SKIPPED } from './refused-call.mjs';
-import { http, run as outboundRun } from './outbound.mjs';
+import { http, run as outboundRun } from '../adapters/outbound.mjs';
 import { triggerOf, proofRepos, SKEW, countingFrom, repoNames, keepRepoNames, GITHUB_EVENTS, workflowNames } from './proof-schedule.mjs';
 
 export const SLOW_BELOW = 1500, STOP_BELOW = 500, SLOW_EVERY = 4, MAX_PAGES = 5;

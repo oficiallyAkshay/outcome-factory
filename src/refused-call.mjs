@@ -2,7 +2,7 @@
 // stays free of engine imports). It raises the same kind of engine alarm: engine:refused:<name>:<target>.
 import { createHash } from 'node:crypto';
 import { isStopFault } from './error-kind.mjs';
-import { allowed, within } from './outbound.mjs';
+import { allowed, within } from '../adapters/outbound.mjs';
 
 // A refused call is made once. A call answered "permission refused" or "not found" for a thing the settings name cannot succeed on
 // a retry, so a timed pass goes through `guarded` with its name, its target (the repository or the tracker item) and its inputs: a

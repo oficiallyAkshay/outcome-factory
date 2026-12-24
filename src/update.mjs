@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { validate } from './schema.mjs';
 
 const NPM_TIMEOUT = 5 * 60_000; // the one runner below is async: the API and the tick keep running while npm, tar or init works
-import { http, run as outboundRun } from './outbound.mjs';
+import { http, run as outboundRun } from '../adapters/outbound.mjs';
 // The update's calls go through src/outbound.mjs, so a refused one is logged; its answer shape is the one the callers read.
 const run = (c, a, o) => outboundRun({ call: 'update', target: 'engine' }, c, a, o).then(stdout => ({ status: 0, error: null, stdout, stderr: '' }), error => ({ status: error.code ?? 1, error, stdout: error.out ?? '', stderr: error.err ?? '' }));
 const outFetch = (url, init) => http({ call: 'update', target: 'engine', timeout: 120_000 }, url, init);

@@ -4,12 +4,14 @@
 // The first good answer of that call and target after a refusal writes one more. A 404 the caller reads as an answer, a 401 (a lost
 // sign-in), a rate limit, a 5xx and a timeout are no refusal and write nothing. `src/refused-call.mjs` writes the 'allowed' rows.
 // A row that cannot be written never stops the call: one line goes to the engine log.
-import { isStopFault } from './error-kind.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { exec } from '../adapters/exec.mjs';
 
 export const KEEP_MS = 7 * 24 * 3600_000;
 let sink = null; // the board database of this engine process; none in a command line process, which writes no rows
+// The two things this leaf needs from the engine, given by adapters/outbound.mjs (a leaf imports no engine file): the test of a
+// refused answer (isStopFault) and the command runner (adapters/exec.mjs).
+const kit = { isStopFault: () => false, exec: null };
+export const use = k => Object.assign(kit, k);
 export const attach = db => { sink = db ?? null; };
 // A call made inside the guard (src/refused-call.mjs) is logged under the guard's name and target, so its rows and its alarm
 // name the same thing.
@@ -40,7 +42,7 @@ export function answered(meta, { status, limited = false, named = meta?.named ??
   }
   if (s === 401 || s === 429) return;
   const e = Object.assign(error instanceof Error ? error : new Error(`HTTP ${s}`), { status: s, limited, named });
-  if (isStopFault(e, { named })) record(meta, { event: 'refused', answer: String(s) });
+  if (kit.isStopFault(e, { named })) record(meta, { event: 'refused', answer: String(s) });
 }
 
 // fetch, with the call's timeout, and its answer read. `meta`: { call, target, signIn, named, fetch, timeout, db }.
@@ -59,7 +61,7 @@ export async function run(meta, cmd, args, opts) {
   const signIn = meta.signIn ?? (opts?.env && ('GH_TOKEN' in opts.env || 'GITHUB_TOKEN' in opts.env) ? 'lent' : 'login');
   const m = { ...meta, signIn };
   try {
-    const out = await (meta.runner ?? exec)(cmd, args, opts);
+    const out = await (meta.runner ?? kit.exec ?? (() => Promise.reject(new Error('no command runner: import adapters/outbound.mjs'))))(cmd, args, opts);
     answered(m, { status: 200 });
     return out;
   } catch (e) {

@@ -31,7 +31,7 @@ import { github } from '../adapters/github.mjs';
 import { runnerFallback, unreadRunnerCount } from '../src/runner-fallback.mjs';
 import { unactedCount } from '../src/alarm-fix.mjs';
 import { guarded, SKIPPED } from '../src/refused-call.mjs';
-import { attach as attachOutbound } from '../src/outbound.mjs';
+import { attach as attachOutbound } from '../adapters/outbound.mjs';
 import { plantedRefusal, retriesCount, PLANTED_EVERY_HOURS } from '../src/outbound-check.mjs';
 import { isStopFault } from '../src/error-kind.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, faultSoon, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';

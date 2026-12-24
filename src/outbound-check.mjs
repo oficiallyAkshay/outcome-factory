@@ -1,7 +1,7 @@
 // The log's two readers: the planted refusal the engine runs every 30 minutes through the live guard, and the one number of
 // `outcome-factory alarms check retries` (docs/reference/alarms.md). Neither raises an alarm the owner sees or sends an alert.
 import { guarded, drop, refusedKey, SKIPPED } from './refused-call.mjs';
-import { planted, prune } from './outbound.mjs';
+import { planted, prune } from '../adapters/outbound.mjs';
 
 export const PLANTED_EVERY_HOURS = 0.5;
 const NAME = 'planted-refusal', TARGET = 'self-check';

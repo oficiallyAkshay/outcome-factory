@@ -9,7 +9,7 @@
 // Railway runner (the variable, or a workflow with the label) is read at each pass; that set is read again once an hour. The pass stops
 // while the token in hand has fewer than STOP_BELOW calls left, as the GitHub poll does.
 import { guarded, pruneRefused, forget, SKIPPED } from './refused-call.mjs';
-import { http } from './outbound.mjs';
+import { http } from '../adapters/outbound.mjs';
 // The variable itself is read again for every configured repository once its last read is over VAR_MS old, with the ETag of the last
 // answer, and the time of each read that answered is kept in work.db (`runner-read:<repo>`), where `alarms check runner` reads it.
 // A read the lent token is refused (403 with no rate-limit sign) is asked once with the login, and that kind of read of that

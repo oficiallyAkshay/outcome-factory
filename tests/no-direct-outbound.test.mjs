@@ -7,10 +7,11 @@ import { join, relative } from 'node:path';
 
 const root = join(import.meta.dirname, '..');
 const LEAF = 'src/outbound.mjs';
+const KIT = 'adapters/outbound.mjs'; // gives the leaf the command runner and the refusal test; it makes no call
 const LOCAL = 'runs a local command (no remote answer to refuse)';
 const JOB = 'runs inside a job step or a hook; no timer calls it';
 const ALLOWED = {
-  'adapters/exec.mjs': 'the process-group runner that src/outbound.mjs calls; it reads no answer',
+  'adapters/exec.mjs': 'the process-group runner that src/outbound.mjs and adapters/outbound.mjs give it to the leaf; it reads no answer',
   'adapters/group-track.mjs': 'tracks the process groups of a job; starts nothing remote',
   'adapters/accounts/cswap.mjs': 'the owner\'s account switch command: ' + LOCAL,
   'adapters/agent/claude-env.mjs': 'reads the local Claude login: ' + LOCAL,
@@ -63,7 +64,7 @@ const direct = text => {
 test('only src/outbound.mjs and the listed files call fetch or start a command', () => {
   const bad = [];
   for (const f of ['src', 'adapters', 'bin'].flatMap(d => walk(join(root, d))).map(p => relative(root, p)).sort()) {
-    if (f === LEAF) continue;
+    if (f === LEAF || f === KIT) continue;
     const found = direct(readFileSync(join(root, f), 'utf8'));
     if (found.length && !ALLOWED[f]) bad.push(`${f} ${found.join(' and ')}: use src/outbound.mjs, or list the file here with the reason no timer reaches it`);
   }

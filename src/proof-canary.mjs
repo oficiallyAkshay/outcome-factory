@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
-import { run as outboundRun } from './outbound.mjs';
+import { run as outboundRun } from '../adapters/outbound.mjs';
 import { scratch } from './proof-scenarios.mjs';
 import { ENGINE_MACHINE } from './proof-typed.mjs';
 import { githubPoll } from './github-poll.mjs';

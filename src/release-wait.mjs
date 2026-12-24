@@ -2,7 +2,7 @@
 // version). A blocked agent whose question asks how a version of such a tool reaches its machine is not asked: its step waits for
 // the next updater pass. The serve timer reads each waited version (checkReleases); when the read version reaches the wanted one,
 // the run gets a 'release-wait' entry and goes on. A tool taken off the list ends its waits the same way, with no read version.
-import { run as outboundRun, allowed } from './outbound.mjs';
+import { run as outboundRun, allowed } from '../adapters/outbound.mjs';
 import { time } from './until.mjs';
 import { isShortFault } from './error-kind.mjs';
 

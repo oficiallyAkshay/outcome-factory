@@ -4,7 +4,7 @@
 import { homedir } from 'node:os';
 import { join, basename } from 'node:path';
 import { existsSync } from 'node:fs';
-import { run as outboundRun } from './outbound.mjs';
+import { run as outboundRun } from '../adapters/outbound.mjs';
 
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const SYNC_TIMEOUT = 60_000;

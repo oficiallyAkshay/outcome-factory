@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { open } from '../src/db.mjs';
-import { http, run, attach, answered, allowed, statusIn, within } from '../src/outbound.mjs';
+import { http, run, attach, answered, allowed, statusIn, within } from '../adapters/outbound.mjs';
 import { guarded, forget, retryRefused, SKIPPED } from '../src/refused-call.mjs';
 import { plantedRefusal, retriesCount } from '../src/outbound-check.mjs';
 
@@ -59,7 +59,7 @@ test('a log that cannot be written never stops the call and leaves one line', as
   const lines = [], broken = { outboundLog() { throw new Error('disk full'); }, outboundLogs: () => [] };
   const res = await http({ db: broken, call: 'poll', target: 'o/a', fetch: answer(403) }, 'https://x.test');
   assert.equal(res.status, 403);
-  const { record } = await import('../src/outbound.mjs');
+  const { record } = await import('../adapters/outbound.mjs');
   assert.equal(record({ db: broken, call: 'poll', target: 'o/a' }, { event: 'refused', answer: '403' }, m => lines.push(m)), false);
   assert.match(lines[0], /outbound log not written \(poll\): disk full/);
 });
