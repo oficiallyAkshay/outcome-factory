@@ -1,0 +1,1 @@
+When 1Password refuses a read for its daily limit, the engine holds every read until the time it names, raises one alarm with that time, and makes steps that need an item wait instead of failing; the status counts the reads of the last 24 hours by reader and item name, never a value.
