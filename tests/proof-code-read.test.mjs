@@ -191,3 +191,10 @@ test('a command the engine copy does not know the option of is unread with the c
   assert.equal(r.unread, true);
   assert.equal(r.code, 'option-unreleased');
 });
+
+test('an option refusal whose head is cut off is still option-unreleased', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error("/bin/sh exited 1: nt starting with a '-', place it at the end of the command after '--', as in '-- \"--new-flag\"'\n    at checkOptionUsage (node:internal/util/parse_args/parse_args:102:13)"), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'x --new-flag' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.code, 'option-unreleased');
+});
