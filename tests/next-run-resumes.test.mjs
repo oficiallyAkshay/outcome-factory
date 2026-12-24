@@ -91,6 +91,7 @@ test('a commit only on the remote ticket branch is in the worktree of the next r
 test('both sides hold work: the side with the newest saved commit goes on and the other is kept under refs/parted', async () => {
   const r = rig();
   const saved = await stop(r, 'R-1', { 'mine.txt': 'mine\n' });
+  g(r.origin, 'branch', '-D', 'of/T-1'); // the save pushed its branch; the remote's own side is work from another machine
   g(r.other, 'checkout', '-q', '-b', 'of/T-1');
   writeFileSync(join(r.other, 'theirs.txt'), 'theirs\n');
   g(r.other, 'add', '.'); g(r.other, 'commit', '-q', '-m', 'other work'); g(r.other, 'push', '-q', 'origin', 'of/T-1');
@@ -111,6 +112,7 @@ test('a remote that cannot be read makes the step wait and builds no worktree fr
 test('a saved commit that is on neither side raises one alarm that names it, and the run does not start', async () => {
   const r = rig();
   await stop(r, 'R-1', { 'work.txt': 'edit\n' });
+  g(r.origin, 'branch', '-D', 'of/T-1');
   g(r.repo, 'branch', '-D', 'of/T-1');
   g(r.repo, 'reflog', 'expire', '--expire=now', '--all'); g(r.repo, 'gc', '-q', '--prune=now');
   await assert.rejects(() => resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket }), e => !!e.missingSaved);
