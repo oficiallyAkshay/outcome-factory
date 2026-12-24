@@ -46,3 +46,25 @@ test('a waiting run with the old diagnosed text is freed at the update', () => {
   db.addEntry({ ticket: 'D-3', kind: 'instruction', key: 'cleared:1', body: { text: 'Squash the commit that holds the word.', rewrites: true } });
   assert.equal(rewriteDue(db, 'D-3'), true, 'a real rewrite stays');
 });
+
+// OSS-4702 replay: pull request 855 kept conflicting after its resolve rounds and the diagnosed send-back, because main moved on
+// while each round ran. The step is held and gets fresh rounds; the run ends with no engine fix and no question to the owner.
+test('a conflict that outlives its send-back is held and resolved in fresh rounds, with no fix ticket and no question', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'D-4', source: 'test', job: 'merge', outcome: 'a' });
+  const run = 'r-D-4';
+  assert.ok(db.startRun({ id: run, ticket: 'D-4', job: 'merge', runbook: bundleOf({ merge }, 'merge') }));
+  let rounds = 0, checks = 0;
+  const agent = { run: async () => { rounds++; return { status: 'done', result: 'ok' }; } };
+  // The pull request conflicts on its first nine looks (three rounds, the send-back and a held round), then main stops moving.
+  const waits = { merged: () => { if (++checks <= 9) throw Object.assign(new Error('merge conflict on pull request 855'), { conflict: true, kind: 'conflict' }); return true; } };
+  const engine = { runbooks: { merge }, adapters: { agent }, waits };
+  let res = await executeRun(db, run, engine);
+  for (let i = 0; i < 20 && res.state === 'waiting'; i++) { db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }); res = await executeRun(db, run, engine); }
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(db.openQuestion('D-4'), null, 'no question');
+  assert.equal(db.entries('D-4', 'question').length, 0);
+  assert.ok(rounds >= 5, `rounds: ${rounds}`);
+  const hows = db.keyed('stephandled').map(e => e.body.how);
+  assert.ok(hows.length > 0 && hows.every(h => h === 'conflict-hold'), `handled: ${hows}`);
+});
