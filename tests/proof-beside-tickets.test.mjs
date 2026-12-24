@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { proofLooks } from '../src/proof-watch.mjs';
+import { proofLooks, proveLines } from '../src/proof-watch.mjs';
 import { lockOn } from '../src/proof-look.mjs';
 import { scheduleProofs, tellStuckProofs } from '../src/proof-schedule.mjs';
 import { countProofs } from '../src/proof-read.mjs';
@@ -59,13 +59,15 @@ test('a met proof waits at the gate while a ticket is open, and closes after one
   const { db, clock, adapters } = world(disk({ count: 30, unit: 'minutes', reason: 'x' }));
   build(db, 'FIX');
   for (let m = 0; m <= 40; m += 5) { clock.now = T0 + m * MIN; await tick(db, adapters, 80); }
-  assert.equal(line1(db).mark.state, 'met', 'its run is long enough');
-  assert.equal(line1(db).state, 'open', 'but its ticket holds the line open');
+  assert.equal(line1(db).mark.state, 'waiting', 'its run is long enough, but the gate is shut');
+  assert.match(line1(db).mark.reason, /build ticket/, 'the reason names the ticket it waits for');
+  assert.equal(line1(db).state, 'open', 'its ticket holds the line open');
   assert.deepEqual([lockOn(db, 'G', line1(db)).locked, lockOn(db, 'G', line1(db)).waitsFor, lockOn(db, 'G', line1(db)).open], [false, 1, 1]);
   clock.now = T0 + 42 * MIN;
   finish(db, 'FIX');
-  await proofLooks(db, adapters);
+  await proveLines(db, 'G');
   assert.equal(line1(db).state, 'open', 'no reading came after the merge yet');
+  assert.match(line1(db).mark.reason, /good reading after/, 'the reason names the reading it waits for');
   clock.now = T0 + 50 * MIN;
   await tick(db, adapters, 80);
   assert.equal(line1(db).state, 'met', 'one good reading after the merge closes it');
@@ -76,13 +78,16 @@ test('a bad reading sets the count to 0, also while the proof is met and waits f
   build(db, 'FIX');
   const step = async (m, v) => { clock.now = T0 + m * MIN; await tick(db, adapters, v); };
   for (let m = 0; m <= 70; m += 5) await step(m, 80);
-  assert.equal(line1(db).mark.state, 'met', 'met and waiting for its ticket');
+  assert.equal(line1(db).mark.state, 'waiting', 'its run is long enough and waits for its ticket');
   assert.equal(line1(db).mark.lock, 1);
   await step(75, 10);
-  assert.equal(line1(db).mark.state, 'waiting', 'the miss sets the count to 0');
+  assert.doesNotMatch(line1(db).mark.reason, /build ticket/, 'the miss sets the count to 0, so it no longer waits only for its ticket');
   for (let m = 80; m <= 135; m += 5) { await step(m, 80); assert.notEqual(line1(db).mark.state, 'met', `minute ${m}: the run restarted after the miss`); }
   await step(145, 80);
-  assert.equal(line1(db).mark.state, 'met', 'an hour after the first good reading since the miss');
+  assert.match(line1(db).mark.reason, /build ticket/, 'an hour after the first good reading since the miss it is met again and waits for its ticket');
+  clock.now = T0 + 150 * MIN; finish(db, 'FIX'); await proveLines(db, 'G');
+  await step(155, 80);
+  assert.equal(line1(db).state, 'met');
 });
 
 test('proofState judges the run that stands now: a miss after a long enough run sets it back', () => {
@@ -120,4 +125,57 @@ test('the stuck-proof alarm skips a line with an open build ticket', async () =>
   build(db, 'FIX');
   tellStuckProofs(db);
   assert.equal(db.alarms().find(a => a.key === 'proofs-stuck'), undefined, 'with a ticket open it is not');
+});
+
+// The proof's own fix: filed by the proof check, known by its filing record, never by its words.
+const ownFix = (db, id) => db.kv('proofwhy:open:G:#1', id);
+
+test('a met proof with only its own fix ticket open closes the line', async () => {
+  const { db, clock, adapters } = world(disk({ count: 30, unit: 'minutes', reason: 'x' }));
+  build(db, 'OWN'); ownFix(db, 'OWN');
+  for (let m = 0; m <= 40; m += 5) { clock.now = T0 + m * MIN; await tick(db, adapters, 80); }
+  assert.equal(line1(db).state, 'met', 'the fix the proof check filed never holds its line');
+  assert.equal(db.ticket('OWN').intent, 'open', 'the fix goes on');
+});
+
+test('an original build ticket holds the line open even when the proof also has its own fix open', async () => {
+  const { db, clock, adapters } = world(disk({ count: 30, unit: 'minutes', reason: 'x' }));
+  build(db, 'OWN'); ownFix(db, 'OWN'); build(db, 'ORIG');
+  for (let m = 0; m <= 40; m += 5) { clock.now = T0 + m * MIN; await tick(db, adapters, 80); }
+  assert.equal(line1(db).state, 'open');
+  assert.equal(lockOn(db, 'G', line1(db)).holding, 1);
+  clock.now = T0 + 42 * MIN; finish(db, 'ORIG');
+  clock.now = T0 + 45 * MIN; await tick(db, adapters, 80);
+  assert.equal(line1(db).state, 'met', 'closes at the first good reading after the ticket is done');
+});
+
+test('a proof on a daily clock is read within one tick of the last ticket being done', async () => {
+  const { db, clock, adapters } = world(disk(null, 1));
+  db.setTypedProof('G', 1, { ...disk(null), trigger: { type: 'clock', every: 1, unit: 'days' } });
+  build(db, 'FIX');
+  let read = false;
+  for (let m = 0; m <= 200 && !read; m += 5) { clock.now = T0 + m * MIN; read = await tick(db, adapters, 10); }
+  assert.equal(read, true, 'the first reading');
+  clock.now += 3 * HOUR;
+  assert.equal(await tick(db, adapters, 10), false, 'not read again before its day is out');
+  clock.now += MIN; finish(db, 'FIX');
+  await proveLines(db, 'G');
+  assert.deepEqual(scheduleProofs(db).map(d => d.lines), [[1]], 'read at once, not a day later');
+});
+
+test('the mark keeps when the last ticket was done, grows only with the done count, and survives an edit of the window', async () => {
+  const { db, clock, adapters } = world(disk(TWO_HOURS));
+  build(db, 'A'); build(db, 'B');
+  await proveLines(db, 'G');
+  clock.now = T0 + MIN; finish(db, 'A'); await proveLines(db, 'G');
+  assert.equal(line1(db).mark.merged, T0 + MIN);
+  clock.now = T0 + 5 * MIN; await proveLines(db, 'G');
+  assert.equal(line1(db).mark.merged, T0 + MIN, 'unchanged while the count does not grow');
+  db.upsertTicket({ id: 'B', source: 's', intent: 'cancelled' });
+  clock.now = T0 + 6 * MIN; await proveLines(db, 'G');
+  assert.equal(line1(db).mark.merged, T0 + MIN, 'a cancelled ticket is no merge');
+  db.setTypedProof('G', 1, disk({ count: 3, unit: 'hours', reason: 'x' }));
+  assert.equal(line1(db).mark.merged, T0 + MIN, 'an edit of the window keeps it');
+  db.setTypedProof('G', 1, { ...disk(TWO_HOURS), target: { comparison: '>=', number: 20, unit: 'GB' } });
+  assert.equal(line1(db).mark.merged, T0 + MIN, 'an edit of the target keeps it');
 });
