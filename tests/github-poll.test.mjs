@@ -318,3 +318,32 @@ test('the runs of a push are read for each repository with a required check, wit
   assert.equal(gh.asked.length, 1, 'one page only');
   w.db.close();
 });
+
+test('with no webhook, the poll of a red repository lists the culprit workflow runs, and a green one does not', async () => {
+  const w = scratch({ lines: ['A line [a]'], proofs: {}, read: () => ({ value: 1 }), clock: { get now() { return Date.now(); } } });
+  const urls = [], iso = new Date().toISOString();
+  const fetch = async url => {
+    urls.push(url);
+    const culprit = url.includes('event=workflow_run');
+    const runs = culprit ? [{ id: 9, name: 'culprit', display_title: 'culprit of c1', head_branch: 'main', updated_at: iso, conclusion: 'success' }, { id: 8, name: 'other', updated_at: iso, conclusion: 'success' }] : [];
+    return new Response(JSON.stringify({ workflow_runs: runs }), { headers: { 'x-ratelimit-remaining': '4000' } });
+  };
+  const p = githubPoll(w.db, { fetch, token: async () => 't', repos: () => ({ a: { github: 'o/a', requiredCheck: 'gate' }, b: { github: 'o/b', requiredCheck: 'gate' } }) });
+  const listed = repo => urls.filter(u => u.includes(`repos/${repo}/`) && u.includes('event=workflow_run'));
+  w.db.kv('mainred:o/a', JSON.stringify({ red: true, sha: 'c1' }));
+  await p.pass();
+  assert.equal(listed('o/a').length, 1, 'a red repository lists the runs of the event workflow_run');
+  assert.equal(listed('o/b').length, 0, 'a green one does not');
+  assert.equal(urls.filter(u => u.includes('event=push')).length, 2, 'the runs of a push are still read for both');
+  const events = w.db.pendingEvents().filter(e => e.payload.name === 'culprit');
+  assert.deepEqual(events.map(e => e.payload.run), [9], 'only the culprit workflow\'s run becomes an event');
+  // An open repair with no answer keeps the list read though main passes; an answered one stops it.
+  w.db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open', roles: ['main-repair'] });
+  w.db.kv('mainred:o/b', JSON.stringify({ red: false, ticket: 'T-1' }));
+  urls.length = 0; await p.pass();
+  assert.equal(listed('o/b').length, 1, 'a repair with no answer yet');
+  w.db.kv('mainred:o/b', JSON.stringify({ red: false, ticket: 'T-1', answer: { sha: 'c1', key: 'k' } }));
+  urls.length = 0; await p.pass();
+  assert.equal(listed('o/b').length, 0, 'an answered repair');
+  w.db.close();
+});
