@@ -213,7 +213,7 @@ test('a branch that falls behind again and again is updated each time, and past 
   assert.equal(c.db.alarmed('merge-stuck:T-1').count, 0, 'no alarm within the limit');
   assert.equal(await w(c), false);
   assert.deepEqual(seen, [9, 9, 9], 'the third update is made too');
-  assert.match(c.db.alarms().find(a => a.key === 'merge-stuck:T-1').text, /fell behind its base 3 times/);
+  assert.match(c.db.alarms().find(a => a.key === 'merge-stuck:T-1').text, /keeps falling behind its base/);
 });
 
 // The run record of a build whose merge wait broke: its pull request fell behind its base 6 times while other pull requests

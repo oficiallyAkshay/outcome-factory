@@ -14,7 +14,7 @@ test('a load fault never fails a run, however often it repeats', async () => {
     for (let i = 0; i < 8; i++) ctl.settleExit('T-1#1', 0, 3, null);
     assert.equal(db.run('T-1#1').state, 'running');
     assert.equal(db.alarmed('start:T-1#1').count, 0);
-    assert.match(db.alarms().find(a => a.key === 'engine:load').text, /could not load \(fault 8\)/, 'the load fault is a real alarm, not a log line');
+    assert.match(db.alarms().find(a => a.key === 'engine:load').text, /could not load/, "the load fault is a real alarm, not a log line"); assert.equal(db.alarms().find(a => a.key === 'engine:load').count, 8);
   } finally { db.close(); }
 });
 
