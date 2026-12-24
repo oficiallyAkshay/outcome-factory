@@ -150,6 +150,7 @@ test('a culprit run stops when a newer commit of main passed the gate, and runs 
   assert.equal(newerGreen(main, 'C', ['A', 'D']), 'D', 'the repair on main is a newer green commit');
   assert.equal(newerGreen(main, 'C', ['A', 'B']), null, 'older passes say nothing');
   assert.equal(newerGreen(main, 'E', ['D']), null, 'the failed commit is the newest');
+  assert.equal(newerGreen(main, 'E', ['E']), 'E', 'the failed commit passed on a rerun of its gate run');
   assert.equal(newerGreen(main, 'Z', ['E']), null, 'a commit outside the list is not judged');
   assert.match(workflow, /again:\n    needs: plan\n    if: needs\.plan\.outputs\.again != '\[\]'/, 'no job runs after a stale plan');
   assert.match(workflow, /decide:\n    needs: \[plan, again\]/, 'decide waits for again, so it is skipped with it');
