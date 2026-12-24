@@ -846,6 +846,8 @@ function holdTransient(db, { run, sid, prior, e, policy = {} }) {
 // The resolve rounds a pull request that conflicts with main gets in a run (merge or rebase main, resolve, checks, push) before the
 // break is diagnosed (src/diagnose.mjs): never a question to the owner by itself.
 export const CONFLICT_ROUNDS = 3;
+// How often a conflict that outlives its rounds and its diagnosed send-back is held and given fresh rounds before an engine fix is filed.
+export const CONFLICT_HOLDS = 3;
 
 function failStep(db, run, sid, e, classes) {
   const error = String(e?.message ?? e), kind = kindOf(e), cls = classOf(e?.class, classes), failed = e?.failed;
@@ -909,7 +911,16 @@ async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, ad
         : `The step "${step.id}" broke. Cause: ${found.cause}. ${rebaseOnly ? REBASE_TEXT : MERGE_TEXT} and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.` });
     if (back) return back;
     if (found.kind === 'no-rebase') return null; // no build to send it to: the owner is asked, with the cause
-    found = { ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };
+    // A pull request that still conflicts after the send-back is no engine fault: main moved on while the build resolved. The step is
+    // held for a growing wait and gets fresh resolve rounds, CONFLICT_HOLDS times, before it files a fix (OSS-4702, pull request 855).
+    if (found.kind === 'update-conflict' && step && to && handledSince(db, ticket, sid, 'conflict-hold').length < CONFLICT_HOLDS) {
+      const n = recordHandled(db, { ticket, sid }, 'conflict-hold', { run });
+      const retryAt = db.now() + backoff(n);
+      db.addEntry({ ticket, kind: 'instruction', key: `redo:${run}:${sid}:retry:conflict${n}`, body: { text: `Main moved on while the branch was resolved, and the pull request conflicts again. ${MERGE_TEXT} and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.`, conflict: true } });
+      db.setStep(run, sid, 'waiting', { retryAt, kind: 'retry', retry: n, error: String(error ?? ''), until: time(retryAt) });
+      return { state: 'waiting', step: sid, retryAt, kind: 'retry' };
+    }
+    found ={ ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };
   }
   const fix = await fileFix(db, { ticket, run, sid, error, found, failed }, adapters, rules);
   return fix ? { state: 'withdrawn', step: sid, on: [fix], by: 'fix' } : null;
