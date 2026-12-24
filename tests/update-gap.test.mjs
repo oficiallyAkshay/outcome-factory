@@ -65,7 +65,8 @@ test('five releases within ten minutes lead to at most two updates, and an urgen
 
 test('many slow reads share one budget: the first pass ends after about 3 s, not after their sum', async () => {
   const db = open(':memory:');
-  const hub = i => new Proxy({ slug: `o/r${i}` }, { get: (t, k) => k in t ? t[k] : () => new Promise((ok, no) => setTimeout(() => no(new Error('slow')), 1500)) });
+  const timers = [];
+  const hub = i => new Proxy({ slug: `o/r${i}` }, { get: (t, k) => k in t ? t[k] : () => new Promise((ok, no) => timers.push(setTimeout(() => no(new Error('slow')), 1500))) });
   const hubs = [1, 2, 3, 4, 5, 6].map(hub);
   const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, ttl: 60_000, log: () => {},
     adapters: { githubs: hubs, github: hubs[0], agent: {} }, runbooks: { build: { id: 'build', steps: [] } }, code: {} });
@@ -73,5 +74,5 @@ test('many slow reads share one budget: the first pass ends after about 3 s, not
     const t = Date.now();
     await ctl.tick();
     assert.ok(Date.now() - t < 5000, `the first pass took ${Date.now() - t} ms`);
-  } finally { await ctl.shutdown?.({ grace: 100 }); }
+  } finally { timers.forEach(clearTimeout); await ctl.shutdown?.({ grace: 100 }); }
 });
