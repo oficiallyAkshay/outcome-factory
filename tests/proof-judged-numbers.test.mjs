@@ -22,11 +22,11 @@ function board(proofs, titles = proofs.map((_, i) => `Line ${i + 1}`)) {
 }
 const line = (db, n) => db.lines('G').find(l => l.line === n);
 
-test('still: judged text with a number target, or a typed source with no selector, unless its reason names the missing ability', () => {
-  const db = board([judged(num), judged(num), typed({ type: 'web-page', url: 'https://example.test/', read: ' ' }), typed({ type: 'board-query', query: 'x' }), judged('yes', { measure: 'one yes' })]);
-  assert.deepEqual(judgedNumbers(db), { still: 3, converted: 0, judged: 0, total: 3 });
-  writeReasons(db, 'G', [{ line: 1, reason: 'Code has no judged-text reader for this.' }, { line: 2, reason: 'Merged code shows it.' }], ['Line 1', 'Line 2']);
-  assert.equal(judgedNumbers(db).still, 2, 'a reason that names the source type excepts the line; one that names nothing does not');
+test('still: judged text with a number target, or a typed source with no selector code can run, unless its reason names the missing ability', () => {
+  const db = board([judged(num), judged(num), typed({ type: 'web-page', url: 'https://example.test/' }), typed({ type: 'board-query', query: 'x', select: 'nonsense' }), judged('yes', { measure: 'one yes' })]);
+  assert.deepEqual(judgedNumbers(db), { still: 4, converted: 0, judged: 0, total: 4 });
+  writeReasons(db, 'G', [{ line: 1, reason: 'Code has no selector for this page.' }, { line: 2, reason: 'Merged code shows it.' }], ['Line 1', 'Line 2']);
+  assert.equal(judgedNumbers(db).still, 3, 'a reason that names the source type excepts the line; one that names nothing does not');
 });
 
 test('converted: code reads the line, but no code reading equals the last agent reading', () => {

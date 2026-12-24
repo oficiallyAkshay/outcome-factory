@@ -13,8 +13,8 @@ Checks every proof of every open outcome, in every work stream, and prints one l
 
 With `--judged-numbers` it prints one number and nothing else: the old proofs that still need an agent, on the lines of open outcomes that are open, waiting or met. Each line counts once, by the proof's shape and never by the words of the line. The number adds three parts:
 
-- **Still read:** an agent reads the proof (code does not) and it is `judged-text` with a number target, or a typed source with no selector (`read` of a web page, file or command, `query` of a GitHub or board query). An exception leaves it out: the line's reason (see [filing](../filing.md)) counts only when it names the source type or selector field that code lacks.
-- **Converted:** code reads the proof (a command with a number target on `engine Mac`), but no check-in its command made equals the last check-in the agent made.
+- **Still read:** code cannot read the proof yet. It is `judged-text` with a number target, or a typed source with no `select` that code can run (see the selector list in [filing](../filing.md)). An exception leaves it out: the line's reason counts only when it names the source type or the selector that code lacks.
+- **Converted:** code reads the proof (a typed source with a selector), but no check-in its command made equals the last check-in the agent made.
 - **Judged, no evidence:** a `judged-text` proof that stays and has no `measure`, the words that name its evidence.
 
 The check changes nothing and starts nothing.
