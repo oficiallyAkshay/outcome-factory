@@ -82,8 +82,8 @@ test('work: one build ticket under the line and a locked proof; a second red fil
   assert.equal(more.length, 0);
   assert.equal(t.line, 1, 'under the red line');
   assert.match(t.title, /Bring back the reads route/);
-  assert.ok(String(t.body ?? t.text ?? '').includes(PROOF_TICKET_RULE) || !/locked until this ticket is done/.test(JSON.stringify(t)), 'the body carries the shared sentence');
-  assert.doesNotMatch(JSON.stringify(t), /locked until this ticket is done/, 'the body does not say the proof is locked');
+  assert.ok(String(t.body ?? t.text ?? '').includes(PROOF_TICKET_RULE), 'the body carries the shared sentence');
+  assert.doesNotMatch(JSON.stringify(t), /locked until this\s+ticket/, 'the body does not say the proof is locked');
   assert.equal(w.db.lines('G')[0].mark.lock, 1, 'the proof is locked until the ticket is done');
   await w.hour();
   assert.equal(whys(w).length, 1, 'a locked proof is not checked, so no second why');
