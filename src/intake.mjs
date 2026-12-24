@@ -3,6 +3,7 @@
 import { board, settled, outcomeKey } from './router.mjs';
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { ticketOfPull } from './pull-record.mjs';
 import { hookSources } from '../adapters/hooks.mjs';
 import { SCHEMAS } from './schema.mjs';
 import { backoff } from './runner.mjs';
@@ -35,7 +36,7 @@ export const readBytes = (req, limit = LIMIT) => new Promise((ok, no) => {
 
 export function createHooks(db, { tracker, prefix, now = () => Date.now(), ...secrets } = {}) {
   const reply = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
-  const sources = Object.fromEntries(hookSources({ tracker, prefix }).map(h => [h.name, { ...h, secret: secrets[h.name] ?? process.env[`OF_${h.name.toUpperCase()}_WEBHOOK_SECRET`] }]));
+  const sources = Object.fromEntries(hookSources({ tracker, prefix, ticketFor: ticketOfPull(db, prefix) }).map(h => [h.name, { ...h, secret: secrets[h.name] ?? process.env[`OF_${h.name.toUpperCase()}_WEBHOOK_SECRET`] }]));
   return Object.assign(async (req, res, name) => {
     const s = sources[name];
     if (!s) return reply(res, 404, { error: 'no hook', code: 'not_found' });

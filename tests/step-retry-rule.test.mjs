@@ -199,6 +199,7 @@ test('the alarm of a held step goes once its step runs or waits on a look again,
   db.setStep(run, SID, 'waiting', { failure: { error: 'x' }, holds: 2, until: { kind: 'time', at: db.now() + 3600_000 } });
   clearStuckAlarms(db);
   assert.equal(stuck(db).length, 1, 'a step held on its failure keeps the alarm');
+  clock += 1000;
   db.setStep(run, SID, 'waiting', { thing: { type: 'time', at: db.now() + 3600_000 }, until: { kind: 'time', at: db.now() + 3600_000 } });
   clearStuckAlarms(db);
   assert.equal(stuck(db).length, 0, 'a step that waits on a look again is no longer failing');

@@ -2,7 +2,7 @@
 // owner's call, and none was asked or filed). Each finding that needs the owner becomes one question of its own, on a gate ticket
 // beside the build, on the build's line; each other finding becomes a build ticket there. The finding key keeps both to one each: a
 // second run, or the outcome review that finds them unasked in a child's report, asks and files nothing again.
-import { fileChild } from './child.mjs';
+import { fileChild, knownRepo } from './child.mjs';
 import { raise, ruling, titleBody } from './questions.mjs';
 import { findingsOf, labelOf, plainOf, TECH } from './picks.mjs';
 import { isRef } from './pictures.mjs';
@@ -164,7 +164,7 @@ export async function fileUndone(db, adapters, ticket, entries) {
   const holder = holderOf(db, ticket), line = lineOf(ticket), filed = [];
   for (const { part, repo } of entries) {
     const key = `undone:${ticket.id}:${slugOf(part)}`;
-    const id = await fileChild(db, adapters, holder, { key, title: `Build what ${ticket.id} left undone: ${part}`.slice(0, 200), line, repo: repo ?? null,
+    const id = await fileChild(db, adapters, holder, { key, title: `Build what ${ticket.id} left undone: ${part}`.slice(0, 200), line, repo: knownRepo(repo, adapters.repos, adapters.repoInfo, ticket.repo),
       body: `${ticket.id} closed with this part of its Done when not built: ${part}.\n\nLeft undone by ${ticket.id} (${ticket.title ?? ''}).\n\n## Done when\n- ${part}` });
     db.addEntry({ ticket: ticket.id, kind: 'note', key: `undone-filed:${ticket.id}:${id}`, body: { text: `Filed ${id} for the part left undone: ${part}` } });
     filed.push({ id, part });
