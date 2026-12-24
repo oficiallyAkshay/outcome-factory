@@ -76,7 +76,7 @@ import { runScenarios, scenarioLines } from '../src/proof-scenarios.mjs';
 import { proofWaits } from '../src/proof-schedule.mjs';
 import { duplicatesCount, retryCount, unneededCount, openRows, rowsOfApi, formatRows } from '../src/question-counts.mjs';
 import { unsavedCount } from '../src/stops-unsaved.mjs';
-import { coldCount, stopsTable } from '../src/stops-cold.mjs';
+import { coldCount, coldRows, stopsTable } from '../src/stops-cold.mjs';
 import { mootCount } from '../src/stops-moot.mjs';
 import { oldWaitCount } from '../src/old-waits.mjs';
 import { repeats } from '../src/stops.mjs';
@@ -839,6 +839,7 @@ const commands = {
       const cfg = loadConfig(o.config);
       db = open(cfg.db);
       if (o.canceled) return console.log(canceledCount(db, hours));
+      if (o.cold && o.list) return console.log(coldRows(db, hours).join('\n'));
       if (o.cold) return console.log(coldCount(db, hours));
       if (table) return console.log(stopsTable(db, hours));
       if (o.unsaved) return console.log(unsavedCount(db, hours));
