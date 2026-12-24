@@ -53,5 +53,6 @@ export function decideRead(db, outcome, l, print, now = db.now()) {
   if (!was) return { read: true };
   if (was.failed) return now >= was.at + backoff(was.failed, RETRY_BASE, RETRY_MAX) ? { read: true } : { read: false, why: 'waiting after a failed read' };
   if (print && was.print) return print !== was.print ? { read: true } : { read: false, why: 'its evidence did not change' };
-  return now - was.at >= DAY ? { read: true } : { read: false, why: 'no evidence named: read at most once a day' };
+  const next = was.at + DAY;
+  return now >= next ? { read: true } : { read: false, why: 'no evidence named: read at most once a day', next };
 }
