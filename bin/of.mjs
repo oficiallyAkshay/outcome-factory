@@ -49,7 +49,7 @@ import { update, updateHours, notesFeed, notePicture, linkCommand, commandDir, V
 import { running, lock, claim, release, newToken, isStopping, markStopping } from '../src/claim.mjs';
 import { learn } from '../src/lessons.mjs';
 import { reportsMissing } from '../src/report.mjs';
-import { syncInstructions, flagText } from '../src/instructions.mjs';
+import { raiseInstructionAlarms, checkInstructions } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec, runTree } from '../adapters/exec.mjs';
 import { checkBrowser, reapBrowser } from '../src/signed-in-browser.mjs';
@@ -261,13 +261,13 @@ const commands = {
       team = (await rl.question('LINEAR_API_KEY is set. Linear team key to use as the board (empty: the local board): ')).trim();
       rl.close();
     }
-    cpSync(join(root, 'template'), target, { recursive: true });
+    const shippedIndex = join(root, 'template', 'index'); // the shipped instructions are read from the engine at each step: init writes no copy
+    cpSync(join(root, 'template'), target, { recursive: true, filter: src => src !== shippedIndex });
     const file = join(target, 'outcome-factory.json');
     const cfg = JSON.parse(readFileSync(file, 'utf8'));
     cfg.adapters.tracker = process.env.LINEAR_API_KEY && team ? { kind: 'linear', team, parentJob: 'review' } : { kind: 'local' };
     if (Object.keys(repos).length) { cfg.adapters.repos = repos; cfg.adapters.github = { repo: Object.values(repos)[0].github }; }
     writeFileSync(file, `${JSON.stringify(cfg, null, 2)}\n`);
-    syncInstructions({ base: target, state: join(dirname(resolve(target, cfg.db ?? 'state/work.db')), 'instructions.json') }); // the record a later release compares with
     console.log(`config written to ${target} (board: ${cfg.adapters.tracker.kind})`);
     if (!Object.keys(repos).length) console.log('next: run init again with --repo <path to a GitHub clone>, or set adapters.repos by hand');
     console.log(`start it: cd ${target} && outcome-factory serve; then type a goal: outcome-factory goal "<what and when it is done>"`);
@@ -356,6 +356,11 @@ const commands = {
     }
     process.exitCode = (o.check ? s.works === true : s.loggedIn) ? 0 : 1;
   },
+  async instructions([sub]) {
+    if (sub !== 'check') return console.log('usage: instructions check');
+    const db = open(loadConfig(o.config).db);
+    console.log(checkInstructions(db));
+  },
   async doctor() {
     const d = await doctor(o.config, { live: o.live });
     for (const l of d.lines) console.log(format(l));
@@ -387,13 +392,9 @@ const commands = {
     b.faults = faults;
     faults.lastCrash();
     prunePins(o.config, [b.proc.config]); // only the serving engine prunes old pinned copies, never its own
-    try { // the board's copies of the shipped instructions take a release's new lines, or flag an edited copy (src/instructions.mjs)
-      const { added, flagged, replaced, unwritable } = syncInstructions({ base: b.cfg.base, state: join(dirname(b.cfg.db), 'instructions.json') });
-      for (const r of replaced) console.log(new Date().toISOString(), `instructions: ${r.file} had ${r.lines.length} retired line(s) rewritten to the current form`);
-      for (const a of added) console.log(new Date().toISOString(), `instructions: ${a.file} took ${a.lines.length} new shipped line(s)`);
-      retired(b.db, 'instructions'); // the key before it was split in two (pull request 858)
-      if (flagged.length) faultChanged(b.db, 'instructions-edited', flagText(flagged, [])); else healed(b.db, 'instructions-edited');
-      if (unwritable.length) faultChanged(b.db, 'instructions-unreadable', flagText([], unwritable)); else healed(b.db, 'instructions-unreadable');
+    try { // the edited copies and unreadable files of the board's index folder (src/instructions.mjs); the old sync's alarm is gone
+      retired(b.db, 'instructions'); // the old sync's alarm key: its standing row is cleared
+      raiseInstructionAlarms(b.db, join(b.cfg.base, 'index'), { fault, healed });
     } catch (e) { console.error(`instructions: ${e.message}`); }
     // A session in any repository the engine runs files only through the ticket door: each clone gets the hook that refuses a direct
     // tracker write (src/filing-hook.mjs), again when the repository list changes. One it cannot go into is one line and an alarm.

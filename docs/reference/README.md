@@ -4,7 +4,7 @@ One page per command of the `outcome-factory` CLI.
 
 | Command | What it does |
 | --- | --- |
-| [init](init.md) | Writes a starting config folder: the config file, runbooks, a workflow and index files, copied from `template/`. The board is local unless Linear is asked for. |
+| [init](init.md) | Writes a starting config folder: the config file, runbooks, a workflow, copied from `template/`. The board is local unless Linear is asked for. |
 | [goal](goal.md) | Types a goal onto the local board. It becomes a ticket that runs the outcome review. |
 | [file](file.md) | Files a whole outcome from one filing plan through the engine's door, and prints the receipt. |
 | [open-stream](open-stream.md) | Opens a work stream for a new repository: seeds it, protects it, clones it, makes the tracker labels, and adds it and its lane to the config. |
@@ -25,6 +25,7 @@ One page per command of the `outcome-factory` CLI.
 | [lane](lane.md) | Sets one lane's mode in the config. |
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
 | [report](report.md) | Writes the done report of one closed outcome again; lists and backfills the closed outcomes with no report. |
+| [instructions](instructions.md) | `instructions check` prints how many lines the agents of the last 24 hours lacked of the shipped and the local instructions; `0` is clean. |
 | [alarms](alarms.md) | Prints one number: how many repositories the runner watch has not read back lately, plus 1 while a refused read stands. |
 | [faults](faults.md) | Prints one number: how many fault records, fix tickets and events lack their type or evidence. |
 | [questions](questions.md) | Prints one number: how often one cause raised more than one question. |

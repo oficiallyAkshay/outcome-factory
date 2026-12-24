@@ -270,14 +270,14 @@ test('a question open in the old words closes once at the next look and is asked
   assert.ok(db.openQuestion(q.id));
 });
 
-test('the config carries the PostHog watcher\'s group step, reading the engine\'s own index when the config has none', () => {
+test('the config carries the PostHog watcher\'s group step, reading the config\'s index path, with the engine\'s shipped file beside it', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-group-cfg-'));
   try {
     const config = join(dir, 'outcome-factory.json');
     writeFileSync(config, JSON.stringify({ db: 'work.db', lanes: [{ id: 'main', catchAll: true, slots: 1 }], adapters: { tracker: { kind: 'local' } } }));
     const step = loadConfig(config).runbooks[JOB].steps.find(s => s.kind === 'agent');
     assert.equal(step.when, 'watch.fresh');
-    assert.ok(step.index.endsWith(join('template', 'index', 'group.md')));
-    assert.ok(existsSync(step.index), 'the group index is committed');
+    assert.equal(step.index, join(dir, 'index', 'group.md'));
+    assert.ok(existsSync(join(import.meta.dirname, '..', 'template', 'index', 'group.md')), 'the shipped group index is committed');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

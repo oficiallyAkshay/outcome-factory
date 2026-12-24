@@ -1254,6 +1254,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       });
     },
     runInputs: run => st('SELECT step, role, hash, at FROM run_inputs WHERE run=? ORDER BY rowid').all(run),
+    // The agent steps with an index file of the runs started since `since` (they recorded their rules), each with the hash of the last
+    // record of what their instruction text held (role 'instructions'), or null (src/instructions.mjs, `instructions check`).
+    instructionSteps: since => st(`SELECT i."run", i.step, (SELECT hash FROM run_inputs x WHERE x."run"=i."run" AND x.step=i.step AND x.role='instructions' ORDER BY rowid DESC LIMIT 1) AS record
+      FROM run_inputs i JOIN runs ON runs."id"=i."run" WHERE i.role='rules' AND runs.started>=? GROUP BY i."run", i.step`).all(since),
     runRecord(id) {
       const r = api.run(id);
       if (!r) return null;

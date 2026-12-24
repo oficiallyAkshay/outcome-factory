@@ -18,7 +18,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `outcome-factory.json` | The settings. Every top-level field is below, with the main `adapters` fields; a test keeps the top-level list whole. The schema (`schemas/config.json`) names the rest, such as `agent.timeout`, `agent.model`, `agent.permissionMode` and `agent.silent`. |
 | `runbooks/*.json` | One runbook per job kind: the steps that make a ticket's goal true. |
 | `workflows/*.json` | A workflow: a runbook made of other runbooks, run in order. |
-| `index/*.md` | The index file an agent step starts from: what to read and what to do. |
+| `index/*.md` | Your own lines for an agent step's instructions. The engine ships the instructions themselves and reads them at each step; this file holds only the lines you add, and the engine never writes it. |
 | `tools.json` | The tools this config needs. `install` checks each one. |
 
 ## `outcome-factory.json`
@@ -116,7 +116,7 @@ A review judges work only, never a line that has a proof. The `proof-check` runb
 proofs, the engine starts one run of it on that outcome, on one of its work stream's slots, beside the outcome's own run. One
 session reads every due proof (the cheapest model, `models.check`; a judged-text source uses `models.judge`, else the configured
 model) and gives one check-in for each; the engine counts them, sets each line's state and closes a met line. Its instructions are
-`index/proof-check.md` (the engine's own copy when the config has none). A paused work stream, or one with 0 slots, starts no check
+`index/proof-check.md` (the engine's shipped file, then the config's own lines). A paused work stream, or one with 0 slots, starts no check
 and writes the check-in "skipped: stream paused"; a full one keeps the check in its queue.
 
 When the count leaves a proof red (not met, a check-in that misses after the one before it met, a Clock proof that missed 3 check-ins in a row and never met, or unread), a second step, `why` (`index/proof-why.md`), runs in the same session on
@@ -183,7 +183,7 @@ says `kind: "gate"`.
 | `id` | The step name, unique in the runbook. |
 | `kind` | `code` (a built-in call), `agent` (an agent run from an index file), `wait` (until a condition is true), `workflow` (another runbook). |
 | `run` | For `code`: the call, such as `github.pr.open`, `github.pr.arm`, `tracker.comment`. |
-| `index` | For `agent`: the index file, relative to this folder. `doctor` fails when it is missing. |
+| `index` | For `agent`: the index file, relative to this folder. `doctor` fails when neither the engine nor this folder has one of that name. |
 | `when` | For `agent`: the id of a built-in check, such as `watch.fresh`. The agent starts only when the check says yes; else the step is done with nothing to give. |
 | `until` | For `wait`: the condition, such as `github.pr.merged`. |
 | `workflow` | For `workflow`: the runbook id to run. |
@@ -200,7 +200,7 @@ says `kind: "gate"`.
 | `model`, `maxTurns`, `permissionMode` | For `agent`: override the config's value for this step. |
 | `denyServers` | For `agent`: a list of tool server names this step does not start. Overrides `agent.denyServers`. |
 | `silent` | For `agent`: seconds without output before the step fails. |
-| `promptBudget` | For `agent`: the most characters of input to send; the largest inputs are cut first. The earlier step outputs are not counted and are never cut. |
+| `promptBudget` | For `agent`: the most characters of input to send; the largest inputs are cut first. The instruction text counts but is never cut, and neither are the earlier step outputs. |
 | `session` | For `agent`: the id of an earlier agent step of the run. This step goes on in that step's session, with its context. |
 | `purpose` | For `agent`: `check` is a proof check's read step. It runs on `models.check` (Claude's small model when none is set), or on `models.judge` when a judged-text proof is due. |
 | `secrets` | For `agent`: the 1Password items the run reads, each `{ "env", "vault", "item", "field" }`. The run gets each value as the variable `env`. It reads only these items, only from `agent.secretVaults`, with the service account token `OP_SERVICE_ACCOUNT_TOKEN` and no prompt. The engine masks each value in logs, comments, questions and pull requests, and refuses a push that holds one. |
