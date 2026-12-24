@@ -1024,3 +1024,15 @@ test('with no required check named, a red test on the base branch holds every me
   await assert.rejects(at().g.merge(3, { method: 'squash' }), e => e.mainRed && /red on main/.test(e.message));
   assert.equal(await at().g.merge(3, { method: 'squash', repair: true }), 'merged');
 });
+
+// OSS-4707 replay (pull request 876): the required check is the aggregate `gate` alone. A description edit seconds after a push cut the
+// first run off; its aggregate failed in 3 seconds with its test jobs cancelled, and the newer run had not shown a check yet. The
+// build was sent to a fix round for a failure no code caused, twice. The cut run is named so it runs again, and no fix round is sent.
+test('a failed aggregate beside cancelled jobs that are not required checks names its run to run again (replay of a stopped run)', async () => {
+  const c = (name, conclusion, run = 1) => ({ __typename: 'CheckRun', name, workflowName: 'gate', status: 'COMPLETED', conclusion, detailsUrl: `https://x/runs/${run}/job/${name.length}` });
+  const rollup = [c('scope', 'SUCCESS'), c('test (macos-latest, 24, 1/1)', 'CANCELLED'), c('gate', 'FAILURE')];
+  const g = gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck: 'gate' }).g;
+  const checks = (await g.pr(3)).checks;
+  assert.deepEqual(checks.cancelled, ['https://x/runs/1']);
+  assert.deepEqual(checks.failing, ['gate']);
+});
