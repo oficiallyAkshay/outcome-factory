@@ -31,7 +31,7 @@ export function unreadRunnerCount(db, repos, now = Date.now()) {
 export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetch, token = async () => '', api = 'https://api.github.com',
   now = () => Date.now(), log = () => {}, waitMs = WAIT_MS, lend } = {}) {
   let auth = null, until = 0, forceLogin = false; // forceLogin: the guard's second try of a refused read, with the login
-  const seen = new Map(), eligible = new Map(), vars = new Map(), withLogin = new Set(); // path -> { etag, body }; repo -> { at, yes }; repo -> { at, yes, etag }; `repo kind`
+  const mine = new Map(), seen = new Map(), eligible = new Map(), vars = new Map(), withLogin = new Set(); // path -> { etag, body }; repo -> { at, yes }; repo -> { at, yes, etag }; `repo kind`
   const refused = res => res.status === 403 && res.headers.get('x-ratelimit-remaining') !== '0' && !res.headers.get('retry-after');
   async function call(method, path, { quiet = false, read = false, etag } = {}) {
     const key = `${path.split('/').slice(1, 3).join('/')} ${path.split('?')[0].split('/').slice(3, 5).join('/')}`; // repository and kind of read
@@ -60,10 +60,19 @@ export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetc
     if (etag) seen.set(path, { etag, body }); else seen.delete(path);
     return body;
   }
+  async function canWrite(repo) {
+    const body = await (await call('GET', `repos/${repo}`, { read: true })).json().catch(() => ({}));
+    const yes = body.permissions ? !!(body.permissions.push || body.permissions.admin) : true; // no answer about rights: ask the variable
+    mine.set(repo, { at: now(), yes });
+    return yes;
+  }
   // Whether a repository can use a Railway runner: its variable is set, or a workflow names the label. Read once an hour.
   async function usesRunner(repo) {
     let v = vars.get(repo);
     if (!v || now() - v.at >= VAR_MS) {
+      // A repository the sign-in cannot write to has no variable to read or remove: the watch has nothing to do there, and GitHub would refuse the read.
+      const own = mine.get(repo);
+      if (own && now() - own.at < ELIGIBLE_MS ? !own.yes : !(await canWrite(repo))) { db.kv?.(READ_KEY + repo, now()); return false; }
       const res = await call('GET', `repos/${repo}/actions/variables/${VARIABLE}`, { quiet: true, read: true, etag: v?.etag });
       const yes = res.status === 304 && v ? v.yes : res.ok;
       v = { at: now(), yes, etag: res.status === 304 ? v?.etag : res.headers.get('etag') ?? undefined };

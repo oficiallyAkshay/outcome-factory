@@ -1,0 +1,1 @@
+The runner watch no longer asks GitHub for the runner setting of a repository the engine cannot write to. GitHub refused those reads, so two such repositories kept `alarms check runner` at 3. The watch now checks the engine's rights on each repository first, and counts a repository without write rights as read.
