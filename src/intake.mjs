@@ -8,6 +8,7 @@ import { SCHEMAS } from './schema.mjs';
 import { backoff } from './runner.mjs';
 import { fileOffTracker } from './off-tracker.mjs';
 import { tellStuckProofs } from './proof-schedule.mjs';
+import { inTick } from './outbound.mjs';
 
 const LIMIT = 1 << 20; // 1 MiB of body at most
 
@@ -134,7 +135,8 @@ export function trackerHealth(db) {
 // applies only ticket data and the owner's commands and starts nothing) and the push does not. A failing pull or push logs one line, is recorded for status
 // and /api/stats, and never stops the tick, so events posted to /api/events still become tickets and jobs. After a failed pull the
 // next waits, doubling per failure in a row. With webhooks registered (hooked), the pull is a slow fallback.
-export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faults }, { warn = m => console.error(m), pull: pulls = true } = {}) {
+export function pullAndTick(b, opts) { return inTick(b.db, () => tickOnce(b, opts)); } // every outbound call of the turn that ends moves the stalled clock (src/outbound.mjs)
+async function tickOnce({ cfg, db, adapters, ctl, hooked = false, faults }, { warn = m => console.error(m), pull: pulls = true } = {}) {
   const pull = trackerHealth(db)?.pull;
   const D = SCHEMAS.config.properties, due = !hooked || Date.now() - (pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? D.webhooks.properties.fallbackMinutes.default) * 60_000;
   const wait = pull?.failures ? backoff(pull.failures + 1, (cfg.pullBackoffSeconds ?? D.pullBackoffSeconds.default) * 1000, (cfg.pullBackoffMaxMinutes ?? D.pullBackoffMaxMinutes.default) * 60_000) : 0;
