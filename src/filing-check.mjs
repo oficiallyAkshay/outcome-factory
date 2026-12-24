@@ -232,11 +232,15 @@ const NO_TICKET = /\bno tickets? (?:builds?|serves?|is filed)\b/i;
 // an open question (a ruling still out) is left out: it waits on the owner, not on filing. `open` tests a ticket as an open goal.
 // The live proof canary's test outcome (src/proof-canary.mjs liveGoal) is left out: its lines are read by wakes, not served by tickets,
 // and one the canary left open (a run that ended early) raised an alarm for each of its lines every pass.
+// The title is not the only mark: a tracker may keep another title (a prefix, a rename), so the lines count too: every Done-when line
+// is "The <wake> canary is read [<wake>]" (liveGoal), which no ticket of real work writes.
 const CANARY_GOAL = /^(Parent: )?proof canary \d{4}-\d\d-\d\dT\d\d:\d\d/i;
+const CANARY_LINE = /^The [a-z]+ canary is read\b/i;
+const isCanaryGoal = t => CANARY_GOAL.test(t.title ?? '') || (() => { const r = doneWhenDetail(t.body); return r.length > 0 && r.every(l => CANARY_LINE.test(l.text ?? '')); })();
 export function unservedGoals(db, { open, asked = () => false }) {
   const out = [];
   for (const t of db.tickets?.() ?? []) {
-    if (!open(t) || asked(t.id) || CANARY_GOAL.test(t.title ?? '')) continue;
+    if (!open(t) || asked(t.id) || isCanaryGoal(t)) continue;
     const rows = doneWhenDetail(t.body), lines = db.lines(t.id);
     const missing = unservedLines(lines, db.children(t.id)).map(n => ({ line: n, text: rows[n - 1]?.text ?? '', detail: rows[n - 1]?.detail ?? '' }))
       .filter(l => !NO_TICKET.test(`${l.text} ${l.detail}`)).map(({ line, text }) => ({ line, text }));
