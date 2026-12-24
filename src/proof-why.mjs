@@ -227,7 +227,7 @@ export async function explainRed(db, run, ticket, outputs, adapters = {}, rules 
 export const PROOF_TICKET_RULE = 'The proof keeps counting while the ticket is open, and the line closes once the ticket is done and a good reading follows; a judged-text proof faster than a day waits for the ticket.';
 
 // One build ticket under the line, unless a ticket a proof filed under it is still open, or an open ticket of the outcome already
-// covers the cause: that one takes the line. Its proof locks until the ticket is done, and is checked again at once then.
+// covers the cause: that one takes the line. Its proof keeps counting while the ticket is open, and the line closes once the ticket is done and a good reading follows.
 // Returns { filed: the new ticket or null, linked?: the ticket that took the line, open?: the ticket still open under the line }.
 async function fileWork(db, adapters, outcome, run, l, r, t, reason, covered = null, gap = null) {
   const same = s => String(s ?? '').toLowerCase().replace(/^fix:\s*/, '').replace(/[^a-z0-9]+/g, ' ').trim();
