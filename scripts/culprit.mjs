@@ -82,7 +82,9 @@ export function pickRange(commits, passed, look = LOOK_BACK) {
 // commit means the red is repaired (or was never main's own), so a culprit run for the failed commit has nothing left to name.
 export function newerGreen(main, failed, passed) {
   const at = main.indexOf(failed), set = new Set(passed);
-  return at <= 0 ? null : main.slice(0, at).find((sha) => set.has(sha)) ?? null;
+  if (at < 0) return null;
+  if (set.has(failed)) return failed; // its own gate run passed on a rerun: the red is gone, and a rerun of the culprit run finds no failed job
+  return main.slice(0, at).find((sha) => set.has(sha)) ?? null;
 }
 
 export const label = (c) => [c.job, c.os, `node ${c.node}`, c.job === 'pack' ? (c.step === 'leak' ? 'leak scan' : 'npm pack') : c.tests.join('; ') || `shard ${c.shard}`].join(', ');
