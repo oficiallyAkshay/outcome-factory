@@ -111,7 +111,7 @@ export function holdReason(db, t, ctx) {
   if (watch) return { code: 'watch', ...watch };
   // A ticket starts the same job again only when something changed since its last run ended (src/restart-gate.mjs). The start plan
   // (ctx.gate 'plan') asks for it itself when it places the ticket, so it can report a start that something tried: planState.
-  const unchanged = ctx?.gate === 'plan' ? null : restartHold(db, t, { side: [...SIDE_JOBS] });
+  const unchanged = ctx?.gate === 'plan' ? null : ctx?.judged && !ctx.judged.has(t.id) ? null : restartHold(db, t, { side: [...SIDE_JOBS] });
   return unchanged && { code: 'unchanged', ...unchanged };
 }
 
@@ -454,6 +454,7 @@ export function holdContext(db, all = db.tickets()) {
   ctx.noRepo = new Set(db.keyed('norepo:').map(e => e.ticket));
   ctx.unknown = new Map(db.keyed('unknownrepo:').map(e => [e.key, e.body.text]));
   ctx.tracker = db.tracker?.() ?? null;
+  ctx.judged = db.recordedTickets(true); // the restart rule judges only a ticket whose run the engine withdrew (src/restart-gate.mjs)
   ctx.kids = view?.kids ?? new Map();
   if (!view) for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
   return ctx;
@@ -480,6 +481,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   const all = db.tickets();
   const ctx = holdContext(db, all);
   ctx.gate = 'plan';
+  ctx.judged = db.recordedTickets(true);
   // An open Urgent ticket's open blockers, and theirs, rank as Urgent too: the hold that keeps it waiting lifts first. So does its parent.
   // An outcome that is Urgent because a person marked it, or because it holds back an Urgent ticket (`source`), also lifts its open
   // work children and their blockers. One that is Urgent only because a child is Urgent does not lift its other children.
@@ -529,7 +531,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     const away = off.has(t.id), over = !away && room <= 0;
     if ((over && extra <= 0) || taken.has(t.id) || passed.has(t.id) || refused.has(t.id) || !below(at, t)) continue;
     // The plan places it: a ticket that has run before and has had no change since is refused here, takes no slot, and is reported once.
-    if (!inc.has(t.id) && !busy.has(t.id)) { const hold = restartHold(db, t, { side: [...SIDE_JOBS], cap: cap[at], placed: true }); if (hold) { refused.set(t.id, { code: 'unchanged', ...hold }); continue; } }
+    if (!inc.has(t.id) && !busy.has(t.id) && ctx.judged.has(t.id)) { const hold = restartHold(db, t, { side: [...SIDE_JOBS], cap: cap[at], placed: true }); if (hold) { refused.set(t.id, { code: 'unchanged', ...hold }); continue; } }
     // A waiting run that goes on (L.holds: ticket -> 'remote' | 'local') is asked for the place it holds: a run placed on the
     // other machine needs a slot there, one that stays here needs one here.
     const held1 = inc.has(t.id) ? L.holds?.get(t.id) : undefined;

@@ -75,8 +75,9 @@ export function restartHold(db, t, o = {}) {
 // (`cleared:<ticket>` = { run, rule, at }), so the check can tell a ticket that should have started.
 export const CLEARED = 'cleared:';
 export function noteClears(db, side = []) {
-  const now = db.now();
+  const now = db.now(), had = db.recordedTickets(false);
   for (const t of db.tickets()) {
+    if (!had.has(t.id)) continue;
     if (!['new', 'ready'].includes(t.stage) || (t.intent ?? 'open') !== 'open') continue;
     const last = db.recordOf(t.id, t.job);
     if (!last) continue;
