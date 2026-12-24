@@ -28,6 +28,8 @@ import { runCanary, runLiveCanary, canaryWatch, canaryLines, lastCanary } from '
 import { githubPoll } from '../src/github-poll.mjs';
 import { github } from '../adapters/github.mjs';
 import { runnerFallback } from '../src/runner-fallback.mjs';
+import { guarded, SKIPPED } from '../src/engine-alarm.mjs';
+import { isStopFault } from '../src/error-kind.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, faultSoon, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
@@ -415,7 +417,8 @@ const commands = {
       exit: code => process.exit(code) });
     const check = serial(e => console.error(e.message))(async () => { // its own chain: a slow update fetch never holds the tick
       if (!auto()) return;
-      const t = Date.now(), r = await runUpdate();
+      const t = Date.now(), r = await guarded(b.db, { name: 'update', target: 'engine', settings: b.cfg.update ?? null, named: false }, async () => { const x = await runUpdate(); if (x.state === 'failed' && x.status) { const e = Object.assign(new Error(x.error), { status: x.status, limited: x.limited }); if (isStopFault(e)) throw e; } return x; }); // a refused check is made once (src/engine-alarm.mjs)
+      if (r === SKIPPED) return;
       if (r.state === 'installed') console.log(new Date().toISOString(), `update ${r.version} installed and checked in ${Date.now() - t} ms`);
       if (r.state === 'failed') fault(b.db, 'update', r.error); else healed(b.db, 'update'); // a failed check or install is an engine alarm until a good one
       if (r.state === 'installed') return restartOnce(r.version);

@@ -3,6 +3,8 @@
 // that finds the counter, the badge and a good run clears it. Forks, archived and private repositories are not asked.
 // The repositories come from GitHub's list of the owner's public ones. The facts come from the hub (adapters/github.mjs counterFacts); this file only judges them.
 
+import { guarded, SKIPPED } from './engine-alarm.mjs';
+
 export const CLONOMETER_ACTION = 'oficiallyAkshay/clonometer';
 export const BADGE_FILE = 'badges/clones.json';
 export const alarmKey = slug => `clonometer:${String(slug).toLowerCase()}`;
@@ -46,7 +48,9 @@ export async function watchClonometer(db, hubs, { run, make } = {}) {
     const hub = known.get(slug.toLowerCase()) ?? make?.(slug);
     if (!hub?.counterFacts) continue;
     let facts;
-    try { facts = await hub.counterFacts(); } catch { continue; }
+    // A repository whose facts read is refused is read once, then skipped while the settings and the engine start stay the same.
+    try { facts = await guarded(db, { name: 'clonometer', target: slug, settings: [...known.keys()], named: true }, () => hub.counterFacts()); } catch { continue; }
+    if (facts === SKIPPED) continue;
     const why = judge(facts);
     if (why) { db.alarm({ key: alarmKey(slug), text: `${slug}: ${why}` }); raised.push(slug); }
     else db.clearAlarm(alarmKey(slug));

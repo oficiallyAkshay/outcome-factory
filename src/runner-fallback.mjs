@@ -8,14 +8,15 @@
 // and the last body is judged again by its age, so the limit still works while the list is unchanged. Only a repository that can use a
 // Railway runner (the variable, or a workflow with the label) is read at each pass; that set is read again once an hour. The pass stops
 // while the token in hand has fewer than STOP_BELOW calls left, as the GitHub poll does.
+import { guarded, pruneRefused, forget, SKIPPED } from './engine-alarm.mjs';
 export const LABEL = 'railway-ci', VARIABLE = 'CI_RUNNER', WAIT_MS = 3 * 60_000, STOP_BELOW = 500, ELIGIBLE_MS = 60 * 60_000;
 
 export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetch, token = async () => '', api = 'https://api.github.com',
   now = () => Date.now(), log = () => {}, waitMs = WAIT_MS, lend } = {}) {
-  let auth = null, until = 0;
+  let auth = null, until = 0, forceLogin = false; // forceLogin: the guard's second try of a refused read, with the login
   const seen = new Map(), eligible = new Map(); // path -> { etag, body }; repo -> { at, yes }
   async function call(method, path, { quiet = false, read = false, etag } = {}) {
-    const lent = read && lend ? (await lend().catch(() => null))?.token : null;
+    const lent = read && lend && !forceLogin ? (await lend().catch(() => null))?.token : null;
     if (!lent) auth ??= await token();
     const res = await fetch(`${api}/${path}`, { method, signal: AbortSignal.timeout(20_000),
       headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory', ...(etag && { 'if-none-match': etag }) } });
@@ -24,7 +25,7 @@ export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetc
       if (left < STOP_BELOW) until = Math.max(reset, now() + 60_000);
     }
     if (res.status === 401 && !lent) auth = null;
-    if (!res.ok && res.status !== 304 && !(quiet && res.status === 404)) throw new Error(`GitHub answered ${res.status} for ${method} ${path}`);
+    if (!res.ok && res.status !== 304 && !(quiet && res.status === 404)) throw Object.assign(new Error(`GitHub answered ${res.status} for ${method} ${path}`), { status: res.status, signIn: lent ? 'lent' : 'login' });
     return res;
   }
   // A list read: the last answer's ETag goes with it, and a 304 gives that answer again.
@@ -67,6 +68,7 @@ export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetc
     if (!stuck.length) return 0;
     // The variable goes first: a rerun that still named the Railway runner would wait again.
     const had = (await call('DELETE', `repos/${repo}/actions/variables/${VARIABLE}`, { quiet: true })).ok;
+    if (had) forget(db, 'runner-watch', repo); // the engine's own write changed the variable the reads depend on: the next pass reads once more
     for (const run of stuck) {
       await call('POST', `repos/${repo}/actions/runs/${run.id}/cancel`);
       await settled(repo, run.id);
@@ -88,9 +90,18 @@ export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetc
   return {
     async pass() {
       let moved = 0, failed = null;
-      for (const slug of new Set(Object.values(repos() ?? {}).filter(r => r?.github).map(r => r.github))) {
+      const slugs = [...new Set(Object.values(repos() ?? {}).filter(r => r?.github).map(r => r.github))];
+      pruneRefused(db, 'runner-watch', slugs);
+      for (const slug of slugs) {
         if (now() < until) break;
-        try { if (await usesRunner(slug)) moved += await repoPass(slug); } catch (e) { failed ??= e; }
+        // A repository whose read is refused is read once, then skipped while the settings, the engine start and the sign-in stay the same.
+        try {
+          const n = await guarded(db, { name: 'runner-watch', target: slug, settings: repos(), lender: !!lend, named: true }, async o => {
+            forceLogin = o.login;
+            try { return (await usesRunner(slug)) ? await repoPass(slug) : 0; } finally { forceLogin = false; }
+          });
+          if (n !== SKIPPED) moved += n;
+        } catch (e) { failed ??= e; }
       }
       if (failed) throw failed;
       return moved;

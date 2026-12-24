@@ -1135,6 +1135,16 @@
   },
   "security": [{ "bearer": [] }],
   "paths": {
+    "/api/alarms/{key}/retry": {
+      "post": {
+        "summary": "Try again on a refused call: forgets the refusal, so the next timed pass calls once. The key is the whole alarm key (engine:refused:<name>:<target>), URL-encoded.",
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "The refusal is forgotten.", "content": { "application/json": { "schema": { "type": "object", "required": ["key", "retry"], "properties": { "key": { "type": "string" }, "retry": { "type": "boolean" } } } } } },
+          "404": { "description": "No refused alarm with that key stands.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/update": {
       "get": {
         "summary": "Whether a newer engine is out, and whether the engine installs updates on its own. A good check is kept 5 minutes.",
@@ -4000,7 +4010,7 @@
                     "alarms": {
                       "type": "array",
                       "description": "Engine-wide alarms that need a person, newest first: key (engine:claude-login, engine:outage ...) and text in plain words.",
-                      "items": { "type": "object", "properties": { "key": { "type": "string" }, "text": { "type": "string" } } }
+                      "items": { "type": "object", "properties": { "key": { "type": "string" }, "text": { "type": "string" }, "retry": { "type": "boolean", "description": "True on a refused call (engine:refused:*): POST /api/alarms/{key}/retry makes the next pass call once." } } }
                     },
                     "stopped": {
                       "type": "array",

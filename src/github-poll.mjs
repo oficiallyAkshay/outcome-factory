@@ -5,6 +5,7 @@
 // which the agents share, so the poll slows when the allowance runs low.
 import { exec } from '../adapters/exec.mjs';
 import { ticketOf, prEvent, runEvent, releaseEvent } from '../adapters/github.mjs';
+import { guarded, pruneRefused, SKIPPED } from './engine-alarm.mjs';
 import { triggerOf, proofRepos, SKEW, countingFrom, repoNames, keepRepoNames, GITHUB_EVENTS, workflowNames } from './proof-schedule.mjs';
 
 export const SLOW_BELOW = 1500, STOP_BELOW = 500, SLOW_EVERY = 4, MAX_PAGES = 5;
@@ -63,15 +64,17 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
   const ticket = ticketOf(prefix);
   let auth = null, until = 0, beat = 0, low = false;
 
-  async function list(id, since) {
+  // `login`: read with the login's token though the pool lends one (a read refused to the lent sign-in is made once with the login).
+  async function list(id, since, { login = false } = {}) {
     const [repo, event] = id.split(' '), key = `ghpoll:${id}`;
     let kept = JSON.parse(db.kv(key) ?? 'null');
     // A proof that began counting earlier than the list was read from reads it again whole.
     if (!kept || since < kept.since) kept = { since, etag: null };
     else if ((SEEN[event] && !kept.seen) || kept.resume) kept.etag = null; // read whole once, to learn what can emit; a read still catching up goes on at every cycle
     // A pool's lent token (adapters/github.mjs lender) serves the read while there is one; the login's token otherwise.
-    const lent = lend ? (await lend().catch(() => null))?.token : null;
+    const lent = lend && !login ? (await lend().catch(() => null))?.token : null, signIn = lent ? 'lent' : 'login';
     if (!lent) auth ??= await token();
+    const bad = (text, r) => Object.assign(new Error(text), { status: r.status, signIn });
     const res = await fetch(`${api}/repos/${repo}/${PATHS[event]}`, { signal: AbortSignal.timeout(20_000),
       headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${lent ?? auth}`, 'user-agent': 'outcome-factory', ...(kept.etag && { 'if-none-match': kept.etag }) } });
     const left = Number(res.headers.get('x-ratelimit-remaining') ?? Infinity), reset = Number(res.headers.get('x-ratelimit-reset') ?? 0) * 1000;
@@ -83,7 +86,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
       return 0;
     }
     if (res.status === 401 && !lent) auth = null;
-    if (!res.ok) throw new Error(`GitHub answered ${res.status} for ${repo} (${event})`);
+    if (!res.ok) throw bad(`GitHub answered ${res.status} for ${repo} (${event})`, res);
     const body = await res.json();
     let found = READ[event](body, repo, ticket);
     // Follow the next page while the oldest item read is still newer than the last read's newest item (never before `since`),
@@ -103,7 +106,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
         break;
       }
       const more1 = await get(more);
-      if (!more1.ok) throw new Error(`GitHub answered ${more1.status} for ${repo} (${event}) page ${pages + 1}`);
+      if (!more1.ok) throw bad(`GitHub answered ${more1.status} for ${repo} (${event}) page ${pages + 1}`, more1);
       page = await more1.json(); pages++; more = nextOf(more1);
       found = found.concat(READ[event](page, repo, ticket));
     }
@@ -116,7 +119,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
       let url = kept.resume, n = 0;
       while (url && n < MAX_PAGES) {
         const older = await get(url);
-        if (!older.ok) throw new Error(`GitHub answered ${older.status} for ${repo} (${event}) catch-up page`);
+        if (!older.ok) throw bad(`GitHub answered ${older.status} for ${repo} (${event}) catch-up page`, older);
         const part = await older.json(); n++; url = nextOf(older);
         found = found.concat(READ[event](part, repo, ticket));
         reached = Math.min(reached ?? Infinity, low1(ITEMS(event, part)));
@@ -150,9 +153,12 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
       beat++;
       if (now() < until || (low && beat % SLOW_EVERY)) return 0;
       let added = 0, failed = null;
-      for (const [id, since] of [...watched(db), ...mains()]) {
+      const lists = [...watched(db), ...mains()], settings = repos();
+      pruneRefused(db, 'github-poll', lists.map(([id]) => id));
+      for (const [id, since] of lists) {
         if (now() < until) break;
-        try { added += await list(id, since); } catch (e) { failed ??= e; }
+        // A refused list is read once, then skipped while the settings, the engine start and the sign-in stay the same (src/engine-alarm.mjs).
+        try { const n = await guarded(db, { name: 'github-poll', target: id, settings, lender: !!lend, named: true }, o => list(id, since, o)); if (n !== SKIPPED) added += n; } catch (e) { failed ??= e; }
       }
       if (failed) throw failed;
       return added;
