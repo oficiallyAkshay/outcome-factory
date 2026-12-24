@@ -2588,7 +2588,8 @@
     },
     "/api/runs/{id}/cancel": {
       "post": {
-        "summary": "Cancel a run. A running job is stopped and the run ends 'cancelled'; a waiting or interrupted run ends now. A repeat on a cancelling or cancelled run answers 200 with its state.",
+        "summary": "Cancel a run. A running job is stopped and the run ends 'cancelled'; a waiting or interrupted run ends now. With a body cause the run ends withdrawn under that cause and its ticket is ready again, with no stop. With none, a person's cancel stores the cause 'person' and its action as an entry. A repeat on a cancelling or cancelled run answers 200 with its state and keeps the first cause.",
+        "requestBody": { "required": false, "content": { "application/json": { "schema": { "type": "object", "properties": { "cause": { "type": "string", "enum": ["pause", "restart", "order", "heat"], "description": "Why the run is cancelled. A caller that is a build session must give one." } } } } } },
         "parameters": [
           {
             "name": "id",
@@ -2615,6 +2616,10 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "The cause is not pause, restart, order or heat, or a build session gave none.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           },
           "401": {
             "description": "Missing or wrong token.",
