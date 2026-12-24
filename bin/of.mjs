@@ -10,6 +10,7 @@ import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
 import { shapeReport, fixShape } from '../src/audit-shape.mjs';
 import { open } from '../src/db.mjs';
+import { writeLimiter } from '../src/pr-limit.mjs';
 import { sweepCodePictures } from '../src/pictures.mjs';
 import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos, canaryTarget, setCanary } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
@@ -275,7 +276,9 @@ const commands = {
     if (sub !== 'register') return commands.help();
     const cfg = loadConfig(o.config);
     const { adapters } = await buildEngine(cfg);
-    const made = await register(cfg, { tracker: adapters.tracker });
+    const db = open(cfg.db);
+    let made;
+    try { made = await register(cfg, { tracker: adapters.tracker, limiter: writeLimiter(db) }); } finally { db.close(); }
     console.log(`webhooks made for ${made.join(', ') || 'nothing (no Linear tracker, no GitHub repository)'}; restart the engine to use them`);
   },
   // The Claude Code connection: where the CLI is and whether it is signed in, on any setup. --json is what the Mac app reads.
@@ -793,7 +796,11 @@ const commands = {
   async 'open-stream'([name]) {
     if (!name) return console.log('usage: open-stream <repository name> [--stream <id>] [--github <owner[/name]>] [--dir <folder>] [--slots <n>] [--public]');
     const cfg = loadConfig(o.config), t = cfg.adapters.tracker, tracker = t?.kind === 'linear' ? linear({ ...t }) : null; // only Linear has labels the engine can make
-    const r = await openStream({ name, stream: o.stream, github: o.github, dir: o.dir, config: o.config, tracker, slots: o.slots ? Number(o.slots) : 1, isPublic: !!o.public });
+    const db = open(cfg.db);
+    let r;
+    try {
+      r = await openStream({ name, stream: o.stream, github: o.github, dir: o.dir, config: o.config, tracker, slots: o.slots ? Number(o.slots) : 1, isPublic: !!o.public, limiter: writeLimiter(db) });
+    } finally { db.close(); }
     console.log(openStreamText(r));
     if (!r.ok) process.exitCode = 1;
   },

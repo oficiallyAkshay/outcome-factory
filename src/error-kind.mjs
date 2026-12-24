@@ -71,8 +71,10 @@ const PR_LIMIT_TEXT = /was submitted too quickly|temporarily blocked from conten
 export const isPrLimit = e => PR_LIMIT_TEXT.test(msg(e));
 // The engine's own pace of new pull requests (src/pr-limit.mjs): a turn to wait for, no fault and no limit. It holds that step alone.
 export const PR_PACE_WORDS = 'New pull requests go out one at a time, so GitHub does not refuse them';
-export const isPrPace = e => msg(e).startsWith(PR_PACE_WORDS);
-const GITHUB_LIMIT_TEXT = /API rate limit|secondary rate limit|was submitted too quickly|temporarily blocked from content creation|GitHub takes no new pull requests/i;
+// The same for any other write (a merge, a status, an issue): the caps of the limiter hold it, never the queue of new pull requests.
+export const WRITE_PACE_WORDS = 'GitHub writes go out at the engine pace, so GitHub does not refuse them';
+export const isPrPace = e => msg(e).startsWith(PR_PACE_WORDS) || msg(e).startsWith(WRITE_PACE_WORDS);
+const GITHUB_LIMIT_TEXT = /API rate limit|secondary rate limit|was submitted too quickly|temporarily blocked from content creation|GitHub takes no (?:new pull requests|more writes)/i;
 export const isGithubLimit = e => !e?.claudeAuth && !e?.claudeCredit && GITHUB_LIMIT_TEXT.test(msg(e));
 
 export const isRateFault = e => RATE_TEXT.test(msg(e)) || LIMIT_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
