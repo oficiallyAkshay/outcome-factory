@@ -135,8 +135,8 @@ export const countingFrom = (db, outcome, l) => num(db.kv(BORN + lid(outcome, l)
 // Whether GitHub event `ev` is the one line `l`'s proof waits for. A release has no ticket, so it is matched by repository; a
 // pull request proof by its repository and number; a CI check proof by repository, workflow and branch; else by the outcome's tickets.
 function fromRepo(db, outcome, ids, l, ev) {
-  const p = ev.payload ?? {}, source = l.proof?.source ?? {}, names = repoNames(db);
-  const repo = () => proofRepos(db, outcome, l).some(r => sameRepo(names, r, p.repo));
+  const p = ev.payload ?? {}, source = l.proof?.source ?? {};
+  const repo = () => { const names = repoNames(db); return proofRepos(db, outcome, l).some(r => sameRepo(names, r, p.repo)); };
   const born = countingFrom(db, outcome, l);
   if (p.at != null && born != null && p.at < born - SKEW) return false; // it happened before the proof was first watched
   if (ev.type === 'release.published') return repo();
@@ -255,7 +255,7 @@ export function listReads(db, tickets, lines) {
       return (events ??= db.eventsOf(proofIds(), floor())).filter(e => e.at > since && want.has(e.ticket));
     },
     // Grouped by ticket once: a proof line asks for each ticket under it, and each ask went through every ended run.
-    runsOf: id => (runs ??= Map.groupBy(db.runsEndedSince(Number.isFinite(floor()) ? floor() : -1), r => r.ticket)).get(id) ?? [],
+    runsOf: id => (runs ??= Map.groupBy(db.endedRunMarks(Number.isFinite(floor()) ? floor() : -1), r => r.ticket)).get(id) ?? [],
   };
 }
 
