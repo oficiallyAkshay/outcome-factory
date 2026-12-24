@@ -1288,8 +1288,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         const sent = Buffer.from(String(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : '')));
         const want = Buffer.from(`Bearer ${token}`);
         // A job's own token (src/api.mjs, jobToken) opens only the two limiter routes: a job's gh write asks for a turn there.
-        const jobWant = Buffer.from(`Bearer ${token ? jobToken(token) : ''}`);
-        const job = req.method === 'POST' && /^\/api\/limiter\/(turn|settle)$/.test(p) && sent.length === jobWant.length && timingSafeEqual(sent, jobWant);
+        const job = token && req.method === 'POST' && /^\/api\/limiter\/(turn|settle)$/.test(p) && (jobWant => sent.length === jobWant.length && timingSafeEqual(sent, jobWant))(Buffer.from(`Bearer ${jobToken(token)}`));
         if (token && !job && !(blob || picture || (req.method === 'GET' && p === '/api/version')) && !(sent.length === want.length && timingSafeEqual(sent, want))) return fail(res, httpError(401, 'token missing or wrong'));
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
         const guard = guards.get(`${hit.r.method} ${hit.r.path}`);
