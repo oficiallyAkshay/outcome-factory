@@ -13,6 +13,9 @@ export const TYPES = {
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif', '.ico': 'image/x-icon',
   '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8', '.vtt': 'text/vtt',
 };
+// The no-token address a question's page opens at: its own host name, which reaches only that page and plays its videos. Never stored:
+// the engine's port can change. `port` is the engine's port, or empty.
+export const pageUrl = (page, port = '') => `http://${page.id}.page.localhost${port ? `:${port}` : ''}/${page.entry.split('/').map(encodeURIComponent).join('/')}`;
 export const typeOfPage = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
 
 const REMOTE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;
