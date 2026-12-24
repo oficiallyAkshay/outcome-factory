@@ -224,7 +224,7 @@ const json = (db, key, or) => { try { return JSON.parse(db.kv(key) ?? 'null') ??
 function startFailed(db, reason) {
   const n = json(db, FAILS, { n: 0 }).n + 1, wait = n >= 3 ? Math.min(15, 2 ** (n - 3)) * MIN : 0;
   db.kv(FAILS, JSON.stringify({ n, reason, nextAt: db.now() + wait }));
-  if (n >= 3 && !db.alarms().some(a => a.key === FAILING)) db.alarm({ key: FAILING, text: `${n} Railway cells in a row failed to start: ${reason}. The next start waits ${wait / MIN} minutes, and each failure after this one doubles the wait, up to 15 minutes; it clears when a cell is up.` });
+  if (n >= 3 && !db.alarms().some(a => a.key === FAILING)) db.alarm({ key: FAILING, text: `${n} Railway cells in a row failed to start: ${reason}. The next start waits ${wait / MIN} minutes, and each failure after this one doubles the wait, up to 15 minutes; it clears when a cell is up.`, until: db.now() + wait, cause: 'start-failed' });
 }
 const startedUp = db => {
   db.kvDelete(FAILS);

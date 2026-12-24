@@ -46,7 +46,8 @@ for each part ([file](reference/file.md)).
   that already does the work. An outcome with a line no ticket serves starts nothing: the engine never writes an outcome's
   first tickets, and a ticket the engine files itself never counts toward a line.
 - **Its work stream.** The tickets' repositories pick the work stream: the one whose repositories hold them all. `stream`
-  in the outcome picks one by its id instead.
+  in the outcome picks one by its id instead. A work stream that is off is refused before anything is written, and the fault names the
+  live work streams; `"allowOff": true` in the plan (`outcome-factory file --allow-off`) files there on purpose.
 - **Its team.** A new outcome with no parent, and all its tickets, go in the tracker team that holds most of its work
   stream's outcomes. A work stream with no outcome yet uses the first team of the tracker settings. A plan with `into` or
   `outcome.parent` keeps that ticket's team. The labels the check reads are that team's, and the receipt names the team.
@@ -57,7 +58,9 @@ for each part ([file](reference/file.md)).
   new outcome waits on it) or `waits` (it waits on the new outcome). Every open outcome the plan names no fate for is kept (no
   link), and the receipt lists each one as `keep (by default: the plan names no fate)`: read that list for an outcome the plan
   should wait on or fold in. The door writes one `keep` row for each of them, named or kept by default, under an
-  `Other outcomes` heading in the outcome's text, so the filed outcome has a fate for each at once. The check reads a row
+  `Other outcomes` heading in the outcome's text, so the filed outcome has a fate for each at once. The filing check asks a fate only
+  for the outcomes that were open when this one was filed, so an outcome filed later never fails an earlier one. The draft check
+  (`--draft`) reads fates by the same rule, so `draft: ok` leaves no fate fault. The check reads a row
   whose id the tracker turned into a link the same as a bare id.
 - **Where it goes.** `into` names an open outcome (not a question, a work ticket, or a closed, cancelled or failed outcome).
   `outcome.parent` names an open ticket. A blocker is an open ticket, or one that failed and still holds. Each rule is checked
