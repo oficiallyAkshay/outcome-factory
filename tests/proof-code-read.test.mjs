@@ -154,6 +154,12 @@ test('a command source that names outcome-factory runs this engine, not an older
   } finally { process.env.PATH = was; }
 });
 
+test('a command that prints a report names its first line in the reason', async () => {
+  const { selectValue } = await import('../src/proof-select.mjs');
+  assert.throws(() => selectValue('number', 'usage: stops --repeats\nmore'), /anything but one number: "usage: stops --repeats" and more lines/);
+  assert.throws(() => selectValue('number', ''), /anything but one number: nothing/);
+});
+
 test('a shim the system swept from its folder is written again, so the older copy on the PATH never answers', async () => {
   const { ownCommandDir } = await import('../src/proof-code-read.mjs');
   const { existsSync, rmSync } = await import('node:fs');

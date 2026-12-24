@@ -13,11 +13,14 @@ const pathOf = (json, path) => path.split('.').filter(Boolean).reduce((v, k) => 
 const toNumber = v => (typeof v === 'boolean' ? Number(v) : typeof v === 'number' && Number.isFinite(v) ? v
   : typeof v === 'string' && /^-?\d+(?:\.\d+)?%?$/.test(v.trim()) ? Number(v.trim().replace('%', '')) : null);
 
+// What a command printed, for the reason: its first line (cut), or that it printed nothing.
+const shown = body => { const first = body.split('\n').map(l => l.trim()).find(Boolean); return first ? `"${first.slice(0, 80)}"${body.trim().includes('\n') ? ' and more lines' : ''}` : 'nothing'; };
+
 // The number a selector gives from a source's text; throws with the reason when the text does not hold it.
 export function selectValue(select, text) {
   const [, kind, arg = ''] = /^(number|field|count|match)(?::([\s\S]*))?$/.exec(select ?? '') ?? [];
   const body = String(text ?? '');
-  if (kind === 'number') { const n = toNumber(body.trim()); if (n === null) throw new Error('the command printed anything but one number'); return n; }
+  if (kind === 'number') { const n = toNumber(body.trim()); if (n === null) throw new Error(`the command printed anything but one number: ${shown(body)}`); return n; }
   if (kind === 'match') { const re = new RegExp(arg); return body.split('\n').filter(l => re.test(l)).length; }
   let json;
   try { json = JSON.parse(body); } catch { throw new Error(`the source did not give JSON, so ${select} cannot be read`); }
