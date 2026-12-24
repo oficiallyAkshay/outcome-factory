@@ -1,10 +1,11 @@
 // After a merge the engine writes Done itself and records the write, also when the tracker already reads the ticket as Done
-// (its own link to the pull request closed it). A failed write raises an alarm. The live canary fails when the engine never writes Done.
+// (its own link to the pull request closed it). A failed write raises an alarm. A CI test runs the whole path on recorded answers.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { pushStages } from '../adapters/tracker/core.mjs';
-import { runLiveCanary } from '../src/proof-canary.mjs';
+import { recordPull, ticketOfPull } from '../src/pull-record.mjs';
+import { githubHook } from '../adapters/github.mjs';
 
 const OUT = { ready: 'Todo', running: 'In Progress', done: 'Done', stopped: 'Canceled' };
 const setup = (readNow, moveTo) => {
@@ -36,30 +37,27 @@ test('a Done write that keeps failing raises one alarm for its ticket', async ()
   assert.ok(db.alarmed('done-write:T-1').count > 0, 'the alarm is raised');
 });
 
-const live = ({ doneAt }) => {
-  let t = 1_000_000;
-  const lines = new Map();
-  const github = { ready: async () => 'main', mergedAt: async () => t, release: async () => ({ published_at: new Date(t).toISOString() }) };
-  const api = async (method, path) => {
-    if (path === '/api/lanes') return { lanes: [{ id: 'OF-System', mode: 'live' }] };
-    if (path === '/api/goals') return { id: 'OF-1' };
-    if (path === '/api/filing') { for (let n = 1; n <= 8; n++) lines.set(n, [{ value: 1, made: t, got: t + 1 }]); return { receipt: { rows: [{ row: 'ticket', id: 'OF-2' }] } }; }
-    if (path.endsWith('/proof') && method === 'GET') return { checkIns: lines.get(Number(path.split('/')[5])) ?? [] };
-    if (path === '/api/tickets/OF-2') return { runs: [{ state: 'done', ended: t }], ...(doneAt != null && { stage: 'done', entries: [{ kind: 'status', at: t + doneAt, body: { status: 'Done' } }] }) };
-    if (path.startsWith('/api/runs')) return [{ state: 'running', lane: 'OF-System', ticket: 'OF-9' }];
-    return {};
-  };
-  return runLiveCanary('o/c', { api, repoName: 'c', github, every: 1, now: () => (t += 1), sleep: async () => {} });
+// The whole path on recorded answers, no network and no AI: a pull request that names no ticket anywhere (its branch, title and
+// body hold no id), a merge event, then Done written in the tracker for the ticket the engine recorded when it opened the pull request.
+const REPO = 'acme/app';
+const nameless = { action: 'closed', repository: { full_name: REPO }, pull_request: { number: 7, merged: true, merged_at: '2026-12-24T10:00:00Z', merge_commit_sha: 'abc', title: 'Work', body: 'Built by Outcome Factory.', head: { ref: 'of/zz9' }, html_url: 'https://github.com/acme/app/pull/7' } };
+const mergeThenDone = ({ recorded }) => {
+  const { db, calls, push } = setup({ intent: 'open' });
+  if (recorded) recordPull(db, { ticket: 'T-1', repo: REPO, branch: 'of/zz9', number: 7 });
+  const event = githubHook({ ticketFor: ticketOfPull(db, 'of/') }).event(nameless, { headers: { 'x-github-event': 'pull_request' } });
+  return { db, calls, push, event };
 };
-const NAME = 'ticket Done written by the engine after the merge';
 
-test('the live canary passes when the engine wrote Done within 5 minutes of the merge', async () => {
-  const r = (await live({ doneAt: 20_000 })).find(x => x.name === NAME);
-  assert.ok(r.ok, JSON.stringify(r));
+test('a merge of a pull request that names no ticket anywhere ends with Done written for the right ticket', async () => {
+  const { db, calls, push, event } = mergeThenDone({ recorded: true });
+  assert.equal(event.type, 'pr.merged');
+  assert.equal(event.ticket, 'T-1', 'the lookup from the pull request to its ticket');
+  await push();
+  assert.deepEqual(calls, ['Done']);
+  assert.deepEqual(db.entries(event.ticket, 'status').map(e => e.body.status), ['Done']);
 });
 
-test('the live canary fails when the lookup is broken and the engine never writes Done', async () => {
-  const r = (await live({ doneAt: null })).find(x => x.name === NAME);
-  assert.equal(r.ok, false);
-  assert.equal(r.readings, 0);
+test('the path fails when the lookup from a pull request to its ticket breaks', () => {
+  const { event } = mergeThenDone({ recorded: false });
+  assert.notEqual(event.ticket, 'T-1', 'with no record the lookup lands on the wrong ticket, so T-1 would never get its Done');
 });
