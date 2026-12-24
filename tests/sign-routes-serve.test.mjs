@@ -40,7 +40,9 @@ test('the serving engine answers the sign, blockers and lanes routes, and a sign
   const engine = spawn(process.execPath, ['--no-warnings', bin, 'serve'], { cwd: work, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
   for (const s of [engine.stdout, engine.stderr]) s.on('data', d => { out += d; });
-  t.after(() => { engine.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); });
+  // 'close' comes once its output pipes are shut too: a pipe still open would count as a leak of the shared test process.
+  const closed = new Promise(ok => engine.once('close', ok));
+  t.after(async () => { engine.kill('SIGKILL'); await closed; rmSync(dir, { recursive: true, force: true }); });
   const claim = await until(() => readClaim(home));
   assert.ok(claim, `the engine claims its port:\n${out}`);
   const call = (method, path, b) => fetch(`http://127.0.0.1:${claim.port}${path}`, { method, headers: { authorization: 'Bearer t', 'content-type': 'application/json' }, ...(b && { body: JSON.stringify(b) }) });
