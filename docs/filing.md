@@ -216,6 +216,19 @@ outcome), on that ticket's own line, in the repository of `filing.alarms.repo`. 
 outcome waits on another. Each outcome files its own fix, so two outcomes with the same fault file two tickets; inside one outcome an
 open fix is reused. The outcome `filing.alarms.under` holds a fix only for a ticket under no open outcome; with none configured, the engine files no such fix and asks.
 
+An alarm that keeps coming back is one more kind (`alarm` in the fix index), one ticket for each cause, whatever the tickets and
+repositories it was raised on. The cause is the alarm family plus what failed, with no ticket, pull request, run, count or time in
+it, and the ticket is called `Fix the recurring alarm <cause>`. It is filed under the nearest open outcome of the alarm's ticket, else
+under `filing.alarms.under`, on that ticket's line, else the outcome's first unmet line, in the repository of `filing.alarms.repo`.
+One pass in each tick files it when a cause of class `fix` holds 3 raises in its open episodes together, recovered 3 times in 24 hours
+together, or has a row that stood for 1 hour. A `wait` alarm acts only on the 3 recoveries; an `owner` alarm never files a ticket. When an
+open ticket of the outcome already covers the cause, the alarm names it and nothing is filed. An alarm raised on that fix ticket joins
+its cause and files nothing. Nothing more is filed until the cause changes or the ticket ends: a canceled ticket keeps its cause quiet; after a
+done ticket, counting starts again at the next engine start, and a cause raised again gets one new ticket that names the finished one.
+The ticket that raised the alarm does not wait on the fix. With no tracker or no open outcome the alarm becomes an `owner` alarm that
+says so; a refused filing is held and tried again after a growing wait. `outcome-factory alarms check unacted` counts what the pass left
+(docs/reference/alarms.md).
+
 That outcome holds small fixes and never takes an outcome link. When a wait the engine writes would cross two outcomes and one end
 sits under it, the ticket under it moves to the other end's outcome: its parent, its Done-when line and the line key in its title
 change, the open tickets beside it that it is linked to move with it, a note on each says so, and the wait is a ticket link there. The blockers route and the filing door's `blocks` and

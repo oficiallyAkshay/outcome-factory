@@ -38,6 +38,7 @@ import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.
 import { LOOK, lookMs, lookUntil, lookCame, LOOK_BACK, BACKGROUND_MAX_MS } from './look-again.mjs';
 import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs';
 import { walkEndChecks, mergeTargets, branchMoved, noteProof } from './end-checks.mjs';
+import { parkHere } from './status-write.mjs';
 
 export { mergeTargets };
 
@@ -119,6 +120,8 @@ export function bundleOf(runbooks, job) {
 
 // A call that never settles must not hold its lane slot for ever (the heartbeat keeps its claim alive): past `limit` ms
 // it fails with an error of `kind` (transient: the step waits and tries again). No limit (0 or none) leaves the call as it is.
+// A step's time limit cuts the run's work: one `stopped` entry (db.cutRun). Never throws: it runs in a timer.
+const cutByLimit = (db, run) => { try { db.cutRun(run, 'step-limit'); } catch { /* the entry is a count, never a reason to fail */ } };
 export async function withDeadline(call, limit, what, onLate, kind = 'transient') {
   if (!(limit > 0)) return call();
   limit = Math.min(limit, 2 ** 31 - 1); // a larger timer delay fires after 1 ms
@@ -287,7 +290,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // fails after its own `timeout` or the policy's step timeout. A step with a command has its own kill at
           // that time, so this runs a little later.
           const limit = step.timeout ? step.timeout * 1000 : policy.stepTimeout;
-          out = await withDeadline(() => fn(ctx), limit > 0 ? limit + (step.command ? Math.min(limit, 10_000) : 0) : 0, `step ${step.id}`, undefined, 'fatal');
+          out = await withDeadline(() => fn(ctx), limit > 0 ? limit + (step.command ? Math.min(limit, 10_000) : 0) : 0, `step ${step.id}`, () => cutByLimit(db, run), 'fatal');
         } else if (step.kind === 'agent') {
           if (!adapters.agent) throw new Error('no agent adapter');
           // Ticket text that changed since the run's last agent step is read again: this step gets the new text and a
@@ -321,7 +324,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const baseAt = await Promise.resolve(hub?.baseHead?.()).catch(() => null);
           let threw = null;
           since = db.entrySeq();
-          try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket: live, run, outputs, instructions, resume, follows, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) + farGrace : 0, `agent step ${step.id}`, () => stop.abort()); }
+          try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket: live, run, outputs, instructions, resume, follows, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) + farGrace : 0, `agent step ${step.id}`, () => { cutByLimit(db, run); stop.abort(); }); }
           catch (err) { threw = err; }
           const baseNow = baseAt ? await Promise.resolve(hub.baseHead()).catch(() => baseAt) : baseAt;
           const own = baseNow !== baseAt && hub?.directPaths?.length ? await Promise.resolve(dirOf().then(d => d && hub.ownCommits?.(d, baseAt))).catch(() => []) ?? [] : [];
@@ -847,7 +850,7 @@ function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const faults = (was.faults ?? was.tries ?? 0) + (e?.lacks ? 0 : 1), tries = (was.tries ?? 0) + (charged(e) ? 1 : 0);
   const retryAt = e?.retryAt ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
   if (e?.browserDown) fault(db, 'browser', e); // the signed-in browser did not start: an alarm and a retry, never a question to the owner
-  db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), ...(e?.remote && { remote: true }), ...(isTrackerLimit(e) && { tracker: true }), until: time(retryAt) });
+  db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), ...(e?.remote && { remote: true }), ...(isTrackerLimit(e) && { tracker: true }), ...(e?.mainRed && { mainRed: true }), ...(e?.notGreen && { notGreen: true }), until: time(retryAt) });
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
 }
 
@@ -1083,21 +1086,22 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
 
 // `cause` (one of heat, order, pause, restart) ends the run withdrawn under it, so the ticket is ready again with no stop. `person` marks a cancel
 // that a person made (the API, from a caller that is no build session): it stores `person` and the action as an entry. With neither, the
-// cancel stores no cause: it is never given a made-up one, and `outcome-factory stops --no-cause` counts it.
+// cancel stores no cause: it is never given a made-up one, and `outcome-factory stops --no-cause` counts it. A cancel by a person, or with
+// no cause, parks the ticket instead of stopping it: the run ends as withdrawn (keeping its own cause), the ticket's intent is held here, and
+// the controller then writes one comment and Backlog in the tracker (src/status-write.mjs parkInTracker).
 export function cancelRun(db, id, { cause = null, person = false } = {}) {
   const run = db.run(id);
   if (!run) throw httpError(404, 'no run');
   if (cause !== null && !CANCEL_CAUSES.includes(cause)) throw httpError(400, `cause must be one of ${CANCEL_CAUSES.join(', ')}`);
   // A repeat of a cancel (a lost response, a retry) is the same success: the run is already going or gone that way, and it keeps its first cause.
-  // A person's cancel is authoritative: a run the engine is withdrawing ends as a plain cancel (stopped), not as a
-  // withdrawal the planner restarts. The cause stored with the withdrawal stays.
-  if (run.state === 'cancelling' && run.end_reason === 'withdrawn' && !cause) db.moveRun(id, ['cancelling'], 'cancelling', { reason: null });
-  if (['cancelling', 'cancelled'].includes(run.state)) return { ok: true, state: run.state };
+  // A person's cancel is authoritative: a run the engine is withdrawing keeps its cause, and the ticket is parked, so the planner never restarts it.
+  if (['cancelling', 'cancelled'].includes(run.state)) { if (!cause) parkHere(db, run); return { ok: true, state: run.state }; }
   const to = run.state === 'running' ? 'cancelling' : ['waiting', 'interrupted'].includes(run.state) ? 'cancelled' : null;
   const by = cause ?? (person ? 'person' : undefined);
   if (to && db.tx(() => {
-    const moved = db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to, { ...(cause && { reason: 'withdrawn' }), ...(by && { by }) });
+    const moved = db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to, { reason: 'withdrawn', ...(by && { by }) });
     if (moved && by === 'person') db.addEntry({ ticket: run.ticket, kind: 'person', key: `person:${id}`, body: { text: 'A person cancelled the run.', run: id, source: 'api' } });
+    if (moved && !cause) parkHere(db, run);
     return moved;
   })) { db.wake(); return { ok: true, state: to }; }
   const now = db.run(id).state;
