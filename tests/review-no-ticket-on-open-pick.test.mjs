@@ -13,7 +13,7 @@ test('a review ticket that is blocked by an audit with an open pick question is 
   const { code } = builtins({ tracker });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
   db.upsertTicket({ id: 'AUD', source: 's', parent: 'G', job: 'build', intent: 'open' });
-  ask(db, 'AUD', { text: 'The audit found 1 thing. Pick the ones to fix.', multi: true, picks: [{ key: 'a', label: 'A', text: 'x' }], choices: ['A', 'None of these'], suggestion: 'A', evidence: ['e'] });
+  ask(db, 'AUD', { need: { kind: 'ticket' }, text: 'The audit found 1 thing. Pick the ones to fix.', multi: true, picks: [{ key: 'a', label: 'A', text: 'x' }], choices: ['A', 'None of these'], suggestion: 'A', evidence: ['e'] });
   const ctx = { db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review: { verdict: 'more', tickets: [
     { title: 'Fix and merge what the owner picks', blockedBy: ['AUD'] }, { title: 'Write the page' }, { title: 'Link it', blockedBy: ['#2'] }] } } };
   const out = await code['outcome.apply'](ctx);

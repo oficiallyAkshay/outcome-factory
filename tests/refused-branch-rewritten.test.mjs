@@ -155,6 +155,7 @@ test('a hit in the text of an earlier commit sends the step to a local cell, nev
 
 // The shape of the live question: a refused push for a commit author, asked from the other machine, with the engine's reset first.
 const ASK = {
+  need: { kind: 'ticket' },
   text: 'The push is refused for the author of an earlier commit. Who clears it?', class: 'other',
   body: 'The branch holds a commit whose author is refused. This machine may not force a push, so a clean commit cannot replace it.',
   suggestion: 'The engine resets the branch', evidence: 'the push was refused: commit 1a2b3c4 author',

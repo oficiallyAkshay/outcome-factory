@@ -12,7 +12,7 @@ import { ask, raise, answer, takeNote, repost } from '../src/questions.mjs';
 import { validate, SCHEMAS } from '../src/schema.mjs';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
-const Q = { suggestion: 'Blue', evidence: 'a test', text: 'Which colour?', choices: ['Blue', 'Green'] };
+const Q = { suggestion: 'Blue', evidence: 'a test', text: 'Which colour?', choices: ['Blue', 'Green'], need: { kind: 'ticket' } };
 
 function fakeLinear(issues) {
   const calls = [];

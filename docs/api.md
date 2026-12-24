@@ -230,6 +230,8 @@ reason (`guard` in `GET /api/stats`, which also names a run that waits out a fau
 cap, a waiting ticket names what its run waits for, and a running ticket that the other machine could not run says why it runs
 on this machine (`running now on this machine: <reason>`).
 
+A ticket whose run waits for a turn to open a pull request also carries `wait`, beside the words of `explain` (`GET /api/tickets/:id/why` gives it too, only while the ticket waits for a turn): `{ turn: true, service: "github", kind: "pr.new", since, until, ms, problem, cause }`. `since` and `until` are times in ms (when the wait began and when the next try is), `ms` is their difference. A wait over 30 minutes has `problem: true` and a `cause`: `queue` (the engine's own pace of new pull requests) or `refusal` (GitHub's limit); under that, `problem` is `false` and `cause` is `null`. A wait for a turn is a wait: it is never a fault, a stop or blocked work. `wait` is left out when the ticket waits for no turn.
+
 A proof is locked while a build ticket under its line is open (src/proof-typed.mjs `lockOf`, src/proof-look.mjs `lockOn`). Tickets are
 children of the line, never of the proof. A build ticket has a job other than `review`, `posthog-watch`, `report` and `filing`, and is
 not a gate; it is open until its stage is done or stopped, or its intent closed or cancelled. A locked proof is never due a check and
@@ -493,10 +495,25 @@ Each accepted write or delete sends a `layout` event on `GET /api/stream` that n
 A question entry's `body` is a typed record:
 
 ```
-{ "text": "Which logo?", "class": "brand", "suggestion": "Round", "evidence": ["the mark is round"],
+{ "text": "Which logo?", "class": "brand", "need": { "kind": "ticket" }, "suggestion": "Round", "evidence": ["the mark is round"],
   "choices": [{ "label": "Round" }, { "label": "Square", "description": "sharp corners" }],
   "attachments": [{ "hash": "<sha-256>", "name": "logo.png", "type": "image/png" }] }
 ```
+
+`need` says what must stay true for the answer to matter, and every question has one: the engine refuses a question with none. Its `kind` is one of:
+
+| kind | ids | the answer matters while |
+|---|---|---|
+| `step` | `step` (`<runbook>/<step>`) | the ticket is open and no run of it has passed, been sent back, redone or dropped that step since the ask. A run that was only withdrawn (order, pause, heat, a stop sign, age) leaves the need holding, and the next run of the step waits on the same question. A question a step failed or blocked on never takes `ticket`. |
+| `blocker` | `blocker` | the blocker is stopped (not cancelled) and still holds the ticket |
+| `parked` | `tickets` | any of the parked tickets it names is still parked |
+| `repository` | none | the ticket has no repo label and no child tickets |
+| `stream` | none | the outcome has no stream label and no repository |
+| `budget` | none | the Actions budget still holds a waiting pull request |
+| `billing` | `repo` | the ticket is open |
+| `ticket` | none | the ticket stays open: approvals, picks, the outbound screen and watcher findings |
+
+No flag is stored. `needEnded` computes from the steps, blockers and tickets as they are now whether a need is over. One pass, `settleUnneeded`, runs at start, after each read of events and in each unstick pass. It closes each open question whose need is over with the note `settled:<ticket>:<round>` and the reason, which goes to the tracker ticket as any note does. A question with joined tickets stays while any of them needs it. A pause or a restart changes no need, and a repeat of the pass writes nothing. The pass keeps the time it first ran and the time it last ran (`unneeded:first`, `unneeded:last`). An answer that arrives after the close is kept as a note. The outbound screen question keeps its own settle function and has need `ticket`. A question has no age limit. At the first start each open question without a need takes one from what holds it (the step of a run that names its round, or the marker of an unstick rule), else `ticket`.
 
 A question from the outbound screen also holds `screen`: the hash of the exact lines it stopped, with choices
 `Send them` (the lines go out as they are), `Take them out` (the agent deletes them from the change and sends it again)
@@ -655,7 +672,7 @@ Claim-to-done is `ended - started` of runs that ended `done`, newest first: the 
 }
 ```
 
-For each work stream (a paused one, `off`, shows what it would run on its own slots): `slots` and `used` (slots in use now); `run`, its stretches of work as `[from, to]` in hours from now with no answer from you; `waits`, each pause between two stretches with `after`, the work stream it waits for (`null` when the pause is its own order); `add`, the hours your answers add; and `holds`, the work stream of each question that holds some of its work, with the agent-hours it holds and the hours of `add` they cause. For the factory: `hours` without you, `add` (the hours your answers add), `queued` agent-hours of open work, `parked` (work of a paused work stream), `heldBy` (agent-hours held for good, by reason: `paused`, `stopped`, `not ready`, `owner step`, `ring` for a ring of tickets that wait on each other), and `pace`, the agent-hours added each hour against those done each hour over the last 24 hours (above 1, work arrives faster than it is finished). A finished ticket counts at the end of its last run, not at its `updated`, which also moves when it is edited later.
+For each work stream (a paused one, `off`, shows what it would run on its own slots): `slots` and `used` (slots in use now); `run`, its stretches of work as `[from, to]` in hours from now with no answer from you; `waits`, each pause between two stretches with `after`, the work stream it waits for (`null` when the pause is its own order); `add`, the hours your answers add; and `holds`, the work stream of each question that holds some of its work, with the agent-hours it holds and the hours of `add` they cause. For the factory: `hours` without you, `add` (the hours your answers add), `queued` agent-hours of open work, `parked` (work of a paused work stream), `heldBy` (agent-hours held for good, by reason: `paused`, `stopped`, `not ready`, `owner step`, `ring` for a ring of tickets that wait on each other), and `pace`, the agent-hours added each hour against those done each hour over the last 24 hours (above 1, work arrives faster than it is finished). A finished ticket counts at the end of its last run, not at its `updated`, which also moves when it is edited later. `turns` lists each ticket that waits for a turn to open a pull request: its `ticket` id and the fields of its `wait` (see the ticket's `explain` above).
 
 `rates` are measured on the last 7 days of finished work: a run counts as slot hours from its start to its end, cut at 2 hours, so a run that only waited is not work. The usage units per agent-hour stay at the fixed 0.57 (`measured.units` is `false`): the engine keeps no history of the units a run used. A job with fewer than 5 finished tickets in the window keeps its fixed rate (`measured` says which). `units` and `credit` are `null` when `GET /api/meters` has no such source. `units.points` and `credit.points` are `[hour, left]` every 6 and 24 hours. `credit.expires` lists each grant that expires with money left; `told` is `true` when the source gave the day (`expiresAt` of the key), `false` when the engine counted it (a grant lasts 33 days).
 

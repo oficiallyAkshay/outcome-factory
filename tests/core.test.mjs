@@ -79,16 +79,16 @@ test('a runbook that occurs twice in one run runs both times: a step id is scope
 test('questions run over many rounds; a follow-up question keeps it open', async () => {
   const db = fresh();
   db.upsertTicket(T('a'));
-  ask(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Which name?', choices: ['x', 'y'] });
+  ask(db, 'a', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Which name?', choices: ['x', 'y'] });
   const interpret = async n => (n.text.endsWith('?') ? { kind: 'question', text: n.text } : { kind: 'answer', text: n.text });
   const r1 = await takeNote(db, 'a', { id: 'n1', text: 'what does x mean?' }, { interpret });
   assert.equal(r1.followUp, true);
   assert.equal(db.ticket('a').stage, 'waiting');
-  assert.equal(ask(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'x is short. Which name?' }), 1); // one open question at a time
+  assert.equal(ask(db, 'a', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'x is short. Which name?' }), 1); // one open question at a time
   const r2 = await takeNote(db, 'a', { id: 'n2', text: 'neither, use z' }, { interpret });
   assert.equal(r2.round, 1);
   assert.equal(db.ticket('a').stage, 'ready');
-  assert.equal(ask(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Ship it?' }), 2);
+  assert.equal(ask(db, 'a', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Ship it?' }), 2);
   const r3 = await takeNote(db, 'a', { id: 'n3', text: 'yes' }, { interpret });
   assert.equal(r3.round, 2);
 });
@@ -111,7 +111,7 @@ test('a job waiting on a question resumes after the answer', async () => {
   let went = 0;
   const c = createController(db, {
     lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks,
-    code: { ask: ({ ticket }) => ask(db, ticket.id, { suggestion: 'yes', evidence: 'a test', text: 'ok?' }), go: () => ++went },
+    code: { ask: ({ ticket }) => ask(db, ticket.id, { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'ok?' }), go: () => ++went },
     waits: { answered: ({ ticket }) => db.entries(ticket.id, 'answer').length > 0 },
   });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: T('a') });

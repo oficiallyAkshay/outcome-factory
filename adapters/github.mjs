@@ -173,6 +173,9 @@ function newest(rollup) {
   }
   return rollup.filter(c => !of(c) || (live.has(flow(c)) ? of(c) === live.get(flow(c)) : of(c) === top.get(key(c))));
 }
+// The runs that hold a cancelled job. A required check that failed beside them (the aggregate of a run a newer push cut off) is no verdict
+// on the branch, though the cancelled jobs are not required checks themselves: the run is named so it runs again (OSS-4707, pull request 876).
+const cancelledOf = rollup => (rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => runUrlOf(c.detailsUrl));
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: classifyError(e) }) : e);
 
 // A moved lease or remote is transient (the next try reads it again); a hook, a protected branch or no access is refused.
@@ -664,6 +667,18 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const p = await json('api', `repos/${slug}/pulls/${n}`);
       return typeof p?.merged === 'boolean' ? p.merged : null;
     },
+    // Whether the pushed branch holds a change main lacks, in the files of its earlier merged pull request and of every commit after
+    // that pull request's head. A compare that cannot be read is a transient fault: the step tries again and never ends as no change.
+    async pushedDiffers(branch, base, merged) {
+      const b = bare(base ?? baseName ?? 'HEAD', cfgRemote), opt = cwd ? { cwd } : undefined, at = `refs/remotes/${cfgRemote}/${branch}`;
+      try {
+        await fetchBase(b, cwd, cfgRemote);
+        await run('git', ['fetch', '--quiet', cfgRemote, `+refs/heads/${branch}:${at}`], opt);
+        const later = merged.headRefOid ? String(await run('git', ['diff', '--name-only', `${merged.headRefOid}...${at}`], opt)).split('\n').filter(Boolean) : [];
+        const files = [...new Set([...(merged.files ?? []).map(f => f.path), ...later])];
+        return await run('git', ['diff', '--quiet', `refs/remotes/${cfgRemote}/${b}`, at, '--', ...files], opt).then(() => false, e => { if (e?.code === 1) return true; throw e; });
+      } catch (e) { throw Object.assign(new Error(`the pushed branch ${branch} could not be compared with ${b}: ${String(e?.message ?? e).slice(0, 200)}`), { kind: 'transient' }); }
+    },
     async closePr(number, comment) { await put('pr.close', `close:${number}`, () => gh('pr', 'close', String(number), '--comment', comment)); },
     // turnTaken: the caller took the turn for the new pull request already (src/steps.mjs holds it before its note work).
     async openPr({ branch, title, body, base, turnTaken = false }) {
@@ -673,13 +688,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (open && body != null && open.body != null && open.body !== body) await put('pr.edit', `edit:${open.number}`, () => gh('pr', 'edit', String(open.number), '--body', body));
       if (open) return open.url;
       // A branch that was squash merged and then took main into itself still has commits main lacks, so GitHub never says
-      // "No commits between". When the files its merged pull request changed read the same on the branch as on the base, the work is on main.
-      const files = ((await json('pr', 'list', '--head', branch, '--state', 'merged', '--json', 'files', '--limit', '1'))?.[0]?.files ?? []).map(f => f.path);
-      if (files.length) {
-        const b = bare(base ?? baseName ?? 'HEAD', cfgRemote);
-        const same = await fetchBase(b, cwd, cfgRemote).then(() => run('git', ['diff', '--quiet', `refs/remotes/${cfgRemote}/${b}`, `refs/heads/${branch}`, '--', ...files], cwd ? { cwd } : undefined)).then(() => true, () => false);
-        if (same) return NO_CHANGE;
-      }
+      // "No commits between". When the files its merged pull request changed, and the files of every later commit, read the same on
+      // the pushed branch as on the base, the work is on main. The pushed branch is fetched and compared, never the local ref: a run
+      // on another machine pushes from there, and the local ref can be the old state of an earlier pull request.
+      const merged = (await json('pr', 'list', '--head', branch, '--state', 'merged', '--json', 'files,headRefOid', '--limit', '1'))?.[0];
+      if (merged?.files?.length && !(await this.pushedDiffers(branch, base, merged))) return NO_CHANGE;
       // A branch with no commits past the base: the work is already on main. Not a failure; there is nothing to merge.
       let out;
       try { out = await put('pr.new', `new:${branch}`, () => gh('pr', 'create', '--head', branch, '--title', title, '--body', body, ...((base ?? baseName) ? ['--base', base ?? baseName] : [])), { taken: turnTaken }); }
@@ -687,7 +700,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         if (!/No commits between/i.test(String(e.message ?? e))) throw e;
         // A pull request for the branch that merged while the run was between steps (a CI fix pushed, then auto-merge fired
         // and deleted the branch): main holds the work, and the run ends done.
-        if ((await json('pr', 'list', '--head', branch, '--state', 'merged', '--json', 'number', '--limit', '1'))?.length) return NO_CHANGE;
+        const prior = (await json('pr', 'list', '--head', branch, '--state', 'merged', '--json', 'number,files,headRefOid', '--limit', '1'))?.[0];
+        if (prior && !(await this.pushedDiffers(branch, base, prior))) return NO_CHANGE;
         // Only a branch that reached this repository and holds nothing new is "no change". A branch missing here
         // means the push went to another repository (origin's push URL differs), and its work would be lost.
         const there = repo ? (await run('git', ['ls-remote', `https://github.com/${repo}.git`, `refs/heads/${branch}`], cwd ? { cwd } : undefined)).trim() : 'unknown';
@@ -703,7 +717,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const rollup = await gated(p.statusCheckRollup, p.baseRefName);
       const { failing, pending } = summarizeChecks(rollup);
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND',
-        checks: { failing, pending, cancelled: [...new Set((rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => runUrlOf(c.detailsUrl)))] }, branch: p.headRefName, head: p.headRefOid,
+        checks: { failing, pending, cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid,
         // Whether the host still holds an armed merge, and how many files differ from the base: undefined when the host did not say.
         ...('autoMergeRequest' in p && { armed: !!p.autoMergeRequest }), ...(Number.isInteger(p.changedFiles) && { changed: p.changedFiles }) };
     },
