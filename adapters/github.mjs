@@ -253,6 +253,8 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     return gh(...args);
   };
   const json = async (...a) => JSON.parse((await gh(...a)) || 'null');
+  // An extra read of a merge that the login's spent REST budget refuses gives nothing: the merge goes by the checks it already holds.
+  const spentAsNone = async read => { try { return await read(); } catch (e) { if (e?.rateLimited) return null; throw e; } };
   // A pull request as `gh pr view --json` shows it, read over REST: the lent token reads it, and the login's GraphQL budget is
   // left alone. Only the fields asked for are returned. The merge commit is the pull request's own once it is merged.
   const restPr = async (number, fields = '') => {
@@ -358,7 +360,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
   const firstSeen = new Map();
   // The workflow runs of a head, newest of each workflow file: null when they cannot be read (then only the checks speak).
   const runsOf = async sha => {
-    const list = (await json('api', `${api}/actions/runs?head_sha=${sha}&per_page=100`))?.workflow_runs;
+    const list = (await spentAsNone(() => json('api', `${api}/actions/runs?head_sha=${sha}&per_page=100`)))?.workflow_runs;
     if (!Array.isArray(list)) return null;
     const by = new Map();
     for (const r of list) { const k = String(r.path ?? r.name).replace(/@.*$/, ''); if (!(by.get(k)?.id > r.id)) by.set(k, r); }
@@ -868,7 +870,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (p?.baseRefName && !repair) {
         if (!names.length) {
           const last = new Map();
-          for (const r of (await json('api', `${api}/commits/${p.baseRefName}/check-runs?per_page=100`))?.check_runs ?? []) if (r?.name && /test/i.test(r.name) && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
+          for (const r of (await spentAsNone(() => json('api', `${api}/commits/${p.baseRefName}/check-runs?per_page=100`)))?.check_runs ?? []) if (r?.name && /test/i.test(r.name) && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
           for (const [name, r] of last) if (String(r.status).toLowerCase() === 'completed' && !PASSED_RUN.has(String(r.conclusion).toLowerCase()) && String(r.conclusion).toLowerCase() !== 'cancelled')
             refuse(`${name} is red on ${p.baseRefName}`, { kind: 'transient', mainRed: true });
         } else {
