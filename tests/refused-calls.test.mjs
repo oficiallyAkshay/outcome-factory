@@ -151,14 +151,16 @@ test('POST /api/alarms/:key/retry makes the next pass call once, and GET /api/st
   } finally { api.close(); }
 });
 
-test('alarms check runner adds 1 while a refused runner-watch alarm stands, and a skipped repository adds no more', async () => {
-  const { runnerAlarmCount } = await import('../src/runner-fallback.mjs');
-  const db = open(':memory:'), c = calls();
-  assert.equal(runnerAlarmCount(db), 0);
+test('alarms check runner adds 1 while a refused runner-watch alarm stands, however many repositories it holds', async () => {
+  const { unreadRunnerCount, READ_KEY } = await import('../src/runner-fallback.mjs');
+  const db = open(':memory:'), c = calls(), now = Date.now();
+  const repos = { a: { github: 'o/a' }, b: { github: 'o/b' } };
+  db.kv(READ_KEY + 'o/a', String(now)); db.kv(READ_KEY + 'o/b', String(now));
+  assert.equal(unreadRunnerCount(db, repos, now), 0);
   for (const t of ['o/a', 'o/b']) await guarded(db, { name: 'runner-watch', target: t, settings: 1, ...quiet }, c.refused);
-  assert.equal(runnerAlarmCount(db), 1);
-  db.alarm({ key: 'ci-runner:o/a', text: 'moved' });
-  assert.equal(runnerAlarmCount(db), 2);
+  assert.equal(unreadRunnerCount(db, repos, now), 1);
+  db.kvDelete(READ_KEY + 'o/a'); // the skipped repository stamps no read: it counts as unread, and the refusal adds 1
+  assert.equal(unreadRunnerCount(db, repos, now), 2);
   forget(db, 'runner-watch', 'o/a'); db.clearAlarm(refusedKey('runner-watch', 'o/a')); db.clearAlarm(refusedKey('runner-watch', 'o/b'));
-  assert.equal(runnerAlarmCount(db), 1);
+  assert.equal(unreadRunnerCount(db, repos, now), 1);
 });

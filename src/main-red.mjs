@@ -1,10 +1,11 @@
 // A red main repairs itself (owner, 2026-12-23). The events the engine already gets for a finished check are the only read: an event of
-// a run on the base branch of a repository with a required check asks the host for that check at the branch's tip (nothing polls).
+// a run on the base branch of a repository with a required check asks the host for the newest finished result of the required checks
+// (the newest commit with a finished, not cancelled run, at most 20 back), though newer commits are still waiting (nothing polls).
 //  - Failed: the failed jobs run again once. Passed on that rerun: the test is recorded as flaky with the link to the run; a test flaky
 //    FLAKY.count times in FLAKY.days days files the repair ticket, as does a rerun that fails again.
 //  - One open repair ticket (Urgent, the role main-repair) for a repository at a time: a new failure is added to it. It holds the failed
-//    tests, the last lines of the log, the last commit that passed and each merge since, with its ticket. When main passes before its
-//    build starts, the ticket closes itself.
+//    tests, the last lines of the log, the last commit that passed and each merge since, with its ticket. When a newer commit passes before
+//    its build starts, the ticket closes itself; when a rerun of the failed commit passes it closes too, unless its build has an open pull request.
 //  - The required checks are the repository's `requiredCheck` setting, else the ones GitHub names for the base branch (a day's answer, the
 //    hub's requiredChecks). Main is red when any failed and passes when all passed. A repository with none is named once in the status
 //    (offRepos): the hold and the repair are off for it.
@@ -51,19 +52,39 @@ const load = (db, slug) => {
 };
 const save = (db, slug, s) => db.kv(keyOf(slug), JSON.stringify(s));
 
+// Closes a repair ticket that has nothing left to do, with `why` as its comment. A started build keeps it when `builtStays`; else only
+// a build with an open pull request keeps it (that pull request merges as any other).
+async function closeRepair(ctx, s, res, why, { builtStays }) {
+  const { db, hub } = ctx, t = s.ticket && db.ticket(s.ticket);
+  if (!t || ended(t)) return;
+  const runs = db.runsOf(t.id);
+  if (runs.length) {
+    if (builtStays) return;
+    const open = new Set(((await hub.openPrs?.(ctx.prefix ?? 'of/').catch(() => null)) ?? []).map(x => Number(x?.number ?? x)));
+    if (runs.some(r => { const n = db.pr(r.id); return n && (hub.openPrs ? open.has(Number(n)) : true); })) return;
+  }
+  try { await ctx.tracker?.comment?.(t.id, why, `mainred:close:${t.id}:${res.sha}`); } catch {}
+  try { await ctx.tracker?.moveTo?.(t.id, 'Canceled'); } catch {}
+  db.upsertTicket({ id: t.id, source: t.source, intent: 'cancelled' });
+}
+
 // ctx: { db, hub, tracker, repoKey, into: cfg.filing.alarms, prefix, disarm(slug), now }
 export async function readMain(ctx, ev) {
   const { db, hub } = ctx, p = ev?.payload ?? {};
   // A run of a pull request, or of a repository with no required check, is not a read of main.
   if (ev?.type !== 'check.finished' || p.prs?.length || String(p.repo).toLowerCase() !== String(hub.slug).toLowerCase() || !(await checksOf(hub)).length) return;
-  const res = await hub.mainRun(p.sha);
-  if (!res) return;
+  // The newest finished result on the branch, whether or not newer commits are waiting. An event of any other commit changes nothing:
+  // a run of an older commit than that result is no news, and a newer commit's own event reads it.
+  const res = await hub.mainRun();
+  if (!res || (p.sha && p.sha !== res.sha)) return;
   const s = load(db, hub.slug), now = (ctx.now ?? Date.now)();
   if (PASSED.has(res.conclusion)) {
-    if (s.rerun?.sha === res.sha) {
+    const reran = s.rerun?.sha === res.sha;
+    if (reran) {
       for (const test of s.rerun.tests.length ? s.rerun.tests : ['(no test named)']) s.flaky.push({ test, at: now, url: s.rerun.url });
-      s.rerun = null;
     }
+    s.rerun = null;
+    s.last = null;
     s.flaky = s.flaky.filter(f => now - f.at <= FLAKY.days * 86_400_000);
     const counts = {};
     for (const f of s.flaky) counts[f.test] = (counts[f.test] ?? 0) + 1;
@@ -74,15 +95,13 @@ export async function readMain(ctx, ev) {
       s.flaky = s.flaky.filter(f => !often.includes(f.test));
     }
     if (s.red) {
+      // The hold ends when a newer commit passes or when a rerun of the commit it is held on passes.
+      const rerunOfHeld = res.sha === s.sha;
       s.red = false;
       s.since = null;
-      // Main passes before the build starts: the repair has nothing left to do.
-      const t = s.ticket && db.ticket(s.ticket);
-      if (t && !ended(t) && !db.runsOf(t.id).length) {
-        try { await ctx.tracker?.comment?.(t.id, 'Main passes again before the build started: this ticket closes itself.', `mainred:close:${t.id}:${res.sha}`); } catch {}
-        try { await ctx.tracker?.moveTo?.(t.id, 'Canceled'); } catch {}
-        db.upsertTicket({ id: t.id, source: t.source, intent: 'cancelled' });
-      }
+      s.sha = null;
+      if (rerunOfHeld) await closeRepair(ctx, s, res, 'The failure did not repeat on a rerun: main passes, so this ticket closes itself.', { builtStays: false });
+      else await closeRepair(ctx, s, res, 'Main passes again before the build started: this ticket closes itself.', { builtStays: true });
       // A pull request whose own check failed only on tests that failed on main too is brought up to date: its check runs again.
       const tests = s.tests ?? [];
       s.tests = [];
@@ -90,15 +109,19 @@ export async function readMain(ctx, ev) {
     }
     return save(db, hub.slug, s);
   }
-  // Failed. The first failure of a commit runs its failed jobs again; the result of that rerun, or a run with no id to rerun, is the second.
-  const reran = s.rerun?.sha === res.sha, again = reran && (p.attempt ?? 1) > s.rerun.attempt;
-  if (reran && !again) return; // this run was already read: its rerun is on the way
+  // Failed. The first failure runs its failed jobs again; the next failed result is the second: a rerun of it, or a newer commit's.
+  // A rerun that ended cancelled is no result, so it is never read here. The same result read twice is read once.
+  const rid = String(res.id ?? `${res.run ?? ''}#${p.attempt ?? 1}`), key = `${res.sha}:${rid}`;
+  if (s.last === key) return;
+  const second = !!s.rerun;
   const seen = res.run ? await hub.runFailures(res.run) : { tests: [], log: '' };
   if (!s.red) { s.red = true; s.since = now; await ctx.disarm?.(hub.slug); }
+  s.sha = res.sha;
+  s.last = key;
   if (seen.tests.length) s.tests = seen.tests;
-  if (!reran && res.run) {
+  if (!second && res.run) {
     await hub.rerunMain(res.run);
-    s.rerun = { sha: res.sha, run: res.run, attempt: p.attempt ?? 1, url: res.url, tests: seen.tests };
+    s.rerun = { sha: res.sha, run: res.run, rid, url: res.url, tests: seen.tests };
     return save(db, hub.slug, s);
   }
   s.rerun = null;
@@ -125,6 +148,7 @@ export async function lookMain(ctx) {
   if (!res || PASSED.has(res.conclusion)) return null;
   const s = load(db, hub.slug);
   if (!s.red) { s.red = true; s.since = now; await ctx.disarm?.(hub.slug); }
+  s.sha = res.sha;
   if (!openRepair(db, s, ctx.repoKey)) {
     const seen = res.run ? await hub.runFailures(res.run) : { tests: [], log: '' };
     s.tests = seen.tests;

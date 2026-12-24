@@ -79,7 +79,7 @@ test('a build that leaves a part undone still files it', async () => {
   db.upsertTicket({ id: 'G', source: 's', title: 'The desk retries', job: 'review', intent: 'open', body: '## Done when\n- a retry survives a restart' });
   db.upsertTicket({ id: 'B', source: 's', title: 'Count the retries', parent: 'G', job: 'build', intent: 'open', repo: 'desk', line: 1 });
   let n = 0;
-  const adapters = { tracker: local({ db }), agent: { run: async () => (n++, { status: 'done', result: 'Built the counter.', leftOut: ['the dead poll path is still called'] }) } };
+  const adapters = { tracker: local({ db }), agent: { run: async () => (n++, { status: 'done', result: 'Built the counter.', leftOut: [{ part: 'the dead poll path is still called', state: 'new', repo: 'desk' }] }) } };
   db.startRun({ id: 'B#1', ticket: 'B', job: 'build' });
   const res = await runJob(db, { run: 'B#1', runbook: BUILD, ticket: db.ticket('B'), adapters, code: { report: () => 'reported' } });
   assert.equal(res.state, 'done', res.error);

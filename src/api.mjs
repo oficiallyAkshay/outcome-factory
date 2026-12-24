@@ -1,4 +1,5 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
+import { pageOf, rangeOf, typeOfPage } from './pages.mjs';
 import * as phone from './phone.mjs';
 import * as push from './push.mjs';
 import { createServer } from 'node:http';
@@ -26,7 +27,7 @@ import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneS
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
-import { tracked, doneWhenDetail } from './stage.mjs';
+import { tracked, doneWhenDetail, CANCEL_CAUSES } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { typedView, withEngine } from './proof-typed.mjs';
 import { proveLines, stateOf } from './proof-watch.mjs';
@@ -51,6 +52,7 @@ import { holdsOf } from './holds.mjs';
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
 // served by the engine itself, or listed in "cors", may call it from a browser.
+const PAGE_HOST = /^([0-9a-f]{64})\.page\.localhost(?::\d+)?$/;
 const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 // A header only a proxy adds: a request that carries one, or names another Host, came through a proxy.
 const PROXY_HEADER = /^(forwarded|via|x-real-ip|x-forwarded-.+|tailscale-.+)$/;
@@ -631,14 +633,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
       if (!githubFor) throw httpError(501, 'this engine has no GitHub access');
-      let n = null;
+      let n = null, from = null;
       for (const row of db.runsOf(t.id).slice(-5).reverse()) {
         n = db.pr(row.id);
-        if (n) break;
+        if (n) { from = row.id; break; }
       }
       if (!n) return json(res, 200, { pr: null });
       let p;
-      try { p = await githubFor(t).view(n); } catch (e) { throw httpError(502, `GitHub did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
+      try { p = await githubFor(t, from).view(n); } catch (e) { throw httpError(502, `GitHub did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
       const roll = p?.statusCheckRollup ?? [];
       const checks = roll.map(c => ({ name: c.name ?? c.context ?? 'check', status: String(c.status ?? (c.state ? 'COMPLETED' : '')).toLowerCase(), conclusion: String(c.conclusion ?? c.state ?? '').toLowerCase() || null, url: c.detailsUrl ?? c.targetUrl ?? null }));
       const failed = checks.some(c => ['failure', 'cancelled', 'timed_out', 'error', 'action_required'].includes(c.conclusion));
@@ -698,6 +700,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       res.writeHead(200, { 'content-type': type, 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff', 'content-security-policy': 'sandbox', ...(inline ? {} : { 'content-disposition': `attachment${file}` }) });
       res.end(b.data);
     } },
+    // The address a question's page opens at, for someone who may open the engine (the token or the proxy's login passes before this runs).
+    { method: 'GET', path: '/api/questions/:ticket/:round/page', handler: ({ params, req, res }) => {
+      const q = db.entries(params.ticket, 'question').find(e => String(e.round) === params.round)?.body;
+      if (!q?.page?.id) throw httpError(404, 'no page');
+      const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
+      json(res, 200, { title: q.page.title, entry: q.page.entry, files: q.page.count, bytes: q.page.bytes, url: `http://${q.page.id}.page.localhost${port ? `:${port}` : ''}/${q.page.entry.split('/').map(encodeURIComponent).join('/')}` });
+    } },
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 200);
       const { rows, total } = db.page('runs', { limit, offset });
@@ -708,11 +717,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       if (!r) throw httpError(404, 'no run');
       json(res, 200, r);
     } },
-    { method: 'POST', path: '/api/runs/:id/cancel', handler: ({ params, res }) => {
+    // Body { "cause": "pause" | "restart" | "order" | "heat" } (optional): the run ends withdrawn under it, with no stop. A caller that is a build
+    // session must give one (400 otherwise); any other caller with none is a person, and `person` is stored with the action as an entry.
+    { method: 'POST', path: '/api/runs/:id/cancel', handler: async ({ req, params, res }) => {
       const run = db.run(params.id);
       if (!run) throw httpError(404, 'no run');
+      const sent = await body(req), cause = sent.cause ?? null;
+      if (cause !== null && !CANCEL_CAUSES.includes(cause)) throw httpError(400, `cause must be one of ${CANCEL_CAUSES.join(', ')}`);
+      const session = await caller(req).catch(() => null);
+      if (session && cause === null) throw httpError(400, `a build session's cancel names its cause: one of ${CANCEL_CAUSES.join(', ')}`);
       if (!['running', 'waiting', 'interrupted', 'cancelling', 'cancelled'].includes(run.state)) throw httpError(409, `run is ${run.state}`, { details: { state: run.state } });
-      db.addEvent({ key: `cancel:${run.id}`, source: 'ui', type: 'cancel', ticket: run.ticket, payload: { run: run.id } });
+      db.addEvent({ key: `cancel:${run.id}`, source: 'ui', type: 'cancel', ticket: run.ticket, payload: { run: run.id, cause, person: cause === null } });
       json(res, 200, record(run.id));
     } },
     // Settings > Statuses: each status of the connected tracker with what it means, the status each write moves a ticket to,
@@ -1177,12 +1192,43 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     if (!origin) return null;
     return (!proxied && origin === `http://${host}`) || origin === proxyOrigin || cors.includes(origin) || cors.includes('*') ? origin : null;
   }
+  // The page at `id` answers GET and HEAD for the files of its manifest, with byte ranges (a video does not play in WebKit without them).
+  function servePage(req, res, p, id) {
+    const plain = (code, text) => { res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8' }); res.end(text); };
+    const here = /^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(req.socket.remoteAddress ?? '');
+    if (!here || Object.keys(req.headers).some(k => PROXY_HEADER.test(k))) return plain(403, 'a page opens only on the engine machine');
+    if (req.method !== 'GET' && req.method !== 'HEAD') return plain(405, 'method not allowed');
+    const page = pageOf(db, id);
+    if (!page) return plain(404, 'no page');
+    let rel;
+    try { rel = decodeURIComponent(p).replace(/^\/+/, '') || page.entry; } catch { return plain(400, 'bad path'); }
+    const hash = Object.hasOwn(page.files, rel) ? page.files[rel] : null;
+    const b = hash && db.blob(hash);
+    if (!b) return plain(404, 'no such file');
+    const data = Buffer.from(b.data), size = data.length;
+    const head = { 'content-type': typeOfPage(rel), 'accept-ranges': 'bytes', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
+      // The page's own files only: nothing it runs can call the engine or send anything out.
+      'content-security-policy': "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src 'self'; form-action 'none'; base-uri 'self'" };
+    const range = rangeOf(req.headers.range, size);
+    if (range === 'bad') { res.writeHead(416, { ...head, 'content-range': `bytes */${size}` }); return res.end(); }
+    if (range) {
+      res.writeHead(206, { ...head, 'content-range': `bytes ${range.start}-${range.end}/${size}`, 'content-length': range.end - range.start + 1 });
+      return res.end(req.method === 'HEAD' ? undefined : data.subarray(range.start, range.end + 1));
+    }
+    res.writeHead(200, { ...head, 'content-length': size });
+    res.end(req.method === 'HEAD' ? undefined : data);
+  }
   const server = createServer(async (req, res) => {
     let p = '';
     try {
       const url = parseUrl(req.url);
       p = url.pathname;
       if (p.startsWith('/hooks/') && req.method === 'POST') return await hooks(req, res, p.slice(7));
+      // A page the owner judges is served from its own origin, a host name of its own (<id>.page.localhost: browsers send *.localhost to
+      // this machine): its script is another origin than the engine's, so it can read neither the token nor the API. Only a request
+      // from this machine, with no proxy header, reaches it, and it holds no secret in its address.
+      const pageHost = PAGE_HOST.exec(req.headers.host ?? '');
+      if (pageHost) return servePage(req, res, p, pageHost[1]);
       const blob = req.method === 'GET' && /^\/api\/blobs\/[^/]+$/.test(p); // its SHA-256 is the capability: a link in a comment or an <img> works, on the public address too
       const picture = req.method === 'GET' && /^\/api\/notes\/pictures\/[^/]+\/[^/]+$/.test(p); // a public release file: an <img> on the What's new page needs no token
       const host = req.headers.host ?? '';

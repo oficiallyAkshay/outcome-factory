@@ -52,7 +52,7 @@ export async function guarded(db, { name, target, settings = null, signIn = 'log
         try { held = await call({ login: true }); e = null; } catch (second) { if (!isStopFault(second, { named })) throw second; e = second; }
       }
       if (e) {
-        const untried = lender && e.signIn === 'login', answer = String(e.message ?? e).slice(0, 300);
+        const untried = lender && e.signIn === 'login' && !e.lentTried, answer = String(e.message ?? e).slice(0, 300);
         try {
           db.kv(store, hash);
           db.alarm({ key: refusedKey(name, target), text: `${name} of ${target} was refused: ${answer}. ${untried ? 'The engine holds another sign-in for this kind of call that was not tried. ' : ''}Give the permission or fix the setting. The engine asks again after a settings change, its next start or Try again.` });

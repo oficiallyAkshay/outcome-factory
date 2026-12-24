@@ -7,8 +7,8 @@ import { githubHook } from '../adapters/github.mjs';
 import { runCanary, runLiveCanary, canaryAfterUpdate, canaryLines } from '../src/proof-canary.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
-const on = (event, repo) => ({ target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'event', event },
-  source: { type: 'judged-text', text: `https://github.com/${repo}`, question: 'How many releases are published?' }, readOn: 'anywhere' });
+const on = (event, repo) => ({ target: 'yes', window: null, trigger: { type: 'event', event },
+  source: { type: 'judged-text', text: `https://github.com/${repo}`, question: 'How many releases are published?', evidence: [{ type: 'board-query', query: 'reads', select: 'count:' }] }, readOn: 'anywhere' });
 
 // A fake GitHub: each repository's lists, answering 304 while a list is unchanged.
 function github() {
