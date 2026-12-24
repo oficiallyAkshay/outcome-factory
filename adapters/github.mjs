@@ -759,6 +759,31 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       const base = baseName ?? (await json('api', api))?.default_branch;
       return base ? newestResult(base, names) : null;
     },
+    // One read of this repository's REST API (a path after /repos/<repo>/), through the same pooled read path as every other read here.
+    async rest(path) { return json('api', `${api}/${path}`); },
+    // The answer of the workflow culprit.yml for a failed commit (src/main-red.mjs): the newest finished run named `culprit of <sha>`,
+    // as { failed, culprit, pull, check, url, pr }, or { none: true, url } when that run ended with no answer; null when there is no such
+    // workflow, no finished run yet or no annotation. `pr` is { number, title, branch } of the culprit commit's pull request, when found.
+    // A run that is not a success gives no answer; a read that fails is the caller's to catch.
+    async culpritAnswer(sha) {
+      let runs;
+      try { runs = (await json('api', `${api}/actions/workflows/culprit.yml/runs?status=completed&per_page=100`))?.workflow_runs ?? []; }
+      catch (e) { if (/HTTP 404|Not Found/i.test(String(e?.message))) return null; throw e; }
+      const run = runs.filter(r => r.display_title === `culprit of ${sha}`).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+      if (!run) return null;
+      const url = run.html_url;
+      if (run.conclusion !== 'success') return { none: true, url };
+      const job = ((await json('api', `${api}/actions/runs/${run.id}/jobs?per_page=100&filter=latest`))?.jobs ?? []).find(j => j.name === 'culprit');
+      if (!job) return { none: true, url };
+      let a = null;
+      try { a = JSON.parse(((await json('api', `${api}/check-runs/${job.id}/annotations`)) ?? []).find(n => n.title === 'broken-by')?.message ?? 'null'); } catch { a = null; }
+      if (!a || a.failed !== sha) return null;
+      let pr = null;
+      if (/^[0-9a-f]{40}$/.test(String(a.culprit))) {
+        try { const p = ((await json('api', `${api}/commits/${a.culprit}/pulls`)) ?? [])[0]; if (p) pr = { number: p.number, title: p.title, branch: p.head?.ref ?? null }; } catch { /* the pull request is named by its number only */ }
+      }
+      return { failed: a.failed, culprit: a.culprit, pull: a.pull ?? pr?.number ?? null, check: a.check ?? '', url, pr };
+    },
     // Runs again the failed jobs of one run (the same call a pull request's checks use).
     async rerunMain(run) { await rerunRun(String(run)); },
     // The failing tests and the last lines of the log of one run, as { tests: [name], log }. A log that cannot be read gives less, never a fault.
