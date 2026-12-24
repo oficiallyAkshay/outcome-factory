@@ -486,10 +486,10 @@ const planMemo = (db, key, build, tables = PLAN_TABLES) => {
   return m.get(key);
 };
 // A hold may end by time alone (a watch's date), so the holds are kept for one second of the clock.
-const timed = key => `${key}:${Math.floor(Date.now() / 1000)}`;
+const timed = (db, key) => `${key}:${Math.floor((db.now?.() ?? Date.now()) / 1000)}`;
 // The hold of a ticket as the plan reads it, kept for the change: a plan asks it for every ticket, and each ask reads the entries again.
 // A run that goes on is asked as a ready ticket (stage 'ready'), any other as it stands.
-export const readyHold = (db, t) => planMemo(db, timed(`ready:${t.id}`), () => holdReason(db, { ...t, stage: 'ready' }, holdContext(db)), HOLD_TABLES);
+export const readyHold = (db, t) => planMemo(db, timed(db, `ready:${t.id}`), () => holdReason(db, { ...t, stage: 'ready' }, holdContext(db)), HOLD_TABLES);
 
 // The parts of a plan that are the same for every run that asks it: the tickets, their holds, the urgent set, the order of the lanes
 // and the slots in use. inc: the tickets that count as going on (they lift Urgent as a run that goes on does).
@@ -556,7 +556,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   const inc = fresh ? base.inc : resuming, { busy, all, B, cap, rank, min, lent, running } = base, urgent = base.urgent;
   const ctx = base.ctx, used = { ...base.used };
   // The hold of each ticket is read once for the change of the board; a run that goes on is asked as a ready ticket.
-  const holds = planMemo(db, timed('planHolds'), () => new Map(), HOLD_TABLES);
+  const holds = planMemo(db, timed(db, 'planHolds'), () => new Map(), HOLD_TABLES);
   const holdOf = (t, goes) => { const k = `${goes ? 'r' : 't'}:${t.id}`; if (!holds.has(k)) holds.set(k, holdReason(db, goes ? { ...t, stage: 'ready' } : t, ctx)); return holds.get(k); };
   const can = t => (inc.has(t.id) ? holdOf(t, true) === null : !busy.has(t.id) && holdOf(t, false) === null);
   const turn = byTurn(B, inc);
