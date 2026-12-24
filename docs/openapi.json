@@ -2681,6 +2681,68 @@
         }
       }
     },
+    "/api/limiter/turn": {
+      "post": {
+        "summary": "A job's GitHub write asks for its turn from the one limiter. Answers { go: true }, or { go: false, at, error } with the time of the next try. A job's own token, derived from the API token, opens only this route and /api/limiter/settle.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["kind", "key"],
+                "properties": {
+                  "kind": { "type": "string" },
+                  "key": { "type": "string" },
+                  "error": { "type": ["string", "null"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Answered.",
+            "content": { "application/json": { "schema": { "type": "object" } } }
+          },
+          "401": {
+            "description": "No token or a wrong one.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/limiter/settle": {
+      "post": {
+        "summary": "A job tells the limiter how its GitHub write ended: error null for a pass, else the error text (a refusal by GitHub sets the shared wait).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["kind", "key"],
+                "properties": {
+                  "kind": { "type": "string" },
+                  "key": { "type": "string" },
+                  "error": { "type": ["string", "null"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Answered.",
+            "content": { "application/json": { "schema": { "type": "object" } } }
+          },
+          "401": {
+            "description": "No token or a wrong one.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
     "/api/statuses": {
       "get": {
         "summary": "Each status of the connected tracker with its meaning (open, held, closed, cancelled, or null when nothing maps it) now and by default, the status each write moves a ticket to, the saved overrides (own), and an ask for each write that two or more statuses fit in a team, with none picked. While an ask is open the engine moves no ticket to that write's status.",

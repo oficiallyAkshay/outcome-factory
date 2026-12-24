@@ -20,6 +20,9 @@ export const SERVICES = {
     // 96 s apart is 37 an hour; carrying 3 turns over a quiet stretch keeps the most in any hour at 40, under the 44 it refused at.
     slow: { 'pr.new': { gap: 96_000, max: 4 * 60_000, carry: 3 * 96_000, min: 10_000 } },
     wait: { first: 5 * 60_000, max: 30 * 60_000 },
+    // A job that has taken `after` turns in the hour goes behind the others: each turn past that waits `step` ms more, up to `max`.
+    // It is only later, never stopped, and a job's key is `job:<run>:<id>` (adapters/agent/gh-shim.mjs): the run is its crowd.
+    crowd: { after: 20, step: 2_000, max: 60_000 },
   },
 };
 
@@ -61,6 +64,7 @@ function fit(r, stamps, from) {
 }
 
 // This run's turn: null when it is now, else { kind: 'pace', at } to wait until then. A run keeps the turn it was given.
+const crowdOf = run => /^job:([^:]+):/.exec(String(run))?.[1] ?? null;
 // A clock that went back leaves times far ahead of now: none stands for longer than the longest wait or the hour of the caps.
 function mend(r, s, now) {
   const far = now + HOUR;
@@ -77,14 +81,20 @@ const turn = (db, service, r, kind, run, rank = 'normal') => db.tx(() => {
   mend(r, s, now);
   for (const [id, t] of Object.entries(s.turns)) if (now - t.at > TURN_STALE) delete s.turns[id];
   s.stamps = s.stamps.filter(x => x > now - HOUR);
+  for (const [c, xs] of Object.entries(s.crowds ?? {})) if (!xs.some(x => x > now - HOUR)) delete s.crowds[c];
   let at = s.turns[run]?.at;
   if (at === undefined) {
+    const crowd = r.crowd && crowdOf(run), made = crowd ? (s.crowds?.[crowd]?.filter(x => x > now - HOUR).length ?? 0) : 0;
+    const late = made >= (r.crowd?.after ?? Infinity) ? Math.min(r.crowd.max, (made - r.crowd.after + 1) * r.crowd.step) : 0;
     // The unused time of a quiet stretch carries over, a little: the turn may come `carry` before the pace says, never before now
-    // and never less than `min` after the last one.
+    // and never less than `min` after the last one. A crowd's late turn goes after all of that.
     const tat = s.next[kind] ?? 0;
-    at = fit(r, s.stamps, Math.max(now, tat - (slow?.carry ?? 0), (s.last[kind] ?? 0) + (slow?.min ?? 0)));
-    s.next[kind] = Math.max(tat, at) + gapOf(r, s, kind);
-    s.last[kind] = Math.max(s.last[kind] ?? 0, at);
+    at = fit(r, s.stamps, Math.max(now, tat - (slow?.carry ?? 0), (s.last[kind] ?? 0) + (slow?.min ?? 0)) + late);
+    if (crowd) { s.crowds = { ...s.crowds }; s.crowds[crowd] = [...(s.crowds[crowd] ?? []).filter(x => x > now - HOUR), now]; }
+    if (!late) { // a crowd's late turn leaves the pace of the others alone
+      s.next[kind] = Math.max(tat, at) + gapOf(r, s, kind);
+      s.last[kind] = Math.max(s.last[kind] ?? 0, at);
+    }
     s.stamps.push(at); s.stamps.sort((a, b) => a - b);
     s.turns[run] = { at, kind, asked: now, rank };
     if (slow) db.limitAsk(service, kind, run, now);

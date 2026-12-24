@@ -55,3 +55,14 @@ test('the limiter imports no engine file', () => {
   const all = [...from, ...dyn, ...bare, ...[...text.matchAll(/require\(\s*['"]([^'"]+)['"]/g)].map(m => m[1])];
   assert.deepEqual(all.filter(s => !s.startsWith('node:')), [], 'only node: modules');
 });
+
+test('a job that makes many writes goes behind the others, later each time, and is never refused', () => {
+  const rows = { toyhub: { perMinute: 1000, perHour: 10_000, wait: { first: 60_000, max: 240_000 }, crowd: { after: 3, step: 1_000, max: 5_000 } } };
+  const f = mk(), go = key => hold(f.db, 'toyhub', 'issue.create', key, { rows });
+  for (let i = 0; i < 3; i++) assert.equal(go(`job:big:${i}`), null, 'the first turns of a job go at once');
+  const waits = [];
+  for (let i = 3; i < 9; i++) { const h = go(`job:big:${i}`); waits.push(h.at - f.now()); assert.equal(h.kind, 'pace', 'later, never refused'); }
+  assert.deepEqual(waits, [1000, 2000, 3000, 4000, 5000, 5000], 'each turn waits one step more, up to the cap');
+  assert.equal(go('job:small:1'), null, 'another job is not held behind it');
+  assert.equal(go('engine:pr'), null, 'a key that is no job is never crowded');
+});
