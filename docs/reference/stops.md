@@ -6,6 +6,7 @@ outcome-factory stops --hours <n> --unsaved [--config <file>]
 outcome-factory stops --no-cause [--hours <n>] [--config <file>]
 outcome-factory stops --canceled [--hours <n>] [--config <file>]
 outcome-factory stops --moot-waits [--config <file>]
+outcome-factory stops --old-waits [--config <file>]
 ```
 
 `stops --repeats` prints one number: how often a ticket started its job again with nothing changed since its last run ended. The goal is 0. It reads the database and changes nothing. `--hours` is the window (default 24).
@@ -103,9 +104,24 @@ The number adds four parts:
 | Not read | Each waiting run whose thing has had no successful read in the last 2 hours (a `time` is never read). |
 | Check idle | 1 when the engine's check of waits did not run in the last 2 hours. The check records each run, also when nothing waits. |
 
+## stops --old-waits
+
+`stops --old-waits` prints one number: how many waits are older than 48 hours and were not let go whole. The goal is 0. It reads the database and changes nothing.
+
+On each tick the engine lets go a run whose ticket has waited more than 48 hours. The age counts from the ticket's first wait since a person or an outside event last changed it (his answer or note, a reopen, a pull request event). A new wait, a new look or a new run does not reset it. To let a run go, the engine saves its work (a `saved:` entry), ends the run as withdrawn with the cause `age`, and keeps the open question and its picks. The ticket stays held by that question. A wait with no question gets one question that names what it waited for, since when, and what the engine reads now, with the engine's pick. The answer starts a new run from the saved work and reaches it as the instruction the old run would have got. When the thing named changes so that the question is moot, the engine closes the question with a note (no answer in his name), and the ticket starts again.
+
+A run that only waits for its own pull request is kept while that pull request is open with no failing check and no conflict. A closed, failing or conflicted pull request has no such exemption. A save that fails leaves the run waiting, and the next tick tries again. A ticket let go asks nothing a second time.
+
+| Part | Adds |
+| --- | --- |
+| Old waits | Each waiting run older than 48 hours that was not found waiting for a healthy pull request in the last 2 hours. |
+| Not whole | Each run ended by `age` with no whole `saved` entry, or with no open question, answer or closing note. |
+| Not started | Each run ended by `age` whose question was answered more than 1 hour ago, that the start plan would place, with no new run. |
+| Check idle | 1 when the age check did not run in the last 2 hours. |
+
 ## Where a cause comes from
 
-- The engine's own withdrawals store `heat`, `order`, `pause`, `sign`, `blocker`, `outcome`, `waits`, `moved`, `fix`, `parked`, `settled`, or the hold code of the ticket.
+- The engine's own withdrawals store `heat`, `order`, `pause`, `sign`, `blocker`, `outcome`, `waits`, `moved`, `fix`, `parked`, `settled`, `age`, or the hold code of the ticket.
 - A ticket closed as Done, or cancelled by the engine's own write, ends its runs as `ended`. A renumbered ticket stores `renumbered`.
 - `person` is stored only with its record: a tracker read that shows a person's move, or `POST /api/runs/:id/cancel` from a caller that is not a build session.
 - `POST /api/runs/:id/cancel` takes `{ "cause": "pause" | "restart" | "order" | "heat" }` and ends the run withdrawn under it. A build session must give one.
