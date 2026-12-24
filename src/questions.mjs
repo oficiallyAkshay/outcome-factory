@@ -421,7 +421,7 @@ export function trackerCause(db, run, intent) {
 const MOVED = { closed: 'closed', cancelled: 'cancelled', held: 'parked' };
 // Why a question can change nothing any more: the run that asked it ended, and the ticket is done or a run of the same job that
 // started after it finished. A question its run still waits on, or that no run asked, stays open. Null when it stays.
-const asksRound = (o, round) => o?.asked === round || o?.picks?.round === round || o?.picks?.repoAsk?.round === round;
+export const asksRound = (o, round) => o?.asked === round || o?.picks?.round === round || o?.picks?.repoAsk?.round === round;
 function overAsk(db, t, q) {
   const runs = db.runsOf(t.id);
   if (runs.some(r => OPEN_RUN.includes(r.state) && asksRound(db.waitingStep(r.id)?.output, q.round))) return null;

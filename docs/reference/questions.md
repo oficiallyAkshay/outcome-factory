@@ -1,8 +1,18 @@
 # questions
 
 ```bash
+outcome-factory questions [--json] [--config <file>]
 outcome-factory questions count --duplicates [--hours <n>] [--config <file>]
 ```
+
+## The open questions
+
+`questions` prints one row for each open question, then the count as the last line. A row has the ticket, the round, the title, the number of tickets the question holds and its age in hours, with a tab between them. With none open it prints 0. `--json` prints `{ "questions": [...], "count": n }`.
+
+It reads the running engine (`GET /api/questions?state=open`, all pages), else the board database. The list is read at the moment of the call and never kept, so it changes when a question is answered or closed. It changes nothing.
+
+## Count
+
 
 `questions count --duplicates` prints one number: how often one cause raised more than one question. The goal is 0. It reads the database and changes nothing. `--hours` is the window for the third part (default 24).
 
@@ -64,3 +74,21 @@ Each open question on a failed step closes when the class stored on the step (`f
 - A question in an owner class (money, client data, brand, security, accounts, deletion, release, owner) stays open. So does a Stop on the outbound screen ("Let this change go out?").
 - A ticket in Canceled is not moved.
 - A second start changes nothing. A stop halfway is finished at the next start. An answer that arrives for a closed round is kept as a note.
+
+## Questions nothing needs
+
+```bash
+outcome-factory questions count --unneeded [--config <file>]
+```
+
+`questions count --unneeded` prints one number: how many open questions nothing needs, and how much of the closing pass is missing. The goal is 0. It reads the database and changes nothing. A database it cannot read prints no number and exits 1.
+
+| Part | Adds |
+| --- | --- |
+| No stored need | Each open question with no stored need. |
+| Need `ticket` named by a stop | Each open question of need `ticket` that a failed or blocked step, or an unstick marker, names. It has a better need to store. |
+| Need is over | Each open question asked over 10 minutes ago whose need is over now (`needEnded`, the test the closing pass `settleUnneeded` uses). |
+| Closed while needed | Each owner-class question closed with no answer in the last 24 hours (a `settled:<ticket>:<round>` note and no answer) whose need still holds. A question whose ticket another open question holds does not count. |
+| Pass not seen | 1 when the closing pass did not run in the last 10 minutes, or no question asked since the pass first ran stores a need. |
+
+The owner's classes are money, client data, brand, security, accounts, deletion, release and owner. With no open question and a working pass the number is 0.
