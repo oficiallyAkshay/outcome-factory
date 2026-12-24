@@ -256,3 +256,16 @@ test('closing an outcome keeps the blocks it holds on other tickets: the tracker
   assert.deepEqual(r.released, [['G-1', 'X-1']]);
   assert.deepEqual(db.ticket('X-1').blockers, ['G-1'], 'the ticket still lists its blocker');
 });
+
+test('the done report of an outcome whose repository the engine no longer lists runs in the plain folder; a build there fails with its own cause code', async () => {
+  const { routedAgent } = await import('../src/engine.mjs');
+  let cwd;
+  const run = async (cmd, args, opts) => { cwd = opts.cwd; return 'RESULT: {"status":"done","result":"done"}'; };
+  const agent = routedAgent({}, { run, output: 'text', cwd: '/tmp' });
+  const out = await agent.run({ index: 'i.md', runbook: { id: 'report' }, ticket: { id: 'G', repo: 'retired-repo' }, outputs: {} });
+  assert.equal(out.result, 'done');
+  assert.equal(cwd, '/tmp');
+  const e = await agent.run({ index: 'i.md', runbook: { id: 'build' }, ticket: { id: 'G', repo: 'retired-repo' }, outputs: {} }).then(() => null, x => x);
+  assert.match(e.message, /no repo retired-repo in adapters.repos/);
+  assert.equal(e.faultCause, 'unknown-repo');
+});
