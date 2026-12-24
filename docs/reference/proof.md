@@ -1,7 +1,7 @@
 # proof
 
 ```bash
-outcome-factory proof audit [--judged-numbers]
+outcome-factory proof audit [--judged-numbers [--list]]
 outcome-factory proof scenarios
 outcome-factory proof shape [--fix]
 outcome-factory proof agent-reads --hours <n> (--typed | --unchanged | --unread-repeats)
@@ -11,10 +11,10 @@ outcome-factory proof canary --repo <owner/name> [--live [--stream <id>]]
 
 Checks every proof of every open outcome, in every work stream, and prints one line for each fault. It reads the engine's store and each proof's source. It changes nothing and starts nothing, so a proof in a paused work stream is checked from its definition and its reach, the same as any other.
 
-With `--judged-numbers` it prints one number and nothing else: the old proofs that still need an agent, on the lines of open outcomes that are open, waiting or met. Each line counts once, by the proof's shape and never by the words of the line. The number adds three parts:
+With `--judged-numbers --list` it prints one tab-split row for each counted line instead (outcome, line, part, source type), so the lines can be worked through. With `--judged-numbers` alone it prints one number and nothing else: the old proofs that still need an agent, on the lines of open outcomes that are open, waiting or met. Each line counts once, by the proof's shape and never by the words of the line. The number adds three parts:
 
 - **Still read:** code cannot read the proof yet. It is `judged-text` with a number target, or a typed source with no `select` that code can run (see the selector list in [filing](../filing.md)). An exception leaves it out: the line's reason counts only when it names the source type or the selector that code lacks.
-- **Converted:** code reads the proof (a typed source with a selector), but no check-in its command made equals the last check-in the agent made.
+- **Converted:** code reads the proof (a typed source with a selector), but no code reading equals the last check-in the agent made. A code reading is the newest check-in with no `saw` that was made for the proof's current source (compared by source type and fields, never by the words of a stored method).
 - **Judged, no evidence:** a `judged-text` proof that stays and has no `measure`, the words that name its evidence.
 
 The check changes nothing and starts nothing.
