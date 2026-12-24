@@ -154,18 +154,16 @@ test('a command source that names outcome-factory runs this engine, not an older
   } finally { process.env.PATH = was; }
 });
 
-test('a command source run from the home folder finds the engine config by the variable the engine sets', async () => {
+test('a command source that names outcome-factory reads the engine\'s config, not one in the home folder', async () => {
   const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
-  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { mkdtempSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const dir = mkdtempSync(join(tmpdir(), 'cfg-'));
-  const config = join(dir, 'outcome-factory.json');
-  writeFileSync(config, JSON.stringify({ db: join(dir, 'w.db') }));
-  const was = process.env.OUTCOME_FACTORY_CONFIG;
-  process.env.OUTCOME_FACTORY_CONFIG = config;
+  const missing = join(mkdtempSync(join(tmpdir(), 'cfg-')), 'outcome-factory.json');
+  const was = process.env.OF_CONFIG;
+  process.env.OF_CONFIG = missing;
   try {
-    const got = await readByCode({ readOn: 'engine Mac', source: { type: 'command', command: 'outcome-factory stops --hours 24 --repeats 2>&1 | grep -c "outcome-factory.json"; true', select: 'number' } }, defaultContext({ machine: 'engine Mac' }));
-    assert.equal(got.value, 0);
-  } finally { was === undefined ? delete process.env.OUTCOME_FACTORY_CONFIG : process.env.OUTCOME_FACTORY_CONFIG = was; }
+    const got = await readByCode({ readOn: 'engine Mac', source: { type: 'command', command: `outcome-factory status 2>&1 | grep -c '${missing}'`, select: 'number' } }, defaultContext({ machine: 'engine Mac' }));
+    assert.equal(got.value, 1); // the error names the engine's config path, so the command looked there
+  } finally { if (was === undefined) delete process.env.OF_CONFIG; else process.env.OF_CONFIG = was; }
 });

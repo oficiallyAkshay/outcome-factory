@@ -1,1 +1,1 @@
-A proof whose source runs the command `outcome-factory` from the home folder now finds the config of the engine that runs it, so the proof of the unread-proof rule reads its source again.
+A proof whose source is a command that names outcome-factory now reads the config of the engine that runs it. The command runs in the home folder, so it used to look for outcome-factory.json there and stayed unread on engine Mac. The engine now passes its own config path to the command, and the command's own --config still wins.
