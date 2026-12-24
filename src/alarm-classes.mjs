@@ -15,6 +15,7 @@ export const ALARM_CLASSES = {
   'engine:restart': owner('Restart the engine so the changed setting takes effect.'),
   'engine:refused': owner('Give the engine the permission the refused call needs, or remove the call from the settings.'),
   'engine:config': owner('Correct or add the setting the alarm names.'),
+  'slot-counts': owner('Set the count with outcome-factory slots set <name> <n>, or put the settings file back to the number the alarm names.'),
   'engine:instructions-edited': owner('Keep or revert the edited instruction line in the board folder.'),
   'engine:instructions-unreadable': owner('Make the instruction file readable by the engine.'),
   'engine:phone-public': owner('Turn the public phone address off: tailscale funnel --https=<port> off.'),
