@@ -117,7 +117,7 @@ export function lineFault(l) {
 }
 
 // machines (optional, the config's filing.machines): the machines a typed proof may be read on (src/proof-write.mjs proofsFaults).
-export function planErrors(plan, { root = true, machines } = {}) {
+export function planErrors(plan, { root = true, machines, repoInfo } = {}) {
   const errors = validate('plan', plan).map(e => `${e.path}: ${e.message}`);
   if (errors.length) return errors;
   let n = 0;
@@ -138,7 +138,7 @@ export function planErrors(plan, { root = true, machines } = {}) {
     // so a filing with a bad one stops before any write and names the fault.
     if (node.proofs?.length) {
       if (!node.children?.length) errors.push(`${at}: proofs are given on an outcome head (a node with children), never on a ticket`);
-      else for (const f of proofsFaults(node.proofs, (node.lines ?? []).length || 1, { machines })) errors.push(`${at}.${f}`);
+      else for (const f of proofsFaults(node.proofs, (node.lines ?? []).length || 1, { machines, repoInfo })) errors.push(`${at}.${f}`);
     }
     // A new head's After rows name its own lines by key, with no ring (an added line on a reused outcome may name a line it already has).
     if (node.children?.length && !node.reuse) for (const f of afterFaults(node.lines ?? [])) errors.push(`${at}.lines[${f.i}]: the After row cannot stand: ${f.why}`);
