@@ -55,7 +55,7 @@ export function watched(db) {
     if (t?.intent !== 'open' || t.stage === 'done') continue;
     for (const l of lines) {
       const event = triggerOf(l)?.event;
-      if (!GITHUB_EVENTS.includes(event) || l.state === 'met' || l.mark?.state === 'met') continue;
+      if (!GITHUB_EVENTS.includes(event) || l.state === 'met' || (l.mark?.state === 'met' && !l.mark.lock)) continue;
       for (const want of proofRepos(db, outcome, l)) {
         const slug = want.includes('/') ? want : names[want];
         if (!slug) continue;

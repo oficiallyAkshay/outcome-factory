@@ -13,7 +13,6 @@ import { codeRead } from './proof-read.mjs';
 import { sourceText, ENGINE_MACHINE } from './proof-typed.mjs';
 import { selectValue } from './proof-select.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
-import { readsLocked } from './proof-look.mjs';
 import { syncCheckouts } from './repo-sync.mjs';
 import { lockOn } from './proof-watch.mjs';
 import { READERS, defaultContext } from './proof-code-read.mjs';
@@ -79,7 +78,7 @@ export async function convertOldProofs(db, { apply = false, run, sync = syncChec
       continue;
     }
     if (r.part !== 'converted') continue;
-    if (lockOn(db, r.outcome, l).locked && !readsLocked(p)) { out.locked++; note(r, 'locked: left for the next pass'); continue; }
+    if (lockOn(db, r.outcome, l).locked) { out.locked++; note(r, 'locked: left for the next pass'); continue; }
     const type = p.source.type, say = why => { if (apply) reasonFor(db, r.outcome, title, why); out.reasoned++; note(r, `reason: ${why}`); };
     let c = await codeRead(p, { run, sync, ctx });
     const agent = agentRead(db, r.outcome, r.line);

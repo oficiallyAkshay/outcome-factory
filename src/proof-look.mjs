@@ -1,8 +1,8 @@
 // What a proof line's readers share (owner, 2026-12-20): the lock and the record of a line's last proof check. The proof check run
 // (src/proof-read.mjs) is the only reader of a proof; this file keeps, per line (kv), the record of its last check and the method
 // note of its last good check-in.
-import { lockOf, readsLocked } from './proof-typed.mjs';
-export { readsLocked };
+import { lockOf, locksReads } from './proof-typed.mjs';
+export { locksReads };
 
 const METHOD = 'prooflook:method:', LAST = 'prooflook:last:';
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
@@ -15,8 +15,14 @@ export function ticketsUnder(db, outcome, line) {
   return out.map(t => ({ ...t, line }));
 }
 
-// The lock of a line's proof (src/proof-typed.mjs lockOf): { locked, waitsFor }, locked while a build ticket under the line is open.
-export const lockOn = (db, outcome, l) => lockOf(ticketsUnder(db, outcome, l.line), l.line);
+// The one place that decides what open build tickets do to a line's proof (owner, 2026-12-24): { locked, waitsFor, open }.
+//   open, waitsFor: the build tickets under the line that are open (src/proof-typed.mjs lockOf); they hold the line's close.
+//   locked: whether the proof may not be READ meanwhile (src/proof-typed.mjs locksReads): only a judged-text proof that runs more than
+//   once a day, because each read pays for an agent. Every source code reads is never locked.
+export function lockOn(db, outcome, l) {
+  const { waitsFor } = lockOf(ticketsUnder(db, outcome, l.line), l.line);
+  return { locked: waitsFor > 0 && locksReads(l.proof), waitsFor, open: waitsFor };
+}
 
 // The record of a line's last proof check: { at, result, refusals, error? }, or null before the first.
 export function lastLook(db, outcome, l) { try { return JSON.parse(db.kv(LAST + lid(outcome, l))); } catch { return null; } }
