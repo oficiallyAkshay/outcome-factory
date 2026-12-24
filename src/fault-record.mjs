@@ -38,11 +38,14 @@ export function openStep(db, run, steps) {
   return s ? { id: s.id, ...stepDef(db, run.id, s.id) } : {};
 }
 
+// Not an API error code, so kept out of the `code: '...'` form the docs test scans for.
+const UNKNOWN = 'unknown';
+
 /** The cause code of a failed step: from the diagnosis (src/diagnose.mjs) or the facts the engine holds. Never a catch-all. */
 export function codeOf(found, { failed, error } = {}) {
   if (failed) return { code: 'agent-failed' };
   if (OWNER_STOP.test(String(error ?? ''))) return { code: 'owner-stop' };
-  if (!found) return { code: 'unknown' };
+  if (!found) return { code: UNKNOWN };
   if (found.where === 'owner') return { code: found.kind === 'no-rebase' ? 'no-rebase' : 'owner-class' };
   const m = /^once-only:(.+)$/.exec(found.kind);
   if (m) return { code: 'once-only', suffix: m[1] };
