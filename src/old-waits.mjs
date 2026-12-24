@@ -21,21 +21,23 @@ export const CLOSED = run => `oldwait:closed:${run}`;           // the key of th
 
 // The latest time a person or an outside event changed the ticket: its reopen, an answer or note of his, a pull request event, or the
 // engine's closing note of an age question (the age starts again from it).
+// The latest time a person changed the ticket: its reopen, an answer or note of his, or the engine's closing note of an age question.
 export function changeAt(db, id) {
   let at = db.ticket(id)?.opened ?? 0;
   for (const e of db.entries(id)) if ((fromOwner(e) || String(e.key ?? '').startsWith('oldwait:closed:')) && e.at > at) at = e.at;
-  const ev = db.raw.prepare(`SELECT max(at) a FROM events WHERE ticket=? AND type LIKE 'pr.%'`).get(id)?.a;
-  return Math.max(at, ev ?? 0);
+  return at;
 }
+// The latest pull request event of each ticket (an outside event), read only when a wait is old enough to be let go.
+export const eventTimes = db => new Map(db.raw.prepare(`SELECT ticket, max(at) a FROM events WHERE type LIKE 'pr.%' GROUP BY ticket`).all().map(r => [r.ticket, r.a]));
 
-// The age record of a ticket that waits: the first wait since its last change. A wait that began before the engine kept this record counts
-// from the time its step began.
+// The age record of a ticket that waits: the first wait since his last change, kept so a new wait or a new run never resets it. A wait
+// that began before the engine kept this record counts from the time its step began. A tick that changes nothing writes nothing.
 export function firstWait(db, id, waitAt) {
   const change = changeAt(db, id);
-  let rec = null;
-  try { rec = JSON.parse(db.kv(firstKey(id))); } catch { /* none */ }
-  rec = !rec || rec.change !== change ? { change, at: Math.max(waitAt, change) } : { change, at: Math.min(rec.at, Math.max(waitAt, change)) };
-  db.kv(firstKey(id), JSON.stringify(rec));
+  let was = null;
+  try { was = JSON.parse(db.kv(firstKey(id))); } catch { /* none */ }
+  const rec = !was || was.change !== change ? { change, at: Math.max(waitAt, change) } : { change, at: Math.min(was.at, Math.max(waitAt, change)) };
+  if (!was || was.change !== rec.change || was.at !== rec.at) db.kv(firstKey(id), JSON.stringify(rec));
   return rec;
 }
 
@@ -64,13 +66,15 @@ async function readNow(db, t, readers) {
 // returns its round. Returns { read, kept, failed, ended, asked, closed }. The pass is recorded each time (at most once a minute).
 export async function oldWaitCheck(db, { readers = {}, save = async () => true, askOwner = () => null, live = new Set() } = {}) {
   const now = db.now(), out = { read: 0, kept: 0, failed: 0, ended: [], asked: [], closed: [] };
+  let events = null; // read at the first waiting run, once for the pass
   for (const r of db.runsIn('waiting')) {
     if (live.has(r.id)) continue;
     const held = db.waitingStep(r.id);
     if (!held) continue;
     out.read++;
     const rec = firstWait(db, r.ticket, held.at);
-    if (now - rec.at <= LIMIT_MS) { db.kvDelete(exemptKey(r.id)); continue; }
+    if (now - rec.at <= LIMIT_MS) continue;
+    if (now - Math.max(rec.at, (events ??= eventTimes(db)).get(r.ticket) ?? 0) <= LIMIT_MS) continue; // an outside event since then starts the age again
     if (await exempt(db, r, held, readers)) { db.kv(exemptKey(r.id), JSON.stringify({ at: now })); out.kept++; continue; }
     // The save comes first: a save that fails leaves the run waiting, and the next tick tries again.
     let whole = false;
@@ -135,12 +139,15 @@ export async function oldWaitCheck(db, { readers = {}, save = async () => true, 
 //   idle: 1 when the age check did not run in the last 2 hours.
 export function oldWaitParts(db, now = db.now(), placed = new Set()) {
   const p = { waiting: 0, unfinished: 0, notStarted: 0, idle: 0 };
+  let events = null;
   for (const r of db.runsIn('waiting')) {
     const held = db.waitingStep(r.id);
     if (!held) continue;
     let rec = null;
     try { rec = JSON.parse(db.kv(firstKey(r.ticket))); } catch { /* none */ }
-    const change = changeAt(db, r.ticket), from = rec && rec.change === change ? Math.min(rec.at, Math.max(held.at, change)) : Math.max(held.at, change);
+    const change = changeAt(db, r.ticket), from0 = rec && rec.change === change ? Math.min(rec.at, Math.max(held.at, change)) : Math.max(held.at, change);
+    if (now - from0 <= LIMIT_MS) continue;
+    const from = Math.max(from0, (events ??= eventTimes(db)).get(r.ticket) ?? 0);
     if (now - from <= LIMIT_MS) continue;
     let ex = null;
     try { ex = JSON.parse(db.kv(exemptKey(r.id))); } catch { /* none */ }
