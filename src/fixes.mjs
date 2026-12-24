@@ -7,6 +7,7 @@
 //    the whole outcome, not only of its own Done-when line. One that already covers the cause takes the line, and nothing new is filed.
 // Not here: the watcher's Fix-or-skip question, a revert, the owner's approved picks, and a runbook's own filing step (src/workflows.mjs).
 import { fileChild, repoKeyOf } from './child.mjs';
+import { wordsOf, nearWords } from './instructions.mjs';
 import { OWED_INTENT, withKey } from './stage.mjs';
 import { ended as done } from './board-facts.mjs';
 import { lockOf } from './proof-typed.mjs';
@@ -179,16 +180,11 @@ export async function writeFix(db, adapters, kind, facts, index = FIXES) {
 // ---- One cause, one ticket -----------------------------------------------------------------------------------------------
 // Two Done-when lines can miss for one cause. The fix of the second line is then a near-copy of the open fix of the first, filed
 // under another line (seen 2026-12-22: two such pairs were filed and all four built).
-const SMALL = new Set(['the', 'and', 'for', 'with', 'that', 'this', 'its', 'fix', 'from', 'into', 'two']);
 // The words of a title that say what it is about: no line key, no small word; a number always counts.
-export const titleWords = title => new Set(withKey(title, null).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(w => /\d/.test(w) || (w.length > 2 && !SMALL.has(w))));
-// At least this share of the words of two titles together is in both, and each has at least MIN_WORDS: one is a near-copy of the other.
-export const NEAR = 0.7, MIN_WORDS = 3;
-// Two titles that name other numbers (a round, a count) are other work, whatever else they share.
-export function nearCopy(a, b) {
-  const x = titleWords(a), y = titleWords(b), both = [...x].filter(w => y.has(w)).length, apart = [...x, ...y].filter(w => /\d/.test(w) && !(x.has(w) && y.has(w)));
-  return x.size >= MIN_WORDS && y.size >= MIN_WORDS && !apart.length && both / (x.size + y.size - both) >= NEAR;
-}
+export const titleWords = title => wordsOf(withKey(title, null));
+export { NEAR, MIN_WORDS } from './instructions.mjs';
+// At least NEAR of the words of two titles together is in both, and each has at least MIN_WORDS: one is a near-copy of the other (src/instructions.mjs).
+export const nearCopy = (a, b) => nearWords(titleWords(a), titleWords(b));
 
 // The open build tickets of the whole outcome, at any depth: { id, title, repo, lines }. lines: the Done-when lines of `outcome` each
 // serves (its own, or those of the child of the outcome it sits under).
