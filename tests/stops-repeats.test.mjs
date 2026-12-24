@@ -25,7 +25,9 @@ test('a start with no record of what allowed it counts, a side job does not', ()
 });
 
 test('a rule the stored facts do not bear out counts', () => {
-  const db = make();
+  let t = 1_000_000_000_000; // every read of the clock moves on, so no two stored times tie on a fast runner
+  const db = open(':memory:', { now: () => (t += 5) });
+  db.upsertTicket({ id: 'W', source: 'local', title: 'W', job: 'build', intent: 'open', blockers: [] });
   db.upsertTicket({ id: 'D', source: 'local', title: 'D', job: 'build', intent: 'open' });
   run(db, 'W#1', { allowed: 'first' });
   recordStop(db, db.run('W#1'), 'waits', ['D']);

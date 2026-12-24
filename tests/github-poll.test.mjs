@@ -347,3 +347,62 @@ test('with no webhook, the poll of a red repository lists the culprit workflow r
   assert.equal(listed('o/b').length, 0, 'an answered repair');
   w.db.close();
 });
+
+// A fake GitHub that answers each token with its own allowance; `hang` makes a token's request never answer.
+function byToken(left, hang = new Set()) {
+  const used = [];
+  const fetch = async (url, { headers }) => {
+    const token = headers.authorization.replace('Bearer ', '');
+    used.push(token);
+    if (hang.has(token)) return new Promise(() => {});
+    return new Response(JSON.stringify([]), { headers: { etag: `"${token}"`, 'x-ratelimit-remaining': String(left[token] ?? 4000), 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 3600) } });
+  };
+  return { fetch, used };
+}
+const waiting = (repo, event) => scratch({ lines: ['A [a]'], proofs: { 1: on(event, repo) }, read: () => ({ value: 1 }), clock: { get now() { return Date.now(); } } });
+
+test('a lent sign-in with 100 calls left does not stop the lists, and the next read uses another sign-in', async () => {
+  const w = waiting('o/a', 'release-published'), w2 = waiting('o/b', 'release-published');
+  await w.pass();
+  w.db.upsertTicket({ id: 'B1', source: 's', parent: 'G', job: 'build', intent: 'open', title: 'Build', line: 1 });
+  const g = byToken({ lentA: 100 }), spent = [];
+  const queue = ['lentA', 'lentB'];
+  const lend = async () => { const token = queue[0]; return { token, spent: () => { spent.push(token); queue.shift(); }, low: () => {} }; };
+  const p = githubPoll(w.db, { fetch: g.fetch, token: async () => 'login', lend, repos: () => ({ a: { github: 'o/a' }, b: { github: 'o/b' } }) });
+  await p.pass();
+  await p.pass();
+  assert.deepEqual(spent, ['lentA'], 'the pool is told the sign-in is spent');
+  assert.ok(g.used.includes('lentB'), 'the next read used another sign-in');
+  assert.ok(!g.used.includes('login'), 'the login was never needed');
+  assert.ok(g.used.length >= 2, 'the lists were not stopped');
+  w.db.close(); w2.db.close();
+});
+
+test('a request that never answers ends at its time limit and the next pass runs', async () => {
+  const w = waiting('o/a', 'release-published');
+  await w.pass();
+  const hang = new Set(['login']), g = byToken({}, hang);
+  const p = githubPoll(w.db, { fetch: g.fetch, token: async () => 'login', requestMs: 20 });
+  await assert.rejects(p.pass(), e => e.timedOut && /no answer/.test(e.message));
+  hang.clear();
+  await p.pass();
+  assert.equal(g.used.length, 2, 'the second pass made its request');
+  w.db.close();
+});
+
+test('a poll with no answer for 5 minutes raises an alarm that names the cause and starts again by itself', async () => {
+  const w = waiting('o/a', 'release-published');
+  await w.pass();
+  let t = Date.now();
+  const g = byToken({ login: 100 });
+  const p = githubPoll(w.db, { fetch: g.fetch, token: async () => 'login', now: () => t });
+  await p.pass(); // answered: the login has 100 left and holds its own reads
+  t += 6 * MIN;
+  await p.pass();
+  const alarm = w.db.alarms().find(a => a.key === 'ghpoll:silent');
+  assert.ok(alarm, 'an alarm is raised');
+  assert.match(alarm.text, /no answer for \d+ minutes: the login sign-in held by its allowance; it starts again/);
+  await p.pass();
+  assert.equal(g.used.length, 2, 'the poll read again after the restart');
+  w.db.close();
+});

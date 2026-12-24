@@ -110,19 +110,7 @@ export async function readMain(ctx, ev) {
       await fileRepair(ctx, s, { sha: res.sha, url: res.url, tests: often, log: '', lead: `These tests failed on main and passed on a rerun ${FLAKY.count} times in ${FLAKY.days} days:\n${links.join('\n')}` });
       s.flaky = s.flaky.filter(f => !often.includes(f.test));
     }
-    if (s.red) {
-      // The hold ends when a newer commit passes or when a rerun of the commit it is held on passes.
-      const rerunOfHeld = res.sha === s.sha;
-      s.red = false;
-      s.since = null;
-      s.sha = null;
-      if (rerunOfHeld) await closeRepair(ctx, s, res, 'The failure did not repeat on a rerun: main passes, so this ticket closes itself.', { builtStays: false });
-      else await closeRepair(ctx, s, res, 'Main passes again before the build started: this ticket closes itself.', { builtStays: true });
-      // A pull request whose own check failed only on tests that failed on main too is brought up to date: its check runs again.
-      const tests = s.tests ?? [];
-      s.tests = [];
-      await bringUp(ctx, tests);
-    }
+    if (s.red) await clearRed(ctx, s, res);
     return save(db, hub.slug, s);
   }
   // Failed. The first failure runs its failed jobs again; the next failed result is the second: a rerun of it, or a newer commit's.
@@ -164,7 +152,12 @@ export async function lookMain(ctx) {
   const s = load(db, hub.slug);
   hub.setCleared?.(s.cleared);
   const res = await hub.mainRun();
-  if (!res || PASSED.has(res.conclusion)) return null;
+  if (!res) return null;
+  if (PASSED.has(res.conclusion)) {
+    // The newest result passed and the mark is still red: the event that ends the hold was missed, so the look ends it as the event does.
+    if (s.red) { await clearRed(ctx, s, res); save(db, hub.slug, s); }
+    return null;
+  }
   if (s.cleared && res.sha === s.cleared.sha) { s.cleared = null; hub.setCleared?.(null); }
   if (!s.red) { s.red = true; s.since = now; await ctx.disarm?.(hub.slug); }
   s.sha = res.sha;
@@ -196,6 +189,22 @@ export async function bringUp(ctx, tests) {
     try { await hub.updateBranch(pr.number); done.push(pr.number); } catch { /* it is read again with its next event */ }
   }
   return done;
+}
+
+// The hold ends when a newer commit passes or when a rerun of the commit it is held on passes; the caller saves the record.
+async function clearRed(ctx, s, res) {
+  const rerunOfHeld = res.sha === s.sha;
+  s.red = false;
+  s.since = null;
+  s.sha = null;
+  s.rerun = null;
+  s.last = null;
+  if (rerunOfHeld) await closeRepair(ctx, s, res, 'The failure did not repeat on a rerun: main passes, so this ticket closes itself.', { builtStays: false });
+  else await closeRepair(ctx, s, res, 'Main passes again before the build started: this ticket closes itself.', { builtStays: true });
+  // A pull request whose own check failed only on tests that failed on main too is brought up to date: its check runs again.
+  const tests = s.tests ?? [];
+  s.tests = [];
+  await bringUp(ctx, tests);
 }
 
 // The repair as today, then the culprit answer when one is there. A read that fails adds nothing and never stops the filing.
