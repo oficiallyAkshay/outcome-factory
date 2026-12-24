@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { shapeReport, fixShape } from '../src/audit-shape.mjs';
 import { open } from '../src/db.mjs';
 import { writeLimiter } from '../src/pr-limit.mjs';
+import { githubWait } from '../src/limit-wait.mjs';
 import { sweepCodePictures } from '../src/pictures.mjs';
 import { applyCounts, checkCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
 import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos, canaryTarget, setCanary } from '../src/config.mjs';
@@ -84,11 +85,11 @@ import { createAlerts } from '../src/push.mjs';
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // A value flag with no value before the next flag or at the end of the command (`stops --hours --repeats`, `stops --repeats --hours`, `releases check --repo --culprits`) takes its default, as without it: parseArgs refuses it as ambiguous.
-const VALUE_FLAGS = new Set(['--hours', '--repo', '--team', '--since', '--dir', '--github', '--stream', '--use', '--slots', '--port', '--https', '--schema', '--mark', '--every', '--param']);
+const VALUE_FLAGS = new Set(['--config', '--hours', '--repo', '--team', '--since', '--dir', '--github', '--stream', '--use', '--slots', '--port', '--https', '--schema', '--mark', '--every', '--param', '--github-limit', '--least']);
 const argv = process.argv.slice(2).filter((a, i, all) => !(VALUE_FLAGS.has(a) && (all[i + 1] === undefined || all[i + 1].startsWith('-'))));
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ args: argv, allowPositionals: true, options: {
-  config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  untyped: { type: 'boolean' }, unknown: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, counts: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, shipped: { type: 'boolean' }, canceled: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
+  config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
+  untyped: { type: 'boolean' }, unknown: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, counts: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 // The one start guard for a controller (serve and tick): a probe of the claim, then the O_EXCL lock, which also catches an engine that is
@@ -203,7 +204,7 @@ async function jobsTrial(cfg, g, switchOn = true) {
   return runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, switchOn, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
 }
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions count --duplicates|--retry [--hours n] | releases check --shipped|--culprits [--repo <owner/name>] | slots set <total|other-mac|railway> <n> | slots check --counts | stops --repeats|--no-cause [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped|--unknown | proof audit [--judged-numbers] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | proof canary --use <repo> | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status [--github-limit wait [--hours n] [--least n]] | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions count --duplicates|--retry [--hours n] | releases check --shipped|--culprits [--repo <owner/name>] | slots set <total|other-mac|railway> <n> | slots check --counts | stops --repeats|--no-cause [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped|--unknown | proof audit [--judged-numbers] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | proof canary --use <repo> | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -344,6 +345,7 @@ const commands = {
     // Engine faults to PostHog (src/faults.mjs), only with usage sharing on: a hard exit leaves a crash marker, sent at the next start.
     const faults = createFaults({ log: m => console.error(m) });
     const fatal = e => { console.error(`serve failed: ${e?.message ?? e}`); faults.crashed(e); try { bootFailed(loadConfig(o.config).db, e); } catch {} release(); process.exit(1); };
+    process.env.OF_CONFIG = resolve(o.config); // a proof command run from the home folder (src/proof-code-read.mjs) finds this engine's config
     if (o.port) process.env.OF_PORT = String(o.port); // loadConfig reads it: the engine's own links and the job processes see the override
     let b;
     try { b = await boot(); } catch (e) { faults.crashed(e); throw e; }
@@ -557,6 +559,11 @@ const commands = {
     const cfg = loadConfig(o.config);
     mkdirSync(dirname(cfg.db), { recursive: true });
     const db = open(cfg.db);
+    if (o['github-limit'] !== undefined) {
+      if (o['github-limit'] !== 'wait') { console.error('usage: status --github-limit wait [--hours n] [--least n]'); process.exitCode = 1; return; }
+      console.log(githubWait(db, { hours: o.hours === undefined ? 6 : Number(o.hours), least: o.least === undefined ? 180 : Number(o.least) }).minutes);
+      return;
+    }
     const by = db.stageCounts(), total = Object.values(by).reduce((a, b) => a + b, 0);
     const L = layoutOf(cfg.lanes, cfg.slots, cfg.pools);
     const next = schedule(db, L).map(p => `${p.ticket.id}@${p.lane}`), noLine = noLineStatus(db, L);
@@ -842,7 +849,7 @@ const commands = {
   },
   // The count of untyped fault records, fix tickets and events (src/fault-untyped.mjs): read only, one number.
   async faults() {
-    const hours = Number(o.hours);
+    const hours = o.hours === undefined ? 24 : Number(o.hours);
     if (!(o.untyped || o.unknown) || !(hours > 0)) return console.log('usage: faults --hours <n> --untyped|--unknown');
     const cfg = loadConfig(o.config), db = open(cfg.db);
     try { console.log(o.unknown ? unknownCount(db, hours, { tries: cfg.policy?.unknownTries }) : untypedCount(db, hours)); } finally { db.close(); }

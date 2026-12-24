@@ -1,0 +1,1 @@
+A proof whose source is a command that names outcome-factory now reads the config of the engine that runs it. The command runs in the home folder, so it used to look for outcome-factory.json there and stayed unread on engine Mac. The engine now passes its own config path to the command, and the command's own --config still wins.
