@@ -147,8 +147,9 @@ function timeLook(db, w, reason) {
 
 // What a "look-again" result names as the thing it watches (`watches`): { thing } when it is a ticket, pull request, release or process that
 // is still open; { fault } when it names no typed thing; { gone, thing } when the thing has ended (the agent gets its state and where its result is).
+export const NO_THING = 'it names no thing';
 export async function lookThing(db, w, { readers = {}, ticket, machine = hostname(), reason = '' } = {}) {
-  if (!w || typeof w !== 'object' || Array.isArray(w)) return { fault: 'it names no thing' };
+  if (!w || typeof w !== 'object' || Array.isArray(w)) return { fault: NO_THING };
   const t = { ...w };
   if (t.type === 'process') {
     t.machine ??= machine;

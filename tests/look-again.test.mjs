@@ -98,14 +98,19 @@ test('a build that ends waiting with "look-again" and "lookIn" looks again after
   assert.deepEqual(s.filed(), []);
 });
 
-test('a look-again with no typed thing is sent back once with the field to give, then fails as a wrong shape', async () => {
+test('a look-again with no typed thing is sent back once with the field to give, then the engine sets the look itself', async () => {
   const bare = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs', watches: 'the export job' } }); };
-  const s = world([bare, bare]), { db } = s;
+  const s = world([bare, bare, 'The export job ended. Tests: export 6/6.']), { db } = s;
   await s.turn();
   assert.equal(s.starts['W-1'], 2, 'sent back once');
   assert.match(s.told[1], /Give "watches": what the look is for/);
-  assert.ok(!s.held()?.output.look, 'no look is set');
-  assert.match(s.held()?.output.failure?.error ?? '', /names no typed thing it watches/, 'the second answer fails as a wrong shape');
+  assert.ok(!s.held()?.output.failure, 'the second bare answer is no fault');
+  assert.equal(s.held().output.thing.type, 'time', 'the engine names the time');
+  assert.equal(s.held().output.until.at, db.now() + 90 * 60_000, 'held for the minutes the build gave');
+  s.add(90 * 60_000 + 1);
+  await s.turn();
+  assert.equal(db.runsOf('W-1')[0].state, 'done', 'the run ends without the fault and asks nothing');
+  assert.deepEqual(s.filed(), []);
 });
 
 test('a look-again on a process that has already ended is refused with the news', async () => {
