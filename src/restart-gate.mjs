@@ -46,7 +46,7 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
   if (was.core !== is.core) return ok('a');
   const stop = db.entries(t.id, 'stopped').find(e => e.body.run === last.id)?.body ?? null;
   const by = last.withdrawn_by;
-  const hold = cause => ({ ok: false, cause, run: last.id });
+  const hold = (cause, quiet = false) => ({ ok: false, cause, run: last.id, quiet });
   if (by === 'waits' || by === 'fix') {
     const named = stop?.on?.length ? stop.on : (db.runSteps(last.id).flatMap(s => s.output?.waitsOn ?? []));
     if (named.length && named.every(id => closedAfter(db, id, last.ended ?? last.started))) return ok('b');
@@ -56,12 +56,12 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
     if (!stop) return ok('c');
     const open = (stop.on ?? []).filter(id => OPEN_RUN.includes(db.run(id)?.state) && (!placed || !holding || holding.has(id)));
     if (placed && (!open.length || open.length <(stop.on ?? []).length || (cap != null && stop.slots != null && cap > stop.slots) || (t.rank ?? 0) !== (stop.rank ?? t.rank ?? 0) || (t.priority ?? 0) !== (stop.priority ?? t.priority ?? 0))) return ok('c');
-    return hold(`its last run was stopped for order, and ${open.length} run${open.length === 1 ? '' : 's'} still hold the ${stop.slots ?? 'same'} slot${stop.slots === 1 ? '' : 's'} it could use`);
+    return hold(`its last run was stopped for order, and ${open.length} run${open.length === 1 ? '' : 's'} still hold the ${stop.slots ?? 'same'} slot${stop.slots === 1 ? '' : 's'} it could use`, true); // it says what it waits for: a wait, never a fault
   }
   if (by === 'heat') {
     const heat = db.heat();
     if (!heat || stop?.cap == null || heat.total > stop.cap) return ok('c');
-    return hold(`its last run was stopped for heat (${(stop.on ?? []).join(', ')}), and the machine total is still ${heat.total}`);
+    return hold(`its last run was stopped for heat (${(stop.on ?? []).join(', ')}), and the machine total is still ${heat.total}`, true);
   }
   return ok('c'); // a pause, a stop sign, a blocker or another hold: the hold is gone, or holdReason would have named it first
 }
@@ -69,7 +69,7 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
 // holdReason's part: the hold, or null. A ticket with a run open, or a side job, is never held here.
 export function restartHold(db, t, o = {}) {
   const g = restartCheck(db, t, o);
-  return g.ok ? null : { text: `held: nothing changed since its last run ended (${g.cause})`, cause: g.cause, run: g.run };
+  return g.ok ? null : { text: `held: nothing changed since its last run ended (${g.cause})`, cause: g.cause, run: g.run, quiet: g.quiet };
 }
 
 // When (b) to (f) first became true for a ticket the start plan has not placed yet: one record for each run it follows
