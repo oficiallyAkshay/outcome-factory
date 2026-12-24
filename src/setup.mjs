@@ -11,7 +11,7 @@ import { PRESETS } from '../adapters/agent/cli.mjs';
 import { ghToken, READY_LABEL } from '../adapters/tracker/github-issues.mjs';
 import { claudeStatus } from '../adapters/agent/claude-env.mjs';
 import * as platform from '../adapters/platform/index.mjs';
-import { loadConfig, DEFAULTS, canaryTarget } from './config.mjs';
+import { loadConfig, DEFAULTS } from './config.mjs';
 import { checkConfig } from './workflows.mjs';
 import { screenState } from './screen.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -161,7 +161,6 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
     line('signed-in browser', b.ok || idle, b.ok ? `Chrome on its own profile folder at ${b.cdpUrl}` : idle ? `not running; the engine starts ${set.app} on its own profile folder before the first run that needs it` : b.reason, set.app ? 'check that app, port and profileDir are right, and that the profile is signed in' : 'set "app" (the program that made the profile) so the engine starts the browser itself');
   }
   else if (cfg) line('signed-in browser', true, NO_BROWSER);
-  if (cfg) { const t = canaryTarget(cfg); line('proof canary', true, !t ? 'off: no repository in adapters.repos is marked "canary": true, and there is no proofCanary key, so no canary runs after an update; run: outcome-factory proof canary --use <repository>' : t.name ? `runs once after each update, in ${t.canary.repo}` : `${t.canary.repo} is not in adapters.repos, so no canary runs`); }
   if (cfg) { const faults = engineFaults(cfg.db); line('engine faults', !faults.length, faults.join('; ') || 'none recorded', 'fix what the line says, then restart the engine'); }
   const port = cfg?.port ?? DEFAULTS.port;
   line('port', await portFree(port), `127.0.0.1:${port}`, `stop what holds port ${port}, or set "port" to a free one`);

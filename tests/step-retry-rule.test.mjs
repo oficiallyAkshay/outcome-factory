@@ -193,7 +193,8 @@ test('a step that still fails seven days after its fix ended parks its ticket in
 });
 
 test('the alarm of a held step goes once its step runs or waits on a look again, not only when it passes', () => {
-  const db = world();
+  let clock = 1_800_000_000_000; // the alarm and the step share one instant until the clock moves
+  const db = world(() => clock);
   const run = startRun(db, 'S-1');
   db.alarm({ key: `engine:stuck:S-1:${SID}`, ticket: 'S-1', text: 'S-1: the step build/make keeps failing and is not asked about.' });
   db.setStep(run, SID, 'waiting', { failure: { error: 'x' }, holds: 2, until: { kind: 'time', at: db.now() + 3600_000 } });
@@ -202,4 +203,21 @@ test('the alarm of a held step goes once its step runs or waits on a look again,
   db.setStep(run, SID, 'waiting', { thing: { type: 'time', at: db.now() + 3600_000 }, until: { kind: 'time', at: db.now() + 3600_000 } });
   clearStuckAlarms(db);
   assert.equal(stuck(db).length, 0, 'a step that waits on a look again is no longer failing');
+});
+
+test('a held step that only runs again clears its alarm with no recovery counted; a pass counts one', () => {
+  let clock = 1_000_000;
+  const db = world(() => clock);
+  const run = startRun(db, 'S-1');
+  const key = `engine:stuck:S-1:${SID}`;
+  db.alarm({ key, ticket: 'S-1', text: 'S-1: the step build/make keeps failing and is not asked about.' });
+  db.setStep(run, SID, 'running', {});
+  clearStuckAlarms(db);
+  assert.equal(stuck(db).length, 0, 'the alarm is cleared');
+  assert.equal(JSON.parse(db.alarmRows().find(r => r.key === key).recovered_at ?? '[]').length, 0, 'a retry start is no recovery');
+  db.alarm({ key, ticket: 'S-1', text: 'S-1: the step build/make keeps failing and is not asked about.' });
+  clock += 1000;
+  db.setStep(run, SID, 'done', {});
+  clearStuckAlarms(db);
+  assert.equal(JSON.parse(db.alarmRows().find(r => r.key === key).recovered_at).length, 1, 'a pass is one recovery');
 });

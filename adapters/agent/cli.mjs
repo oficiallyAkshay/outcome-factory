@@ -35,7 +35,7 @@ import { needsEngineBrowser, startedEnv, markUsed, macLack } from '../../src/sig
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
-import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, patchResumed, newestResumed, setNotesHow, notesHow } from './resume.mjs';
+import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, cutSessionOf, patchResumed, newestResumed, setNotesHow, notesHow, ensureResumed, UNBEGUN } from './resume.mjs';
 
 export { PRESETS };
 
@@ -118,7 +118,7 @@ export const FOLLOW_MODEL = 'default';
 // scratch: where a run with no repository gets its folder. The engine sets it; it is no config option.
 // secretReader: how a step's 1Password items are read; tests pass a fake.
 // packRun: how the pack filler is run (./pack.mjs); tests pass a fake.
-export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree }), packRun, grant = [], repoName } = {}) {
+export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, grant = [], repoName } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, onDenyOk, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
@@ -437,6 +437,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A run with no repository gets its kept files as its folder.
       if (own && !wt && db?.entries && ticket?.id) handover = (await resumeFolder({ db, run: runId, ticket, folder: own, saved: was, instructions, last, copy: cfg.copy })).handover;
       const folder = dir ?? own ?? cwd ?? repo;
+      // A start after a saved stop always leaves its record, even with no worktree or folder of its own (a kill that saved no head).
+      if (was && db?.entries && ticket?.id && runId) ensureResumed({ db, run: runId, ticket, saved: was, instructions, last });
       const composed = index ? indexOf(index) : null, text = composed?.text ?? null;
       if (composed?.composed && db) raiseInstructionAlarms(db, dirname(resolve(home, index)), { fault, healed });
       const attached = db && ticket?.id ? agentFiles(db, ticket.id, folder) : ''; // the files the person added in the app (src/attachment-files.mjs)
@@ -628,6 +630,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             catch (e) {
               if (e?.kind === 'fatal') { db.kvDelete(kept); throw e; }
               db.kv(kept, JSON.stringify({ text: got.text, before }));
+              if (e?.retryAt) throw e; // a turn of the write limiter names its own time and words: a wait of this run, no fault that holds the others
               throw Object.assign(new Error(`the work of the step on the other machine did not come back: ${String(e?.message ?? e).slice(0, 300)}`), { kind: 'transient', transfer: true });
             }
             moved = was && !('before' in was) ? was.moved ?? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim() !== before;
@@ -645,13 +648,25 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // handover. A session that does not start (another account, cleaned history, too long) falls back once to a new session with the whole
         // prompt, and the `resumed` entry says why. A step on another machine, a preset with no resume flag and a step with no session take the handover path.
         const cutAt = db && runId && ticket?.id ? cutSession(db, { ticket: ticket.id, step: step.id ?? '', run: runId, machine: hostname(), saved: was }) : null;
+        // The count (src/stops-cold.mjs) sees a cut session of the stopped run on its machine at any step: a start that cannot go on in it says why.
+        if (!cutAt && !said && db && runId && ticket?.id && was?.run) {
+          const left = cutSessionOf(db.entries(ticket.id, 'session'), db.entries(ticket.id, 'proof'), { machine: was.machine, runs: [was.run] }).at(-1)?.body;
+          if (left) {
+            const prev = newestResumed(db, ticket.id, runId);
+            const patch = { why: left.machine !== hostname() ? 'the cut session is on another machine' : `the cut session was of the step ${left.step}, not this step`, session: left.sessionId };
+            if (prev && prev.body.saved === was.key) { if ((!prev.body.why || prev.body.why === UNBEGUN) && prev.body.how !== 'session') patchResumed(db, prev.key, patch); }
+            else db.addEntry({ ticket: ticket.id, kind: 'resumed', key: `resumed:${runId}:${db.entries(ticket.id, 'resumed').filter(e => e.body.run === runId).length + 1}`, body: { run: runId, saved: was.key, start: null, handover: handover ?? handoverText({ saved: was, changed: { instructions, ticket }, last }), how: 'handover', holds: true, ...patch } });
+          }
+        }
         if (cutAt && !said) {
           const prev = newestResumed(db, ticket.id, runId);
           const fresh = !!handover && prev?.body.handover === handover; // the entry resumeStart just wrote for this start
           const text = handover ?? handoverText({ saved: { cause: 'the step was cut off', at: db.now() }, changed: { instructions, ticket, ticketChanged: !!(ticket.updated && ticket.updated > (db.entries(ticket.id, 'session').find(e => e.body.sessionId === cutAt.sessionId)?.at ?? Infinity)) }, last: db.kv?.(`lastmsg:${runId}`) ?? null });
           let how = 'handover', why = away ? 'the step runs on another machine' : !spec.resume ? 'the agent preset has no resume flag' : null;
           const write = () => {
-            const patch = { how, session: cutAt.sessionId, ...(why && { why }) };
+            // A start stopped before the session began (a shutdown, a kill) says so: the cut session was not left unused by choice.
+            if (how !== 'session' && !why) why = UNBEGUN;
+            const patch = { how, session: cutAt.sessionId, why: how === 'session' ? undefined : why };
             if (fresh) patchResumed(db, prev.key, patch);
             else db.addEntry({ ticket: ticket.id, kind: 'resumed', key: `resumed:${runId}:${db.entries(ticket.id, 'resumed').filter(e => e.body.run === runId).length + 1}`, body: { run: runId, saved: was?.key ?? null, start: null, handover: text, holds: true, ...patch } });
           };

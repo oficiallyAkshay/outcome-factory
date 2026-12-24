@@ -65,13 +65,17 @@ export function parkIfStale(db, { ticket, sid, cause }, adapters = {}) {
 // The alarm of a held step stays across runs until the step passes or the ticket ends.
 // A step no longer fails when it runs again or waits with no failure kept (a look-again, a question), whatever its state of passing.
 const failingNow = (db, ticket, sid, since) => {
-  const mine = db.runsOf(ticket).flatMap(r => db.runSteps(r.id)).filter(s => s.id === sid && (s.at ?? 0) > since);
+  const mine = db.runsOf(ticket).flatMap(r => db.runSteps(r.id)).filter(s => s.id === sid && (s.at ?? 0) >= since);
   return !mine.some(s => s.state === 'running' || (s.state === 'waiting' && !s.output?.failure));
 };
 export function clearStuckAlarms(db) {
   for (const a of db.alarms().filter(x => x.key.startsWith('engine:stuck:'))) {
     const t = db.ticket(a.ticket), sid = a.key.slice(`engine:stuck:${a.ticket}:`.length);
-    if (!t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage) || lastPass(db, a.ticket, sid) > (a.first ?? 0) || !failingNow(db, a.ticket, sid, a.first ?? 0)) db.clearAlarm(a.key);
+    const over = !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage) || lastPass(db, a.ticket, sid) > (a.first ?? 0);
+    // A step that only runs again has not recovered: it may fail again at once. That clear is no recovery, or one retry tick of many held
+    // steps counted as many recoveries and the alarm pass filed a fix ticket for the alarm again and again.
+    if (over) db.clearAlarm(a.key);
+    else if (!failingNow(db, a.ticket, sid, a.first ?? 0)) db.clearAlarm(a.key, { counted: false });
   }
 }
 

@@ -2429,6 +2429,7 @@
                       },
                       "evidence": {},
                       "page": { "type": "object", "description": "A page to judge: its title, entry file, file count and bytes, and `files` (path to blob hash) of every local file it uses. See GET /api/questions/{ticket}/{round}/page." },
+                      "preview": { "type": "object", "description": "A site to judge at a commit: the engine starts it from the repository's preview setting. See POST /api/questions/{ticket}/{round}/preview.", "properties": { "commit": { "type": "string" } } },
                       "attachments": {
                         "type": "array",
                         "items": {
@@ -4477,10 +4478,6 @@
                         "avg_ms": { "type": ["integer", "null"] },
                         "max_ms": { "type": ["integer", "null"] }
                       }
-                    },
-                    "proof_canary": {
-                      "type": "object",
-                      "description": "The last proof canary run after an engine update, a pass too: version, time, ok, the error text and each wake type's result (pass, fail or skip). Absent until one has run."
                     },
                     "tracker_limit": {
                       "type": "object",

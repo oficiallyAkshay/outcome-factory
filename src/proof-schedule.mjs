@@ -21,6 +21,7 @@
 //     in a row, then at their own trigger (checkFailed).
 //   - One pending check for each outcome: a proof that falls due while its outcome's check is pending adds nothing.
 import { EVENTS, DAYS } from './proof-typed.mjs';
+import { dayGate } from './proof-print.mjs';
 import { backoffAt } from './proof-unread.mjs';
 import { lockOn, recheckDue, rechecked, recheckOn, dropStaleMethod } from './proof-look.mjs';
 
@@ -134,8 +135,8 @@ export const countingFrom = (db, outcome, l) => num(db.kv(BORN + lid(outcome, l)
 // Whether GitHub event `ev` is the one line `l`'s proof waits for. A release has no ticket, so it is matched by repository; a
 // pull request proof by its repository and number; a CI check proof by repository, workflow and branch; else by the outcome's tickets.
 function fromRepo(db, outcome, ids, l, ev) {
-  const p = ev.payload ?? {}, source = l.proof?.source ?? {}, names = repoNames(db);
-  const repo = () => proofRepos(db, outcome, l).some(r => sameRepo(names, r, p.repo));
+  const p = ev.payload ?? {}, source = l.proof?.source ?? {};
+  const repo = () => { const names = repoNames(db); return proofRepos(db, outcome, l).some(r => sameRepo(names, r, p.repo)); };
   const born = countingFrom(db, outcome, l);
   if (p.at != null && born != null && p.at < born - SKEW) return false; // it happened before the proof was first watched
   if (ev.type === 'release.published') return repo();
@@ -217,7 +218,10 @@ export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now
   const ev = t.event ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : {};
   if (!lock.open && recheckDue(db, outcome, l)) return { kind: 'due', at: now, ...ev };
   if (afterMerge(l, last, lock)) return { kind: 'due', at: now, ...ev };
-  if (t.clock) { const at = clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last); return { kind: at <= now ? 'due' : 'clock', at }; }
+  if (t.clock) { let at = clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last);
+    // A judged proof read once with no fingerprint is skipped until a day after that read: no run starts sooner (src/proof-print.mjs decideRead).
+    if (l.proof?.source?.type === 'judged-text') at = Math.max(at, dayGate(db, outcome, l) ?? -Infinity);
+    return { kind: at <= now ? 'due' : 'clock', at }; }
   if (heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, last ?? -Infinity, l) || db.kv(HELD + lid(outcome, l)) !== null || (last != null && last < unlock) || firstDue(t, unlock, last, now)) return { kind: 'due', at: now, ...ev };
   if (last != null && spent(db, outcome, l)) { const at = last + DAY; return { kind: at <= now ? 'due' : 'daily', at, ...ev }; }
   return { kind: 'event', at: null, ...ev };
@@ -228,8 +232,9 @@ export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now
 export function listReads(db, tickets, lines) {
   const byId = new Map(tickets.map(t => [t.id, t])), kids = new Map();
   for (const t of tickets) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
-  const PREFIXES = ['proofsched:', 'proofwhy:', 'proofunread:open:'];
+  const PREFIXES = ['proofsched:', 'proofwhy:', 'proofunread:open:', 'proofprint:'];
   let kv, checkIns, events, released, runs, from;
+  const byPrefix = new Map();
   const kvAll = () => (kv ??= new Map(PREFIXES.flatMap(x => [...db.kvPrefixed(x)])));
   const kvOf = name => kvAll().get(name) ?? null;
   // The earliest last check of an event proof: no event before it can wake one (-Infinity when one was never checked).
@@ -241,14 +246,16 @@ export function listReads(db, tickets, lines) {
     children: id => kids.get(id) ?? [],
     kv: name => (PREFIXES.some(x => name.startsWith(x)) ? kvOf(name) : db.kv(name)),
     // The filing records of the proof's own fixes (src/proof-look.mjs ownFixes), from the one read of the whole board.
-    kvPrefixed: prefix => new Map([...kvAll()].filter(([k]) => k.startsWith(prefix))),
+    // One map for each prefix, shared by every line of the list: a reader does not change it.
+    kvPrefixed: prefix => byPrefix.get(prefix) ?? byPrefix.set(prefix, new Map([...kvAll()].filter(([k]) => k.startsWith(prefix)))).get(prefix),
     checkIns: (outcome, line, opts) => { const l = lines.get(outcome)?.find(x => x.line === line); return l ? (checkIns ??= db.allCheckIns())(outcome, l, opts) : []; },
     eventsOf: (ids, since = -Infinity) => {
       if (!ids) return (released ??= db.eventsOf(null, floor())).filter(e => e.at > since);
       const want = new Set(ids);
       return (events ??= db.eventsOf(proofIds(), floor())).filter(e => e.at > since && want.has(e.ticket));
     },
-    runsOf: id => (runs ??= db.runsEndedSince(Number.isFinite(floor()) ? floor() : -1)).filter(r => r.ticket === id),
+    // Grouped by ticket once: a proof line asks for each ticket under it, and each ask went through every ended run.
+    runsOf: id => (runs ??= Map.groupBy(db.endedRunMarks(Number.isFinite(floor()) ? floor() : -1), r => r.ticket)).get(id) ?? [],
   };
 }
 

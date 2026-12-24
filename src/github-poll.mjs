@@ -3,7 +3,8 @@
 // repository with a required check, the newest runs of a push, so a red main reaches its repair (src/main-red.mjs). Every request is
 // conditional (ETag): an unchanged list answers 304, which does not count against the hourly allowance. The token is the `gh` one,
 // which the agents share, so the poll slows when the allowance runs low.
-import { ticketOf, prEvent, runEvent, releaseEvent } from '../adapters/github.mjs';
+import { ticketOfPull } from './pull-record.mjs';
+import { prEvent, runEvent, releaseEvent } from '../adapters/github.mjs';
 import { wantsCulprit } from './main-red.mjs';
 import { guarded, pruneRefused, SKIPPED } from './refused-call.mjs';
 import { http, run as outboundRun } from '../adapters/outbound.mjs';
@@ -69,7 +70,7 @@ export function watched(db) {
 
 export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.fetch, token = async () => (await outboundRun({ call: 'github-poll', target: 'login' }, 'gh', ['auth', 'token'])).trim(),
   api = 'https://api.github.com', now = () => Date.now(), log = () => {}, lend, requestMs = REQUEST_MS, silentMs = SILENT_MS } = {}) {
-  const ticket = ticketOf(prefix);
+  const ticket = ticketOfPull(db, prefix);
   // The allowance is kept for each sign-in: the login, and each token a pool lends. A spent lent sign-in is given back to the pool
   // (the next read uses another one) and never stops a list; only the login's own allowance holds the reads.
   let auth = null, beat = 0, answered = now(), lastCause = null;

@@ -407,12 +407,21 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             db.setStep(run, sid, 'waiting', { asked: round, question: q.text, until: question(ticket.id, round) });
             return { state: 'waiting', step: sid, asked: round };
           }
-          if (timeOnly(db, db.ticket(ticket.id) ?? ticket, watch) && refuse(`wait-time-proof:${at}${redoTag()}`, TIME_BACK)) continue;
+          if (timeOnly(db, db.ticket(ticket.id) ?? ticket, watch)) {
+            // Merged already: nothing is left to do but read the proof's number, so a repeat of the wait ends the step done (a look after the
+            // merge, a look resumed after a redo). Before the merge the send-back is once, and a second answer stands.
+            const merged = look?.merged || db.eventsOf([ticket.id]).some(x => x.type === 'pr.merged');
+            if (merged) { const o = { status: 'done', result: String(e.waiting.reason ?? '') }; db.setStep(run, sid, 'done', o); outputs[step.id] = o; break; }
+            if (refuse(`wait-time-proof:${at}${redoTag()}`, TIME_BACK)) continue;
+          }
           if (watch.gone) {
             const prs = watch.thing.type === 'ticket' ? db.eventsOf([watch.thing.id]).filter(x => x.type === 'pr.merged').map(x => x.payload?.number).filter(Boolean) : [];
             const where = prs.length ? `its result is in merged pull request ${prs.join(', ')}` : 'find its result on the main branch and in the repository';
             if (refuse(`wait-gone:${at}${redoTag()}`, `You ended with "waitsFor":"${LOOK}", but what you watch has ended: ${watch.gone}. A look would find nothing new. ${where}. Read that result and go on with the work, or end with the real fault. Send the whole RESULT line again.`)) continue;
-            return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again at something that has ended: ${watch.gone}`), { kind: 'fatal', shape: true }), rules.classes);
+            // The send-back is used (an earlier round, or this one) and the thing is still gone: the engine sets the time of the look itself, as for a
+            // bare or past look. What the agent waited for has ended, so the look finds its result. The run never stops on it.
+            const ms = lookMs(Number(e.waiting.lookIn), (look?.n ?? 0) + 1);
+            watch = { thing: { type: 'time', at: db.now() + ms }, ms };
           }
           if (!(await mergesFirst(e.waiting))) return lookLater(watch.ms ? watch.ms / 60_000 : Number(e.waiting.lookIn), e.waiting.reason, e.waiting.background === true, watch.thing);
           const o = { status: 'done', result: String(e.waiting.reason ?? ''), lookAfter: lookAfter(watch.ms ? watch.ms / 60_000 : Number(e.waiting.lookIn), e.waiting.reason, watch.thing) };
@@ -856,10 +865,12 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   }
   const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
   const bare = q.multi ? unpictured(shown.filter(isThing)) : [];
+  // A pick among looks (class brand) whose choices carry no picture of their own goes back once, naming them.
+  const noLook = step.kind === 'agent' && !q.multi && classOf(q.class, rules.classes) === 'brand' && shown.length >= 3 ? shown.filter(c => !c.image && !c.images?.length) : [];
   // A question about a page or a site names a page or a preview the owner can open: it goes back with the pictures check, once.
   const aboutPage = step.kind === 'agent' ? pageLack({ ...q, page: kept_page ?? pageAsked }, { html: (await changedHtml(await dirOf(), (cwd, a) => outboundRun({ call: 'page-question', target: 'git diff' }, 'git', a, { cwd, timeout: 20_000 }))).length > 0 }) : [];
-  if (loose.length || bare.length || doubt.length || aboutPage.length) {
-    const text = [aboutPage.length && PAGE_ASK(aboutPage, q.text), loose.length && askAgain(q.text, loose), doubt.length && `${ASK_SHOWS(doubt.map(c => c.label))} Your question was: ${q.text.slice(0, 1500)}`, bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(shown, bare, { ...CHOICES, show: ({ label, description }) => ({ label, description }) })}`].filter(Boolean).join(' ');
+  if (loose.length || bare.length || doubt.length || aboutPage.length || noLook.length > 1) {
+    const text = [aboutPage.length && PAGE_ASK(aboutPage, q.text), loose.length && askAgain(q.text, loose), doubt.length && `${ASK_SHOWS(doubt.map(c => c.label))} Your question was: ${q.text.slice(0, 1500)}`, noLook.length > 1 && `${noLook.length} choices to pick a look from have no picture of their own: ${noLook.map(c => c.label).join('; ').slice(0, 1500)}. Give each choice its picture, with "image":"<path>" or "images":[{"label":"<screen>","image":"<path>"}] on the choice, and ask again (status blocked). Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(given, given, CHOICES)}`, bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(shown, bare, { ...CHOICES, show: ({ label, description }) => ({ label, description }) })}`].filter(Boolean).join(' ');
     if (refuse(`ask-pictures:${at}:${db.entries(ticket.id, 'question').length}`, text, { note: JSON.stringify({ choices: given }) })) return AGAIN;
   }
   // A question is a short whole title and a plain short body: one that is not goes back once; then a long title is split.

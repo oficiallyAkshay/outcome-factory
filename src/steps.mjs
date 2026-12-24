@@ -4,7 +4,7 @@ import { oldHistoryLine } from './roots.mjs';
 import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { takenOut, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
+import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
 import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { recordFault } from './fault-record.mjs';
@@ -29,6 +29,7 @@ import { ringOf } from './ring.mjs';
 import { isRepair, redWhy } from './main-red.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf, rootOf } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
+import { recordPull } from './pull-record.mjs';
 import { finishedLines } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
@@ -146,7 +147,8 @@ export function builtins(adapters, rules = {}) {
     // The same holds when the agent itself says it changed nothing after the lines were taken out: that check comes first.
     'github.push': async ({ db, run, ticket, outputs, step }) => {
       const none = () => {
-        if (db && takenOut(db, ticket.id)) throw Object.assign(new Error('the change was taken out: the owner had the outbound screen take out its stopped lines, and no change is left. Main does not hold the work, so the ticket is not done.'), { kind: 'fatal', class: 'owner' });
+        const back = db && takenOutBack(db, ticket.id);
+        if (back) throw back;
         return NO_CHANGE;
       };
       if (noPr(outputs)) return none();
@@ -165,7 +167,7 @@ export function builtins(adapters, rules = {}) {
     },
     'github.pr.open': async ({ db, run, key = '', ticket, outputs, step }) => {
       if (noPr(outputs)) return NO_CHANGE;
-      const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `${Object.values(outputs).some(v => v?.lookAfter) ? 'Part of' : 'Closes'} ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge; a build that looks again after the merge closes at that look */, base: step.base };
+      const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? 'Built by Outcome Factory.' /* no ticket id: the engine finds the ticket by its record and writes Done itself after the merge (src/pull-record.mjs) */, base: step.base };
       // Its kind, from the agent's result: the gate check fails a pull request without one, and the release sets the version from it.
       // A result that names none (a fix round's, often) is a fix: only a feature needs the note, so the gate never fails on a missing
       // line (pull request 667). A body the step gives with its own kind keeps it.
@@ -218,6 +220,7 @@ export function builtins(adapters, rules = {}) {
       prLimitSettle(db, run, null);
       // The run's one pull request fact: later steps and the controller read it, never an output.
       db.setPr(run, Number(/\/pull\/(\d+)/.exec(url)?.[1]));
+      recordPull(db, { ticket: ticket.id, repo: hub(ticket).slug, branch: pr.branch, number: db.pr(run) });
       if (kind) db.meta(`kind:${run}`, kind);
       return url;
     },
@@ -304,8 +307,12 @@ export function builtins(adapters, rules = {}) {
       const { state, conflicting, behind, checks, branch, head, armed: armedOn, changed } = await hub(ticket, run).pr(n);
       ctx.said = { pr: n, on: checks.pending.length ? 'checks' : 'merge' };
       if (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length)) releaseTurn(db, run, ticket);
+      // A held alarm describes a wait with nothing to fix. A closed, conflicting or failing pull request goes back to its build instead, so the alarm is out of date.
+      if (state !== 'merged' && (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length))) clearHeldAlarm(db, ticket);
       if (state === 'merged') {
         db.clearAlarm(`merge-stuck:${ticket.id}`);
+        // The pull request link on the tracker ticket, so the owner still sees it there (one comment for each pull request).
+        if (tracked(ticket, adapters.tracker?.name)) try { await adapters.tracker.comment?.(ticket.id, `Pull request merged: https://github.com/${hub(ticket, run).slug}/pull/${n}`, `merged:${run}:${n}`); } catch { /* the link is a courtesy: the merge stands */ }
         // The merge as an event on the ticket: it wakes the merge waits of the other tickets of its repository (src/controller.mjs).
         db.addEvent({ key: `engine:merged:${run}:${n}`, source: 'engine', type: 'pr.merged', ticket: ticket.id, payload: { number: n } }, { handled: true });
         // A watch finding fixed by this ticket is fixed now, in the state that holds the merge (src/watch.mjs).

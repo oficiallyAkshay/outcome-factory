@@ -19,8 +19,8 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, needsOwner, undoneEntries, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
-import { LOOK_BACK } from './look-again.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
+import { LOOK_BACK, timeOnly } from './look-again.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 import { owesFiling, unservedLines } from './filing-check.mjs';
 
@@ -334,6 +334,8 @@ async function undoneFile(c) {
   const filed = parts.length ? await fileUndone(c.db, c.adapters, self, parts) : [];
   if (filed.length) c.out = { ...c.out, result: `${c.out.result ?? ''} Filed the parts left undone: ${filed.map(f => `${f.id} (${f.part.slice(0, 120)})`).join('; ')}.`.trim(), undoneFiled: filed.map(f => f.id) };
   if (!runs.length && !own.length) return GO;
+  // Only a part that still runs, on a line whose proof reads a number over time: the proof reads it, so the ticket ends done, never waits.
+  if (!own.length && timeOnly(c.db, c.db.ticket(c.ticket.id) ?? c.ticket, { thing: { type: 'time' } })) return GO;
   const why = [...runs, ...own].join('; ');
   if (await c.mergesFirst(c.out)) { c.out = { ...c.out, lookAfter: c.lookAfter(null, why) }; return GO; }
   return end(c.lookLater(null, why));
@@ -404,6 +406,17 @@ function pickedOnce(c) {
   return GO;
 }
 
+// An audit result carries ranked findings and each dropped finding with its reason (src/build-findings.mjs, rankFaults). One that
+// lacks them goes back once, a second one fails the step; the ranks and the dropped list are stored on the ticket.
+async function auditRanked(c) {
+  if (!doneAgent(c) || c.runbook.id !== 'audit' || c.required || c.before || c.had || c.step.kind !== 'agent' || !Array.isArray(c.out?.findings) || await pickGated(c.adapters, c.ticket, c.runbook)) return GO;
+  const faults = rankFaults(c.out, c.found);
+  if (faults.length) return back(`audit-rank:${c.at}`, RANK_BACK(faults), { otherwise: fatal(`the audit result lacks: ${faults.join('; ')}`, { shape: true }) });
+  c.db.addEntry({ ticket: c.ticket.id, kind: 'note', key: `audit-ranked:${c.run}`, body: { text: `Ranked ${c.found.length} findings; dropped ${c.out.dropped.length}.`,
+    ranked: [...c.found].sort((a, b) => a.rank - b.rank).map(f => ({ key: f.key, rank: f.rank })), dropped: c.out.dropped.map(d => ({ key: String(d.key ?? d.title).trim(), reason: String(d.reason).trim() })) } });
+  return GO;
+}
+
 // A finding the owner is asked about has the four parts of a question (src/build-findings.mjs, questionFaults). One that lacks a part,
 // or holds a path or code in its title or problem, goes back once and is not shown to him; a second list with the fault fails.
 function questionShape(c) {
@@ -458,7 +471,7 @@ async function buildFindings(c) {
 
 export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneFile,
-  filePlan, filingOwed, capOut, pickedOnce, questionShape, pickPictures, askPick, buildFindings];
+  filePlan, filingOwed, capOut, pickedOnce, auditRanked, questionShape, pickPictures, askPick, buildFindings];
 
 // Walk the list in order. The answer: { again } (a send-back was made: the agent runs again), { fail: error }, { end: result },
 // or { done } with the step's output in c.out.

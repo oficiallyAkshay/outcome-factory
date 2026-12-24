@@ -662,8 +662,6 @@ Claim-to-done is `ended - started` of runs that ended `done`, newest first: the 
 
 `tracker_limit` (Linear): `{ until, remaining, calls }`. `until` is the end of the tracker's rate limit, or `null` when none holds; `calls` lists the tracker calls of the last hour by kind (`issues`, `issueUpdate`, ...), most first. While a limit holds, the board shows one line with its end and the kind that used the most calls.
 
-`proof_canary`: present once a canary has run after an engine update: `{ version, at, ok, error, results: [{ name, result, readings, seconds }] }`, `result` being `pass`, `fail` or `skip`. A pass is recorded as well as a failure. `outcome-factory proof canary` with no `--repo` prints it.
-
 `proof_wait`: `{ last, avg_ms, max_ms }` of the newest 10 proof checks, newest first. Each entry of `last` is `{ run, outcome, at, started, waited_ms, held?, manual? }`: `at` is when the check was taken, `started` when its run started, `waited_ms` the wait between them, and `held` what held it while it waited (a check that started at once has none). A check starts beside builds on a hot machine too, at most 2 at a time. `outcome-factory proof waits` prints the newest 20.
 
 ## Throughput

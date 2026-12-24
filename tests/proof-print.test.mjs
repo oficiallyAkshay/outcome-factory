@@ -12,6 +12,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
 import { PROOF_JOB, PROOF_RUNBOOK } from '../src/proof-read.mjs';
 import { fingerprint, normalize } from '../src/proof-print.mjs';
+import { nextCheckOf } from '../src/proof-schedule.mjs';
 import { lastLook } from '../src/proof-look.mjs';
 import { proofFaults } from '../src/proof-typed.mjs';
 import { proofsFaults, writeProofs } from '../src/proof-write.mjs';
@@ -115,4 +116,26 @@ test('a new or changed judged proof with no evidence, or evidence code cannot fi
   }
   assert.deepEqual(proofFaults(judged(EVIDENCE), { select: true }), [], 'named evidence is taken');
   assert.deepEqual(proofFaults(judged(null)), [], 'an old proof with none still loads');
+});
+
+test('a judged proof whose source changed is read on the next tick; a changed clock alone starts no extra read; next names a real time', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'print-')), file = join(dir, 'state.json');
+  writeFileSync(file, JSON.stringify({ n: 2 }));
+  const w = world(judged(null));
+  await w.pass(T0 + HOUR);
+  assert.equal(w.calls.length, 1, 'the old proof is read once');
+  const l = () => w.db.lines('G')[0], now = () => w.db.now();
+  const later = T0 + 2 * HOUR;
+  assert.equal(nextCheckOf(w.db, 'G', l(), { now: later }).at >= T0 + HOUR + 24 * HOUR, true, 'a day-gated proof names a time a read can start');
+  // Only the clock changes: the count stands and nothing is read sooner.
+  const p = l().proof;
+  w.db.setTypedProof('G', 1, { ...p, trigger: { ...p.trigger, clock: { ...(p.trigger.clock ?? {}), every: 2 } } });
+  await w.pass(T0 + 3 * HOUR);
+  await w.pass(T0 + 8 * HOUR);
+  assert.equal(w.calls.length, 1, 'a changed clock alone starts no extra read');
+  // A new source: the old read counted for the old proof, so the next tick reads.
+  w.db.setTypedProof('G', 1, { ...l().proof, source: { ...p.source, evidence: [{ ...EVIDENCE[0], command: `cat ${file}` }] } });
+  await w.pass(T0 + 9 * HOUR);
+  assert.equal(w.calls.length, 2, 'a changed source is read on the next tick, not a day later');
+  assert.ok(now() >= 0);
 });

@@ -1,5 +1,6 @@
 // Remote slots (adapters.agent.remoteSlots): a run placed on another machine sends its agent steps through one plugged-in command,
 // and its work comes back over the ticket branch. A job that was not taken, a stop and a dead job process lose no work.
+import { isPrPace, WRITE_PACE_WORDS } from '../src/error-kind.mjs';
 import { test, before, after } from 'node:test';
 import { diagnose } from '../src/diagnose.mjs';
 import assert from 'node:assert/strict';
@@ -390,7 +391,7 @@ function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here
   const local = async (cmd, args, o) => {
     if (cmd !== 'git') { here.push(cmd); prompts.push(o?.input); return answer; }
     // A transfer that breaks: the ticket branch cannot be fetched from fetch number `cut.downFrom` on.
-    if (args.includes('fetch') && args.some(a => /^\+refs\/heads\/(?!main:).*:refs\/remotes\//.test(String(a)))) { cut.fetches++; if (cut.fetches >= cut.downFrom) throw new Error('the network is down'); }
+    if (args.includes('fetch') && args.some(a => /^\+refs\/heads\/(?!main:).*:refs\/remotes\//.test(String(a)))) { cut.fetches++; if (cut.fetches >= cut.downFrom) throw cut.error ?? new Error('the network is down'); }
     return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
   };
   const saved = { ...process.env };
@@ -1017,6 +1018,20 @@ test('a branch that does not come back is a transfer fault: the step waits, asks
   } finally { rig.done(); }
 });
 
+test('a turn of the write limiter while the work comes back keeps its own words and time, so it holds no other run', async () => {
+  const w = world(), rig = agentRig(w, 'shots');
+  try {
+    rig.cut.downFrom = 1;
+    rig.cut.error = Object.assign(new Error(`${WRITE_PACE_WORDS}: the next try is at 19:43 UTC.`), { retryAt: 7 });
+    const e = await rig.go().catch(x => x);
+    assert.ok(isPrPace(e), e.message);
+    assert.equal(e.retryAt, 7, 'the time the limiter gave');
+    rig.cut.downFrom = Infinity;
+    assert.equal((await rig.go()).status, 'done');
+    assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the job ran once: its answer was kept');
+  } finally { rig.done(); }
+});
+
 // The runner refuses a brief that names a push to any branch but the ticket's (0.69.4 named a second pictures branch: every job refused).
 test('the full brief of a repository step passes the job runner\'s own check, and a run with no repository is told to push nothing', () => {
   const branch = 'of/T-1', note = remoteNote(branch);
@@ -1485,6 +1500,23 @@ test('a ticket that names the board database, its settings, the engine API or th
     assert.equal(engineSeen(body), false, body);
     assert.equal(placeRun(db, t(body), { remote, total: 3 }), 'remote', body);
   }
+});
+
+// Live, 2026-12-24: 39 open tickets were held on the engine machine by a word that only describes the product.
+test('a ticket that only describes a sign-in, a route or what is stored may run on every machine', () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
+  const db = open(':memory:');
+  const t = body => ({ id: 'T-9', repo: 'r', job: 'build', body });
+  for (const body of ['No account is needed: the tool runs with a local model and no sign-in, and a check covers it.', 'Serve the page behind the login the site has.',
+    'An account whose login expired is used again after the next sign-in.', 'GET /api/tickets gives the planned date and its reason, with a test.',
+    'Keep in the board database, for each cause, when it was first raised.', 'From a clean account with no GitHub sign-in, open the app and reach the first screen.',
+    'Show the owner the last comment on the tracker ticket.']) {
+    assert.equal(signedInSeen(body) || engineSeen(body), false, body);
+    assert.equal(placeRun(db, t(body), { remote, total: 3 }), 'remote', body);
+    assert.equal(burstOk(db, t(body), remote), true, body);
+  }
+  for (const body of ['Reach every screen by clicks, signed in as the owner. Compare each with its sketch.', 'Open the page with OF_BROWSER_CDP.', "Fill the commands into the engine's settings."])
+    assert.equal(placeRun(db, t(body), { remote, total: 3 }), 'local', body);
 });
 
 test('a ticket that needs a Mac never takes a Linux cell and may go to the other Mac', () => {

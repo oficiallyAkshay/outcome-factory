@@ -58,8 +58,11 @@ export function watchingText(l, next = null) {
 // The numbers of the Done-when lines no session ticket serves. lines: [{ line, state?, proof? }]; a line already met, or watched, needs
 // no ticket. The router holds an outcome with any (src/router.mjs holdReason): the engine never writes an outcome's first tickets.
 export function unservedLines(lines, tickets) {
-  const served = new Set(sessionTickets(tickets).flatMap(linesOf));
-  return lines.filter(l => l.state !== 'met' && !served.has(l.line) && !watchedLine(l, lines)).map(l => l.line);
+  const open = lines.filter(l => l.state !== 'met' && !watchedLine(l, lines));
+  if (!open.length) return []; // every line is met or watched: no ticket is read
+  const served = new Set();
+  for (const c of tickets) if (c.line != null && c.intent !== 'cancelled' && c.kind !== 'gate' && !isEngineTicket(c)) for (const n of linesOf(c)) served.add(n);
+  return open.filter(l => !served.has(l.line)).map(l => l.line);
 }
 
 // The rules of one ticket under an outcome, read from the ticket alone: it serves one of the outcome's lines, has one repository with a
@@ -223,24 +226,20 @@ export function looseFaults(t) {
 // gives a filing plan or has a filing receipt (src/end-checks.mjs filingOwed); a done result that only says the tickets come later
 // leaves the goal's lines with no ticket (live, 2026-12-24: a goal waited with two lines no ticket served).
 const OWES_FILING = /\bfil(?:e|es|ed|ing)\b[^.\n]{0,80}\btickets?\b/i;
-export const owesFiling = ticket => doneWhenDetail(ticket?.body).some(l => OWES_FILING.test(`${l.text} ${l.detail ?? ''}`));
+// A line that says no ticket is filed, or that has no ruling, yes or approval in it, owes nothing (an alarm-fix ticket says "files no other ticket").
+const NOT_OWED = /\b(?:files?|filing|filed)\s+(?:no|nothing|not)\b|\bnever\s+files?\b/i;
+const AFTER_RULING = /\b(?:ruling|rules?|ruled|yes|approv\w*|answer\w*|decision|decides?|picks?)\b/i;
+export const owesFiling = ticket => doneWhenDetail(ticket?.body).some(l => { const t = `${l.text} ${l.detail ?? ''}`; return OWES_FILING.test(t) && !NOT_OWED.test(t) && AFTER_RULING.test(t); });
 
 // A line whose text says no ticket builds it is left out of the unserved list.
 const NO_TICKET = /\bno tickets? (?:builds?|serves?|is filed)\b/i;
 
 // The open goals whose lines no open or done ticket serves, each with its lines: [{ goal, lines: [{ line, text }] }]. A goal with
 // an open question (a ruling still out) is left out: it waits on the owner, not on filing. `open` tests a ticket as an open goal.
-// The live proof canary's test outcome (src/proof-canary.mjs liveGoal) is left out: its lines are read by wakes, not served by tickets,
-// and one the canary left open (a run that ended early) raised an alarm for each of its lines every pass.
-// The title is not the only mark: a tracker may keep another title (a prefix, a rename), so the lines count too: every Done-when line
-// is "The <wake> canary is read [<wake>]" (liveGoal), which no ticket of real work writes.
-const CANARY_GOAL = /^(Parent: )?proof canary \d{4}-\d\d-\d\dT\d\d:\d\d/i;
-const CANARY_LINE = /^The [a-z]+ canary is read\b/i;
-const isCanaryGoal = t => CANARY_GOAL.test(t.title ?? '') || (() => { const r = doneWhenDetail(t.body); return r.length > 0 && r.every(l => CANARY_LINE.test(l.text ?? '')); })();
 export function unservedGoals(db, { open, asked = () => false }) {
   const out = [];
   for (const t of db.tickets?.() ?? []) {
-    if (!open(t) || asked(t.id) || isCanaryGoal(t)) continue;
+    if (!open(t) || asked(t.id)) continue;
     const rows = doneWhenDetail(t.body), lines = db.lines(t.id);
     const missing = unservedLines(lines, db.children(t.id)).map(n => ({ line: n, text: rows[n - 1]?.text ?? '', detail: rows[n - 1]?.detail ?? '' }))
       .filter(l => !NO_TICKET.test(`${l.text} ${l.detail}`)).map(({ line, text }) => ({ line, text }));
@@ -259,5 +258,17 @@ export function unservedPass(db, opts) {
     if (db.alarms().find(a => a.key === key)?.text !== text) db.alarm({ key, ticket: g.goal, text });
   }
   for (const a of db.alarms()) if (a.key.startsWith('unserved:') && !keys.has(a.key)) db.clearAlarm(a.key);
+  clearFilingOwed(db);
   return now;
+}
+
+// The filing-owed alarm (src/end-checks.mjs filingOwed) is raised once and nothing cleared it: one raised before the owed rule was
+// narrowed stood for good. It clears when its ticket owes no filing by the rule now, or when its goal has no line left unserved.
+export function clearFilingOwed(db) {
+  for (const a of db.alarms()) {
+    if (!a.key.startsWith('filing-owed:')) continue;
+    const t = db.ticket(a.key.slice('filing-owed:'.length));
+    const goal = t?.parent ? db.ticket(t.parent) : null;
+    if (!t || !owesFiling(t) || (goal && !unservedLines(db.lines(goal.id), db.children(goal.id)).length)) db.clearAlarm(a.key);
+  }
 }

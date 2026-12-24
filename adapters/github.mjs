@@ -849,6 +849,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       return { tip, prs };
     },
     async deleteBranch(branch) {
+      // A branch that is already gone takes no turn: one read tells, and only a branch that is there is deleted.
+      try { await json('api', `${api}/git/ref/heads/${branch}`); }
+      catch (e) { if (/HTTP 404|Not Found/i.test(String(e.message))) return; throw e; }
       try { await put('branch.delete', `delete:${branch}`, () => gh('api', '-X', 'DELETE', `${api}/git/refs/heads/${branch}`)); }
       catch (e) { if (!/reference does not exist|HTTP 422|HTTP 404/i.test(String(e.message))) throw e; }
     },
@@ -1332,7 +1335,11 @@ function classify(c) {
 // The webhook door at /hooks/github: GitHub signs the body in this header and names the event in another. A merged pull
 // request, a finished check and a published release become events, each with a stable key, so a delivery sent twice adds one event. The ticket
 // of a branch: a branch the engine named (<prefix><ticket>) is its ticket; any other branch or a title is read for an id such as ENG-12.
-export const ticketOf = (prefix = 'of/') => (branch, ...texts) => {
+// `known` is the engine's record of its own pull requests (src/pull-record.mjs): asked first, with the repository and number a caller adds as a last object.
+export const ticketOf = (prefix = 'of/', known = null) => (branch, ...rest) => {
+  const at = rest.at(-1) && typeof rest.at(-1) === 'object' ? rest.pop() : null, texts = rest;
+  const recorded = known && at ? known({ ...at, branch }) : null;
+  if (recorded) return recorded;
   if (branch?.startsWith(prefix) && branch.length > prefix.length) return branch.slice(prefix.length);
   for (const t of [branch, ...texts]) { const m = t?.match(/\b([A-Za-z][A-Za-z0-9]*-\d+)\b/); if (m) return m[1].toUpperCase(); }
   return null;
@@ -1341,15 +1348,14 @@ export const ticketOf = (prefix = 'of/') => (branch, ...texts) => {
 // The stored event of each GitHub object. The webhook door and the poll (src/github-poll.mjs) both build theirs here, so the same
 // merge, run or release seen by both is one event.
 const stored = (at, more) => ({ ...more, source: 'github', payload: { ...more.payload, ...(at ? { at: Date.parse(at) } : {}) } });
-export const prEvent = (repo, p, ticketFor) => stored(p.merged_at, { key: `github:${repo}#${p.number}:merged`, type: 'pr.merged', ticket: ticketFor(p.head?.ref, p.title),
+export const prEvent = (repo, p, ticketFor) => stored(p.merged_at, { key: `github:${repo}#${p.number}:merged`, type: 'pr.merged', ticket: ticketFor(p.head?.ref, p.title, { repo, number: p.number }),
   payload: { repo, number: p.number, sha: p.merge_commit_sha, branch: p.head?.ref, url: p.html_url } });
-export const runEvent = (repo, r, ticketFor) => stored(r.updated_at, { key: `github:${repo}:run:${r.id}:${r.run_attempt ?? 1}`, type: 'check.finished', ticket: ticketFor(r.head_branch, r.display_title),
+export const runEvent = (repo, r, ticketFor) => stored(r.updated_at, { key: `github:${repo}:run:${r.id}:${r.run_attempt ?? 1}`, type: 'check.finished', ticket: ticketFor(r.head_branch, r.display_title, { repo, numbers: (r.pull_requests ?? []).map(p => p.number) }),
   payload: { repo, name: r.name, path: r.path, run: r.id, attempt: r.run_attempt ?? 1, conclusion: r.conclusion, sha: r.head_sha, branch: r.head_branch, prs: (r.pull_requests ?? []).map(p => p.number), url: r.html_url } });
 export const releaseEvent = (repo, r) => stored(r.published_at, { key: `github:${repo}:release:${r.id}`, type: 'release.published', ticket: null,
   payload: { repo, tag: r.tag_name, url: r.html_url } });
 
-export function githubHook({ prefix = 'of/' } = {}) {
-  const ticketFor = ticketOf(prefix);
+export function githubHook({ prefix = 'of/', ticketFor = ticketOf(prefix) } = {}) {
   return {
     name: 'github', signature: h => h['x-hub-signature-256'],
     event(body, { headers }) {
