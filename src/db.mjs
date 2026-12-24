@@ -999,7 +999,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const unread = r.unread === true, skipped = typeof r.skipped === 'string', made = madeAt(r.made ?? (unread || skipped ? now() : undefined));
         if (!Number.isFinite(made)) throw new Error(`a check-in of ${outcome} line ${line} has no time its proof was made`);
         const body = { line: sampleLine(l), value: unread || skipped ? null : r.value ?? null, source: r.source ?? (l.proof ? sourceText(l.proof) : null), made,
-          ...(unread ? { unread: true, reason: r.reason ?? null } : {}), ...(skipped ? { skipped: r.skipped } : {}), ...(r.manual ? { manual: true } : {}), ...(r.saw ? { saw: r.saw } : {}), ...(Number.isFinite(r.began) ? { began: r.began } : {}) };
+          ...(unread ? { unread: true, reason: r.reason ?? null, ...(typeof r.code === 'string' ? { code: r.code } : {}) } : {}), ...(skipped ? { skipped: r.skipped } : {}), ...(r.manual ? { manual: true } : {}), ...(r.saw ? { saw: r.saw } : {}), ...(Number.isFinite(r.began) ? { began: r.began } : {}) };
         const key = `${samplePrefix(outcome, l)}${made}`;
         if (api.addEntry({ ticket: outcome, kind: 'sample', key, body })) return n + 1;
         if (!unread) api.addEntry({ ticket: outcome, kind: 'sample', key: `${key}@${now()}`, body });
@@ -1270,7 +1270,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
-        'entrySeq', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
+        'entrySeq', 'failCount', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {
@@ -1285,12 +1285,20 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     setStep(run, id, state, output, epoch) {
       const no = state === 'waiting' ? untilFault(output?.until) : null;
       if (no) throw Object.assign(new Error(`step ${id} of run ${run} is not written as waiting: ${no}`), { kind: 'fatal' });
+      // A step that goes from running to failed adds one handled event in the same write (the second source of src/fault-record.mjs).
+      const failing = state === 'failed' && st('SELECT state FROM steps WHERE run=? AND id=?').get(run, id)?.state === 'running';
+      const write = () => {
       const r = st(`INSERT INTO steps (run,id,state,attempts,output,at) SELECT ?,?,?,?,?,? WHERE ?7 IS NULL OR (SELECT epoch FROM runs WHERE id=?1)=?7
         ON CONFLICT(run,id) DO UPDATE SET state=excluded.state, attempts=CASE WHEN steps.state='running' AND excluded.state='running' THEN steps.attempts+1 WHEN excluded.state='redo' THEN 1 ELSE steps.attempts END,
         output=excluded.output, at=excluded.at`).run(run, id, state, state === 'running' ? 1 : 0, output === undefined ? null : JSON.stringify(output), now(), epoch ?? null);
       if (!r.changes) throw Object.assign(new Error(`run ${run} was taken over: step ${id} not written`), { kind: 'fatal', lost: true });
       changed('step');
+      if (failing) api.addEvent({ key: `engine:step.failed:${run}:${id}:${api.failCount(run, id) + 1}`, source: 'engine', type: 'step.failed', ticket: st('SELECT ticket FROM runs WHERE id=?').get(run)?.ticket ?? null, payload: { run, step: id } }, { handled: true });
+      };
+      return failing ? api.tx(write) : write();
     },
+    // How many times a step went from running to failed (the engine:step.failed events of the step).
+    failCount: (run, id) => { const p = `engine:step.failed:${run}:${id}:`; return st('SELECT COUNT(*) n FROM events WHERE key >= ? AND key < ?').get(p, `${p}\uffff`).n; },
     // The reason of a start just written by setStep(.., 'running'): only an agent started anew (a send-back, a retry, a redo) counts toward
     // a loop; a start after an engine restart or a resume is no new start, and a first start or an answer is progress and clears the count.
     startedStep(run, id, why) {
@@ -1394,7 +1402,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     heat: () => JSON.parse(api.meta('heat') ?? 'null'),
     setHeat(h) { const v = h ? JSON.stringify(h) : null; if (v !== api.meta('heat')) { api.meta('heat', v); changed('gate'); } },
     pr: run => Number(api.meta(`pr:${run}`)) || null,
-    setPr: (run, n) => api.meta(`pr:${run}`, n),
+    setPr(run, n) { api.meta(`pr:${run}`, n); if (n != null && api.meta(`prat:${run}`) == null) api.meta(`prat:${run}`, now()); },
+    // When the run opened its pull request (ms): the time it was stored, for a number stored before this was kept, the run's start.
+    prOpened: run => (Number(api.meta(`prat:${run}`)) || api.run(run)?.started) ?? null,
     bumpChange() {
       st(`UPDATE meta SET value=value+1 WHERE key='change'`).run();
       return Number(st(`SELECT value FROM meta WHERE key='change'`).get().value);
