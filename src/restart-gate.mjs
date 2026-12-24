@@ -27,7 +27,8 @@ const closedAfter = (db, id, at) => {
 
 // Why the ticket may or may not start now. { ok: true, rule } or { ok: false, cause, run } (the run whose end nothing has changed).
 // cap: the slot count of the ticket's lane now; placed: the start plan places the ticket (an order stop clears only then).
-export function restartCheck(db, t, { side = [], cap = null, placed = false } = {}) {
+// holding: the ids of the runs that hold a slot in the start plan (the plan passes them); a run named by an order stop that holds none now (it waits, or only re-checks a wait) no longer holds the ticket back.
+export function restartCheck(db, t, { side = [], cap = null, placed = false, holding = null } = {}) {
   if (!t.job || side.includes(t.job)) return ok('first');
   const runs = db.runsOf(t.id);
   if (runs.some(r => OPEN_RUN.includes(r.state))) return ok('first'); // a run goes on under its own id: no new start
@@ -53,7 +54,7 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false } = 
   }
   if (by === 'order') {
     if (!stop) return ok('c');
-    const open = (stop.on ?? []).filter(id => OPEN_RUN.includes(db.run(id)?.state));
+    const open = (stop.on ?? []).filter(id => OPEN_RUN.includes(db.run(id)?.state) && (!placed || !holding || holding.has(id)));
     if (placed && (!open.length || open.length <(stop.on ?? []).length || (cap != null && stop.slots != null && cap > stop.slots) || (t.rank ?? 0) !== (stop.rank ?? t.rank ?? 0) || (t.priority ?? 0) !== (stop.priority ?? t.priority ?? 0))) return ok('c');
     return hold(`its last run was stopped for order, and ${open.length} run${open.length === 1 ? '' : 's'} still hold the ${stop.slots ?? 'same'} slot${stop.slots === 1 ? '' : 's'} it could use`);
   }
