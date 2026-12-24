@@ -5,12 +5,15 @@
 // would only repeat the failure.
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
+import { guarded, SKIPPED } from './refused-call.mjs';
 
 export async function settleStrays(db, hubs, { strays = 'close', prefix = 'of/', limit = DEFAULT_POLICY.startFails } = {}) {
   const open = new Set(db.openRuns().map(r => r.ticket)); // OPEN_RUN, the one list of live states
   const byBranch = new Map(db.tickets().map(t => [branchFor(t.id, prefix), t]));
   for (const hub of hubs) {
-    for (const pr of await hub.openPrs(prefix)) {
+    const prs = await guarded(db, { name: 'strays', target: hub.slug ?? 'repository', settings: { strays, prefix }, named: true }, () => hub.openPrs(prefix));
+    if (prs === SKIPPED) continue; // a repository whose list is refused is read once (src/refused-call.mjs)
+    for (const pr of prs) {
       const t = byBranch.get(pr.head);
       if (t && open.has(t.id)) continue;
       if (t && db.runsOf(t.id).at(-1)?.state === 'done') continue;
