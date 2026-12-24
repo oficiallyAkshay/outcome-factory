@@ -17,8 +17,8 @@ import { createController } from '../src/controller.mjs';
 const BUDGET_LOOPS = Number(process.env.OF_LIVE_TICK_BUDGET_LOOPS ?? 14);
 const ROUNDS = 15;
 // A shared CI runner can be slowed for a whole window by its neighbours: 2 of 35 gate medians went over 60 ms (62.8, 65.7) while
-// the rest sat at 19 to 44 ms. Up to 3 windows are measured and the fastest median counts; a real slow path (157 ms) fails all 3.
-const WINDOWS = 3;
+// the rest sat at 19 to 44 ms, and one gate run read 14.21 loops against the 14 budget on a branch that left the tick path alone. Up to 5 windows are measured and the fastest median counts; a real slow path (157 ms) fails all 5.
+const WINDOWS = 5;
 
 // 160 outcomes with 19 tickets under each: 3,200 tickets. 40 runs are open: 20 running, 20 waiting a day. 600 tickets have an open
 // question. The engine and the job each hold their own connection to one database file, as on the live Mac.
