@@ -9,6 +9,13 @@
 // Railway runner (the variable, or a workflow with the label) is read at each pass; that set is read again once an hour. The pass stops
 // while the token in hand has fewer than STOP_BELOW calls left, as the GitHub poll does.
 import { guarded, pruneRefused, forget, SKIPPED } from './refused-call.mjs';
+// What `outcome-factory alarms check runner` prints: the standing alarms of the runner watch (a failed pass, a job moved to GitHub's
+// runners), plus 1 while a refused alarm of the watch stands (engine:refused:runner-watch:<repository>): a repository the guard
+// skips is not read, whatever number of repositories it holds.
+export function runnerAlarmCount(db) {
+  const keys = db.alarms().map(a => a.key);
+  return keys.filter(k => k === 'engine:ci-runner' || k.startsWith('ci-runner:')).length + (keys.some(k => k.startsWith('engine:refused:runner-watch:')) ? 1 : 0);
+}
 export const LABEL = 'railway-ci', VARIABLE = 'CI_RUNNER', WAIT_MS = 3 * 60_000, STOP_BELOW = 500, ELIGIBLE_MS = 60 * 60_000;
 
 export function runnerFallback(db, { repos = () => ({}), fetch = globalThis.fetch, token = async () => '', api = 'https://api.github.com',

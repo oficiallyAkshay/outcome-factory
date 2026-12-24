@@ -150,3 +150,15 @@ test('POST /api/alarms/:key/retry makes the next pass call once, and GET /api/st
     assert.equal(c.n, 2, 'the next pass calls once');
   } finally { api.close(); }
 });
+
+test('alarms check runner adds 1 while a refused runner-watch alarm stands, and a skipped repository adds no more', async () => {
+  const { runnerAlarmCount } = await import('../src/runner-fallback.mjs');
+  const db = open(':memory:'), c = calls();
+  assert.equal(runnerAlarmCount(db), 0);
+  for (const t of ['o/a', 'o/b']) await guarded(db, { name: 'runner-watch', target: t, settings: 1, ...quiet }, c.refused);
+  assert.equal(runnerAlarmCount(db), 1);
+  db.alarm({ key: 'ci-runner:o/a', text: 'moved' });
+  assert.equal(runnerAlarmCount(db), 2);
+  forget(db, 'runner-watch', 'o/a'); db.clearAlarm(refusedKey('runner-watch', 'o/a')); db.clearAlarm(refusedKey('runner-watch', 'o/b'));
+  assert.equal(runnerAlarmCount(db), 1);
+});

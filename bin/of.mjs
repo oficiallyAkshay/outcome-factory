@@ -27,7 +27,7 @@ import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { runCanary, runLiveCanary, canaryWatch, canaryLines, lastCanary } from '../src/proof-canary.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
 import { github } from '../adapters/github.mjs';
-import { runnerFallback } from '../src/runner-fallback.mjs';
+import { runnerFallback, runnerAlarmCount } from '../src/runner-fallback.mjs';
 import { guarded, SKIPPED } from '../src/refused-call.mjs';
 import { isStopFault } from '../src/error-kind.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, faultSoon, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
@@ -689,6 +689,12 @@ const commands = {
     if (sub !== 'count' || !o.duplicates || !(hours > 0)) return console.log('usage: questions count --duplicates [--hours <n>]');
     const db = open(loadConfig(o.config).db);
     try { console.log(duplicatesCount(db, hours)); } finally { db.close(); }
+  },
+  // One number: the standing alarms of the runner watch (docs/reference/alarms.md). Read only.
+  async alarms([sub, what]) {
+    if (sub !== 'check' || what !== 'runner') return console.log('usage: alarms check runner');
+    const db = open(loadConfig(o.config).db);
+    try { console.log(runnerAlarmCount(db)); } finally { db.close(); }
   },
   async proof([sub]) {
     if (sub === 'scenarios') {
