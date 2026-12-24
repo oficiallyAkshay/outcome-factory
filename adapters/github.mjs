@@ -203,6 +203,9 @@ const REQUIRED_KEPT_MS = 86_400_000;
 const PASSED_RUN = new Set(['success', 'neutral', 'skipped']);
 // How long a workflow's missing run is waited for after the head was first seen (a path filter starts none).
 const MISSING_RUN_MS = 3 * 60_000;
+// When each head was first seen, for the whole process: the engine builds a new adapter for each look (githubFor), so a map held
+// by one adapter would start the 3 minutes again at every look and a path-filtered workflow would hold the merge for ever.
+const firstSeen = new Map();
 
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
@@ -381,8 +384,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (/\bpull_request/.test(String(await git('show', `${sha}:${f}`)))) found.push(f);
     return found;
   };
-  // When this adapter first looked at each head: a workflow whose run is still missing 3 minutes later is taken as left out by its path filter.
-  const firstSeen = new Map();
+  // firstSeen (above): a workflow whose run is still missing 3 minutes after the head was first seen is taken as left out by its path filter.
   // The workflow runs of a head, newest of each workflow file: null when they cannot be read (then only the checks speak).
   const runsOf = async sha => {
     const list = (await spentAsNone(() => json('api', `${api}/actions/runs?head_sha=${sha}&per_page=100`)))?.workflow_runs;
@@ -954,7 +956,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const unreported = names.some(n => !rollup.some(c => (c.name ?? c.context) === n));
       let waiting = rollup.some(c => classify(c) === 'pending');
       const expected = await prWorkflows(ours);
-      if (!firstSeen.has(ours)) firstSeen.set(ours, Date.now());
+      if (firstSeen.size > 500) firstSeen.clear();
+      const seenKey = `${repo}@${ours}`;
+      if (!firstSeen.has(seenKey)) firstSeen.set(seenKey, Date.now());
       let missing = false, runRed = false;
       if (expected.length) {
         const runs = await runsOf(ours);
@@ -963,7 +967,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
             if (String(r.status).toLowerCase() !== 'completed') waiting = true;
             else if (!PASSED_RUN.has(String(r.conclusion).toLowerCase()) && String(r.conclusion).toLowerCase() !== 'cancelled') runRed = true;
           }
-          missing = expected.some(f => !runs.has(f)) && Date.now() - firstSeen.get(ours) < MISSING_RUN_MS;
+          missing = expected.some(f => !runs.has(f)) && Date.now() - firstSeen.get(seenKey) < MISSING_RUN_MS;
         } else missing = state === 'none';
       }
       if (waiting || missing || runRed || unreported || (state === 'none' ? names.length > 0 : state !== 'pass'))
