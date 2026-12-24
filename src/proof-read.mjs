@@ -113,7 +113,7 @@ export function numberOf(out) {
 }
 const context = (run, extra = {}) => defaultContext({ machine: ENGINE_MACHINE, ...(run ? { shell: run } : {}), ...extra });
 // The check-in of one proof by code, with the checkout sync a command source needs first (src/repo-sync.mjs).
-async function codeRead(p, { run, sync, ctx }) {
+export async function codeRead(p, { run, sync, ctx }) {
   const fault = {}, stale = p.source.type === 'command' ? await sync(p.source.command, { fault }) : null;
   return stale ? { unread: true, ...(fault.code ? { code: fault.code } : {}), reason: stale } : readByCode(p, context(run, ctx));
 }

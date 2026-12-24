@@ -105,6 +105,8 @@ export function judgedNumbers(db, { parentJob = 'review' } = {}) {
       if (byCode(p)) {
         const reads = db.checkIns(o.id, l.line).filter(c => c.unread !== true && typeof c.skipped !== 'string' && c.value != null);
         const agent = reads.filter(c => c.saw).at(-1), code = reads.filter(c => !c.saw && c.source === sourceText(p)).at(-1);
+        // The conversion pass (src/proof-convert.mjs) records why code cannot read a line: a reason that names the source type or the selector is an exception.
+        if (reason && names(reason, p)) continue;
         if (!code || (agent && String(agent.value) !== String(code.value))) count('converted', o, l);
         continue;
       }
