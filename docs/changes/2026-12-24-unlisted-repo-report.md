@@ -1,0 +1,1 @@
+A done report of a ticket whose repository the engine no longer lists now runs in the plain folder instead of failing at start. Any other step on such a ticket now fails with its own cause code, `unlisted-repo`, in `src/fault-codes.json`.

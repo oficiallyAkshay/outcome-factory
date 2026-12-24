@@ -27,6 +27,7 @@ export const RAISED = {
   'remote-main-unread': 'The remote main could not be read, so nothing was pushed',
   'worktree-branch': 'The run worktree is on a branch other than its own',
   'note-refused': 'The release note still broke the writing rules after every send-back',
+  'unlisted-repo': 'The ticket names a repository that adapters.repos does not list',
   'not-a-work-tree': 'Git refused a command because the run folder is not a work tree',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';

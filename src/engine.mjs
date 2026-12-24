@@ -344,9 +344,11 @@ export function routedAgent(repos, cfg) {
     // An outcome review has no repository of its own: it runs in a plain folder, one for each run, where it may write its report.
     if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, ...(cfg.remoteSlots?.home && { remoteSlots: { ...cfg.remoteSlots, homeDir: repoOf(repos, cfg.remoteSlots.home)?.path } }) }, cfg.cwd ? {} : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo') }));
     const r = repoOf(repos, name);
-    if (!r) throw new Error(`no repo ${name ?? '(none)'} in adapters.repos`);
+    if (!r) throw Object.assign(new Error(`no repo ${name ?? '(none)'} in adapters.repos`), { faultCause: 'unlisted-repo' });
     return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github, ownRootBranches: r.ownRootBranches } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { grant: grantOf(cfg.repoSecrets, name), repoName: name }));
   };
+  // A done report changes no repository: when its ticket's repository is no longer listed, it runs in the plain folder.
+  const repoName = ctx => (ctx.runbook?.id === 'report' && ctx.ticket?.repo && !repoOf(repos, ctx.ticket.repo) ? '' : ctx.ticket?.repo);
   let far = remoteOf(cfg.remoteSlots);
   return {
     name: cfg.preset ?? 'claude-code',
@@ -368,8 +370,8 @@ export function routedAgent(repos, cfg) {
       for (const a of Object.values(made)) a.setModels({ model, models });
     },
     forget: names => { for (const n of names) delete made[n]; }, // a repository whose entry changed gets a new agent at its next run
-    run: async ctx => forRepo(ctx.ticket?.repo).run(ctx),
-    dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),
+    run: async ctx => forRepo(repoName(ctx)).run(ctx),
+    dir: ctx => forRepo(repoName(ctx)).dir?.(ctx),
     // The ticket's repository when it is known (a controller that never ran the job made no agent for it).
     finish: async ctx => {
       if (!ctx.ticket?.repo || repoOf(repos, ctx.ticket.repo)) return forRepo(ctx.ticket?.repo).finish?.(ctx);
