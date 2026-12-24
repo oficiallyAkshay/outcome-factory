@@ -1,0 +1,1 @@
+A pull request whose head is the engine's push plus the pictures commit of a step on another machine no longer stops the merge with a fault: the branch goes back to the engine's push and the merge waits for its checks.
