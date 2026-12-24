@@ -22,6 +22,7 @@ import { writeLimiter } from './pr-limit.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize, identityHits, pictureFolders, refusalLines } from './screen.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from '../adapters/agent/worktree.mjs';
+import { recordFolded } from '../adapters/agent/fold-saved.mjs';
 import { mask, scrub, opReader, grantOf } from './secrets.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { runTree } from '../adapters/exec.mjs';
@@ -259,6 +260,11 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
     // A public one is: its pull request and release text is written again with a generic phrase before the screen reads it.
     async push(go, a) {
       let stops;
+      // The saved commits of a stopped run are folded into the commit after each before the first push (adapters/agent/fold-saved.mjs).
+      // A fold that fails changes nothing: the push goes on as it did, and the screen reads what it sends.
+      if (g.fold && db && a.ticket && !a.commit) {
+        try { const f = await g.fold({ ...a, title: db.ticket(a.ticket)?.title }); if (f) recordFolded(db, a.ticket, f.stands); } catch { /* the branch is as it was */ }
+      }
       ({ a, stops } = await stopsOf(g, a, () => g.tip?.(a)));
       // A private word only in the author or committer of the branch's own commits (a build on another machine committed under
       // that machine's identity) is the engine's to clear: it sets those to its own identity, every file unchanged, and the push

@@ -29,6 +29,16 @@ export function restoreKept(dir, saved, { copy = copyFile } = {}) {
   return { put, missing };
 }
 
+// How the saved notes (the kept files of the entry) reach the run: none, on this machine, or in the prompt of a step on another machine.
+export const notesHow = saved => ((saved?.files ?? []).some(f => f.where === 'kept') ? 'on this machine' : 'none');
+// The run's newest `resumed` entry says how the notes went once the step is placed (adapters/agent/cli.mjs).
+export function setNotesHow(db, ticket, run, how) {
+  const e = db?.entries?.(ticket, 'resumed')?.filter(x => x.body.run === run).at(-1);
+  if (!e || e.body.notes === how || !db.raw) return false;
+  db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify({ ...e.body, notes: how }), e.key);
+  return true;
+}
+
 const list = (a, n = 30) => (a.length ? a.slice(0, n).join(', ') + (a.length > n ? ` and ${a.length - n} more` : '') : 'none');
 
 // The handover text. saved: the entry used. info: what open did (worktree.mjs resumed). restored: restoreKept's result.
@@ -92,7 +102,7 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
   const again = before.some(e => e.body.saved === saved.key);
   const handover = handoverText({ saved, info, restored, changed: { instructions, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last, start: info.head });
   const holds = restored.missing.length === 0 && (!saved.head || info.reachedMain === true || (!!info.head && await wt.ancestor(run, saved.head, info.head)));
-  const body = { run, saved: saved.key, start: info.head, handover, how: 'handover', holds };
+  const body = { run, saved: saved.key, start: info.head, handover, how: 'handover', holds, notes: notesHow(saved) };
   let entry = null;
   if (db && !again) {
     entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${before.length + 1}`, body };
@@ -107,7 +117,7 @@ export async function resumeFolder({ db, run, ticket, folder, saved = newestSave
   const restored = restoreKept(folder, saved, copy ? { copy } : {});
   const before = db.entries(ticket.id, 'resumed').filter(e => e.body.run === run);
   const handover = handoverText({ saved, info: {}, restored, changed: { instructions, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last });
-  const body = { run, saved: saved.key, start: null, handover, how: 'handover', holds: restored.missing.length === 0 };
+  const body = { run, saved: saved.key, start: null, handover, how: 'handover', holds: restored.missing.length === 0, notes: notesHow(saved) };
   if (before.some(e => e.body.saved === saved.key)) return { handover: null, entry: null, restored };
   const entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${before.length + 1}`, body };
   db.addEntry(entry);

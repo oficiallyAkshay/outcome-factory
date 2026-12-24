@@ -544,7 +544,7 @@ export function createController(db, cfg) {
     const where = placeRun(db, t, { remote: far, total: at.total, longestMs: longestOf(r), held: farWas, caps: caps() });
     if (where !== 'remote' && where !== 'burst') return 'kept';
     const key = `handoff:${r.id}`;
-    try { await adapters.agent.handOff({ run: r.id, ticket: t }); }
+    try { await adapters.agent.handOff({ run: r.id, ticket: t, db }); }
     catch (e) {
       const text = `${r.ticket} cannot move to another machine: its work could not be saved on its branch (${String(e?.message ?? e).slice(0, 200)}), so it stays here and waits for a local slot.`;
       if (db.alarms().find(a => a.key === key)?.text !== text) { db.alarm({ key, ticket: r.ticket, text }); log(`${r.id} stays: ${text}`); }
