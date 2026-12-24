@@ -118,7 +118,7 @@ export const FOLLOW_MODEL = 'default';
 // secretReader: how a step's 1Password items are read; tests pass a fake.
 // packRun: how the pack filler is run (./pack.mjs); tests pass a fake.
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree }), packRun, grant = [], repoName } = {}) {
-  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
+  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, onDenyOk, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
   // The address and token a job's `gh` asks the limiter with (setLimiter, set by the engine once its API listens): { url, token, farUrl }.
@@ -387,6 +387,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const s = parseStream(raw);
     // A job started without its denied servers that says a tool is missing puts the old start back (the trial guard raises one alarm).
     if (onDenyFault && deny && s.isError && denyArgs(spec, set('denyServers')).length && /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(String(s.result ?? ''))) onDenyFault(new Error(String(s.result).slice(0, 200)));
+    // A job that started without its denied servers and did not lack a tool is one clean live reading (the trial check needs one each day).
+    if (onDenyOk && deny && denyArgs(spec, set('denyServers')).length && !(s.isError && /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(String(s.result ?? '')))) onDenyOk();
     return { text: s.result, stream: s, raw };
   }
 
