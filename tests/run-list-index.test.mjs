@@ -39,7 +39,7 @@ test('run-list-index: a database an older engine made gets the index when it ope
 test('run-list-index: the list reader gives each ticket its own ended runs and reads them once', () => {
   let reads = 0;
   const rows = [{ id: 'a', ticket: 'A' }, { id: 'b', ticket: 'B' }, { id: 'c', ticket: 'A' }];
-  const r = listReads({ runsEndedSince: () => (reads++, rows), kvPrefixed: () => new Map([['proofwhy:open:x', 'F-1']]), kv: () => null, now: () => 0 }, [], new Map());
+  const r = listReads({ endedRunMarks: () => (reads++, rows), kvPrefixed: () => new Map([['proofwhy:open:x', 'F-1']]), kv: () => null, now: () => 0 }, [], new Map());
   assert.deepEqual(r.runsOf('A').map(x => x.id), ['a', 'c']);
   assert.deepEqual(r.runsOf('none'), []);
   assert.equal(reads, 1);
