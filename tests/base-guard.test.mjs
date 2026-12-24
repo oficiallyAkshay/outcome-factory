@@ -397,6 +397,34 @@ test('base-guard: with no directPaths the same commit is a fault that names the 
   }
 });
 
+// The run record of AST-3623 (build/make): the base moved while the step ran, by a pull request merged by rebase. GitHub linked the
+// commit to its pull request a few seconds after the merge, so the first read found none and the run failed with base-moved.
+test('base-guard: a commit whose merged pull request is linked a moment late is no stray push, and the run ends with no fault', async () => {
+  let tip = 'aaa', reads = 0;
+  const g = github({ repo: 'o/r', base: 'main', settleMs: 1, guard: rateGuard(), run: async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    if (cmd === 'git') return `${tip}\trefs/heads/main\n`;
+    if (line.includes('api rate_limit')) return JSON.stringify(plenty);
+    if (line.includes('/compare/')) return JSON.stringify({ status: 'ahead', commits: [{ sha: 'm1', commit: { message: 'Another change' } }] });
+    if (line.includes('/commits/m1/pulls')) return JSON.stringify(++reads > 1 ? [{ number: 7, merged_at: '2026-12-24T10:00:00Z' }] : []);
+    return '[]';
+  } });
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Do it', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  const agent = { run: async () => { tip = 'bbb'; return { status: 'done' }; } };
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }] };
+  const res = await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent, github: g } });
+  assert.equal(res.state, 'done');
+  assert.equal(db.entries('T-1', 'question').length, 0, 'no question to the owner');
+  assert.deepEqual(await github({ repo: 'o/r', base: 'main', settleMs: 1, guard: rateGuard(), run: async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    if (line.includes('api rate_limit')) return JSON.stringify(plenty);
+    if (line.includes('/compare/')) return JSON.stringify({ status: 'ahead', commits: [{ sha: 'm2' }] });
+    return '[]';
+  } }).strayOnBase('a', 'b'), ['m2'], 'a commit still held by no pull request after the wait stays stray');
+});
+
 // A rebase merge of a pull request with two commits: the first new commit is not its merge commit and is not linked yet.
 test('base-guard: the earlier commits of a rebase-merged pull request are no fault; an unrelated commit with them still is', async () => {
   const { g } = adapter(mkdtempSync(join(tmpdir(), 'of-base-guard-')), line => {
