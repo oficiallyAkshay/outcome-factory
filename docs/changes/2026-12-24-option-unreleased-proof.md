@@ -1,0 +1,1 @@
+A proof whose command uses an option the running engine copy does not know yet (a fix merged but not released) is now read as unread with its own cause, `option-unreleased`, and is read again at once when the engine starts on a new version. Before, the read failed on the parse error and backed off for up to a day after the release.
