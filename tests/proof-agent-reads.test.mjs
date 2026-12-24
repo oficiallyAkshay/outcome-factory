@@ -33,6 +33,12 @@ test('typed: agent reads of typed sources, a judged line that was typed, and 1 w
   assert.equal(typedCount(db, 1.5), 1, 'only the read inside the window');
 });
 
+test('typed: a check-in with agent words on a proof code can read is an agent read', () => {
+  const { db } = world();
+  read(db, 1, 3); read(db, 1, 2, { saw: 'the page shows 3' }); read(db, 2, 1, { saw: '' }); read(db, 2, 30, { saw: 'old' });
+  assert.equal(typedCount(db, 24), 1, 'one read with words in the window; code read, so no extra 1');
+});
+
 test('typed: an unread check-in on a due typed line is not an agent read', () => {
   const { db } = world();
   read(db, 2, 1);
