@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { commitOnMain } from '../adapters/agent/worktree.mjs';
 
-const ID = ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Ada', '-c', 'user.email=noreply@ada.invalid'];
+const ID = ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Ada', '-c', 'user.email=noreply@example.invalid'];
 // Its own git environment: no author or committer value of the process reaches a commit of this file.
 const STRAY = ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'];
 const clean = extra => { const e = { ...process.env, ...extra }; if (!extra) for (const k of STRAY) delete e[k]; return e; };
@@ -42,7 +42,7 @@ test('a branch with a merge commit becomes one commit on the newest main with th
   assert.equal(git(work, 'rev-list', '--count', 'origin/main..HEAD'), '1');
   assert.equal(git(work, 'rev-parse', 'HEAD~1'), git(work, 'rev-parse', 'origin/main'));
   assert.equal(git(work, 'rev-parse', 'HEAD^{tree}'), git(work, 'rev-parse', `${head}^{tree}`));
-  assert.equal(git(work, 'log', '-1', '--format=%s|%an|%ae'), 'Add the thing|Ada|noreply@ada.invalid');
+  assert.equal(git(work, 'log', '-1', '--format=%s|%an|%ae'), 'Add the thing|Ada|noreply@example.invalid');
   git(work, 'fetch', '-q', 'origin');
   assert.equal(git(work, 'rev-parse', 'origin/of/T-1'), git(work, 'rev-parse', 'HEAD'));
 });
