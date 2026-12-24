@@ -8,7 +8,7 @@ import { CLONOMETER_ACTION } from '../src/clonometer-check.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { logArgs, diffSplitter } from '../src/screen.mjs';
 import { foldSaved } from './agent/fold-saved.mjs';
-import { picturesCommit } from './agent/remote.mjs';
+import { picturesCommit, UNFINISHED_MARK } from './agent/remote.mjs';
 import { write, refuseSkipped } from '../src/github-write.mjs';
 import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, NO_REBASE_TEXT } from '../src/error-kind.mjs';
 
@@ -491,12 +491,19 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
     try {
       await git('fetch', '--quiet', cfgRemote, p.headRefOid);
-      const under = (await picturesCommit(a => run('git', a), cwd ?? '.', p.headRefOid))?.parent;
-      if (!under) return false;
-      // The pictures commit may sit on the engine's push or on GitHub's update of it (a merge or a replay of the base): the branch goes
-      // back to the commit under it, and the merge waits for the checks of that head.
-      if (under !== ours && !(await updatedFrom(ours, under, p.baseRefName) || await rebasedFrom(ours, under, p.baseRefName) || await updatedAfterRebase(ours, under, p.baseRefName))) return false;
-      await put('git.push', `restore:${p.headRefName}:${p.headRefOid}`, () => git('push', '-q', `--force-with-lease=refs/heads/${p.headRefName}:${p.headRefOid}`, cfgRemote, `${under}:refs/heads/${p.headRefName}`));
+      // Down from the head, each commit is a pictures commit or the saver's "of: unfinished" commit (one parent). The chain ends on ours, or
+      // on GitHub's update of it (a merge or a replay of the base): the branch goes back to that commit, and the merge waits for its checks.
+      let at = p.headRefOid, steps = 0;
+      for (; at !== ours && steps < 10; steps++) {
+        const pics = await picturesCommit(a => run('git', a), cwd ?? '.', at);
+        if (pics) { at = pics.parent; continue; }
+        const [subject, parents = ''] = String(await git('log', '-1', '--format=%s%x00%P', at)).replace(/\n$/, '').split('\0');
+        if (subject !== UNFINISHED_MARK || !/^\S+$/.test(parents.trim())) break;
+        at = parents.trim();
+      }
+      if (!steps || at === p.headRefOid) return false;
+      if (at !== ours && !(await updatedFrom(ours, at, p.baseRefName) || await rebasedFrom(ours, at, p.baseRefName) || await updatedAfterRebase(ours, at, p.baseRefName))) return false;
+      await put('git.push', `restore:${p.headRefName}:${p.headRefOid}`, () => git('push', '-q', `--force-with-lease=refs/heads/${p.headRefName}:${p.headRefOid}`, cfgRemote, `${at}:refs/heads/${p.headRefName}`));
       return true;
     } catch { return false; }
   };

@@ -107,7 +107,22 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     // repository with no remote has no branch to push to. A branch that moved apart is not forced: the save is not whole and is tried again.
     const at = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim();
     if (at && made.commits.length && await ok(run('git', ['-C', path, 'remote', 'get-url', remote]))) {
-      const sent = await pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout })).then(() => null, e => String(e?.message ?? e).slice(0, 200));
+      const send = () => pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout }));
+      let sent = await send().then(() => null, e => String(e?.message ?? e).slice(0, 200));
+      // A branch the other machine moved on (its own saved commit, its work) refuses the push for good: take its tip in, with a plain merge
+      // (never a force; a conflict is left as it was and stays a failed save), then push again.
+      if (sent) {
+        const tip = `refs/remotes/${remote}/${at}`;
+        sent = await (async () => {
+          await run('git', ['-C', path, 'fetch', '-q', remote, `+refs/heads/${at}:${tip}`]);
+          if (!(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', 'HEAD', tip])))) {
+            try { await wip('merge', '-q', '--no-edit', tip); } catch (e) { await ok(wip('merge', '--abort')); throw e; }
+            made.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD'])).trim();
+            made.commits = [made.head, ...made.commits];
+          }
+          await send();
+        })().then(() => null, e => String(e?.message ?? e).slice(0, 200));
+      }
       if (sent) { made.whole = false; made.files.push({ path: `branch ${at}`, where: 'failed', why: `push refused: ${sent}` }); }
     }
     if (!made.whole) throw Object.assign(new Error(`the worktree ${path} was kept: ${made.files.filter(f => f.where === 'failed').map(f => f.path).join(', ')} could not be saved`), { kind: 'transient', saved: made });
