@@ -1,0 +1,1 @@
+A stopped Railway cell loses its disk, so its edits live only if they were pushed first. A test now reads the remote at the moment Railway is asked to remove the cell: nothing is removed while the save is not answered, and the edit is on the remote when it is.

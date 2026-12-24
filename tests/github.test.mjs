@@ -1019,7 +1019,7 @@ test('a merge waits for every workflow run of the head, counts a red check that 
   const run = (status, conclusion = null, path = '.github/workflows/test.yml') => ({ workflow_runs: [{ id: 1, path, status, conclusion }] });
   const at = (rollup, runs, extra = [], opts) => gh([
     ['headRefOid', { title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: rollup }],
-    ['actions/runs?head_sha=abc', runs], ...wf, ...extra], opts);
+    ['actions/runs?head_sha=abc', runs], ...wf, ...extra], { repo: 'o/gives-up', ...opts });
   const real = Date.now;
   try {
     let now = 1e12; Date.now = () => now;
@@ -1042,6 +1042,35 @@ test('a merge waits for every workflow run of the head, counts a red check that 
     await assert.rejects(filtered.g.merge(3, { method: 'squash' }), e => e.notGreen);
     now += 3 * 60_000 + 1;
     assert.equal(await filtered.g.merge(3, { method: 'squash' }), 'merged');
+  } finally { Date.now = real; }
+});
+
+test('a workflow its path filter leaves out stops holding the merge 3 minutes after the head was first seen, though each look builds a new adapter', async () => {
+  const wf = [['ls-tree -r --name-only abc -- .github/workflows', '.github/workflows/audit.yml\n'], ['show abc:.github/workflows/audit.yml', 'on:\n  pull_request:\n    paths: [x]\njobs: {}\n']];
+  const look = () => gh([
+    ['headRefOid', { title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: [{ __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' }] }],
+    ['actions/runs?head_sha=abc', { workflow_runs: [] }], ...wf], { repo: 'o/new-each-look' }).g;
+  const real = Date.now;
+  try {
+    let now = 2e12; Date.now = () => now;
+    await assert.rejects(look().merge(3, { method: 'squash' }), e => e.notGreen && /have not reported/.test(e.message));
+    now += 3 * 60_000 + 1;
+    assert.equal(await look().merge(3, { method: 'squash' }), 'merged');
+  } finally { Date.now = real; }
+});
+
+test('a workflow its path filter leaves out holds no merge once the head own first run is 3 minutes old, on the first look of a restarted engine', async () => {
+  const wf = [['ls-tree -r --name-only abc -- .github/workflows', '.github/workflows/audit.yml\n.github/workflows/ci.yml\n'], ['show abc:.github/workflows/audit.yml', 'on:\n  pull_request:\n    paths: [x]\njobs: {}\n'], ['show abc:.github/workflows/ci.yml', 'on:\n  pull_request:\njobs: {}\n']];
+  const look = (repo, created) => gh([
+    ['headRefOid', { title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: [{ __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' }] }],
+    ['actions/runs?head_sha=abc', { workflow_runs: [{ id: 1, path: '.github/workflows/ci.yml', status: 'completed', conclusion: 'success', created_at: new Date(created).toISOString() }] }], ...wf], { repo }).g;
+  const real = Date.now;
+  try {
+    const now = 3e12; Date.now = () => now;
+    // The head's run started 10 minutes ago: this process has never seen the head, and the merge is not held.
+    assert.equal(await look('o/restarted', now - 10 * 60_000).merge(3, { method: 'squash' }), 'merged');
+    // The head's run started a minute ago: the filtered workflow may still start, so the merge waits.
+    await assert.rejects(look('o/fresh', now - 60_000).merge(3, { method: 'squash' }), e => e.notGreen && /have not reported/.test(e.message));
   } finally { Date.now = real; }
 });
 

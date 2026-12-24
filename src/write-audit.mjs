@@ -1,0 +1,70 @@
+// Each hour: what GitHub shows the account made (pull requests, issues, comments, releases) against the turns the limiter gave.
+// A write that went round the limiter is not counted by it, so its own record looks clean while GitHub refuses; this read names it.
+//  - A write the factory made (it carries the factory's mark) with no turn behind it is a bypass: ONE alarm, naming what made it.
+//  - A write with no mark is a person's, from a browser: it is counted (the record's `people`) and never held, never an alarm.
+// A leaf: it imports only the alarm text rules through the database it is given. The read is `hub.recentWrites(since)`, a few
+// listings of the repository (adapters/github.mjs), on the existing read budget.
+const MINUTE = 60_000, HOUR = 60 * MINUTE;
+export const EVERY = HOUR;
+// A write is judged only after this long (its turn is recorded just after it goes out), and a turn may come this long after the write.
+export const GRACE = 5 * MINUTE;
+const BEFORE = MINUTE; // a turn recorded this much before the time GitHub gives (the clocks differ)
+export const KEY = 'engine:write-bypass';
+const STATE = 'writeaudit:last';
+// Each pass, kept for two days: { at, since, upto, bypass } (upto is where the next pass reads from, so a failed read does not move it).
+export const LOG = 'writeaudit:log';
+const LOG_KEEP = 48;
+
+// The limiter kinds that may stand behind a thing GitHub shows.
+export const KINDS = {
+  pr: ['pr.new'],
+  issue: ['issue.create', 'api.post'],
+  comment: ['comment', 'issue.comment', 'pr.comment', 'api.post'],
+  release: ['release.create', 'api.post'],
+};
+
+// shown: [{ type, id, at, by?, mark? }]; mark is what the factory put on it ('' or absent: a person's write).
+// passes: [{ kind, at }] the limiter's passed writes. Each shown factory write takes the earliest unused pass of an allowed kind
+// within [at - BEFORE, at + GRACE]. Returns { people, factory, bypass: [shown without a pass] }.
+export function compare(shown, passes) {
+  const free = [...passes].sort((a, b) => a.at - b.at);
+  const bypass = []; let people = 0, factory = 0;
+  for (const w of [...shown].sort((a, b) => a.at - b.at)) {
+    if (!w.mark) { people++; continue; }
+    factory++;
+    const kinds = KINDS[w.type] ?? [];
+    const i = free.findIndex(p => kinds.includes(p.kind) && p.at >= w.at - BEFORE && p.at <= w.at + GRACE);
+    if (i >= 0) free.splice(i, 1); else bypass.push(w);
+  }
+  return { people, factory, bypass };
+}
+
+const words = w => `${w.type} ${w.id} at ${new Date(w.at).toISOString().slice(11, 16)} UTC, made by ${w.mark}`;
+
+// The pass: at most once an hour (kept in the database). Reads each hub, compares, keeps the record, raises one alarm or clears it.
+// Returns the record, or null when it is not yet time.
+export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EVERY }) {
+  let last; try { last = JSON.parse(db.kv(STATE)); } catch { /* none yet */ }
+  const upto = now - GRACE, since = last?.upto ?? now - every;
+  if (last && now - last.at < every) return null;
+  const record = { at: now, upto, people: 0, factory: 0, bypass: [], failed: [] };
+  const passes = db.limitLogs({ since: since - BEFORE }).filter(r => r.service === 'github' && r.event === 'pass').map(r => ({ kind: r.kind, at: r.at }));
+  for (const hub of (hubs ?? []).filter(h => h?.recentWrites)) {
+    let shown;
+    try { shown = (await hub.recentWrites(since, { prefix })).filter(w => w.at > since && w.at <= upto); }
+    catch (e) { record.failed.push(`${hub.slug ?? 'repository'}: ${String(e.message ?? e).slice(0, 120)}`); continue; }
+    const out = compare(shown, passes);
+    record.people += out.people; record.factory += out.factory;
+    record.bypass.push(...out.bypass.map(w => ({ repo: hub.slug, type: w.type, id: w.id, at: w.at, mark: w.mark })));
+  }
+  // A hub that could not be read leaves the window open: the next pass reads it again from the same time.
+  const reached = record.failed.length ? since : upto;
+  db.kv(STATE, JSON.stringify({ ...record, upto: reached }));
+  let log = []; try { log = JSON.parse(db.kv(LOG) ?? '[]'); } catch { /* none yet */ }
+  db.kv(LOG, JSON.stringify([...log, { at: now, since, upto: reached, bypass: record.bypass.length }].slice(-LOG_KEEP)));
+  if (record.bypass.length) {
+    const made = [...new Set(record.bypass.map(w => w.mark))];
+    db.alarm({ key: KEY, text: `${record.bypass.length} GitHub write${record.bypass.length > 1 ? 's' : ''} in the last hour took no turn from the limiter, so its record is short: ${record.bypass.slice(0, 5).map(w => `${w.repo} ${words(w)}`).join('; ')}. Made by: ${made.join(', ')}.` });
+  } else if (!record.failed.length) db.clearAlarm(KEY);
+  return record;
+}

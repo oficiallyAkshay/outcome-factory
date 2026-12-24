@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { recordStop as stopped, noteClears, restartCheck, RUNBOOK } from './restart-gate.mjs';
 import { SIDE_JOBS, slotOrder, markSlotWait, SLOT_WAIT, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
-import { burstTick, openBurst, WANT } from './burst.mjs';
+import { burstTick, openBurst, noRoomRecheck, WANT } from './burst.mjs';
 import { PLACE, HERE, STAYS, repoMarkOf, releaseRepoMarks } from '../adapters/agent/remote.mjs';
 import { noteVersions, runnerVersion } from '../adapters/agent/here.mjs';
 import { macSeen, engineBound } from './seen-build.mjs';
@@ -49,6 +49,7 @@ import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isPrPace, isRepoFa
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits } from './until.mjs';
 import { mootCheck, typeWaits, readersOf } from './moot.mjs';
+import { oldWaitCheck } from './old-waits.mjs';
 import { VERSION } from './update.mjs';
 import { recordFault } from './fault-record.mjs';
 import { selfTest, selfTestDue } from './stops-unsaved.mjs';
@@ -70,6 +71,7 @@ const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and pr
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 import { ensureWatcher } from './job-watcher.mjs';
 import { readMain, lookMain, isRepair } from './main-red.mjs';
+import { auditWrites } from './write-audit.mjs';
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 // Virama writes its verdict about every 10 s; one older than three writes means Virama is down, and counts as no verdict.
 const VERDICT_FRESH = 30_000;
@@ -120,7 +122,8 @@ export function createController(db, cfg) {
   let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
     minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir), heatFile = null, heatRiseMs = HEAT_RISE_MS, heatStopMs = HEAT_STOP_MS, remoteMeter = null, withdrawnAlarm = WITHDRAWN_ALARM } = cfg;
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
-  const bound = p => withDeadline(() => p, pol('callTimeout'), 'call');
+  // A bounded call that ended, finished or timed out, is progress: the stalled-tick clock (src/intake.mjs tickProgress) restarts, so a tick of many calls is no hung tick.
+  const bound = async p => { try { return await withDeadline(() => p, pol('callTimeout'), 'call'); } finally { try { const at = Number(db.meta('tick') ?? 0); if (!at || db.now() - at > 30_000) db.meta('tick', db.now()); } catch { /* the clock is a courtesy */ } } }; // a fresh mark is left alone, so a quiet tick writes nothing
   const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); };
   const proc = cfg.process ?? null;
   // The shared watcher: started on the first job and on each tick while the switch is on, so one that died is started again.
@@ -378,19 +381,21 @@ export function createController(db, cfg) {
   const NOTHING = { head: null, files: [], leftOut: [], kept: null, commits: [], whole: true };
   function recordSaved(r, saved, cause) {
     if (saved === null && r.state !== 'done') saved = NOTHING;
-    if (!saved?.whole) return;
-    const sig = JSON.stringify([saved.head, saved.files, saved.leftOut]);
+    // A stop on another machine whose work is not known to be kept writes its entry too, marked `whole: false` (saved.record).
+    if (!saved?.whole && !saved?.record) return;
+    const sig = JSON.stringify([saved.head, saved.files, saved.leftOut, saved.job ?? null, saved.whole]);
     if (db.kv(`savedSig:${r.id}`) === sig) return;
     const n = db.raw.prepare('SELECT count(*) c FROM entries WHERE ticket=? AND key LIKE ?').get(r.ticket, `saved:${r.id}:%`).c + 1;
     const end = r.ended ?? db.now(), by = r.withdrawn_by;
     db.addEntry({ ticket: r.ticket, kind: 'saved', key: `saved:${r.id}:${n}`, body: { run: r.id, cause: cause ?? (by ? `withdrawn:${by}` : r.end_reason ?? r.state), head: saved.head, files: saved.files, leftOut: saved.leftOut, kept: saved.kept, commits: saved.commits,
-      machine: hostname(), minutes: Math.round(Math.max(0, end - (r.started ?? end)) / 6000) / 10, tokens: r.tokens ?? 0, whole: true } });
+      machine: saved.machine ?? hostname(), minutes: Math.round(Math.max(0, end - (r.started ?? end)) / 6000) / 10, tokens: r.tokens ?? 0, whole: saved.whole === true,
+      ...(saved.remote && { remote: saved.remote }) } });
     db.kv(`savedSig:${r.id}`, sig);
   }
   // A run that goes on under its own id (a shutdown, a restart, a crash) keeps its worktree: the commit, the copies and the entry only.
   async function saveKept(r, cause) {
     if (!adapters.agent?.save) return;
-    try { recordSaved(r, await bound(adapters.agent.save({ run: r.id, ticket: db.ticket(r.ticket) ?? { id: r.ticket } })), cause); db.clearAlarm(`saved:${r.id}`); }
+    try { recordSaved(r, await bound(adapters.agent.save({ run: r.id, db, ticket: db.ticket(r.ticket) ?? { id: r.ticket } })), cause); db.clearAlarm(`saved:${r.id}`); }
     catch (e) { log(`${r.id} work not saved: ${e.message ?? e}`); db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of an interrupted run could not be saved whole. ${e.message ?? e}` }); }
   }
 
@@ -402,7 +407,7 @@ export function createController(db, cfg) {
     for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
     for (const r of runs.values()) {
       if (live.has(r.id)) continue;
-      try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, done: r.state === 'done', ticket: db.ticket(r.ticket) ?? { id: r.ticket } }))); db.clearAlarm(`saved:${r.id}`); unswept.delete(r.id); }
+      try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, db, done: r.state === 'done', ticket: db.ticket(r.ticket) ?? { id: r.ticket } }))); db.clearAlarm(`saved:${r.id}`); unswept.delete(r.id); }
       catch (e) {
         unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`);
         if (e?.saved || /could not be saved/.test(String(e?.message))) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of a stopped run could not be saved whole, so its folder is kept and the sweep tries again. ${e.message ?? e}` });
@@ -824,6 +829,8 @@ export function createController(db, cfg) {
     if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
     for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await look(h, true); }
+    // Once an hour: the writes GitHub shows against the turns the limiter gave (src/write-audit.mjs).
+    try { await auditWrites({ db, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix }); } catch (e) { log(`write audit: ${e.message ?? e}`); }
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();
     holdAdopted();
@@ -946,6 +953,7 @@ export function createController(db, cfg) {
     githubTick();
     await budgetTick();
     await mootTick();
+    await oldWaitTick();
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it (its words are the pause reason)
     let wanted = 0; // the runs and tickets that wait for a cell and may take a burst cell: the cells to start (adapters/agent/railway.mjs)
     // The other machine over its guard (remoteSlots.guard) takes no new run this tick; its running runs go on (src/place.mjs). A meter
@@ -1103,7 +1111,7 @@ export function createController(db, cfg) {
       if (!began) continue;
       launch(runId); started++;
     }
-    if (adapters.agent?.burst) db.kv(WANT, wanted);
+    if (adapters.agent?.burst) db.kv(WANT, noRoomRecheck(db) ? Math.min(wanted, 1) : wanted);
     if (!(load?.busy || room || outage)) started += startFiling() + startReports();
     // The daily test stop (src/stops-unsaved.mjs): a throwaway repository, no agent and no run slot. Off unless the config of the engine asks (cfg.selfTest).
     if (cfg.selfTest && !chores.has('stops:selftest') && selfTestDue(db))
@@ -1340,6 +1348,13 @@ export function createController(db, cfg) {
         choices: [{ label: 'It exists again', description: `${r.ticket} starts again from its saved work.` }, { label: 'Move the ticket', description: `Change the repository label of ${r.ticket}; it starts there.` }], suggestion: 'Check the repository on the code host, then answer It exists again or move the ticket.', evidence: why, classes: rules.classes });
     };
     try { await bound(mootCheck(db, { readers: { ...readers, machine: hostname() }, save: r => saveKept(r, 'moot-wait'), repoGone, live })); } catch (e) { log(`moot check failed: ${e.message ?? e}`); }
+  }
+  // A run that waited more than 48 hours is let go (src/old-waits.mjs): its work saved, the run ended by age, its question kept or asked once.
+  async function oldWaitTick() {
+    const readers = { ...readersOf({ db, adapters, rules }), machine: hostname() };
+    const save = async r => { await saveKept(r, 'age'); return db.entries(r.ticket, 'saved').some(e => e.body?.run === r.id && e.body.whole === true); };
+    const askOwner = (ticket, q) => ask(db, ticket, { need: { kind: 'ticket' }, quoted: true, class: 'owner', classes: rules.classes, ...q });
+    try { await bound(oldWaitCheck(db, { readers, save, askOwner, live })); } catch (e) { log(`age check failed: ${e.message ?? e}`); }
   }
   // A step held by a tracker's rate limit (src/error-kind.mjs isTrackerLimit): an older step's words say it too.
   const onTracker = o => o?.kind === 'transient' && isTrackerLimit({ tracker: o.tracker, message: String(o.error ?? '') });

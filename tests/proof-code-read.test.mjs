@@ -154,6 +154,12 @@ test('a command source that names outcome-factory runs this engine, not an older
   } finally { process.env.PATH = was; }
 });
 
+test('a command that prints a report names its first line in the reason', async () => {
+  const { selectValue } = await import('../src/proof-select.mjs');
+  assert.throws(() => selectValue('number', 'usage: stops --repeats\nmore'), /anything but one number: "usage: stops --repeats" and more lines/);
+  assert.throws(() => selectValue('number', ''), /anything but one number: nothing/);
+});
+
 test('a shim the system swept from its folder is written again, so the older copy on the PATH never answers', async () => {
   const { ownCommandDir } = await import('../src/proof-code-read.mjs');
   const { existsSync, rmSync } = await import('node:fs');
@@ -184,4 +190,21 @@ test('a command the engine copy does not know the option of is unread with the c
   const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'x --new-flag' } }, { machine: 'm', shell: async () => { throw err; } });
   assert.equal(r.unread, true);
   assert.equal(r.code, 'option-unreleased');
+});
+
+test('an option refusal whose head is cut off is still option-unreleased', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error("/bin/sh exited 1: nt starting with a '-', place it at the end of the command after '--', as in '-- \"--new-flag\"'\n    at checkOptionUsage (node:internal/util/parse_args/parse_args:102:13)"), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'x --new-flag' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.code, 'option-unreleased');
+});
+
+test('a ci-check names the workflow by its file: a bare name gets .yml', async () => {
+  const { READERS, workflowFile } = await import('../src/proof-code-read.mjs');
+  assert.equal(workflowFile('canary'), 'canary.yml');
+  assert.equal(workflowFile('gate.yaml'), 'gate.yaml');
+  assert.equal(workflowFile('1234'), '1234');
+  let path;
+  await READERS['ci-check']({ repo: 'o/a', workflow: 'canary', branch: 'main' }, { gh: async p => { path = p; return '{}'; } });
+  assert.match(path, /actions\/workflows\/canary\.yml\/runs\?branch=main/);
 });

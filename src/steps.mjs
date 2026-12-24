@@ -434,6 +434,8 @@ export function builtins(adapters, rules = {}) {
         const red = redWhy(db, hub(ticket, run).slug);
         if (red) { why = red; repairFiled = /the repair ticket is /.test(red); ctx.said = { ...ctx.said, why: red }; }
       }
+      // An alarm raised before the repair ticket was filed stays up otherwise: the wait is on the card now, so the alarm goes.
+      if (repairFiled && db.alarms(ticket.id).some(a => a.key === `merge-stuck:${ticket.id}` && a.cause === 'merge-stuck:held')) db.clearAlarm(`merge-stuck:${ticket.id}`);
       if (!repairFiled && past(`held:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}`, cause: 'held' });
       return false;
     }),

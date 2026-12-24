@@ -7,6 +7,8 @@ import { todoOf } from './alarm-classes.mjs';
 import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { writeLimiter } from './pr-limit.mjs';
+import { jobToken } from '../adapters/agent/job-gh.mjs';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, urgentCounts, turnWait } from './router.mjs';
 const turnField = (db, t) => { const wait = turnWait(db, t); return wait ? { wait } : {}; };
@@ -747,6 +749,19 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     // Settings > Statuses: each status of the connected tracker with what it means, the status each write moves a ticket to,
     // the saved overrides (`own`), and an ask for each write that two or more statuses fit (none picked: the push writes nothing
     // there until one is). PUT saves only the overrides and the tracker uses them at once, with no restart.
+    // A job's GitHub write takes its turn here (adapters/agent/gh-shim.mjs): the same limiter as the engine's own writes (src/pr-limit.mjs).
+    { method: 'POST', path: '/api/limiter/turn', handler: async ({ req, res }) => {
+      const { kind, key } = await body(req);
+      if (!/^[\w.]+$/.test(String(kind)) || !key) throw httpError(400, 'kind and key are required');
+      const held = writeLimiter(db).hold(String(kind), String(key), { paced: true });
+      json(res, 200, held ? { go: false, at: held.retryAt, error: held.message } : { go: true });
+    } },
+    { method: 'POST', path: '/api/limiter/settle', handler: async ({ req, res }) => {
+      const { kind, key, error } = await body(req);
+      if (!/^[\w.]+$/.test(String(kind)) || !key) throw httpError(400, 'kind and key are required');
+      const held = writeLimiter(db).settle(String(kind), String(key), error ? new Error(String(error)) : null);
+      json(res, 200, { ok: true, ...(held && { at: held.retryAt }) });
+    } },
     { method: 'GET', path: '/api/statuses', handler: async ({ res }) => json(res, 200, await statusesNow()) },
     { method: 'PUT', path: '/api/statuses', handler: async ({ req, res }) => {
       if (!tracker?.statuses) throw httpError(501, 'this tracker has no statuses to map');
@@ -1277,7 +1292,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         // With a token set, every /api/ route needs it, reads included; only the version probe, a blob and a note's picture are open.
         const sent = Buffer.from(String(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : '')));
         const want = Buffer.from(`Bearer ${token}`);
-        if (token && !(blob || picture || (req.method === 'GET' && p === '/api/version')) && !(sent.length === want.length && timingSafeEqual(sent, want))) return fail(res, httpError(401, 'token missing or wrong'));
+        // A job's own token (src/api.mjs, jobToken) opens only the two limiter routes: a job's gh write asks for a turn there.
+        const job = token && req.method === 'POST' && /^\/api\/limiter\/(turn|settle)$/.test(p) && (jobWant => sent.length === jobWant.length && timingSafeEqual(sent, jobWant))(Buffer.from(`Bearer ${jobToken(token)}`));
+        if (token && !job && !(blob || picture || (req.method === 'GET' && p === '/api/version')) && !(sent.length === want.length && timingSafeEqual(sent, want))) return fail(res, httpError(401, 'token missing or wrong'));
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
         const guard = guards.get(`${hit.r.method} ${hit.r.path}`);
         return await (guard ? guarded(guard, hit.r.handler, { req, res, url, params }) : hit.r.handler({ req, res, url, params }));

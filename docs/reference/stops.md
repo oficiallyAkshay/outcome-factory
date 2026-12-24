@@ -3,9 +3,12 @@
 ```bash
 outcome-factory stops --repeats [--hours <n>] [--config <file>]
 outcome-factory stops --hours <n> --unsaved [--config <file>]
+outcome-factory stops --hours <n> --cold [--config <file>]
+outcome-factory stops --hours <n> [--config <file>]
 outcome-factory stops --no-cause [--hours <n>] [--config <file>]
 outcome-factory stops --canceled [--hours <n>] [--config <file>]
 outcome-factory stops --moot-waits [--config <file>]
+outcome-factory stops --old-waits [--config <file>]
 ```
 
 `stops --repeats` prints one number: how often a ticket started its job again with nothing changed since its last run ended. The goal is 0. It reads the database and changes nothing. `--hours` is the window (default 24).
@@ -57,6 +60,23 @@ The number adds two parts:
 
 Once a day the engine makes a throwaway repository and run folder in its scratch space. It writes a tracked edit, an untracked file, an ignored file, a `.proof/` file and a file that holds a key shape built at run time. It stops that run through the save a real stop calls, reads each file back, records the result with its time and removes the throwaway. It starts no agent and uses no run slot. A failed test stop raises one alarm. A test stop that cannot make its folder counts as not passed. A test stop that a restart cut runs again and leaves no folder behind. A day with no stops prints 0 only when the test stop passed.
 
+## The start from saved work
+
+A ticket that starts again uses the newest `saved:` entry of the ticket. This holds for a new run and for an interrupted run that goes on under the same id.
+
+1. The worktree reads the ticket branch on the remote and the local branch. When both hold work, the side that holds the newest saved commit goes on. The other side is kept under `refs/parted/` and the handover names it. The run starts at that head, and the engine records it. Then it takes in main (a merge, or a rebase where the repository takes only rebase merges). A conflict with main leaves the branch at the saved work and the prompt names the conflicting files. A moved main never makes the run start from main. A branch whose work already reached main starts from main, and the handover says so. A rebase that writes the saved commits again records the new ids on the `saved:` entry.
+2. The kept files come back at their paths (`.proof/`, `.report/`, ignored files, files the screen held back), uncommitted. A run with no repository gets its kept files as its folder.
+3. The prompt gets a handover, built by code with no model call. It has five parts: why the run stopped and when; what changed since; the saved commits and changed files; the names of the note files; the last message of the session (masked; a step on another machine gives its step lines). A part with nothing in it says `none`.
+4. The start writes one `resumed:<run id>:<n>` entry: the saved entry it used, the head it started at before main was taken in, the handover, `how: handover`, and `holds: true` only when the saved commit is an ancestor of that head and every kept file is back. A second start of the same run from the same saved entry writes nothing again.
+
+A remote branch that cannot be read is a passing fault: the step waits and tries again, and it never starts from main. A saved commit that is on neither side raises one alarm that names it, and the run does not start. A saved entry with no files and no commits counts as resumed with nothing to carry.
+
+## stops --cold
+
+`stops --hours <n> --cold` prints one number. The goal is 0. It reads the database and changes nothing. It counts each `saved` entry in the window whose ticket started again with no `resumed` entry that names it with `holds: true` and a handover with all five parts. It adds 1 when the test stop did not start again from its saved work whole in the last 24 hours. The test stop stops its throwaway run, moves main, starts the run again through the same path with no agent, and checks the commit, the kept files and the five parts. A failed check raises the same alarm as a failed save.
+
+`stops --hours <n>` with no other flag prints a table: stops by cause, the build hours and tokens of the stopped runs, and how many stops were resumed by session, by handover, or not at all.
+
 ## stops --no-cause
 
 `stops --no-cause` prints one number: how many stops name no cause. The goal is 0. It reads the database and changes nothing. `--hours` is the window (default 24). It reads only records made since the engine first started with this rule; that time is stored once.
@@ -103,9 +123,24 @@ The number adds four parts:
 | Not read | Each waiting run whose thing has had no successful read in the last 2 hours (a `time` is never read). |
 | Check idle | 1 when the engine's check of waits did not run in the last 2 hours. The check records each run, also when nothing waits. |
 
+## stops --old-waits
+
+`stops --old-waits` prints one number: how many waits are older than 48 hours and were not let go whole. The goal is 0. It reads the database and changes nothing.
+
+On each tick the engine lets go a run whose ticket has waited more than 48 hours. The age counts from the ticket's first wait since a person or an outside event last changed it (his answer or note, a reopen, a pull request event). A new wait, a new look or a new run does not reset it. To let a run go, the engine saves its work (a `saved:` entry), ends the run as withdrawn with the cause `age`, and keeps the open question and its picks. The ticket stays held by that question. A wait with no question gets one question that names what it waited for, since when, and what the engine reads now, with the engine's pick. The answer starts a new run from the saved work and reaches it as the instruction the old run would have got. When the thing named changes so that the question is moot, the engine closes the question with a note (no answer in his name), and the ticket starts again.
+
+A run that only waits for its own pull request is kept while that pull request is open with no failing check and no conflict. A closed, failing or conflicted pull request has no such exemption. A save that fails leaves the run waiting, and the next tick tries again. A ticket let go asks nothing a second time.
+
+| Part | Adds |
+| --- | --- |
+| Old waits | Each waiting run older than 48 hours that was not found waiting for a healthy pull request in the last 2 hours. |
+| Not whole | Each run ended by `age` with no whole `saved` entry, or with no open question, answer or closing note. |
+| Not started | Each run ended by `age` whose question was answered more than 1 hour ago, that the start plan would place, with no new run. |
+| Check idle | 1 when the age check did not run in the last 2 hours. |
+
 ## Where a cause comes from
 
-- The engine's own withdrawals store `heat`, `order`, `pause`, `sign`, `blocker`, `outcome`, `waits`, `moved`, `fix`, `parked`, `settled`, or the hold code of the ticket.
+- The engine's own withdrawals store `heat`, `order`, `pause`, `sign`, `blocker`, `outcome`, `waits`, `moved`, `fix`, `parked`, `settled`, `age`, or the hold code of the ticket.
 - A ticket closed as Done, or cancelled by the engine's own write, ends its runs as `ended`. A renumbered ticket stores `renumbered`.
 - `person` is stored only with its record: a tracker read that shows a person's move, or `POST /api/runs/:id/cancel` from a caller that is not a build session.
 - `POST /api/runs/:id/cancel` takes `{ "cause": "pause" | "restart" | "order" | "heat" }` and ends the run withdrawn under it. A build session must give one.
