@@ -6,7 +6,7 @@
 import { workingRuns, cancelled } from './router.mjs';
 import { PLACE, DOWN, DOWN_WHY, HERE, NOCELL, STAYS, optionalFlagIn } from '../adapters/agent/remote.mjs';
 import { burstCells, limitOf, placeOf, isAway, farLost, jobLeft, backgroundOn, PUSHFAULTS } from '../adapters/agent/cells.mjs';
-import { openBurst, railwayHeld, SIDE_JOBS, CELL, SLOT } from './burst.mjs';
+import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, SIDE_JOBS, CELL, SLOT } from './burst.mjs';
 import { macSeen, engineBound } from './seen-build.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
@@ -85,11 +85,16 @@ export function remoteHold(meter, guard, now) {
 // longest job that machine takes (that step runs here, so a far cell would be held for nothing), and no step that rewrites its branch.
 const farOk = (db, ticket, remote, longestMs) => !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null && !rewriteDue(db, ticket?.id) && !engineBound(ticket?.body);
 // A ticket that may take a burst cell: its repository is in remoteSlots.repos (a run with no repository never does).
-export const burstOk = (db, ticket, remote, longestMs = 0) => !!remote && farOk(db, ticket, remote, longestMs) && !!ticket?.repo && remote.repos.includes(ticket.repo) && (ticket.job === 'review' || !macSeen(ticket.body)) && db.kv(`${NOCELL}${ticket.id}`) === null;
+export const burstOk = (db, ticket, remote, longestMs = 0) => !!remote && !noRoomHold(db) && farOk(db, ticket, remote, longestMs) && !!ticket?.repo && remote.repos.includes(ticket.repo) && (ticket.job === 'review' || !macSeen(ticket.body)) && db.kv(`${NOCELL}${ticket.id}`) === null;
 
 // The burst cells that are up and hold no run. A cell whose last job is still open there (its run ended with the job running,
 // adapters/agent/cells.mjs cellJob) takes no job: it is busy until it stops.
 function freeCells(db) {
+  if (noRoomHold(db)) return [];
+  if (noRoomRecheck(db)) return freeCellsAll(db).slice(0, 1);
+  return freeCellsAll(db);
+}
+function freeCellsAll(db) {
   const held = new Set(cells(db).burst.map(r => String(placeOf(db, r.id)).slice('burst:'.length)));
   return burstCells(db).filter(c => c.state === 'up' && !c.older && !held.has(c.id) && !jobLeft(db, c.id, null) && !backgroundOn(db, c.id).length);
 }
@@ -190,7 +195,7 @@ export function goOn(db, run, at, go, away = false) {
 // with its run or null) and the limits the owner may change; while the other machine's meter holds new runs (remoteHold), why; while
 // Railway limits the engine's calls, when the next one goes and why (burstHeldUntil, burstHeldReason).
 export function cellView(db, { remote, total, burst = null, held = null }) {
-  const used = cells(db), hold = burst && railwayHeld(db);
+  const used = cells(db), hold = burst && railwayHeld(db), noRoom = burst && noRoomHold(db);
   const one = r => { const t = db.ticket(r.ticket); return { run: r.id, ticket: r.ticket, title: t?.title ?? null, repo: t?.repo ?? null, lane: r.lane ?? null, step: db.runSteps(r.id).filter(s => s.state === 'running').at(-1)?.id ?? null, since: r.started ?? null }; };
   const row = (runs, n) => [...runs.map(one), ...Array.from({ length: Math.max(0, n - runs.length) }, () => null)];
   const downUntil = Number(db.kv(DOWN) ?? 0);
@@ -199,5 +204,6 @@ export function cellView(db, { remote, total, burst = null, held = null }) {
   const third = () => burstCells(db).filter(c => c.state === 'up' || c.state === 'starting').map(c => ({ cell: c.id, state: c.state, commit: c.ref ?? null, latest: c.ref ? !c.older && !c.behind : null, run: byId.has(c.id) ? one(byId.get(c.id)) : null, ...(backgroundOn(db, c.id)[0] && { why: `it holds the background work of ${backgroundOn(db, c.id)[0].run} until its look` }) }));
   return { keptHere: keptHere(db), pinned: pinnedHere(db), local: row(used.local, remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil, remoteDownReason: db.kv(DOWN_WHY) } : {}), ...(remote && held && { remoteHeldFor: held }),
     ...(burst && { burst: openBurst(db), burstCells: third(), limits: { remote: slots, burst: Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells)), maxCells: burst.maxCells } }),
+    ...(noRoom && { burstNoRoomUntil: noRoom.until, burstNoRoomReason: `every Claude login of the Railway cells is near its limit, so no cell starts and no job goes there until ${noRoom.reset ? 'a login limit resets' : 'the next recheck with one cell'} (${new Date(noRoom.until).toISOString()}): ${noRoom.why}` }),
     ...(hold && { burstHeldUntil: hold.until, burstHeldReason: hold.why }) };
 }

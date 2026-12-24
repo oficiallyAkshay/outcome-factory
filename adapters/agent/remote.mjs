@@ -61,6 +61,11 @@ const serviceFirst = l => {
 // Exit 5: no answer came after the request left, so the job may run there. The job runner keeps that answer for 24 hours and gives
 // it again, sending nothing, to the same request (live, 2026-12-22: "an identical request settled"), so the same step there cannot run.
 export const SETTLED = 5;
+// The refusal of a job runner whose logins have no room ("... pool: account 1 has no headroom (5-hour 0%, 7-day 98%); pool: no account
+// has room"): the cells share the logins, so it says nothing of the one cell that refused. A reset time in the words ("resets at <ISO
+// time>") ends the hold then.
+export const NO_ROOM = /no lane with room|no account has room|has no headroom/i;
+export const resetOf = text => { const t = Date.parse(/resets? (?:at|on) (\d{4}-\d\d-\d\d[T ][0-9:.]+(?:Z|[+-]\d\d:?\d\d)?)/i.exec(String(text ?? ''))?.[1] ?? ''); return Number.isFinite(t) ? t : null; };
 const KEEP = 4 * 1024 * 1024;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 const STEP_LINE = /^(?:\[[^\]\s]+\] )?step (\S.*)$/; // with --steps: what the agent there does now, after the command's own "[<name>] " when it writes one
@@ -384,7 +389,7 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
       // first: the repository and where the step goes come before it.
       if (rejected) return settle(reject, Object.assign(new Error(`the other machine took no job for the repository ${repo}, so the step runs on this machine: ${rejected}`), { remoteDown: true, reason: rejected, refused: `${repo}: ${rejected}` }));
       // Exit 2: the command does not accept this call (a brief it refuses): the same call is refused again, so it is not tried again.
-      if (NOT_TAKEN.has(code)) return settle(reject, Object.assign(new Error(`the other machine took no job, so it runs here: ${said || 'no reason given'}`), { remoteDown: true, reason: said || 'no reason given', ...(code === 2 && { refused: said || 'the command does not accept the call' }) }));
+      if (NOT_TAKEN.has(code)) return settle(reject, Object.assign(new Error(`the other machine took no job, so it runs here: ${said || 'no reason given'}`), { remoteDown: true, reason: said || 'no reason given', ...(NO_ROOM.test(said) && { noRoom: true }), ...(code === 2 && { refused: said || 'the command does not accept the call' }) }));
       // Every failure of a job there is marked remote, whatever its exit code or words: it holds this ticket alone, never every new
       // run as a fault of this machine would (src/controller.mjs). A refused push is told apart: its fault is the ticket's branch.
       const refused = PUSH_REFUSED.test(err) || PUSH_REFUSED.test(out.slice(-4000));

@@ -1,8 +1,8 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
 import { markHere } from './here.mjs';
-import { PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS } from './remote.mjs';
-import { CELL, LIMIT, LOST, SLOT, JOB } from '../../src/burst.mjs';
+import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS } from './remote.mjs';
+import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
 
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
@@ -138,8 +138,14 @@ export function farLost(db, runId, e, downSec, ticketId = null) {
   // A call the command does not accept (exit 2) is refused again as it is: the ticket's later runs stay here.
   // A burst cell that does not know the repository runs an older job service: the cell is the fault, so it takes no new run and
   // stops once idle (older, behind), and the ticket is placed again, not kept here (live, 2026-12-23: two tickets kept for one old cell).
-  const oldCell = e?.refused && lost === null && at.startsWith('burst:') && /repo must be one of/i.test(String(e.refused)) ? burstCells(db).find(x => x.id === at.slice('burst:'.length)) : null;
-  if (oldCell) db.kv(`${CELL}${oldCell.id}`, JSON.stringify({ ...oldCell, run: null, older: true, behind: true }));
+  // The logins have no room: every Railway cell is on hold, not this one (src/burst.mjs noRoomHold). The cell is sound, so it is not
+  // marked dead, and no job goes to Railway nor a new cell starts until the hold ends.
+  const noRoom = lost === null && at.startsWith('burst:') && (e?.noRoom || NO_ROOM.test(String(e?.reason ?? e?.message ?? ''))) && !e?.refused;
+  const oldCell = !noRoom && e?.refused && lost === null && at.startsWith('burst:') && /repo must be one of/i.test(String(e.refused)) ? burstCells(db).find(x => x.id === at.slice('burst:'.length)) : null;
+  if (noRoom) {
+    const reset = resetOf(e.reason ?? e.message), now = db.now();
+    db.kv(NOROOM, JSON.stringify({ until: reset && reset > now ? reset : now + NOROOM_RECHECK_MS, ...(reset && reset > now && { reset: true }), why: String(e.reason ?? e.message).slice(0, 400) }));
+  } else if (oldCell) db.kv(`${CELL}${oldCell.id}`, JSON.stringify({ ...oldCell, run: null, older: true, behind: true }));
   else if (e?.refused && lost === null) { if (ticketId) markHere(db, ticketId, `its job runner refused the step (${e.refused})`.slice(0, 500), 'runner'); }
   else if (at.startsWith('burst:')) {
     const c = burstCells(db).find(x => x.id === at.slice('burst:'.length));
@@ -191,4 +197,4 @@ export function farFailed(db, runId, e, downSec, branch = null) {
 }
 
 // A job there that answered ends the row of failures.
-export const farWorked = (db, runId) => { if (!String(placeOf(db, runId) ?? '').startsWith('burst:')) db.kvDelete(FAILS); };
+export const farWorked = (db, runId) => { if (String(placeOf(db, runId) ?? '').startsWith('burst:')) db.kvDelete(NOROOM); else db.kvDelete(FAILS); };
