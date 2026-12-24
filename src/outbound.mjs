@@ -39,7 +39,7 @@ export function record(meta, row, log = m => console.error(m)) {
   catch (e) { try { log(`outbound log not written (${row.call ?? meta.call}): ${e?.message ?? e}`); } catch {} return false; }
 }
 const lastState = (db, call, target) => {
-  try { return db.outboundLogs({ call }).filter(r => r.target === String(target) && ['refused', 'good', 'allowed'].includes(r.event)).at(-1)?.event ?? null; } catch { return null; }
+  try { return db.outboundLogs({ call }).filter(r => r.target === String(target) && ['refused', 'good'].includes(r.event)).at(-1)?.event ?? null; } catch { return null; }
 };
 
 // An answer read: `status` is the HTTP status; `limited` marks a rate or write limit; `named` says the caller reads a thing the settings name.
@@ -54,7 +54,23 @@ export function answered(meta, { status, limited = false, named = meta?.named ??
   }
   if (s === 401 || s === 429) return;
   const e = Object.assign(error instanceof Error ? error : new Error(`HTTP ${s}`), { status: s, limited, named });
-  if (kit.isStopFault(e, { named })) record(meta, { event: 'refused', answer: String(s) });
+  if (kit.isStopFault(e, { named })) {
+    record(meta, { event: 'refused', answer: String(s) });
+    raiseRefused(db, meta, s);
+  }
+}
+
+// A refused answer raises one alarm that names the call and the answer, as soon as it is logged, for every call kind. A call made inside
+// the guard (src/refused-call.mjs) gets the guard's own alarm, with the same key. A standing alarm is left as it is.
+function raiseRefused(db, meta, status) {
+  if (inside.getStore() || !db.alarm || !db.alarmed) return;
+  const call = meta.call, target = meta.target;
+  if (!call || target == null) return;
+  const key = `engine:refused:${call}:${target}`;
+  try {
+    if (db.alarmed(key).count) return;
+    db.alarm({ key, text: `${call} of ${target} was refused: answered ${status}. Give the permission or fix the setting. The engine asks again after a settings change, its next start or Try again.`, refused: { call, status } });
+  } catch { /* the alarm is a courtesy: the call goes on */ }
 }
 
 // fetch, with the call's timeout, and its answer read. `meta`: { call, target, signIn, named, fetch, timeout, db }.
