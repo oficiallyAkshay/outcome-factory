@@ -10,6 +10,7 @@ import { executeRun, bundleOf } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { exec } from '../adapters/exec.mjs';
+import { routedAgent } from '../src/engine.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { fileFix, diagnose } from '../src/diagnose.mjs';
 import { recordFault, RAISED, CODES } from '../src/fault-record.mjs';
@@ -129,4 +130,9 @@ test('the unknown count adds a code outside the list, leaves owner classes out, 
   db.addEntry({ ticket: 'S-1', kind: 'fault', key: 'fault:S-1#1:build/x:1', body: { code: 'made-up', step: 'build/x' } });
   db.addEntry({ ticket: 'S-1', kind: 'fault', key: 'fault:S-1#1:build/y:1', body: { code: 'owner-class', step: 'build/y' } });
   assert.equal(unknownCount(db, 24), 1);
+});
+
+test('a ticket whose repository adapters.repos does not list ends as unknown-repo, not unknown', () => {
+  const agent = routedAgent({}, {});
+  assert.throws(() => agent.dir({ ticket: { id: 'S-1', repo: 'made-up-repo' } }), e => e.faultCause === 'unknown-repo' && /no repo made-up-repo in adapters.repos/.test(e.message));
 });
