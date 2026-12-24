@@ -198,3 +198,13 @@ test('an option refusal whose head is cut off is still option-unreleased', async
   const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'x --new-flag' } }, { machine: 'm', shell: async () => { throw err; } });
   assert.equal(r.code, 'option-unreleased');
 });
+
+test('a ci-check names the workflow by its file: a bare name gets .yml', async () => {
+  const { READERS, workflowFile } = await import('../src/proof-code-read.mjs');
+  assert.equal(workflowFile('canary'), 'canary.yml');
+  assert.equal(workflowFile('gate.yaml'), 'gate.yaml');
+  assert.equal(workflowFile('1234'), '1234');
+  let path;
+  await READERS['ci-check']({ repo: 'o/a', workflow: 'canary', branch: 'main' }, { gh: async p => { path = p; return '{}'; } });
+  assert.match(path, /actions\/workflows\/canary\.yml\/runs\?branch=main/);
+});
