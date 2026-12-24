@@ -322,7 +322,10 @@ async function undoneBack(c) {
   if (!all.length) return GO;
   const held = await hold(c);
   const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts.map(e => e.part)), (runs.length || own.length) && LOOK_BACK(runs, own)].filter(Boolean).join(' ');
-  return back(`undone:${c.at}`, `${text}${held?.word ?? ''}`, { extra: held?.extra });
+  // Each redo of this run (a conflict or failed checks sends the build again) opens the send-back once more: it was used up by an
+  // earlier round, and the redo's own undone part is a new fault. Redos are bounded, so the send-backs are too.
+  const redos = c.db.entries(c.ticket.id, 'instruction').filter(x => x.key?.startsWith(`redo:${c.run}:`)).length;
+  return back(`undone:${c.at}${redos ? `:redo${redos}` : ''}`, `${text}${held?.word ?? ''}`, { extra: held?.extra });
 }
 
 async function undoneFile(c) {
