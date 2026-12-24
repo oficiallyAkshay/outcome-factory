@@ -18,6 +18,7 @@ import { draftProblems } from '../scripts/check-filing.mjs';
 import { shapeFaults } from '../src/watch.mjs';
 
 const MERGED = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 12, select: 'field:count' }, readOn: 'anywhere' };
+const EVIDENCE = [{ type: 'pull-request', repo: 'web', number: 12, select: 'field:merged' }];
 const FREE = { target: { comparison: '>=', number: 10, unit: 'percent' }, window: { count: 1, unit: 'days', reason: 'a nightly job fills the disk' },
   trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'command', command: 'df -h /', read: 'free percent', select: 'number' }, readOn: 'dev Mac' };
 const machines = ['dev Mac'];
@@ -148,7 +149,7 @@ test('a save with no measure keeps the line\'s words while the target and source
 });
 
 test('a judged question that only repeats the line title is refused, one that asks more is taken', () => {
-  const judged = question => ({ ...MERGED, source: { type: 'judged-text', text: 'the count page', question } });
+  const judged = question => ({ ...MERGED, source: { type: 'judged-text', text: 'the count page', question, evidence: EVIDENCE } });
   const lines = [{ line: 1, text: 'Three lines are met from the count endpoint' }];
   for (const q of ['Is this line true now: Three lines are met from the count endpoint?', 'Three lines are met from the count endpoint'])
     assert.match(proofsFaults([{ line: 1, proof: judged(q) }], lines)[0], /only repeats the line title/);

@@ -27,6 +27,7 @@ import { readByCode, defaultContext, CODE_TIMEOUT } from './proof-code-read.mjs'
 import { lookMethod, noteLook, staleMethod, readsLocked } from './proof-look.mjs';
 import { tickMet } from './outcomes.mjs';
 import { WHY_INDEX, redOf } from './proof-why.mjs';
+import { fingerprint, decideRead, noteRead } from './proof-print.mjs';
 
 export const PROOF_JOB = 'proof-check';
 export const PROOF_INDEX = 'index/proof-check.md';
@@ -119,13 +120,20 @@ async function codeRead(p, { run, sync, ctx }) {
 // The due step: proofsDue, then each typed proof is read here by code (byCode). Each is moved from `proofs` (what the read step gets)
 // to `coded` with its check-in: a value, or an unread one with the reason. Only judged-text stays for the read step.
 export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx } = {}) {
-  const due = proofsDue(db, ticket), coded = [], rest = [];
+  const due = proofsDue(db, ticket), coded = [], rest = [], skipped = [], prints = {}, manual = pending(db, ticket.id)?.manual === true;
+  const lines = db.lines(ticket.id);
   for (const p of due.proofs) {
-    if (!byCode(p)) { rest.push(p); continue; }
+    if (!byCode(p)) {
+      // A judged proof is read by an agent only when the fingerprint of its evidence changed (src/proof-print.mjs); a skipped read stores nothing.
+      const l = lines.find(x => x.line === p.line), print = await fingerprint(p.source, { ...context(run, ctx), onEngine: p.readOn === ENGINE_MACHINE });
+      if (print) prints[p.line] = print;
+      if (!manual && l && !decideRead(db, ticket.id, l, print).read) { skipped.push(p.line); continue; }
+      rest.push(p); continue;
+    }
     const c = await codeRead(p, { run, sync, ctx });
     coded.push({ ...p, checkIn: { ...c, made: db.now() } });
   }
-  return { ...due, proofs: rest, coded, stronger: rest.some(p => p.source?.type === 'judged-text') };
+  return { ...due, proofs: rest, coded, skipped, prints, stronger: rest.some(p => p.source?.type === 'judged-text') };
 }
 
 const sent = (db, ticket, run) => db.entries(ticket, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`)).length;
@@ -164,6 +172,8 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
       if (!manual) noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read && !old ? method : null);
     }
   });
+  // What each judged read gave is kept: its evidence fingerprint, or its failure for the back-off (src/proof-print.mjs). A manual check changes neither.
+  if (!manual) for (const p of due.proofs) { const l = lines.find(x => x.line === p.line), c = got.get(p.line); if (l && c) noteRead(db, id, l, { print: due.prints?.[p.line] ?? null, ok: c.unread !== true }); }
   await proveLines(db, id);
   if (!manual) {
     met.push(...closeMet(db, id, run, { lines: [...got.keys()], saw: n => got.get(n)?.saw }));

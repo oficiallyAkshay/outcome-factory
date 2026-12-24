@@ -113,7 +113,7 @@ test('a new typed proof with no selector is refused at each proof door, and the 
   const db = open(':memory:');
   db.upsertTicket({ id: 'O', source: 'local', job: 'review', intent: 'open', body: '## Done when\n- One' });
   assert.throws(() => writeProofs(db, 'O', [{ line: 1, proof: bare }]), /source\.select: missing/, 'the edit route');
-  assert.deepEqual(proofsFaults([{ line: 1, proof: typedProof({ source: { type: 'judged-text', text: 't', question: 'A real question about the page body?' } }) }], 1), [], 'judged-text needs none');
+  assert.deepEqual(proofsFaults([{ line: 1, proof: typedProof({ source: { type: 'judged-text', text: 't', question: 'A real question about the page body?', evidence: [{ type: 'web-page', url: 'https://example.com/a', read: 'the page', select: 'match:plain' }] } }) }], 1), [], 'judged-text needs none');
 });
 
 test('a proof moved from a typed source to judged-text is a loosening, the owner\'s edit only', () => {
