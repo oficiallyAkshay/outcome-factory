@@ -510,6 +510,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (!repo) return null;
       try { return (await json('api', api)).private === true ? 'private' : 'public'; } catch (e) { if (isRateFault(e) || e.rateLimited) throw e; return null; }
     },
+    // When GitHub made this repository (ms), or null. A repository replaced under the same name is new here: its pull request numbers start again.
+    async created() {
+      if (!repo) return null;
+      try { const t = Date.parse((await json('api', api)).created_at); return Number.isFinite(t) ? t : null; } catch (e) { if (isRateFault(e) || e.rateLimited) throw e; return null; }
+    },
     // Whether GitHub keeps the repository archived (read only): true or false; a failed read throws (src/archived-wait.mjs).
     async archived() {
       if (!repo) return false;
