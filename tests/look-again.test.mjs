@@ -253,3 +253,38 @@ test('a result whose words say a part is not done closes when its list is empty'
   assert.equal((await s.go()).state, 'done');
   assert.equal(s.starts, 1, 'no send-back');
 });
+
+// Live, 2026-12-24: a build that waited only for the engine's next code readings had no ticket, pull request, release or process to
+// name, so its look-again failed as "names no typed thing it watches" (four runs in 5 minutes). A wait for time names the end time.
+const timeWait = (at, reason = 'the engine makes its next code readings by then') => () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, reason, watches: { type: 'time', at } } }); };
+
+test('a build that waits only for time is held until that time, does not fail and is asked nothing', async () => {
+  const s = world([() => timeWait(s.db.now() + 45 * 60_000)(), 'The readings are in. Tests: export 6/6.']), { db } = s;
+  await s.turn();
+  assert.equal(s.starts['W-1'], 1, 'nothing is sent back');
+  assert.equal(s.held().output.until.at, db.now() + 45 * 60_000, 'held until the named time');
+  assert.equal(s.held().output.thing.type, 'time');
+  assert.ok(!s.held().output.failure, 'no fault');
+  s.add(45 * 60_000 - 1000);
+  await s.turn();
+  assert.equal(s.starts['W-1'], 1, 'not before that time');
+  s.add(2000);
+  await s.turn();
+  assert.equal(db.runsOf('W-1')[0].state, 'done');
+  assert.deepEqual(s.filed(), []);
+});
+
+test('a wait for time with no reason, a time past or a time more than a day away is sent back, then fails as a wrong shape', async () => {
+  for (const [name, mk, why] of [
+    ['no reason', db => timeWait(db.now() + 60_000, ''), /gives no reason/],
+    ['past', db => timeWait(db.now() - 1), /already passed/],
+    ['too far', db => timeWait(db.now() + 25 * 3600_000), /more than a day away/],
+    ['no time', () => timeWait('soon'), /no end time/],
+  ]) {
+    let s; const a = () => mk(s.db)(); s = world([a, a]);
+    await s.turn();
+    assert.equal(s.starts['W-1'], 2, `${name}: sent back once`);
+    assert.match(s.told[1], why, name);
+    assert.match(s.held()?.output.failure?.error ?? '', /names no typed thing it watches/, name);
+  }
+});
