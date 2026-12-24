@@ -373,6 +373,7 @@ export function routedAgent(repos, cfg) {
     },
     // The job service's repository list (src/controller.mjs): read through the no-repository agent, which holds the home folder.
     repoList: () => forRepo('').repoList(),
+    sheetAsk: host => forRepo('').sheetAsk(host),
     // A run that moves to another machine: its own repository's agent commits and pushes its worktree.
     handOff: async ctx => forRepo(ctx.ticket?.repo).handOff?.(ctx),
     // A run that goes on under its own id (a shutdown, a crash): its work saved, its worktree kept.
