@@ -119,7 +119,7 @@ test('stage changes go back to Linear: mapped stages move the state, and a quest
   // Running is a run, not a stage anyone sets.
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1');
   db.startRun({ id: 'X-1#1', ticket: 'X-1', job: 'build' }); db.refreshStage('X-1');
-  ask(db, 'T-1', { suggestion: 'yes', evidence: 'a test', text: 'Which database?', choices: ['a', 'b'] });
+  ask(db, 'T-1', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Which database?', choices: ['a', 'b'] });
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, states: { out: { running: 'In Progress', done: 'Done' } }, pushFrom: 'start' });
   assert.equal(await t.push(db), 1); // a question asked while the run works adds no stage: the run, not the ask, makes it
   const muts = f.calls.filter(c => /mutation/.test(c.query));
@@ -233,7 +233,7 @@ test('a Linear ticket carries the tracker update time it was read at', () => {
   assert.equal(t.toTicket(issue('T-9', { updatedAt: '2026-12-05T00:00:00.000Z' })).seen, '2026-12-05T00:00:00.000Z');
 });
 
-test('the push moves the issue for every mapped stage: ready, waiting and stopped too', async () => {
+test('the push moves the issue for every mapped stage: ready and waiting, and a failed stop only comments', async () => {
   const f = fakeLinear({ states: ['Todo', 'In Progress', 'In Review', 'Done', 'Canceled'].map(name => ({ id: `s-${name}`, name, type: 'x' })) });
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
@@ -244,7 +244,7 @@ test('the push moves the issue for every mapped stage: ready, waiting and stoppe
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start', states: { out: { waiting: 'In Review' } } });
   await t.push(db);
   const moves = f.calls.filter(c => /issueUpdate/.test(c.query)).map(c => c.variables.s);
-  assert.deepEqual(moves, ['s-In Progress', 's-In Review', 's-Canceled', 's-Todo']);
+  assert.deepEqual(moves, ['s-In Progress', 's-In Review', 's-Todo'], 'the failed run keeps its status: no Canceled');
 });
 
 test('a retried push writes each comment once: it carries a stable id, and one already written counts as sent', async () => {
@@ -281,7 +281,7 @@ test('a question raised on a Linear ticket is posted once: the push never posts 
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' });
-  await raise(db, 'T-1', { suggestion: 'yes', evidence: 'a test', text: 'Which database?', choices: ['a', 'b'] }, { tracker: t });
+  await raise(db, 'T-1', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Which database?', choices: ['a', 'b'] }, { tracker: t });
   await t.push(db);
   const asked = f.calls.filter(c => /commentCreate/.test(c.query) && /Which database\?/.test(c.variables.b));
   assert.equal(asked.length, 1);

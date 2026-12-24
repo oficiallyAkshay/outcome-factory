@@ -1,0 +1,1 @@
+A merge that waits because main is red, or because a check of its own pull request is not green yet, now holds its own run and no other: the merge step marks the fault, and the controller no longer reads it as a fault of the machine that stops every new start. A real fault of the machine still holds new starts.
