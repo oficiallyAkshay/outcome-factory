@@ -149,7 +149,7 @@ test('an agent run pushes its own and review branches, screened, and never the d
       // The word reaches the push only past the commit hooks (src/agent-commit.mjs refuses it when made).
       writeFileSync(join(cwd, 'c.txt'), 'zebracorn\n'); git('add', '.'); git('commit', '--no-verify', '-qm', 'more');
       push('word', 'refs/heads/review/T-1');
-      return 'RESULT: done';
+      return 'RESULT: {"status":"done","result":"done"}';
     } });
   await agent.run({ run: 'T-1#1', ticket: { id: 'T-1', body: 'Show the fixes of X-9 on review/X-9.' } });
   assert.equal(results.own, 'pushed');

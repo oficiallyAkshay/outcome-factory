@@ -106,3 +106,18 @@ test('a resend after no RESULT line names the exact line to send, and the bare o
   assert.equal((await bare.a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} })).result, 'ok');
   assert.equal(bare.calls.length, 1, 'no resend');
 });
+
+test('a RESULT line with plain text after it is sent back with the contract example, not read as done', async () => {
+  assert.throws(() => parseResult('RESULT: I could not push the branch'), /RESULT line is not JSON/);
+  const named = '{"status":"done","result":"r","lines":[{"line":1,"result":"met"}]}';
+  assert.equal(parseResult(`RESULT: ${named}\nRESULT: sorry`).result, 'r');
+  const { a, calls } = agent(['RESULT: I could not push the branch', GOOD]);
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(r.result, '19 drafts are ready');
+  assert.equal(calls.length, 2, 'one resend');
+  assert.match(calls[1].input, /RESULT line is not JSON/);
+  assert.match(calls[1].input, /RESULT: \{"status":"done","result":/);
+  const stuck = agent(['RESULT: nothing to report']);
+  await assert.rejects(stuck.a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape === true && /not JSON/.test(e.message));
+  assert.equal(stuck.calls.length, 1 + RESULT_RESENDS);
+});
