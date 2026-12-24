@@ -1,0 +1,1 @@
+The new flag `outcome-factory proof audit --no-evidence [--list]` prints how many judged proofs with the target "yes" still name no evidence, so each can be given evidence or listed with a reason. A proof read at most once a day now says so on its line and gives its next read.
