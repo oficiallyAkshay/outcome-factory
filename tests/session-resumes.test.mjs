@@ -186,3 +186,32 @@ test('a start after several saved stops, the first with no head, names each of t
   assert.deepEqual(named, ['saved:r1:1', 'saved:r2:1']);
   assert.ok(savedStarts(r.db).every(x => x.how !== 'cold'));
 });
+
+test('a start that writes its record while a session of the stopped run is cut gives a reason at once, and a continued session drops it', async () => {
+  const { resumeStart } = await import('../adapters/agent/resume.mjs');
+  const r = rig();
+  r.plan.push('S-1');
+  await assert.rejects(r.go('r1'), /killed/);
+  r.saved('r1');
+  const wt = { open: async () => '/x', resumed: () => ({ head: null, brought: [], conflicts: [] }), ancestor: async () => true };
+  const out = await resumeStart({ db: r.db, wt, run: 'r2', ticket, saved: { key: 'saved:r1:1', at: 1, run: 'r1', machine: hostname(), head: null, commits: [], files: [] }, copy: () => {} });
+  assert.match(out.entry.body.why, /stopped before the session began/);
+  assert.notEqual(savedStarts(r.db)[0].how, 'cold');
+  r.db.raw.prepare('DELETE FROM entries WHERE kind=?').run('resumed');
+  await r.go('r2');
+  const e = r.db.entries('T-1', 'resumed').at(-1).body;
+  assert.equal(e.how, 'session');
+  assert.equal(e.why, undefined);
+});
+
+test('a start after an engine kill whose saved entry has no head and no commits still writes a resumed record naming it', async () => {
+  const { ensureResumed } = await import('../adapters/agent/resume.mjs');
+  const r = rig();
+  r.saved('r1');
+  const saved = { key: 'saved:r1:1', at: 1, run: 'r1', cause: 'engine-killed', head: null, commits: [], files: [] };
+  const e = ensureResumed({ db: r.db, run: 'r2', ticket, saved });
+  assert.equal(e.body.saved, 'saved:r1:1');
+  assert.equal(r.db.entries('T-1', 'resumed').length, 1);
+  assert.equal(ensureResumed({ db: r.db, run: 'r2', ticket, saved }), null);
+  assert.notEqual(savedStarts(r.db)[0].how, 'cold');
+});
