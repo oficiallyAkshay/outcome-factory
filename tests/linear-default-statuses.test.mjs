@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController, STATUS_ASKED } from '../src/controller.mjs';
-import { ask, settleClosedAsks } from '../src/questions.mjs';
+import { ask, settleUnneeded } from '../src/questions.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { statusMap } from '../adapters/tracker/core.mjs';
 
@@ -99,7 +99,7 @@ test('a ticket held for its status always has a question: its own, or the open q
   const c = createController(db, { adapters: { tracker: t } });
   // T-1 already waits on another question, so the status question goes on the next ticket in the status.
   db.upsertTicket({ id: 'T-1', source: 'linear', title: 'T-1' });
-  ask(db, 'T-1', { text: 'Which name ships?', choices: [{ label: 'A', description: 'a' }, { label: 'B', description: 'b' }], suggestion: 'A', evidence: 'e', quoted: true });
+  ask(db, 'T-1', { need: { kind: 'ticket' }, text: 'Which name ships?', choices: [{ label: 'A', description: 'a' }, { label: 'B', description: 'b' }], suggestion: 'A', evidence: 'e', quoted: true });
   const ids = ['T-1', 'T-2', 'T-3', 'T-4'];
   for (const [i, id] of ids.entries()) {
     db.addEvent({ key: `e:${id}`, source: 'linear', type: 'ticket.upsert', ticket: id, payload: t.toTicket(issue(id, { name: i < 3 ? 'Needs Owner' : 'Parked', type: 'novel' })) });
@@ -114,7 +114,7 @@ test('a ticket held for its status always has a question: its own, or the open q
   assert.equal(db.kv(`${STATUS_ASKED}linear:Needs Owner`), 'T-2');
   // The carrier leaves the status and closes: its question closes unanswered, and the next ticket seen in the status carries it.
   db.upsertTicket({ id: 'T-2', source: 'linear', intent: 'closed' });
-  settleClosedAsks(db);
+  settleUnneeded(db);
   assert.equal(db.openQuestion('T-2'), null);
   db.addEvent({ key: 'e:T-3b', source: 'linear', type: 'ticket.upsert', ticket: 'T-3', payload: { ...t.toTicket(issue('T-3', { name: 'Needs Owner', type: 'novel' })), title: 'again' } });
   await c.tick();

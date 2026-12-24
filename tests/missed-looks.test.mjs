@@ -131,7 +131,7 @@ test('another question on the watcher replaces an open alarm', async () => {
   clock.now = T0 + 121 * MIN;
   await missedLooks(db);
   const { ask } = await import('../src/questions.mjs');
-  const round = ask(db, 'G', { text: 'Is the billing fixed?', choices: [{ label: 'Billing fixed', description: 'Work starts again.' }], suggestion: 'Fix it', evidence: 'refused', quoted: true });
+  const round = ask(db, 'G', { need: { kind: 'ticket' }, text: 'Is the billing fixed?', choices: [{ label: 'Billing fixed', description: 'Work starts again.' }], suggestion: 'Fix it', evidence: 'refused', quoted: true });
   assert.equal(round, 2, 'a new question, not the alarm round');
   assert.equal(db.openQuestion('G').round, 2);
   assert.equal(questions().length, 2);

@@ -423,7 +423,7 @@ test('every openapi operation needs the bearer token unless it says security: []
 test('a typed answer is recorded through the answer route with no agent in between', async () => {
   const db = open();
   db.upsertTicket({ id: 'A-1', source: 't' });
-  ask(db, 'A-1', { suggestion: 'yes', evidence: 'a test', text: 'Which colour?', choices: ['Blue', { label: 'Green', description: 'darker' }] });
+  ask(db, 'A-1', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Which colour?', choices: ['Blue', { label: 'Green', description: 'darker' }] });
   const { srv, base } = await serve(db, { token: 's' });
   const post = (id, body) => fetch(`${base}/api/tickets/${id}/answer`, { method: 'POST', headers: { authorization: 'Bearer s' }, body: JSON.stringify(body) });
   assert.equal((await post('NO', { round: 1, choice: 'Blue' })).status, 404);

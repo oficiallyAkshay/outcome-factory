@@ -49,6 +49,7 @@ const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream
 export const SCOPED_TESTS = 'Run each test file that covers a file you changed (the test files of the files you changed), each by path. Never run the full test command, a whole test folder or the whole suite: CI runs it on the push.';
 
 const repoQuestion = ({ title, repo, known = [] }, again = false) => ({
+  need: { kind: 'ticket' },
   quoted: true,
   text: 'File under which repository?',
   body: `${again ? 'Your answer did not name a repository in the list. ' : ''}The finding "${title}" names ${repo}, and the config does not list it. Pick one.`,
@@ -529,7 +530,7 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
           return j;
         });
         if (!joined) {
-          const round = await raise(db, ticket.id, { quoted: true, text, body: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${error}. No new work starts there until the billing is fixed. Answer once it is.`, choices, class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: error, ...(bk ? { cause: bk } : {}) }, adapters, rules);
+          const round = await raise(db, ticket.id, { need: { kind: 'billing', repo: ticket.repo ?? null }, quoted: true, text, body: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${error}. No new work starts there until the billing is fixed. Answer once it is.`, choices, class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: error, ...(bk ? { cause: bk } : {}) }, adapters, rules);
           db.addEntry({ ticket: ticket.id, kind: 'finding', key: next(), body: { repo: ticket.repo ?? null, round, error } });
         }
       }
@@ -647,7 +648,7 @@ async function pickAnswer(db, { run, sid, step, prior, ticket, runbook, scope, a
     }
     // A stop of the outbound screen on a filed text is the owner's to answer, like any step's: its question opens and this step waits.
     if (e?.blocked && e.question?.text) {
-      const stop = await raise(db, ticket.id, e.question, adapters, rules);
+      const stop = await raise(db, ticket.id, { need: { kind: 'ticket' }, ...e.question }, adapters, rules);
       db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}) }, asked: stop, error: String(e.message ?? e), until: question(ticket.id, stop) });
       return { state: 'waiting', step: sid, asked: stop };
     }
@@ -795,7 +796,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     return j;
   });
   if (joins) return { state: 'waiting', step: sid, joins };
-  const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments, ...(kept_page ? { page: kept_page } : {}), ...(bk ? { cause: bk } : {}) }, adapters, rules);
+  const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...(step.kind === 'agent' ? titled(q) : q), attachments, ...(kept_page ? { page: kept_page } : {}), ...(bk ? { cause: bk } : {}) }, adapters, rules);
   if (cause) db.kv(causeKey(ticket.id, round), cause);
   db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), ...(bk?.kind === 'browser' ? { browser: bk.key } : {}), until: question(ticket.id, round) });
   return { state: 'waiting', step: sid, asked: round };
