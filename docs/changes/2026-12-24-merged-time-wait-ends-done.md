@@ -1,0 +1,1 @@
+A merged ticket whose open part only waits for time on a line with a proof now ends done: the engine ends the look after the merge, a look resumed after a redo and a part left undone that only still runs, since the proof reads that number itself.
