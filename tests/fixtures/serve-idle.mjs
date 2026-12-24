@@ -184,7 +184,7 @@ async function profiler(file) {
 // API's base address and the job's own database handle, and returns its stop function.
 // A replay that runs past its test's 60 s is stopped here, so the test fails with the reason: left running, the engine process and the
 // job timers kept the test file alive after its timeout, and the CI leg ran to its 15 minute limit with no failure shown.
-const REPLAY_LIMIT_MS = 55_000;
+const REPLAY_LIMIT_MS = 300_000; // a hang guard only: with every core busy the board alone takes 100 s to build
 async function replay(load, outcomes, jobs = 1, live = false) {
   const began = Date.now();
   const dir = mkdtempSync(join(tmpdir(), 'of-replay-'));

@@ -82,3 +82,11 @@ test('the words every build gets and the result schema name the plan', () => {
   const got = parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'x', filing: plan() })}`);
   assert.equal(got.filing.tickets.length, 2);
 });
+
+test('a filing plan on an engine with no ticket door fails with its own cause code', async () => {
+  const { mk } = setup();
+  const c = mk({ filing: plan() });
+  c.adapters = {};
+  const r = await filePlan(c);
+  assert.equal(r.fail.faultCause, 'no-filing-door');
+});
