@@ -34,3 +34,10 @@ test('a retired alarm key is cleared at start without counting as a recovery', a
   assert.deepEqual(calls, [['engine:instructions', { counted: false }]]);
   retired({ clearAlarm: () => { throw new Error('db'); } }, 'instructions'); // a broken database never stops the start
 });
+
+test('the runner watch raises its alarm only after a streak of failed passes', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../bin/of.mjs', import.meta.url), 'utf8');
+  assert.match(src, /faultSoon\(b\.db, 'ci-runner'/);
+  assert.doesNotMatch(src, /[^t]fault\(b\.db, 'ci-runner'/);
+});
