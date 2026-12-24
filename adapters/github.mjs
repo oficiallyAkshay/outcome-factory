@@ -764,8 +764,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (!p) return p;
       const rollup = await gated(p.statusCheckRollup, p.baseRefName);
       const { failing, pending } = summarizeChecks(rollup);
+      // A required check with no entry at the head never started: it is in neither list, so the wait names it here.
+      const seen = new Set((p.statusCheckRollup ?? []).map(c => c.name ?? c.context));
+      const missing = (await requiredChecks(p.baseRefName)).filter(n => !seen.has(n));
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND',
-        checks: { failing, pending, cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid,
+        checks: { failing, pending, ...(missing.length && { missing }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid,
         // Whether the host still holds an armed merge, and how many files differ from the base: undefined when the host did not say.
         ...('autoMergeRequest' in p && { armed: !!p.autoMergeRequest }), ...(Number.isInteger(p.changedFiles) && { changed: p.changedFiles }) };
     },

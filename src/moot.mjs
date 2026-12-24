@@ -147,6 +147,7 @@ function timeLook(db, w, reason) {
 
 // What a "look-again" result names as the thing it watches (`watches`): { thing } when it is a ticket, pull request, release or process that
 // is still open; { fault } when it names no typed thing; { gone, thing } when the thing has ended (the agent gets its state and where its result is).
+export const NO_THING = 'it names no thing';
 // An agent often sends its one thing in a wrapper: a list of one, or a JSON text. Both name the thing; anything else names none.
 export function oneThing(w) {
   if (typeof w === 'string') { try { w = JSON.parse(w); } catch { return null; } }
@@ -155,7 +156,7 @@ export function oneThing(w) {
 }
 export async function lookThing(db, w, { readers = {}, ticket, machine = hostname(), reason = '' } = {}) {
   w = oneThing(w);
-  if (!w) return { fault: 'it names no thing' };
+  if (!w) return { fault: NO_THING };
   const t = { ...w };
   if (t.type === 'process') {
     t.machine ??= machine;
