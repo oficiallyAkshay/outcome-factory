@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { budgetPass } from './actions-budget.mjs';
 import { createHash } from 'node:crypto';
 import { recordStop as stopped, noteClears, restartCheck, RUNBOOK } from './restart-gate.mjs';
-import { SIDE_JOBS, slotOrder, markSlotWait, SLOT_WAIT, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
+import { SIDE_JOBS, slotOrder, markSlotWait, SLOT_WAIT, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, noRoomRecheck, WANT } from './burst.mjs';
 import { PLACE, HERE, STAYS, repoMarkOf, releaseRepoMarks } from '../adapters/agent/remote.mjs';
@@ -136,6 +136,7 @@ export function createController(db, cfg) {
   const listFault = t => { if (!listFaulted) { listFaulted = true; log(`${t}: tickets kept here for an unknown repository stay`); } };
   let repoRead = 0; // when the job service's repository list was last read for a kept mark
   let farWas = null; // the other machine's last hold, logged when it changes
+  const mayAnswers = new Map(); // run id -> what mayGo answered it in the last pass (nextDue reads it, and plans nothing of its own)
   const leftSaid = new Map(); // ticket -> the last 'leaves a free slot' state said for it, so the line comes once for each ticket and state
   let runnerAt = 0; // when the job runner's version was last read: every 10 minutes (adapters/agent/here.mjs)
   // The first pass after a start must not wait for slow reads: a read that is not done after FIRST_PASS_MS goes on beside the tick, and
@@ -849,6 +850,7 @@ export function createController(db, cfg) {
 
   async function tick() {
     passes++;
+    mayAnswers.clear();
     if (!paused) disarmedHold.clear();
     sharedWatcher();
     if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
@@ -1024,6 +1026,7 @@ export function createController(db, cfg) {
       overRuns.delete(r.id);
       if (!ended(r, held)) continue;
       const may = mayGo(r, held, dead);
+      mayAnswers.set(r.id, may); // nextDue reads the answer of this pass
       // 'cell': ready, and no free cell of its kind. It is kept in `lacking` like any run without a cell, with its mark of when it began
       // to wait, so a slot that frees up after this walk goes to it, not to a new build (live, 2026-12-23, OSS-4412). Any other no is not.
       if (may === 'cell') { const w = db.ticket(r.ticket) ?? { id: r.ticket }; lack(r, w, longestOf(r)); continue; }
@@ -1313,7 +1316,7 @@ export function createController(db, cfg) {
   // true: it may go on. 'far': it holds a place on the other machine with no free slot there (the caller places it again, placedBack). 'cell': it keeps its place here and has no free local cell (the caller keeps it in `lacking`). false: any other reason.
   function mayGo(r, held, dead) {
     if (r.job === FILING_JOB || r.job === REPORT_JOB || r.job === PROOF_JOB || !resumesIntoWork(db, r, held)) return true;
-    const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
+    const why = readyHold(db, db.ticket(r.ticket) ?? { id: r.ticket });
     if (!why) {
       // The same free places as the start pass, made fresh for each ask: a ready ticket with no place uses no slot here either, and this
       // run is asked for the place it holds (the other machine, or here).
@@ -1461,7 +1464,7 @@ export function createController(db, cfg) {
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || !moves(r)) continue;
       const held = db.waitingStep(r.id);
-      if (mayGo(r, held) !== true) continue;
+      if ((mayAnswers.has(r.id) ? mayAnswers.get(r.id) : mayGo(r, held)) !== true) continue;
       if (Number.isFinite(waitAt(held))) at.push(waitAt(held));
     }
     return at.length ? Math.max(0, Math.min(...at) - now) : null;
