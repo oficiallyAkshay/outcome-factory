@@ -40,3 +40,24 @@ test('the alarm names the readings and seconds of each failed line', async () =>
   const text = await canaryAfterUpdate(db, { repo: 'o/c' }, 'v1', { api: async () => ({ lanes: [{ id: 'OF-System', mode: 'live' }] }), repoName: 'c', run });
   assert.match(text, /release published \(2 readings, 9 s\), ticket done \(0 readings\)/);
 });
+
+test('a build ticket that has not finished is a pending retry, never a failed wake', async () => {
+  let t = 1_000_000;
+  const github = { ready: async () => 'main', mergedAt: async () => null, release: async () => ({}) };
+  const api = async (method, path) => {
+    if (path === '/api/lanes') return { lanes: [{ id: 'OF-System', mode: 'live' }] };
+    if (path === '/api/goals') return { id: 'OF-1' };
+    if (path === '/api/filing') return { receipt: { rows: [{ row: 'ticket', id: 'OF-2' }] } };
+    if (path.endsWith('/proof') && method === 'GET') return { checkIns: [] };
+    if (path === '/api/tickets/OF-2') return { runs: [{ state: 'running' }] };
+    return {};
+  };
+  const db = open();
+  const run = (repo, o) => runLiveCanary(repo, { ...o, github, every: 1, patience: 5, now: () => (t += 1), sleep: async () => {} });
+  const ctx = { api, repoName: 'c', run };
+  for (let n = 1; n <= 3; n++) {
+    assert.equal(await canaryAfterUpdate(db, { repo: 'o/c' }, 'v1', ctx), null);
+    assert.equal(db.kv('proofcanary:version'), n < 3 ? null : 'v1');
+  }
+  assert.equal(db.alarmed('proof-canary').count, 0);
+});
