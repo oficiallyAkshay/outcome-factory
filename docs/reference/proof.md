@@ -1,7 +1,7 @@
 # proof
 
 ```bash
-outcome-factory proof audit [--judged-numbers [--list]]
+outcome-factory proof audit [--judged-numbers [--list] | --no-evidence [--list]]
 outcome-factory proof scenarios
 outcome-factory proof convert [--apply]
 outcome-factory proof shape [--fix]
@@ -17,6 +17,8 @@ With `--judged-numbers --list` it prints one tab-split row for each counted line
 - **Still read:** code cannot read the proof yet. It is `judged-text` with a number target, or a typed source with no `select` that code can run (see the selector list in [filing](../filing.md)). An exception leaves it out: the line's reason counts only when it names the source type or the selector that code lacks.
 - **Converted:** code reads the proof (a typed source with a selector), but no code reading equals the last check-in the agent made. A line whose reason names the source type or the selector (see `proof convert`) is an exception and does not count. A code reading is the newest check-in with no `saw` that was made for the proof's current source (compared by source type and fields, never by the words of a stored method).
 - **Judged, no evidence:** a `judged-text` proof that stays and has no `measure`, the words that name its evidence.
+
+With `--no-evidence` it prints one number: the `judged-text` proofs with the target "yes" and no `evidence` list, on open, waiting or met lines of open outcomes. Such a proof is read at most once a day. A line whose reason names its evidence is an exception (listed on the repair ticket). With `--list` it prints one row for each line (outcome, line, and `hold` when a build ticket holds it). A proof read at most once a day says so on its line, with the next read.
 
 The check changes nothing and starts nothing.
 
