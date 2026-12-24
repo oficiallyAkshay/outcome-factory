@@ -1,5 +1,6 @@
 // Build what a job needs from an install's config: runbooks, adapters, code steps and wait checks.
 // The controller and every job process build it the same way, so a job runs the same in either.
+import { guarded, SKIPPED } from './refused-call.mjs';
 import { factsText } from './facts.mjs';
 import { trialGuard, trialFile } from './trial.mjs';
 import { join, dirname } from 'node:path';
@@ -234,7 +235,10 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
   const screenOpen = async () => {
     const done = [];
     for (const g of (adapters.githubs ?? [adapters.github]).filter(x => x?.prHeads && x.status)) {
-      for (const pr of await g.prHeads()) {
+      // A repository whose list is refused is read once, then skipped while the settings and the engine start stay the same (src/refused-call.mjs).
+      const heads = db ? await guarded(db, { name: 'screen-status', target: g.slug ?? 'repository', settings: screen, named: true }, () => g.prHeads()) : await g.prHeads();
+      if (heads === SKIPPED) continue;
+      for (const pr of heads) {
         if (pr.contexts.includes(screen.status)) continue;
         try {
           await g.fetchPr?.(pr.number);

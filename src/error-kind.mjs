@@ -79,6 +79,22 @@ export const prTurnCause = e => (isPrPace(e) ? 'queue' : msg(e).startsWith(PR_RE
 const GITHUB_LIMIT_TEXT = /API rate limit|secondary rate limit|was submitted too quickly|temporarily blocked from content creation|GitHub takes no new pull requests/i;
 export const isGithubLimit = e => !e?.claudeAuth && !e?.claudeCredit && GITHUB_LIMIT_TEXT.test(msg(e));
 
+// A refusal no retry can clear: GitHub's "permission refused" (a 403 with no rate or write limit sign) or "not found" for a thing the
+// settings name, and a setting that is refused or missing. The timed passes call a stop fault once and then wait for a change
+// (src/engine-alarm.mjs guarded). A 5xx answer, a timeout, a network fault, a 401 (a lost login: held on its timer), every rate and
+// write limit, and a 404 for a thing that may be made later (a branch, a check, a release not yet out) are not stop faults.
+// The error carries the HTTP status (`status`) and, when the answer held a limit sign, `limited` (x-ratelimit-remaining 0 or retry-after).
+// `named`: the caller reads a thing the settings name, so its 404 or 410 is a stop fault too (the error may also carry `named`).
+const REPO_GONE_TEXT = /\bRepository not found\b|Could not resolve to a Repository/i;
+export function isStopFault(e, { named = false } = {}) {
+  if (!e || e.claudeAuth || e.claudeCredit || e.timedOut || e.rateLimited || e.retryAt || e.limited) return false;
+  if (e.setting === 'refused' || e.setting === 'missing') return true;
+  const status = Number(e.status ?? e.statusCode ?? /\b(?:answered|HTTP) (\d{3})\b/.exec(msg(e))?.[1]);
+  if (status === 403) return !(isGithubLimit(e) || isPrLimit(e) || isRateFault(e));
+  if (status === 404 || status === 410) return !!(named || e.named) && !isGithubLimit(e);
+  return REPO_GONE_TEXT.test(msg(e)) && !isShortFault(e);
+}
+
 export const isRateFault = e => RATE_TEXT.test(msg(e)) || LIMIT_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
 export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
 
