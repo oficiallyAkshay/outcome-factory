@@ -3,6 +3,7 @@
 // and nine minutes later that ticket did the same. Each pass took a slot and an agent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { runJob } from '../src/runner.mjs';
@@ -121,6 +122,21 @@ test('the RESULT line takes the look, and the prompt says when to use it', () =>
   assert.equal(r.waitsFor, LOOK);
   assert.equal(r.lookIn, 120);
   assert.match(CONTRACT, /When the only part left is that something still runs .*"waitsFor": "look-again", "lookIn": the minutes until the next look, and "watches"/);
+});
+
+test('the typed thing a look watches, and the background mark, come through the RESULT line', () => {
+  const r = parseResult('RESULT: {"status":"waiting","result":"needs the release","waitsFor":"look-again","lookIn":60,"background":true,"watches":{"type":"release","tool":"outcome-factory"}}');
+  assert.deepEqual(r.watches, { type: 'release', tool: 'outcome-factory' });
+  assert.equal(r.background, true);
+});
+
+test('every field the agent adapter reads from a result that is not done is in the schema, so none is dropped', () => {
+  const src = readFileSync(new URL('../adapters/agent/cli.mjs', import.meta.url), 'utf8');
+  const line = src.split('\n').find(l => l.includes('new Error(`agent ${r.status}: ${r.result}`)'));
+  const read = new Set([...line.matchAll(/\br\.(\w+)/g)].map(m => m[1]));
+  const known = JSON.parse(readFileSync(new URL('../schemas/result.json', import.meta.url), 'utf8')).properties;
+  assert.ok(read.has('watches'));
+  assert.deepEqual([...read].filter(k => !(k in known)), []);
 });
 
 // A ticket the engine filed from a part left undone: its title and Done when are that part.
