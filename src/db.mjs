@@ -1,4 +1,5 @@
 // The work database, SQLite in WAL mode. Every write takes a unique key, so a retried write changes nothing.
+import { release } from './limiter.mjs';
 import { inputsOf } from './inputs.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
@@ -8,6 +9,7 @@ import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSyn
 import { basename, dirname, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
+import { STOP_WHY } from './status-write.mjs';
 import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
 
 // The causes of a stop that the ticket card names; any other cut is written (cutRun) only to be counted (src/stops-unsaved.mjs).
@@ -807,10 +809,26 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const stage = stageOf(t, facts);
       if (stage !== t.stage) api.tx(() => {
         st('UPDATE tickets SET stage=?, updated=? WHERE id=?').run(stage, now(), id);
-        api.addEntry({ ticket: id, kind: 'stage', body: { stage }, key: `stage:${id}:${stage}:${now()}` });
+        api.addEntry({ ticket: id, kind: 'stage', body: { stage, ...(stage === 'stopped' ? api.stopCause(t, facts) : {}) }, key: `stage:${id}:${stage}:${now()}` });
+        if (stage !== 'stopped') api.kvDelete(`${STOP_WHY}${id}`);
         changed('ticket');
       });
       return stage;
+    },
+    // Why a ticket is stopped, stored on its stage entry: a person (Drop it, or a move to Canceled in the tracker), a listed close (the
+    // cause and its comment text were kept by setIntent), a failed run, or `run` for a cancelled run that no rule names (src/status-write.mjs).
+    stopCause(t, facts) {
+      if (t.intent === 'cancelled') {
+        let why = null;
+        try { why = JSON.parse(api.kv(`${STOP_WHY}${t.id}`) ?? 'null'); } catch {}
+        return why?.cause ? { cause: why.cause, ...(why.text ? { text: String(why.text).slice(0, 1000) } : {}), ...(why.by ? { by: why.by } : {}) } : { cause: 'person' };
+      }
+      if (facts?.last?.state === 'failed') {
+        if (!api.entries(t.id, 'finding').some(e => e.body?.dropped)) return { cause: 'failed' };
+        const a = api.entries(t.id, 'answer').at(-1);
+        return { cause: 'person', by: a ? `answer:${t.id}:${a.round}` : 'answer' };
+      }
+      return { cause: 'run' };
     },
     // Every ticket's stage cache read again from its runs and questions, at start: a rule that changed how a stage derives reaches the tickets already stored.
     refreshStages() {
@@ -820,8 +838,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return moved;
     },
     // `tracker`: the name of the tracker whose push writes statuses. Its tickets' intent is owed to it, never set here (OWED_INTENT).
-    setIntent(id, intent, tracker = null) {
+    // A cancel names why (`why`: { cause, text?, by? }, src/status-write.mjs): a person's cancel with the record of the act, or a listed close
+    // with the comment its write posts first. It is kept with the ticket until the stop is written.
+    setIntent(id, intent, tracker = null, why = null) {
       const t = api.ticket(id);
+      if (intent === 'cancelled' && why) api.kv(`${STOP_WHY}${id}`, JSON.stringify(why));
       if (tracked(t, tracker)) { if (t.intent !== intent) api.kv(`${OWED_INTENT}${id}`, intent); }
       else if (t) api.upsertTicket({ id, source: t.source, intent });
       return api.ticket(id)?.stage ?? null;
@@ -1107,7 +1128,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (!row || row.count === 0 || (row.cause != null && row.cause !== why)) {
         st(`INSERT INTO alarms (key,ticket,text,count,first,last,until,class,cause,acted,action,acted_at) VALUES (?,?,?,1,?,?,?,?,?,0,NULL,NULL) ON CONFLICT(key) DO UPDATE
           SET ticket=excluded.ticket, text=excluded.text, count=1, first=excluded.first, last=excluded.last, until=excluded.until, class=excluded.class, cause=excluded.cause,
-          acted=0, action=NULL, acted_at=NULL`).run(key, ticket, text, t, t, until, cls, why);
+          acted=0, action=NULL, acted_at=NULL, recovered_at=CASE WHEN alarms.cause IS excluded.cause THEN alarms.recovered_at ELSE NULL END`).run(key, ticket, text, t, t, until, cls, why);
         changed('alarm');
         return 1;
       }
@@ -1119,12 +1140,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     alarmed: key => ({ count: 0, until: null, ...st('SELECT count, until FROM alarms WHERE key=? AND count>0').get(key) }),
     // A cleared alarm keeps its row with count 0, a change the stream sends; a counter row is dropped. The row keeps its class, cause,
     // acted and acted_at, and adds the recovery to the list of the last day (recovered_at).
-    clearAlarm(key) {
+    // `counted: false` is a clear that is no recovery: a wait alarm past its end time, cleared by the alarm pass (src/alarm-fix.mjs).
+    clearAlarm(key, { counted = true } = {}) {
       st(`DELETE FROM alarms WHERE key=? AND text=''`).run(key);
       const t = now(), was = st(`SELECT recovered_at FROM alarms WHERE key=? AND count>0`).get(key);
       if (!was) return false;
       let list = []; try { list = JSON.parse(was.recovered_at ?? '[]'); } catch { /* unreadable: start the list again */ }
-      list = [...list.filter(x => t - x < 24 * 3600_000), t];
+      list = [...list.filter(x => t - x < 24 * 3600_000), ...(counted ? [t] : [])];
       const r = st(`UPDATE alarms SET count=0, text='recovered', last=?, recovered_at=? WHERE key=? AND count>0`).run(t, JSON.stringify(list), key);
       if (r.changes) changed('alarm');
       return r.changes > 0; // true when an alarm was up and is now cleared (a recovery)
@@ -1135,6 +1157,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (r.changes) changed('alarm');
       return r.changes > 0;
     },
+    // Every alarm row with text, a cleared one too (its recoveries of the last day stay on it): what the alarm pass reads.
+    alarmRows: () => st(`SELECT * FROM alarms WHERE text<>'' ORDER BY first, key`).all(),
     alarms: (...tickets) => st(`SELECT * FROM alarms WHERE count>0 AND text<>'' ${tickets.length ? `AND ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
       .map(r => ({ ...r, body: JSON.parse(r.body) })),
@@ -1367,6 +1391,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
       if (moved && !['running', 'interrupted', 'cancelling'].includes(to)) api.clearAlarm(`start:${id}`);
+      if (moved && ['done', 'failed', 'cancelled'].includes(to)) release(api, 'github', id); // a run that ended gives its unused turn back
       // Every cut is written, with its cause.
       if (moved && was && was !== 'cancelling') { const { reason: why, ...more } = stop ?? {}; api.cutRun(id, why ?? (reason === 'withdrawn' ? by ?? 'withdrawn' : 'cancel'), more); }
       if (moved && ENDED_RUN.includes(to)) api.noteEnd(id);
@@ -1396,7 +1421,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
