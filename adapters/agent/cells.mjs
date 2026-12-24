@@ -154,7 +154,7 @@ export function farLost(db, runId, e, downSec, ticketId = null) {
   else if (at.startsWith('burst:')) {
     const c = burstCells(db).find(x => x.id === at.slice('burst:'.length));
     if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why: 'it did not take the job' }));
-  } else if (lost === null) farHold(db, downSec, e.reason ?? e.message);
+  } else if (lost === null) farHold(db, downSec, e.reason ?? e.message, !!e?.noRoom && !e?.refused);
   return Object.assign(new Error(lost !== null ? `the burst cell ${lost} went down while it held the run: ${e?.message ?? 'no words'}` : e.message), { kind: 'transient', remote: true, retryAt: db.now() });
 }
 
@@ -165,10 +165,13 @@ export function farLost(db, runId, e, downSec, ticketId = null) {
 // than 2 x downSec after the last one starts a new count: no work went there between them, so nothing says it was out all that time.
 // farUp, a finished step there, ends the count and clears the alarm (the cleared alarm is the one line that says it is back).
 export const OUT = 'remote:out';
-function farHold(db, downSec, why) {
+// A host that answers "no lane with room" is up and full, not out (live, 2026-12-24: the alarm stood an hour on logins not read):
+// `full` holds it the same way, so runs go here, but starts no outage count and raises no alarm.
+function farHold(db, downSec, why, full = false) {
   const now = db.now(), win = downSec * 1000;
   db.kv(DOWN, now + win);
   db.kv(DOWN_WHY, String(why).slice(0, 600));
+  if (full) return;
   const was = (() => { try { return JSON.parse(db.kv(OUT) ?? 'null'); } catch { return null; } })();
   const since = was && now - was.last <= 2 * win ? was.since : now;
   db.kv(OUT, JSON.stringify({ since, last: now }));
