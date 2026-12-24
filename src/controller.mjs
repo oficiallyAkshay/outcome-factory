@@ -46,6 +46,7 @@ import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isPrPace, isRepoFa
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits } from './until.mjs';
 import { VERSION } from './update.mjs';
+import { recordFault } from './fault-record.mjs';
 
 // The four answers to a status question, and the meaning each saves for the status (adapters/tracker/core.mjs statusMap).
 export const STATUS_ASKED = 'status:asked:';
@@ -324,6 +325,10 @@ export function createController(db, cfg) {
     let rb; try { rb = db.runbookOf(run.id) ?? runbooks[run.job]; } catch {} // a runbook that cannot load names no step
     const sid = db.runSteps(run.id).filter(s => ['failed', 'running', 'waiting'].includes(s.state)).at(-1)?.id ?? (rb?.steps?.[0] ? `${rb.id}/${rb.steps[0].id}` : `${run.job}/runbook`);
     const at = { ticket: run.ticket, run: run.id, sid, error };
+    // The second source and the record of the start that keeps failing (src/fault-record.mjs); neither can stop the hold below.
+    const starts = db.keyed(`fault:${run.id}:${sid}:start`).length + 1;
+    try { db.addEvent({ key: `engine:step.failed:${run.id}:${sid}:start${starts}`, source: 'engine', type: 'step.failed', ticket: run.ticket, payload: { run: run.id, step: sid } }, { handled: true }); } catch (e) { log(`${run.id} start failure event not written: ${e.message ?? e}`); }
+    recordFault(db, { code: 'start-fail', ticket: run.ticket, run: run.id, sid, error, key: `fault:${run.id}:${sid}:start${starts}` });
     recordFail(db, at);
     const word = heldFailure(db, at);
     db.clearAlarm(`start:${run.id}`); // a "Try again" counts its starts again

@@ -87,6 +87,7 @@ async function relocateClaude() {
 // How many times a RESULT line of the wrong shape goes back to its agent session before the run fails, and what the agent reads.
 export const RESULT_RESENDS = 2;
 export const resendPrompt = why => `The engine refused your RESULT line and saved nothing: ${String(why).slice(0, 2000)}. Do not redo any work. ` +
+  (/^agent gave no RESULT line/.test(String(why)) ? 'Your last message held no line that starts with RESULT:. Make that line your whole message, in this form: RESULT: {"status":"done","result":"<short result>"} with the other fields it needs. ' : '') +
   'Send the whole RESULT line again, as one line, with every field it had and this fixed. "result" is always a text.';
 // What a resumed session reads when the engine refused its answer for any other reason (a question, a review, a filing plan).
 export const sendBackPrompt = told => 'The engine refused your answer and saved nothing. Do not redo any work. Fix only what it names, ' +
@@ -370,6 +371,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const at0 = runbook?.steps?.findIndex(x => x.id === step.id) ?? -1;
       const writes = !runbook?.steps || runbook.steps.slice(at0 + 1).some(x => x.run === 'github.push');
       const builds = r => writes && !Array.isArray(r.findings);
+      // A build with a runbook that pushes its branch always gives `leftOut` when it ends done (adapters/agent/result.mjs leftOutFault).
+      const isBuild = !!runbook?.steps && writes;
       // An answer of a build that ends done, names no commit and does not say `noChange`.
       const unnamed = text => { try { const r = parseResult(text); return r.status === 'done' && !r.noChange && builds(r) && commitOf(r) === undefined; } catch { return false; } };
       if (!away && db && runId) db.kvDelete?.(kept);
@@ -516,7 +519,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof, ...(lost ? { claudeAuth: true, kind: 'transient' } : broke ? { claudeCredit: true, kind: 'transient' } : apiStatus ? { status: apiStatus } : stopped ? { kind: 'fatal' } : {}) });
             }
           }
-          try { r = parseResult(text); break; }
+          try { r = parseResult(text, { build: isBuild }); break; }
           catch (e) {
             const session = stream?.sessionId;
             if (resends >= RESULT_RESENDS || !spec.resume || !session) throw Object.assign(e, { kind: 'fatal', shape: true, ...(proof ? { proof } : {}) });
