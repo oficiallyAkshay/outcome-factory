@@ -32,7 +32,8 @@ export async function listPublic(owner, run) {
 // GitHub, not from the settings: a repository the engine does not list gets a reader from make(slug), a listed one keeps its hub.
 // A list that fails leaves every alarm as it was; a facts read that fails leaves that repository's alarm as it was. An alarm
 // of a repository that is no longer in the list (private, archived, gone) is cleared.
-export async function watchClonometer(db, hubs, { run, make } = {}) {
+// `guard(slug, settings, call)` (bin/of.mjs: src/refused-call.mjs guarded) makes a refused facts read once; it returns the call's value, or a marker that skips the repository.
+export async function watchClonometer(db, hubs, { run, make, guard = (_s, _x, call) => call() } = {}) {
   const known = new Map((hubs ?? []).filter(h => h?.slug).map(h => [String(h.slug).toLowerCase(), h]));
   let slugs;
   try {
@@ -47,7 +48,9 @@ export async function watchClonometer(db, hubs, { run, make } = {}) {
     const hub = known.get(slug.toLowerCase()) ?? make?.(slug);
     if (!hub?.counterFacts) continue;
     let facts;
-    try { facts = await hub.counterFacts(); } catch { continue; }
+    // A repository whose facts read is refused is read once, then skipped while the settings and the engine start stay the same.
+    try { facts = await guard(slug, [...known.keys()], () => hub.counterFacts()); } catch { continue; }
+    if (typeof facts === 'symbol') continue; // refused before: not read this pass
     const why = judge(facts);
     if (why) { db.alarm({ key: alarmKey(slug), text: `${slug}: ${why}` }); raised.push(slug); }
     else db.clearAlarm(alarmKey(slug));
