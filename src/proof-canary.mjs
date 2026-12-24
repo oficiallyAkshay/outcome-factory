@@ -246,7 +246,7 @@ const eventTime = (record, field, now) => Date.parse(record?.[field] ?? '') || n
 
 // The canary once after each engine update ("proofCanary" in the config): no restart, its outcome parked, an alarm names what
 // failed. A stream that is off is recorded as a skip and tried again (see canaryWatch), because the version stays unset.
-export const VERSION_KEY = 'proofcanary:version', FIRST_KEY = 'proofcanary:first', OVERDUE_MS = 60 * 60_000;
+export const VERSION_KEY = 'proofcanary:version', TRIES_KEY = 'proofcanary:tries:', FIRST_KEY = 'proofcanary:first', OVERDUE_MS = 60 * 60_000;
 const record = (db, now, version, ok, error, results = []) => db.kv(LAST, JSON.stringify({ version, at: new Date(now()).toISOString(), ok, error, results }));
 // A skip: the last record names the version and the reason, never a pass.
 export const canarySkip = (db, version, reason, now = () => Date.now()) => record(db, now, version, false, `The proof canary was skipped on ${version}: ${reason}.`, [{ name: 'canary', result: 'skip', readings: 0, seconds: null }]);
@@ -255,13 +255,17 @@ export async function canaryAfterUpdate(db, { repo, stream = 'OF-System' }, vers
   if (db.kv(VERSION_KEY) === version) return null;
   const lane = (await api('GET', '/api/lanes')).lanes?.find(l => l.id === stream);
   if (lane?.mode !== 'live') { canarySkip(db, version, `work stream ${stream} is ${lane ? 'off' : 'not there'}; it is tried again when the stream is live`, now); return 'skipped'; }
-  db.kv(VERSION_KEY, version); // once for each version, also when it fails
-  let text = null, results = [];
+  // Once for each version, also when it fails. A run that threw before it read anything (a lost connection) is tried again, up to 3 times.
+  const tries = Number(db.kv(TRIES_KEY + version) ?? 0) + 1;
+  db.kv(TRIES_KEY + version, String(tries));
+  const settle = () => db.kv(VERSION_KEY, version);
+  let text = null, results = [], threw = false;
   try {
     results = await run(repo, { api, repoName, stream, log, restart: false });
     const bad = results.filter(r => !r.ok && !r.skipped);
     if (bad.length) text = `The proof canary failed after the update to ${version}: ${bad.map(r => `${r.name} (${r.readings ?? 0} reading${r.readings === 1 ? '' : 's'}${r.seconds == null ? '' : `, ${r.seconds} s`})`).join(', ')}.`;
-  } catch (e) { text = `The proof canary did not run after the update to ${version}: ${String(e.message ?? e).slice(0, 200)}`; }
+  } catch (e) { text = `The proof canary did not run after the update to ${version}: ${String(e.message ?? e).slice(0, 200)}`; threw = true; }
+  if (!threw || tries >= 3) settle();
   // The last run, a pass too: silence is then a canary that never ran.
   record(db, now, version, !text, text, results.map(r => ({ name: r.name, result: r.skipped ? 'skip' : r.ok ? 'pass' : 'fail', readings: r.readings ?? 0, seconds: r.seconds ?? null })));
   db.clearAlarm('proof-canary');
