@@ -53,9 +53,15 @@ export function linear({
   const teamStates = {}, teamIds = {}, lastState = new Map(); // lastState: each issue's state at its newest read, for the push's stop sign
   // A label's id by name, created in the team when it is missing. Linear keeps one label of a name, whatever its case, across the
   // team and the whole workspace: a workspace label is used, because creating a team one beside it is refused as a duplicate.
-  const labelId = async (teamId, name) => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{name:{eqIgnoreCase:$n},or:[{team:{id:{eq:$t}}},{team:{null:true}}]})
-    {nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
-      ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id;
+  const labelId = async (teamId, name) => {
+    const find = async () => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{name:{eqIgnoreCase:$n},or:[{team:{id:{eq:$t}}},{team:{null:true}}]})
+      {nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id;
+    const found = await find();
+    if (found) return found;
+    // A refusal as a duplicate means the label appeared since the read (a second filing at once): use that one.
+    try { return (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id; }
+    catch (e) { if (/duplicate/i.test(String(e?.message ?? e))) { const again = await find(); if (again) return again; } throw e; }
+  };
   const teamIdOf = async key => (teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id)
     ?? (() => { throw new Error(`linear: no team ${key}`); })();
   const statesOf = async key => (teamStates[key] ??= (await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type position}}}`,
