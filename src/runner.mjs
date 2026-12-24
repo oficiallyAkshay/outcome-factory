@@ -40,6 +40,7 @@ import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.
 import { lookThing, readersOf, NO_THING, PAST_TIME } from './moot.mjs';
 import { LOOK, lookMs, lookUntil, lookCame, LOOK_BACK, timeOnly, TIME_BACK, BACKGROUND_MAX_MS, namesOwner, OWNER_BACK, ownerQuestion } from './look-again.mjs';
 import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs';
+import { dropForeignPr } from './pr-home.mjs';
 import { walkEndChecks, mergeTargets, branchMoved, noteProof } from './end-checks.mjs';
 import { parkHere } from './status-write.mjs';
 
@@ -141,6 +142,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
   // `children` is the run's own copy of the runbooks it reaches (bundleOf), not a runbook field.
   assertValid('runbook', (({ children, ...rb }) => rb)(runbook));
   const outputs = {};
+  await dropForeignPr(db, { run, runbook, ticket, adapters, scope });
   for (const step of runbook.steps) {
     // A nested run of a runbook is scoped to the step that runs it, so a runbook twice in one run keeps two sets of rows.
     const sid = `${scope}${runbook.id}/${step.id}`;
@@ -259,7 +261,18 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // about an hour, each waiting here for what only its own merge could bring, and the merge comes after this step). The step ends
     // done with the look marked, the run goes on through push, checks and merge, and then waits (lookAfterMerge below).
     const pushLater = runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push');
-    const mergesFirst = async o => !scope && !!pushLater && (await branchMoved(adapters, db.ticket(ticket.id) ?? ticket, o ?? {}, pushLater)) === true;
+    // A wait that cannot come after a merge (nested run, no push step after this one, or a branch that cannot be read now) says so on the
+    // ticket when it can see work on the branch: no ticket waits on its own unmerged work without a plain reason (OSS-4364).
+    const mergesFirst = async o => {
+      const probe = pushLater ?? runbook.steps.find(x => x.run === 'github.push');
+      const moved = probe ? await branchMoved(adapters, db.ticket(ticket.id) ?? ticket, o ?? {}, probe) : null;
+      if (!scope && pushLater && moved === true) return true;
+      if (moved === true || (moved === null && probe)) {
+        const why = moved === true ? (scope ? 'this step runs inside another run, so no push step follows it' : 'no push step follows it') : 'the branch cannot be read now';
+        db.addEntry({ ticket: ticket.id, kind: 'note', key: `wait-unmerged:${run}:${sid}:${look?.n ?? 0}`, body: { text: `Waits with work on its branch that main does not hold and no pull request is opened first: ${why}.` } });
+      }
+      return false;
+    };
     const lookAfter = (minutes, reason, thing = null) => ({ ...(thing ? { thing } : {}), lookIn: Number.isFinite(minutes) ? minutes : null, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), n: (look?.n ?? 0) + 1 });
     let tries = 0;
     const dirOf = async () => adapters.agent?.dir?.({ run, ticket });
