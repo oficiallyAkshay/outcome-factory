@@ -54,3 +54,9 @@ test('faults with no window number takes the 24 hour default and does not print 
     assert.match(r.stderr, /outcome-factory\.json not found/, args.join(" "));
   }
 });
+
+test('a repo flag with no name before the next flag is not refused as ambiguous', () => {
+  const r = cli('releases', 'check', '--repo', '--culprits');
+  assert.doesNotMatch(r.stderr, /ambiguous|parse_args/);
+  assert.match(r.stderr, /^releases check: /);
+});
