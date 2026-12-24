@@ -520,7 +520,7 @@ const commands = {
     }));
     // The runner watch has its own chain: a slow GitHub poll never holds its reads back, and its first pass is 30 seconds after start.
     const runnerOne = serial(e => console.error(`runner watch: ${e.message}`))(work.track('runner-watch', async () => {
-      try { await runners.pass(); healed(b.db, 'ci-runner'); } catch (e) { fault(b.db, 'ci-runner', e); }
+      try { await runners.pass(); healed(b.db, 'ci-runner'); } catch (e) { faultSoon(b.db, 'ci-runner', e); }
     }));
     const pollEvery = b.cfg.githubPollSeconds ?? SCHEMAS.config.properties.githubPollSeconds.default;
     if (pollEvery > 0) { sched.interval(pollOne, pollEvery * 1000).unref(); sched.interval(runnerOne, pollEvery * 1000).unref(); sched.timeout(runnerOne, 30_000).unref(); }
