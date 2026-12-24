@@ -60,7 +60,7 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
     // The same break is the same error word for word in the same repository (src/cause.mjs breakKey), the same class and choices.
     const fq = failureQuestion({ ...failure, ticket });
     const bk = failed || shape || isShapeFault(failure.error) ? null : { kind: 'break', key: breakKey(db.ticket(ticket)?.repo ?? null, failure.error, run) };
-    const joins = bk && openCause(db, ticket, bk, { cls: 'other', labels: labelsOf(fq.choices) });
+    const joins = bk && openCause(db, ticket, bk, { cls: fq.class ?? 'other', labels: labelsOf(fq.choices) });
     if (joins) { db.setStep(run, sid, 'waiting', { failure, joins, until: question(joins.ticket, joins.round) }); return { joins }; }
     const round = ask(db, ticket, { classes: rules.classes, ...fq, ...(bk ? { cause: bk } : {}) });
     // He answered this failure on this state: no second question; the step is held for a growing time and then runs again.
