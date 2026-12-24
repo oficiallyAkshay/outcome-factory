@@ -158,6 +158,16 @@ function newest(rollup) {
   for (const c of rollup) if (of(c)) { const r = runs.get(flow(c)) ?? new Map(); r.set(of(c), Math.max(r.get(of(c)) ?? 0, startOf(c))); runs.set(flow(c), r); }
   const live = new Map();
   for (const [f, r] of runs) if (r.size > 1 && [...r.values()].every(Boolean)) live.set(f, [...r].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0][0]);
+  // A run that still runs beats a finished run of its workflow that holds cancelled jobs: the cancel came from the run that
+  // goes on (a rerun), and the finished run's aggregate, which started last, only failed because of it.
+  for (const [f, r] of runs) {
+    if (r.size < 2) continue;
+    const mine = c => flow(c) === f && of(c);
+    const going = new Set(rollup.filter(c => mine(c) && classify(c) === 'pending').map(of));
+    const cut = new Set(rollup.filter(c => mine(c) && c.conclusion === 'CANCELLED').map(of));
+    const pick = [...going].filter(id => !cut.has(id)).sort((a, b) => b - a)[0];
+    if (pick && [...cut].some(id => id !== pick)) live.set(f, pick);
+  }
   return rollup.filter(c => !of(c) || (live.has(flow(c)) ? of(c) === live.get(flow(c)) : of(c) === top.get(key(c))));
 }
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: classifyError(e) }) : e);
