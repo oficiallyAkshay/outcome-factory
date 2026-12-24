@@ -2,6 +2,7 @@
 // ticket is built from the record or refused (src/fault-record.mjs, src/fixes.mjs, src/diagnose.mjs, src/fault-untyped.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
 import { local } from '../adapters/tracker/local.mjs';
@@ -84,7 +85,7 @@ test('an error built for a verdict and never thrown has no place, whichever file
 test('an error thrown inside the detector has its place on the first frame past it', () => {
   const { db } = board(() => {});
   const e = new Error('x');
-  e.stack = `Error: x\n    at diagnose (${new URL('../src/diagnose.mjs', import.meta.url).pathname}:10:3)\n    at make (${new URL('../src/steps.mjs', import.meta.url).pathname}:20:5)`;
+  e.stack = `Error: x\n    at diagnose (${fileURLToPath(new URL('../src/diagnose.mjs', import.meta.url))}:10:3)\n    at make (${fileURLToPath(new URL('../src/steps.mjs', import.meta.url))}:20:5)`;
   recordFailedStep(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/make', e, found: null });
   const [b] = faults(db);
   typed(b, 'unknown');
