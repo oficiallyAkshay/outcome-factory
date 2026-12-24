@@ -82,7 +82,8 @@ test('the build result carries the kind, the pull request says it, and the revie
   let body;
   const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/12'; } } });
   await code['github.pr.open']({ db, run: 'T-1#1', ticket: db.ticket('T-1'), outputs: { make: { status: 'done', result: 'r', prKind: 'fix' } }, step: {} });
-  assert.match(body, /^Closes T-1\b[\s\S]*\n\nKind: fix$/);
+  assert.match(body, /^Built by Outcome Factory\.\n\nKind: fix$/);
+  assert.doesNotMatch(body, /T-1/, "the pull request names no ticket");
   assert.equal(kindOf(body), 'fix');
   const kids = code['outcome.children']({ db, ticket: db.ticket('G') });
   assert.deepEqual(kids.find(k => k.id === 'T-1').pull, { number: 12, kind: 'fix' }, 'the review input: the pull request and its kind');
