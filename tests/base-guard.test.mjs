@@ -396,3 +396,18 @@ test('base-guard: with no directPaths the same commit is a fault that names the 
     if (state === 'failed') assert.match(res.error, /directPaths/);
   }
 });
+
+// A rebase merge of a pull request with two commits: the first new commit is not its merge commit and is not linked yet.
+test('base-guard: the earlier commits of a rebase-merged pull request are no fault; an unrelated commit with them still is', async () => {
+  const { g } = adapter(mkdtempSync(join(tmpdir(), 'of-base-guard-')), line => {
+    if (line.includes('/compare/')) return { status: 'ahead', commits: [
+      { sha: 'r1', commit: { message: 'Step one of the change' } },
+      { sha: 'r2', commit: { message: 'Step two of the change' } },
+      { sha: 'x1', commit: { message: 'straight to main' } }] };
+    if (/\/commits\/\w+\/pulls/.test(line)) return []; // not linked yet
+    if (line.includes('/pulls?state=closed')) return [{ number: 9, merged_at: '2026-12-24T01:00:00Z', merge_commit_sha: 'r2' }];
+    if (line.includes('/pulls/9/commits')) return [{ commit: { message: 'Step one of the change' } }, { commit: { message: 'Step two of the change\n\nbody' } }];
+    return null;
+  });
+  assert.deepEqual(await g.strayOnBase('aaa', 'x1'), ['x1']);
+});
