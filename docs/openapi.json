@@ -5301,6 +5301,26 @@
       }
     },
     "/api/config/slots": {
+      "get": {
+        "summary": "The slot counts the engine uses now (total, other-mac, railway) and every change row of the slot count table, oldest first. `outcome-factory slots check --counts` reads it.",
+        "responses": {
+          "200": {
+            "description": "The counts in use and the change record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["used", "changes"],
+                  "properties": {
+                    "used": { "type": "object", "description": "The counts the engine uses: total, other-mac and railway, each only when the config has it." },
+                    "changes": { "type": "array", "items": { "type": "object", "required": ["at", "name", "old", "new", "source"], "properties": { "at": { "type": "integer" }, "name": { "type": "string", "enum": ["total", "other-mac", "railway"] }, "old": { "type": ["integer", "null"] }, "new": { "type": "integer" }, "source": { "type": "string", "enum": ["app or API", "command", "first start"] } } } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "put": {
         "summary": "Set the machine total (config key slots) and the remote cells (adapters.agent.remoteSlots.slots) in one write. The placing rule and GET /api/cells take them at once, with no restart; a lower remote count stops no run on the other machine.",
         "requestBody": {
