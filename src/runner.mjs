@@ -18,7 +18,7 @@ import { REMOTE_GRACE } from '../adapters/agent/remote.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
 import { REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
-import { classify, isLocalFault, isRateFault, isServerFault, isTrackerLimit } from './error-kind.mjs';
+import { classify, isLocalFault, isRateFault, isServerFault, isStopFault, isTrackerLimit } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
 import { fault } from './engine-alarm.mjs';
@@ -923,7 +923,8 @@ async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, ad
 // a fix already filed for this step, holds the step and asks nothing. Still asked at once: a failure in an owner class and an outbound
 // screen stop the owner answered Stop (those are not retried). Returns { res } for a retry.
 function unknownFault(db, { ticket, run, sid, error, failed, shape, class: cls }, policy) {
-  if (shape || ownerClass(cls) || OWNER_STOP.test(String(error ?? ''))) return null;
+  // A stop fault (a refusal or a repository that is not there) cannot succeed on a retry: no timed retry, it goes on to its fix or its question.
+  if (shape || ownerClass(cls) || OWNER_STOP.test(String(error ?? '')) || isStopFault(new Error(String(error ?? '')))) return null;
   const n = handledSince(db, ticket, sid, 'retry').length, max = policy.unknownTries ?? DEFAULT_POLICY.unknownTries;
   if (n >= max) {
     return failed

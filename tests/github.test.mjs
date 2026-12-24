@@ -983,3 +983,44 @@ test('a ticket with its own open question about the budget joins the hold', asyn
   assert.equal(db.alarms().filter(a => a.key === 'budget:actions').length, 1);
   assert.ok(c);
 });
+
+test('a merge waits for every workflow run of the head, counts a red check that is not required, and gives up on a missing run after 3 minutes', async () => {
+  const check = (name, conclusion) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion });
+  const wf = [['ls-tree -r --name-only abc -- .github/workflows', '.github/workflows/test.yml\n'], ['show abc:.github/workflows/test.yml', 'on:\n  pull_request:\njobs: {}\n']];
+  const run = (status, conclusion = null, path = '.github/workflows/test.yml') => ({ workflow_runs: [{ id: 1, path, status, conclusion }] });
+  const at = (rollup, runs, extra = [], opts) => gh([
+    ['headRefOid', { title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: rollup }],
+    ['actions/runs?head_sha=abc', runs], ...wf, ...extra], opts);
+  const real = Date.now;
+  try {
+    let now = 1e12; Date.now = () => now;
+    // One fast check passed, the workflow's check has not reported: the merge waits, then goes when it passes, and is refused when it fails.
+    const early = at([check('lint', 'SUCCESS')], { workflow_runs: [] }, [], { requiredCheck: 'test' });
+    await assert.rejects(early.g.merge(3, { method: 'squash' }), e => e.notGreen && /have not reported/.test(e.message));
+    const noRequired = at([check('lint', 'SUCCESS')], { workflow_runs: [] });
+    await assert.rejects(noRequired.g.merge(3, { method: 'squash' }), e => e.notGreen && /have not reported/.test(e.message));
+    await assert.rejects(at([check('lint', 'SUCCESS')], run('in_progress')).g.merge(3, { method: 'squash' }), e => e.notGreen && /still run/.test(e.message));
+    const ok = at([check('lint', 'SUCCESS'), check('test', 'SUCCESS')], run('completed', 'success'));
+    assert.equal(await ok.g.merge(3, { method: 'squash' }), 'merged');
+    await assert.rejects(at([check('lint', 'SUCCESS'), check('test', 'FAILURE')], run('completed', 'failure')).g.merge(3, { method: 'squash' }), e => e.notGreen);
+    await assert.rejects(at([check('lint', 'SUCCESS')], run('completed', 'failure')).g.merge(3, { method: 'squash' }), e => e.notGreen && /failing/.test(e.message));
+    // A skipped or neutral check is a pass.
+    assert.equal(await at([check('a', 'SKIPPED'), check('b', 'NEUTRAL')], run('completed', 'success')).g.merge(3, { method: 'squash' }), 'merged');
+    // A red check that is not named as required holds the merge.
+    await assert.rejects(at([check('gate', 'SUCCESS'), check('lint', 'FAILURE')], run('completed', 'success'), [], { requiredCheck: 'gate' }).g.merge(3, { method: 'squash' }), e => e.notGreen && /fail/.test(e.message));
+    // A workflow its path filter leaves out starts no run: it holds the merge for 3 minutes at most.
+    const filtered = at([check('lint', 'SUCCESS')], { workflow_runs: [] });
+    await assert.rejects(filtered.g.merge(3, { method: 'squash' }), e => e.notGreen);
+    now += 3 * 60_000 + 1;
+    assert.equal(await filtered.g.merge(3, { method: 'squash' }), 'merged');
+  } finally { Date.now = real; }
+});
+
+test('with no required check named, a red test on the base branch holds every merge but the repair', async () => {
+  const wf = [['ls-tree -r --name-only abc -- .github/workflows', '.github/workflows/release.yml\n'], ['show abc:', 'on:\n  push:\n']];
+  const at = () => gh([
+    ['headRefOid', { title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, statusCheckRollup: [{ __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' }] }],
+    ['/commits/main/check-runs', { check_runs: [{ id: 9, name: 'test (ubuntu)', status: 'completed', conclusion: 'failure' }] }], ...wf]);
+  await assert.rejects(at().g.merge(3, { method: 'squash' }), e => e.mainRed && /red on main/.test(e.message));
+  assert.equal(await at().g.merge(3, { method: 'squash', repair: true }), 'merged');
+});

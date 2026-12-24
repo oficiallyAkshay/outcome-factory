@@ -14,6 +14,7 @@ import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
 import { layoutOf, listed, modeOf, MODES } from './lanes.mjs';
 import { readLayout, writeItem } from './layout.mjs';
+import { retryRefused } from './refused-call.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
 import { attach as attachFile, MAX_BYTES as ATTACH_BYTES } from './attachments.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
@@ -915,6 +916,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
     } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
+    // Try again on a refused call (src/refused-call.mjs guarded): the refusal is forgotten, so the next pass calls once.
+    { method: 'POST', path: '/api/alarms/:key/retry', handler: ({ params, res }) => {
+      if (!retryRefused(db, params.key)) throw httpError(404, 'no refused alarm with that key');
+      json(res, 200, { key: params.key, retry: true });
+    } },
     // Every throughput figure the Home page shows, in one small read (src/throughput.mjs). The plan is kept with the board memo; the
     // units and credit ahead are read each time from the meters' own cache. The stream's `throughput` message says when it changed.
     { method: 'GET', path: '/api/throughput', handler: async ({ res }) => json(res, 200, await throughputNow()) },
@@ -1166,7 +1172,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       // The heat cap: the Settings total, the total new starts may fill now, and why it is lower ('hot', or null).
       heat: (h => ({ settings: L.total, total: h ? Math.min(h.total, L.total) : L.total, reason: h?.reason ?? null }))(db.heat()),
       // What the engine says needs a person (a lost Claude login, an outage): the Mac app shows these with their fix.
-      alarms: db.alarms().filter(a => a.key.startsWith('engine:')).map(a => ({ key: a.key, text: a.text })),
+      alarms: db.alarms().filter(a => a.key.startsWith('engine:')).map(a => ({ key: a.key, text: a.text, ...(a.key.startsWith('engine:refused:') && { retry: true }) })),
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
       totals: totals(db, L.lanes.filter(l => !l.catchAll).length),
       stopped: db.stoppedIds().map(id => {

@@ -36,7 +36,7 @@ const record = (db, service, kind, event) => db.limitLog(service, kind, event);
 
 // The first time at or after `from` that keeps the stamps within the caps of the row.
 function fit(r, stamps, from) {
-  let t = Math.max(from, stamps.at(-1) ?? 0);
+  let t = from; // only the caps hold it: a turn is never put behind the queue of a slow kind (a merge waits for no new pull request)
   for (let i = 0; i < 1000; i++) {
     let moved = false;
     for (const [span, cap] of [[MINUTE, r.perMinute], [HOUR, r.perHour]]) {
@@ -58,7 +58,7 @@ const turn = (db, service, r, kind, run) => db.tx(() => {
   if (at === undefined) {
     at = fit(r, s.stamps, Math.max(now, s.next[kind] ?? 0));
     s.next[kind] = at + gapOf(r, s, kind);
-    s.stamps.push(at);
+    s.stamps.push(at); s.stamps.sort((a, b) => a - b);
   }
   const go = at <= now;
   if (go) delete s.turns[run]; else s.turns[run] = { at, kind };

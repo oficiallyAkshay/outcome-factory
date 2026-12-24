@@ -70,6 +70,7 @@ export function serial(onError = () => {}) {
 // The engine alarm pair and its recovery count live in a leaf, so an adapter can raise one (src/engine-alarm.mjs).
 export { fault, faultSoon, healed, RECUR } from './engine-alarm.mjs';
 import { fault, healed, RECUR, RECOVER, recoveries } from './engine-alarm.mjs';
+import { guarded, SKIPPED } from './refused-call.mjs';
 
 // Run once per tick, where the tracker is at hand. Returns the ids of the fix tickets it filed.
 // into: { under, repo }, the outcome (config `filing.alarms`) that holds these fix tickets. On a board with work streams a
@@ -135,6 +136,8 @@ export function restartNeeded(db, keys) {
   } catch {}
 }
 export function tickFinished(db) { try { db.meta('tick', db.now()); } catch { return; } healed(db, 'tick'); healed(db, 'stalled'); }
+// A phase of a tick that finished moves the clock without clearing the alarm: a long tick that still makes progress is no hung tick.
+export function tickProgress(db) { try { db.meta('tick', db.now()); } catch {} }
 export function tickAge(db) { const at = Number(db.meta('tick') ?? 0); return at ? db.now() - at : null; }
 // A watch that fires much later than its beat means the process was suspended (a sleeping Mac) or blocked, which is no hung tick:
 // the clock then restarts at the wake, so the tick has one whole limit to finish. A hang keeps the beat and still alarms.
@@ -173,13 +176,17 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
   const backedOff = wait > 0 && Date.now() - (pull.at ?? 0) < wait;
   // Near a rate limit the calls left are kept for answers and status moves: the fallback read a webhook already covers is dropped.
   const saving = hooked && !!adapters.tracker?.limit?.()?.low;
+  // A refused pull or push (a permission the tracker will not give) is made once, then skipped until the settings, the engine start or Try again changes it (src/refused-call.mjs).
+  const refusable = (name, call) => guarded(db, { name, target: adapters.tracker.name, settings: cfg.adapters?.tracker ?? null, named: true }, call);
   if (pulls && adapters.tracker && due && !backedOff && !saving) {
     // The read position moves in the transaction that stores the events, so a crash between the two replays or loses none.
-    try { const pulled = await adapters.tracker.pull(db); db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); const n = record(db, 'pull', e); faults?.connect(adapters.tracker.name, n, e); }
+    try { const pulled = await refusable('tracker-pull', () => adapters.tracker.pull(db)); if (pulled !== SKIPPED) { db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } } catch (e) { warn(`tracker pull failed: ${e.message}`); const n = record(db, 'pull', e); faults?.connect(adapters.tracker.name, n, e); }
     // After each read: a board ticket that is not in the tracker is filed there and its copy closed (src/off-tracker.mjs).
     try { await fileOffTracker(db, adapters.tracker, { prefix: adapters.agent?.branchPrefix }); } catch (e) { warn(`tickets not in the tracker not checked: ${e.message}`); }
   }
+  tickProgress(db);
   const started = await ctl.tick();
+  tickProgress(db);
   try {
     const L = layoutOf(cfg.lanes ?? []), B = board(db, L), off = new Set(L.lanes.filter(l => modeOf(l) === 'off').map(l => l.id));
     tellStuckProofs(db, db.now(), { paused: t => off.has(B.route(t) ?? t.lane) });
@@ -187,9 +194,10 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
   try { tellHomeless(db, cfg.lanes); } catch (e) { warn(`tickets with no home not checked: ${e.message}`); }
   // A recurring engine alarm files its fix ticket; paused, the engine files nothing (the count is kept).
   if (!cfg.paused) try { await escalateAlarms(db, adapters.tracker, { into: cfg.filing?.alarms, lanes: cfg.lanes }); } catch (e) { warn(`alarm escalation failed: ${e.message}`); }
+  tickProgress(db);
   // Paused, the engine reads the tracker and stores what it says, but sends nothing back: a push moves tickets in the tracker.
   if (!cfg.paused && adapters.tracker?.push) {
-    try { await adapters.tracker.push(db); record(db, 'push'); } catch (e) { warn(`tracker push failed: ${e.message}`); const n = record(db, 'push', e); faults?.connect(adapters.tracker.name, n, e); }
+    try { if (await refusable('tracker-push', async () => (await adapters.tracker.push(db), true)) !== SKIPPED) record(db, 'push'); } catch (e) { warn(`tracker push failed: ${e.message}`); const n = record(db, 'push', e); faults?.connect(adapters.tracker.name, n, e); }
   }
   return started;
 }
