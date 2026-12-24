@@ -38,8 +38,8 @@ export async function readThing(db, t, readers = {}) {
       case 'question': {
         const row = db.ticket(t.ticket);
         if (!row) return readers.ticket && (await readers.ticket(t.ticket)) ? open : gone(`${t.ticket} is on neither the board nor the tracker`);
+        if (t.answer) return open; // a failure's own question ends only at its answer (src/controller.mjs ended); a closed ticket holds it too
         if (ENDED(row)) return gone(`${t.ticket} is ${row.stage === 'stopped' || row.intent === 'cancelled' ? 'cancelled' : 'done'}, so its card shows no question`);
-        if (t.answer) return open; // a failure's own question ends only at its answer (src/controller.mjs ended)
         const answered = db.entries(t.ticket, 'answer').some(a => a.round === t.round) || db.entrySeq(`decided:${t.ticket}:${t.round}`) > 0;
         return answered ? gone(`question ${t.round} of ${t.ticket} is answered`) : db.openQuestion(t.ticket)?.round === t.round ? open : gone(`question ${t.round} of ${t.ticket} is closed, so the card shows no question to answer`);
       }
