@@ -27,7 +27,7 @@ import { restoreLookClocks } from './watch.mjs';
 import { mergeCauses } from './cause.mjs';
 import { markSince, markStatusSince } from './stops-count.mjs';
 import { closeFailureAsks } from './retry-close.mjs';
-import { cleared, settleMergeAsks, settleRepicks, settleClosedAsks, settleScreenAsks, settleProofLineAsks, settleEmptyWaitsAsks } from './questions.mjs';
+import { cleared, settleRepicks, settleUnneeded, settleScreenAsks } from './questions.mjs';
 import { backfillPickLabels, mendCutPicks, reaskForPairs, backfillBodies } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
@@ -51,15 +51,12 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   if (db?.raw) dropWrongStays(db); // once: a run kept here for a push check's refusal, read as a rewritten branch, goes back to its place rule
   if (db?.raw) backfillPickLabels(db);
   if (db?.raw) mendCutPicks(db); // an open pick question's cut findings take their full text from the run's report
-  if (db?.raw) settleMergeAsks(db); // a merge question his earlier pick already answered closes, and its run goes on
   if (db?.raw) { markSince(db); markStatusSince(db); } // when the stop causes were first stored: `stops --no-cause` reads only from then
   if (db?.raw) mergeCauses(db); // open questions with one cause merge into the oldest, once; a repeat changes nothing
   if (db?.raw) closeFailureAsks(db, cfg.policy); // an open question on a failed step of no owner class closes and its step retries by rule, once
   if (db?.raw) settleRepicks(db); // a pick he already made in the same review is not asked again
   if (db?.raw) reaskForPairs(db); // once: an open pick asked before Before and After pictures goes back to its agent for them
-  if (db?.raw) settleClosedAsks(db); // a question left open on a ticket he closed, cancelled or parked closes once
-  if (db?.raw) settleEmptyWaitsAsks(db); // a review held only for an empty "waits" closes its question and goes on
-  if (db?.raw) settleProofLineAsks(db); // a line review held only for a line with a proof closes its question and goes on
+  if (db?.raw) settleUnneeded(db); // each open question whose need is over closes with its reason; the first start gives every one a need
   if (db?.raw) restoreLookClocks(db); // once: a proof line whose review looked on a clock before its proof gets one look, which keeps or ends the clock
   if (db?.raw) settleScreenAsks(db); // a screen question with the old labels: a removed-lines stop runs again, any other shows the current labels
   if (db?.raw) backfillBodies(db); // an open question asked with no body gets one, and a raw error leaves its title

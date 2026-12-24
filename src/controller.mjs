@@ -32,7 +32,7 @@ import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
-import { takeNote, repost, answer, ask, settleClosedAsks, trackerCause } from './questions.mjs';
+import { takeNote, repost, answer, ask, settleUnneeded, trackerCause } from './questions.mjs';
 import { parkInTracker } from './status-write.mjs';
 import { askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { fileFix } from './diagnose.mjs';
@@ -230,14 +230,14 @@ export function createController(db, cfg) {
     const key = `${STATUS_ASKED}${source}:${name}`;
     const at = db.kv(key);
     if (at && db.entries(at, 'question').some(q => q.body?.status?.name === name && (db.openQuestion(at)?.round === q.round || db.entries(at, 'answer').some(a => a.round === q.round)))) return;
-    const round = ask(db, ticket, { text: `What does the status "${name}" mean?`, choices: STATUS_CHOICES, status: { source, name }, suggestion: 'held',
+    const round = ask(db, ticket, { text: `What does the status "${name}" mean?`, choices: STATUS_CHOICES, status: { source, name }, need: { kind: 'ticket' }, suggestion: 'held',
       evidence: `${ticket} is in the status "${name}", which no setting maps, so the engine holds every ticket in it and builds none.` });
     if (db.entries(ticket, 'question').find(q => q.round === round)?.body?.status?.name === name) db.kv(key, ticket);
   }
   function askRing() {
     const r = firstRing(db.tickets()), key = r && `ring:${r.waiter}:${r.blocker}`;
     if (!r || db.kv(key)) return;
-    ask(db, r.outcomes[0], { text: `Remove the link: ${r.waiter} waits on ${r.blocker}?`, suggestion: `Remove the link in the tracker: ${r.waiter} is blocked by ${r.blocker}.`,
+    ask(db, r.outcomes[0], { need: { kind: 'ticket' }, text: `Remove the link: ${r.waiter} waits on ${r.blocker}?`, suggestion: `Remove the link in the tracker: ${r.waiter} is blocked by ${r.blocker}.`,
       evidence: `${ringText(r)}: the waits run ${r.path.join(' → ')} → ${r.blocker}, so no ticket on the ring can finish. Without this one link no outcome waits on another in a ring.` });
     db.kv(key, String(db.now()));
   }
@@ -797,8 +797,8 @@ export function createController(db, cfg) {
       // may resume a run. An engine that stops first reads it again on its next start.
       chores.set(ev.key, reading.then(() => db.markHandled(ev.key), e => failed(ev, e)).finally(() => { chores.delete(ev.key); db.wake(); }));
     }
-    // A question open on a ticket he moved to Done, Canceled or Backlog closes, whether it was asked before or after his move was read.
-    settleClosedAsks(db);
+    // A question whose need is over (a ticket he moved to Done, Canceled or Backlog, a step passed, a blocker gone) closes, whether it was asked before or after his move was read.
+    settleUnneeded(db);
   }
 
   // The context of a read of one repository's main (src/main-red.mjs): the event of a finished run, a look at start, a look after a refused merge.
@@ -964,7 +964,10 @@ export function createController(db, cfg) {
     const lacking = [];
     const seatNow = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps() });
     const lack = (r, who, ms) => { markSlotWait(db, r.id); lacking.push({ r, at: seatNow.only(who, ms) ? 'local' : 'any', far: seatNow.far(who, ms) }); };
-    const urgentRun = r => (db.ticket(r.ticket)?.priority === 1 ? 1 : 0);
+    // Urgent here means what the plan counts (src/router.mjs hereFirst): the owner's mark, or a hold on an Urgent ticket. A ticket the plan
+    // lifts leaves a cell to a run only when that run is lifted too; else each left the cell to the other and it stayed empty (live, 2026-12-24).
+    const urgentTicket = id => db.ticket(id)?.priority === 1 || hereAhead.urgent.has(id);
+    const urgentRun = r => (urgentTicket(r.ticket) ? 1 : 0);
     for (const r of db.runsIn('waiting').sort(slotOrder(db))) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
@@ -1063,7 +1066,7 @@ export function createController(db, cfg) {
       if (!where) { if (burstOk(db, ticket, adapters.agent?.remoteSlots, longestMs)) wanted++; continue; }
       // A cell that frees up after the walk goes to a run that waits for one, unless this ticket is Urgent and that run is not.
       // A remote slot is kept only for a waiting run that may take one now: a run kept for this machine holds none of them.
-      const ahead = lacking.filter(x => db.ticket(ticket.id)?.priority === 1 ? urgentRun(x.r) : true);
+      const ahead = lacking.filter(x => urgentTicket(ticket.id) ? urgentRun(x.r) : true);
       const keep = where === 'local' ? ahead.length : where === 'remote' ? ahead.filter(x => x.at === 'any' && x.far).length : 0;
       if (keep && where === 'local' && cells(db).local.length + keep >= Math.min(Math.max(0, layoutOf(lanes, slots, pools).total - (far?.slots ?? 0)), caps().local)) { saidLeft(ticket.id, `local:${ahead.length}`, `${ticket.id} leaves a free local slot to ${ahead.length} waiting run${ahead.length === 1 ? '' : 's'}`); continue; }
       if (keep && where === 'remote' && seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps() }).free.remote <= keep) {

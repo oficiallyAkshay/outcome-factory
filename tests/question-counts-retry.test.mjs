@@ -29,7 +29,7 @@ function broken(db, ticket, { cls = 'other', error = 'gh exited 1', failed = nul
   const failure = { error, kind: 'fatal', class: cls, ...(failed ? { failed } : {}) };
   let out;
   if (joins) { joinHold(db, ticket, joins, 'joins'); out = { failure, joins, until: question(joins.ticket, joins.round) }; }
-  else { const round = ask(db, ticket, { text, choices: CHOICES, class: 'other', suggestion: 'Try again', evidence: ['e'] }); out = { failure, asked: round, until: question(ticket, round, { answer: true }) }; }
+  else { const round = ask(db, ticket, { text, choices: CHOICES, class: 'other', need: { kind: 'step', step: SID }, suggestion: 'Try again', evidence: ['e'] }); out = { failure, asked: round, until: question(ticket, round, { answer: true }) }; }
   db.setStep(run, SID, 'waiting', out);
   db.moveRun(run, [db.runsOf(ticket).find(r => r.id === run).state], 'waiting', {});
   return { run, round: out.asked };
