@@ -197,11 +197,18 @@ export async function runLiveCanary(repo, { api, repoName, stream = 'OF-System',
 
     const merged = await github.mergedAt(child);
     const ran = Math.max(0, ...((await api('GET', `/api/tickets/${child}`)).runs ?? []).filter(r => r.state === 'done').map(r => r.ended)) || null;
-    const results = [], one = async (name, k, since) => {
-      const got = await readings(k), after = got.length && since ? Math.max(0, (got[0].got ?? got[0].made) - since) : null;
+    const results = [], at = c => c.got ?? c.made;
+    // One reading for the event: a later reading of a line that is still unmet (its own clock, a check again after a fix) is no second reading of it.
+    const one = async (name, k, since) => {
+      const all = await readings(k), got = all.filter(c => at(c) - at(all[0]) <= limit), after = got.length && since ? Math.max(0, at(got[0]) - since) : null;
       results.push({ name, ok: got.length === 1 && after != null && after <= limit, readings: got.length, seconds: after == null ? null : Math.round(after / 1000) });
     };
-    await one('clock every minute', 'clock', armed + 60_000);
+    // A clock line falls due again every minute: its first reading counts, as in the scratch canary.
+    const clock = async () => {
+      const got = await readings('clock'), after = got.length ? Math.max(0, at(got[0]) - (armed + 60_000)) : null;
+      results.push({ name: 'clock every minute', ok: after != null && after <= limit, readings: got.length, seconds: after == null ? null : Math.round(after / 1000) });
+    };
+    await clock();
     await one('ticket done', 'ticket', ran);
     await one('run ended', 'run', ran);
     await one('report landed (posted twice)', 'report', noted);
@@ -253,7 +260,7 @@ export async function canaryAfterUpdate(db, { repo, stream = 'OF-System' }, vers
   try {
     results = await run(repo, { api, repoName, stream, log, restart: false });
     const bad = results.filter(r => !r.ok && !r.skipped);
-    if (bad.length) text = `The proof canary failed after the update to ${version}: ${bad.map(r => r.name).join(', ')}.`;
+    if (bad.length) text = `The proof canary failed after the update to ${version}: ${bad.map(r => `${r.name} (${r.readings ?? 0} reading${r.readings === 1 ? '' : 's'}${r.seconds == null ? '' : `, ${r.seconds} s`})`).join(', ')}.`;
   } catch (e) { text = `The proof canary did not run after the update to ${version}: ${String(e.message ?? e).slice(0, 200)}`; }
   // The last run, a pass too: silence is then a canary that never ran.
   record(db, now, version, !text, text, results.map(r => ({ name: r.name, result: r.skipped ? 'skip' : r.ok ? 'pass' : 'fail', readings: r.readings ?? 0, seconds: r.seconds ?? null })));
