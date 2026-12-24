@@ -379,7 +379,7 @@ test('doctor --live checks the login with a real call; plain doctor does not', a
 test('the agent looks for claude again when its binary vanished, and tries the call once more', async () => {
   const { cliAgent } = await import('../adapters/agent/cli.mjs');
   const enoent = Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' });
-  const result = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'RESULT: branch-x', session_id: 's' });
+  const result = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'RESULT: {"status":"done","result":"branch-x"}', session_id: 's' });
   let calls = 0, moved = 0;
   const agent = cliAgent({ run: async () => { if (++calls === 1) throw enoent; return `${result}\n`; } }, { relocate: async () => { moved++; return true; } });
   const r = await agent.run({ index: 'i.md', ticket: { id: 'T-1' }, outputs: {} }).catch(e => e);
@@ -483,7 +483,7 @@ test('the agent adds the shell API key to a call only while Claude is signed out
   const { cliAgent } = await import('../adapters/agent/cli.mjs');
   rememberKeys({ ANTHROPIC_API_KEY: 'sk-shell' });
   let signedIn = false;
-  const result = `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'RESULT: x', session_id: 's' })}\n`;
+  const result = `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'RESULT: {"status":"done","result":"x"}', session_id: 's' })}\n`;
   const seen = [];
   const run = async (c, a, o) => { if (a[0] === 'auth') { const j = JSON.stringify({ loggedIn: signedIn, authMethod: signedIn ? 'claude.ai' : 'none' }); if (!signedIn) throw coded(1, j); return j; } seen.push(o.env.ANTHROPIC_API_KEY); return result; };
   const agent = cliAgent({ run });

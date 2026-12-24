@@ -56,9 +56,9 @@ test('a full done report line a backfill run ended with, one closing brace too m
   assert.deepEqual(r.report.timeline.map(e => e.event), ['PR 79 merged (T-3)', 'Outcome review: met']);
 });
 
-test('the RESULT contract reads JSON, falls back to plain text, and needs the line', () => {
+test('the RESULT contract reads JSON, refuses plain text, and needs the line', () => {
   assert.deepEqual(parseResult('x\nRESULT: {"status":"done","result":"b","branch":"b"}'), { status: 'done', result: 'b', branch: 'b' });
-  assert.deepEqual(parseResult('work\nRESULT: branch-x\n'), { status: 'done', result: 'branch-x' });
+  assert.throws(() => parseResult('work\nRESULT: branch-x\n'), /RESULT line is not JSON/);
   assert.equal(parseResult('RESULT: one\nRESULT: {"status":"blocked","result":"need a key"}').status, 'blocked');
   assert.throws(() => parseResult('no line here'), /no RESULT line/);
   assert.throws(() => parseResult('RESULT: {"status":"maybe","result":"x"}'), /status/);
@@ -119,7 +119,7 @@ test('the other presets are data only and build their own command lines', async 
   assert.deepEqual(JSON.parse(JSON.stringify(PRESETS)), PRESETS);
   assert.ok(PRESETS.codex && PRESETS['gemini-cli']);
   const calls = [];
-  const run = async (cmd, args) => { calls.push([cmd, ...args]); return 'RESULT: ok'; };
+  const run = async (cmd, args) => { calls.push([cmd, ...args]); return 'RESULT: {"status":"done","result":"ok"}'; };
   await cliAgent({ preset: 'codex', run, permissionMode: 'workspace-write', maxTurns: 5 }).run({ index: 'i.md', ticket, outputs: {} });
   await cliAgent({ preset: 'gemini-cli', run, permissionMode: 'auto_edit' }).run({ index: 'i.md', ticket, outputs: {} });
   assert.equal(calls[0][0], 'codex');
