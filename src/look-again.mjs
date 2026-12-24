@@ -37,3 +37,20 @@ export const LOOK_BACK = (runs, own) => [
   own.length && `These open parts say the same as this ticket's own Done when: ${own.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Filed, each would be a copy of this ticket, so the engine files none of them and this ticket stays open.`,
   `Build what can be built now. When the rest needs time, end with "status":"waiting", "waitsFor":"${LOOK}", "lookIn": the minutes until it is worth a look again and "watches": what it watches, as {"type":"ticket","id":".."}, {"type":"pull-request","repo":"..","number":..}, {"type":"release","tool":".."} or {"type":"process","pid":..}; when only time must pass and none of those ends the wait, {"type":"time","at":<the end time, within 24 hours, as a date or milliseconds>} with the reason in "result". The engine holds no slot while it waits and starts this ticket again then. Send the whole RESULT line again.`,
 ].filter(Boolean).join(' ');
+
+// A wait whose reason says the owner must answer (an approval, a yes, a choice) is no wait for time: nothing in time ends it, and no
+// question was open, so he saw nothing (live, 2026-12-24: a run waited hours "for owner approval of the 10 remaining pictures"
+// and an outcome of about 60 tickets stood still). A time-only wait like that goes back once to end with a question that holds what he
+// must judge; when it names none again, the engine opens the question itself from the reason.
+export const namesOwner = reason => /\bowner\b|\bhis (yes|approval|call|choice|pick)\b/i.test(String(reason ?? ''));
+export const OWNER_BACK = `You ended with a wait for time to pass, but your reason says the owner must answer. Time never ends that wait, and no question is open, so he sees nothing. End with "status":"blocked" and a question that holds what he must judge (pictures included, as "attachments" and each choice's "image"), with "choices", a "suggestion" and "evidence". When you wait for another ticket's question instead, end waiting with "waitsOn": that ticket. Send the whole RESULT line again.`;
+// The question the engine opens from the reason when the run names none.
+export const ownerQuestion = (reason, ticketId) => {
+  const r = String(reason ?? '').replace(/\s+/g, ' ').trim().replace(/[.?!]+$/, '');
+  return {
+    text: `Do you approve: ${r}?`.slice(0, 120),
+    body: `The run of ${ticketId} waits for you: ${r}. Nothing else will end this wait. Answer, and the run goes on.`,
+    choices: [{ label: 'Yes, go on', description: 'The run goes on with what it asked you to approve.' }, { label: 'No, hold it', description: 'The run stays stopped until you say what to change.' }],
+    suggestion: 'Yes, go on', evidence: [r], class: 'owner', needsOwner: true,
+  };
+};
