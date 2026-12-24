@@ -99,7 +99,7 @@ export function titled(q) {
 // quoted: the engine wrote the question and its text quotes other words (an error, a title); `choiceFaults` does not read it.
 // reports: the raw reports under a watch question (src/watch.mjs), kept apart from its body so the app can fold them away.
 // A pick, screen, approval or round-cap question is the engine's own too. Any other must give one choice for each thing.
-export function ask(db, ticket, { text, choices = [], suggestion = null, undoable = false, needsOwner = false, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, commands = null, watch = null, missed = null, status = null, change = null, reports = null, cause = null, class: cls, classes }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, undoable = false, needsOwner = false, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, commands = null, watch = null, missed = null, status = null, change = null, reports = null, page = null, cause = null, class: cls, classes }) {
   const detail = typeof body === 'string' ? body.replace(/\r/g, '').trim().slice(0, QUESTION_CHARS) : '';
   const cmds = commandsOf({ commands });
   if (cmds.length) text = plainTitle(text, cmds);
@@ -128,7 +128,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, undoabl
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
     attachments = versioned(db, ticket, attachments, change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
-    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, ...(undoable === true ? { undoable: true } : {}), ...(needsOwner === true ? { needsOwner: true } : {}), evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(cause ? { cause } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
+    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, ...(undoable === true ? { undoable: true } : {}), ...(needsOwner === true ? { needsOwner: true } : {}), evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(cause ? { cause } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}), ...(page?.id ? { page } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
     db.refreshStage(ticket);
     return round;
   });
@@ -234,7 +234,7 @@ async function toTracker(db, ticket, round, { tracker, base = '' }) {
   } catch (e) {
     const tries = db.alarm({ key: `qf:${ticket}:${round}` });
     if (tries >= PUSH_TRIES || e?.blocked || e?.kind === 'refused')
-      db.alarm({ key: `question:${ticket}:${round}`, ticket, text: `question ${round} is not posted to the tracker${e?.blocked || e?.kind === 'refused' ? '' : ` after ${tries} tries`}: ${String(e?.message ?? e).slice(0, 300)}` });
+      db.alarm({ key: `question:${ticket}:${round}`, ticket, text: `question ${round} is not posted to the tracker${e?.blocked || e?.kind === 'refused' ? '' : ` after ${tries} tries`}: ${String(e?.message ?? e).slice(0, 300)}`, ...raised(e, 'question') });
   }
 }
 
@@ -247,6 +247,14 @@ export async function repost(db, adapters, { base = '', skip = () => false } = {
     if (round && !db.keyed(`qt:${ticket}:${round}`).length) await toTracker(db, ticket, round, { tracker: adapters.tracker, base });
   }
   for (const owed of db.kvKeys(ANSWER_OWED)) await answerToTracker(db, owed, adapters.tracker);
+  for (const owed of db.kvKeys('retry-post:')) await retryToTracker(db, owed, adapters.tracker);
+}
+
+// The note that a failure question closed because the engine retries by rule (src/retry-close.mjs): one comment on the ticket, kept until it lands.
+async function retryToTracker(db, owed, tracker) {
+  const [ticket, round] = [owed.slice('retry-post:'.length, owed.lastIndexOf(':')), Number(owed.slice(owed.lastIndexOf(':') + 1))], t = db.ticket(ticket);
+  if (!t || t.intent === 'cancelled' || db.offTracker(t)) return db.kvDelete(owed);
+  try { await tracker.comment(ticket, `Question ${round} on ${ticket} is closed: the engine retries this by rule now. The step runs again.`, `retry-close:${ticket}:${round}`); db.kvDelete(owed); } catch (e) { if (refusedRequest(e)) db.kvDelete(owed); }
 }
 
 // Every answer (the app, chat, the API) goes to the tracker ticket as a comment under its question, as a record (owner, 2026-12-10:
@@ -256,6 +264,8 @@ export async function repost(db, adapters, { base = '', skip = () => false } = {
 // A cancelled ticket, or a draft with no tracker issue, is sent nothing. A request the tracker refuses (a 4xx or a validation
 // error: a retry sends the same request) is final: the mark drops and one alarm says so (live: 2,000 tries at one every 10 s).
 const ANSWER_OWED = 'answer-post:';
+// The raise's own words for a refused call or a fault: a refusal is the owner's, a short fault is a wait (src/alarm-classes.mjs).
+const raised = (e, call) => (e?.blocked || e?.kind === 'refused' || refusedRequest(e) ? { refused: { call, status: Number(e?.status) || 0 } } : { error: e });
 const refusedRequest = e => { const s = Number(e?.status); return (s >= 400 && s < 500 && s !== 401 && s !== 429) || /validation error/i.test(String(e?.message ?? e)); };
 async function answerToTracker(db, owed, tracker) {
   const [ticket, round] = [owed.slice(ANSWER_OWED.length, owed.lastIndexOf(':')), Number(owed.slice(owed.lastIndexOf(':') + 1))];
@@ -276,12 +286,12 @@ async function answerToTracker(db, owed, tracker) {
   } catch (e) {
     if (refusedRequest(e)) {
       db.kvDelete(owed); db.clearAlarm(`af:${ticket}:${round}`);
-      db.alarm({ key: `answer:${ticket}:${round}`, ticket, text: `the answer to question ${round} is not posted to the tracker: the tracker refused it and it is not sent again: ${String(e?.message ?? e).slice(0, 300)}` });
+      db.alarm({ key: `answer:${ticket}:${round}`, ticket, text: `the answer to question ${round} is not posted to the tracker: the tracker refused it and it is not sent again: ${String(e?.message ?? e).slice(0, 300)}`, ...raised(e, 'answer') });
       return;
     }
     const tries = db.alarm({ key: `af:${ticket}:${round}` });
     if (tries >= PUSH_TRIES || e?.blocked || e?.kind === 'refused')
-      db.alarm({ key: `answer:${ticket}:${round}`, ticket, text: `the answer to question ${round} is not posted to the tracker${e?.blocked || e?.kind === 'refused' ? '' : ` after ${tries} tries`}: ${String(e?.message ?? e).slice(0, 300)}` });
+      db.alarm({ key: `answer:${ticket}:${round}`, ticket, text: `the answer to question ${round} is not posted to the tracker${e?.blocked || e?.kind === 'refused' ? '' : ` after ${tries} tries`}: ${String(e?.message ?? e).slice(0, 300)}`, ...raised(e, 'answer') });
   }
 }
 
@@ -388,6 +398,14 @@ function ownEnd(db, ticket, intent, q) {
   if (stages[i]?.body.stage !== SHOWN[intent]) return false;
   const ends = intent === 'closed' ? ['done'] : ['failed', 'cancelled'];
   return db.runsOf(ticket).some(r => ends.includes(r.state) && r.ended != null && r.ended <= stages[i].at && !stages.slice(0, i).some(e => e.at >= r.ended));
+}
+// The cause to store on a run cancelled because the tracker stopped its ticket (a read, so the cancel is the engine's own act): a close is
+// `ended`; a Canceled the engine pushed itself is `ended` too; a Canceled a person made is `person`, with the action recorded as an
+// entry (key person:<run>) so the stop count can find it. Written once for a run.
+export function trackerCause(db, run, intent) {
+  if (intent !== 'cancelled' || ownEnd(db, run.ticket, intent, { at: Infinity })) return 'ended';
+  db.addEntry({ ticket: run.ticket, kind: 'person', key: `person:${run.id}`, body: { text: 'A person cancelled the ticket in the tracker, so its run was stopped.', run: run.id, source: 'tracker' } });
+  return 'person';
 }
 const MOVED = { closed: 'closed', cancelled: 'cancelled', held: 'parked' };
 // Why a question can change nothing any more: the run that asked it ended, and the ticket is done or a run of the same job that

@@ -316,6 +316,33 @@ test('base-guard: where only rebase merges are allowed, a pull request behind ma
   assert.equal(await wait(ctx), true);
 });
 
+// The run record of the fault of 2026-12-24: the step build/arm broke 4 times with "its head ... is not the commit the engine
+// pushed". The branch was brought up to date by a rebase and then by a merge of main on top of it: neither check alone knew that head.
+test('base-guard: a branch rebased onto main, then brought up to date by a merge of main, is the engine\'s and merges with no fault', async () => {
+  const { clone, commit, tip } = repos();
+  const engine = clone('engine'), other = clone('other'), host = clone('host');
+  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  commit(engine, 'b.txt', '2\n', 'the work');
+  git(engine, 'push', '-q', 'origin', 'of/T-1');
+  const moveMain = n => { git(other, 'pull', '-q', 'origin', 'main'); commit(other, `m${n}.txt`, `${n}\n`, `another merge ${n}`); git(other, 'push', '-q', 'origin', 'HEAD:main'); };
+  moveMain(1);
+  git(host, 'fetch', '-q', 'origin');
+  git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+  git(host, 'rebase', '-q', 'origin/main');
+  moveMain(2);
+  git(host, 'fetch', '-q', 'origin');
+  git(host, 'merge', '-q', '--no-edit', 'origin/main');
+  git(host, 'push', '-q', '-f', 'origin', 'of/T-1');
+  const head = tip('refs/heads/of/T-1');
+  const { g, calls } = adapter(engine, line => {
+    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] };
+    if (line.includes('check-runs')) return { check_runs: [] };
+    return null;
+  });
+  await g.merge(9, { method: 'squash' });
+  assert.ok(calls.find(c => c.includes('pr merge'))?.includes(`--match-head-commit ${head}`));
+});
+
 // A timed job pushes notes straight to the base. `directPaths` names where; the guard stays for every other path and for the step's own push.
 const direct = (cwd, files) => {
   const g = github({ repo: 'o/r', cwd, base: 'main', directPaths: ['notes'], guard: rateGuard(), run: async (cmd, args, o) => {

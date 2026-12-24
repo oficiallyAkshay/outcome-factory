@@ -11,7 +11,7 @@ const DAY = 86_400_000;
 // A fake hub: the newest required-check result on main is whatever `main` holds; it records the reruns.
 function hub(over = {}) {
   const h = { slug: 'o/r', requiredCheck: 'gate', main: null, reruns: [], tests: ['tests/a.test.mjs > adds'],
-    async mainRun(sha) { return this.main && (!sha || sha === this.main.sha) ? this.main : null; },
+    async mainRun() { return this.main; },
     async rerunMain(run) { this.reruns.push(run); },
     async runFailures() { return { tests: this.tests, log: 'line 1\nAssertionError: boom' }; },
     async lastPassed() { return 'p0'; },
@@ -91,7 +91,7 @@ test('flaky passes more than 7 days apart do not add up', async () => {
 
 test('a cancelled run, a pull request run and a stale run are no result', async () => {
   const { db, h, ctx } = rig();
-  h.main = null; // mainRun answers null for a cancelled run or a commit that is not the tip
+  h.main = null; // mainRun answers null when no commit has a finished run that is not cancelled
   await readMain(ctx, event('c1'));
   await readMain(ctx, { type: 'check.finished', payload: { repo: 'o/r', sha: 'c1', prs: [7] } });
   assert.deepEqual(h.reruns, []);
@@ -149,22 +149,30 @@ const head = ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', base
 const tail = [['rev-parse --verify refs/heads/b', 'abc\n']];
 
 test('the repair is the one pull request that merges while main is red', async () => {
-  const red = ['commits/main/check-runs', { check_runs: [{ id: 2, status: 'completed', conclusion: 'failure' }] }];
-  const f = fake([plenty, head, red, ...tail]);
+  const red = ['commits/tip/check-runs', { check_runs: [{ id: 2, status: 'completed', conclusion: 'failure' }] }], tipList = ['commits?sha=main', [{ sha: 'tip' }]];
+  const f = fake([plenty, head, tipList, red, ...tail]);
   const g = github({ repo: 'o/r', run: f.run, guard: rateGuard(), requiredCheck: 'gate' });
   assert.equal(await g.armMerge(3), MERGE_LATER, 'any other pull request waits');
   assert.equal(await g.armMerge(3, undefined, { repair: true }), 'armed', 'the repair arms');
   assert.ok(f.calls.some(c => c.includes('pr merge 3 --auto')));
 });
 
-test('mainRun reads the required check at the tip of main: a cancelled run and a commit that is not the tip are no result', async () => {
-  const runs = list => fake([plenty, ['check-runs', { check_runs: list }], ['commits/main', { sha: 'tip' }]]);
-  const mk = f => github({ repo: 'o/r', run: f.run, guard: rateGuard(), requiredCheck: 'gate', base: 'main' });
-  const bad = { id: 3, status: 'completed', conclusion: 'failure', details_url: 'https://example.invalid/o/r/actions/runs/55/job/9', html_url: 'https://example.invalid/o/r/actions/runs/55' };
-  assert.deepEqual(await mk(runs([bad])).mainRun('tip'), { sha: 'tip', base: 'main', conclusion: 'failure', run: '55', url: bad.html_url });
-  assert.equal(await mk(runs([bad])).mainRun('older'), null);
-  assert.equal(await mk(runs([{ ...bad, id: 4, conclusion: 'cancelled' }])).mainRun('tip'), null, 'only a cancelled run: no result');
-  assert.equal((await mk(runs([bad, { ...bad, id: 4, conclusion: 'cancelled' }])).mainRun('tip')).conclusion, 'failure', 'the cancelled run is skipped, the finished one before it counts');
+// The commits of a branch, newest first, and the check runs of each (one reply per commit).
+const history = (shas, runsBy) => fake([plenty, ['commits?sha=main', shas.map(sha => ({ sha }))], ...shas.map(sha => [`commits/${sha}/check-runs`, { check_runs: runsBy[sha] ?? [] }])]);
+const mkg = f => github({ repo: 'o/r', run: f.run, guard: rateGuard(), requiredCheck: 'gate', base: 'main' });
+const bad = { id: 3, name: 'gate', status: 'completed', conclusion: 'failure', details_url: 'https://example.invalid/o/r/actions/runs/55/job/9', html_url: 'https://example.invalid/o/r/actions/runs/55' };
+const good = { ...bad, id: 9, conclusion: 'success' };
+const waiting = { ...bad, id: 8, status: 'in_progress', conclusion: null };
+
+test('mainRun reads the newest finished result: newer commits that wait, run or were cancelled are passed over', async () => {
+  assert.deepEqual(await mkg(history(['tip'], { tip: [bad] })).mainRun(), { sha: 'tip', base: 'main', tip: 'tip', conclusion: 'failure', name: 'gate', run: '55', id: 3, url: bad.html_url });
+  assert.equal(await mkg(history(['tip'], { tip: [{ ...bad, id: 4, conclusion: 'cancelled' }] })).mainRun(), null, 'only a cancelled run: no result');
+  assert.equal((await mkg(history(['tip'], { tip: [bad, { ...bad, id: 4, conclusion: 'cancelled' }] })).mainRun()).conclusion, 'failure', 'the cancelled run is skipped, the finished one before it counts');
+  const r = await mkg(history(['n3', 'n2', 'old'], { n3: [waiting], n2: [{ ...bad, id: 4, conclusion: 'cancelled' }], old: [bad] })).mainRun();
+  assert.deepEqual([r.sha, r.tip, r.conclusion], ['old', 'n3', 'failure'], 'a failure that finished after newer commits arrived is the result');
+  const p = await mkg(history(['n2', 'n1', 'old'], { n2: [waiting], n1: [good], old: [bad] })).mainRun();
+  assert.deepEqual([p.sha, p.conclusion], ['n1', 'success'], 'a newer commit that passed decides over an older failure');
+  assert.equal(await mkg(history(['n1', 'n2'], { n1: [waiting] })).mainRun(), null, 'no finished result in the list: unknown');
 });
 
 // The required checks come from GitHub when no setting names one (OSS-4365).
@@ -173,9 +181,9 @@ const runOf = (id, conclusion, name) => [`check_name=${name}`, { check_runs: [{ 
 const noSetting = replies => { const f = fake([plenty, ...replies]); return { ...f, g: github({ repo: 'o/r', run: f.run, guard: rateGuard(), base: 'main' }) }; };
 
 test('a repository with a rule on GitHub and no setting gets the hold and the repair', async () => {
-  const f = noSetting([ruleOf('gate'), runOf(2, 'failure', 'gate'), ['commits/main', { sha: 'tip' }], head, ...tail]);
+  const f = noSetting([ruleOf('gate'), ['commits?sha=main', [{ sha: 'tip' }]], runOf(2, 'failure', 'gate'), head, ...tail]);
   assert.deepEqual(await f.g.requiredChecks(), ['gate']);
-  assert.equal((await f.g.mainRun('tip')).conclusion, 'failure', 'the repair reads main');
+  assert.equal((await f.g.mainRun()).conclusion, 'failure', 'the repair reads main');
   assert.equal(await f.g.armMerge(3), MERGE_LATER, 'the hold: a merge waits while main is red');
   assert.equal(await f.g.armMerge(3, undefined, { repair: true }), 'armed', 'the repair passes');
   assert.equal(f.calls.filter(c => c.includes('rules/branches/main')).length, 1, 'the answer is kept for a day');
@@ -195,13 +203,13 @@ test('classic branch protection names the checks when the rules name none, and t
 });
 
 test('a repository with two required checks is red when either fails and passes only when both passed', async () => {
-  const at = (ci, scan) => noSetting([ruleOf('ci', 'scan'), runOf(...ci, 'ci'), runOf(...scan, 'scan'), ['commits/main', { sha: 'tip' }]]).g.mainRun('tip');
+  const at = (ci, scan) => noSetting([ruleOf('ci', 'scan'), ['commits?sha=main', [{ sha: 'tip' }]], runOf(...ci, 'ci'), runOf(...scan, 'scan')]).g.mainRun();
   assert.equal((await at([2, 'success'], [3, 'failure'])).conclusion, 'failure', 'the second fails');
   assert.equal((await at([2, 'failure'], [3, 'success'])).conclusion, 'failure', 'the first fails');
   assert.equal((await at([2, 'success'], [3, 'success'])).conclusion, 'success');
-  const waiting = noSetting([ruleOf('ci', 'scan'), runOf(2, 'success', 'ci'), ['check_name=scan', { check_runs: [] }], ['commits/main', { sha: 'tip' }]]);
-  assert.equal(await waiting.g.mainRun('tip'), null, 'one has not finished: no result');
-  const red = noSetting([ruleOf('ci', 'scan'), runOf(2, 'success', 'ci'), runOf(3, 'failure', 'scan'), head, ...tail]);
+  const unfinished = noSetting([ruleOf('ci', 'scan'), ['commits?sha=main', [{ sha: 'tip' }]], runOf(2, 'success', 'ci'), ['check_name=scan', { check_runs: [] }]]);
+  assert.equal(await unfinished.g.mainRun(), null, 'one has not finished: no result');
+  const red = noSetting([ruleOf('ci', 'scan'), ['commits?sha=main', [{ sha: 'tip' }]], runOf(2, 'success', 'ci'), runOf(3, 'failure', 'scan'), head, ...tail]);
   await assert.rejects(red.g.merge(3), e => e.mainRed && /scan is red on main/.test(e.message), 'a merge is held by the second check');
 });
 
@@ -265,8 +273,8 @@ test('a look is throttled, and a hand-filed ticket with the repair role is the r
 });
 
 test('a green pull request of a hand-filed repair ticket merges while main is red, and one with no role does not', async () => {
-  const red = ['commits/main/check-runs', { check_runs: [{ id: 2, status: 'completed', conclusion: 'failure' }] }];
-  const f = fake([plenty, head, red, ...tail]);
+  const red = ['commits/tip/check-runs', { check_runs: [{ id: 2, status: 'completed', conclusion: 'failure' }] }], tipList = ['commits?sha=main', [{ sha: 'tip' }]];
+  const f = fake([plenty, head, tipList, red, ...tail]);
   const g = github({ repo: 'o/r', run: f.run, guard: rateGuard(), requiredCheck: 'gate' });
   const db = open(':memory:');
   db.upsertTicket({ id: 'H-1', source: 'test', job: 'build', intent: 'open', roles: [REPAIR_ROLE] });
@@ -311,4 +319,85 @@ test('the controller looks at main once at its first tick: a main red before the
   assert.equal(repairs(db).length, 1);
   await c.tick(); await c.settle();
   assert.equal(repairs(db).length, 1, 'one look at start, no polling');
+});
+
+// OSS-4734: main is judged by its newest finished result, though newer commits are still waiting.
+const withId = (r, id) => ({ ...r, id });
+const adapterHub = (g, reruns = []) => ({ ...g, rerunMain: async r => reruns.push(r), runFailures: async () => ({ tests: ['tests/a.test.mjs > adds'], log: 'boom' }), lastPassed: async () => 'p0', mergesSince: async () => [] });
+
+test('a gate run that fails after a newer commit arrived files the repair and takes the automatic merge off; the merge waits until a newer commit passes', async () => {
+  const { db, ctx, disarmed } = rig(), reruns = [];
+  const runs = { n1: [waiting], a: [bad] };
+  const f = history(['n1', 'a'], runs);
+  const g = mkg(f);
+  ctx.hub = adapterHub(g, reruns);
+  await readMain(ctx, event('a'));
+  assert.deepEqual(reruns, ['55'], 'a failed run is acted on although a newer commit is waiting');
+  assert.deepEqual(disarmed, ['o/r'], 'the automatic merge comes off');
+  await readMain(ctx, event('a', 2));
+  assert.equal(repairs(db).length, 0, 'the same result read again: no second rerun');
+  runs.a.push({ ...bad, id: 12 }); // the rerun failed too
+  await readMain(ctx, event('a', 2));
+  assert.equal(repairs(db).length, 1, 'filed');
+  // The hold: a commit newer than the failed one that waits, runs or was cancelled does not lift it.
+  const held = async newer => { const x = fake([plenty, head, ['commits?sha=main', [{ sha: 'n1' }, { sha: 'a' }]], ['commits/n1/check-runs', { check_runs: newer }], ['commits/a/check-runs', { check_runs: [bad] }], ...tail]); return mkg(x).armMerge(3); };
+  assert.equal(await held([waiting]), MERGE_LATER, 'waiting');
+  assert.equal(await held([{ ...waiting, status: 'queued' }]), MERGE_LATER, 'queued');
+  assert.equal(await held([{ ...bad, id: 20, conclusion: 'cancelled' }]), MERGE_LATER, 'cancelled');
+  assert.equal(await held([good]), 'armed', 'a newer commit passed');
+});
+
+test('a passing rerun of the failed commit ends the hold and closes the repair ticket; a passing rerun of an older commit leaves main red', async () => {
+  const { db, h, ctx } = rig();
+  h.main = withId(result('b', 'failure', 5), 5); await readMain(ctx, event('b')); await readMain(ctx, event('b', 2));
+  assert.equal(repairs(db).length, 0, 'still the first failure: the rerun is waiting');
+  h.main = withId(result('b', 'failure', 6), 6); await readMain(ctx, event('b', 2));
+  const [t] = repairs(db);
+  assert.equal(JSON.parse(db.kv('mainred:o/r')).red, true);
+  h.main = withId(result('b', 'failure', 6), 6); // a rerun of an older commit passes: main still fails on b
+  await readMain(ctx, event('a'));
+  assert.equal(JSON.parse(db.kv('mainred:o/r')).red, true, 'main stays red');
+  assert.notEqual(db.ticket(t.id).intent, 'cancelled');
+  db.startRun({ id: `${t.id}#1`, ticket: t.id, job: 'build' }); // a build started, no pull request yet
+  h.main = withId(result('b', 'success', 7), 7); await readMain(ctx, event('b', 3));
+  assert.equal(JSON.parse(db.kv('mainred:o/r')).red, false);
+  assert.equal(db.ticket(t.id).intent, 'cancelled', 'closed although a build had started');
+  assert.match(JSON.stringify(db.entries(t.id, 'finding')), /did not repeat on a rerun/);
+});
+
+test('a repair whose build has an open pull request stays open when a rerun of the failed commit passes', async () => {
+  const { db, h, ctx } = rig();
+  h.openPrs = async () => [{ number: 9 }];
+  h.main = withId(result('b', 'failure', 5), 5); await readMain(ctx, event('b'));
+  h.main = withId(result('b', 'failure', 6), 6); await readMain(ctx, event('b', 2));
+  const [t] = repairs(db);
+  db.startRun({ id: `${t.id}#1`, ticket: t.id, job: 'build' }); db.setPr(`${t.id}#1`, 9);
+  h.main = withId(result('b', 'success', 7), 7); await readMain(ctx, event('b', 3));
+  assert.notEqual(db.ticket(t.id).intent, 'cancelled', 'its pull request merges as any other');
+});
+
+test('a cancelled rerun is no answer, and a failure on a newer commit after it files one repair ticket', async () => {
+  const { db, h, ctx } = rig();
+  h.main = withId(result('a', 'failure', 1), 1); await readMain(ctx, event('a'));
+  assert.deepEqual(h.reruns, [1]);
+  await readMain(ctx, event('a', 2)); // the rerun ended cancelled: the newest finished result is still the first failure
+  assert.equal(repairs(db).length, 0);
+  assert.deepEqual(h.reruns, [1]);
+  h.main = withId(result('b', 'failure', 2), 2); await readMain(ctx, event('b'));
+  assert.equal(repairs(db).length, 1, 'the failure on the newer commit is the second failure');
+  assert.deepEqual(h.reruns, [1], 'no other rerun');
+  await readMain(ctx, event('b'));
+  assert.equal(repairs(db).length, 1, 'the same event twice: one ticket');
+});
+
+test('a failed run older than the latest passing commit holds nothing and files nothing, on its event and at a fresh start', async () => {
+  const { db, h, ctx, disarmed } = rig();
+  h.main = withId(result('n1', 'success', 9), 9);
+  await readMain(ctx, event('a')); // a late event of the older failed commit
+  assert.equal(db.kv('mainred:o/r'), null);
+  assert.deepEqual([h.reruns, disarmed, repairs(db).length], [[], [], 0]);
+  const g = mkg(history(['n1', 'a'], { n1: [good], a: [bad] })), reruns = [];
+  const real = adapterHub(g, reruns);
+  assert.equal(await lookMain({ ...ctx, hub: real, first: true }), null);
+  assert.deepEqual([reruns, disarmed, repairs(db).length], [[], [], 0]);
 });

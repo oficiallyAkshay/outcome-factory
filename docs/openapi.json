@@ -2379,6 +2379,7 @@
                         ]
                       },
                       "evidence": {},
+                      "page": { "type": "object", "description": "A page to judge: its title, entry file, file count and bytes, and `files` (path to blob hash) of every local file it uses. See GET /api/questions/{ticket}/{round}/page." },
                       "attachments": {
                         "type": "array",
                         "items": {
@@ -2471,6 +2472,16 @@
         "responses": {
           "200": { "description": "The file's bytes with its content type. The bytes never change, so it may be cached.", "content": { "*/*": { "schema": { "type": "string", "format": "binary" } } } },
           "404": { "description": "No such blob.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/questions/{ticket}/{round}/page": {
+      "get": {
+        "summary": "The address a question's page opens at, on the engine machine only. It is another origin than the engine's, so the page's script cannot reach the token or the API.",
+        "parameters": [{ "name": "ticket", "in": "path", "required": true, "schema": { "type": "string" } }, { "name": "round", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "responses": {
+          "200": { "description": "The page: title, entry file, file count, bytes and the url. The url holds no secret; it answers only a request from the engine machine, with byte ranges for videos.", "content": { "application/json": { "schema": { "type": "object", "properties": { "title": { "type": "string" }, "entry": { "type": "string" }, "files": { "type": "integer" }, "bytes": { "type": "integer" }, "url": { "type": "string" } } } } } },
+          "404": { "description": "The question has no page.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
@@ -2574,7 +2585,8 @@
     },
     "/api/runs/{id}/cancel": {
       "post": {
-        "summary": "Cancel a run. A running job is stopped and the run ends 'cancelled'; a waiting or interrupted run ends now. A repeat on a cancelling or cancelled run answers 200 with its state.",
+        "summary": "Cancel a run. A running job is stopped and the run ends 'cancelled'; a waiting or interrupted run ends now. With a body cause the run ends withdrawn under that cause and its ticket is ready again, with no stop. With none, a person's cancel stores the cause 'person' and its action as an entry. A repeat on a cancelling or cancelled run answers 200 with its state and keeps the first cause.",
+        "requestBody": { "required": false, "content": { "application/json": { "schema": { "type": "object", "properties": { "cause": { "type": "string", "enum": ["pause", "restart", "order", "heat"], "description": "Why the run is cancelled. A caller that is a build session must give one." } } } } } },
         "parameters": [
           {
             "name": "id",
@@ -2601,6 +2613,10 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "The cause is not pause, restart, order or heat, or a build session gave none.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           },
           "401": {
             "description": "Missing or wrong token.",
@@ -3570,7 +3586,8 @@
             "repos": { "type": "array", "items": { "type": "string" } },
             "key": { "type": "string", "enum": ["repo", "team"] },
             "streams": { "type": "array", "items": { "type": "object", "required": ["id", "values"], "properties": { "id": { "type": "string" }, "values": { "type": "array", "items": { "type": "string" } } } } },
-            "machines": { "type": "array", "items": { "type": "string" }, "description": "The machines the engine reads a proof source on (filing.machines); a file or command read on another machine is refused. Empty: every named machine." }
+            "machines": { "type": "array", "items": { "type": "string" }, "description": "The machines the engine reads a proof source on (filing.machines); a file or command read on another machine is refused. Empty: every named machine." },
+            "open": { "type": "array", "items": { "type": "object", "required": ["id", "stream"], "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "stream": { "type": "string" } } }, "description": "Each open outcome and its work stream: the draft check asks a fate for each one in the draft's work streams." }
           } } } } },
           "401": { "description": "No token or a wrong one.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "502": { "description": "The tracker did not answer.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
