@@ -155,3 +155,20 @@ test('--cold counts a saved entry whose next start was not resumed whole, and th
   assert.match(table, /resumed by handover: 1/);
   assert.match(table, /not resumed: 2/);
 });
+
+test('--cold --list names each cold start, whether its entry predates the fix, and what is missing', async () => {
+  const { coldRows, coldList, FIX_MERGED_AT } = await import('../src/stops-cold.mjs');
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 's', job: 'review', intent: 'open', title: 'Goal', body: 'x' });
+  db.addEntry({ ticket: 'T-1', kind: 'saved', key: 'saved:R-1:1', body: { run: 'R-1', cause: 'heat', head: null, files: [], leftOut: [], kept: null, commits: [], machine: 'm', whole: true } });
+  db.addEntry({ ticket: 'T-1', kind: 'saved', key: 'saved:R-2:1', body: { run: 'R-2', cause: 'heat', head: null, files: [], leftOut: [], kept: null, commits: [], machine: 'm', whole: true } });
+  db.addEntry({ ticket: 'T-1', kind: 'resumed', key: 'resumed:R-4:1', body: { run: 'R-4', saved: 'saved:R-2:1', start: null, handover: 'no parts', how: 'handover', holds: true } });
+  db.raw.prepare('INSERT INTO runs (id, ticket, job, state, started) VALUES (?,?,?,?,?)').run('R-3', 'T-1', 'review', 'running', db.now() + 1000);
+  db.raw.prepare('INSERT INTO steps (id, run, state, at) VALUES (?, ?, ?, ?)').run('S-3', 'R-3', 'done', db.now());
+  const rows = coldList(db, 24);
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map(r => r.missing).sort(), ['handover part missing', 'no resumed record']);
+  assert.ok(rows.every(r => r.ticket === 'T-1' && r.predatesFix === (r.at < FIX_MERGED_AT)));
+  assert.equal(coldRows(db, 24).length, 2);
+  assert.match(coldRows(db, 24)[0], /^T-1  \d{4}-.*(before|after) the fix  /);
+});

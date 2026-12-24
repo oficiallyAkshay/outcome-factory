@@ -25,6 +25,24 @@ export function savedStarts(db, hours = 24) {
   });
 }
 
+// When the whole-handover fix (pull request 1065) was merged: a saved entry written before it may start cold for that reason alone.
+export const FIX_MERGED_AT = Date.parse('2026-12-24T18:16:53Z');
+
+// What a cold start lacks, from the `resumed` entries that name the saved entry.
+function missing(db, s) {
+  const mine = db.entries(s.ticket, 'resumed').filter(r => r.body.saved === s.key);
+  if (!mine.length) return 'no resumed record';
+  if (mine.some(r => r.body.holds !== true || !handoverWhole(r.body.handover))) return 'handover part missing';
+  return 'session dropped with no reason';
+}
+
+// One row for each cold start of the window: ticket, saved time, whether the entry predates the fix, what is missing.
+export function coldList(db, hours = 24) {
+  return savedStarts(db, hours).filter(s => s.how === 'cold').map(s => ({ ticket: s.ticket, key: s.key, at: s.at, predatesFix: s.at < FIX_MERGED_AT, missing: missing(db, s) }));
+}
+
+export const coldRows = (db, hours = 24) => coldList(db, hours).map(r => `${r.ticket}  ${new Date(r.at).toISOString()}  ${r.predatesFix ? 'before the fix' : 'after the fix'}  ${r.missing}`);
+
 export const coldCount = (db, hours = 24) => savedStarts(db, hours).filter(s => s.how === 'cold').length + (selfTestResumed(db) ? 0 : 1);
 
 // The table: stops by cause with the build hours and tokens of the stopped runs, and how many were resumed by session, by handover or not at all.

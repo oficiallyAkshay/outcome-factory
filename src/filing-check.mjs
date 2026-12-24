@@ -223,7 +223,10 @@ export function looseFaults(t) {
 // gives a filing plan or has a filing receipt (src/end-checks.mjs filingOwed); a done result that only says the tickets come later
 // leaves the goal's lines with no ticket (live, 2026-12-24: a goal waited with two lines no ticket served).
 const OWES_FILING = /\bfil(?:e|es|ed|ing)\b[^.\n]{0,80}\btickets?\b/i;
-export const owesFiling = ticket => doneWhenDetail(ticket?.body).some(l => OWES_FILING.test(`${l.text} ${l.detail ?? ''}`));
+// A line that says no ticket is filed, or that has no ruling, yes or approval in it, owes nothing (an alarm-fix ticket says "files no other ticket").
+const NOT_OWED = /\b(?:files?|filing|filed)\s+(?:no|nothing|not)\b|\bnever\s+files?\b/i;
+const AFTER_RULING = /\b(?:ruling|rules?|ruled|yes|approv\w*|answer\w*|decision|decides?|picks?)\b/i;
+export const owesFiling = ticket => doneWhenDetail(ticket?.body).some(l => { const t = `${l.text} ${l.detail ?? ''}`; return OWES_FILING.test(t) && !NOT_OWED.test(t) && AFTER_RULING.test(t); });
 
 // A line whose text says no ticket builds it is left out of the unserved list.
 const NO_TICKET = /\bno tickets? (?:builds?|serves?|is filed)\b/i;

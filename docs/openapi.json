@@ -2429,6 +2429,7 @@
                       },
                       "evidence": {},
                       "page": { "type": "object", "description": "A page to judge: its title, entry file, file count and bytes, and `files` (path to blob hash) of every local file it uses. See GET /api/questions/{ticket}/{round}/page." },
+                      "preview": { "type": "object", "description": "A site to judge at a commit: the engine starts it from the repository's preview setting. See POST /api/questions/{ticket}/{round}/preview.", "properties": { "commit": { "type": "string" } } },
                       "attachments": {
                         "type": "array",
                         "items": {

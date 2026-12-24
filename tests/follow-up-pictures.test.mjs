@@ -72,9 +72,29 @@ test('words on the follow-up carry the pictures on, and a newer picture of the s
   ask(db, 'T', follow({ choices: [{ label: 'B: Add', description: 'The label is 16 points.', image: pic('new') }, { label: 'C', description: 'A new look.', image: pic('C') }], suggestion: 'C' }));
   answer(db, 'T', { round: 2, text: 'and the frame?' });
   ask(db, 'T', follow({ text: 'The frame is grey. Keep it?' }));
+  const E = c => `Earlier round: ${c}`;
   assert.deepEqual(carried(db), { round: 2, asked: 'The label is 12 points. Make it 16 or 18?', said: 'and the frame?', pictures: [
-    SHOWN[0], { caption: 'B: Add', description: 'The label is 16 points.', image: pic('new') }, SHOWN[2], { caption: 'C', description: 'A new look.', image: pic('C') },
+    { ...SHOWN[0], caption: E('A') }, { ...SHOWN[1], caption: E('B: Add') }, { ...SHOWN[2], caption: E('B: Held') },
+    { caption: 'B: Add', description: 'The label is 16 points.', image: pic('new') }, { caption: 'C', description: 'A new look.', image: pic('C') },
   ] });
+});
+
+test('a follow-up with a picture on each choice shows its own first; an earlier picture only comes after, with an earlier-round caption', () => {
+  const db = world();
+  pictured(db);
+  answer(db, 'T', { round: 1, text: WORDS });
+  ask(db, 'T', follow({ choices: [{ label: 'C', description: 'A new look.', image: pic('C') }, { label: 'D', description: 'Another look.', image: pic('D') }, { label: 'E', description: 'A third look.', image: pic('E') }], suggestion: 'C' }));
+  const q = db.openQuestion('T').body;
+  assert.ok(q.choices.every(c => c.image));
+  assert.ok(q.follows.pictures.length > 0 && q.follows.pictures.every(p => p.caption.startsWith('Earlier round: ')), JSON.stringify(q.follows.pictures));
+});
+
+test('an answer the engine wrote is not carried as the owner\'s last words', () => {
+  const db = world();
+  pictured(db);
+  answer(db, 'T', { round: 1, choice: 'A', text: WORDS, note: 'decided by the engine' });
+  ask(db, 'T', follow());
+  assert.equal(carried(db), undefined);
 });
 
 test('the carried pictures hold after an engine restart', () => {
@@ -141,4 +161,18 @@ test('the agent\'s follow-up carries the pictures when his words send the run ba
   await go();
   assert.equal(db.openQuestion('T').round, shown.round);
   assert.deepEqual(db.openQuestion('T').body.follows, want);
+});
+
+test('a brand pick of three choices with no picture goes back to the run and is not posted', async () => {
+  const db = world();
+  const q = { text: 'Which look should the frames take?', class: 'brand', suggestion: 'A', evidence: ['e'], quoted: true,
+    choices: ['A', 'B', 'C'].map(label => ({ label, description: `Frames drawn as look ${label}.` })) };
+  const agent = { dir: async () => mkdtempSync(join(tmpdir(), 'of-follow-')), run: async () => { runs++; throw Object.assign(new Error('blocked'), { blocked: true, question: runs === 1 ? q : { ...q, choices: q.choices.map(c => ({ ...c, image: pic(c.label) })) } }); } };
+  let runs = 0;
+  db.startRun({ id: 'T#1', ticket: 'T', job: 'build' });
+  await runJob(db, { run: 'T#1', runbook: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] }, ticket: db.ticket('T'), adapters: { agent, tracker: local({ db }) }, code: {} });
+  assert.equal(runs, 2);
+  assert.ok(db.openQuestion('T').body.choices.every(c => c.image), 'only the pictured question is posted');
+  const sent = db.entries('T', 'instruction').find(x => x.key?.startsWith('ask-pictures:'));
+  assert.match(sent.body.text, /3 choices to pick a look from have no picture of their own: A; B; C/);
 });
