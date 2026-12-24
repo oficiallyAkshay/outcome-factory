@@ -643,7 +643,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         if (cutAt && !said) {
           const prev = newestResumed(db, ticket.id, runId);
           const fresh = !!handover && prev?.body.handover === handover; // the entry resumeStart just wrote for this start
-          const text = handover ?? handoverText({ saved: { cause: 'the step was cut off', at: db.now() }, changed: { instructions }, last: db.kv?.(`lastmsg:${runId}`) ?? null });
+          const text = handover ?? handoverText({ saved: { cause: 'the step was cut off', at: db.now() }, changed: { instructions, ticket, ticketChanged: !!(ticket.updated && ticket.updated > (db.entries(ticket.id, 'session').find(e => e.body.sessionId === cutAt.sessionId)?.at ?? Infinity)) }, last: db.kv?.(`lastmsg:${runId}`) ?? null });
           let how = 'handover', why = away ? 'the step runs on another machine' : !spec.resume ? 'the agent preset has no resume flag' : null;
           const write = () => {
             const patch = { how, session: cutAt.sessionId, ...(why && { why }) };
