@@ -1,0 +1,1 @@
+A look-again wait now accepts the thing it watches as a list of one or as JSON text, and under the key watch, so a correct answer in a slightly different shape no longer fails the step as one that names no thing.

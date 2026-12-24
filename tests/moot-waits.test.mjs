@@ -135,6 +135,12 @@ test('a look-again names a typed thing: none is sent back once, a thing that end
   assert.match((await lookThing(w.db, { type: 'question', ticket: 'B-1', round: 1, repo: 'app' }, {})).fault, /watches a ticket, pull-request, release or process/);
   assert.match((await lookThing(w.db, { type: 'process', machine: 'm' }, {})).fault, /process id/);
   assert.match((await lookThing(w.db, { type: 'ticket', id: 'W-1' }, { ticket: { id: 'W-1' } })).fault, /itself/);
+  // The same thing in a list of one, or as JSON text, is still the thing; a list of two or plain words are not.
+  const one = { type: 'ticket', id: 'W-1' }, other = { ticket: { id: 'W-2' } };
+  assert.match((await lookThing(w.db, [one], { ticket: { id: 'W-1' } })).fault, /itself/);
+  assert.match((await lookThing(w.db, JSON.stringify(one), { ticket: { id: 'W-1' } })).fault, /itself/);
+  assert.match((await lookThing(w.db, [one, one], other)).fault, /names no thing/);
+  assert.match((await lookThing(w.db, 'the build', other)).fault, /names no thing/);
   const child = spawn('sleep', ['30'], { stdio: 'ignore' });
   await new Promise(ok => setTimeout(ok, 50));
   child.kill('SIGKILL');
