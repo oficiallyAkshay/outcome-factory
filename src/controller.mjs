@@ -33,6 +33,7 @@ import { answerBuildFindings } from './build-findings.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, ask, settleUnneeded, trackerCause } from './questions.mjs';
+import { parkInTracker } from './status-write.mjs';
 import { askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { fileFix } from './diagnose.mjs';
 import { recordFail, clearStuckAlarms } from './step-fails.mjs';
@@ -188,7 +189,12 @@ export function createController(db, cfg) {
       if (stage === 'ready' && before === 'stopped') db.reopen(p.id, ev.source);
       if (stays && db.children(p.id).some(c => c.kind !== 'gate' && c.job === parentJob)) return mendHung(db, adapters.tracker, p.id, parentJob).then(() => null);
     }
-    if (ev.type === 'cancel') { try { cancelRun(db, p.run, { cause: p.cause ?? null, person: p.person === true }); } catch (e) { if (!e.apiError) throw e; } }
+    if (ev.type === 'cancel') {
+      try { cancelRun(db, p.run, { cause: p.cause ?? null, person: p.person === true }); } catch (e) { if (!e.apiError) throw e; }
+      // A cancel with no engine cause parks the ticket: one comment, and Backlog in the tracker (a failed write is tried again with the event).
+      const run = db.run(p.run);
+      if (run && !p.cause) return parkInTracker({ db, tracker: adapters.tracker, run }).then(() => null);
+    }
     if (ev.type === 'report') { const r = wantReport(db, ev.ticket, { preview: p?.preview === true }); if (r.error) throw new Error(r.error); }
     if (ev.type === 'restart') { // a tracker ticket's reopen is a status the push writes
       if (db.ticket(ev.ticket)?.stage === 'done' && p?.note) {
@@ -655,7 +661,9 @@ export function createController(db, cfg) {
           stop = { reason: 'order', on: db.openRuns().filter(x => x.id !== r.id && x.lane === r.lane && !SIDE_JOBS.has(x.job)).map(x => x.id), slots: lane?.slots ?? 0, rank: t.rank ?? 0, priority: t.priority ?? 0 };
         }
       }
-      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? { by: trackerCause(db, r, t.intent) } : { reason: 'withdrawn', by, stop })) continue;
+      const said = byTracker ? trackerCause(db, r, t.intent) : null;
+      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? { by: said } : { reason: 'withdrawn', by, stop })) continue;
+      movedNote(r, said);
       noteWithdrawn(t.id);
       log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : by === 'sign' ? 'a stop sign holds it; its commits are kept' : hold?.code === 'blocked' ? hold.text : hold ? `held (${by})` : 'the order changed: it waits for its turn'}`);
     }
@@ -742,6 +750,14 @@ export function createController(db, cfg) {
     }
   }
 
+  // A person's move to Canceled in the tracker that ends a live run says so, once for the run; a move with no live run says nothing.
+  function movedNote(run, cause) {
+    if (cause !== 'person' || !adapters.tracker?.comment) return;
+    const step = db.runSteps(run.id).at(-1)?.id ?? 'none';
+    Promise.resolve(adapters.tracker.comment(run.ticket, `Stopped: this ticket was moved to Canceled in the tracker. The run ended at step ${step}. Its branch is kept.`, `moved-canceled:${run.id}`))
+      .catch(e => log(`${run.ticket} stop note not posted: ${e.message ?? e}`));
+  }
+
   function endCancels() {
     for (const r of db.runsIn('cancelling')) {
       const h = live.get(r.id);
@@ -814,7 +830,10 @@ export function createController(db, cfg) {
     // run is not: it writes the stopped outcome's short report, and waits only to write it again.
     for (const r of db.runsIn('waiting')) {
       const t = db.ticket(r.ticket);
-      if (t?.intent !== 'cancelled' || r.job === REPORT_JOB || !db.moveRun(r.id, ['waiting'], 'cancelled', { by: trackerCause(db, r, t.intent) })) continue;
+      if (t?.intent !== 'cancelled' || r.job === REPORT_JOB) continue;
+      const said = trackerCause(db, r, t.intent);
+      if (!db.moveRun(r.id, ['waiting'], 'cancelled', { by: said })) continue;
+      movedNote(r, said);
       log(`${r.ticket} waiting run ${r.id} cancelled: the tracker stopped the ticket`);
     }
     endCancels();
