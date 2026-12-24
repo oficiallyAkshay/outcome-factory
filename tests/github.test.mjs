@@ -1181,3 +1181,16 @@ test('a required aggregate with no entry while the other checks of the head stil
   assert.deepEqual(none.missing, ['gate']);
   assert.deepEqual(none.pending, []);
 });
+
+// A head with no workflow run at all has nothing to wake its checks: the pull request is closed and opened again, once the host
+// holds no run for the head; a head with a run is left alone.
+test('startChecks closes and reopens a pull request whose head has no workflow run, and leaves one with a run', async () => {
+  const view = [['pr view', { state: 'OPEN', headRefOid: 'abc' }]];
+  const none = gh([...view, ['actions/runs?head_sha=abc', { workflow_runs: [] }]]);
+  assert.equal(await none.g.startChecks(3), true);
+  const at = c => none.calls.findIndex(x => x.startsWith(c));
+  assert.ok(at('gh pr close 3') > -1 && at('gh pr reopen 3') > at('gh pr close 3'));
+  const some = gh([...view, ['actions/runs?head_sha=abc', { workflow_runs: [{ id: 1, name: 'ci', path: '.github/workflows/ci.yml' }] }]]);
+  assert.equal(await some.g.startChecks(3), false);
+  assert.ok(!some.calls.some(c => c.startsWith('gh pr close')));
+});

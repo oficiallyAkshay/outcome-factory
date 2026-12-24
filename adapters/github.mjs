@@ -978,6 +978,17 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       }
       return text;
     },
+    // A head no workflow ever started a run for (the push event was lost): closing and reopening the pull request sends the
+    // pull_request event again. Done only when the host holds no run at all for the head; true when it was done.
+    async startChecks(number) {
+      const p = await prView(number, 'headRefOid,state');
+      if (!p?.headRefOid || String(p.state).toUpperCase() !== 'OPEN') return false;
+      const runs = await runsOf(p.headRefOid);
+      if (!runs || runs.size) return false;
+      await put('pr.close', `restart:${number}:${p.headRefOid}`, () => gh('pr', 'close', String(number)));
+      await put('pr.reopen', `reopen:${number}:${p.headRefOid}`, () => gh('pr', 'reopen', String(number)));
+      return true;
+    },
     async rerunFailed(number) {
       const rollup = await rollupOf(number);
       const { failing } = summarizeChecks(rollup);
