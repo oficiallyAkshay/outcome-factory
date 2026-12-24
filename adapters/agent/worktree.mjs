@@ -2,8 +2,9 @@
 // branch, so it updates the same pull request instead of opening a second one. Close keeps the branch, which holds the
 // work while its pull request is open.
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { saveWork, dropKept } from './save-work.mjs';
 import { homedir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { exec } from '../exec.mjs';
 import { isShortFault } from '../../src/error-kind.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
@@ -22,7 +23,7 @@ export function branchFor(ticket, prefix = 'of/') {
 // or a hung volume never holds a run slot for the exec default.
 // linear: async () => true where the repository allows only rebase merges: a branch that carries on takes in fresh main by a rebase,
 // never a merge commit GitHub would refuse to rebase-merge.
-export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', run: runRaw = exec, policy = DEFAULT_POLICY, linear = async () => false, ownRootBranches }) {
+export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', run: runRaw = exec, policy = DEFAULT_POLICY, linear = async () => false, ownRootBranches, words, copy }) {
   const run = (cmd, args, o) => runRaw(cmd, args, { timeout: policy.pushTimeout, ...o });
   const root = resolve(dir ?? join(repo, '.worktrees'));
   const name = id => String(id).replace(/[^\w.-]+/g, '-');
@@ -74,21 +75,21 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     await run('git', ['-C', path, 'config', '--worktree', 'core.excludesFile', own]);
   }
 
-  // An unfinished run keeps its uncommitted edits as a WIP commit on the ticket branch. A failure must not lose the
-  // only copy of the work: the worktree stays and this throws a short fault, so the step or the sweep retries.
-  async function commitWip(path) {
+  // A run that ends short of done is saved whole (./save-work.mjs): its edits as a WIP commit on the ticket branch, everything the commit
+  // may not hold (.proof, .report, ignored files, files the screen stops) in the folder kept for the ticket, each file read back. A save
+  // that is not whole keeps the worktree: this throws a short fault, so the step or the sweep tries again. Returns the save's result.
+  const keptFor = (id, ticket) => join(dirname(root), 'kept', name(ticket ?? ticketOf(id)), name(id));
+  async function commitWip(path, id, ticket) {
     await dropIndexLock(path, 60_000);
     const who = [`user.name=${BOARD_NAME}`, `user.email=${BOARD_EMAIL}`, 'commit.gpgsign=false'];
     const wip = (...a) => run('git', ['-C', path, ...who.flatMap(c => ['-c', c]), ...a]);
+    let made;
     try {
-      // A run's own folders (.proof, .report) are never committed: it lives with his question, not in the repository.
-      // (Staged and then unstaged: an exclude pathspec fails where the repository ignores the folder itself.)
-      if (!String(await wip('status', '--porcelain')).trim()) return;
-      await wip('add', '-A');
-      await wip('reset', '-q', '--', ...RUN_FOLDERS);
-      if (!String(await wip('diff', '--cached', '--name-only')).trim()) return;
-      await wip('commit', '-q', '--no-verify', '-m', 'WIP: work of a run that ended before it finished');
+      let started = 0; try { started = statSync(join(path, '.git')).mtimeMs; } catch {}
+      made = await saveWork({ path, git: wip, words, copy, started, kept: keptFor(id ?? basename(path), ticket) });
     } catch (e) { throw Object.assign(new Error(`the worktree ${path} was kept: its edits could not be saved (${e?.message ?? e})`), { kind: 'transient' }); }
+    if (!made.whole) throw Object.assign(new Error(`the worktree ${path} was kept: ${made.files.filter(f => f.where === 'failed').map(f => f.path).join(', ')} could not be saved`), { kind: 'transient', saved: made });
+    return made;
   }
 
   async function release(b, keep) {
@@ -97,7 +98,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     for (const lines of blocks.slice(1)) {
       const path = lines.find(l => l.startsWith('worktree '))?.slice(9);
       if (path && path !== keep && lines.includes(`branch refs/heads/${b}`)) {
-        await commitWip(path);
+        await commitWip(path, basename(path));
         await git('worktree', 'remove', '--force', '--force', path);
       }
     }
@@ -113,7 +114,8 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     },
     head: async id => String(await run('git', ['-C', join(root, name(id)), 'rev-parse', 'HEAD'])).trim(),
     // The run's uncommitted edits become one commit on its branch (a run that moves to another machine takes only commits).
-    async save(id) { const path = join(root, name(id)); if (existsSync(path)) await commitWip(path); },
+    async save(id, ticket) { const path = join(root, name(id)); return existsSync(path) ? commitWip(path, id, ticket) : null; },
+    dropKept(ticket) { dropKept(join(dirname(root), 'kept', name(ticket))); },
     async open(id, ticket, note) {
       const path = join(root, name(id));
       const b = branch(id, ticket);
@@ -157,16 +159,17 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     // remote holds its tip; otherwise (failed, cancelled, paused) it stays for the open pull request and the retry.
     async close(id, { done = false, ticket } = {}) {
       const path = join(root, name(id));
-      let b = null;
+      let b = null, saved = null;
       if (existsSync(path)) {
         b = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim() || null;
-        if (!done && b) await commitWip(path);
+        if (!done && b) saved = await commitWip(path, id, ticket);
         await git('worktree', 'remove', '--force', '--force', path).catch(() => rmSync(path, { recursive: true, force: true }));
         await git('worktree', 'prune');
       }
       b ??= branch(id, ticket);
       if (done && await has(b) && await ok(git('merge-base', '--is-ancestor', `refs/heads/${b}`, `refs/remotes/${remote}/${b}`)))
         await ok(git('branch', '-D', b)); // git refuses a branch another worktree holds
+      return saved;
     },
   };
 }

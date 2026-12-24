@@ -1,4 +1,4 @@
-// A job that dies before any step writes is not resumed forever: it waits longer each time, then the run asks the owner.
+// A job that dies before any step writes is not resumed forever: it waits longer each time, then the run is held and asks nothing.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -9,7 +9,7 @@ import { createController } from '../src/controller.mjs';
 import { DEFAULT_POLICY } from '../src/policy.mjs';
 const START_FAILS = DEFAULT_POLICY.startFails;
 
-test('a job that dies at start asks the owner after a bounded number of tries', async () => {
+test('a job that dies at start is held after a bounded number of tries, with an alarm and no question', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-startfail-'));
   const db = open(join(dir, 'engine.db'));
   db.upsertTicket({ id: 'T-1', source: 'test', title: 't', job: 'build', intent: 'open' });
@@ -25,11 +25,11 @@ test('a job that dies at start asks the owner after a bounded number of tries', 
     db.raw.prepare(`UPDATE runs SET claim_until=0 WHERE state='running'`).run();
     if (db.runsIn('waiting').length) break;
   }
-  assert.equal(db.runsIn('failed').length, 0, 'only his Drop it fails the run');
+  assert.equal(db.runsIn('failed').length, 0, 'a held run is not failed');
   assert.equal(db.runsIn('waiting').length, 1);
   assert.ok(starts <= START_FAILS, `spawned ${starts} times`);
-  assert.match(db.openQuestion('T-1')?.body.text ?? '', /keeps failing: what next\?$/);
-  assert.match((db.openQuestion('T-1')?.body.evidence ?? []).join('\n'), /died \d+ times before any step/);
+  assert.equal(db.openQuestion('T-1'), null, 'no question');
+  assert.match(db.alarms().find(a => a.key.startsWith('engine:stuck:T-1:'))?.text ?? '', /died \d+ times before any step/);
 });
 
 test('a job that keeps dying at start files one engine fix under its outcome after its tries, and asks nothing', async () => {
