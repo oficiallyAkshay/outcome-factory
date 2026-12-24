@@ -177,11 +177,11 @@ test('no question opens without its words, so the owner never sees a blank box',
   const db = open(':memory:');
   db.upsertTicket(ticket('T-1'));
   for (const text of [undefined, '', '   ', '\n'])
-    assert.throws(() => ask(db, 'T-1', { class: 'other', suggestion: 'a', evidence: 'e', text, choices: ['Yes'] }), /invalid question/);
+    assert.throws(() => ask(db, 'T-1', { need: { kind: 'ticket' }, class: 'other', suggestion: 'a', evidence: 'e', text, choices: ['Yes'] }), /invalid question/);
   assert.equal(db.entries('T-1', 'question').length, 0);
   assert.equal(db.refreshStage('T-1'), 'ready');
   // A question with words and no choices is a free-text question: it carries its words.
-  assert.equal(ask(db, 'T-1', { class: 'other', suggestion: 'a', evidence: 'e', text: 'What should the title say?' }), 1);
+  assert.equal(ask(db, 'T-1', { need: { kind: 'ticket' }, class: 'other', suggestion: 'a', evidence: 'e', text: 'What should the title say?' }), 1);
 });
 
 test('a stage stored under an older rule is derived again when the engine starts', () => {

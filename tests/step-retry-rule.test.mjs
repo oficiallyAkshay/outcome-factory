@@ -7,7 +7,7 @@ import { executeRun, bundleOf } from '../src/runner.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { unstick } from '../src/unstick.mjs';
 import { layoutOf } from '../src/lanes.mjs';
-import { settleClosedAsks } from '../src/questions.mjs';
+import { settleUnneeded } from '../src/questions.mjs';
 import { clearStuckAlarms, handledSince } from '../src/step-fails.mjs';
 
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }] };
@@ -147,7 +147,7 @@ test('a person\'s move to Canceled closes the question and clears the alarm', as
   await executeRun(money, startRun(money, 'S-1'), engineOf(money, async () => { throw failedWith({}, { class: 'money' }); }, false));
   assert.ok(money.openQuestion('S-1'));
   for (const d of [db, money]) d.upsertTicket({ id: 'S-1', source: 'local', intent: 'cancelled' });
-  settleClosedAsks(money);
+  settleUnneeded(money);
   assert.equal(money.openQuestion('S-1'), null, 'the question closes');
   clearStuckAlarms(db);
   assert.equal(stuck(db).length, 0, 'the alarm is cleared');

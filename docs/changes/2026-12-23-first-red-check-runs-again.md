@@ -1,0 +1,1 @@
+A pull request whose checks fail on a head that no fix round has touched now runs its failed jobs again once, before the first fix round, so a flaky check or a fault outside the branch no longer uses up the fix rounds and files an engine fault.
