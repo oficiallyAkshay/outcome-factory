@@ -11,6 +11,9 @@ export const GRACE = 5 * MINUTE;
 const BEFORE = MINUTE; // a turn recorded this much before the time GitHub gives (the clocks differ)
 export const KEY = 'engine:write-bypass';
 const STATE = 'writeaudit:last';
+// Each pass, kept for two days: { at, since, upto, bypass } (upto is where the next pass reads from, so a failed read does not move it).
+export const LOG = 'writeaudit:log';
+const LOG_KEEP = 48;
 
 // The limiter kinds that may stand behind a thing GitHub shows.
 export const KINDS = {
@@ -55,7 +58,10 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
     record.bypass.push(...out.bypass.map(w => ({ repo: hub.slug, type: w.type, id: w.id, at: w.at, mark: w.mark })));
   }
   // A hub that could not be read leaves the window open: the next pass reads it again from the same time.
-  db.kv(STATE, JSON.stringify({ ...record, upto: record.failed.length ? since : upto }));
+  const reached = record.failed.length ? since : upto;
+  db.kv(STATE, JSON.stringify({ ...record, upto: reached }));
+  let log = []; try { log = JSON.parse(db.kv(LOG) ?? '[]'); } catch { /* none yet */ }
+  db.kv(LOG, JSON.stringify([...log, { at: now, since, upto: reached, bypass: record.bypass.length }].slice(-LOG_KEEP)));
   if (record.bypass.length) {
     const made = [...new Set(record.bypass.map(w => w.mark))];
     db.alarm({ key: KEY, text: `${record.bypass.length} GitHub write${record.bypass.length > 1 ? 's' : ''} in the last hour took no turn from the limiter, so its record is short: ${record.bypass.slice(0, 5).map(w => `${w.repo} ${words(w)}`).join('; ')}. Made by: ${made.join(', ')}.` });

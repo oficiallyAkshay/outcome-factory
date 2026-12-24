@@ -1,0 +1,1 @@
+`outcome-factory status --github-limit refused --hours 6 --least 180` prints how many of the factory's writes GitHub refused in the last hours, and nothing else. It prints 999 when fewer pull requests than `--least` were opened, when the hourly comparison of GitHub with the limiter has a gap or found a write that took no turn, or when something could not be read.
