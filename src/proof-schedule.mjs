@@ -171,6 +171,11 @@ function silent(db, outcome, l, event) {
 export function spent(db, outcome, l) {
   const t = triggerOf(l);
   if (t?.event === 'proof-met') return heard(db, outcome, [outcome], t, -Infinity, l);
+  // A report no one has posted for STUCK_DAYS: the report may already be there, so the line is read once a day instead of never.
+  if (t?.event === 'report-landed') {
+    const unlock = num(db.kv(UNLOCK + lid(outcome, l))), now = db.now();
+    return unlock != null && now - unlock >= STUCK_DAYS * DAY && !heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, now - STUCK_DAYS * DAY, l);
+  }
   return !!t?.event && silent(db, outcome, l, t.event);
 }
 
