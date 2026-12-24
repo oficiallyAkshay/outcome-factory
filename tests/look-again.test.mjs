@@ -385,3 +385,17 @@ test('a wait for a process on a line with a proof waits at once, as before', asy
   assert.equal(s.starts['W-1'], 1);
   assert.ok(s.held());
 });
+
+// Live, 2026-12-24: a run waited "for owner approval of the 10 remaining pictures" with a look in hours and no question was open.
+const ownerWait = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 240, reason: 'owner approval of the 10 remaining pictures', watches: { type: 'time', at: 1_000_000_000 + 4 * 3600_000 } } }); };
+
+test('a wait for time whose reason names the owner is sent back once, then opens a question on its card', async () => {
+  const s = world([ownerWait, ownerWait]), { db } = s;
+  await s.turn();
+  assert.equal(s.starts['W-1'], 2, 'sent back once');
+  assert.match(s.told[1], /your reason says the owner must answer/);
+  const q = db.openQuestion('W-1');
+  assert.ok(q, 'a question is open');
+  assert.match(q.body.text, /owner approval of the 10 remaining pictures/);
+  assert.equal(s.held().output.asked, q.round);
+});
