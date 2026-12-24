@@ -1533,3 +1533,10 @@ test('a mark kept for an unknown repository is dropped when the job service list
   assert.equal(await jobRepos({ cmd: ['x'], spawner: fake(2, 'alpha') }), null);
   assert.equal(await jobRepos({ cmd: ['x'], spawner: fake(0, '') }), null);
 });
+
+test('a job on the other machine is told to use its own temp folder and remove it at the end', () => {
+  for (const note of [remoteNote('of/T-1'), homeNote()]) {
+    assert.match(note, /export TMPDIR="\$\(mktemp -d\)"/, 'the folder is made for this run and TMPDIR points at it');
+    assert.match(note, /rm -rf "\$TMPDIR"/, 'the folder is removed before the RESULT line');
+  }
+});
