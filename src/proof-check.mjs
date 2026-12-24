@@ -15,6 +15,7 @@ import { lockOn } from './proof-look.mjs';
 import { byCode } from './proof-read.mjs';
 import { settled, isGate } from './router.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
+import { names } from './proof-unread.mjs';
 
 // The open outcomes, in board order: heads not done or stopped (a parent of other tickets, or a ticket of the review job) with Done-when lines.
 export function openOutcomes(db, { parentJob = 'review' } = {}) {
@@ -84,7 +85,6 @@ export function bareLines(db, { parentJob = 'review' } = {}) {
 //              fields); the stored method's words are never compared.
 //   judged:    a judged-text proof that stays (not counted above) with no `measure`, the plain words that name its evidence.
 const noSelector = p => byCode(p) && selectFault(p.source.type, p.source.select ?? (p.source.type === 'command' ? 'number' : null)) !== null;
-const names = (reason, p) => [p.source.type, 'select', 'selector'].some(w => new RegExp(`(?<![\\w-])${w}(?![\\w-])`, 'i').test(reason));
 const blank = v => typeof v !== 'string' || !v.trim();
 // rows: one { outcome, line, part, type } for each counted line, in board order.
 export function judgedNumbers(db, { parentJob = 'review' } = {}) {
