@@ -218,3 +218,39 @@ export function looseFaults(t) {
   if (!t.job) return [{ ticket: t.id, rule: 'repo-key', text: 'the engine will not run it: is the repository in the config?' }];
   return [];
 }
+
+// A Done-when line that owes filing: it says the ticket files tickets once a ruling is in. A build that ends done on such a ticket
+// gives a filing plan or has a filing receipt (src/end-checks.mjs filingOwed); a done result that only says the tickets come later
+// leaves the goal's lines with no ticket (live, 2026-12-24: a goal waited with two lines no ticket served).
+const OWES_FILING = /\bfil(?:e|es|ed|ing)\b[^.\n]{0,80}\btickets?\b/i;
+export const owesFiling = ticket => doneWhenDetail(ticket?.body).some(l => OWES_FILING.test(`${l.text} ${l.detail ?? ''}`));
+
+// A line whose text says no ticket builds it is left out of the unserved list.
+const NO_TICKET = /\bno tickets? (?:builds?|serves?|is filed)\b/i;
+
+// The open goals whose lines no open or done ticket serves, each with its lines: [{ goal, lines: [{ line, text }] }]. A goal with
+// an open question (a ruling still out) is left out: it waits on the owner, not on filing. `open` tests a ticket as an open goal.
+export function unservedGoals(db, { open, asked = () => false }) {
+  const out = [];
+  for (const t of db.tickets?.() ?? []) {
+    if (!open(t) || asked(t.id)) continue;
+    const rows = doneWhenDetail(t.body), lines = db.lines(t.id);
+    const missing = unservedLines(lines, db.children(t.id)).map(n => ({ line: n, text: rows[n - 1]?.text ?? '', detail: rows[n - 1]?.detail ?? '' }))
+      .filter(l => !NO_TICKET.test(`${l.text} ${l.detail}`)).map(({ line, text }) => ({ line, text }));
+    if (missing.length) out.push({ goal: t.id, lines: missing });
+  }
+  return out;
+}
+
+// One alarm for each such goal, named once with its lines; it clears when the lines are served.
+export function unservedPass(db, opts) {
+  const now = unservedGoals(db, opts), keys = new Set();
+  for (const g of now) {
+    const key = `unserved:${g.goal}`;
+    keys.add(key);
+    const text = `${g.goal}: ${g.lines.length === 1 ? 'a line has' : 'lines have'} no ticket: ${g.lines.map(l => `line ${l.line} (${l.text.slice(0, 80)})`).join('; ')}. Nothing will serve ${g.lines.length === 1 ? 'it' : 'them'} until tickets are filed.`;
+    if (db.alarms().find(a => a.key === key)?.text !== text) db.alarm({ key, ticket: g.goal, text });
+  }
+  for (const a of db.alarms()) if (a.key.startsWith('unserved:') && !keys.has(a.key)) db.clearAlarm(a.key);
+  return now;
+}
