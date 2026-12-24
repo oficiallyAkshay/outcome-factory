@@ -8,7 +8,7 @@ import { CLONOMETER_ACTION } from '../src/clonometer-check.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { logArgs, diffSplitter } from '../src/screen.mjs';
 import { foldSaved } from './agent/fold-saved.mjs';
-import { picturesCommit } from './agent/remote.mjs';
+import { picturesCommit, UNFINISHED_MARK } from './agent/remote.mjs';
 import { write, refuseSkipped } from '../src/github-write.mjs';
 import { keptReads, isKept, notModified, plainFault } from '../src/kept-reads.mjs';
 import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, NO_REBASE_TEXT } from '../src/error-kind.mjs';
@@ -532,7 +532,16 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
     try {
       await git('fetch', '--quiet', cfgRemote, p.headRefOid);
-      if ((await picturesCommit(a => run('git', a), cwd ?? '.', p.headRefOid))?.parent !== ours) return false;
+      // Down from the head, each commit is a pictures commit or the saver's "of: unfinished" commit (one parent): the chain must end on ours.
+      let at = p.headRefOid, steps = 0;
+      for (; at !== ours && steps < 10; steps++) {
+        const pics = await picturesCommit(a => run('git', a), cwd ?? '.', at);
+        if (pics) { at = pics.parent; continue; }
+        const [subject, parents = ''] = String(await git('log', '-1', '--format=%s%x00%P', at)).replace(/\n$/, '').split('\0');
+        if (subject !== UNFINISHED_MARK || !/^\S+$/.test(parents.trim())) return false;
+        at = parents.trim();
+      }
+      if (at !== ours || !steps) return false;
       await put('git.push', `restore:${p.headRefName}:${p.headRefOid}`, () => git('push', '-q', `--force-with-lease=refs/heads/${p.headRefName}:${p.headRefOid}`, cfgRemote, `${ours}:refs/heads/${p.headRefName}`));
       return true;
     } catch { return false; }
