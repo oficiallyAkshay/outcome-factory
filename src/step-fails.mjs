@@ -31,13 +31,13 @@ export const handledSince = (db, ticket, sid, how) => { const p = lastPass(db, t
 // Store the failed step, before anything handles it.
 export function recordFail(db, { ticket, run, sid, class: cls, error }) {
   const n = mine(db, failKey(ticket, sid), ticket).length + 1;
-  db.addEntry({ ticket, kind: 'finding', key: `${failKey(ticket, sid)}${n}`, body: { run, step: sid, class: cls ?? 'other', at: db.now(), error: String(error ?? '').slice(0, 500) } });
+  db.addEntry({ ticket, kind: 'stepfail', key: `${failKey(ticket, sid)}${n}`, body: { text: `The step ${sid} failed (try ${n}).`, run, step: sid, class: cls ?? 'other', at: db.now(), error: String(error ?? '').slice(0, 500) } });
   return n;
 }
 // Store what handled the failure: retry, fix (with the fix ticket's id), hold, park or ask.
 export function recordHandled(db, { ticket, sid }, how, extra = {}) {
   const n = mine(db, handledKey(ticket, sid), ticket).length + 1;
-  db.addEntry({ ticket, kind: 'finding', key: `${handledKey(ticket, sid)}${n}`, body: { how, step: sid, at: db.now(), ...extra } });
+  db.addEntry({ ticket, kind: 'stephandled', key: `${handledKey(ticket, sid)}${n}`, body: { text: `The failure of ${sid} was handled: ${how}.`, how, step: sid, at: db.now(), ...extra } });
   return n;
 }
 
