@@ -1,6 +1,6 @@
 // The work database, SQLite in WAL mode. Every write takes a unique key, so a retried write changes nothing.
 import { release } from './limiter.mjs';
-import { inputsOf } from './inputs.mjs';
+import { inputsOf, ENGINE_OPENED } from './inputs.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -696,6 +696,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const m = { rank: 0, priority: 0, blockers: [], closedBlockers: [], labels: [], roles: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
       const intent = t.intent ?? cur.intent ?? 'open';
       const opened = cur.intent && cur.intent !== 'open' && intent === 'open' ? now() : cur.opened ?? null;
+      if (opened !== (cur.opened ?? null) && opts.by === 'engine') api.kv(`${ENGINE_OPENED}${t.id}`, String(opened)); // the engine opened it: no person did (src/inputs.mjs ownerInputAfter)
       // The creation time is written once: the tracker's when it gives one, else the first time the board stores the ticket.
       const created = t.created ?? cur.created ?? (cur.id ? null : now());
       // A new ticket's first stage is derived as it is stored; it is no change, so it writes no stage entry.
@@ -847,7 +848,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const t = api.ticket(id);
       if (intent === 'cancelled' && why) api.kv(`${STOP_WHY}${id}`, JSON.stringify(why));
       if (tracked(t, tracker)) { if (t.intent !== intent) api.kv(`${OWED_INTENT}${id}`, intent); }
-      else if (t) api.upsertTicket({ id, source: t.source, intent });
+      else if (t) api.upsertTicket({ id, source: t.source, intent }, { by: 'engine' }); // setIntent is the engine's own write: a person's change comes in by the tracker read or the API
       return api.ticket(id)?.stage ?? null;
     },
     reopen(id, tracker = null) {
@@ -861,13 +862,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       });
     },
     // A finished ticket the engine takes back (findings that still wait for the owner's picks): open again, now. False when it is not done.
-    reopenDone(id, tracker = null) {
+    reopenDone(id, tracker = null, { by = null } = {}) {
       return api.tx(() => {
         const t = api.ticket(id);
         if (t?.stage !== 'done') return false;
-        const owed = tracked(t, tracker);
+        const owed = tracked(t, tracker), at = now();
         if (owed && t.intent !== 'open') api.kv(`${OWED_INTENT}${id}`, 'open');
-        st(`UPDATE tickets SET intent=CASE WHEN ?=0 THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(owed ? 1 : 0, now(), id);
+        st(`UPDATE tickets SET intent=CASE WHEN ?=0 THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(owed ? 1 : 0, at, id);
+        if (by === 'engine') api.kv(`${ENGINE_OPENED}${id}`, String(at)); // the engine took it back: no person reopened it
         api.refreshStage(id);
         return true;
       });
@@ -876,7 +878,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     lift(id) {
       return api.tx(() => {
         if (api.ticket(id)?.intent !== 'held') return null;
-        st('UPDATE tickets SET opened=? WHERE id=?').run(now(), id);
+        const at = now();
+        st('UPDATE tickets SET opened=? WHERE id=?').run(at, id);
+        api.kv(`${ENGINE_OPENED}${id}`, String(at)); // the engine lifts the park when the question it waited on ended: no person opened it
         return api.refreshStage(id);
       });
     },

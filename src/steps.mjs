@@ -682,7 +682,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       // open outcome above. None: the picks are marked refused with the reason on the holder and the audit, so no run tries again.
       const at = picksHolder(db, ticket.id, { parentJob: adapters.tracker?.parentJob ?? 'review' });
       if (at.refused) return refusePicks(db, adapters, ticket.id, pending, at.refused);
-      if (at.reopen) db.reopenDone(at.id, adapters.tracker?.name);
+      if (at.reopen) db.reopenDone(at.id, adapters.tracker?.name, { by: 'engine' });
       // Moved up: the lines the picks name are the holder's, so they serve the fix line of the outcome that takes them.
       const picksAt = at.moved ? pending.map(({ line: _l, ...p }) => ({ ...p, findings: p.findings.map(({ line: _f, ...f }) => f) })) : pending;
       const line = at.moved ? await fixLineOf(db, adapters, at.id) : target.line ?? (pending.length ? await fixLineOf(db, adapters, ticket.id) : null);
