@@ -252,6 +252,21 @@ test('a report-landed proof no report woke for 3 days is read once a day', async
   w.db.close();
 });
 
+test('a stuck-proof alarm whose text changes updates in place and records no recovery', async () => {
+  const w = scratch({ proofs: { 1: on('report-landed', 'o/a') }, read: () => ({ value: 0 }) });
+  await w.pass();
+  w.clock.now += 3 * DAY;
+  tellStuckProofs(w.db);
+  const first = w.db.alarms().find(a => a.key === 'proofs-stuck').text;
+  await w.pass(); // the daily read sets its last check, so the text gains "nothing can emit it"
+  tellStuckProofs(w.db);
+  const row = w.db.alarms().find(a => a.key === 'proofs-stuck');
+  assert.notEqual(row.text, first);
+  assert.ok(row.count > 0 && row.text !== 'recovered');
+  assert.deepEqual(JSON.parse(row.recovered_at ?? '[]'), []);
+  w.db.close();
+});
+
 test('the canary passes against a fake GitHub', { timeout: 120_000 }, async () => {
   const gh = github();
   let id = 0;
