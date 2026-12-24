@@ -40,3 +40,24 @@ test('a real fault of the machine still holds new starts', async () => {
   assert.ok(!seen.has('B-1'));
   assert.match(reason, /so no new run starts/);
 });
+
+test('a merge held by a red main waits as long as main is red, charges no try, and merges when main is green', async () => {
+  const { runJob } = await import('../src/runner.mjs');
+  let t = 1_000_000, red = true;
+  const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'T-7', source: 'tracker', job: 'build', intent: 'open' });
+  db.startRun({ id: 'r7', ticket: 'T-7', job: 'build' });
+  const runbook = { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] };
+  const waits = { merged: async () => {
+    if (red) throw Object.assign(new Error('pull request 915 not merged: gate is red on main'), { kind: 'transient', mainRed: true });
+    return true;
+  } };
+  const go = () => runJob(db, { run: 'r7', runbook, ticket: db.ticket('T-7'), waits, policy: { transientTries: 3 } });
+  for (let i = 0; i < 8; i++) {
+    const r = await go();
+    assert.equal(r.state, 'waiting', `hold ${i + 1} keeps waiting`);
+    t = r.retryAt;
+  }
+  red = false;
+  assert.equal((await go()).state, 'done');
+});
