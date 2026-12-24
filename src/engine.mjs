@@ -3,7 +3,7 @@
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { factsText } from './facts.mjs';
 import { trialGuard, trialFile } from './trial.mjs';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { open } from './db.mjs';
@@ -389,5 +389,6 @@ export async function allSteps(cfg, adapters, rules = {}) {
 }
 
 export default async function engine({ config, db }) {
+  process.env.OF_CONFIG ??= resolve(config);
   return buildEngine(loadConfig(config, { job: true }), { db });
 }
