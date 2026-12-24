@@ -66,7 +66,7 @@ export function canaryRepo(repo, { run = (c, a, o) => outboundRun({ call: 'canar
 // The CI proof is a ci-check, so a finished check wakes it (src/proof-schedule.mjs); code reads it by its selector, never a session.
 // A judged canary proof names evidence that is new on every read, so its fingerprint changes and the wake under test reads it (src/proof-print.mjs).
 const FRESH = [{ type: 'command', command: 'od -An -N8 -tx1 /dev/urandom', read: 'a new value on every read', select: 'number' }];
-const ciSource = (repo, branch) => ({ type: 'ci-check', repo, workflow: 'canary', branch, select: 'field:workflow_runs.0.conclusion=success' });
+const ciSource = (repo, branch) => ({ type: 'ci-check', repo, workflow: 'canary.yml', branch, select: 'field:workflow_runs.0.conclusion=success' });
 
 export async function runCanary(repo, { github = canaryRepo(repo), poll = githubPoll, every = EVERY_MS, limit = LIMIT_MS, patience = 6, log = () => {}, sleep = pause } = {}) {
   const base = await github.ready();
