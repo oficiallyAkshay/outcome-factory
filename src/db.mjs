@@ -7,13 +7,15 @@ import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSyn
 import { basename, dirname, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
-import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, OWED_INTENT, tracked } from './stage.mjs';
+import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { withAsked } from './roles.mjs';
 import { dueOf } from './due.mjs';
 import { readAfter, checkAfter } from './after.mjs';
 import { proofChanges, sourceText } from './proof-typed.mjs';
 import { untilFault } from './until.mjs';
+import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS } from './alarm-classes.mjs';
+import { isShortFault } from './error-kind.mjs';
 
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
@@ -32,7 +34,11 @@ const KNOWN = [['runs', 'state', 'run state', `${OPEN},${ENDED}`], ['steps', 'st
 const ABORT = (name, on, table, when, text) =>
   `CREATE TRIGGER ${name} BEFORE ${on} ON ${table} ${when ? `WHEN ${when} ` : ''}BEGIN SELECT RAISE(ABORT, '${text}'); END;`;
 const RUN_ENDED = `EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN (${ENDED}))`, STEP_OPEN = 'a step is written only while its run is open';
-const changeTriggers = t => [['INSERT', ''], ['UPDATE', `WHEN NEW.change IS OLD.change${t !== 'runs' ? '' : ` AND NOT (NEW.claim_until IS NOT OLD.claim_until
+// A repeat of an alarm (same text, same episode, count one higher) changes only count, last and until: that is no change, so the row keeps
+// its number. It reads base columns only, so the late alarm columns can be added or dropped with the trigger in place; db.alarm itself
+// writes a repeat only when the cause and text match, and every other write (a new cause, an acted mark, a clear) fails this test.
+const ALARM_REPEAT = `AND NOT (OLD.count > 0 AND NEW.count = OLD.count + 1 AND NEW.text = OLD.text AND NEW.text <> '' AND NEW.first IS OLD.first AND NEW.ticket IS OLD.ticket)`;
+const changeTriggers = t => [['INSERT', ''], ['UPDATE', `WHEN NEW.change IS OLD.change${t === 'alarms' ? ` ${ALARM_REPEAT}` : ''}${t !== 'runs' ? '' : ` AND NOT (NEW.claim_until IS NOT OLD.claim_until
       AND NEW.state IS OLD.state AND NEW.owner IS OLD.owner AND NEW.epoch IS OLD.epoch AND NEW.ended IS OLD.ended)`}`]].map(([on, when]) =>
     `CREATE TRIGGER ${t}_change_${on.toLowerCase()} AFTER ${on} ON ${t} ${when} BEGIN
       UPDATE meta SET value=value+1 WHERE key='change';
@@ -125,6 +131,23 @@ function addExtras(db) {
   // Which rule withdrew the run (moveRun's `by`): heat, order, pause, sign, blocker, outcome, waits, moved, fix, parked, settled or
   // another hold code. Null on every other run, and on a withdrawal from before the column.
   if (!has('runs', 'withdrawn_by')) db.exec('ALTER TABLE runs ADD COLUMN withdrawn_by TEXT');
+  // An alarm's class (owner, wait or fix), its cause (the family plus what failed), whether anything acted on it and what, and when it
+  // recovered in the last day (JSON list). Each part is added only when missing; the backfill is safe to run again: a standing alarm takes
+  // its family as cause and its class from the table, and a wait alarm with no end time is cleared (its writer raises it again if it holds).
+  if (!has('alarms', 'until')) db.exec('ALTER TABLE alarms ADD COLUMN until INTEGER');
+  for (const [c, def] of [['class', 'TEXT'], ['cause', 'TEXT'], ['acted', 'INTEGER NOT NULL DEFAULT 0'], ['action', 'TEXT'], ['acted_at', 'INTEGER'], ['recovered_at', 'TEXT']])
+    if (!has('alarms', c)) db.exec(`ALTER TABLE alarms ADD COLUMN ${c} ${def}`);
+  for (const r of db.prepare(`SELECT key, count, until FROM alarms WHERE text<>'' AND cause IS NULL`).all()) {
+    const cls = classOf(r.key);
+    if (cls === 'wait' && r.until == null && r.count > 0) db.prepare(`UPDATE alarms SET count=0, text='recovered', class=?, cause=? WHERE key=?`).run(cls, familyOf(r.key), r.key);
+    else db.prepare('UPDATE alarms SET class=?, cause=? WHERE key=?').run(cls, familyOf(r.key), r.key);
+  }
+  // A database from before the change keeps the old change trigger of the alarms table: swap it for the one that lets a repeat pass quietly.
+  const trig = db.prepare(`SELECT sql FROM sqlite_master WHERE type='trigger' AND name='alarms_change_update'`).get();
+  if (trig && !trig.sql.includes('OLD.count + 1')) {
+    db.exec('DROP TRIGGER alarms_change_update');
+    db.exec(changeTriggers('alarms')[1]);
+  }
   db.exec('CREATE TABLE IF NOT EXISTS question_views (ticket TEXT NOT NULL, round INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (ticket, round))');
   // The done report of each outcome (schemas/report.json): one row per outcome, the newest written wins.
   db.exec(`CREATE TABLE IF NOT EXISTS reports (outcome TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('full','short')), at TEXT NOT NULL, body TEXT NOT NULL)`);
@@ -695,7 +718,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           st('DELETE FROM outcomes WHERE id=? AND EXISTS (SELECT 1 FROM outcomes WHERE id=?)').run(to, from);
           // Two open runs cannot share a ticket: the old copy's one ends.
           if (st(`SELECT 1 FROM runs WHERE ticket=? AND state IN (${OPEN})`).get(to))
-            st(`UPDATE runs SET state='cancelled', ended=?, claim_until=NULL, end_reason='renumbered' WHERE ticket=? AND state IN (${OPEN})`).run(now(), from);
+            st(`UPDATE runs SET state='cancelled', ended=?, claim_until=NULL, end_reason='renumbered', withdrawn_by='renumbered' WHERE ticket=? AND state IN (${OPEN})`).run(now(), from);
         } else st('UPDATE tickets SET id=? WHERE id=?').run(to, from);
         for (const [t, c] of [['tickets', 'parent'], ['tickets', 'outcome'], ['runs', 'ticket'], ['alarms', 'ticket'], ['question_views', 'ticket'],
           ['outcomes', 'id'], ['lines', 'outcome'], ['reports', 'outcome'], ['watch_findings', 'outcome']]) st(`UPDATE ${t} SET ${c}=? WHERE ${c}=?`).run(to, from);
@@ -1044,20 +1067,51 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     // The one failure counter: a fault count and the time (until) before which the next try waits. A row with no text is only a
     // counter, never listed; text makes it an alarm. Returns the count, which a repeat raises from 1 again after a clear.
-    alarm({ key, ticket = null, text = '', until = null }) {
-      const n = st(`INSERT INTO alarms (key,ticket,text,count,first,last,until) VALUES (?,?,?,1,?,?,?) ON CONFLICT(key) DO UPDATE
-        SET text=excluded.text, count=CASE WHEN alarms.count=0 THEN 1 ELSE alarms.count+1 END, last=excluded.last, until=excluded.until RETURNING count`)
-        .get(key, ticket, String(text), now(), now(), until).count;
-      if (text) changed('alarm');
+    // An alarm (text) has a class, a cause and episodes (see src/alarm-classes.mjs). `cause` is what failed, in a short reason code (no
+    // ticket, pull request, run, count or time: they are removed); `error` is the fault that raised it (a short one makes it a wait);
+    // `refused` ({ call, status, untried, named }) is a refused call; `class` is a writer's own class for a raise the table cannot tell.
+    // A new episode starts at the first raise, at a raise after a clear and when the cause changes: first and count start again.
+    // A repeat with the same cause and text changes count, last and until only, and sends no change.
+    alarm({ key, ticket = null, text = '', until = null, cause = null, error = null, refused = null, class: explicit = null }) {
+      text = String(text);
+      if (!text) {
+        return st(`INSERT INTO alarms (key,ticket,text,count,first,last,until) VALUES (?,?,?,1,?,?,?) ON CONFLICT(key) DO UPDATE
+          SET text=excluded.text, count=CASE WHEN alarms.count=0 THEN 1 ELSE alarms.count+1 END, last=excluded.last, until=excluded.until RETURNING count`)
+          .get(key, ticket, text, now(), now(), until).count;
+      }
+      const cls = classOf(key, { short: !!error && isShortFault(error), refused, explicit }), why = causeOf(key, cause, refused), t = now();
+      if (cls === 'wait' && until == null) until = t + WAIT_DEFAULT_MS;
+      const row = st('SELECT text, count, cause FROM alarms WHERE key=?').get(key);
+      if (!row || row.count === 0 || (row.cause != null && row.cause !== why)) {
+        st(`INSERT INTO alarms (key,ticket,text,count,first,last,until,class,cause,acted,action,acted_at) VALUES (?,?,?,1,?,?,?,?,?,0,NULL,NULL) ON CONFLICT(key) DO UPDATE
+          SET ticket=excluded.ticket, text=excluded.text, count=1, first=excluded.first, last=excluded.last, until=excluded.until, class=excluded.class, cause=excluded.cause,
+          acted=0, action=NULL, acted_at=NULL`).run(key, ticket, text, t, t, until, cls, why);
+        changed('alarm');
+        return 1;
+      }
+      if (row.text === text && row.cause === why) return st('UPDATE alarms SET count=count+1, last=?, until=? WHERE key=? RETURNING count').get(t, until, key).count;
+      const n = st('UPDATE alarms SET text=?, count=count+1, last=?, until=?, class=?, cause=? WHERE key=? RETURNING count').get(text, t, until, cls, why, key).count;
+      changed('alarm');
       return n;
     },
     alarmed: key => ({ count: 0, until: null, ...st('SELECT count, until FROM alarms WHERE key=? AND count>0').get(key) }),
-    // A cleared alarm keeps its row with count 0, a change the stream sends; a counter row is dropped.
+    // A cleared alarm keeps its row with count 0, a change the stream sends; a counter row is dropped. The row keeps its class, cause,
+    // acted and acted_at, and adds the recovery to the list of the last day (recovered_at).
     clearAlarm(key) {
       st(`DELETE FROM alarms WHERE key=? AND text=''`).run(key);
-      const r = st(`UPDATE alarms SET count=0, text='recovered', last=? WHERE key=? AND count>0`).run(now(), key);
+      const t = now(), was = st(`SELECT recovered_at FROM alarms WHERE key=? AND count>0`).get(key);
+      if (!was) return false;
+      let list = []; try { list = JSON.parse(was.recovered_at ?? '[]'); } catch { /* unreadable: start the list again */ }
+      list = [...list.filter(x => t - x < 24 * 3600_000), t];
+      const r = st(`UPDATE alarms SET count=0, text='recovered', last=?, recovered_at=? WHERE key=? AND count>0`).run(t, JSON.stringify(list), key);
       if (r.changes) changed('alarm');
       return r.changes > 0; // true when an alarm was up and is now cleared (a recovery)
+    },
+    // Something acted on a standing alarm (a fix ticket, a retry, a question): what it did and when.
+    alarmActed(key, action) {
+      const r = st(`UPDATE alarms SET acted=1, action=?, acted_at=? WHERE key=? AND count>0 AND text<>''`).run(String(action).slice(0, 300), now(), key);
+      if (r.changes) changed('alarm');
+      return r.changes > 0;
     },
     alarms: (...tickets) => st(`SELECT * FROM alarms WHERE count>0 AND text<>'' ${tickets.length ? `AND ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
@@ -1236,8 +1290,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)', ...(take ? ['epoch=epoch+1'] : [])] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
         : ['ended=?', 'claim_until=NULL'];
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
-      if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL', 'withdrawn_by=NULL');
-      if (reason && by) { set.push('withdrawn_by=?'); args.push(by); }
+      if (by != null && !CAUSES.includes(by)) throw new Error(`a run is cancelled for a cause on the list, not "${by}"`);
+      if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL');
+      // The cause is stored on every cancel, with or without an end reason; the move from cancelling to cancelled, with none given, keeps it.
+      if (by != null && (to === 'cancelled' || to === 'cancelling')) { set.push('withdrawn_by=?'); args.push(by); }
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
       if (moved && !['running', 'interrupted', 'cancelling'].includes(to)) api.clearAlarm(`start:${id}`);
