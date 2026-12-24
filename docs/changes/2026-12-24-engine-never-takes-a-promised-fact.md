@@ -1,0 +1,1 @@
+The engine no longer settles a question with a choice that only promises a fact, such as "The file is at this path; use it" or "I will give the path", and it no longer settles a second question asked right after one it settled: both go to the owner.
