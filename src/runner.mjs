@@ -50,7 +50,7 @@ const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream
 // of the files the round changed. The required CI check runs the whole suite on the push, so a developer machine never runs it.
 // The public scan reads the patch of every commit of the branch: a refusal in an earlier commit stays after a fix commit on top, so a fix round that only adds commits never clears it.
 export const SCAN_REFUSED = /spillproof ci: refused:/;
-export const SCAN_SQUASH = 'The public scan refused a line that an earlier commit of this branch added. The scan reads every commit of the branch, so a new commit on top never clears it. Write the refused text another way in the files, then make the branch one commit of the same tree: merge origin/main, git reset --soft to the base, git commit, and push. Check with git log -p main..HEAD, not only git diff main.';
+export const SCAN_SQUASH = 'The public scan refused a line that an earlier commit of this branch added. The scan reads every commit of the branch, so a new commit on top never clears it. Write the refused text another way in the files, then make the branch one commit of the same tree: merge origin/main, git reset --soft to the base, git commit, and push it with git push --force-with-lease: the branch on the remote still holds the refused commit, so a plain push is refused, and merging that old head back into the branch brings the refused commit back into the scan, so never do that. Check with git log -p main..HEAD, not only git diff main.';
 export const SCOPED_TESTS = 'Run each test file that covers a file you changed (the test files of the files you changed), each by path. Never run the full test command, a whole test folder or the whole suite: CI runs it on the push.';
 
 const repoQuestion = ({ title, repo, known = [] }, again = false) => ({
@@ -370,9 +370,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (e?.waiting?.condition === LOOK && step.kind === 'agent') {
           // A look-again names what it watches as a typed thing (src/thing.mjs): one without it goes back once with the field to give, then
           // fails as a wrong shape. A thing that has ended is refused with its state and where its result is (as a closed-ticket wait is).
-          const watch = await lookThing(db, e.waiting.watches, { readers: readersOf({ db, adapters, rules }), ticket: db.ticket(ticket.id) ?? ticket });
+          const watch = await lookThing(db, e.waiting.watches, { readers: readersOf({ db, adapters, rules }), ticket: db.ticket(ticket.id) ?? ticket, reason: e.waiting.reason });
           if (watch.fault) {
-            if (refuse(`wait-watch:${at}`, `You ended with "waitsFor":"${LOOK}", but ${watch.fault}. Give "watches": what the look is for, as {"type":"ticket","id":"<id>"}, {"type":"pull-request","repo":"<owner/name>","number":<n>}, {"type":"release","tool":"<tool>"} or {"type":"process","pid":<pid>} (a job you started in the background is a process). Words are never the thing. Send the whole RESULT line again.`)) continue;
+            if (refuse(`wait-watch:${at}`, `You ended with "waitsFor":"${LOOK}", but ${watch.fault}. Give "watches": what the look is for, as {"type":"ticket","id":"<id>"}, {"type":"pull-request","repo":"<owner/name>","number":<n>}, {"type":"release","tool":"<tool>"} or {"type":"process","pid":<pid>} (a job you started in the background is a process). A wait only for time to pass is {"type":"time","at":<the end time, within 24 hours>} with its reason in "result". Words are never the thing. Send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again and names no typed thing it watches: ${watch.fault}`), { kind: 'fatal', shape: true }), rules.classes);
           }
           if (watch.gone) {
@@ -381,8 +381,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (refuse(`wait-gone:${at}`, `You ended with "waitsFor":"${LOOK}", but what you watch has ended: ${watch.gone}. A look would find nothing new. ${where}. Read that result and go on with the work, or end with the real fault. Send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again at something that has ended: ${watch.gone}`), { kind: 'fatal', shape: true }), rules.classes);
           }
-          if (!(await mergesFirst(e.waiting))) return lookLater(Number(e.waiting.lookIn), e.waiting.reason, e.waiting.background === true, watch.thing);
-          const o = { status: 'done', result: String(e.waiting.reason ?? ''), lookAfter: lookAfter(Number(e.waiting.lookIn), e.waiting.reason, watch.thing) };
+          if (!(await mergesFirst(e.waiting))) return lookLater(watch.ms ? watch.ms / 60_000 : Number(e.waiting.lookIn), e.waiting.reason, e.waiting.background === true, watch.thing);
+          const o = { status: 'done', result: String(e.waiting.reason ?? ''), lookAfter: lookAfter(watch.ms ? watch.ms / 60_000 : Number(e.waiting.lookIn), e.waiting.reason, watch.thing) };
           db.setStep(run, sid, 'done', o); outputs[step.id] = o;
           break;
         }
@@ -603,13 +603,13 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
       // (the job service on the other machines refuses a force push). Only a repository that allows rebase merges alone needs the
       // rebase, which rewrites the branch and so stays on this machine (src/place.mjs rewriteDue).
       const rebaseOnly = !!e.conflict && !!(await Promise.resolve(hub()?.rebaseOnly?.()).catch(() => false));
-      const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head, conflict: !!e.conflict, rewrites: rebaseOnly,
+      const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head, conflict: !!e.conflict, rewrites: rebaseOnly || (!e.conflict && SCAN_REFUSED.test(String(e.failedLog ?? ''))),
         // The checks text names the failing tests when the logs showed them. A fix round runs those and the tests of the
         // files it changes, never the full suite: on a developer machine the local full run was a main source of heat, and
         // the required CI check runs the whole suite on the push (owner, 2026-12-07; supersedes the full-suite rule of 2026-12-10).
         text: e.conflict
           ? `The pull request conflicts with main: other pull requests merged while this one ran. ${rebaseOnly ? REBASE_TEXT : MERGE_TEXT} and resolve each conflict so both sides keep their intent: read the ticket of the pull request that changed the other side. ${SCOPED_TESTS} Fix what fails before you commit. A conflict is your work, never a question to the owner. Only when the two tickets want opposite behavior, end blocked with one question that names both tickets and the choice in plain words. ${String(e.message ?? e)}`
-          : `The pull request's checks failed. ${(e.failedTests ?? []).length ? `These tests failed in CI: ${e.failedTests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}. ` : ''}Read each failing check's log and fix the cause in this branch. Run the failing tests first, by path. ${SCOPED_TESTS} Do not report done while one of them fails. Commit when they pass. ${SCAN_REFUSED.test(String(e.failedLog ?? '')) ? `${SCAN_SQUASH} ` : ''}${String(e.message ?? e)}${e.failedLog ? `\nThe failing log, the last lines of each failed job:\n${e.failedLog}` : ''}` });
+          : `The pull request's checks failed. ${(e.failedTests ?? []).length ? `These tests failed in CI: ${e.failedTests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}. ` : ''}CI tests this branch together with the newest main, so a test that main changed can fail there and pass on a branch that lacks main: ${MERGE_TEXT} before you read the failing logs, and fix the cause in the merged tree. Run the failing tests first, by path. ${SCOPED_TESTS} Do not report done while one of them fails. Commit when they pass. ${SCAN_REFUSED.test(String(e.failedLog ?? '')) ? `${SCAN_SQUASH} ` : ''}${String(e.message ?? e)}${e.failedLog ? `\nThe failing log, the last lines of each failed job:\n${e.failedLog}` : ''}` });
       if (r) return r;
     }
     return failStep(db, run, sid, e, rules.classes);

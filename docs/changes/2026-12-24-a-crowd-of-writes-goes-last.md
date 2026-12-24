@@ -1,0 +1,1 @@
+A job that makes many GitHub writes goes behind the others. After 20 writes in an hour, each next write of that job comes one step later than the one before it, up to 60 seconds apart. It is never refused and never stopped: it only goes last.

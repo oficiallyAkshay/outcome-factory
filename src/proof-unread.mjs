@@ -10,7 +10,7 @@ import { recheckOn } from './proof-look.mjs';
 const DAY = 86_400_000;
 export const UNREAD_FIX_AFTER = 2;
 // The reason codes of the causes in the machine and its checkouts, not in a repository.
-export const MACHINE_CODES = new Set(['other-machine', 'checkout-dirty', 'checkout-behind', 'script-missing']);
+export const MACHINE_CODES = new Set(['other-machine', 'checkout-dirty', 'checkout-behind', 'script-missing', 'option-unreleased']);
 const unreadOf = c => c.unread === true || typeof c.unread === 'string';
 export const causeOf = c => c.code ?? faultOf(c.reason ?? c.unread);
 const readOf = ins => ins.filter(c => typeof c.skipped !== 'string' && !c.manual);
