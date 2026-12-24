@@ -345,7 +345,7 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
       const lines = (line + d).split('\n'); line = lines.pop();
       read(lines);
     });
-    child.on('close', code => {
+    child.on('close', (code, sig) => {
       // The last line the command wrote has no newline when the job ends at once: it is a line too.
       if (line) { const l = line; line = ''; read([l]); }
       // The reason is the command's first line (a call it does not accept) or its last (no room): both are kept.
@@ -365,7 +365,7 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
       const refused = PUSH_REFUSED.test(err) || PUSH_REFUSED.test(out.slice(-4000));
       // A job the service stopped at its limit is told apart too: the next try runs on this machine (./cli.mjs).
       const limitHit = code === 1 && !refused && told.some(l => LIMIT_HIT.test(l));
-      settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, reason: said || out.slice(-600), out: out.slice(-2000), err: err.slice(-2000), kind: 'transient', remote: true, ...(refused && { pushRefused: true }), ...(limitHit && { limitHit: true, minutes }), ...(code === SETTLED && { settled: true, ...(id && { jobId: id }) }) }));
+      settle(reject, Object.assign(new Error(`the job on the other machine failed (exit ${code}): ${said || out.slice(-600)}`), { code, reason: said || out.slice(-600), out: out.slice(-2000), err: err.slice(-2000), kind: 'transient', remote: true, ...(code === null && { signal: sig, faultCause: 'agent-killed' }), ...(refused && { pushRefused: true }), ...(limitHit && { limitHit: true, minutes }), ...(code === SETTLED && { settled: true, ...(id && { jobId: id }) }) }));
     });
     child.stdin.on('error', () => {});
     child.stdin.end(prompt ?? '');
