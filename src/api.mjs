@@ -641,14 +641,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
       if (!githubFor) throw httpError(501, 'this engine has no GitHub access');
-      let n = null;
+      let n = null, from = null;
       for (const row of db.runsOf(t.id).slice(-5).reverse()) {
         n = db.pr(row.id);
-        if (n) break;
+        if (n) { from = row.id; break; }
       }
       if (!n) return json(res, 200, { pr: null });
       let p;
-      try { p = await githubFor(t).view(n); } catch (e) { throw httpError(502, `GitHub did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
+      try { p = await githubFor(t, from).view(n); } catch (e) { throw httpError(502, `GitHub did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
       const roll = p?.statusCheckRollup ?? [];
       const checks = roll.map(c => ({ name: c.name ?? c.context ?? 'check', status: String(c.status ?? (c.state ? 'COMPLETED' : '')).toLowerCase(), conclusion: String(c.conclusion ?? c.state ?? '').toLowerCase() || null, url: c.detailsUrl ?? c.targetUrl ?? null }));
       const failed = checks.some(c => ['failure', 'cancelled', 'timed_out', 'error', 'action_required'].includes(c.conclusion));
