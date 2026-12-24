@@ -998,7 +998,8 @@ export function createController(db, cfg) {
     const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps(), longestOf: longestFor });
     // The runbook each job runs now is kept as a hash, so the restart rule sees a changed runbook as a change (src/restart-gate.mjs).
     try {
-      for (const job of Object.keys(runbooks)) { const h = createHash('sha256').update(JSON.stringify(runbookOf(job))).digest('hex'); if (db.kv(`${RUNBOOK}${job}`) !== h) db.kv(`${RUNBOOK}${job}`, h); }
+      const judged = new Set(db.tickets().filter(t => ['new', 'ready'].includes(t.stage) && t.job && db.runsOf(t.id).some(r => r.end_reason === 'withdrawn')).map(t => t.job));
+      for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = createHash('sha256').update(JSON.stringify(runbookOf(job))).digest('hex'); if (db.kv(`${RUNBOOK}${job}`) !== h) db.kv(`${RUNBOOK}${job}`, h); }
       noteClears(db, [...SIDE_JOBS]);
     } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
     const { picks, refused } = scheduled(db, { ...hot, seat, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });

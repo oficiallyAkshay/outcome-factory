@@ -54,7 +54,7 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false } = 
   if (by === 'order') {
     if (!stop) return ok('c');
     const open = (stop.on ?? []).filter(id => OPEN_RUN.includes(db.run(id)?.state));
-    if (placed && (open.length < (stop.on ?? []).length || (cap != null && stop.slots != null && cap > stop.slots) || (t.rank ?? 0) !== (stop.rank ?? t.rank ?? 0) || (t.priority ?? 0) !== (stop.priority ?? t.priority ?? 0))) return ok('c');
+    if (placed && (!open.length || open.length <(stop.on ?? []).length || (cap != null && stop.slots != null && cap > stop.slots) || (t.rank ?? 0) !== (stop.rank ?? t.rank ?? 0) || (t.priority ?? 0) !== (stop.priority ?? t.priority ?? 0))) return ok('c');
     return hold(`its last run was stopped for order, and ${open.length} run${open.length === 1 ? '' : 's'} still hold the ${stop.slots ?? 'same'} slot${stop.slots === 1 ? '' : 's'} it could use`);
   }
   if (by === 'heat') {
