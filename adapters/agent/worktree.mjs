@@ -159,7 +159,10 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
         if (!String(await git('cherry', start, `refs/heads/${b}`).catch(() => '+')).split('\n').some(l => l.startsWith('+'))) return false;
         // A branch whose merge with the base changes nothing (the base took its work as one squashed commit with other changes) holds no work either.
         const merged = String(await git('merge-tree', '--write-tree', start, `refs/heads/${b}`).catch(() => '')).split('\n')[0].trim();
-        return !merged || merged !== String(await git('rev-parse', `${start}^{tree}`).catch(() => '')).trim();
+        if (!merged || merged !== String(await git('rev-parse', `${start}^{tree}`).catch(() => '')).trim()) return true;
+        // Commits that change nothing themselves (a saved marker) are the branch's own work: only a branch with changes the base took holds none.
+        const fork = String(await git('merge-base', start, `refs/heads/${b}`).catch(() => '')).trim();
+        return !!fork && await ok(git('diff', '--quiet', fork, `refs/heads/${b}`));
       };
       // The branch on the remote is read too: a job on another machine may have pushed work after its run was cancelled. A remote that
       // cannot be read is a passing fault: the step waits and tries again, it never starts from main.
