@@ -34,3 +34,10 @@ test('a retired alarm key is cleared at start without counting as a recovery', a
   assert.deepEqual(calls, [['engine:instructions', { counted: false }]]);
   retired({ clearAlarm: () => { throw new Error('db'); } }, 'instructions'); // a broken database never stops the start
 });
+
+test('a failed update check alarms only after a streak, like the other reads over the network', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const src = await readFile(new URL('../bin/of.mjs', import.meta.url), 'utf8');
+  assert.match(src, /faultSoon\(b\.db, 'update', r\.error\)/);
+  assert.doesNotMatch(src, /[^t]fault\(b\.db, 'update'/);
+});

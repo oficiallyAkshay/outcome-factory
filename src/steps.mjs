@@ -1,4 +1,5 @@
-import { keepPage, PAGE_BACK, PAGE_BYTES } from './pages.mjs';
+import { keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK } from './pages.mjs';
+import { previewLack } from './preview.mjs';
 import { resolve as resolvePath, join } from 'node:path';
 import { oldHistoryLine } from './roots.mjs';
 import { existsSync } from 'node:fs';
@@ -621,7 +622,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       // A line the review found needing proof with none gets the typed proof it gave ("addProof"), written on the engine's line by the
       // one proof writer (src/proof-write.mjs), never as text in the outcome: the next look measures it.
       const adds = (r.lines ?? []).filter(l => l?.addProof !== undefined && db.lines(ticket.id).some(x => x.line === l.line && !x.proof)).map(l => ({ line: l.line, proof: l.addProof }));
-      writeProofs(db, ticket.id, adds, { machines: withEngine(rules.filing?.machines) });
+      writeProofs(db, ticket.id, adds, { machines: withEngine(rules.filing?.machines), repoInfo: rules.repoInfo });
       for (const l of r.lines ?? []) {
         // An After row: the line then sits under the lines it names on the card (src/after.mjs lineTree).
         const parent = l?.afterRow !== undefined && db.lines(ticket.id).find(x => x.line === l.line && !x.after);
@@ -684,7 +685,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (r.verdict === 'files' && !items.length && !pending.length && !only) throw reask('the review gave verdict files with no files', 'Your verdict was files, but `files` was empty. Give at least one plan (a title, a goal, Done-when lines and children), or another verdict.');
     const plans = [];
     for (const [i, f] of items.entries()) {
-      const errors = f?.children?.length ? planErrors(f, { machines: withEngine(rules.filing?.machines) }) : [];
+      const errors = f?.children?.length ? planErrors(f, { machines: withEngine(rules.filing?.machines), repoInfo: rules.repoInfo }) : [];
       if (errors.length && !asked) throw reask(`the filing plan is invalid: ${errors.join('; ')}`, `The engine refused your filing plan: ${errors.join('; ')}. Send the whole RESULT line again with a valid plan (schemas/plan.json: title, goal, lines, line, repo, reuse, children; a leaf has title, body, done, repo, line, needs).`);
       plans.push({ plan: f?.children?.length && !errors.length ? f : itemPlan(f), line: f?.line, answer: f?.answer ?? null, i, ok: !errors.length });
     }
@@ -787,6 +788,13 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       if (got.faults) throw reask(`the review's page cannot be kept`, `${PAGE_BACK(got.faults, PAGE_BYTES)} Send the whole RESULT line again.`);
       page = got.page;
     }
+    // A preview comes from the repository's own settings: one with none goes back once, as in a build's question.
+    const once = !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`));
+    const noPreview = q.preview ? previewLack(rules.repoInfo, ticket.repo) : null;
+    if (noPreview && once) throw reask(`the review's preview cannot start`, `${noPreview} Your question was: ${String(q.text ?? r.result).slice(0, 1500)} Send the whole RESULT line again.`);
+    const preview = q.preview?.commit && !noPreview ? { commit: q.preview.commit } : null;
+    const aboutPage = once ? pageLack({ text: q.text ?? r.result, body: q.body, choices: q.choices, page, preview }, { html: false }) : [];
+    if (aboutPage.length) throw reask(`the review's question names no page to open`, `${PAGE_ASK(aboutPage, q.text ?? r.result)} Send the whole RESULT line again.`);
     const unapplied = reportFaults(q, attachments.filter(a => isDocument(a.name)).length);
     if (unapplied.length && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
       throw reask(`the review's report offers no way to apply it`, `${askAgain(q.text ?? r.result, unapplied)} Send the whole RESULT line again.`);
@@ -794,7 +802,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const long = [...titleFaults(q.text ?? r.result), ...readingFaults({ text: q.text ?? r.result, body: q.body })];
     if (long.length && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
       throw reask(`the review's question was refused: ${long.join('; ')}`, `${ASK_TITLE(long).replace('"result"', '"question.text"').replace('"body"', '"question.body"')} Your question was: ${String(q.text ?? r.result).slice(0, 1500)}`);
-    await raise(db, ticket.id, { need: { kind: 'ticket' }, ...split({ text: q.text ?? r.result, body: q.body }), choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, commands: q.commands, change: q.change ?? null, ...(attachments.length ? { attachments } : {}), ...(page ? { page } : {}) }, adapters, rules);
+    await raise(db, ticket.id, { need: { kind: 'ticket' }, ...split({ text: q.text ?? r.result, body: q.body }), choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, commands: q.commands, change: q.change ?? null, ...(attachments.length ? { attachments } : {}), ...(page ? { page } : {}), ...(preview ? { preview } : {}) }, adapters, rules);
     return { verdict: 'ask', keepOpen: true };
   }
   if (r.verdict === 'wait') return watchLook(db, run, ticket, judged, now, adapters, rules);

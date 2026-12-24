@@ -1,0 +1,1 @@
+A ticket closed in Linear while the engine was down now closes on the board at the next start: the engine asks the tracker once, in pages by number, which of its open tickets are closed there, and a normal tick adds no read.
